@@ -13,10 +13,10 @@ use std::collections::HashSet;
 
 /// Paint properties: carried to the core's style for the host to draw, or reported as not drawn.
 pub const PAINT: &[&str] = &[
-    "object-fit", "object-position", "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
+    "object-fit", "object-position", "object-view-box", "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
-    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
+    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "shape-outside", "shape-margin", "shape-image-threshold", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-position-x", "background-position-y", "background-repeat", "background-origin", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "accent-color", "cursor",
@@ -27,12 +27,12 @@ pub const PAINT: &[&str] = &[
     "columns", "column-count", "column-width", "column-fill", "column-span", "column-rule", "column-rule-width",
     "column-rule-style", "column-rule-color", "break-before", "break-after", "break-inside", "page-break-before",
     "page-break-after", "page-break-inside",
-    // Document ABI 50: CSS Multi-column 2's rows of columns.
-    "column-height", "column-wrap",
+    // Document ABI 50: CSS Multi-column 2's rows of columns; how a box's fragments are decorated.
+    "column-height", "column-wrap", "box-decoration-break",
     // Document ABI 45: what makes a stacking context the core does not see (`context_reasons`), orphans and widows.
     "isolation", "transform-style", "view-transition-name", "will-change", "orphans", "widows",
     // Document ABI 48: integers and keywords the core keeps, applied here as orphans are.
-    "flex-line-count", "initial-letter",
+    "flex-line-count", "initial-letter", "text-box", "text-box-trim", "text-box-edge",
     "-webkit-border-image", "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat",
 ];
 
@@ -53,6 +53,9 @@ impl Compilation {
                 if matches!(value, "inherit" | "unset" | "currentcolor" | "revert" | "revert-layer") {
                     c.color = parent.color;
                     c.color_canvas_text = parent.color_canvas_text;
+                } else if value == crate::quirks::BODY_COLOR && self.quirks {
+                    self.body_color_taken = true;
+                    (c.color, c.color_canvas_text) = self.body_color.unwrap_or((parent.color, parent.color_canvas_text));
                 } else if value == "initial" || value == "canvastext" {
                     // CanvasText: black here, white where the used colour scheme is dark (`apply`).
                     c.color = crate::computed::canvas_text(self.used_dark(c));
@@ -268,6 +271,24 @@ impl Compilation {
                     self.invalid(property, value);
                 }
             }
+            // The part of the picture its box shows (CSS Images 4 §4.3; not inherited): a rectangle as clip-path's.
+            "object-view-box" => {
+                let view = if inherit {
+                    parent.object_view_box.clone()
+                } else if wide || value == "none" {
+                    None
+                } else {
+                    let at = c.clone();
+                    let resolved = crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at));
+                    match crate::clip_path::ClipPath::parse(&resolved, Some(cased)) {
+                        Some(shape) if ["inset(", "xywh(", "rect("].iter().any(|f| value.starts_with(f)) => Some(std::rc::Rc::new(shape)),
+                        _ => return self.invalid(property, value),
+                    }
+                };
+                if c.object_view_box != view {
+                    c.object_view_box = view;
+                }
+            }
             "outline-offset" => {
                 if wide {
                     c.outline_offset = 0.0;
@@ -292,7 +313,7 @@ impl Compilation {
                     "isolation" => context::ISOLATION,
                     "transform-style" => context::PRESERVE_3D,
                     "view-transition-name" => context::VIEW_TRANSITION,
-                    _ => context::WILL_CHANGE | context::WILL_CHANGE_Z_INDEX,
+                    _ => context::WILL_CHANGE_ALL,
                 };
                 let set = if wide {
                     if inherit { parent.context_reasons & bits } else { 0 }
@@ -305,11 +326,28 @@ impl Compilation {
                         }
                     }
                 };
-                // 3D is not drawn: its boxes are flattened.
-                if set & context::PRESERVE_3D != 0 {
-                    not_drawn.insert("transform-style: preserve-3d".into());
-                }
                 c.context_reasons = (c.context_reasons & !bits) | set;
+            }
+            "text-box" | "text-box-trim" | "text-box-edge" => {
+                // CSS Inline 3 §5: the lines' ends a block trims, the edges it trims them to (inherited). `text-box`
+                // sets both, `trim-both` where it says edges only.
+                use crate::computed::text_box::{EDGE, TRIM};
+                let (trims, edges) = (property != "text-box-edge", property != "text-box-trim");
+                let (trim, edge) = match value {
+                    "inherit" => (parent.text_box & TRIM, parent.text_box & EDGE),
+                    "unset" | "revert" | "revert-layer" => (0, parent.text_box & EDGE),
+                    "initial" => (0, 0),
+                    _ => match text_box_of(value, trims, edges) {
+                        Some(bits) => (bits & TRIM, bits & EDGE),
+                        None => return self.invalid(property, value),
+                    },
+                };
+                if trims {
+                    c.text_box = c.text_box & !TRIM | trim;
+                }
+                if edges {
+                    c.text_box = c.text_box & !EDGE | edge;
+                }
             }
             "orphans" | "widows" => {
                 // Inherited, integers from 1 (CSS Fragmentation 3 §3.3), clamped to the core's 65 535; 0 is the initial 2
@@ -650,6 +688,7 @@ impl Compilation {
                     "visible" | "initial" => (true, false),
                     _ => (parent.visible, parent.collapsed),
                 };
+                c.visible &= !c.skipped;
             }
             "flex-line-count" => {
                 // Not inherited, an integer from 1 (Blink 158: FlexLineCount::ParseSingleValue, a positive integer; a
@@ -722,7 +761,9 @@ impl Compilation {
                         image = true;
                         c.list_style_image = url(&token, not_drawn);
                     } else if t != "none" || ty.is_none() {
-                        ty = Some(if token.starts_with(['"', '\'']) { token } else { t });
+                        // (A style of the page's keeps its case, by which it is told from others.)
+                        let cased = token.starts_with(['"', '\'']) || t != token && t != "none" && !super::counter_styles::is_predefined(&t);
+                        ty = Some(if cased { token } else { t });
                     }
                 }
                 c.list_style_type = ty.map(crate::atom::Atom::from).unwrap_or_else(|| "disc".into());
@@ -1009,11 +1050,65 @@ impl Compilation {
                 c.clip_path_empty = !wide && empty_clip_path(value);
                 c.clip_path = None;
                 if !wide && value != "none" && !c.clip_path_empty {
-                    let at = c.clone();
-                    let resolved = crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at));
+                    let resolved = self.shape_units(value, c);
                     c.clip_path = crate::clip_path::ClipPath::parse(&resolved, Some(cased)).map(std::rc::Rc::new);
                     if c.clip_path.is_none() {
                         not_drawn.insert(property.to_string());
+                    }
+                }
+            }
+            "shape-outside" => {
+                // CSS Shapes 1 §3: the lines beside a float keep to it, a basic shape in one of its boxes or that box, its
+                // lengths' units in pixels here and its percentages of the box's when it is laid out.
+                if inherit {
+                    c.shape_outside = parent.shape_outside.clone();
+                    return;
+                }
+                if wide || value == "none" {
+                    c.shape_outside = None;
+                    return;
+                }
+                let resolved = self.shape_units(value, c);
+                match crate::clip_path::ShapeOutside::parse(&resolved, cased) {
+                    Some(shape) => c.shape_outside = Some(std::rc::Rc::new(shape)),
+                    // An image: what it covers is read once the box is known (`shape_of`).
+                    None if value.starts_with("url(") && self.options.image_rows.is_some() => {
+                        c.shape_outside = url(cased, not_drawn).map(|image| {
+                            std::rc::Rc::new(crate::clip_path::ShapeOutside { within: 'c', shape: None, image: Some(image.into()) })
+                        });
+                    }
+                    // Another image, which the lines do not go around: they keep to the margin box.
+                    None if value.starts_with("url(") || value.contains("gradient(") || value.contains("image(") => {
+                        c.shape_outside = None;
+                        not_drawn.insert(property.to_string());
+                    }
+                    None => self.invalid(property, value),
+                }
+            }
+            // A number or a percentage, held between 0 and 1 (CSS Shapes 1 §4.2).
+            "shape-image-threshold" => {
+                if inherit {
+                    c.shape_threshold = parent.shape_threshold;
+                } else if wide {
+                    c.shape_threshold = 0.0;
+                } else {
+                    let (number, scale) = value.strip_suffix('%').map_or((value, 1.0), |n| (n, 100.0));
+                    match parse_double(number) {
+                        Some(n) => c.shape_threshold = (n / scale).clamp(0.0, 1.0) as f32,
+                        None => self.invalid(property, value),
+                    }
+                }
+            }
+            "shape-margin" => {
+                if inherit {
+                    c.shape_margin = parent.shape_margin;
+                } else if wide {
+                    c.shape_margin = crate::clip_path::ClipLength::default();
+                } else {
+                    let resolved = self.shape_units(value, c);
+                    match crate::clip_path::length(&resolved) {
+                        Some(margin) if margin.percent != 0.0 || margin.px >= 0.0 => c.shape_margin = margin,
+                        _ => self.invalid(property, value),
                     }
                 }
             }
@@ -1056,8 +1151,7 @@ impl Compilation {
                 } else if wide || value == "none" {
                     c.border_shape = None;
                 } else {
-                    let at = c.clone();
-                    let resolved = resolve_math(&crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at)));
+                    let resolved = resolve_math(&self.shape_units(value, c));
                     use crate::clip_path::{shape_box, BorderShape, ClipPath};
                     let shapes = crate::clip_path::split_shapes(&resolved);
                     c.border_shape = match shapes.as_slice() {
@@ -1087,7 +1181,7 @@ impl Compilation {
             }
             "columns" | "column-count" | "column-width" | "column-fill" | "column-span" | "column-rule" | "column-rule-width"
             | "column-rule-style" | "column-rule-color" | "break-before" | "break-after" | "break-inside" | "page-break-before"
-            | "page-break-after" | "page-break-inside" | "column-height" | "column-wrap" => {
+            | "page-break-after" | "page-break-inside" | "column-height" | "column-wrap" | "box-decoration-break" => {
                 if !self.apply_multicol(c, parent, property, value) {
                     self.invalid(property, value);
                 }
@@ -1244,6 +1338,7 @@ impl Compilation {
                 c,
             ),
             "page-break-inside" => flag(f::AVOID_BREAK_INSIDE, match value { "avoid" => Some(true), "auto" => Some(false), _ => None }, c),
+            "box-decoration-break" => flag(f::DECORATION_CLONE, match value { "clone" => Some(true), "slice" => Some(false), _ => None }, c),
             // A forced break (column, page, always) or one to avoid in columns (avoid, avoid-column: Blink's
             // `IsAvoidBreakValue` in a multi-column container; avoid-page avoids none there).
             "break-before" | "break-after" | "page-break-before" | "page-break-after" => {
@@ -1441,6 +1536,13 @@ impl Compilation {
         let rem = self.root_font_size;
         let resolved = self.resolve_units(value, c.font_size, rem, c);
         resolve_math(&resolved)
+    }
+
+    /// A shape's lengths in pixels of the element's zoom, its percentages left for the box they are of (a path()'s data is
+    /// no length, and stays).
+    fn shape_units(&mut self, value: &str, c: &Computed) -> String {
+        let zoomed = (c.zoom != 1.0).then(|| crate::values::scale_px(value, c.zoom as f64));
+        crate::clip_path::resolve_shape_units(zoomed.as_deref().unwrap_or(value), &mut |token| self.units(token, c))
     }
 
     /// Each layer's value of a list (comma-separated), its units resolved.
@@ -1652,6 +1754,10 @@ const WILL_CHANGE_CONTEXTS: &[&str] = &[
     "position", "mix-blend-mode", "isolation", "contain", "view-transition-name",
 ];
 
+/// The properties whose value may have a box's 3D contents flattened, `will-change` naming them as well (CSS Transforms 2
+/// §4.1).
+const GROUPING: &[&str] = &["opacity", "filter", "backdrop-filter", "clip-path", "mask", "mask-image", "mask-box-image", "mix-blend-mode", "isolation", "view-transition-name"];
+
 /// A CSS identifier (lower case): what `will-change` and `view-transition-name` take.
 fn is_ident(s: &str) -> bool {
     let b = s.as_bytes();
@@ -1665,7 +1771,7 @@ fn is_ident(s: &str) -> bool {
 
 /// The context reasons a declaration of `isolation`, `transform-style`, `view-transition-name` or `will-change`
 /// (lower case, not a wide keyword) gives; None when it is invalid.
-fn stacking_reason(property: &str, value: &str) -> Option<u16> {
+fn stacking_reason(property: &str, value: &str) -> Option<u32> {
     use crate::computed::context;
     match property {
         "isolation" => match value {
@@ -1697,6 +1803,18 @@ fn stacking_reason(property: &str, value: &str) -> Option<u16> {
                 } else if name == "z-index" {
                     set |= context::WILL_CHANGE_Z_INDEX;
                 }
+                set |= match name.strip_prefix("-webkit-").unwrap_or(name) {
+                    "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "offset-path" => {
+                        context::WILL_CHANGE_TRANSFORM
+                    }
+                    "filter" | "backdrop-filter" => context::WILL_CHANGE_FILTER,
+                    "contain" => context::WILL_CHANGE_CONTAIN,
+                    "position" => context::WILL_CHANGE_POSITION,
+                    _ => 0,
+                };
+                if GROUPING.contains(&name.strip_prefix("-webkit-").unwrap_or(name)) {
+                    set |= context::WILL_CHANGE_GROUP;
+                }
             }
             Some(set)
         }
@@ -1710,7 +1828,7 @@ fn stacking_reason(property: &str, value: &str) -> Option<u16> {
 /// (CSSMathFunctionValue::ComputeInteger; CSS Values 4: a math function where only an integer is taken rounds to the
 /// nearest one). A math function with a length or a percentage in it is no integer. Before, only the literal was read:
 /// `calc(1 * -1)` left z-index auto, and a box meant to go under its context's content was painted over it.
-fn z_index(value: &str) -> Option<i32> {
+pub(super) fn z_index(value: &str) -> Option<i32> {
     let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
     if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
         // Past an int's range: clamped to it, as Blink holds it (an overlay's `z-index: 99999999999` is the topmost, not
@@ -1736,9 +1854,56 @@ fn positive_integer(value: &str) -> Option<u16> {
     (n >= 1).then_some(n as u16)
 }
 
+/// The bits of a `text-box-trim` (`trims`), a `text-box-edge` (`edges`) or a `text-box` (both), as Chromium 152 takes them:
+/// an edge is `auto`, `text`, or one over the text (`text`, `cap`, `ex`) then one under it (`text`, `alphabetic`).
+pub(crate) fn text_box_of(value: &str, trims: bool, edges: bool) -> Option<u8> {
+    use crate::computed::text_box::{ALPHABETIC, CAP, EX, TRIM, TRIM_END, TRIM_START};
+    let mut words: Vec<&str> = value.split_whitespace().collect();
+    if trims && edges && words == ["normal"] {
+        return Some(0);
+    }
+    let trim_of = |word: &str| match word {
+        "none" => Some(0),
+        "trim-start" => Some(TRIM_START),
+        "trim-end" => Some(TRIM_END),
+        "trim-both" => Some(TRIM),
+        _ => None,
+    };
+    // The trim is before the edges or after them.
+    let mut trim = None;
+    if trims {
+        if let Some(bits) = trim_of(words.first()?) {
+            (trim, words) = (Some(bits), words.split_off(1));
+        } else if let Some(bits) = trim_of(words.last()?) {
+            trim = Some(bits);
+            words.pop();
+        }
+    }
+    let edge = match words[..] {
+        [] if trim.is_some() => 0,
+        _ if !edges => return None,
+        ["auto" | "text"] => 0,
+        [over, under] => {
+            let over = match over {
+                "text" => 0,
+                "cap" => CAP,
+                "ex" => EX,
+                _ => return None,
+            };
+            match under {
+                "text" => over,
+                "alphabetic" => over | ALPHABETIC,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(trim.unwrap_or(if trims { TRIM } else { 0 }) | edge)
+}
+
 /// `initial-letter` other than normal (Blink 158: css_parsing_utils.cc ConsumeInitialLetter, style_initial_letter.cc):
-/// a size (a number from 1) and a sink, `drop` or omitted the size's whole lines, `raise` 1, or an integer from 1, in
-/// either order with the keyword. The size in 64ths of a line (from 64, at most 65 535), the sink at most 255.
+/// a size (a number from 1) and a sink, `drop` or omitted the lines it is on (Chromium 152: 2.5 sinks 3), `raise` 1, or an
+/// integer from 1, in either order with the keyword. The size in 64ths of a line (from 64, at most 65 535), the sink at most 255.
 fn initial_letter(value: &str) -> Option<(u16, u8)> {
     let number = |t: &str| -> Option<f64> {
         let end = crate::validity::scan_number(t.as_bytes(), 0, true)?;
@@ -1752,7 +1917,7 @@ fn initial_letter(value: &str) -> Option<(u16, u8)> {
         _ => return None,
     };
     let sink = match sink {
-        None | Some("drop") => size.floor().min(255.0) as u8,
+        None | Some("drop") => size.ceil().min(255.0) as u8,
         Some("raise") => 1,
         Some(integer) => positive_integer(integer)?.min(255) as u8,
     };
@@ -1868,8 +2033,9 @@ fn url_matches(value: &str) -> Vec<String> {
                     }
                     j += 1;
                     let from = j;
+                    // (A string, to its own quote: a backslash takes the next character with it, an SVG's `width=\"20\"`.)
                     while j < b.len() && b[j] != q {
-                        j += 1;
+                        j += if b[j] == b'\\' { 2 } else { 1 };
                     }
                     if j >= b.len() {
                         return None;
@@ -2113,6 +2279,8 @@ mod tests {
         assert_eq!(tokens("a \"b c"), ["a", "\"b c"]);
         assert_eq!(url_matches("url( \"a b\" ), url(c.png) URL('d')"), ["a b", "c.png", "d"]);
         assert_eq!(url_matches("url(\"data:image/svg+xml,\\00003csvg a='1'>\")"), ["data:image/svg+xml,<svg a='1'>"]);
+        // (An SVG written with its own quotes escaped, as Wikipedia writes its icons: drawn as nothing, a mask showed all.)
+        assert_eq!(url_matches(r#"url("data:image/svg+xml;utf8,<svg width=\"20\" a=\"(b)\"/>") url('it\'s')"#), [r#"data:image/svg+xml;utf8,<svg width="20" a="(b)"/>"#, "it's"]);
         let axes = |p: &str| {
             let (x, y) = position_axes(p);
             format!("{x} | {y}")

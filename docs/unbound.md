@@ -30,8 +30,8 @@ unbound-detect runs nothing of the app. It reads (`lib/detect.cjs`, `lib/pe.cjs`
 | Electron (`resources/app.asar`, `resources/app/`, Electron Framework) | unbound-electron | **ready** ([electron-compat.md](electron-compat.md)) |
 | Tauri (its scripts in the executable) | unbound-tauri: rebuilt with tauri-runtime-froglight | **ready** for an app rebuilt with it ([tauri-compat.md](tauri-compat.md), branch `lily/unbound-tauri`); an unchanged Windows binary: the WebView2 shim |
 | An app that starts the installed Chrome or Edge with `--app` (Chrome launchers, eel, Lorca, Carlo) | unbound-chromium | **ready** for `--app` and URLs; over the DevTools protocol (`--remote-debugging-*`): its next slice |
-| WebView2 (WebView2Loader.dll, imported or linked in; Microsoft.Web.WebView2.Core.dll) | WebView2 runtime shim | planned: `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` pointed at a runtime whose `EmbeddedBrowserWebView.dll` (`CreateWebViewEnvironmentWithOptionsInternal`, as Edge's exports it) answers over FrogLight |
-| CEF (libcef; CefSharp, JCEF, CEF Python) | libcef shim | planned: the CEF C API of the app's version over FrogLight, windowed mode first (off-screen rendering after) |
+| WebView2 (WebView2Loader.dll, imported or linked in; Microsoft.Web.WebView2.Core.dll) | unbound-webview2 | **works, set up by hand**, Windows x64: `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` names the folder of its runtime ([webview2-runtime.md](webview2-runtime.md), with what it lacks). `unbound.js` does not start it yet |
+| CEF (libcef; CefSharp, JCEF, CEF Python) | unbound-cef | **works, set up by hand**, for the CEF of OBS Studio (127) on Windows: its `libcef.dll` is put in place of the app's ([cef-runtime.md](cef-runtime.md)). One library answers one CEF version. `unbound.js` does not start it yet |
 | NW.js (nw.dll, package.nw) | unbound-nwjs | planned: Node and the DOM share NW.js's pages, which FrogLight's JS world does not have yet |
 | Qt WebEngine | none | cannot: Chromium behind Qt's C++ ABI |
 | A whole Chromium (chrome.dll, msedge.dll: a browser or a fork) | none | cannot: the browser is the app, and chrome.dll's inner ABI is no API |

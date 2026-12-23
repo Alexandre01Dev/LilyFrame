@@ -17,12 +17,16 @@ pub use style::{
     Float, JustifyContent, Length, Overflow, Position, Style, TableStyle, VerticalAlign,
 };
 pub use style::{
-    Direction, GridLine, GridStyle, Justify, JustifyAlign, WritingMode, contain, margin_trim,
+    Direction, GridLine, GridStyle, Justify, JustifyAlign, WritingMode, contain, margin_trim, text_box,
 };
 pub use style::{MATH_PARAMS, MathKind, MathStyle, math_flags};
-pub use style::{BaselineEdge, InitialLetter, InlineBaseline};
+pub use style::{BaselineEdge, BaselineSource, InitialLetter, InlineBaseline, SizeBasis, SizeBound};
 pub use style::{ClipMarginEdge, ColumnWrap, Multicol, OverflowClipMargin, ScrollbarGutter, column_rule, multicol_flags};
 pub(crate) use style::LAYOUT_UNIT_MAX;
+pub use pass::anchor::{
+    AnchorRecordError, AnchorRule, Anchoring, FLIP_BLOCK, FLIP_INLINE, MAX_ANCHOR_FALLBACKS, MAX_ANCHOR_NAMES,
+    MAX_ANCHOR_RULES,
+};
 
 /// Deepest tree accepted: the root is level 0 and level 128 is the last, as in L5.
 pub const MAX_FLEX_DEPTH: usize = 128;
@@ -133,6 +137,11 @@ pub trait ContentMeasurer {
     fn strut(&self, _node: NodeId) -> Option<Strut> {
         None
     }
+
+    /// How wide the ellipsis of a block container's last clamped line is, in its own font.
+    fn ellipsis(&self, _node: NodeId) -> f64 {
+        0.0
+    }
 }
 
 /// What an inline-level leaf holds, for line layout.
@@ -153,6 +162,8 @@ pub struct Strut {
     pub align: crate::text::TextAlign,
     /// `text-align-last`: the last line's alignment, and an empty line's.
     pub align_last: crate::text::TextAlignLast,
+    /// `text-justify`, and a ruby column's `ruby-align`: where a justified line takes its room.
+    pub justify: crate::text::TextJustify,
     /// `text-wrap-style`: how its lines are chosen.
     pub wrap_style: crate::text::WrapStyle,
     /// The font's content area (ascent above the baseline, descent below; zero without a font): an inline box's
@@ -162,10 +173,20 @@ pub struct Strut {
     pub size: f64,
     /// Its x-height (`text::x_height`): `middle` refers to it.
     pub x_height: f64,
+    /// Its capitals' height (`text::cap_height`): `text-box-edge: cap` refers to it.
+    pub cap_height: f64,
+    /// How much of its em is over the baseline (0: not known), and the height of its emphasis marks over and under it
+    /// (`text::FontTraits`).
+    pub em_ascent: f64,
+    pub marks: (f64, f64),
     /// The container's `text-indent` (its first line's).
     pub indent: crate::text::TextIndent,
     /// An inline box's `unicode-bidi` (document ABI 41).
     pub bidi: crate::text::UnicodeBidi,
+    /// Its lines take nothing of it where they hold none of its text (`TextStyle::hollow`).
+    pub hollow: bool,
+    /// `text-orientation: sideways`: a vertical container's baseline is the alphabetic one, not the central one.
+    pub sideways: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -185,17 +206,26 @@ struct TreeNode {
     multicol: Option<Multicol>,
     /// Kept whole in columns (`FlexTree::set_unbreakable`).
     unbreakable: bool,
+    /// Its anchor record (`FlexTree::set_anchoring`).
+    anchoring: Option<Anchoring>,
 }
 
 /// The input tree: styles, children in document order, and which leaves have measured content.
 #[derive(Clone, Debug)]
 pub struct FlexTree {
     nodes: Vec<TreeNode>,
+    /// Its measured texts may have emphasis marks (`LayoutSource::annotated`).
+    #[cfg(test)]
+    pub(crate) marked: bool,
+    /// Some node has an anchor record.
+    anchors: bool,
 }
 
 impl FlexTree {
     pub fn new(root: Style) -> FlexTree {
         FlexTree {
+            #[cfg(test)]
+            marked: false,
             nodes: vec![TreeNode {
                 style: root,
                 children: Vec::new(),
@@ -207,7 +237,9 @@ impl FlexTree {
                 grid: None,
                 multicol: None,
                 unbreakable: false,
+                anchoring: None,
             }],
+            anchors: false,
         }
     }
 
@@ -232,7 +264,8 @@ impl FlexTree {
         Ok(())
     }
 
-    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints an outline or a transformation).
+    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints an outline or a transformation other
+    /// than a translation).
     pub fn set_unbreakable(&mut self, node: NodeId) -> Result<(), FlexError> {
         let node = self
             .nodes
@@ -253,6 +286,17 @@ impl FlexTree {
             .get_mut(node.index())
             .ok_or(FlexError::InvalidTree)?;
         node.multicol = Some(multicol);
+        Ok(())
+    }
+
+    /// Give a node its anchor record (CSS Anchor Positioning 1, `pass/anchor.rs`).
+    pub fn set_anchoring(&mut self, node: NodeId, anchoring: Anchoring) -> Result<(), FlexError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(FlexError::InvalidTree)?;
+        node.anchoring = Some(anchoring);
+        self.anchors = true;
         Ok(())
     }
 
@@ -348,6 +392,7 @@ impl FlexTree {
             grid: None,
             multicol: None,
             unbreakable: false,
+            anchoring: None,
         });
         if let Some(&last) = self.nodes[parent_index].children.last() {
             self.nodes[last].next_sibling = Some(id);
@@ -453,10 +498,26 @@ impl pass::LayoutSource for FlexTree {
         self.nodes[node as usize].multicol.as_ref()
     }
 
+    fn has_anchors(&self) -> bool {
+        self.anchors
+    }
+
+    fn anchoring(&self, node: u32) -> Option<&Anchoring> {
+        self.nodes[node as usize].anchoring.as_ref()
+    }
+
     fn writing_modes(&self) -> bool {
         self.nodes
             .iter()
             .any(|node| pass::frame::Frame::of(&node.style) != pass::frame::Frame::HORIZONTAL)
+    }
+
+    fn annotated(&self) -> bool {
+        #[cfg(test)]
+        if self.marked {
+            return true;
+        }
+        self.nodes.iter().any(|node| node.style.contain & contain::RUBY_COLUMN != 0)
     }
 }
 
@@ -590,13 +651,15 @@ fn flatten(
         },
         margins: pass::frame::physical_edges(laid_out.margins, frame),
     };
+    // What an inline box holds is on its container's lines, in its container's frame.
+    let inner = if pass::on_lines(style) { frame } else { pass::frame::Frame::of(style) };
     for &child in workspace.children_of(&laid_out) {
         flatten(
             workspace,
             tree,
             child,
             nodes,
-            pass::frame::Frame::of(style),
+            inner,
             (width, height),
         );
     }

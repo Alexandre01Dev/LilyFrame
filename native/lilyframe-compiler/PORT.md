@@ -74,13 +74,17 @@ which border-shape ignores).
 Then: container queries (CSS Conditional 5). container-type (inline-size, size: size containment and no layout
 containment, so no stacking context), container-name, container; @container `[<name>] <condition>` with width,
 height, inline-size, block-size, aspect-ratio, orientation (ranges, min-/max-, and/or/not); the units cqw, cqh, cqi,
-cqb, cqmin, cqmax. Answered at compile time: a container's content box is read from its style and its ancestors'
-(`Compilation::query_box`: px, percentages of the containing block from the viewport down, auto as a block in flow
-takes the width less its margins, borders and padding, min/max-width; a size container's auto height 0), and every
-element of a page with @container rules is compiled again as the viewport changes. Limits: a flex or grid item, a
-float, an absolutely positioned or an inline-block container with an auto width is taken as wide as a block would be
-(no layout runs before the styles); a query's em is the container's font size, rem 16 px; a height query on an
-inline-size container is false (not unknown, so `not` does not turn it true); logical features as in horizontal-tb.
+cqb, cqmin, cqmax. Answered at compile time from a first size: a container's content box as its style and its
+ancestors' give it (`Compilation::query_box`: px, percentages of the containing block from the viewport down, auto as a
+block in flow takes the width less its margins, borders and padding, min/max-width; a size container's auto height 0),
+and every element of a page with @container rules is compiled again as the viewport changes. Then from the laid-out one
+(`compiler/containers.rs`): after a layout that moved boxes the host gives the size of each container's content box
+(`View::lay_out`); one of another size than what it holds is styled for (1/64 px and more, a flex or grid item, a float…)
+has that styled again, only what asks its size, and the page is laid out again, 8 rounds at most in one layout; a
+container that took them all keeps its last styles until it has a size it did not go through. What was never laid out at
+its container's size starts no transition. A page without a container, or whose first sizes are right, is laid out once.
+Limits: a query's em is the container's font size, rem 16 px; a height query on an inline-size container is false (not
+unknown, so `not` does not turn it true); logical features as in horizontal-tb.
 
 Then: color-scheme (inherited; normal, light, dark, only) and light-dark() in any value, var() results included,
 picked by the element's used scheme (dark offered and preferred, or dark alone); an element that used one is restyled
@@ -216,8 +220,9 @@ reader `VERSION`, the C# `LilyBundle.Version`); the host still reads 6 to 14. Te
 - `flex-line-count` (`wrap` bits 16 to 31): not inherited, an integer from 1 (`+` taken, no fraction, no exponent; a
   `uint16_t` in Blink, clamped to 65 535), 1 written as 0; `calc()` not taken here.
 - `initial-letter` (`float_side` bits 8 to 23 the size in 64ths of a line, 24 to 31 the sink): on a `::first-letter`
-  that does not float only (Blink's `LayoutBlockFlow::IsInitialLetterBox`; the core refuses it with a float), parsed
-  as `ConsumeInitialLetter`: a number from 1 and a sink, `drop` or omitted the size's whole lines, `raise` 1, or an
+  that does not float only (Blink's `LayoutBlockFlow::IsInitialLetterBox`), sent as a float from document ABI 52 on,
+  its font size, its line height and its top margin set for that size and sink (`set_initial_letter`), parsed
+  as `ConsumeInitialLetter`: a number from 1 and a sink, `drop` or omitted the size rounded up, `raise` 1, or an
   integer from 1; at most 65 535 and 255. Whatever tests whether a box floats reads the low byte (`UiStyle::floats`).
 - Not in 48 (the core's `wip/core-lot49-fields`, unfinished): `text-orientation`, `text-combine-upright`,
   `column-height` / `column-wrap` (`lf_ui_multicol` 40 bytes), `scrollbar-gutter`, `overflow-clip-margin`, the
@@ -262,7 +267,8 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   `LF_UI_BASELINE_IGNORES_OVERFLOW | LF_UI_BASELINE_EDGE_CONTENT` (5; `html_button_element.cc:78`); a checkbox or a
   radio with its native appearance: `IGNORES_OVERFLOW | EDGE_BORDER` (3; `layout_theme.cc`); `<input type=file>`, the
   text inputs (text, search, url, tel, email, password, number) and the date and time inputs, a select's inner box:
-  `IGNORES_OVERFLOW` (1); `<input type=range>`: `EDGE_BORDER` (2); every other box 0.
+  `IGNORES_OVERFLOW` (1); `<input type=range>`: `EDGE_BORDER` (2); every other box 0. From document ABI 52 the author's
+  `baseline-source` is or-ed in: `LF_UI_BASELINE_SOURCE_FIRST` (8) or `_LAST` (16, also a button's of the user agent).
 - `radii_y` (944, an `lf_ui_corners`: top-left, top-right, bottom-right, bottom-left, doubles), under
   `LF_UI_FIELD_RADII` with `radii`: each corner's vertical radius, `radii` keeping the horizontal ones. From
   `border-radius` with a slash (`10px / 20px`, `50% / 25%`) and the longhands' two values
@@ -341,6 +347,21 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   h5up-stellar (columns in its CSS), h5up-editorial: NODE, STAT and MDIA identical.
 - Tests: `tests/multicol.rs` (the C# `MulticolTests`, the same cases).
 
+## Transformations in depth (CSS Transforms 2; document ABI 52)
+
+- `compiler::spatial::Spatial` is a 4 by 4 map whose translation follows the box's size. A list that leaves its plane
+  (`TransformSource::is_flat` is false) is folded in depth, then flattened: `rotateX(45deg) translateZ(10px)` moves the
+  box along the page. `TransformSource::factors` is the whole map, for what sees it.
+- TRANSFORM_SOURCE gains the z of its functions and of its origin, `matrix3d()` whole and `perspective()`'s distance
+  (codes 10 to 14); a flat transformation is written as before.
+- DEPTH (69): `transform-style: preserve-3d` as used (flat with a grouping property), `backface-visibility: hidden`,
+  `perspective` and `perspective-origin`. A box with none of them has none: `translateZ(0)`, `translate3d(x, y, 0)` and
+  `will-change: transform` record nothing.
+- `getComputedStyle` answers `matrix3d()` and the origin's z.
+- The host sends the core what each box is to depth (`Node::depth_text`, `LF_UI_EXTRA_DEPTH`) once a box of the page leaves
+  its plane (`Document::is_deep`), and nothing before; the core finds the planes (`retained::space`).
+- Tests: `tests/depth.rs`; the host's `tests/planes.rs`; the core's `retained::space`.
+
 ## Transformations interpolated as Chromium does (written here first: the C# runners still mix matrices)
 
 - Keyframes and transitions of `transform`, `translate`, `rotate` and `scale` interpolate their functions, as Blink
@@ -394,6 +415,12 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
     `ShadowInterpolationFunctions::ShadowsAreCompatible`), in transitions and keyframes (`ANIMATION_SHADOWS`, 58). Lists
     are padded with transparent zero shadows of the other's inset, colours are premultiplied, and blur stays at 0 or
     more. An inset mismatch does not transition, and in keyframes it is discrete at 0.5. See `motion::mix_shadows`.
+  - An unregistered custom property in keyframes switches at 0.5 of each interval, as a script's discrete properties do
+    (`motion::Discrete`; `ANIMATION_CUSTOM`, 70). The host has the element restyled at a switch only, and keyframes of
+    one that no rule, keyframe or attribute under the element reads record nothing (`Compilation::custom_keys`).
+  - Scroll snapping (CSS Scroll Snap 1; the C# ignores it): `scroll-snap-*`, `scroll-margin` and `scroll-padding` computed to
+    physical sides and recorded where a box snaps or is snapped to (`compiler/snap.rs`; `SCROLL_SNAP`, 71). The host finds
+    where a container rests (`snap.rs`), as Chromium 152 does.
   - `outline-color` (`CSSColorInterpolationType`) in transitions. The host paints it. `outline`, `all` and `opacity` name
     it too.
   - Opacity is clamped to [0,1] after an overshooting easing (Blink's style builder).

@@ -24,6 +24,34 @@ pub enum Length {
     /// `min()`, `max()` or `clamp()` of a percentage and lengths (document ABI 51), all floats as Chromium evaluates
     /// them: what [`Bound`] makes of `px` plus `percent` (0–100) of the reference and `limit`, below 0 as `Calc`.
     Bounded { bound: Bound, px: f32, percent: f32, limit: f32, nonnegative: bool },
+    /// `calc-size()` (CSS Values 5 §10.4, document ABI 52), for sizes and their limits only: a size keyword, `basis`,
+    /// and what is made of the size it gives (`Length::calculated`). Its floats are `times` of that size, `px` and
+    /// `percent` (0–100 of the containing block's), or the second bound of a `min()` or a `max()`, in pixels.
+    CalcSize { basis: SizeBasis, bound: SizeBound, times: f32, px: f32, percent: f32 },
+}
+
+// (A style holds dozens of them.)
+const _: () = assert!(std::mem::size_of::<Length>() == 16);
+
+/// The size keyword of a [`Length::CalcSize`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeBasis {
+    Auto,
+    MinContent,
+    MaxContent,
+    FitContent,
+    Stretch,
+}
+
+/// What a [`Length::CalcSize`] makes of its basis's size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeBound {
+    /// `size * times + px + percent`.
+    None,
+    /// `min(size * times + px, percent px)`.
+    Min,
+    /// `max(size * times + px, percent px)`.
+    Max,
 }
 
 /// How a [`Length::Bounded`] is bounded.
@@ -53,6 +81,7 @@ impl Length {
         match self {
             Length::Percent(_) => true,
             Length::Calc { percent, .. } | Length::Bounded { percent, .. } => percent != 0.0,
+            Length::CalcSize { bound: SizeBound::None, percent, .. } => percent != 0.0,
             _ => false,
         }
     }
@@ -72,12 +101,42 @@ impl Length {
         matches!(self, Length::Auto)
     }
 
-    /// One of the intrinsic size keywords.
+    /// One of the intrinsic size keywords, or a `calc-size()` of one.
     pub fn is_keyword(self) -> bool {
         matches!(
             self,
-            Length::MinContent | Length::MaxContent | Length::FitContent | Length::Stretch
+            Length::MinContent | Length::MaxContent | Length::FitContent | Length::Stretch | Length::CalcSize { .. }
         )
+    }
+
+    /// A size its box's content gives: `min-content`, `max-content`, `fit-content`, or a `calc-size()` of a keyword.
+    pub(crate) fn of_content(self) -> bool {
+        matches!(self, Length::MinContent | Length::MaxContent | Length::FitContent | Length::CalcSize { .. })
+    }
+
+    /// The size keyword a `calc-size()` is of; None for any other length.
+    pub(crate) fn basis(self) -> Option<Length> {
+        let Length::CalcSize { basis, .. } = self else { return None };
+        Some(match basis {
+            SizeBasis::Auto => Length::Auto,
+            SizeBasis::MinContent => Length::MinContent,
+            SizeBasis::MaxContent => Length::MaxContent,
+            SizeBasis::FitContent => Length::FitContent,
+            SizeBasis::Stretch => Length::Stretch,
+        })
+    }
+
+    /// What a `calc-size()` makes of `size`, its keyword's, never below 0 (a percentage of an unknown `reference` is 0);
+    /// `size` itself for any other length.
+    pub(crate) fn calculated(self, size: f64, reference: Option<f64>) -> f64 {
+        let Length::CalcSize { bound, times, px, percent, .. } = self else { return size };
+        let (size, percent) = (size * f64::from(times) + f64::from(px), f64::from(percent));
+        layout_unit(match bound {
+            SizeBound::None => size + percent / 100.0 * reference.unwrap_or(0.0),
+            SizeBound::Min => size.min(percent),
+            SizeBound::Max => size.max(percent),
+        })
+        .max(0.0)
     }
 
     /// The number carried by the length; `Auto` carries 0, as in C#. A math function carries the size of its parts (0
@@ -88,6 +147,9 @@ impl Length {
             Length::Calc { px, percent, .. } => f64::from(px.abs()) + f64::from(percent.abs()),
             Length::Bounded { px, percent, limit, .. } => {
                 f64::from(px.abs()) + f64::from(percent.abs()) + f64::from(limit.abs())
+            }
+            Length::CalcSize { times, px, percent, .. } => {
+                f64::from(times.abs()) + f64::from(px.abs()) + f64::from(percent.abs())
             }
             _ => 0.0,
         }
@@ -123,6 +185,13 @@ impl Length {
             // Auto, or a keyword the layout sizes itself.
             _ => None,
         }
+    }
+
+    /// What the percentage of this minimum size is of: beside lengths, in a `calc()`, `min()`, `max()` or `clamp()`, it is
+    /// 0 where the containing block's size is not known, and leaves the lengths (Chromium 152, WPT css-values
+    /// `calc-min-height-block-1`: `min-height: calc(25px + 50%)` in a block of automatic height is 25 px).
+    pub(crate) fn minimum_reference(self, reference: Option<f64>) -> Option<f64> {
+        reference.or(matches!(self, Length::Calc { .. } | Length::Bounded { .. }).then_some(0.0))
     }
 }
 
@@ -418,8 +487,18 @@ pub mod multicol_flags {
     /// Decoded and kept; the columns do not read them yet.
     pub const AVOID_BREAK_BEFORE: u32 = 1 << 7;
     pub const AVOID_BREAK_AFTER: u32 = 1 << 8;
-    pub const ALL: u32 =
-        FILL_AUTO | SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER | WRAP | AVOID_BREAK_BEFORE | AVOID_BREAK_AFTER;
+    /// A box's `box-decoration-break: clone`: each of its fragments has its block-start and block-end border and
+    /// padding, its background and radii (`multicol.rs`; else `slice`).
+    pub const DECORATION_CLONE: u32 = 1 << 9;
+    pub const ALL: u32 = FILL_AUTO
+        | SPAN_ALL
+        | AVOID_BREAK_INSIDE
+        | BREAK_BEFORE
+        | BREAK_AFTER
+        | WRAP
+        | AVOID_BREAK_BEFORE
+        | AVOID_BREAK_AFTER
+        | DECORATION_CLONE;
 }
 
 /// [`Multicol::rule_style`] values (`LF_UI_RULE_*`, CSS `column-rule-style`), in CSS's order.
@@ -614,6 +693,20 @@ pub enum FlexWrap {
     /// `flex-wrap: balance` (CSS Flexbox 2): as many lines as `wrap` makes, the items shared among them so that what
     /// they leave is as even as it can be.
     Balance,
+    /// `flex-wrap: wrap-reverse balance`: those lines stacked against the cross direction.
+    BalanceReverse,
+}
+
+impl FlexWrap {
+    /// Whether the lines stack against the cross direction.
+    pub fn is_reverse(self) -> bool {
+        matches!(self, FlexWrap::WrapReverse | FlexWrap::BalanceReverse)
+    }
+
+    /// Whether the items are shared among the lines so that they are even.
+    pub fn balances(self) -> bool {
+        matches!(self, FlexWrap::Balance | FlexWrap::BalanceReverse)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -674,7 +767,8 @@ pub enum AlignContent {
 /// CSS `initial-letter` (CSS Inline 3 §7; Blink 158: `StyleInitialLetter`, core/style/style_initial_letter.cc): a
 /// drop cap `size` lines tall (in 64ths of a line, from 64: one line) whose baseline is on the line number `size`,
 /// the text beside it starting `size - sink` lines lower (`sink` from 1: `drop` is the whole lines of `size`,
-/// `raise` is 1).
+/// `raise` is 1). It is laid out on a float before its container's first line, whose font and top margin the host
+/// gives for that size and sink (document ABI 52); the layout lowers the line, and indents both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InitialLetter {
     pub size_64ths: u16,
@@ -772,7 +866,19 @@ impl Style {
     pub(crate) fn baseline_overflow(&self, own: Overflow) -> Overflow {
         match self.display {
             Display::Flex | Display::Grid | Display::Table | Display::Math => Overflow::Visible,
+            // (Nor does a baseline the page names hide.)
+            _ if self.inline_baseline.source != BaselineSource::Auto => Overflow::Visible,
             _ => own,
+        }
+    }
+
+    /// Whether its own baseline in a line is its first one, not its last (`baseline-source`): by default an
+    /// inline-block's is its last line's, any other box's its first.
+    pub(crate) fn on_first_baseline(&self) -> bool {
+        match self.inline_baseline.source {
+            BaselineSource::First => true,
+            BaselineSource::Last => false,
+            BaselineSource::Auto => matches!(self.display, Display::Flex | Display::Table | Display::Grid | Display::Math),
         }
     }
 
@@ -845,6 +951,17 @@ pub struct InlineBaseline {
     pub ignores_overflow: bool,
     /// The edge its baseline is synthesized from when it has none (or its overflow hides it).
     pub edge: BaselineEdge,
+    /// Which of its baselines it is.
+    pub source: BaselineSource,
+}
+
+/// `baseline-source` (CSS Inline 3 §4.2.1): which of an inline-level box's baselines is on its line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BaselineSource {
+    #[default]
+    Auto,
+    First,
+    Last,
 }
 
 /// The bottom edge an inline-level box's baseline is synthesized from (Blink's `EInlineBlockBaselineEdge`).
@@ -905,6 +1022,10 @@ pub struct Style {
     /// them yet (lot 48: wpt-grilles, wpt-flex-sizing).
     pub align_items_safe: bool,
     pub align_self_safe: bool,
+    /// `unsafe` is written before `align-self`, and before `justify-self`: an absolute box between two insets stays
+    /// where it is aligned even out of its containing block (the default moves it back in).
+    pub align_self_unsafe: bool,
+    pub justify_self_unsafe: bool,
     pub align_content_safe: bool,
     pub justify_content_safe: bool,
     /// `flex-line-count`: the fewest lines of a `flex-wrap: balance` container; 0 as 1. Decoded and kept (lot 48,
@@ -975,6 +1096,8 @@ pub struct Style {
     /// trims its first in-flow child's block-start margin and its last one's block-end margin, with every margin that
     /// collapses with them. With [`margin_trim::FILLS`], a quirk beside them.
     pub margin_trim: u8,
+    /// CSS `text-box-trim` and `text-box-edge` (CSS Inline 3 §5): [`text_box`] bits.
+    pub text_box: u8,
     /// CSS `writing-mode`.
     pub writing_mode: WritingMode,
     /// CSS `direction`.
@@ -1019,6 +1142,43 @@ pub mod contain {
     pub const INLINE_SIZE: u8 = 1 << 0;
     pub const BLOCK_SIZE: u8 = 1 << 1;
     pub const SIZE: u8 = INLINE_SIZE | BLOCK_SIZE;
+    /// The box is the containing block of the absolute boxes in it though it is static: a filter, a perspective,
+    /// `will-change: transform`, layout or paint containment... (what a transformation does too).
+    pub const HOLDS_ABSOLUTES: u8 = 1 << 2;
+    /// And of the fixed ones.
+    pub const HOLDS_FIXED: u8 = 1 << 3;
+    /// Layout containment: it has no baseline (CSS Contain 2 §3.3).
+    pub const NO_BASELINE: u8 = 1 << 4;
+    /// An atomic inline that is a ruby column: its negative block margins are how far its annotations reach over and
+    /// under its line (CSS Ruby 1). Its `inset`, which places nothing else, tells its line where to put its annotation, on
+    /// one baseline with the others of the line (`inline::RubyEdge`): `left`, how far its base's texts reach past the
+    /// baseline on the annotation's side (`auto`: no text); `right` and `top`, how much of the annotation is between its
+    /// baseline and the base, and past it; `bottom`, from its baseline to its box's edge that faces the base. Its
+    /// `basis`: how far its base's texts reach on the other side (`auto`: as its strut's em).
+    pub const RUBY_COLUMN: u8 = 1 << 5;
+    /// No containment: a hidden node of its block's first line, whose style `::first-line` changes. A text (or the box
+    /// around its runs) is on that line in place of the one before it; a break gives the one before it its font there;
+    /// a node with neither content nor children, first in its box, gives it its edges and its font there.
+    pub const FIRST_LINE: u8 = 1 << 6;
+    /// No containment: a list item's marker, an atomic inline that the white space after it collapses with, as with a space
+    /// or a line's start.
+    pub const SPACED: u8 = 1 << 7;
+    pub const ALL: u8 = u8::MAX;
+}
+
+/// [`Style::text_box`] bits.
+pub mod text_box {
+    /// The block's first line, or its first child's when nothing is between them, starts at the edge its block says.
+    pub const START: u8 = 1 << 0;
+    /// And its last one ends at the other edge.
+    pub const END: u8 = 1 << 1;
+    pub const BOTH: u8 = START | END;
+    /// The edges of the lines of the block that has them, inherited by the compiler: over the text its font's ascent,
+    /// its cap height, or its x-height; under it its font's descent, or the baseline.
+    pub const CAP: u8 = 1 << 2;
+    pub const EX: u8 = 1 << 3;
+    pub const ALPHABETIC: u8 = 1 << 4;
+    pub const ALL: u8 = (1 << 5) - 1;
 }
 
 /// [`Style::margin_trim`] bits.
@@ -1032,6 +1192,16 @@ pub mod margin_trim {
     /// Mode §3.5 and §3.6): with an auto height, its border box is at least its containing block's height (the
     /// html element's: the room it fills itself when its own height is auto) less its margins as they collapse.
     pub const FILLS: u8 = 1 << 4;
+    /// Not CSS `margin-trim`: a block of auto height in a quirks-mode document, through which the percentage heights of
+    /// what it holds go up (Quirks Mode §3.4): they are of its containing block's height; in one that fills its room, of
+    /// that room less its own margins, borders and padding.
+    pub const PASSES: u8 = 1 << 5;
+    /// Not CSS `margin-trim`: a table cell of a quirks-mode document, whose height counts its padding and its borders
+    /// (Quirks Mode §3.8), whatever its `box-sizing`.
+    pub const WHOLE_HEIGHT: u8 = 1 << 6;
+    /// Not CSS `margin-trim`: an editing host (`contenteditable`), with an auto height at least one of its lines high when
+    /// nothing in flow is in it (Chromium 152, `LayoutBlock::HasLineIfEmpty`).
+    pub const LINE_IF_EMPTY: u8 = 1 << 7;
 }
 
 /// CSS `vertical-align` (CSS 2.1 §10.8.1): an inline-level box's baseline raised (positive) or lowered from its
@@ -1072,15 +1242,9 @@ impl VerticalAlign {
 }
 
 impl Style {
-    /// Whether a box has a size of its own (a width, a height or an aspect ratio): an inline leaf with one is laid out
     /// The box `aspect_ratio` is of.
     pub(crate) fn ratio_box(&self) -> BoxSizing {
         if self.content_ratio { BoxSizing::ContentBox } else { self.box_sizing }
-    }
-
-    /// as one unbreakable box, as a replaced element is.
-    pub(crate) fn has_size(&self) -> bool {
-        self.width != Length::Auto || self.height != Length::Auto || self.aspect_ratio.is_some()
     }
 
     /// The initial style: a CSS flex container in horizontal LTR.
@@ -1094,6 +1258,8 @@ impl Style {
         align_content: AlignContent::Stretch,
         align_items_safe: false,
         align_self_safe: false,
+        align_self_unsafe: false,
+        justify_self_unsafe: false,
         align_content_safe: false,
         justify_content_safe: false,
         flex_line_count: 0,
@@ -1148,6 +1314,7 @@ impl Style {
         grid: GridStyle::DEFAULT,
         order: 0,
         margin_trim: 0,
+        text_box: 0,
         writing_mode: WritingMode::HorizontalTb,
         text_direction: Direction::Ltr,
         contain: 0,
@@ -1162,6 +1329,7 @@ impl Style {
         inline_baseline: InlineBaseline {
             ignores_overflow: false,
             edge: BaselineEdge::Margin,
+            source: BaselineSource::Auto,
         },
     };
 
@@ -1188,6 +1356,13 @@ impl Style {
                     percent: single(percent),
                     limit: single(limit),
                     nonnegative,
+                },
+                Length::CalcSize { basis, bound, times, px, percent } => Length::CalcSize {
+                    basis,
+                    bound,
+                    times: single(times),
+                    px: single(px),
+                    percent: single(percent),
                 },
                 other => other,
             }

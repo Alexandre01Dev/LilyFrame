@@ -43,12 +43,35 @@ fn word_spacing_and_kerning_go_on_text_leaves() {
     assert_eq!(text(&p, "AV ").style.font_kerning, UiFontKerning::None);
     // The font shorthand resets font-kerning to auto.
     assert_eq!(text(&p, "WA").style.font_kerning, UiFontKerning::Auto);
-    // A percentage word spacing is refused (Edge 158 has none): 0, and said so.
-    let p = page("p { word-spacing: 50% }", "<p>Refused spacing</p>");
-    assert_eq!(text(&p, "Refused spacing").style.word_spacing, 0.0);
-    assert!(p.unsupported.iter().any(|u| u == "word-spacing: 50% on text"), "{:?}", p.unsupported);
     // font-kerning: none is valid CSS, not dropped.
     assert!(!p.warnings.iter().any(|w| w.contains("font-kerning")));
+}
+
+/// WPT css-text `word-spacing-percent-001`: inherited as a percentage, of each element's own font size; the lengths beside
+/// it are those of the element that declares it.
+#[test]
+fn a_spacing_in_percent_is_of_the_font_size() {
+    let body = "<p>Two words <small>two more</small></p>";
+    for (value, own, inherited) in [("50%", 10.0, 5.0), ("calc(0.5em + 50%)", 20.0, 15.0), ("-10%", -2.0, -1.0), ("0%", 0.0, 0.0), ("0.5em", 10.0, 10.0)] {
+        let p = page(&format!("p {{ font-size: 20px; word-spacing: {value} }} small {{ font-size: 10px }}"), body);
+        assert_eq!(text(&p, "Two words ").style.word_spacing, own, "{value}");
+        assert_eq!(text(&p, "two more").style.word_spacing, inherited, "{value}");
+        assert!(p.unsupported.is_empty(), "{value}: {:?}", p.unsupported);
+    }
+}
+
+/// CSS Text Decoration 4 §2.4 and §2.6: a line's thickness is a share of the decorating box's font size, an underline's
+/// offset of the font size of what it is declared on or inherited by.
+#[test]
+fn an_underline_in_percent_is_of_the_font_size() {
+    let p = page(
+        "u { font-size: 20px; text-decoration-thickness: 10%; text-underline-offset: calc(1px + 25%) } small { font-size: 10px }",
+        "<p><u>under <small>lined</small></u></p>",
+    );
+    let (u, small) = (&text(&p, "under ").text_style, &text(&p, "lined").text_style);
+    assert_eq!((u.decoration_thickness, u.underline_offset), (Some(2.0), Some(6.0)));
+    assert_eq!(small.decoration_thickness, Some(2.0));
+    assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
 }
 
 #[test]
@@ -57,4 +80,23 @@ fn a_font_size_of_zero_is_sent_as_it_is() {
     assert_eq!(text(&p, "gone ").text_style.font_size, 0.0);
     assert_eq!(text(&p, "kept").text_style.font_size, 14.0);
     assert_eq!(tagged(&p, "div").strut.as_ref().map(|s| s.font_size), Some(0.0));
+}
+
+/// A text of size 0 keeps the line height it was given as a length (Chromium 152: the line is 30 high), stored as it is;
+/// a number of it is nothing.
+#[test]
+fn a_length_is_the_line_height_of_a_text_of_size_zero_too() {
+    for (css, expected) in [("line-height: 30px", 30.0), ("line-height: 2", 2.0)] {
+        let p = page(&format!("p {{ font-size: 0; {css} }}"), "<p>small</p>");
+        assert_eq!(text(&p, "small").text_style.line_height, expected, "{css}");
+    }
+}
+
+/// The outermost element edited is a line high when it is empty: not the ones in it, nor one that says it is not.
+#[test]
+fn an_editing_host_is_marked_and_what_is_in_it_is_not() {
+    use lilyframe_compiler::ui::UiMarginTrim;
+    let p = page("", "<p contenteditable></p><ul contenteditable=true><li contenteditable></li></ul><h1 contenteditable=false></h1><h2 contenteditable=PlainText-Only></h2><h3 contenteditable=x></h3>");
+    let marked = |tag: &str| tagged(&p, tag).style.margin_trim.has(UiMarginTrim::LineIfEmpty);
+    assert_eq!(["p", "ul", "li", "h1", "h2", "h3"].map(marked), [true, true, false, false, true, false]);
 }

@@ -106,13 +106,13 @@
     'column-fill column-gap column-rule column-rule-color column-rule-style column-rule-width column-span column-width columns contain ' +
     'contain-intrinsic-block-size contain-intrinsic-height contain-intrinsic-inline-size contain-intrinsic-size contain-intrinsic-width ' +
     'container container-name container-type content content-visibility counter-increment counter-reset counter-set cursor cx cy d ' +
-    'direction display dominant-baseline empty-cells fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow ' +
+    'direction display dominant-baseline empty-cells field-sizing fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow ' +
     'flex-grow flex-shrink flex-wrap float flood-color flood-opacity font font-family font-feature-settings font-kerning ' +
     'font-optical-sizing font-palette font-size font-size-adjust font-stretch font-style font-synthesis font-variant ' +
     'font-variant-alternates font-variant-caps font-variant-east-asian font-variant-ligatures font-variant-numeric ' +
     'font-variation-settings font-weight forced-color-adjust gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows ' +
     'grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start grid-template grid-template-areas ' +
-    'grid-template-columns grid-template-rows height hyphenate-character hyphens image-orientation image-rendering inline-size inset ' +
+    'grid-template-columns grid-template-rows height hyphenate-character hyphenate-limit-chars hyphens image-orientation image-rendering inline-size inset ' +
     'inset-block inset-block-end inset-block-start inset-inline inset-inline-end inset-inline-start isolation justify-content ' +
     'justify-items justify-self left letter-spacing lighting-color line-break line-clamp line-height list-style list-style-image ' +
     'list-style-position list-style-type margin margin-block margin-block-end margin-block-start margin-bottom margin-inline ' +
@@ -144,6 +144,44 @@
   const CSS_KNOWN = new Set(CSS_PROPERTIES);
   const camel = (p) => p.replace(/^-webkit-/, 'webkit-').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const dashed = (p) => (p.startsWith('--') ? p : p.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()).replace(/^webkit-/, '-webkit-'));
+
+  // Whether a browser throws a value away (css.refused: the host's compiler, from Chromium's own answers): the element
+  // keeps what it had, `style.left = 'NaNpx'` changes nothing. The numbers of an animated value change at each frame, not
+  // its shape: an answer is kept by the shape, a number standing for all of its kind (0, whole, to one, past one). A host
+  // that does not answer: the value is kept, as before.
+  const VALUES_REFUSED = new Map();
+  const NUMBERS = /(?<![\w#.\\]|[\w\\]-)(?:\d+\.?\d*|\.\d+)/g;
+  const numberShape = (n) => { const v = Number(n); return v === 0 ? '0' : !n.includes('.') ? '1' : v <= 1 ? '.5' : '1.5'; };
+  function refusedValue(name, value) {
+    if (value.length > 256 || (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45)) return false;
+    // (A page in quirks mode writes lengths without a unit, and colours without their #.)
+    if (N.quirks(mainDocument) === 1 && /(?:^|\s)[-+.]?[\da-f][\da-f.]*(?:$|\s)/i.test(value)) return false;
+    const key = name + '\n' + value.replace(NUMBERS, numberShape);
+    let refused = VALUES_REFUSED.get(key);
+    if (refused === undefined) {
+      refused = hostCall('css.refused', key) === 'true';
+      if (VALUES_REFUSED.size >= 4096) VALUES_REFUSED.clear();
+      VALUES_REFUSED.set(key, refused);
+    }
+    return refused;
+  }
+
+  // A value whose end leaves a bracket or a string open has it closed, as the end of a text closes it: written in the style
+  // attribute as it is, it would take the declarations after it.
+  function endedValue(value) {
+    let open = '', quote = 0;
+    for (let i = 0; i < value.length; i++) {
+      const c = value.charCodeAt(i);
+      if (c === 92) i++;
+      else if (quote) { if (c === quote) quote = 0; }
+      else if (c === 34 || c === 39) quote = c;
+      else if (c === 40) open = ')' + open;
+      else if (c === 91) open = ']' + open;
+      else if (c === 123) open = '}' + open;
+      else if (open && (c === 41 || c === 93 || c === 125)) open = open.slice(1);
+    }
+    return quote || open ? value + (quote ? String.fromCharCode(quote) : '') + open : value;
+  }
 
   // Declarations of a style attribute: [[name, value, important]], tolerant to errors like CSS's parser.
   function parseDeclarations(text) {
@@ -179,6 +217,8 @@
       }
       if (value === '' && !name.startsWith('--')) continue;
       if (!name.startsWith('--') && !CSS_KNOWN.has(name) && !/^-(webkit|moz|ms|o)-/.test(name)) continue;
+      value = endedValue(value);
+      if (refusedValue(name, value)) continue;
       const k = out.findIndex((d) => d[0] === name);
       if (k >= 0) out.splice(k, 1);
       out.push([name, value, important]);
@@ -225,8 +265,10 @@
       if (value === '') return void this.removeProperty(property);
       priority = String(priority);
       if (priority !== '' && priority.toLowerCase() !== 'important') return;
-      const norm = normalizeValue(name, value);
+      let norm = normalizeValue(name, value);
       if (norm === null) return;
+      norm = endedValue(norm);
+      if (refusedValue(name, norm)) return;
       const imp = priority !== '';
       const decls = declarations(this);
       let k = -1;
@@ -264,7 +306,7 @@
   // What a browser keeps of a value set by script: numbers alone are only for unitless properties.
   const UNITLESS = new Set(['opacity', 'z-index', 'flex', 'flex-grow', 'flex-shrink', 'order', 'line-height', 'font-weight', 'zoom',
     'orphans', 'widows', 'column-count', 'fill-opacity', 'stroke-opacity', 'stop-opacity', 'flood-opacity', 'stroke-miterlimit',
-    'animation-iteration-count', 'tab-size', 'scale', 'line-clamp', '-webkit-line-clamp', 'grid-row', 'grid-column', 'grid-row-start',
+    'animation-iteration-count', 'tab-size', 'hyphenate-limit-chars', 'scale', 'line-clamp', '-webkit-line-clamp', 'grid-row', 'grid-column', 'grid-row-start',
     'grid-row-end', 'grid-column-start', 'grid-column-end', 'grid-area', 'math-depth', 'shape-image-threshold', 'aspect-ratio']);
   // (Bound now: a page replacing String.prototype.isWellFormed later changes nothing here.)
   const wellFormed = typeof String.prototype.isWellFormed === 'function'
@@ -923,7 +965,15 @@
   // by Enter, it has its change event, as Blink's DispatchFormControlChangeEvent: not when its value is again what it
   // was, whoever set it.
   let typing = null;
+  // The slider the user moves and its value before (09-host.js's slide), told the same way.
+  let slid = null;
+  function commitSlid() {
+    const { id, from } = slid;
+    slid = null;
+    if (inputValue(id) !== from) fireSimple(id, 'change', { bubbles: true });
+  }
   function commitTyped(id) {
+    if (slid && slid.id === id) commitSlid();
     if (!typing || typing.id !== id) return;
     const { from } = typing;
     typing = null;
@@ -973,17 +1023,51 @@
     if (type === 'file') return 'filename';
     return 'value';
   }
-  function sanitize(type, v) {
+  // A slider's numbers (input type=range): the rules of the compiler's slider.rs, as Blink's StepRange has them. Its
+  // range, its step (0: any value), where its steps start from (its least value, else the value it was given), and the
+  // most decimals its values have.
+  const numberOf = (text) => (text !== null && /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?$/i.test(text) && Number.isFinite(+text) ? +text + 0 : null);
+  const decimalsOf = (n) => { const [m, e] = String(n).split('e'); return Math.max(0, (m.split('.')[1] ?? '').length - (e | 0)); };
+  function sliderOf(id, read = (name) => getA(id, name)) {
+    const least = numberOf(read('min')), min = least ?? 0, asked = read('step'), given = numberOf(asked);
+    const step = asked !== null && asciiLower(asked) === 'any' ? 0 : given > 0 ? given : 1;
+    const base = least ?? numberOf(read('value')) ?? 0;
+    return { min, max: Math.max(min, numberOf(read('max')) ?? 100), step, base, decimals: Math.min(100, Math.max(decimalsOf(step), decimalsOf(base))) };
+  }
+  // The value nearest to `v` in the range and on the steps; in the range alone when no step falls there.
+  function sliderValue({ min, max, step, base, decimals }, v) {
+    const held = Math.max(min, Math.min(max, v));
+    // (Blink writes a number with 15 digits.)
+    if (!step) return +held.toPrecision(15);
+    // (0.1 three times is 0.3; halfway goes away from the steps' start, whatever the division's last bit says.)
+    const tidy = (n) => +n.toFixed(decimals) + 0;
+    const n = (held - base) / step, far = Math.abs(n);
+    let on = tidy(base + Math.sign(n) * Math.round(far + 1e-12 * Math.max(1, far)) * step);
+    if (on > max) on = tidy(on - step);
+    else if (on < min) on = tidy(on + step);
+    return on < min || on > max ? held : on;
+  }
+  const isSlider = (id) => isHtml(id, 'input') && inputType(id) === 'range';
+  function sliderText(id, text, read) {
+    const s = sliderOf(id, read);
+    return String(sliderValue(s, numberOf(text) ?? s.min + (s.max - s.min) / 2));
+  }
+  // A slider's attribute `local` (its min, max or step) was `old`: the value it had stays, as near as it may, whether a
+  // script gave it or not (Blink's SanitizeValueInResponseToMinOrMaxAttributeChange): one made with a max of 1000 is at
+  // 50, where the page's source would have it at 500.
+  function sliderChanged(id, local, old) {
+    const c = control(id);
+    if (c.dirty) return setInputValue(id, c.value, false);
+    c.kept = sliderText(id, c.kept ?? sliderText(id, getA(id, 'value'), (name) => (name === local ? old : getA(id, name))));
+    hostProperty(id, 'value', c.kept);
+  }
+  function sanitize(type, v, id) {
     switch (type) {
       case 'text': case 'search': case 'tel': case 'password': return v.replace(/[\r\n]/g, '');
       case 'url': return v.replace(/[\r\n]/g, '').trim();
       case 'email': return v.replace(/[\r\n]/g, '').split(',').map((s) => s.trim()).join(',');
       case 'number': return /^-?(\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?$/i.test(v) && Number.isFinite(+v) ? v : '';
-      case 'range': {
-        const min = Number.parseFloat(getA(0, 'min') ?? '0');
-        void min;
-        return /^-?(\d+(?:\.\d*)?|\.\d+)$/.test(v) ? v : '50';
-      }
+      case 'range': return sliderText(id, v);
       case 'color': return /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : '#000000';
       case 'date': return /^\d{4,}-\d\d-\d\d$/.test(v) ? v : '';
       case 'month': return /^\d{4,}-\d\d$/.test(v) ? v : '';
@@ -997,7 +1081,10 @@
     const type = inputType(id);
     const mode = valueMode(type);
     const c = controls.get(id);
-    if (mode === 'value') return c && c.dirty ? c.value : sanitize(type, getA(id, 'value') ?? '');
+    if (mode === 'value') {
+      if (c && type === 'range' && c.dirty) return sliderText(id, c.value);
+      return c && c.dirty ? c.value : sanitize(type, c?.kept ?? getA(id, 'value') ?? '', id);
+    }
     if (mode === 'default') return getA(id, 'value') ?? '';
     if (mode === 'default/on') return getA(id, 'value') ?? 'on';
     return c && c.files && c.files.length ? 'C:\\fakepath\\' + c.files[0].name : '';
@@ -1008,7 +1095,7 @@
     if (mode === 'value') {
       const c = control(id);
       const old = inputValue(id);
-      c.value = sanitize(type, v);
+      c.value = sanitize(type, v, id);
       c.dirty = true;
       if (old !== c.value) c.selection = [c.value.length, c.value.length, 'none'];
       if (!fromUser) hostProperty(id, 'value', c.value);
@@ -1202,6 +1289,8 @@
           const target = idOf(event.target);
           if (target && (target === control || N.contains(control, target))) return;
           if (target && interactiveInside(target, id)) return;
+          // (The focus first: Blink's HTMLLabelElement::DefaultEventHandler.)
+          if (isFocusable(control)) focusElement(control, null, 'press');
           wrap(control).click();
         },
       };
@@ -1569,11 +1658,9 @@
       return null;
     }
     // Another origin's, without 'net': the host's, when it fetches the web for the page (otherOriginImage).
-    let mine;
-    try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
     let origin;
     try { origin = new URL(href).origin; } catch { return null; }
-    if (origin !== mine) return otherOriginImage(href, raw, crossOrigin);
+    if (origin !== ownOrigin()) return otherOriginImage(href, raw, crossOrigin);
     // A file of the site, an app's or a granted folder's: its size as it shows, the host's answer ("[w,h]", "[w,h,1]"
     // for an SVG, "0": no file, or no image).
     const path = sitePath(href);
@@ -1612,7 +1699,8 @@
   // another origin all loaded so: Claude's sign-in challenge drew blank pictures. An img's request is answered later
   // when the host can (otherOriginImageLater: the realm runs meanwhile); this one waits for its answer.
   function otherOriginImage(href, raw, crossOrigin) {
-    return otherOriginRecord(href, raw, crossOrigin, imageFetch(href, otherOriginRequest(crossOrigin)));
+    const fetched = imageFetch(href, { ...otherOriginRequest(crossOrigin), keep: raw });
+    return otherOriginRecord(href, raw, crossOrigin, fetched, fetched ? fetched.kept : undefined);
   }
   function otherOriginRequest(crossOrigin) {
     const credentials = crossOrigin === null ? 'include' : String(crossOrigin).toLowerCase() === 'use-credentials' ? 'include' : 'same-origin';
@@ -1626,26 +1714,33 @@
   // once (imageRecordAt then asks it).
   function otherOriginImageLater(href, raw, crossOrigin, done) {
     if (!/^https?:/i.test(href) || imageResources.has(href)) return false;
-    let mine, origin;
-    try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
+    let origin;
     try { origin = new URL(href).origin; } catch { return false; }
-    if (origin === mine) return false;
-    const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin) };
-    return hostRequestLater(request, (r) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r)))) > 0;
+    if (origin === ownOrigin()) return false;
+    // (`keep`: the host keeps the image's bytes, drawn by the address as written, and tells its size, `kept`: they never
+    // come through the realm. One CORS let through that it does not keep comes as bytes; any other is broken.)
+    const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin), raw: true, keep: raw };
+    return hostRequestLater(request, (r, body, kept) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r, body), kept))) > 0;
   }
-  // otherOriginImage's record of the host's answer (imageFetch's).
-  function otherOriginRecord(href, raw, crossOrigin, fetched) {
+  // otherOriginImage's record of the host's answer (imageFetch's). `kept`: the size of the image it kept, [w, h], and 1
+  // for an SVG.
+  function otherOriginRecord(href, raw, crossOrigin, fetched, kept) {
     const unknown = { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
     if (fetched === undefined) return unknown;
     if (fetched === null) return null;
+    const cors = crossOrigin !== null && fetched.response === 'cors', opaque = fetched.response === 'opaque';
+    if (Array.isArray(kept) && kept.length >= 2) {
+      const w = kept[0], h = kept[1];
+      return rememberImage(kept[2] ? { url: href, kind: 'svg', w, h, held: 0, shown: true, cors, tainted: !cors }
+        : { url: href, kind: 'raster', w, h, from: 'kept', key: href + (opaque ? '\nno-cors' : '\ncors'), held: 0, shown: true, cors, tainted: !cors });
+    }
     const bytes = fetched.source;
-    if (typeof bytes !== 'string' || bytes === '') return unknown;
+    if (!fetched.given && typeof bytes !== 'string' || !bytes.length) return unknown;
     const info = imageInfoOf(bytes);
     const sz = putHostImage(raw, bytes);
-    const cors = crossOrigin !== null && fetched.response === 'cors';
-    if (info && sz) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: raw, held: 0, shown: true, cors });
-    if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: false, cors });
-    if (sz) return rememberImage({ url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true, cors });
+    if (info && sz) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: raw, held: 0, shown: true, cors, tainted: !cors });
+    if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: false, cors, tainted: !cors });
+    if (sz) return rememberImage({ url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true, cors, tainted: !cors });
     return null;
   }
   // A data: URL's payload as N.imageInfo and N.imageDecode take it (base64 as it is, other text as its bytes), or null.
@@ -1655,6 +1750,12 @@
     if (!m[2]) return percentDecodeBytes(m[3]);
     return m[3].includes('%') ? bytesToBinary(percentDecodeBytes(m[3])) : m[3];
   }
+  // The page's own origin: its address's. (Never its base URL's: a page whose <base> named another site had that site's
+  // images as its own, and read them back from a canvas.)
+  function ownOrigin() {
+    const url = documentURL(N.main());
+    try { return new URL(url === 'about:blank' || url === 'about:srcdoc' ? documentBaseURL(N.main()) : url).origin; } catch { return 'null'; }
+  }
   // The host's answer for a file's bytes: { source: its base64 (or its text's bytes), type, response: the answer's type
   // ('basic', 'cors', 'opaque'), url: the address it ended at (after redirects; null when the host does not say) }, null
   // when it has none (an error status; `failed`: the request was refused, CORS's
@@ -1663,7 +1764,8 @@
   function imageFetch(href, request) {
     return imageAnswer(hostJson('fetch', { url: href, method: 'GET', headers: {}, body: null, ...request }));
   }
-  function imageAnswer(r) {
+  // (`body`: its body's bytes, when they came beside it.)
+  function imageAnswer(r, body) {
     if (!r || typeof r !== 'object') return undefined;
     if (r.failed === true) return null;
     const status = r.status ?? 200;
@@ -1671,32 +1773,42 @@
     const headers = r.headers || {};
     let type = '';
     for (const k of Object.keys(headers)) if (k.toLowerCase() === 'content-type') type = String(headers[k]);
-    const source = typeof r.body64 === 'string' ? r.body64 : new TextEncoderImpl().encode(String(r.body ?? ''));
-    return { source, type, response: typeof r.type === 'string' ? r.type : 'basic', url: typeof r.url === 'string' ? r.url : null };
+    const source = body !== undefined ? body : typeof r.body64 === 'string' ? r.body64 : new TextEncoderImpl().encode(String(r.body ?? ''));
+    return { source, given: body !== undefined, type, response: typeof r.type === 'string' ? r.type : 'basic', url: typeof r.url === 'string' ? r.url : null, kept: r.kept };
   }
   // Whether `url` is of the page's origin (an address that is no URL is not).
   function sameOriginAsPage(url) {
-    let mine;
-    try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
-    try { return new URL(url).origin === mine; } catch { return false; }
+    try { return new URL(url).origin === ownOrigin(); } catch { return false; }
   }
   // An image's bytes when a canvas first draws it (src/dom/js/0864-canvas.js), as N.imageDecode takes them; null when
   // they are not to be had (the host let its copy go, or never kept one).
+  // `foreign`: they are another origin's, which CORS did not let the page read, by what the host says of them or by the name
+  // they are asked by (`answered_image_key`: an address, a line's end, whether CORS let them through), never by the
+  // record alone: it goes through the page's Map methods, which may change it.
+  const keptBytes = (key) => {
+    key = '' + key;
+    const at = S.apply(S.indexOf, key, ['\n']), b64 = hostCall('image.bytes', key);
+    return { __proto__: null, bytes: typeof b64 === 'string' && b64 !== '' ? b64 : null, foreign: at >= 0 && S.apply(S.slice, key, [at + 1]) !== 'cors' };
+  };
+  const ownBytes = (bytes) => ({ __proto__: null, bytes, foreign: false });
   function imageBytesOf(rec) {
     switch (rec.from) {
-      case 'bytes': return rec.bytes;
-      case 'data': return dataImageSource(rec.url);
-      case 'kept': { const b64 = hostCall('image.bytes', rec.key); return typeof b64 === 'string' && b64 !== '' ? b64 : null; }
+      case 'bytes': return ownBytes(rec.bytes);
+      case 'data': return ownBytes(dataImageSource(rec.url));
+      case 'kept': return keptBytes(rec.key);
       // (`picture`: an image the page has, its bytes read from the host's copy rather than asked of the network again.
-      // An answer that ended at another origin (a redirect) or came opaque is that origin's image: a canvas it is drawn
-      // into is tainted (`tainted`, 0864-canvas.js's imageSource), as Blink's image of a redirect to another origin.)
+      // Asked as its img was: an answer that came opaque, its address sent on to another origin, is that origin's image,
+      // which the host kept, and a canvas it is drawn into is tainted (`tainted`, 0864-canvas.js's imageSource), as one
+      // that ended there otherwise, or that is not to be had any more.)
       case 'fetch': {
-        const f = imageFetch(rec.url, { picture: true });
-        if (!f) return null;
-        if (f.response === 'opaque' || (f.url !== null && !sameOriginAsPage(f.url))) rec.tainted = true;
-        return f.source;
+        const f = imageFetch(rec.url, { picture: true, ...otherOriginRequest(null) });
+        if (!f) { if (shared.network) rec.tainted = true; return ownBytes(null); }
+        const foreign = f.response === 'opaque' || (f.url !== null && !sameOriginAsPage(f.url));
+        if (foreign) rec.tainted = true;
+        if (f.response === 'opaque') return keptBytes(rec.url + '\nno-cors');
+        return { __proto__: null, bytes: f.source, foreign };
       }
-      default: return null;
+      default: return ownBytes(null);
     }
   }
   // A srcset's candidates, [url, kind, value]: `w` a width, `x` a density (1 without a descriptor).
@@ -1832,15 +1944,33 @@
     if (rec.kind === 'raster' && !imagePixelsOf(rec)) return reject(decodeRefused());
     resolve();
   }
+  // What an img has of its image, let go of.
+  function forgetImage(id) {
+    imageNaturals.delete(id);
+    const before = imageStates.get(id);
+    imageStates.delete(id);
+    if (before) for (const [, reject] of before.waiters) reject(decodeRefused());
+  }
+  const imagesIn = (root) => (isHtml(root, 'img') ? [root, ...N.elements(root, 1, 'img')] : N.elements(root, 1, 'img'));
+  // A subtree (not its shadow trees) that came from another document, or is a copy: its images are asked for in this one,
+  // and let go of in a document without a window (a template's contents), which asks for nothing; the pictures of its
+  // styles and svg images are asked for too. `brings`: which of them it has.
+  function picturesBrought(root, brings) {
+    if (brings & BRINGS_IMG) for (const img of imagesIn(root)) {
+      imageRequests.delete(img); // (one on its way ends with no event)
+      forgetImage(img);
+      updateImageData(img);
+    }
+    if (!(brings & BRINGS_PICTURE) || N.owner(root) !== N.main()) return;
+    if (N.kind(root) === 1) { loadStyleImages(root); loadSvgImage(root); }
+    for (const e of N.query(root, '[style*="url("], image', true)) { loadStyleImages(e); loadSvgImage(e); }
+  }
   function updateImageData(id) {
     const doc = N.owner(id);
     if (doc !== N.main() && !isFrameDocument(doc)) return;
     const src = N.getAttr(id, 'src');
     const srcset = N.getAttr(id, 'srcset');
-    imageNaturals.delete(id);
-    const before = imageStates.get(id);
-    imageStates.delete(id);
-    if (before) for (const [, reject] of before.waiters) reject(decodeRefused());
+    forgetImage(id);
     if (src === null && srcset === null && !pictureOf(id)) return;
     const [chosen, density] = chosenImage(id);
     // (A picture whose sources are none for this window yet, and an img that has nothing itself: no image, no event.)
@@ -2150,6 +2280,8 @@
         return r && { length: r.bytes.length, cut: (from, to) => [r.bytes.subarray(from, to)] };
       },
       hostOf: (id) => (inDocument(id) === mainDocument ? N.hostId(id) : 0),
+      // Whether its document is a page's or a frame's: one without a window (a template's contents, a parser's) loads nothing.
+      windowed: (id) => { const doc = N.owner(id); return doc === N.main() || isFrameDocument(doc); },
       newObjectURL: () => 'blob:' + G.location.origin + '/' + systemUUID(),
       matches: (query) => matchMedia(query).matches,
       bytesOf: (base64) => base64ToBytes(base64),
@@ -2215,6 +2347,12 @@
     if (tag === 'source' ? !(isHtml(e, 'video') || isHtml(e, 'audio')) || N.getAttr(e, 'src') !== null
       : N.getAttr(id, 'src') === null && !childIds(id).some((c) => isHtml(c, 'source'))) return;
     media().inserted(e);
+  }
+  // The media elements of a subtree (not its shadow trees) that changed document.
+  function mediaBrought(root) {
+    if (!mediaApi) return;
+    if (isHtml(root, 'video') || isHtml(root, 'audio')) mediaApi.adopted(root);
+    for (const tag of ['video', 'audio']) for (const e of N.elements(root, 1, tag)) mediaApi.adopted(e);
   }
   const MEDIA_ATTRIBUTES = new Set(['src', 'crossorigin', 'preload', 'autoplay', 'loop']);
   function mediaAttribute(e, local, value) {
@@ -2598,7 +2736,15 @@
         end = end === undefined ? e0 : Number(end) >>> 0;
         setInputValue(this[ID], v.slice(0, start) + text + v.slice(end), false);
       },
-      stepUp(n = 1) { const v = +inputValue(this[ID]) || 0; this.value = String(v + n * (+(getA(this[ID], 'step') ?? 1) || 1)); },
+      stepUp(n = 1) {
+        if (inputType(this[ID]) === 'range') {
+          const s = sliderOf(this[ID]);
+          if (!s.step) throw fail('InvalidStateError', 'This form element does not have an allowed value step.');
+          this.value = String(sliderValue(s, +inputValue(this[ID]) + (n | 0) * s.step));
+          return;
+        }
+        const v = +inputValue(this[ID]) || 0; this.value = String(v + n * (+(getA(this[ID], 'step') ?? 1) || 1));
+      },
       stepDown(n = 1) { this.stepUp(-n); },
       showPicker() {},
     });

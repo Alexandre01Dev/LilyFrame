@@ -3,9 +3,9 @@
 //
 // UNBOUND_ELECTRON_FROGLIGHT, FROG_ENGINE and FROG_JSBRIDGE name them outright. Otherwise, installed as a Frog package
 // (`frog add unbound_electron`), they are the package's own: the folder its froglet.fletproj's `native` lines name for
-// this platform (`native/osx-arm64/`), FrogLight, the engine and the bridge side by side. Otherwise, in a LilyFrame
-// checkout, FrogLight is this repository's release build, the engine FrogEngine-CPP's release build (FrogLight's own
-// search after it), and the bridge V8's when it was built (QuickJS's otherwise), this repository's first, then the main
+// this platform (`native/osx-arm64/`), FrogLight, the engine and the bridge side by side. Otherwise, from a LilyFrame
+// checkout (lilyframe.cjs), FrogLight is that repository's release build, the engine FrogEngine-CPP's release build (FrogLight's own
+// search after it), and the bridge V8's when it was built (QuickJS's otherwise), that repository's first, then the main
 // LilyFrame checkout's.
 
 const fs = require('node:fs');
@@ -13,8 +13,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { makeExecutable } = require('./file-mode.cjs');
+const { lilyframe } = require('./lilyframe.cjs');
 
-const REPO = path.resolve(__dirname, '..', '..', '..');
+const REPO = lilyframe();
 /** unbound-electron's own folder: the package's root once installed (`.frog/packages/unbound_electron`). */
 const PACKAGE = path.resolve(__dirname, '..');
 const MANIFEST = 'froglet.fletproj';

@@ -11,6 +11,8 @@
 // (The compiler's own reader, which sizes a page's pictures; by its file, since the JavaScript bridge has this one so too.)
 #[path = "../../lilyframe-compiler/src/avif.rs"]
 mod avif;
+#[path = "../../lilyframe-compiler/src/exif.rs"]
+mod exif;
 pub const MAX_PIXELS: u64 = 1 << 26;
 /// The longest side an image decoded may have (a canvas's: 32,767 px).
 pub const MAX_SIDE: u32 = 32_767;
@@ -788,93 +790,22 @@ pub fn turned((width, height): (u32, u32), orientation: u8) -> (u32, u32) {
     if (5..=8).contains(&orientation) { (height, width) } else { (width, height) }
 }
 
-/// The EXIF orientation an image carries (1 to 8; 1 when it says none, or says it wrongly), read where Chromium reads
-/// one: a JPEG's first APP1 segment that is Exif (Blink's JPEGImageDecoder), a PNG's eXIf chunk before its pixels
-/// (Skia's PNG codec, whose `getOrigin` Blink's SkiaImageDecoderBase takes). A WebP's, a GIF's, a BMP's and an icon's:
-/// none (Blink's WEBPImageDecoder reads only a WebP's colour profile). From a file's head too: what is past it is 1.
+/// The EXIF orientation an image carries, 1 to 8 (`exif::orientation`); a file's head tells it as the whole file does.
 pub fn orientation(bytes: &[u8]) -> u8 {
-    let exif = match format(bytes) {
-        Some(Format::Jpeg) => jpeg_exif(bytes),
-        Some(Format::Png) => png_exif(bytes),
-        _ => None,
-    };
-    exif.and_then(tiff_orientation).unwrap_or(1)
+    exif::orientation(bytes)
 }
 
-/// A JPEG's first Exif APP1 segment's TIFF data (after its "Exif\0\0"), among the segments before its first scan.
-fn jpeg_exif(d: &[u8]) -> Option<&[u8]> {
-    let mut i = 2;
-    while i + 4 <= d.len() {
-        if d[i] != 0xFF {
-            return None;
-        }
-        let marker = d[i + 1];
-        if marker == 0xFF {
-            i += 1;
-            continue;
-        }
-        // (Markers without a length: a restart, TEM; the scan or the end: no metadata after.)
-        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
-            i += 2;
-            continue;
-        }
-        if marker == 0xDA || marker == 0xD9 {
-            return None;
-        }
-        let length = be16(d, i + 2)? as usize;
-        if length < 2 {
-            return None;
-        }
-        if marker == 0xE1 {
-            let body = d.get(i + 4..i + 2 + length)?;
-            if let Some(tiff) = body.strip_prefix(b"Exif\0\0") {
-                return Some(tiff);
-            }
-        }
-        i += 2 + length;
+/// A decoded picture (`decode`) as it shows with an EXIF `orientation`: two copies of it only while it is turned.
+pub fn as_shown((width, height, rgba): (u32, u32, Vec<u8>), orientation: u8) -> (u32, u32, Vec<u8>) {
+    if orientation == 1 {
+        return (width, height, rgba);
     }
-    None
-}
-
-/// A PNG's eXIf chunk's TIFF data (an "Exif\0\0" before it tolerated), when it comes before the pixels (IDAT).
-fn png_exif(d: &[u8]) -> Option<&[u8]> {
-    let mut i = 8usize;
-    loop {
-        let length = be32(d, i)? as usize;
-        match d.get(i + 4..i + 8)? {
-            b"IDAT" | b"IEND" => return None,
-            b"eXIf" => {
-                let body = d.get(i + 8..(i + 8).checked_add(length)?)?;
-                return Some(body.strip_prefix(b"Exif\0\0").unwrap_or(body));
-            }
-            _ => i = i.checked_add(12)?.checked_add(length)?,
-        }
+    let mut shown = vec![0; rgba.len()];
+    if !orient_into(&rgba, width, height, orientation, &mut shown) {
+        return (width, height, rgba);
     }
-}
-
-/// The Orientation (0x0112) of a TIFF header's first directory: a SHORT, one, 1 to 8; None for anything else.
-fn tiff_orientation(t: &[u8]) -> Option<u8> {
-    let big = match t.get(..4)? {
-        b"MM\0*" => true,
-        b"II*\0" => false,
-        _ => return None,
-    };
-    let r16 = |at: usize| if big { be16(t, at) } else { le16(t, at) };
-    let r32 = |at: usize| if big { be32(t, at) } else { le32(t, at) };
-    let directory = r32(4)? as usize;
-    let count = r16(directory)? as usize;
-    for k in 0..count {
-        let entry = directory.checked_add(2 + 12 * k)?;
-        if r16(entry)? != 0x0112 {
-            continue;
-        }
-        if r16(entry + 2)? != 3 || r32(entry + 4)? != 1 {
-            return None;
-        }
-        let value = r16(entry + 8)?;
-        return (1..=8).contains(&value).then_some(value as u8);
-    }
-    None
+    let (width, height) = turned((width, height), orientation);
+    (width, height, shown)
 }
 
 /// `src`, `width` x `height` RGBA pixels, as they show with an EXIF `orientation`, into `dst` (of the turned size:
@@ -893,19 +824,23 @@ pub fn orient_into(src: &[u8], width: u32, height: u32, orientation: u8, dst: &m
     }
     let (dw, dh) = turned((width, height), orientation);
     let (dw, dh) = (dw as usize, dh as usize);
-    for y in 0..dh {
-        for x in 0..dw {
-            let (sx, sy) = match orientation {
-                2 => (w - 1 - x, y),
-                3 => (w - 1 - x, h - 1 - y),
-                4 => (x, h - 1 - y),
-                5 => (y, x),
-                6 => (y, h - 1 - x),
-                7 => (w - 1 - y, h - 1 - x),
-                _ => (w - 1 - y, x),
-            };
-            let (from, to) = ((sy * w + sx) * 4, (y * dw + x) * 4);
-            dst[to..to + 4].copy_from_slice(&src[from..from + 4]);
+    // By blocks: turned a quarter, a row is a column of the source, whose pixels are a whole row apart.
+    const BLOCK: usize = 32;
+    for (top, left) in (0..dh).step_by(BLOCK).flat_map(|top| (0..dw).step_by(BLOCK).map(move |left| (top, left))) {
+        for y in top..(top + BLOCK).min(dh) {
+            for x in left..(left + BLOCK).min(dw) {
+                let (sx, sy) = match orientation {
+                    2 => (w - 1 - x, y),
+                    3 => (w - 1 - x, h - 1 - y),
+                    4 => (x, h - 1 - y),
+                    5 => (y, x),
+                    6 => (y, h - 1 - x),
+                    7 => (w - 1 - y, h - 1 - x),
+                    _ => (w - 1 - y, x),
+                };
+                let (from, to) = ((sy * w + sx) * 4, (y * dw + x) * 4);
+                dst[to..to + 4].copy_from_slice(&src[from..from + 4]);
+            }
         }
     }
     true
@@ -1964,7 +1899,11 @@ mod tests {
         // Its pixels are decoded as they are: the orientation is the canvas's to apply (orient_into).
         if cfg!(any(windows, target_os = "macos")) {
             let d = png_with_chunk(&plain, 33, b"eXIf", &tiff_orienting(6, true));
-            assert_eq!(decode(&d).map(|(w, h, _)| (w, h)), Some((2, 1)));
+            let (w, h, pixels) = decode(&d).unwrap();
+            assert_eq!((w, h), (2, 1));
+            // As a page shows it (`as_shown`): one over the other, the first on top.
+            assert_ne!(pixels[..4], pixels[4..], "two pixels to tell apart");
+            assert_eq!(as_shown((w, h, pixels.clone()), orientation(&d)), (1, 2, pixels));
         }
     }
 

@@ -477,7 +477,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 51u
+#define LF_UI_DOCUMENT_ABI_VERSION 52u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -620,6 +620,21 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Mode 3.5, 3.6). With an auto height, its border box is at least its containing block's height (the html element's: the
  * room it fills itself when its own height is auto) less its margins as they collapse. */
 #define LF_UI_MARGIN_FILLS (1u << 4)
+/* Beside them, additive in ABI 52: a block of auto height in a quirks-mode document, through which the percentage heights
+ * of what it holds go up to its containing block's (Quirks Mode 3.4). */
+#define LF_UI_MARGIN_PASSES (1u << 5)
+/* And a table cell of such a document: its height counts its padding and its borders (Quirks Mode 3.8). */
+#define LF_UI_MARGIN_WHOLE_HEIGHT (1u << 6)
+/* And an editing host (contenteditable) of auto height: at least one of its lines high when nothing in flow is in it. */
+#define LF_UI_MARGIN_LINE_IF_EMPTY (1u << 7)
+/* The same word's CSS text-box-trim and text-box-edge (document ABI 52). TRIM_*: the block's first line starts, its last
+ * one ends, at the edge the block that has the line says; _CAP and _EX: over its text the font's cap height (lf_ui_font_metrics)
+ * or x-height, not its ascent; _ALPHABETIC: under it the baseline, not its descent. */
+#define LF_UI_TEXT_BOX_TRIM_START (1u << 8)
+#define LF_UI_TEXT_BOX_TRIM_END (1u << 9)
+#define LF_UI_TEXT_BOX_CAP (1u << 10)
+#define LF_UI_TEXT_BOX_EX (1u << 11)
+#define LF_UI_TEXT_BOX_ALPHABETIC (1u << 12)
 
 /* lf_ui_style.focus. */
 #define LF_UI_FOCUS_NONE 0u                 /* takes no focus; tab_index 0 */
@@ -732,15 +747,22 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_WRAP_WRAP 1u
 #define LF_UI_WRAP_WRAP_REVERSE 2u
 #define LF_UI_WRAP_BALANCE 3u      /* flex-wrap: balance (ABI 33) */
+#define LF_UI_WRAP_BALANCE_REVERSE 4u /* flex-wrap: wrap-reverse balance (additive in ABI 52) */
 /* Lot 48. LF_UI_ALIGN_SAFE, or-ed into align_items, align_self, align_content and justify_content: CSS safe (a box or
  * a content that overflows is aligned to the start). LF_UI_JUSTIFY_BASELINE / _LAST_BASELINE for justify_content and
  * LF_UI_ALIGN_CONTENT_BASELINE / _LAST_BASELINE for align_content: CSS baseline and last baseline content alignment.
  * wrap's bits 16 to 31 are flex-line-count (0 as 1; bits 8 to 15 are zero). All decoded and kept: the layouts read
  * the fallback alignments (start, end) and no line count until theirs land. */
 #define LF_UI_ALIGN_SAFE 0x100u
-/* Lot 48. float_side above its low byte: CSS initial-letter on an inline-level box (a ::first-letter's), its size in
- * 64ths of a line in bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines
- * of the size, raise is 1). With LF_UI_FLOAT_NONE only. Decoded and kept: no layout reads it yet. */
+/* CSS unsafe, written, or-ed into align_self and justify_self (document ABI 52): an absolute box that overflows between
+ * its insets stays where it is aligned, instead of being moved back into its containing block. */
+#define LF_UI_ALIGN_UNSAFE 0x200u
+/* Lot 48. float_side above its low byte: CSS initial-letter on a ::first-letter's box, its size in 64ths of a line in
+ * bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines of the size, raise is
+ * 1). Laid out from document ABI 52 on, on a float before the first line of a block: the box goes below the initial
+ * letters before it, indented by the block's text-indent in the place of the line, and the line starts as many lines
+ * lower as the size, rounded up, is more than the sink. The host gives the letter its font size, and as its top margin
+ * how far below the block's first line it is. */
 #define LF_UI_INITIAL_LETTER_SIZE_SHIFT 8u
 #define LF_UI_INITIAL_LETTER_SINK_SHIFT 24u
 #define LF_UI_JUSTIFY_BASELINE 7u
@@ -786,6 +808,26 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CONTAIN_INLINE_SIZE (1u << 0)
 #define LF_UI_CONTAIN_BLOCK_SIZE (1u << 1)
 #define LF_UI_CONTAIN_SIZE 3u
+/* Document ABI 52: a static box that is the containing block of the absolute boxes in it, of the fixed ones too, for a
+ * reason the core does not see (a filter, will-change: transform, layout containment...); one with no baseline (contain:
+ * layout). */
+#define LF_UI_CONTAIN_HOLDS_ABSOLUTES (1u << 2)
+#define LF_UI_CONTAIN_HOLDS_FIXED (1u << 3)
+#define LF_UI_CONTAIN_NO_BASELINE (1u << 4)
+/* An atomic inline that is a ruby column (document ABI 52): its negative block margins are how far its annotations reach
+ * over and under its line, which goes down where they need more room than there is above it. Its inset, which places nothing
+ * else, tells its line where to put its annotation, on one baseline with the others of the line: left, how far its base's
+ * texts reach past the baseline on the annotation's side (auto: no text); right and top, how much of the annotation is
+ * between its baseline and the base, and past it; bottom, from its baseline to its box's edge that faces the base. Its
+ * basis: how far its base's texts reach on the other side (auto: as its strut's em). */
+#define LF_UI_CONTAIN_RUBY_COLUMN (1u << 5)
+/* Document ABI 52, no containment: a node of display none that its block's first line takes in place of the one before
+ * it, a text (or the box around its runs) or a break, as CSS ::first-line changes them; with no content and first in its
+ * box, what the box itself is on that line (its font, its colours, an inline box's edges). */
+#define LF_UI_CONTAIN_FIRST_LINE (1u << 6)
+/* Document ABI 52, no containment: an atomic inline that is a list item's marker; the white space after it collapses as
+ * at the line's start. */
+#define LF_UI_CONTAIN_SPACED (1u << 7)
 /* Not CSS contain (document ABI 49): a compressible form control's percentage width (see above). */
 #define LF_UI_CONTAIN_COMPRESSIBLE (1u << 8)
 /* Nor this one (document ABI 51, added to it): an anonymous block a compiler puts around a box's content; percentage
@@ -831,6 +873,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_LENGTH_MIN 8u             /* min(a + %, b) */
 #define LF_UI_LENGTH_MAX 9u             /* max(a + %, b) */
 #define LF_UI_LENGTH_CLAMP 10u          /* clamp(a, %, b) */
+/* ABI 52, sizes and their limits only: calc-size() of a size keyword. The unit is LF_UI_LENGTH_SIZE, or-ed with
+ * the keyword (bits 8 to 11: 0 auto, 1 min-content, 2 max-content, 3 fit-content, 4 stretch) and with a bound
+ * (bits 12 to 15: 0 none, 1 min(), 2 max()); value's 64 bits are two floats, times in the low half and px in the
+ * high one, reserved is a third, p. Of the size the keyword gives: size * times + px + p %, min(size * times + px,
+ * p px) or max(size * times + px, p px), never below 0. */
+#define LF_UI_LENGTH_SIZE 11u
 #define LF_UI_CONTENT_NONE 0u           /* laid out by its style */
 #define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
 #define LF_UI_CONTENT_TEXT 2u           /* a text leaf: font, text range and text style; content zero */
@@ -846,7 +894,16 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_TEXT_ALIGN_END 1u
 #define LF_UI_TEXT_ALIGN_CENTER 2u
 #define LF_UI_TEXT_ALIGN_JUSTIFY 3u     /* every line but the last fills the width at its spaces */
-/* text_align's bits 8 to 11 are CSS text-align-last (its low byte is text-align; every other bit is zero):
+/* text_align's bits 12 to 15 are CSS text-justify, or how a ruby column's lines share their room (ruby-align): where a
+ * justified line is stretched, between the characters the shares fall at. Paint only, as text_align. */
+#define LF_UI_TEXT_JUSTIFY_SHIFT 12u
+#define LF_UI_TEXT_JUSTIFY_AUTO 0u       /* at the spaces, before and after each character of Chinese or Japanese */
+#define LF_UI_TEXT_JUSTIFY_NONE 1u       /* nowhere: at the start */
+#define LF_UI_TEXT_JUSTIFY_INTER_WORD 2u
+#define LF_UI_TEXT_JUSTIFY_INTER_CHARACTER 3u
+#define LF_UI_TEXT_JUSTIFY_RUBY_BETWEEN 4u /* as auto on any line, aligned as text-align says when it has no share */
+#define LF_UI_TEXT_JUSTIFY_RUBY_AROUND 5u  /* the same, half a share more at each end */
+/* text_align's bits 8 to 11 are CSS text-align-last (its low byte is text-align; its bits past 15 are zero):
  * where a block's last line goes, and each line a forced break ends. Paint only, as text_align. */
 #define LF_UI_TEXT_ALIGN_LAST_SHIFT 8u
 #define LF_UI_TEXT_ALIGN_LAST_AUTO 0u    /* as text-align, but a justified block's last line at the start */
@@ -899,7 +956,7 @@ typedef struct lf_ui_node_ref {
  * the px part in value, the percentage part's float bits in reserved. */
 typedef struct lf_ui_length {
     uint32_t unit;          /* offset 0: LF_UI_LENGTH_* */
-    uint32_t reserved;      /* offset 4: zero, but the percentage's float bits for LF_UI_LENGTH_CALC to _CLAMP */
+    uint32_t reserved;      /* offset 4: zero, but the percentage's float bits for LF_UI_LENGTH_CALC to _SIZE */
     double value;           /* offset 8 */
 } lf_ui_length;             /* size 16 */
 
@@ -1088,11 +1145,16 @@ typedef struct lf_ui_style {
 } lf_ui_style;                  /* size 976 */
 
 /* lf_ui_style.baseline_flags (document ABI 45): IGNORES_OVERFLOW, or-ed with one edge (bits 1 and 2;
- * both set is malformed). */
+ * both set is malformed) and, document ABI 52, one source (bits 3 and 4; both set is malformed): CSS
+ * baseline-source, which of the box's baselines is on its line, whatever its overflow. AUTO: an inline-block's
+ * last, any other box's first. A button laid out as an inline flex container takes LAST. */
 #define LF_UI_BASELINE_IGNORES_OVERFLOW 1u
 #define LF_UI_BASELINE_EDGE_MARGIN 0u
 #define LF_UI_BASELINE_EDGE_BORDER 2u
 #define LF_UI_BASELINE_EDGE_CONTENT 4u
+#define LF_UI_BASELINE_SOURCE_AUTO 0u
+#define LF_UI_BASELINE_SOURCE_FIRST 8u
+#define LF_UI_BASELINE_SOURCE_LAST 16u
 
 /* CSS font-kerning (document ABI 39): the font's kerning pairs apply but with NONE. */
 #define LF_UI_FONT_KERNING_AUTO 0u
@@ -1110,10 +1172,22 @@ typedef struct lf_ui_style {
 #define LF_UI_TEXT_FLAGS_UNICODE_BIDI_BIDI_OVERRIDE 48u
 #define LF_UI_TEXT_FLAGS_UNICODE_BIDI_ISOLATE_OVERRIDE 64u
 #define LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT 80u
+/* plaintext on a block container whose text-align is left or right: its lines stay on that side whatever the
+ * direction of their paragraph (with PLAINTEXT, text-align: start and end follow it). */
+#define LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT_ALIGNED 96u
 /* Document ABI 50: text-orientation (inherited) in bits 16 and 17, text-combine-upright: all in bit 18. Decoded and kept. */
+/* text-autospace: normal: an eighth of an em between an ideograph and a letter or a digit of another script, after the
+ * first of the two, none where a line breaks between them. */
+#define LF_UI_TEXT_FLAGS_AUTOSPACE (1u << 7)
+/* A strut's, additive in ABI 52: the box gives its lines nothing of its own font's line box where they hold none of its
+ * text (Quirks Mode 3.1, the line height calculation quirk). */
+#define LF_UI_TEXT_FLAGS_HOLLOW (1u << 8)
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_MIXED 0u
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_UPRIGHT (1u << 16)
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_SIDEWAYS (2u << 16)
+/* `mixed` on a vertical line, its ideographs, kana and their punctuation upright (LF_UI_GLYPH_UPRIGHT); with _MIXED every
+ * character lies on its side. Neither this nor _UPRIGHT is for a text on a horizontal line. */
+#define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_MIXED_UPRIGHT (3u << 16)
 #define LF_UI_TEXT_FLAGS_TEXT_COMBINE_UPRIGHT_ALL (1u << 18)
 /* text-wrap-style (inherited) in bits 19 and 20, read on a block container: balance or pretty. 3 is malformed. */
 #define LF_UI_TEXT_FLAGS_WRAP_BALANCE (1u << 19)
@@ -1146,6 +1220,19 @@ typedef struct lf_ui_style {
  * table): axis height. ROW, BAR: none. A BAR child (a fraction's bar, a radical's overbar) and a SURD
  * child (a radical's sign) are sized and placed by their parent. */
 #define LF_UI_EXTRA_MATH 1u
+/* ABI 52: a float's shape-outside, its shape_offset and shape_length: only with LF_UI_FIELD_DISPLAY, a display set
+ * without it having none. */
+#define LF_UI_EXTRA_SHAPE 4u
+/* ABI 52: what the node is to depth (CSS Transforms 2), its depth_offset and depth_length (empty: a flat box): numbers
+ * apart by one space, finite. First flags: 1 it keeps the depth of the boxes in it (transform-style: preserve-3d as used),
+ * 2 it shows nothing of itself seen from behind (backface-visibility: hidden), 4 it has a perspective, 8 no element made
+ * it (1 and 4 of the box it is in reach the boxes in it). With 4, the perspective's length (from 0, taken as 1 below it)
+ * and its origin: points and a fraction of the border box's width, then points and a fraction of its height. Then its
+ * transformation when it leaves the box's plane, 22 numbers for each map of a product (at most 256), the last applied
+ * first: sixteen of a 4 by 4 map of points about the border box's corner, row by row, and what each unit of the border
+ * box's width, then of its height, adds to its translation (x, y, z). The style's transform then says where the box lies
+ * alone: that map, flattened. */
+#define LF_UI_EXTRA_DEPTH 8u
 #define LF_UI_EXTRA_MULTICOL 2u      /* ABI 44: the operation's lf_ui_multicol */
 #define LF_UI_MATH_ROW 1u
 #define LF_UI_MATH_TOKEN 2u
@@ -1192,6 +1279,8 @@ typedef struct lf_ui_math {
 /* A child's break-before and break-after: avoid or avoid-column (document ABI 50). Decoded and kept. */
 #define LF_UI_MULTICOL_AVOID_BREAK_BEFORE (1u << 7)
 #define LF_UI_MULTICOL_AVOID_BREAK_AFTER (1u << 8)
+/* A box's box-decoration-break: clone: each of its fragments has its block-start and block-end border and padding. */
+#define LF_UI_MULTICOL_DECORATION_CLONE (1u << 9)
 #define LF_UI_MULTICOL_MAX_COUNT 65535u
 #define LF_UI_RULE_NONE 0u
 #define LF_UI_RULE_HIDDEN 1u
@@ -1224,7 +1313,11 @@ typedef struct lf_ui_op {
     uint32_t extras;        /* offset 1060: LF_UI_EXTRA_* (document ABI 42), zero for MOVE and REMOVE */
     lf_ui_math math;        /* offset 1064: with LF_UI_EXTRA_MATH, else zero */
     lf_ui_multicol multicol; /* offset 1128: with LF_UI_EXTRA_MULTICOL, else zero (document ABI 44) */
-} lf_ui_op;                 /* size 1168 (document ABI 50: lf_ui_multicol 40 bytes) */
+    uint32_t shape_offset;  /* offset 1168: with LF_UI_EXTRA_SHAPE, in the batch's text, else zero (document ABI 52) */
+    uint32_t shape_length;  /* offset 1172 */
+    uint32_t depth_offset;  /* offset 1176: with LF_UI_EXTRA_DEPTH, in the batch's text, else zero (document ABI 52) */
+    uint32_t depth_length;  /* offset 1180 */
+} lf_ui_op;                 /* size 1184 (document ABI 52: a shape and a depth; 1168 before) */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {
@@ -1684,7 +1777,7 @@ void lf_ui_document_destroy(lf_ui_document *document);
  */
 /* Text ABI 3 (document ABI 50): lf_ui_font_metrics grows to 48 bytes, x_height at 40 (the lowercase x's height above the
  * baseline at pixel_size, >= 0; 0 when the host does not know it). Text ABI 2 is refused (document ABI 50). */
-#define LF_UI_TEXT_ABI_VERSION 3u
+#define LF_UI_TEXT_ABI_VERSION 4u
 #define LF_UI_MAX_KERN_PAIRS (1u << 22)
 #define LF_UI_INVALID_FONT 32u          /* a metric, glyph or kerning pair out of range, unsorted glyphs or pairs, nonzero reserved */
 #define LF_UI_INVALID_TEXT 33u          /* the text is not well-formed UTF-8 */
@@ -1702,6 +1795,7 @@ typedef struct lf_ui_font_metrics {
     double line_gap;        /* offset 24: >= 0 */
     double missing_advance; /* offset 32: >= 0, for a character with no glyph (0: FrogEngine skips it) */
     double x_height;        /* offset 40: >= 0, the lowercase x's height (text ABI 3; 0: unknown) */
+    double cap_height;      /* offset 48: >= 0, the capitals' height (text ABI 4, 56 bytes; 0: unknown) */
 } lf_ui_font_metrics;       /* size 48 */
 
 typedef struct lf_ui_glyph_advance {
@@ -1737,6 +1831,33 @@ uint32_t lf_ui_text_font_create_kerned(uint32_t abi_version, const lf_ui_font_me
                                        const lf_ui_glyph_advance *glyphs, uint32_t glyph_count,
                                        const lf_ui_kern_pair *pairs, uint32_t pair_count,
                                        lf_ui_text_font **out_font);
+
+/* What a font has beside its metrics and glyphs. over, under: the height of the marks over and under the text set in it
+ * (CSS text-emphasis) at pixel_size, >= 0. They are annotations, as a ruby's: they sit on the text's em box, outside a ruby
+ * annotation on the same side; the font's ascent and descent and the line's box stay what they are, and a line goes down by
+ * what its annotations need more than the room over it. em_ascent: how much of an em is over the baseline at pixel_size,
+ * 0 to pixel_size (0: unknown, the em is then parted as the ascent and the descent). flags: LF_UI_FONT_*. upright: how far a
+ * character that stands upright takes a vertical line on at pixel_size, >= 0 (0: unknown, as far as it is wide). */
+typedef struct lf_ui_font_traits {
+    double over;            /* offset 0 */
+    double under;           /* offset 8 */
+    double em_ascent;       /* offset 16 */
+    uint32_t flags;         /* offset 24 */
+    uint32_t reserved;      /* offset 28: zero */
+    double upright;         /* offset 32 */
+} lf_ui_font_traits;        /* size 40 */
+
+/* Half of a pair's adjustment is in each of its two glyphs' advances (a kern or kerx table's pairs), not all of it in the
+ * first one's. Kept with the font; the layout does not read it yet. */
+#define LF_UI_FONT_SPLIT_KERNING 1u
+
+/* As lf_ui_text_font_create_kerned (which has every trait at zero), with the font's traits (added to text ABI 3). A number
+ * not finite or negative, a height over the layout's maximum, em_ascent over pixel_size, an unknown flag, reserved not zero:
+ * LF_UI_INVALID_FONT. */
+uint32_t lf_ui_text_font_create_with(uint32_t abi_version, const lf_ui_font_metrics *metrics,
+                                     const lf_ui_glyph_advance *glyphs, uint32_t glyph_count,
+                                     const lf_ui_kern_pair *pairs, uint32_t pair_count,
+                                     const lf_ui_font_traits *traits, lf_ui_text_font **out_font);
 
 /* Destroy each font exactly once, after its last use and before unloading the module; NULL is a no-op. */
 void lf_ui_text_font_destroy(lf_ui_text_font *font);
@@ -1790,6 +1911,17 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
 #define LF_UI_PAINT_PUSH_CLIP 5u
 #define LF_UI_PAINT_POP_CLIP 6u
 #define LF_UI_PAINT_PUSH_TRANSFORM 7u  /* ABI 37: a b c d in radii, e f in rect.x, rect.y */
+/* The flags of a LF_UI_PAINT_PUSH_TRANSFORM (document ABI 52); none for the matrix above. A plane seen in depth: the
+ * commands up to its POP_TRANSFORM are of points (x, y), as laid out; with u = x - rect.width, v = y - rect.height,
+ *   X = a u + c v + e, Y = b u + d v + f (a b c d in radii, e f in rect.x, rect.y, as a matrix's),
+ *   W = border.left u + border.top v + border.right,
+ *   Z = radii_y.top_left u + radii_y.top_right v + radii_y.bottom_right,
+ * the point is drawn at (X / W, Y / W) where W > 0 and nowhere else, and of two points drawn at one place the one with the
+ * greater Z / W is the nearer. INSIDE: in the 3D rendering context of the plane it comes in; its map already holds those of
+ * the planes around it up to the context's first one (without INSIDE), and applies in place of theirs. The planes of a
+ * context come in paint order, to be drawn from the farthest to the nearest, each with its own commands only. */
+#define LF_UI_PAINT_PLANE 1u
+#define LF_UI_PAINT_PLANE_INSIDE 2u
 #define LF_UI_PAINT_POP_TRANSFORM 8u
 #define LF_UI_PAINT_OUTLINE 9u         /* ABI 43: a node's outline, rect its border box */
 #define LF_UI_PAINT_COLUMN_RULE 10u    /* ABI 44: rect the rule, rgba, content its LF_UI_RULE_* style */
@@ -1834,14 +1966,19 @@ typedef struct lf_ui_paint_command {
     uint32_t glyph_count;       /* offset 88: TEXT */
     float font_size;            /* offset 92: TEXT */
     float baseline;             /* offset 96: TEXT: absolute y */
-    uint32_t reserved;          /* offset 100: zero */
+    uint32_t flags;             /* offset 100: PUSH_TRANSFORM: LF_UI_PAINT_PLANE* (ABI 52), else zero */
     lf_ui_paint_corners radii_y; /* offset 104: FILL, BORDER, PUSH_CLIP: the vertical radii (ABI 45) */
 } lf_ui_paint_command;          /* size 120 */
 
 typedef struct lf_ui_paint_glyph {
-    uint32_t codepoint;     /* offset 0: a Unicode scalar value */
+    uint32_t codepoint;     /* offset 0: a Unicode scalar value, with LF_UI_GLYPH_UPRIGHT or not */
     float x;                /* offset 4: absolute x of its origin; y is its line's baseline */
 } lf_ui_paint_glyph;        /* size 8 */
+
+/* It stands upright on a vertical line, in a TEXT whose matrix lays its text on its side: x is where its cell starts along
+ * the line, and it is centred across it. Only where a text asks for it (LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_UPRIGHT and
+ * _MIXED_UPRIGHT). */
+#define LF_UI_GLYPH_UPRIGHT (1u << 31)
 
 typedef struct lf_ui_paint_info {
     uint64_t document_revision;  /* offset 0 */
@@ -1893,6 +2030,39 @@ uint32_t lf_ui_document_hold_layout(lf_ui_document *document, uint32_t held);
  * host that reads the boxes and the paint. With none, lf_ui_document_apply takes no command buffer (NULL, 0) and
  * counts no command; the scene's revision, the boxes and the paint are what they are with them. */
 uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
+
+/*
+ * Anchor positioning (CSS Anchor Positioning 1; document ABI 52, no member changes). A node's anchor record: the
+ * names it is an anchor by and how its anchors place it, read by the layout where its containing block lays out
+ * an absolute box: each rule an inset (from the containing block's padding box), a size (the anchor's border
+ * box's) or an axis in which the box is centered on its anchor (anchor-center: its inset-modified containing block
+ * with an auto inset 0, its margin box centered on the anchor's point then kept inside that block when it fits there,
+ * else inside the containing block when it fits there, else at its start; unsafe not moved back, safe only off the
+ * start), the anchor the last box by that name in tree order laid out in that containing block; with fallbacks,
+ * the first of its rules and of their flips that keeps its margin box in its inset-modified containing block.
+ * Little-endian entries, each a tag then its fields:
+ *   1 names: a count (1..LF_UI_MAX_ANCHOR_NAMES), then each name (uint32, not 0);
+ *   2 the default anchor (position-anchor): a name;
+ *   3 a rule: its property (uint8: 0 left, 1 top, 2 right, 3 bottom, 4 width, 5 height, 6 anchor-center in x,
+ *     7 in y), its anchor's name (0: the default anchor), along (double: an edge's or a center's fraction of the
+ *     anchor's axis, 0 its left or top; a size's axis, 0 width, 1 height) and an offset (double, pixels); one rule
+ *     per property;
+ *   4 a fallback: its flips (uint8: LF_UI_ANCHOR_FLIP_BLOCK, LF_UI_ANCHOR_FLIP_INLINE).
+ * Names and the default anchor at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
+ * fallbacks. The record is read whole before anything is kept: one cut short, with an unknown tag or a value out
+ * of range is LF_UI_MALFORMED_OPERATION, one past the bounds (or longer than LF_UI_MAX_ANCHOR_RECORD bytes)
+ * LF_UI_INVALID_COUNT, and the node keeps the record it had; LF_UI_WRONG_DOCUMENT or LF_UI_STALE_ID for an
+ * identifier that names no live node of the document. length 0 takes the record away; a removed node's goes
+ * with it. The next lf_ui_document_apply, of no operation too, lays the document out again.
+ */
+#define LF_UI_MAX_ANCHOR_NAMES 8u
+#define LF_UI_MAX_ANCHOR_RULES 8u
+#define LF_UI_MAX_ANCHOR_FALLBACKS 16u
+#define LF_UI_MAX_ANCHOR_RECORD 512u
+#define LF_UI_ANCHOR_FLIP_BLOCK 1u
+#define LF_UI_ANCHOR_FLIP_INLINE 2u
+uint32_t lf_ui_document_set_anchors(lf_ui_document *document, lf_ui_node_id node, const uint8_t *record,
+                                    uint32_t length);
 
 /*
  * Accessibility tree (document ABI 7): what a host hands to the platform. It holds the root, every

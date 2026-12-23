@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "lilyframe_ui.h"
 
-_Static_assert(LF_UI_DOCUMENT_ABI_VERSION == 51u, "document ABI 51");
+_Static_assert(LF_UI_DOCUMENT_ABI_VERSION == 52u, "document ABI 52");
 _Static_assert(sizeof(lf_ui_style) == 976, "lf_ui_style");
 _Static_assert(sizeof(lf_ui_length) == 16, "lf_ui_length");
 _Static_assert(offsetof(lf_ui_length, reserved) == 4 && offsetof(lf_ui_length, value) == 8, "calc: percent bits, then px");

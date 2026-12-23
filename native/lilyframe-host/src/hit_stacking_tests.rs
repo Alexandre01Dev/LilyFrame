@@ -55,6 +55,102 @@ fn all(view: &View, x: f32, y: f32, expected: &str) {
 /// A context of z-index 5 holding the box and a menu of two items (VS Code's), a sibling before it.
 const MENU: &str = "<p id=text style='margin:0;height:40px'>text of the page</p><div id=ctx style='position:absolute;z-index:5;left:50px;top:60px;width:0;height:0'><a href=#x id=block></a><div id=menu style='width:200px;background:white'><a href=#x class=item id=one>One</a><a href=#x class=item id=two>Two</a></div></div>";
 
+/// What a transformation moves, turns or scales is found where it is drawn, not where it is laid out: its own box and what
+/// it holds, scrolled or cut there too.
+#[test]
+fn a_transformed_box_is_found_where_it_is_drawn() {
+    let items = "<a href=#x class=item id=one></a><a href=#x class=item id=two></a>";
+    // (style of the box around the items, then points and what is there: the last item is a box after it that stays.)
+    let cases: [(&str, &str, &[(f32, f32, &str)]); 8] = [
+        // Laid out from the middle of the window on: drawn at (100, 126), 200 x 48.
+        ("centred", "position:absolute;left:50%;top:50%;width:200px;transform:translate(-50%,-50%)", &[(110.0, 130.0, "one"), (290.0, 170.0, "two"), (350.0, 160.0, "nothing"), (110.0, 180.0, "nothing")]),
+        ("fixed", "position:fixed;left:50%;top:50%;width:200px;transform:translate(-50%,-50%)", &[(110.0, 130.0, "one"), (290.0, 170.0, "two"), (350.0, 160.0, "nothing")]),
+        ("scaled", "position:absolute;left:20px;top:20px;width:100px;transform:scale(2);transform-origin:0 0", &[(200.0, 60.0, "one"), (200.0, 100.0, "two"), (30.0, 60.0, "one"), (230.0, 60.0, "nothing")]),
+        // About (200, 124): the first item on the right, both from 24 to 224 down.
+        ("turned", "position:absolute;left:100px;top:100px;width:200px;transform:rotate(90deg)", &[(210.0, 50.0, "one"), (190.0, 200.0, "two"), (110.0, 110.0, "nothing")]),
+        ("nested", "position:absolute;left:0;top:0;width:100px;transform:translate(50px,40px) scale(2);transform-origin:0 0", &[(60.0, 50.0, "one"), (240.0, 130.0, "two"), (20.0, 20.0, "nothing")]),
+        ("flat", "position:absolute;left:0;top:0;width:100px;transform:scale(0)", &[(50.0, 24.0, "nothing"), (10.0, 10.0, "nothing")]),
+        // One item high, cut and scrolled by it: the second item where the first is laid out.
+        ("scrolled", "position:absolute;left:0;top:0;width:100px;height:24px;overflow:auto;transform:translate(50px,40px)", &[(60.0, 50.0, "two"), (60.0, 70.0, "nothing"), (10.0, 10.0, "nothing")]),
+        ("cut", "position:absolute;left:0;top:0;width:100px;height:24px;overflow:hidden;transform:translate(50px,40px)", &[(60.0, 50.0, "one"), (60.0, 70.0, "nothing")]),
+    ];
+    let mut wrong = Vec::new();
+    for (name, css, points) in cases {
+        let mut opened = open(&format!("transformed-{name}"), &format!("<div id=around style='{css}'>{items}</div><a href=#x id=after style='position:absolute;left:350px;top:270px;width:50px;height:30px'></a>"));
+        if name == "scrolled" {
+            let around = opened.view.page.nodes.iter().position(|n| n.name.as_deref() == Some("around")).unwrap();
+            opened.view.doc.scroll(around, 0.0, 24.0);
+            opened.view.frame(&mut FakeHost, &mut DrawList::new(), Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+        }
+        for &(x, y, expected) in points.iter().chain(&[(360.0, 280.0, "after")]) {
+            let got = found(&opened.view, x, y);
+            if got != [expected; 3] {
+                wrong.push(format!("{name} at ({x}, {y}): {got:?}, not {expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The pointer in a dialog centred by a transformation, in the window or in the page: its button's :hover and :active, and
+/// the focus of a press, are for what is drawn under the pointer, and nothing is where the dialog is laid out.
+#[test]
+fn a_centred_dialog_hears_the_pointer_where_it_is_drawn() {
+    use crate::{Pointer, PointerKind};
+    for position in ["fixed", "absolute"] {
+        // Laid out from (200, 150) on, 200 x 48; drawn at (100, 126).
+        let body = format!(
+            "<style>#dialog * {{ display: block; box-sizing: border-box; margin: 0; border: 0; padding: 0; width: 200px; height: 24px }} #b {{ background: #eee }} #b:hover {{ background: #0f0 }} #b:active {{ background: #00f }}</style>\
+             <div id=dialog style='position:{position};left:50%;top:50%;transform:translate(-50%,-50%)'><button id=b></button><input id=i></div>"
+        );
+        let mut opened = open(&format!("dialog-{position}"), &body);
+        let view = &mut opened.view;
+        let node = |view: &View, name: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(name)).unwrap();
+        let (button, field) = (node(view, "b"), node(view, "i"));
+        let point = |view: &mut View, kind: PointerKind, x: f32, y: f32| {
+            view.pointer(&mut FakeHost, Pointer { kind, x, y, button: 0, notches: 0.0, shift: false });
+            view.frame(&mut FakeHost, &mut DrawList::new(), Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+            (view.page.nodes[button].style.rgba(), view.doc.focused().0)
+        };
+        const REST: u32 = 0xEEEEEEFF;
+        assert_eq!(point(view, PointerKind::Move, 350.0, 160.0), (REST, None), "{position}: where it is laid out");
+        assert_eq!(point(view, PointerKind::Down, 350.0, 160.0), (REST, None), "{position}: pressed there");
+        point(view, PointerKind::Up, 350.0, 160.0);
+        assert_eq!(point(view, PointerKind::Move, 110.0, 130.0), (0x00FF00FF, None), "{position}: hovered");
+        assert_eq!(point(view, PointerKind::Down, 110.0, 130.0), (0x0000FFFF, Some(button)), "{position}: pressed");
+        assert_eq!(point(view, PointerKind::Up, 110.0, 130.0).0, 0x00FF00FF, "{position}: let go");
+        assert_eq!(point(view, PointerKind::Down, 290.0, 170.0), (REST, Some(field)), "{position}: the field under it");
+        point(view, PointerKind::Up, 290.0, 170.0);
+    }
+}
+
+/// A click on a label gives its control the focus, and checks a box (Chromium 152); one of nothing takes it away.
+#[test]
+fn a_label_gives_its_control_the_focus() {
+    use crate::{Pointer, PointerKind};
+    let mut opened = open(
+        "labels",
+        "<style>label { display: block; height: 20px } input { display: block; margin: 0; height: 20px }</style>\
+         <label for=field>Name</label><label>Mail <b><input id=mail></b></label><label><input type=checkbox id=box> Yes</label><label for=none>Nothing</label><input id=field>",
+    );
+    let view = &mut opened.view;
+    let node = |view: &View, name: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(name)).unwrap();
+    let (field, mail, checkbox) = (node(view, "field"), node(view, "mail"), node(view, "box"));
+    let labels: Vec<usize> = (0..view.page.nodes.len()).filter(|&n| view.page.nodes[n].tag.as_deref() == Some("label")).collect();
+    let click = |view: &mut View, label: usize| {
+        let at = view.doc.box_of(labels[label]).unwrap();
+        for kind in [PointerKind::Move, PointerKind::Down, PointerKind::Up] {
+            view.pointer(&mut FakeHost, Pointer { kind, x: at.x as f32 + 2.0, y: at.y as f32 + 3.0, button: 0, notches: 0.0, shift: false });
+            view.frame(&mut FakeHost, &mut DrawList::new(), Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+        }
+        (view.doc.focused().0, view.page.nodes[checkbox].checked)
+    };
+    assert_eq!(click(view, 0), (Some(field), false));
+    assert_eq!(click(view, 1), (Some(mail), false));
+    assert_eq!(click(view, 3), (None, false));
+    assert!(click(view, 2).1);
+}
+
 /// A clip takes a box from the pointer, unlike an opacity of 0 (Chromium 152's `elementFromPoint`): one cut to nothing, all
 /// it holds too, whatever its own look (google.com's « skip to the content » link over the button of its side panel);
 /// one cut to a shape, outside the shape.

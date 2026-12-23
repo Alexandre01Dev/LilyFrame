@@ -32,10 +32,15 @@ fn f2dot14_at(b: &[u8], at: usize) -> Option<f64> {
 
 /// The tables of an sfnt by tag.
 fn tables(sfnt: &[u8]) -> Option<Vec<([u8; 4], &[u8])>> {
-    let count = u16_at(sfnt, 4)? as usize;
+    tables_at(sfnt, 0)
+}
+
+/// `tables` of the font whose table directory is at `start` (a collection's face).
+fn tables_at(sfnt: &[u8], start: usize) -> Option<Vec<([u8; 4], &[u8])>> {
+    let count = u16_at(sfnt, start.checked_add(4)?)? as usize;
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let record = 12 + 16 * i;
+        let record = start.checked_add(12 + 16 * i)?;
         let tag: [u8; 4] = sfnt.get(record..record + 4)?.try_into().ok()?;
         let (offset, length) = (u32_at(sfnt, record + 8)? as usize, u32_at(sfnt, record + 12)? as usize);
         out.push((tag, sfnt.get(offset..offset.checked_add(length)?)?));
@@ -746,7 +751,7 @@ pub fn synthetic_face(family: &str, face: &str, bold: bool, italic: bool) -> Opt
         }
         let make = || {
             let sfnt = std::fs::read(&file).ok()?;
-            let path = instance_path(crate::woff::fnv1a(&sfnt), &format!("made-{}", mark.replace(' ', "-")))?;
+            let path = instance_path(&file, crate::woff::fnv1a(&sfnt), &format!("made-{}", mark.replace(' ', "-")))?;
             if cached(&path) { Some(path) } else { write_made(path, &synthesized(&sfnt, bold, italic)?) }
         };
         let path = make();
@@ -1051,28 +1056,30 @@ pub fn instance_file(file: &str, weight: i32) -> Option<String> {
         origins().lock().unwrap_or_else(|e| e.into_inner()).insert(file.to_string(), (file.to_string(), weight as f64));
         return Some(file.to_string());
     }
-    let path = written(&sfnt, &format!("wght{weight}"), &[(*b"wght", weight as f64)])?;
+    let path = written(file, &sfnt, &format!("wght{weight}"), &[(*b"wght", weight as f64)])?;
     origins().lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), (file.to_string(), weight as f64));
     Some(path)
 }
 
-/// The instance of `sfnt` at `values` in the font cache, named by the font's bytes and `suffix`: written once.
-fn written(sfnt: &[u8], suffix: &str, values: &[([u8; 4], f64)]) -> Option<String> {
-    let path = instance_path(crate::woff::fnv1a(sfnt), suffix)?;
+/// The instance of `sfnt`, the font of `file`, at `values` in the font cache, named by the font's bytes and `suffix`:
+/// written once.
+fn written(file: &str, sfnt: &[u8], suffix: &str, values: &[([u8; 4], f64)]) -> Option<String> {
+    let path = instance_path(file, crate::woff::fnv1a(sfnt), suffix)?;
     if cached(&path) {
         return Some(path);
     }
     write_instance(sfnt, path, values)
 }
 
-fn instance_path(hash: u64, suffix: &str) -> Option<String> {
+/// Where what is made of the font of `file` is (`keep::instance_place`), by its bytes' hash.
+fn instance_path(file: &str, hash: u64, suffix: &str) -> Option<String> {
     // The axis tags come from the font and CSS. Keep them inside one filename.
     if suffix.contains(['/', '\\', ':', '\0']) {
         return None;
     }
-    let folder = crate::woff::cache_folder()?;
+    let crate::keep::Place { folder, site } = crate::keep::instance_place(file)?;
     // (The 3: one more each time instances are made differently, for those already written to be made again.)
-    let name = format!("{hash:016x}-3-{suffix}.ttf");
+    let name = format!("{site}{hash:016x}-3-{suffix}.ttf");
     let path = if cfg!(windows) { crate::site::combine(&folder, &name) } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
     Some(path)
 }
@@ -1094,8 +1101,8 @@ pub fn with_metrics(file: &str, metrics: crate::cascade::FaceMetrics) -> Option<
     }
     let sfnt = std::fs::read(file).ok()?;
     let part = |p: Option<f64>| p.map_or("n".to_string(), |p| format!("{:.0}", p * 1e4));
-    let suffix = format!("fit-{:.0}-{}-{}-{}", metrics.size * 1e4, part(metrics.ascent), part(metrics.descent), part(metrics.gap));
-    let path = instance_path(crate::woff::fnv1a(&sfnt), &suffix)?;
+    let suffix = format!("fitted-{:.0}-{}-{}-{}", metrics.size * 1e4, part(metrics.ascent), part(metrics.descent), part(metrics.gap));
+    let path = instance_path(file, crate::woff::fnv1a(&sfnt), &suffix)?;
     if cached(&path) { Some(path) } else { write_made(path, &fitted(&sfnt, metrics)?) }
 }
 
@@ -1115,8 +1122,8 @@ fn fitted(sfnt: &[u8], metrics: crate::cascade::FaceMetrics) -> Option<Vec<u8>> 
     if metrics.ascent.is_some() || metrics.descent.is_some() || metrics.gap.is_some() {
         let word = |t: &[u8], at: usize| u16_at(t, at).map(|v| f64::from(v as i16));
         // (The lines the font has by itself, where one is not said: the table's whose use the font asks for.)
-        let typo = os2.as_deref().filter(|t| t.len() >= 78 && u16_at(t, 62).is_some_and(|f| f & 0x80 != 0));
-        let own = match typo {
+        let typo = os2.clone().filter(|t| t.len() >= 78 && u16_at(t, 62).is_some_and(|f| f & 0x80 != 0));
+        let own = match typo.as_deref() {
             Some(t) => [word(t, 68)?, word(t, 70)?, word(t, 72)?],
             None => [word(&hhea, 4)?, word(&hhea, 6)?, word(&hhea, 8)?],
         };
@@ -1130,8 +1137,11 @@ fn fitted(sfnt: &[u8], metrics: crate::cascade::FaceMetrics) -> Option<Vec<u8>> 
             hhea.get_mut(at..at + 2)?.copy_from_slice(&value.to_be_bytes());
         }
         if let Some(os2) = os2.as_mut().filter(|t| t.len() >= 78) {
-            for (at, value) in [68, 70, 72].into_iter().zip(lines) {
-                os2[at..at + 2].copy_from_slice(&value.to_be_bytes());
+            // (Else they are not its lines': only how its em is parted, which an override leaves as it is, as in Blink.)
+            if typo.is_some() {
+                for (at, value) in [68, 70, 72].into_iter().zip(lines) {
+                    os2[at..at + 2].copy_from_slice(&value.to_be_bytes());
+                }
             }
             os2[74..76].copy_from_slice(&(lines[0].max(0) as u16).to_be_bytes());
             os2[76..78].copy_from_slice(&(lines[1].unsigned_abs()).to_be_bytes());
@@ -1260,8 +1270,8 @@ pub fn platform_weight(face: &str, weight: i32) -> Option<String> {
         return Some(name);
     }
     let suffix = format!("wght{at}");
-    let path = instance_path(info.hash, &suffix)?;
-    let path = if cached(&path) { path } else { written(&std::fs::read(&file).ok()?, &suffix, &[(*b"wght", at)])? };
+    let path = instance_path(&file, info.hash, &suffix)?;
+    let path = if cached(&path) { path } else { written(&file, &std::fs::read(&file).ok()?, &suffix, &[(*b"wght", at)])? };
     // (`optical_face` sets the optical size of the variable font again, at this weight.)
     origins().lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), (file, at));
     crate::site::register_site_face(&name, &path);
@@ -1450,6 +1460,12 @@ pub fn font_features(numeric: &str, settings: &str) -> std::collections::BTreeMa
         out.insert(tag, value);
     }
     out
+}
+
+/// `font-variant-numeric`'s features as `font-feature-settings` writes them.
+pub fn numeric_settings(numeric: &str) -> String {
+    let tags: Vec<String> = font_features(numeric, "").into_iter().map(|(tag, on)| format!("\"{}\" {on}", String::from_utf8_lossy(&tag))).collect();
+    tags.join(", ")
 }
 
 /// The glyphs a font's GSUB puts for others one for one under `features` (single and alternate substitutions, in its
@@ -1654,6 +1670,32 @@ pub fn featured(sfnt: &[u8], features: &std::collections::BTreeMap<[u8; 4], u16>
     Some(out)
 }
 
+/// Whether a site's face, or one of its unicode-range subsets, puts other glyphs for its letters under an OpenType
+/// feature (`substitutions`).
+pub fn has_feature(face: &str, tag: [u8; 4]) -> bool {
+    // (By file, once it is there: a face whose font is to come has none yet.)
+    type Known = std::collections::HashMap<(String, [u8; 4]), bool>;
+    static KNOWN: std::sync::OnceLock<std::sync::Mutex<Known>> = std::sync::OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    let in_file = |face: &str| -> Option<bool> {
+        let key = (crate::site::site_face_file(face)?, tag);
+        if let Some(&found) = known.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return Some(found);
+        }
+        let sfnt = std::fs::read(&key.0).ok()?;
+        let features = std::collections::BTreeMap::from([(tag, 1)]);
+        let lookups = tables(&sfnt).and_then(|all| substitutions(table(&all, b"GSUB")?, &features));
+        let found = lookups.is_some_and(|lookups| !lookups.is_empty());
+        let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
+        if known.len() >= OPTICAL_CACHE {
+            known.clear();
+        }
+        known.insert(key, found);
+        Some(found)
+    };
+    in_file(face) == Some(true) || crate::site::face_segments(face).is_some_and(|all| all.iter().any(|s| in_file(&s.face) == Some(true)))
+}
+
 type FeaturedKey = (String, String);
 fn featured_cache() -> &'static std::sync::Mutex<std::collections::HashMap<FeaturedKey, Option<String>>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<FeaturedKey, Option<String>>>> = std::sync::OnceLock::new();
@@ -1686,8 +1728,9 @@ pub fn featured_face(face: &str, numeric: &str, settings: &str) -> Option<String
     };
     let marked = suffix.replace(' ', "_");
     let file_of = move |face: &str| -> Option<String> {
-        let sfnt = std::fs::read(crate::site::site_face_file(face)?).ok()?;
-        let path = instance_path(crate::woff::fnv1a(&sfnt), &format!("features-{marked}"))?;
+        let file = crate::site::site_face_file(face)?;
+        let sfnt = std::fs::read(&file).ok()?;
+        let path = instance_path(&file, crate::woff::fnv1a(&sfnt), &format!("features-{marked}"))?;
         if cached(&path) { Some(path) } else { write_made(path, &featured(&sfnt, &features)?) }
     };
     let made = match crate::site::face_segments(face) {
@@ -1706,6 +1749,130 @@ pub fn featured_face(face: &str, numeric: &str, settings: &str) -> Option<String
     }
     cache.insert(key, made.clone());
     made
+}
+
+/// What `font-size-adjust` measures a font by (CSS Fonts 5 §4.4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SizeBasis {
+    ExHeight,
+    CapHeight,
+    ChWidth,
+    IcWidth,
+    IcHeight,
+}
+
+/// `font-size-adjust`'s value, in lower case: the measure it is of, and the part of the font size that one has to be
+/// (none negative), None for `from-font`. None for `none` and for what does not read.
+pub fn size_adjust(value: &str) -> Option<(SizeBasis, Option<f64>)> {
+    let (first, rest) = value.split_once(char::is_whitespace).unwrap_or((value, ""));
+    let basis = match first {
+        "ex-height" => SizeBasis::ExHeight,
+        "cap-height" => SizeBasis::CapHeight,
+        "ch-width" => SizeBasis::ChWidth,
+        "ic-width" => SizeBasis::IcWidth,
+        "ic-height" => SizeBasis::IcHeight,
+        _ => return size_part(value).map(|part| (SizeBasis::ExHeight, part)),
+    };
+    size_part(rest.trim()).map(|part| (basis, part))
+}
+
+fn size_part(value: &str) -> Option<Option<f64>> {
+    if value == "from-font" {
+        return Some(None);
+    }
+    crate::values::number(value).filter(|&n| n >= 0.0).map(Some)
+}
+
+/// The part of the font size that `basis` is in a face; None where its file does not say it.
+pub fn aspect(face: &str, basis: SizeBasis) -> Option<f64> {
+    match basis {
+        SizeBasis::ExHeight => crate::site::x_height(face),
+        SizeBasis::CapHeight => crate::site::cap_height(face),
+        SizeBasis::ChWidth => crate::site::font_metrics(face, 1000.0).map(|m| m.0 / 1000.0),
+        SizeBasis::IcWidth => Some(crate::site::water_advance(face).unwrap_or(1.0)),
+        SizeBasis::IcHeight => Some(1.0),
+    }
+}
+
+/// The largest font copied for a page's `font-size-adjust`, and how many a process makes: a page may ask for any number.
+const ADJUSTED_FONT: usize = 8 << 20;
+const ADJUSTED_FONTS: usize = 64;
+
+/// The face a text in `face` is drawn in under `font-size-adjust`: the same font, larger or smaller at every size, for its
+/// `basis` to be `part` of the font size. Its unicode-range subsets are adjusted each by its own measure. None when it has
+/// that already, or when its file does not say what it has.
+pub fn adjusted_face(face: &str, basis: SizeBasis, part: f64) -> Option<String> {
+    let suffix = format!("size{}-{:.0}", basis as u8, part * 1e4);
+    let key = (face.to_string(), suffix.clone());
+    if let Some(found) = featured_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return found.clone();
+    }
+    let file_of = move |face: &str| -> Option<String> {
+        let size = part / aspect(face, basis).filter(|a| *a > 0.0)?;
+        if (size - 1.0).abs() < 1e-4 {
+            return None;
+        }
+        let file = crate::site::face_file(face)?;
+        let sfnt = one_face(&file)?;
+        let (ascent, descent, gap) = crate::fallback::stand_in_lines(face).map_or((None, None, None), |l| (Some(l.0), Some(l.1), Some(l.2)));
+        let metrics = crate::cascade::FaceMetrics { size, ascent, descent, gap };
+        let path = instance_path(&file, crate::woff::fnv1a(&sfnt), &format!("size-{:.0}{}", size * 1e5, if ascent.is_some() { "-stand-in" } else { "" }))?;
+        if cached(&path) {
+            return Some(path);
+        }
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if sfnt.len() > ADJUSTED_FONT || MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= ADJUSTED_FONTS {
+            return None;
+        }
+        write_made(path, &fitted(&sfnt, metrics)?)
+    };
+    let name = format!("{face} %{suffix}");
+    let family = crate::site::site_family(face);
+    let register = |file: &str| {
+        crate::site::register_site_face(&name, file);
+        if let Some(family) = &family {
+            crate::site::register_site_family(&name, family);
+        }
+        derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+    };
+    let made = match crate::site::face_segments(face).filter(|s| !s.is_empty()) {
+        None => file_of(face).map(|file| {
+            register(&file);
+            name.clone()
+        }),
+        Some(_) => file_of(face).or_else(|| crate::site::site_face_file(face)).map(|file| {
+            register(&file);
+            let family = family.clone().unwrap_or_else(|| face.to_string());
+            register_subsets(face, &name, &format!(" %{suffix}"), &family, move |face| file_of(face).or_else(|| crate::site::site_face_file(face)));
+            name.clone()
+        }),
+    };
+    let mut cache = featured_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= OPTICAL_CACHE {
+        cache.clear();
+    }
+    cache.insert(key, made.clone());
+    made
+}
+
+/// A font file's bytes, those of its one face for a collection (`path#index`): a font of its own.
+fn one_face(file: &str) -> Option<Vec<u8>> {
+    let (path, index) = lilyframe_truetype::split_face(file);
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.get(..4)? != b"ttcf" {
+        return Some(bytes);
+    }
+    if index >= u32_at(&bytes, 8)? as usize {
+        return None;
+    }
+    let start = u32_at(&bytes, 12 + 4 * index)? as usize;
+    let all = tables_at(&bytes, start)?;
+    if all.iter().map(|(_, data)| data.len()).sum::<usize>() > ADJUSTED_FONT {
+        return None;
+    }
+    let mut out = write_sfnt(all.into_iter().map(|(tag, data)| (tag, std::borrow::Cow::Borrowed(data))).collect())?;
+    out[..4].copy_from_slice(bytes.get(start..start + 4)?);
+    Some(out)
 }
 
 /// The face a text in the site's face `face` at `size` px is drawn in, as Chromium sets a variable font's axes: `opsz`
@@ -1772,7 +1939,7 @@ fn optical_made(face: &str, size: f64, auto: bool, settings: &str) -> Option<Str
     }
     let suffix: Vec<String> = values.iter().map(|(t, v)| format!("{}{}", String::from_utf8_lossy(t), (v * 100.0).round() / 100.0)).collect();
     let suffix = suffix.join("-");
-    let path = instance_path(info.hash, &suffix)?;
+    let path = instance_path(&variable, info.hash, &suffix)?;
     let path = if cached(&path) {
         path
     } else if let Some(sfnt) = source {
@@ -1781,7 +1948,7 @@ fn optical_made(face: &str, size: f64, auto: bool, settings: &str) -> Option<Str
         write_instance(&sfnt, path, &values)?
     } else {
         // The source may have changed between the lookup and the read.
-        written(&std::fs::read(&variable).ok()?, &suffix, &values)?
+        written(&variable, &std::fs::read(&variable).ok()?, &suffix, &values)?
     };
     let name = format!("{face} @{suffix}");
     crate::site::register_site_face(&name, &path);
@@ -1886,7 +2053,7 @@ mod tests {
         bad = test_gvar();
         bad[23] = 8;
         assert!(super::glyph_deltas(&bad, 0, &[0.0], 4, None).is_none());
-        assert!(super::instance_path(0, "opsz17-/../1").is_none());
+        assert!(super::instance_path("a.ttf", 0, "opsz17-/../1").is_none());
     }
 
     #[test]

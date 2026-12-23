@@ -85,6 +85,11 @@ const WALK = `(async () => {
   if (!doc) return { error: 'no document' };
   try { await doc.fonts.load('10px ahem'); } catch (e) {}
   try { await doc.fonts.ready; } catch (e) {}
+  // Which boxes of \`content-visibility: auto\` are near the view, and so have contents, is settled at the end of a frame:
+  // before it every one of them is empty, which nobody sees. (Told by the source: computed styles asked for inside such a
+  // box change what its layout answers. Other pages are read at once, their animations as before.)
+  if (doc.documentElement.outerHTML.includes('content-visibility'))
+    for (let i = 0; i < 3; i++) await Promise.race([new Promise(r => requestAnimationFrame(r)), new Promise(r => setTimeout(r, 1000))]);
   const root = doc.body;
   const boxes = [], tags = [];
   if (root) {

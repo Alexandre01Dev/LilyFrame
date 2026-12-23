@@ -108,6 +108,10 @@ pub struct Api {
     set_wake: Option<WakeSetter>,
     /// `lfjs_collect_soon`, optional: a collection that does not stop the page.
     collect_soon: Option<unsafe extern "C" fn(*mut c_void)>,
+    /// `lfjs_trim_step`, optional: `lfjs_trim_if_worth` in steps of some milliseconds.
+    trim_step: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+    /// `lfjs_trim_if_worth`, optional: `lfjs_trim`, when there is garbage enough.
+    trim_if_worth: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     /// `lfjs_trim`, optional idle memory compaction / GC hint.
     trim: Option<unsafe extern "C" fn(*mut c_void)>,
     /// `lfjs_heap_stats`, in bridges since a window's memory is read by scalpel (optional: an older bridge says
@@ -306,6 +310,8 @@ fn open(path: &Path) -> Result<Api, String> {
         calling_realm: sym(b"lfjs_calling_realm\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         set_wake: sym(b"lfjs_set_wake\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, WakeSetter>(p) }),
         collect_soon: sym(b"lfjs_collect_soon\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
+        trim_step: sym(b"lfjs_trim_step\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, u32) -> i32>(p) }),
+        trim_if_worth: sym(b"lfjs_trim_if_worth\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         trim: sym(b"lfjs_trim\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
         heap_used: sym(b"lfjs_heap_used\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> u64>(p) }),
         heap_stats: sym(b"lfjs_heap_stats\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, HeapStatsFn>(p) }),
@@ -324,6 +330,22 @@ fn open(path: &Path) -> Result<Api, String> {
     let abi = unsafe { (api.abi_version)() };
     if abi != LFJS_ABI_VERSION {
         return Err(format!("{}: JS bridge ABI {abi}, not {LFJS_ABI_VERSION}", path.display()));
+    }
+    // What a page's scripts leave on the disk: by what the main process said of each. (An older bridge asks nothing.)
+    if let Some(keep_rule) = sym(b"lfjs_keep_rule\0") {
+        type Rule = unsafe extern "C" fn(unsafe extern "C" fn(*const u8, usize) -> i32, unsafe extern "C" fn(*mut u8) -> i32);
+        // SAFETY: the export's signature is the bridge's; the functions given are this program's, called from any thread.
+        unsafe { std::mem::transmute::<*mut c_void, Rule>(keep_rule)(keeps_script, scripts_site) };
+    }
+    // One ANGLE for the pages in JavaScript and the pages in Froglet (std.webgl), which each have WebGL's code: the
+    // host's. (An older bridge keeps one of its own.)
+    #[cfg(feature = "webgl")]
+    if let Some(use_angle) = sym(b"lfjs_use_angle\0") {
+        // SAFETY: the export's signature is the bridge's; the table is this program's, never unloaded.
+        let taken = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_void) -> i32>(use_angle)(lilyframe_webgl::graphic::owner()) };
+        if taken == 0 {
+            eprintln!("scripts: {} keeps an ANGLE of its own", path.display());
+        }
     }
     if let (Some(start), Some(stop)) = (sym(b"lfjs_node_start\0"), sym(b"lfjs_node_stop\0")) {
         // SAFETY: the exports' signatures are the bridge's (its src/lib.rs).
@@ -351,6 +373,27 @@ pub type ClipboardOp = fn(op: &str, arg: &str) -> Option<Option<String>>;
 struct Context {
     api: &'static Api,
     clipboard: Option<ClipboardOp>,
+}
+
+/// The bridge's `lfjs_keep_rule`: `electron::scripts_site`.
+///
+/// # Safety
+/// `site` has room for 16 bytes.
+unsafe extern "C" fn scripts_site(site: *mut u8) -> i32 {
+    let Some(of) = crate::electron::scripts_site() else { return 0 };
+    // SAFETY: per the caller.
+    unsafe { std::ptr::copy_nonoverlapping(of.as_ptr(), site, of.len()) };
+    1
+}
+
+/// The bridge's `lfjs_keep_rule`: `electron::keeps_script`.
+///
+/// # Safety
+/// `name` has `length` bytes.
+unsafe extern "C" fn keeps_script(name: *const u8, length: usize) -> i32 {
+    // SAFETY: per the caller.
+    let name = unsafe { std::slice::from_raw_parts(name, length) };
+    i32::from(std::str::from_utf8(name).is_ok_and(crate::electron::keeps_script))
 }
 
 /// The realm of the world `js` whose script asks, as its bridge says (`lfjs_calling_realm`); a bridge that cannot say
@@ -574,6 +617,28 @@ impl World {
         {
             // SAFETY: a live world on its owning thread, outside any host callback.
             unsafe { collect(self.js) };
+        }
+    }
+
+    /// `trim_if_worth` in steps of about `milliseconds`: how long to wait for the next, None when none is left. (Whole at
+    /// once under a bridge without them.)
+    pub fn trim_step(&mut self, milliseconds: u32) -> Option<std::time::Duration> {
+        match self.api.trim_step {
+            // SAFETY: a live world on its owning thread, outside any host callback.
+            Some(step) if !self.js.is_null() => u64::try_from(unsafe { step(self.js, milliseconds) }).ok().filter(|&ms| ms > 0).map(std::time::Duration::from_millis),
+            _ => {
+                self.trim_if_worth();
+                None
+            }
+        }
+    }
+
+    /// `trim`, when the world let go of enough since the last one (at once under a bridge that cannot tell).
+    pub fn trim_if_worth(&mut self) {
+        match self.api.trim_if_worth {
+            // SAFETY: a live world on its owning thread, outside any host callback.
+            Some(trim) if !self.js.is_null() => _ = unsafe { trim(self.js) },
+            _ => self.trim(),
         }
     }
 

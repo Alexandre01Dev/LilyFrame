@@ -1,0 +1,11 @@
+// The tests of graphic.angle: sh ../build-native.sh, frog install --allow-capability ffi, frog test.
+project angletests {
+    version = "0.1.0"
+    include std
+    dependencies {
+        graphic.angle { path = ".." }
+    }
+    native graphic_angle {
+        osx-arm64 = "native/libgraphic_angle.dylib"
+    }
+}

@@ -121,8 +121,12 @@ if (process.platform === 'darwin' && process.env.UNBOUND_ELECTRON_PREPARE_WINDOW
 
 // An error nobody catches is said, and the app goes on (Electron shows it in a dialog); an app with its own listener
 // handles it itself.
+let heard = false;
 process.on('uncaughtException', (e) => {
   if (process.listenerCount('uncaughtException') > 1) return;
+  // (Nobody may read it any more, a terminal closed: writing there is then no error of the app's to say there again.)
+  if (!heard) process.stderr.on('error', () => {});
+  heard = true;
   process.stderr.write(`Uncaught Exception:\n${e && e.stack ? e.stack : e}\n`);
 });
 

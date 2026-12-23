@@ -2,7 +2,8 @@
 //! `size`, `cols` or widest option, never by their value or placeholder, and their min-content width is nothing with a
 //! percentage width (Blink `LayoutTextControl::ComputeIntrinsicLogicalWidths`, `LayoutMenuList`). The compiler sends
 //! that as inline-size containment with the control's intrinsic width as its `contain-intrinsic-width`, and
-//! `LF_UI_CONTAIN_COMPRESSIBLE` for the core's min-content (`flex::Style::compressible`).
+//! `LF_UI_CONTAIN_COMPRESSIBLE` for the core's min-content (`flex::Style::compressible`); its height too where its content
+//! does not make it (a text area, a menu list, a list box, a slider, a check box). Its `width` and `height` stay the page's.
 //!
 //! Seen in VS Code's Problems panel (VsCompiled): its filter, an `<input style="width: 100%">` in a `flex: 1` box, kept
 //! its long placeholder's width as its automatic minimum and ran under the panel's icons; Chromium 158 shrinks it.
@@ -38,6 +39,9 @@ fn node<'a>(page: &'a CompiledPage, id: &str) -> &'a Node {
 
 const CONTROL: UiContain = UiContain(UiContain::InlineSize.0 | UiContain::Compressible.0);
 
+/// A control whose content makes neither its width nor its height.
+const SIZED: UiContain = UiContain(UiContain::Size.0 | UiContain::Compressible.0);
+
 /// At 16 px a text field's content box is `round(16 × 0.525) × size + round(16 × 2.7) − round(16 × 0.525)`: 8 × 20 +
 /// 43 − 8 = 195 for the default 20, 75 for 5.
 const FIELD_20: f64 = 195.0;
@@ -58,7 +62,7 @@ fn a_text_field_s_intrinsic_width_is_its_size_s_not_its_text_s() {
         let s = &node(&p, id).style;
         assert_eq!(s.contain, CONTROL, "#{id}: inline-size containment, compressible");
         assert_eq!(s.contain_intrinsic_width, UiLength::Points(FIELD_20), "#{id}: its size's width, not its text's");
-        assert_eq!(s.width, UiLength::Points(FIELD_20), "#{id}: an auto width is the same (content-box)");
+        assert_eq!(s.width, UiLength::Auto, "#{id}: what stretches it does");
     }
     let five = &node(&p, "five").style;
     assert_eq!((five.contain, five.contain_intrinsic_width), (CONTROL, UiLength::Points(FIELD_5)));
@@ -94,12 +98,14 @@ fn a_text_area_is_sized_by_its_columns() {
          <textarea id=wide cols=40 style=\"width: 100%\">A value far longer than the intrinsic width of the text area, longer still</textarea>",
     );
     let area = &node(&p, "area").style;
-    assert_eq!(area.contain, CONTROL);
+    assert_eq!(area.contain, SIZED);
     assert_eq!(area.contain_intrinsic_width.unit, UiLengthUnit::Points);
-    // Content-box: its auto width is its intrinsic width (its columns and its scrollbar's room).
-    assert_eq!(area.width, area.contain_intrinsic_width);
+    assert_eq!((area.width, area.height), (UiLength::Auto, UiLength::Auto));
     let wide = &node(&p, "wide").style;
-    assert_eq!((wide.width, wide.contain), (UiLength::Percent(100.0), CONTROL));
+    assert_eq!((wide.width, wide.contain), (UiLength::Percent(100.0), SIZED));
+    // Two rows of its line.
+    assert!(area.contain_intrinsic_height.value > 0.0);
+    assert_eq!(wide.contain_intrinsic_height, area.contain_intrinsic_height);
     // Twice the columns: 20 more columns of 16 × 0.55 = 8.8 px.
     assert_eq!(wide.contain_intrinsic_width.value - area.contain_intrinsic_width.value, 176.0);
 }
@@ -112,14 +118,11 @@ fn a_menu_list_is_sized_by_its_widest_option() {
          <select id=full style=\"width: 100%\"><option>An option label far longer than the room</option></select>",
     );
     let menu = &node(&p, "menu").style;
-    assert_eq!(menu.contain, CONTROL);
-    let across = menu.padding.left.value + menu.padding.right.value + menu.border.left + menu.border.right;
-    // Its widest option, 16 characters of 8 px, is its content box; its border box is that with its padding and border.
-    assert_eq!(menu.contain_intrinsic_width, UiLength::Points((128.0 + across).ceil() - across));
-    assert_eq!(menu.width, UiLength::Points((128.0 + across).ceil()));
+    // Its widest option, 16 characters of 8 px, is its content box.
+    assert_eq!((menu.width, menu.contain, menu.contain_intrinsic_width), (UiLength::Auto, SIZED, UiLength::Points(128.0)));
     let full = &node(&p, "full").style;
-    assert_eq!((full.width, full.contain), (UiLength::Percent(100.0), CONTROL));
-    assert_eq!(full.contain_intrinsic_width, UiLength::Points((320.0 + across).ceil() - across));
+    assert_eq!((full.width, full.contain), (UiLength::Percent(100.0), SIZED));
+    assert_eq!(full.contain_intrinsic_width, UiLength::Points(320.0));
 }
 
 #[test]
@@ -127,13 +130,26 @@ fn the_page_s_own_containment_wins() {
     let p = page(
         "input { font-size: 16px }",
         "<input id=own style=\"contain: inline-size; contain-intrinsic-width: 50px; width: 100%\">\
-         <input id=both style=\"contain: size; contain-intrinsic-size: 40px 10px\">",
+         <input id=both style=\"contain: size; contain-intrinsic-size: 40px 10px\">\
+         <select id=empty style=\"contain: size\"><option>Sixteen letters.</option></select>",
     );
     let own = &node(&p, "own").style;
     assert_eq!((own.contain, own.contain_intrinsic_width), (CONTROL, UiLength::Points(50.0)));
     let both = &node(&p, "both").style;
     assert_eq!(both.contain, UiContain(UiContain::Size.0 | UiContain::Compressible.0));
     assert_eq!(both.contain_intrinsic_width, UiLength::Points(40.0));
+    // Of a list, with the room of its arrow (Chromium 152: 102 px wide with its border for 100).
+    let listed = page("", "<select id=list style=\"contain: size; contain-intrinsic-size: 100px 50px\"><option>Sixteen letters.</option></select>");
+    let list = &node(&listed, "list").style;
+    assert_eq!((list.contain_intrinsic_width, list.contain_intrinsic_height), (UiLength::Points(80.0), UiLength::Points(48.0)));
+    // None of that room is left where the size given is 0 (WPT contain-intrinsic-size-032).
+    let listed = page("select { padding: 0 }", "<select id=list style=\"contain: size; contain-intrinsic-size: 0px\"><option>a</option></select>");
+    let list = &node(&listed, "list").style;
+    assert_eq!((list.contain_intrinsic_width, list.contain_intrinsic_height), (UiLength::Points(0.0), UiLength::Points(0.0)));
+    assert!([list.padding.left, list.padding.right, list.padding.top, list.padding.bottom].iter().all(|p| p.value == 0.0), "{:?}", list.padding);
+    // Size-contained with no size of the page's: as if it had no option.
+    let empty = &node(&p, "empty").style;
+    assert_eq!((empty.contain, empty.contain_intrinsic_width), (SIZED, UiLength::Points(0.0)));
 }
 
 #[test]
@@ -141,14 +157,91 @@ fn other_boxes_and_controls_are_left_alone() {
     let p = page(
         "",
         "<button id=button style=\"width: 100%\">A button label far longer than the room</button>\
-         <input id=check type=checkbox><input id=range type=range style=\"width: 100%\"><input id=submit type=submit value=Go>\
-         <div id=div style=\"width: 100%\">A text</div>\
-         <select id=list multiple style=\"width: 100%\"><option>One</option><option>Two</option></select>\
+         <input id=submit type=submit value=Go><div id=div style=\"width: 100%\">A text</div>\
          <input id=vertical style=\"writing-mode: vertical-rl\">",
     );
-    for id in ["button", "check", "range", "submit", "div", "list", "vertical"] {
+    for id in ["button", "submit", "div", "vertical"] {
         assert_eq!(node(&p, id).style.contain, UiContain::None, "#{id}");
     }
+    // On vertical lines its natural length is its height, and its width is its line's (Chromium 152: 21 by 153).
+    let vertical = &node(&p, "vertical").style;
+    assert_eq!((vertical.width.unit, vertical.height.unit), (UiLengthUnit::Auto, UiLengthUnit::Points));
+}
+
+#[test]
+fn a_native_control_has_its_own_size_and_the_page_s_width() {
+    let p = page(
+        "",
+        "<input id=check type=checkbox style=\"padding: 5px; border: 3px solid\"><input id=range type=range style=\"width: 100%\">\
+         <input id=zoomed type=radio style=\"zoom: 2\">",
+    );
+    let check = &node(&p, "check").style;
+    assert_eq!((check.width, check.height, check.contain), (UiLength::Auto, UiLength::Auto, SIZED));
+    assert_eq!((check.contain_intrinsic_width, check.contain_intrinsic_height), (UiLength::Points(13.0), UiLength::Points(13.0)));
+    assert_eq!((check.padding.left, check.border.left), (UiLength::Zero, 0.0), "the native one has neither");
+    let zoomed = &node(&p, "zoomed").style;
+    assert_eq!(zoomed.contain_intrinsic_width, UiLength::Points(26.0));
+    let range = &node(&p, "range").style;
+    assert_eq!((range.width, range.contain), (UiLength::Percent(100.0), SIZED));
+    assert_eq!((range.contain_intrinsic_width, range.contain_intrinsic_height), (UiLength::Points(129.0), UiLength::Points(16.0)));
+    // (A list box needs its font's metrics.)
+    let p = compile(
+        "<!doctype html><select id=list multiple style=\"width: 100%\"><option>One</option><option>Three</option></select>",
+        CompileOptions { font_metrics: Some(Rc::new(|_, _| Some((8.0, 21.0)))), ..options() },
+    );
+    let list = &node(&p, "list").style;
+    assert_eq!((list.width, list.height, list.contain), (UiLength::Percent(100.0), UiLength::Auto, SIZED));
+    // Four rows of its options' height, 21 and their padding.
+    assert_eq!(list.contain_intrinsic_height, UiLength::Points(4.0 * 22.0));
+}
+
+#[test]
+fn a_number_field_of_a_known_range_is_as_wide_as_its_numbers() {
+    let p = page(
+        "input { font-size: 16px }",
+        "<input id=plain type=number><input id=ranged type=number min=0 max=1000 size=40><input id=signed type=number min=-5 max=1 step=0.25>\
+         <input id=any type=number min=0 max=10 step=any>",
+    );
+    // 8 a character and 35 beyond them, and the two buttons' 15.
+    let width = |id: &str| node(&p, id).style.contain_intrinsic_width.value;
+    assert_eq!((width("plain"), width("any")), (FIELD_20, FIELD_20));
+    assert_eq!(width("ranged"), 8.0 * 4.0 + 35.0 + 15.0);
+    assert_eq!(width("signed"), 8.0 * 5.0 + 35.0 + 15.0, "two before the point, two after it");
+}
+
+#[test]
+fn a_control_that_is_a_block_is_as_wide_as_its_own_size() {
+    let p = page(
+        "input, select, textarea { display: block }",
+        "<input id=field><select id=menu><option>a</option></select><textarea id=area></textarea><input id=wide style=\"width: 200px\">\
+         <div style=\"display: flex\"><input id=item></div><input id=stretched style=\"justify-self: stretch\">",
+    );
+    for id in ["field", "menu", "area"] {
+        assert_eq!(node(&p, id).style.width, UiLength::FitContent, "#{id}");
+    }
+    assert_eq!(node(&p, "wide").style.width, UiLength::Points(200.0));
+    assert_eq!((node(&p, "item").style.width, node(&p, "stretched").style.width), (UiLength::Auto, UiLength::Auto));
+}
+
+#[test]
+fn a_control_sized_by_its_content_has_no_size_of_its_own() {
+    let options = || CompileOptions { font_metrics: Some(Rc::new(|_, _| Some((8.0, 21.0)))), ..options() };
+    let body = "<input id=field size=40 value=abc><input id=number type=number min=0 max=1000><textarea id=area cols=50 rows=9>a\nb\n</textarea>\
+                <textarea id=none></textarea><select id=menu><option>Four</option><option selected>Sixteen letters.</option></select>\
+                <select id=list multiple><option>a</option><option>Three</option></select><select id=empty multiple></select>";
+    let p = compile(&format!("<!doctype html><style>input, textarea, select {{ field-sizing: content }}</style>{body}"), options());
+    let of = |id: &str| (node(&p, id).style.contain, node(&p, id).style.contain_intrinsic_width.value);
+    for id in ["field", "number", "area"] {
+        assert_eq!(node(&p, id).style.contain, UiContain::Compressible, "#{id}: its text sizes it");
+    }
+    // Only its height is its own: the option it shows makes its width.
+    assert_eq!(node(&p, "menu").style.contain, UiContain(UiContain::BlockSize.0 | UiContain::Compressible.0));
+    // As wide as its widest option and its scrollbar, and as high as its options.
+    assert_eq!(of("list"), (CONTROL, 5.0 * 8.0 + 4.0 + 15.0));
+    assert_eq!((of("empty").0, node(&p, "empty").style.contain_intrinsic_height.value), (SIZED, 4.0 * 22.0));
+    // The line after the last newline, and the one of an empty text area, are there.
+    let shown = |id: &str| node(&p, id).field.as_ref().unwrap().shown();
+    assert_eq!((shown("area").as_str(), shown("none").as_str()), ("a\nb\n\u{200B}", "\u{200B}"));
 }
 
 #[test]
@@ -209,7 +302,7 @@ mod mac {
 
     fn intrinsic(page: &CompiledPage, id: &str) -> f64 {
         let s = &node(page, id).style;
-        assert_eq!(s.contain, CONTROL, "#{id}");
+        assert!(s.contain == CONTROL || s.contain == SIZED, "#{id}");
         s.contain_intrinsic_width.value
     }
 
@@ -225,7 +318,7 @@ mod mac {
         assert_eq!(intrinsic(&p, "five"), 40.0);
         assert_eq!(intrinsic(&p, "one"), 12.0);
         assert_eq!(intrinsic(&p, "percent"), 40.0);
-        assert_eq!(node(&p, "twenty").style.width, UiLength::Points(145.0), "an auto width is the same (content-box)");
+        assert_eq!(node(&p, "twenty").style.width, UiLength::Auto);
     }
 
     #[test]

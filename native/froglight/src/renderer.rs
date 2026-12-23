@@ -11,6 +11,8 @@
 
 use lilyframe_host::draw::{ClipRound, ColorMatrix, DrawList, FilterOpKind, Item, ItemKind, NodeFilter, Rect, Shape};
 
+use lilyframe_host::view_link::{Apart, MOST_APART};
+
 use crate::engine::{Engine, VertexAttribute, c};
 
 /// A quad's instance: bounds, UVs, four corner colours, shape, misc, four halo colours (see ui_instanced.vert).
@@ -207,6 +209,106 @@ enum Batch {
     Resume(usize),
     /// A mask layer's mask is drawn: what follows in its target is multiplied by it.
     Mask,
+    /// A layer's picture given apart (`-unbound-layer()`): in its place in the sheet under the page, and not on the page.
+    Apart { first: usize, texture: u32, thing: Apart },
+}
+
+/// The sheet under a page host's page (`Renderer::plan_sheet`), where the things of the page given apart are drawn.
+#[derive(Default)]
+struct Sheet {
+    /// Its rows of pixels: kept from frame to frame while they are not far too many (a surface of another size is another one).
+    rows: i32,
+    /// The framebuffer it is in, the page's (`Renderer::sheet_in`; 0: none, everything stays on the page).
+    fbo: u32,
+    /// The things of the next frame drawn, each by the item its layer begins at, with its place.
+    places: Vec<(usize, Apart)>,
+    /// Those the last frame drew, in the order they are painted.
+    drawn: Vec<Apart>,
+}
+
+/// The rows of a sheet go by this many, and a sheet has at most so many times the page's rows.
+const SHEET_STEP: i32 = 64;
+const SHEET_MOST: i32 = 3;
+/// Pixels left between two things of a sheet.
+const SHEET_GAP: i32 = 2;
+
+/// The things of the page given apart in a frame's list, in the order they are painted, each by the item its layer begins
+/// at: its number and its box, in pixels, cut as the page cuts it (`u`, `v` still to be given: `arrange`).
+fn apart_boxes(list: &DrawList, count: usize, scale: f32, fb_w: i32, fb_h: i32) -> Vec<(usize, Apart)> {
+    struct Open {
+        begin: usize,
+        clip: i32,
+        /// Its number, and how far its filter reaches; None: a layer of the page's own.
+        apart: Option<(u32, f32)>,
+        edges: [f32; 4],
+    }
+    let mut open: Vec<Open> = Vec::new();
+    let mut out = Vec::new();
+    for (i, item) in list.items[..count].iter().enumerate() {
+        match item.kind {
+            ItemKind::LayerBegin => {
+                let filter = (item.texture as usize).checked_sub(1).and_then(|f| list.filters.get(f));
+                let m = (item.matrix as usize).checked_sub(1).and_then(|m| list.matrices.get(m)).copied().unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                let stretch = scale * (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
+                let apart = filter.and_then(|f| f.apart().map(|number| (number, f.reach(stretch) as f32)));
+                open.push(Open { begin: i, clip: item.clip, apart, edges: [f32::MAX, f32::MAX, f32::MIN, f32::MIN] });
+            }
+            ItemKind::LayerEnd => {
+                let Some(Open { begin, clip, apart: Some((number, reach)), edges: [x0, y0, x1, y1] }) = open.pop() else { continue };
+                if x0 >= x1 || y0 >= y1 {
+                    continue;
+                }
+                let (mut x0, mut y0, mut x1, mut y1) = (x0 - reach, y0 - reach, x1 + reach, y1 + reach);
+                if let Some(cut) = usize::try_from(clip).ok().and_then(|c| list.clips.get(c)) {
+                    (x0, y0) = (x0.max(cut.x * scale), y0.max(cut.y * scale));
+                    (x1, y1) = (x1.min(cut.right() * scale), y1.min(cut.bottom() * scale));
+                }
+                let (x, y) = (x0.max(0.0).floor() as i32, y0.max(0.0).floor() as i32);
+                let (w, h) = (x1.min(fb_w as f32).ceil() as i32 - x, y1.min(fb_h as f32).ceil() as i32 - y);
+                if w > 0 && h > 0 {
+                    out.push((begin, Apart { number, x, y, w, h, u: 0, v: 0 }));
+                }
+            }
+            ItemKind::LayerMask | ItemKind::Backdrop => {}
+            _ => {
+                for o in open.iter_mut().filter(|o| o.apart.is_some()) {
+                    // (As its layer is drawn: what is in the clip it was opened in, whole; the clip is its picture's.)
+                    let r = on_surface_clipped(list, item, scale, o.clip < 0 || item.clip != o.clip);
+                    if r.w > 0.0 && r.h > 0.0 {
+                        let [x0, y0, x1, y1] = o.edges;
+                        o.edges = [x0.min(r.x), y0.min(r.y), x1.max(r.right()), y1.max(r.bottom())];
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by_key(|(begin, _)| *begin);
+    out
+}
+
+/// Gives each thing its place in a sheet `width` pixels wide, on shelves, the tallest first; those past `most` rows are left
+/// out (they stay on the page). How many rows are taken.
+fn arrange(things: &mut Vec<(usize, Apart)>, width: i32, most: i32) -> i32 {
+    things.truncate(MOST_APART);
+    let mut order: Vec<usize> = (0..things.len()).collect();
+    order.sort_by_key(|&k| std::cmp::Reverse(things[k].1.h));
+    let mut kept = vec![false; things.len()];
+    let (mut x, mut y, mut shelf) = (0, 0, 0);
+    for k in order {
+        let thing = &mut things[k].1;
+        if x > 0 && x + thing.w > width {
+            (x, y, shelf) = (0, y + shelf + SHEET_GAP, 0);
+        }
+        if thing.w > width || y + thing.h > most {
+            continue;
+        }
+        (thing.u, thing.v) = (x, y);
+        (x, shelf) = (x + thing.w + SHEET_GAP, shelf.max(thing.h));
+        kept[k] = true;
+    }
+    let mut kept = kept.into_iter();
+    things.retain(|_| kept.next() == Some(true));
+    things.iter().map(|(_, a)| a.v + a.h).max().unwrap_or(0)
 }
 
 /// A surface runs are drawn on: the window's, or a layer's target, its origin on the window in physical pixels.
@@ -216,6 +318,9 @@ struct Surface {
     y: i32,
     w: i32,
     h: i32,
+    /// How many of its rows, at the bottom, are not the page's (the sheet of what is given apart): nothing of the page is
+    /// drawn there.
+    below: i32,
     pipeline: u32,
 }
 
@@ -254,6 +359,7 @@ pub struct Renderer {
     /// picture with its backdrop (mode 10: 11 or more); without them backdrops are not drawn and blends lay over as usual.
     mirror_composite: bool,
     blend_composite: bool,
+    sheet: Sheet,
     frame: u64,
 }
 
@@ -322,6 +428,7 @@ impl Renderer {
                 blur_composite: shader_modes >= 9,
                 mirror_composite: shader_modes >= 10,
                 blend_composite: shader_modes >= 11,
+                sheet: Sheet::default(),
                 frame: 0,
             };
             r.ensure(e, INITIAL_QUADS);
@@ -400,6 +507,41 @@ impl Renderer {
             }
         }
         (gone, (self.targets.len(), self.targets.iter().map(LayerTarget::bytes).sum()))
+    }
+
+    /// Before a page host's frame: how many rows its surface needs under the page for the things given apart
+    /// (`-unbound-layer()`), 0 without any. The next `draw`, given a surface that has them (`sheet_in`), draws each there.
+    pub fn plan_sheet(&mut self, list: &DrawList, fb_w: i32, fb_h: i32, scale: f32) -> i32 {
+        self.sheet.places.clear();
+        self.sheet.drawn.clear();
+        self.sheet.fbo = 0;
+        let any = list.has_layers && self.blur_composite && !self.without_targets && list.filters.iter().any(|f| f.apart().is_some());
+        if !any {
+            self.sheet.rows = 0;
+            return 0;
+        }
+        let mut things = apart_boxes(list, list.items.len().min(MAX_QUADS), scale, fb_w, fb_h);
+        let taken = arrange(&mut things, fb_w, fb_h.saturating_mul(SHEET_MOST));
+        let rows = (taken + SHEET_STEP - 1) / SHEET_STEP * SHEET_STEP;
+        if rows > self.sheet.rows || rows * 2 < self.sheet.rows {
+            self.sheet.rows = rows;
+        }
+        // (From the surface's top: under the page.)
+        for (_, a) in &mut things {
+            a.v += fb_h;
+        }
+        self.sheet.places = things;
+        self.sheet.rows
+    }
+
+    /// The framebuffer the next `draw` draws on, bound already: the page's rows, then those `plan_sheet` asked for.
+    pub fn sheet_in(&mut self, fbo: u32) {
+        self.sheet.fbo = fbo;
+    }
+
+    /// The things of the page the last frame drew apart, in the order they are painted.
+    pub fn apart(&self) -> &[Apart] {
+        &self.sheet.drawn
     }
 
     /// The layers of the list: paired, bounded on the surface, each given how it is drawn; and each item's layer (at a
@@ -606,7 +748,9 @@ impl Renderer {
                 }
                 let layer = &mut layers[l];
                 (layer.mode, layer.x, layer.y, layer.w, layer.h) = (LayerMode::Target, ex, ey, ew, eh);
-                for slot in [Slot::First, Slot::Second, Slot::Third] {
+                // (Only given apart: it has no step, and needs its picture's target alone.)
+                let steps = pass_count(&list.filters[index]) > 0;
+                for slot in [Slot::First, Slot::Second, Slot::Third].into_iter().take(if steps { 3 } else { 1 }) {
                     wants.push(Want { layer: l, slot, w: ew, h: eh, span });
                 }
                 continue;
@@ -893,11 +1037,30 @@ impl Renderer {
     }
 
     /// Draws a frame's list on the bound framebuffer (`fb_w`×`fb_h` physical pixels, `scale` physical per logical).
+    /// After `plan_sheet` and `sheet_in`: it has that many rows more, under the page, where what is given apart is drawn.
     pub fn draw(&mut self, e: &Engine, list: &DrawList, fb_w: i32, fb_h: i32, scale: f32, clear: u32) {
+        let sheet = std::mem::take(&mut self.sheet.fbo);
+        let mut places = std::mem::take(&mut self.sheet.places);
+        if sheet == 0 {
+            places.clear();
+        }
+        let below = if places.is_empty() { 0 } else { self.sheet.rows };
+        if below > 0 {
+            // (A surface with a sheet is not the page's size: backdrops read a target of their own, not the surface.)
+            self.output = None;
+        }
         unsafe {
             let ch = |shift: u32| ((clear >> shift) & 0xFF) as f32 / 255.0;
             (e.set_clear_color_rt)(ch(24), ch(16), ch(8), ch(0));
             (e.clear_rt)();
+            if below > 0 {
+                // (Nothing behind what is given apart.)
+                (e.engine_set_scissor_rt)(0, 0, fb_w, below);
+                (e.engine_scissor_enable_rt)(true);
+                (e.set_clear_color_rt)(0.0, 0.0, 0.0, 0.0);
+                (e.clear_rt)();
+                (e.engine_scissor_enable_rt)(false);
+            }
         }
         let count = list.items.len().min(MAX_QUADS);
         if list.items.len() > MAX_QUADS {
@@ -964,6 +1127,8 @@ impl Renderer {
         // The layers whose targets are drawn into, the innermost last (the root first, when there is one): what a backdrop
         // reads and draws into, what a blend is laid onto.
         let mut drawn_into: Vec<usize> = Vec::new();
+        // What of the list was given apart, by the item its layer begins at.
+        let mut given = Vec::<(usize, Apart)>::new();
         let on_output = root.is_some_and(|r| layers[r].on_output);
         if let Some(root) = root {
             if !on_output {
@@ -1075,6 +1240,19 @@ impl Renderer {
                     // Its picture blended with what is under it, in place.
                     let under = *drawn_into.last().unwrap_or(&0);
                     write_blend(&mut self.vertices, &mut cursor, &mut batches, &layer, index as usize, &layers[under], under);
+                } else if let Some((f, &(begin, thing))) = layer.effects.and_then(|f| Some((f, places.iter().find(|(at, _)| *at == layer.begin)?))) {
+                    // Given apart: its filter's steps, then its picture in the sheet, as faded as the layers around it are.
+                    let filter = &list.filters[f];
+                    let current = write_filter_passes(&mut self.vertices, &mut cursor, &mut batches, &layer, index as usize, filter, false);
+                    let around: f32 = layers
+                        .iter()
+                        .filter(|o| o.mode == LayerMode::Target && !o.is_root && !o.is_backdrop && o.begin < layer.begin && o.end > layer.end)
+                        .map(|o| o.alpha)
+                        .product();
+                    write_filtered_picture(&mut self.vertices, &Layer { alpha: layer.alpha * around * fold, ..layer }, filter, current);
+                    batches.push(Batch::Apart { first: cursor, texture: target_at(&layer, current).1, thing });
+                    given.push((begin, thing));
+                    cursor += 1;
                 } else if let Some(f) = layer.effects {
                     // Its filter's steps from target to target, then its picture laid over what is under it.
                     write_filter_steps(&mut self.vertices, &mut cursor, &mut batches, &layer, index as usize, &list.filters[f]);
@@ -1181,6 +1359,8 @@ impl Renderer {
             batches.push(Batch::Composite { first: cursor, texture: layers[root].color, clip: -1, replace: false });
             cursor += 1;
         }
+        given.sort_by_key(|(begin, _)| *begin);
+        self.sheet.drawn = given.into_iter().map(|(_, thing)| thing).collect();
         let _ = cursor;
         self.order = ordering;
         if trace_calls() && self.frame % 120 == 0 {
@@ -1211,7 +1391,7 @@ impl Renderer {
             if self.last_projection != (fb_w, fb_h) {
                 self.last_projection = (fb_w, fb_h);
             }
-            let mut surface = Surface { x: 0, y: 0, w: fb_w, h: fb_h, pipeline };
+            let mut surface = Surface { x: 0, y: 0, w: fb_w, h: fb_h + below, below, pipeline };
             let mut surfaces: Vec<Surface> = Vec::new();
             let block = frame_block(&surface);
             (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
@@ -1227,7 +1407,7 @@ impl Renderer {
                         // and their alpha accumulated as coverage (blend mode 12), so that the picture is premultiplied.
                         let layer = &layers[index];
                         surfaces.push(surface);
-                        surface = Surface { x: layer.x, y: layer.y, w: layer.target_w, h: layer.target_h, pipeline: self.layer_pipeline };
+                        surface = Surface { x: layer.x, y: layer.y, w: layer.target_w, h: layer.target_h, below: 0, pipeline: self.layer_pipeline };
                         (e.engine_scissor_enable_rt)(false);
                         if let Some(push) = e.optional.render_target_push_rt {
                             push(layer.fbo, layer.target_w, layer.target_h, 1, 0.0, 0.0, 0.0, 0.0, 1.0);
@@ -1302,7 +1482,7 @@ impl Renderer {
                             push(fbo, tw, th, u32::from(clear), 0.0, 0.0, 0.0, 0.0, 1.0);
                         }
                         self.rebind(e, if multiply.is_some() { self.mask_pipeline } else { self.composite_pipeline });
-                        let mut block = frame_block(&Surface { x: l.x, y: l.y, w: tw, h: th, pipeline: 0 });
+                        let mut block = frame_block(&Surface { x: l.x, y: l.y, w: tw, h: th, below: 0, pipeline: 0 });
                         through_matrix(&mut block, list, multiply.unwrap_or(0), scale);
                         (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
                         (e.texture_bind_rt)(texture, 0);
@@ -1319,7 +1499,7 @@ impl Renderer {
                         if clip >= 0 {
                             scissor(e, &list.clips[clip as usize], scale, &surface);
                         } else {
-                            (e.engine_scissor_enable_rt)(false);
+                            unclipped(e, &surface);
                         }
                         // Into a mask layer's masked part (a clip-path's isolated layer): the picture times the mask (blend
                         // mode 2). A blend's result holds what was under it already: written in place (blend mode 10).
@@ -1345,6 +1525,27 @@ impl Renderer {
                         self.rebind(e, surface.pipeline);
                         (active_matrix, active, bound) = (u32::MAX, i32::MIN, 0);
                     }
+                    Batch::Apart { first, texture, thing } => {
+                        // Into the page's own framebuffer whatever is drawn into now, moved from its place on the page to
+                        // its place in the sheet, and written as it is (there is nothing under it).
+                        let (w, h) = (fb_w, fb_h + below);
+                        if let Some(push) = e.optional.render_target_push_rt {
+                            push(sheet, w, h, 0, 0.0, 0.0, 0.0, 0.0, 1.0);
+                        }
+                        (e.engine_set_scissor_rt)(thing.u, h - thing.v - thing.h, thing.w, thing.h);
+                        (e.engine_scissor_enable_rt)(true);
+                        self.rebind(e, self.replace_pipeline);
+                        let block = frame_block(&Surface { x: thing.x - thing.u, y: thing.y - thing.v, w, h, below: 0, pipeline: 0 });
+                        (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
+                        (e.texture_bind_rt)(texture, 0);
+                        (e.draw_elements_instanced_base_rt)(GL_TRIANGLES, INDICES_PER_QUAD as i32, GL_UNSIGNED_INT, 0, 1, first as u32);
+                        (e.engine_scissor_enable_rt)(false);
+                        if let Some(pop) = e.optional.render_target_pop_rt {
+                            pop();
+                        }
+                        self.rebind(e, surface.pipeline);
+                        (active_matrix, active, bound) = (u32::MAX, i32::MIN, 0);
+                    }
                     Batch::Draw { first, count: n, texture: tex, clip, matrix } => {
                         // A run drawn through a matrix (DrawList::push_matrix): the shader places its corners through the
                         // projection, so the projection carries the matrix (in physical pixels, scale⁻¹ · m · scale), and
@@ -1367,7 +1568,7 @@ impl Renderer {
                             if clip >= 0 {
                                 scissor(e, &list.clips[clip as usize], scale, &surface);
                             } else {
-                                (e.engine_scissor_enable_rt)(false);
+                                unclipped(e, &surface);
                             }
                         }
                         if tex != 0 && tex != bound {
@@ -1442,6 +1643,18 @@ fn through_matrix(block: &mut [f32; 40], list: &DrawList, matrix: u32, scale: f3
     let Some(m) = (matrix as usize).checked_sub(1).and_then(|i| list.matrices.get(i)) else { return };
     let projection: [f32; 16] = block[16..32].try_into().unwrap_or([0.0; 16]);
     let (s, k) = (scale, 1.0 / scale);
+    if let Some([x, y, w]) = list.tilt(matrix) {
+        // A plane seen in depth: the vertices keep their w, so that what is behind the eye is cut and what is drawn on it
+        // follows its slant. Its depth is half its w, always between the two ends of what is drawn.
+        let (at, k) = (|v: f64| v as f32, f64::from(k));
+        let column = |i: usize, k: f64| [at(x[i] * k) * s, at(y[i] * k) * s, 0.0, at(w[i] * k)];
+        let [a, b, c] = [column(0, k), column(1, k), column(2, 1.0)];
+        let mut mat = [0.0f32; 16];
+        (mat[0..4].copy_from_slice(&a), mat[4..8].copy_from_slice(&b), mat[12..16].copy_from_slice(&c));
+        mat[10] = 1.0;
+        block[16..32].copy_from_slice(&mul4(&mat, &projection));
+        return;
+    }
     let m = lilyframe_host::draw::multiply(&lilyframe_host::draw::multiply(&[k, 0.0, 0.0, k, 0.0, 0.0], m), &[s, 0.0, 0.0, s, 0.0, 0.0]);
     let mat = [m[0], m[1], 0.0, 0.0, m[2], m[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m[4], m[5], 0.0, 1.0];
     block[16..32].copy_from_slice(&mul4(&mat, &projection));
@@ -1456,7 +1669,7 @@ fn through_matrix(block: &mut [f32; 40], list: &DrawList, matrix: u32, scale: f3
 fn run_round(list: &DrawList, clip: i32, matrix: u32) -> Option<ClipRound> {
     let mut round = list.clip_rounds.get(usize::try_from(clip).ok()?).copied().filter(ClipRound::is_round)?;
     if matrix > 0 {
-        let (tx, ty) = lilyframe_host::draw::translation_of(list.matrices.get(matrix as usize - 1)?)?;
+        let (tx, ty) = list.translation(matrix)?;
         (round.rect.x, round.rect.y) = (round.rect.x - tx, round.rect.y - ty);
     }
     Some(round)
@@ -1495,18 +1708,7 @@ fn on_surface(list: &DrawList, item: &Item, scale: f32) -> Rect {
 
 /// `on_surface`, within its clip or not (a filtered layer's items in the clip it was opened in).
 fn on_surface_clipped(list: &DrawList, item: &Item, scale: f32, clipped: bool) -> Rect {
-    let mut r = item.rect;
-    if item.matrix > 0
-        && let Some(m) = list.matrices.get(item.matrix as usize - 1)
-    {
-        let p = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
-        let c = [p(r.x, r.y), p(r.right(), r.y), p(r.right(), r.bottom()), p(r.x, r.bottom())];
-        let x0 = c.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
-        let y0 = c.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
-        let x1 = c.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max);
-        let y1 = c.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
-        r = Rect::new(x0, y0, x1 - x0, y1 - y0);
-    }
+    let mut r = if item.matrix > 0 { list.drawn_bounds(item.matrix, item.rect) } else { item.rect };
     if clipped
         && item.clip >= 0
         && let Some(clip) = list.clips.get(item.clip as usize)
@@ -1659,6 +1861,16 @@ unsafe fn scissor(e: &Engine, r: &Rect, scale: f32, surface: &Surface) {
     }
 }
 
+/// No clip: all of the surface that is the page's.
+unsafe fn unclipped(e: &Engine, surface: &Surface) {
+    unsafe {
+        if surface.below > 0 {
+            (e.engine_set_scissor_rt)(0, surface.below, surface.w, surface.h - surface.below);
+        }
+        (e.engine_scissor_enable_rt)(surface.below > 0);
+    }
+}
+
 /// The scissor box of a clip on a surface: x and y from GL's bottom-left, width and height, in physical pixels,
 /// within the surface. Its edges are found wide (f64) and cut to the surface before they become `i32`: a clip that is
 /// endless on an axis (the core's band for `overflow-x: clip` beside `overflow-y: visible`, from -1e9 to 1e9) would
@@ -1668,8 +1880,10 @@ fn scissor_box(r: &Rect, scale: f32, surface: &Surface) -> (i32, i32, i32, i32) 
     let left = f64::from((r.x * scale).floor()) - f64::from(surface.x);
     let top = f64::from((r.y * scale).floor()) - f64::from(surface.y);
     let right = cut(left + f64::from((r.w * scale).ceil()), surface.w);
-    let bottom = cut(top + f64::from((r.h * scale).ceil()), surface.h);
-    let (left, top) = (cut(left, surface.w), cut(top, surface.h));
+    // (Never into the sheet under a page.)
+    let rows = surface.h - surface.below;
+    let bottom = cut(top + f64::from((r.h * scale).ceil()), rows);
+    let (left, top) = (cut(left, surface.w), cut(top, rows));
     (left as i32, surface.h - bottom as i32, (right - left).max(0.0) as i32, (bottom - top).max(0.0) as i32)
 }
 
@@ -1701,6 +1915,9 @@ fn pass_count(filter: &NodeFilter) -> usize {
             FilterOpKind::DropShadow => if op.sigma > 0.0 { 3 } else { 2 },
             // A text shadow two (one without a blur: the picture is not laid over text shadows).
             FilterOpKind::TextShadow => if op.sigma > 0.0 { 2 } else { 1 },
+            FilterOpKind::Apart => 0,
+            // A side: two each time it is doubled, one more when it is clear, then the picture over it.
+            FilterOpKind::Depth => 2 * op.doublings() + 1 + usize::from(op.rgba & 0xFF != 0xFF),
         })
         .sum()
 }
@@ -1761,6 +1978,8 @@ fn write_filter_passes(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<B
                 k = last + 1;
                 continue;
             }
+            // (Where its picture goes, once it is made.)
+            FilterOpKind::Apart => {}
             FilterOpKind::Matrix => {
                 if k == ops.len() - 1 {
                     break; // the composite goes through it
@@ -1776,6 +1995,35 @@ fn write_filter_passes(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<B
                 write_blur_pass(v, x, y, w, h, w1, h1, true, sigma, None, 1.0);
                 pass(cursor, other, third, true);
                 current = third;
+            }
+            FilterOpKind::Depth => {
+                // The picture in the shade beside itself, that twice as far beside itself, and so on: 2ⁿ of them in 2n
+                // passes, from the picture's place to the offset. Then the picture, as it is, over them.
+                let m = &layer.effect_matrix;
+                let far = ((op.dx * m[0] + op.dy * m[2]) * layer.pixel_scale, (op.dx * m[1] + op.dy * m[3]) * layer.pixel_scale);
+                let times = op.doublings();
+                let all = ((1u32 << times) - 1) as f32;
+                let (mut from, mut into) = (current, other);
+                for n in 0..times {
+                    let part = (1u32 << n) as f32 / all;
+                    let (dx, dy) = ((far.0 * part).round_ties_even() as i32, (far.1 * part).round_ties_even() as i32);
+                    let (_, _, wf, hf) = target_at(layer, from);
+                    let light = if n == 0 { op.rgba | 0xFF } else { 0xFFFF_FFFF };
+                    write_lit_picture(v, x + dx, y + dy, w, h, wf, hf, light);
+                    pass(cursor, from, into, true);
+                    write_lit_picture(v, x, y, w, h, wf, hf, light);
+                    pass(cursor, from, into, false);
+                    (from, into) = (into, if into == other { third } else { other });
+                }
+                if op.rgba & 0xFF != 0xFF {
+                    let (_, _, wf, hf) = target_at(layer, from);
+                    write_picture(v, x, y, w, h, wf, hf, (op.rgba & 0xFF) as f32 / 255.0);
+                    pass(cursor, from, into, true);
+                    from = into;
+                }
+                write_picture(v, x, y, w, h, w0, h0, 1.0);
+                pass(cursor, current, from, false);
+                current = from;
             }
             FilterOpKind::DropShadow => {
                 // The silhouette blurred across, then down, tinted and moved by the offset (through the layer's matrix, on
@@ -1805,14 +2053,19 @@ fn write_filter_passes(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<B
 /// A filtered layer's picture, in its target `current`, over what is under it at its alpha (through its last matrix when
 /// the filter ends with one), within the clip it was opened in.
 fn write_filtered_composite(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Batch>, layer: &Layer, filter: &NodeFilter, current: usize) {
+    write_filtered_picture(v, layer, filter, current);
+    batches.push(Batch::Composite { first: *cursor, texture: target_at(layer, current).1, clip: layer.clip, replace: false });
+    *cursor += 1;
+}
+
+/// The quad of that picture, where it is on the page.
+fn write_filtered_picture(v: &mut Vec<f32>, layer: &Layer, filter: &NodeFilter, current: usize) {
     let (x, y, w, h) = (layer.x, layer.y, layer.w, layer.h);
-    let (_, color, wc, hc) = target_at(layer, current);
+    let (_, _, wc, hc) = target_at(layer, current);
     match filter.ops.last() {
         Some(last) if last.kind == FilterOpKind::Matrix => write_through_matrix(v, x, y, w, h, wc, hc, &last.matrix, layer.alpha),
         _ => write_picture(v, x, y, w, h, wc, hc, layer.alpha),
     }
-    batches.push(Batch::Composite { first: *cursor, texture: color, clip: layer.clip, replace: false });
-    *cursor += 1;
 }
 
 /// How many passes a backdrop takes before its composite: its copy, its filter's steps, its corners when rounded.
@@ -1908,6 +2161,17 @@ fn write_layer_quad(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, t
 #[allow(clippy::too_many_arguments)]
 fn write_picture(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, th: i32, alpha: f32) {
     write_picture_from(v, x, y, w, h, x, y, tw, th, alpha);
+}
+
+/// The same darkened: each of its colours times those of `light` (0xRRGGBBAA, opaque).
+#[allow(clippy::too_many_arguments)]
+fn write_lit_picture(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, th: i32, light: u32) {
+    let first = v.len();
+    write_picture(v, x, y, w, h, tw, th, 1.0);
+    let (lo, hi) = packed(light);
+    for corner in 0..4 {
+        (v[first + 8 + corner * 2], v[first + 9 + corner * 2]) = (lo, hi);
+    }
 }
 
 /// The same from a target whose top left is at `sx`, `sy` on the surface (a backdrop's copy of what is under it).
@@ -2186,11 +2450,62 @@ fn mul4(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
 }
 
 #[cfg(test)]
+mod sheet_tests {
+    use super::*;
+    use lilyframe_host::draw::FilterOp;
+
+    fn thing(begin: usize, w: i32, h: i32) -> (usize, Apart) {
+        (begin, Apart { number: begin as u32 + 1, x: 0, y: 0, w, h, u: 0, v: 0 })
+    }
+
+    #[test]
+    fn things_given_apart_have_each_its_place_in_the_sheet() {
+        let mut things = vec![thing(0, 60, 10), thing(1, 50, 40), thing(2, 40, 30), thing(3, 100, 20), thing(4, 101, 5)];
+        let rows = arrange(&mut things, 100, 300);
+        assert_eq!(things.iter().map(|(begin, _)| *begin).collect::<Vec<_>>(), [0, 1, 2, 3], "in their order, but for one too wide");
+        for (k, (_, a)) in things.iter().enumerate() {
+            assert!(a.u >= 0 && a.v >= 0 && a.u + a.w <= 100 && a.v + a.h <= rows, "{a:?}");
+            for (_, b) in &things[k + 1..] {
+                assert!(a.u + a.w <= b.u || b.u + b.w <= a.u || a.v + a.h <= b.v || b.v + b.h <= a.v, "{a:?} {b:?}");
+            }
+        }
+        // Two shelves are all there is room for: what does not fit stays on the page.
+        let mut things = vec![thing(0, 90, 40), thing(1, 90, 40), thing(2, 90, 40)];
+        assert_eq!((arrange(&mut things, 100, 90), things.len()), (82, 2));
+        assert_eq!(arrange(&mut Vec::new(), 100, 90), 0);
+    }
+
+    /// A box under a number inside a plain layer, cut by the clip it is opened in; the page's own box beside it is not one.
+    #[test]
+    fn a_thing_s_box_is_what_it_draws_as_the_page_cuts_it() {
+        let mut list = DrawList::new();
+        list.rect(Rect::new(0.0, 0.0, 400.0, 300.0), 0xFFFF_FFFF, 0.0, None);
+        list.push_clip(Rect::new(0.0, 0.0, 400.0, 50.0));
+        list.push_layer_filtered(1.0, Some(&NodeFilter::new([FilterOp::apart(7)])));
+        list.rect(Rect::new(100.0, 20.0, 80.0, 60.0), 0xFF00_00FF, 0.0, None);
+        list.pop_layer();
+        list.pop_clip();
+        let boxes = apart_boxes(&list, list.items.len(), 2.0, 800, 600);
+        assert_eq!(boxes.len(), 1);
+        let a = boxes[0].1;
+        // (Two pixels of margin for its smooth edges.)
+        assert_eq!((a.number, a.x, a.y, a.w, a.h), (7, 198, 38, 164, 62));
+    }
+
+    #[test]
+    fn nothing_of_the_page_is_drawn_in_the_sheet_under_it() {
+        let surface = Surface { x: 0, y: 0, w: 100, h: 160, below: 60, pipeline: 0 };
+        assert_eq!(scissor_box(&Rect::new(10.0, 80.0, 50.0, 70.0), 1.0, &surface), (10, 60, 50, 20));
+        assert_eq!(scissor_box(&Rect::new(10.0, 110.0, 50.0, 20.0), 1.0, &surface).3, 0);
+    }
+}
+
+#[cfg(test)]
 mod scissor_tests {
     use super::{Rect, Surface, scissor_box};
 
     fn surface(x: i32, y: i32, w: i32, h: i32) -> Surface {
-        Surface { x, y, w, h, pipeline: 0 }
+        Surface { x, y, w, h, below: 0, pipeline: 0 }
     }
 
     /// The core clips one axis alone (`overflow-x: clip` beside `overflow-y: visible`) with a band from -1e9 to 1e9 on
@@ -2423,10 +2738,39 @@ mod tests {
         assert_eq!(run_round(&plain, -1, 0), None);
     }
 
+    /// Where the vertices of what is drawn on a plane seen in depth go: divided by their w, where its map puts them.
+    #[test]
+    fn a_planes_vertices_keep_their_distance() {
+        let surface = Surface { x: 40, y: 10, w: 800, h: 600, below: 0, pipeline: 0 };
+        let scale = 2.0;
+        // (x, y, 0, 1) of a vertex in physical pixels, through a block's projection.
+        let seen = |block: &[f32; 40], x: f32, y: f32| -> [f32; 4] { std::array::from_fn(|k| x * scale * block[16 + k] + y * scale * block[20 + k] + block[28 + k]) };
+        let plain = frame_block(&surface);
+        let mut list = DrawList::new();
+        let map = [[0.7, 0.1, 30.0], [0.05, 0.9, 12.0], [0.002, -0.001, 1.1]];
+        list.push_plane(&map, 0, (100.0, 50.0));
+        list.push_matrix([0.8, 0.6, -0.6, 0.8, 5.0, 7.0]);
+        list.push_plane(&[[1.0, 0.0, 3.0], [0.0, 1.0, 4.0], [0.0, 0.0, 1.0]], 0, (0.0, 0.0));
+        assert_eq!((list.tilts.len(), list.matrices.len()), (2, 3));
+        for matrix in 1..=3 {
+            let mut block = plain;
+            through_matrix(&mut block, &list, matrix, scale);
+            for (x, y) in [(0.0f32, 0.0f32), (200.0, 0.0), (0.0, 100.0), (130.0, 70.0)] {
+                let (u, v) = (f64::from(x), f64::from(y));
+                let (u, v) = if matrix == 2 { (0.8 * u - 0.6 * v + 5.0, 0.6 * u + 0.8 * v + 7.0) } else { (u, v) };
+                let map = if matrix == 3 { [[1.0, 0.0, 3.0], [0.0, 1.0, 4.0], [0.0, 0.0, 1.0]] } else { map };
+                let [px, py, pw] = map.map(|row| row[0] * u + row[1] * v + row[2]);
+                let (at, expected) = (seen(&block, x, y), seen(&plain, (px / pw) as f32, (py / pw) as f32));
+                assert!((at[3] - pw as f32).abs() < 1e-5 && at[2] >= 0.0 && at[2] <= at[3], "{at:?}");
+                assert!((at[0] / at[3] - expected[0]).abs() < 1e-5 && (at[1] / at[3] - expected[1]).abs() < 1e-5, "{at:?} {expected:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_frame_block_carries_the_runs_rounded_clip_in_physical_pixels() {
         // No clip: the 32 floats an engine without the rounded clip reads, then zeros (ui.frag: no clip).
-        let surface = Surface { x: 40, y: 10, w: 800, h: 600, pipeline: 0 };
+        let surface = Surface { x: 40, y: 10, w: 800, h: 600, below: 0, pipeline: 0 };
         let plain = frame_block(&surface);
         assert!(plain[32..].iter().all(|&v| v == 0.0));
         // A card at (10, 20) of 200 by 120 logical pixels, at scale 2: its centre and half size, then its radii, in the

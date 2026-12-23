@@ -96,12 +96,28 @@ fun start() {
         again.image = targets[0];
         gl.draw(square, again);
     });
+    // A square of 16 pixels whatever the canvas is, read from its bottom row and without a mixed pixel.
+    List<DrawTarget> squares = [];
+    const read = Shown();
+    scene("square", false, fun(gl: Graphic, square: Geometry) {
+        if (squares.length == 0) {
+            squares.add(gl.target(side: 16));
+        }
+        gl.into(squares[0]);
+        gl.clear(0.0, 0.0, 0.0);
+        gl.draw(square, place);
+        gl.into(null);
+        read.image = squares[0];
+        gl.draw(square, read);
+    });
+    // (Each canvas has its own list: any of them may be the first to draw.)
+    List<DrawTarget> flat = [];
     const exchanged = Exchanged();
     scene("effect", false, fun(gl: Graphic, square: Geometry) {
-        if (targets.length == 1) {
-            targets.add(gl.target(depth: false));
+        if (flat.length == 0) {
+            flat.add(gl.target(depth: false));
         }
-        const target = targets[targets.length - 1];
+        const target = flat[0];
         gl.into(target);
         gl.clear(0.0, 0.0, 0.0);
         gl.draw(square, place, depth: false);
@@ -128,6 +144,7 @@ fun start() {
         gl.draw(square, spread, instances: 4);
     });
     const veil = Fill(Color(1.0, 1.0, 1.0, 0.5));
+    const faint = Fill(Color(0.25, 0.0, 0.0));
     scene("over", false, fun(gl: Graphic, square: Geometry) {
         gl.draw(square, red, depth: false);
         gl.draw(square, veil, blend: Blend.Over, depth: false);
@@ -136,6 +153,33 @@ fun start() {
         gl.draw(square, veil, depth: false);
         gl.draw(square, veil, blend: Blend.Add, depth: false);
     });
+
+    // The same draws twice, once where nothing is set again that is set already: another texture, one made between two
+    // draws, another program, another blend. Each canvas makes its own.
+    for (isTogether in [false, true]) {
+        const first = Shown();
+        const second = Shown();
+        scene(if (isTogether) "together" else "apart", false, fun(gl: Graphic, square: Geometry) {
+            const draws = fun() {
+                if (first.image == null) {
+                    first.image = gl.pixels(2, 2, Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]));
+                }
+                gl.draw(square, first, depth: false);
+                if (second.image == null) {
+                    second.image = gl.pixels(1, 1, Uint8Array([128, 255, 255, 255]));
+                }
+                gl.draw(square, second, blend: Blend.Multiply, depth: false);
+                gl.draw(square, veil, blend: Blend.Over, depth: false);
+                gl.draw(square, faint, blend: Blend.Add, depth: false);
+                gl.draw(square, empty, blend: Blend.Multiply, depth: false);
+            };
+            if (isTogether) {
+                gl.together(draws);
+            } else {
+                draws();
+            }
+        });
+    }
 
     const hand: GlslShader = shaderFromGlsl(vertex: handVertex, pixel: handPixel, name: "hand");
     hand.setAll("tint", [0.2, 0.4, 0.8]);

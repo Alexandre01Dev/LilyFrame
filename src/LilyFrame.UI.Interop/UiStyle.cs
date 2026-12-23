@@ -432,6 +432,8 @@ public enum UiFlexWrap : uint
     /// them so that what each line leaves is as even as it can be.
     /// </summary>
     Balance = 3,
+    /// <summary>CSS <c>flex-wrap: wrap-reverse balance</c> (document ABI 52): those lines stacked against the cross direction.</summary>
+    BalanceReverse = 4,
 }
 
 /// <summary>Main-axis distribution of free space (<c>LF_UI_JUSTIFY_*</c>).</summary>
@@ -540,6 +542,12 @@ public enum UiContain : uint
     BlockSize = 2,
     /// <summary><c>contain: size</c> (and <c>strict</c>).</summary>
     Size = 3,
+    /// <summary>No CSS value (<c>LF_UI_CONTAIN_FIRST_LINE</c>, document ABI 52): with <c>display: none</c>, a node its
+    /// block's first line takes in place of the one before it (<c>::first-line</c>).</summary>
+    FirstLine = 64,
+    /// <summary>No CSS value (<c>LF_UI_CONTAIN_SPACED</c>, document ABI 52): an atomic inline that is a list item's marker,
+    /// after which white space collapses as at the line's start.</summary>
+    Spaced = 128,
     /// <summary>No CSS value (<c>LF_UI_CONTAIN_COMPRESSIBLE</c>, document ABI 49): a form control whose inline size does
     /// not come from its content (Blink's text fields, text areas and menu lists). With a percentage in its width, its
     /// min-content width is nothing and its min-content contribution its border and padding (CSS Sizing 3 §5.2.2);
@@ -702,7 +710,8 @@ public enum UiFontKerning : uint
 /// <summary>
 /// Where an inline-level box finds its baseline in its line (<c>LF_UI_BASELINE_*</c>, document ABI 45): Blink's
 /// <c>ShouldIgnoreOverflowPropertyForInlineBlockBaseline</c> and <c>InlineBlockBaselineEdge</c>.
-/// <see cref="IgnoresOverflow"/> or-ed with one edge; zero for every box but the form controls.
+/// <see cref="IgnoresOverflow"/> or-ed with one edge, zero for every box but the form controls, and with the line of
+/// <c>baseline-source</c>.
 /// </summary>
 [Flags]
 public enum UiBaselineFlags : uint
@@ -717,6 +726,10 @@ public enum UiBaselineFlags : uint
     EdgeBorder = 2,
     /// <summary>With no line box: the content edge (a button).</summary>
     EdgeContent = 4,
+    /// <summary>Document ABI 52: <c>baseline-source: first</c>.</summary>
+    SourceFirst = 8,
+    /// <summary><c>baseline-source: last</c> (a button's).</summary>
+    SourceLast = 16,
 }
 
 /// <summary>
@@ -750,8 +763,10 @@ public enum UiTextFlags : uint
     UnicodeBidiBidiOverride = 3 << 4,
     /// <summary><c>unicode-bidi: isolate-override</c>: an isolate holding an override.</summary>
     UnicodeBidiIsolateOverride = 4 << 4,
-    /// <summary><c>unicode-bidi: plaintext</c>: an isolate here.</summary>
+    /// <summary><c>unicode-bidi: plaintext</c>: an isolate on an inline box; on a block container each paragraph has the direction of its first strong character.</summary>
     UnicodeBidiPlaintext = 5 << 4,
+    /// <summary><c>unicode-bidi: plaintext</c> on a block container whose <c>text-align</c> is <c>left</c> or <c>right</c>: its lines stay on that side.</summary>
+    UnicodeBidiPlaintextAligned = 6 << 4,
     /// <summary><c>text-wrap-style: balance</c> on a block container: lines as even as their count allows.</summary>
     WrapBalance = 1 << 19,
     /// <summary><c>text-wrap-style: pretty</c> on a block container: no lone short word on the last line.</summary>
@@ -991,6 +1006,11 @@ public enum UiLengthUnit : uint
     Max = 9,
     /// <summary><c>clamp()</c> of a percentage between two lengths (<see cref="UiLength.Clamp"/>).</summary>
     Clamp = 10,
+    /// <summary>
+    /// Document ABI 52: <c>calc-size()</c> of a size keyword (<c>LF_UI_LENGTH_SIZE</c>; sizes and their limits only),
+    /// or-ed with the keyword's number (bits 8 to 11) and its bound's (bits 12 to 15).
+    /// </summary>
+    Size = 11,
 }
 
 /// <summary>A CSS length (<c>lf_ui_length</c>, 16 bytes). The default value is <see cref="Auto"/>.</summary>

@@ -22,7 +22,7 @@ include std.dom;
 include std.webgl;
 include std.webgl.names as GL;
 import std.math.{round};
-import graphic.shader.{Shader, Program, Uniform, Attribute, TextureSlot, Texture, UniformWriter, Target};
+import graphic.shader.{Attribute, Color, Mat4, Program, Shader, Target, Texture, TextureSlot, Uniform, UniformWriter, Vec3, Vec4};
 
 /// What a draw does to the picture under it.
 export enum Blend { None, Over, Add, Multiply }
@@ -61,6 +61,7 @@ class Card {
     var isLost: Bool = false;
     var kept: List<Kept> = [];
     var programs: List<Built> = [];
+    var last: Built? = null;
     var files: Map<String, Picture> = {};
     var views: List<Graphic> = [];
     var nothing: Picture;
@@ -69,6 +70,16 @@ class Card {
     var between: List<DrawTarget> = [];
     /// The browser compiles on its side and says when it is done.
     var compilesAside: Bool = false;
+    /// While `Graphic.together` runs, what these say is set is not set again. Otherwise anyone may have changed it.
+    var isKnown: Bool = false;
+    var program: Built? = null;
+    var block: Built? = null;
+    var array: WebGLVertexArrayObject? = null;
+    var blend: Blend? = null;
+    var blendMultiplied: Bool = false;
+    var depth: Bool? = null;
+    var cull: Bool? = null;
+    var textures: List<Picture?> = [];
 
     init(web: WebGL2RenderingContext, canvas: Element) {
         this.web = web;
@@ -120,6 +131,94 @@ class Card {
         }
     }
 
+    fun know(isKnown: Bool) {
+        this.isKnown = isKnown;
+        this.program = null;
+        this.block = null;
+        this.blend = null;
+        this.depth = null;
+        this.cull = null;
+        this.textures.clear();
+        this.web.bindVertexArray(null);
+        this.array = null;
+    }
+
+    fun run(built: Built) {
+        if (!this.isKnown || this.program != built) {
+            this.web.useProgram(built.web);
+            this.program = built;
+        }
+    }
+
+    fun give(array: WebGLVertexArrayObject?) {
+        if (!this.isKnown || this.array != array) {
+            this.web.bindVertexArray(array);
+            this.array = array;
+        }
+    }
+
+    /// The numbers of a program go to its own buffer.
+    fun into(built: Built) {
+        if (!this.isKnown || this.block != built) {
+            this.web.bindBufferBase(GL.UNIFORM_BUFFER, 0, built.block);
+            this.block = built;
+        }
+    }
+
+    /// For a texture that is made or filled, not read by a draw.
+    fun fill(texture: WebGLTexture?) {
+        this.web.bindTexture(GL.TEXTURE_2D, texture);
+        this.textures.clear();
+    }
+
+    fun read(index: Int, picture: Picture) {
+        while (this.textures.length <= index) {
+            this.textures.add(null);
+        }
+        if (!this.isKnown || this.textures[index] != picture) {
+            this.web.activeTexture(GL.TEXTURE0 + index);
+            this.web.bindTexture(GL.TEXTURE_2D, picture.web);
+            this.textures[index] = picture;
+        }
+    }
+
+    fun hide(depth: Bool, cull: Bool) {
+        if (!this.isKnown || this.depth != depth) {
+            this.turn(GL.DEPTH_TEST, depth);
+            this.depth = depth;
+        }
+        if (!this.isKnown || this.cull != cull) {
+            this.turn(GL.CULL_FACE, cull);
+            this.cull = cull;
+        }
+    }
+
+    fun turn(what: Int, isOn: Bool) {
+        if (isOn) {
+            this.web.enable(what);
+        } else {
+            this.web.disable(what);
+        }
+    }
+
+    fun mix(blend: Blend, multiplied: Bool) {
+        if (this.isKnown && this.blend == blend && (blend == Blend.None || this.blendMultiplied == multiplied)) {
+            return;
+        }
+        this.blend = blend;
+        this.blendMultiplied = multiplied;
+        const gl = this.web;
+        this.turn(GL.BLEND, blend != Blend.None);
+        const own = if (multiplied) GL.ONE else GL.SRC_ALPHA;
+        if (blend == Blend.Over) {
+            gl.blendFuncSeparate(own, GL.ONE_MINUS_SRC_ALPHA, GL.ONE, GL.ONE_MINUS_SRC_ALPHA);
+        } else if (blend == Blend.Add) {
+            gl.blendFuncSeparate(own, GL.ONE, GL.ONE, GL.ONE);
+        } else if (blend == Blend.Multiply) {
+            gl.blendFuncSeparate(GL.DST_COLOR, GL.ZERO, GL.ZERO, GL.ONE);
+        }
+    }
+
     fun forget(gone: Kept) {
         for (i in 0..this.kept.length) {
             if (this.kept[i] == gone) {
@@ -142,13 +241,20 @@ class Card {
     }
 
     fun built(program: Program): Built {
+        // The same one as for the draw before, most often.
+        const last: Built? = this.last;
+        if (last != null && last.program == program) {
+            return last;
+        }
         for (each in this.programs) {
             if (each.program == program) {
+                this.last = each;
                 return each;
             }
         }
         const made = Built(this, program);
         this.programs.add(made);
+        this.last = made;
         return made;
     }
 
@@ -179,12 +285,47 @@ class Built {
     var places: List<WebGLUniformLocation?> = [];
     /// The key of its attributes: two programs with the same one take a geometry the same way.
     var attributes: String = "";
+    var values: Values? = null;
+    /// Where the values every shader may read stand in the numbers; -1 for one it does not read.
+    var cameraAt: Int;
+    var modelAt: Int;
+    var eyeAt: Int;
+    var sizeAt: Int;
+    /// Which of its uniforms are outside of any block, and which of its textures the program does not give.
+    var loose: List<Int> = [];
+    var named: List<Int> = [];
 
     init(card: Card, program: Program) {
         this.card = card;
         this.program = program;
         this.numbers = Float32Array(program.size / 4);
         this.whole = this.numbers.asInts();
+        this.cameraAt = -1;
+        this.modelAt = -1;
+        this.eyeAt = -1;
+        this.sizeAt = -1;
+        for (i in 0..program.uniforms.length) {
+            const uniform = program.uniforms[i];
+            const at = uniform.place / 4;
+            if (uniform.name == "dewCamera") {
+                this.cameraAt = at;
+            } else if (uniform.name == "dewModel") {
+                this.modelAt = at;
+            } else if (uniform.name == "dewEye") {
+                this.eyeAt = at;
+            } else if (uniform.name == "dewSize") {
+                this.sizeAt = at;
+            }
+            if (uniform.loose) {
+                this.loose.add(i);
+            }
+        }
+        for (i in 0..program.textures.length) {
+            if (program.textures[i].name == "dewImage" || program.textures[i].path != "") {
+                this.named.add(i);
+            }
+        }
+        this.values = Values(this);
         this.start();
     }
 
@@ -253,6 +394,7 @@ class Built {
             this.places.add(if (uniform.loose) gl.getUniformLocation(web, uniform.name) else null);
         }
         gl.useProgram(web);
+        this.card.program = this;
         for (i in 0..program.textures.length) {
             gl.uniform1i(gl.getUniformLocation(web, program.textures[i].name), i);
         }
@@ -270,19 +412,16 @@ class Built {
     fun send() {
         const gl = this.card.web;
         if (this.block != null) {
-            gl.bindBuffer(GL.UNIFORM_BUFFER, this.block);
+            this.card.into(this);
             gl.bufferData(GL.UNIFORM_BUFFER, this.numbers, GL.DYNAMIC_DRAW, 0, this.program.blockSize / 4);
-            gl.bindBufferBase(GL.UNIFORM_BUFFER, 0, this.block);
         }
-        for (i in 0..this.places.length) {
-            if (this.program.uniforms[i].loose) {
-                this.loose(this.program.uniforms[i], this.places[i]);
-            }
+        for (i in this.loose) {
+            this.give(this.program.uniforms[i], this.places[i]);
         }
     }
 
     /// A value outside of any block: the same numbers, given by name.
-    fun loose(uniform: Uniform, place: WebGLUniformLocation?) {
+    fun give(uniform: Uniform, place: WebGLUniformLocation?) {
         if (place == null) {
             return;
         }
@@ -337,35 +476,53 @@ fun wholeOf(digits: String): Int {
 
 /// Takes the values of a shader into the numbers of its program.
 class Values extends UniformWriter {
-    var built: Built;
-    var picture: Picture? = null;
+    var card: Card;
+    var numbers: Float32Array;
+    var whole: Int32Array;
 
     init(built: Built) {
         super();
-        this.built = built;
+        this.card = built.card;
+        this.numbers = built.numbers;
+        this.whole = built.whole;
     }
 
     override fun float(place: Int, value: Float) {
-        this.built.numbers.set(place / 4, value);
+        this.numbers.set(place / 4, value);
     }
 
     override fun int(place: Int, value: Int) {
-        this.built.whole.set(place / 4, value);
+        this.whole.set(place / 4, value);
+    }
+
+    // (One call for all the numbers of a value: these are most of what a scene hands over.)
+    override fun vec3(place: Int, value: Vec3) {
+        this.numbers.setAll([value.x, value.y, value.z], place / 4);
+    }
+
+    override fun vec4(place: Int, value: Vec4) {
+        this.numbers.setAll([value.x, value.y, value.z, value.w], place / 4);
+    }
+
+    override fun color(place: Int, value: Color) {
+        this.numbers.setAll([value.r, value.g, value.b, value.a], place / 4);
+    }
+
+    override fun mat4(place: Int, value: Mat4) {
+        if (value.values.length == 16) {
+            this.numbers.setAll(value.values, place / 4);
+        } else {
+            super.mat4(place, value);
+        }
     }
 
     override fun texture(index: Int, value: Texture?) {
         const picture = value as Picture?;
         if (picture == null) {
-            this.bind(index, this.built.card.nothing);
+            this.card.read(index, this.card.nothing);
         } else {
-            this.bind(index, (value as Picture).asImage());
+            this.card.read(index, picture.asImage());
         }
-    }
-
-    fun bind(index: Int, picture: Picture) {
-        const gl = this.built.card.web;
-        gl.activeTexture(GL.TEXTURE0 + index);
-        gl.bindTexture(GL.TEXTURE_2D, picture.web);
     }
 }
 
@@ -436,7 +593,7 @@ export class Geometry extends Kept {
             return;
         }
         const gl = this.card.web;
-        gl.bindVertexArray(null);
+        this.card.give(null);
         this.orderBuffer = gl.createBuffer();
         gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, this.orderBuffer);
         gl.bufferData(GL.ELEMENT_ARRAY_BUFFER, order, GL.STATIC_DRAW);
@@ -483,11 +640,11 @@ export class Geometry extends Kept {
         const gl = this.card.web;
         const known = this.arrays.get(built.attributes);
         if (known != null) {
-            gl.bindVertexArray(known);
+            this.card.give(known);
             return;
         }
         const made = gl.createVertexArray();
-        gl.bindVertexArray(made);
+        this.card.give(made);
         for (attribute in built.program.attributes) {
             this.connect(attribute, built.program.name);
         }
@@ -545,7 +702,7 @@ class Part {
 
     fun make() {
         const gl = this.card.web;
-        gl.bindVertexArray(null);
+        this.card.give(null);
         if (this.buffer == null || !gl.isBuffer(this.buffer)) {
             this.buffer = gl.createBuffer();
         }
@@ -591,7 +748,7 @@ export class Picture extends Texture {
     fun make() {
         const gl = this.card.web;
         this.web = gl.createTexture();
-        gl.bindTexture(GL.TEXTURE_2D, this.web);
+        this.card.fill(this.web);
         const source = this.source;
         const numbers: Uint8Array? = this.numbers;
         if (source != null) {
@@ -635,7 +792,7 @@ export class Picture extends Texture {
     /// The image, canvas or video `source` is now: call it again when what it shows has changed.
     fun show(source: Any) {
         const gl = this.card.web;
-        gl.bindTexture(GL.TEXTURE_2D, this.web);
+        this.card.fill(this.web);
         // The top row first, as in the file: (0, 0) of a .dew file is the top left.
         gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA, GL.RGBA, GL.UNSIGNED_BYTE, source);
         this.setUp(true);
@@ -651,7 +808,7 @@ export class Picture extends Texture {
         this.width = width;
         this.height = height;
         this.numbers = data;
-        gl.bindTexture(GL.TEXTURE_2D, this.web);
+        this.card.fill(this.web);
         gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA, width, height, 0, GL.RGBA, GL.UNSIGNED_BYTE, data);
         this.setUp(false);
         this.isReady = true;
@@ -693,11 +850,15 @@ export class DrawTarget extends Picture {
     var depth: WebGLRenderbuffer? = null;
     var turned: DrawTarget? = null;
     var isTurned: Bool = false;
+    /// Not 0: a square of that many pixels, for numbers and not for the eye.
+    var side: Int;
 
-    init(card: Card, scale: Float, hasDepth: Bool) {
+    init(card: Card, scale: Float, hasDepth: Bool, side: Int = 0) {
         super(card, "");
         this.scale = scale;
         this.hasDepth = hasDepth;
+        this.side = side;
+        this.smooth = side == 0;
     }
 
     override fun make() {
@@ -723,6 +884,9 @@ export class DrawTarget extends Picture {
     }
 
     override fun asImage(): Picture {
+        if (this.side > 0) {
+            return this;
+        }
         const copy = this.turned ?? DrawTarget(this.card, 1.0, false);
         this.turned = copy;
         if (this.isTurned || this.frame == null) {
@@ -740,15 +904,15 @@ export class DrawTarget extends Picture {
     }
 
     fun fit(width: Int, height: Int) {
-        const wide = Int(max(1.0, round(Float(width) * this.scale)));
-        const high = Int(max(1.0, round(Float(height) * this.scale)));
+        const wide = if (this.side > 0) this.side else Int(max(1.0, round(Float(width) * this.scale)));
+        const high = if (this.side > 0) this.side else Int(max(1.0, round(Float(height) * this.scale)));
         if (this.frame != null && wide == this.width && high == this.height) {
             return;
         }
         const gl = this.card.web;
         this.width = wide;
         this.height = high;
-        gl.bindTexture(GL.TEXTURE_2D, this.web);
+        this.card.fill(this.web);
         gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA8, wide, high, 0, GL.RGBA, GL.UNSIGNED_BYTE, null);
         this.setUp(false);
         if (this.frame == null) {
@@ -859,9 +1023,10 @@ export class Graphic {
         return picture;
     }
 
-    /// A picture to draw into, whose size follows the canvas.
-    fun target(scale: Float = 1.0, depth: Bool = true): DrawTarget {
-        return DrawTarget(this.card, scale, depth);
+    /// A picture to draw into, whose size follows the canvas. With `side`, a square of that many pixels instead, that a
+    /// shader reads as it was drawn: the bottom row first, and no pixel mixed with its neighbour.
+    fun target(scale: Float = 1.0, depth: Bool = true, side: Int = 0): DrawTarget {
+        return DrawTarget(this.card, scale, depth, side);
     }
 
     /// Compiles the shader ahead, and says whether it can draw already.
@@ -874,6 +1039,19 @@ export class Graphic {
     }
 
     // ==== drawing ====
+
+    /// Calls `draws`, in which nothing talks to the card but this class: what is set already is then not set again, and
+    /// many draws cost less. No call of `web` may stand in it.
+    fun together(draws: fun(): Void) {
+        this.card.know(true);
+        try {
+            draws();
+        } catch (e: Error) {
+            this.card.know(false);
+            throw e;
+        }
+        this.card.know(false);
+    }
 
     /// The next draws go into `target`, or into the canvas for null.
     fun into(target: DrawTarget?) {
@@ -904,7 +1082,7 @@ export class Graphic {
         if (passes.length > 1) {
             throw Error("Graphic", "${passes[0].name} is an effect of ${passes.length} passes: draw it with pass(...).");
         }
-        return this.drawPass(geometry, shader, 0, null, instances, blend ?? Blend.None, depth, cull);
+        return this.drawPass(geometry, shader, passes[0], 0, null, instances, blend ?? Blend.None, depth, cull);
     }
 
     /// Draws an effect over the whole of where the draws go. `picture` is what it reads as the picture drawn before it.
@@ -928,7 +1106,7 @@ export class Graphic {
                 }
                 this.into(this.card.between[i % 2]);
             }
-            drawn = this.drawPass(this.card.square, effect, i, from, 1, if (isLast) blend ?? Blend.None else Blend.None, false, false) && drawn;
+            drawn = this.drawPass(this.card.square, effect, passes[i], i, from, 1, if (isLast) blend ?? Blend.None else Blend.None, false, false) && drawn;
             from = this.goal;
         }
         this.camera = camera;
@@ -936,8 +1114,7 @@ export class Graphic {
         return drawn;
     }
 
-    fun drawPass(geometry: Geometry, shader: Shader, pass: Int, picture: Picture?, instances: Int, blend: Blend, depth: Bool, cull: Bool): Bool {
-        const program = shader.passes()[pass];
+    fun drawPass(geometry: Geometry, shader: Shader, program: Program, pass: Int, picture: Picture?, instances: Int, blend: Blend, depth: Bool, cull: Bool): Bool {
         const built = this.card.built(program);
         if (this.card.isLost) {
             return false;
@@ -947,25 +1124,23 @@ export class Graphic {
             return false;
         }
         const gl = this.web;
-        gl.useProgram(built.web);
-        const values = Values(built);
+        this.card.run(built);
+        const values = built.values as Values;
         shader.write(values, pass);
         this.system(built);
-        for (i in 0..program.textures.length) {
+        for (i in built.named) {
             const slot = program.textures[i];
-            if (slot.name == "dewImage") {
-                if (picture == null) {
-                    throw Error("Graphic", "${program.name} reads the picture drawn before it: give it with pass(..., picture: target).");
-                }
-                values.bind(i, picture);
-            } else if (slot.path != "") {
-                values.bind(i, this.card.file(slot.path));
+            if (slot.name != "dewImage") {
+                this.card.read(i, this.card.file(slot.path));
+            } else if (picture == null) {
+                throw Error("Graphic", "${program.name} reads the picture drawn before it: give it with pass(..., picture: target).");
+            } else {
+                this.card.read(i, picture);
             }
         }
         built.send();
-        this.mix(blend, program.multiplied);
-        this.turn(GL.DEPTH_TEST, depth);
-        this.turn(GL.CULL_FACE, cull);
+        this.card.mix(blend, program.multiplied);
+        this.card.hide(depth, cull);
         geometry.give(built);
         const shape = match (geometry.shape) {
             Shape.Triangles => GL.TRIANGLES,
@@ -978,49 +1153,28 @@ export class Graphic {
         } else {
             gl.drawElementsInstanced(shape, geometry.count, geometry.orderType, 0, instances);
         }
-        gl.bindVertexArray(null);
+        if (!this.card.isKnown) {
+            this.card.give(null);
+        }
         return true;
     }
 
     /// The values every shader may read.
     fun system(built: Built) {
-        for (uniform in built.program.uniforms) {
-            if (!uniform.name.startsWith("dew")) {
-                continue;
-            }
-            const at = uniform.place / 4;
-            if (uniform.name == "dewCamera") {
-                built.numbers.setAll(this.camera, at);
-            } else if (uniform.name == "dewModel") {
-                built.numbers.setAll(this.model, at);
-            } else if (uniform.name == "dewEye") {
-                built.numbers.setAll(this.eye, at);
-            } else if (uniform.name == "dewSize") {
-                const target: DrawTarget? = this.goal;
-                built.numbers.set(at, Float(if (target == null) this.width else target.width));
-                built.numbers.set(at + 1, Float(if (target == null) this.height else target.height));
-            }
+        const numbers = built.numbers;
+        if (built.cameraAt >= 0) {
+            numbers.setAll(this.camera, built.cameraAt);
         }
-    }
-
-    fun turn(what: Int, isOn: Bool) {
-        if (isOn) {
-            this.web.enable(what);
-        } else {
-            this.web.disable(what);
+        if (built.modelAt >= 0) {
+            numbers.setAll(this.model, built.modelAt);
         }
-    }
-
-    fun mix(blend: Blend, multiplied: Bool) {
-        const gl = this.web;
-        this.turn(GL.BLEND, blend != Blend.None);
-        const own = if (multiplied) GL.ONE else GL.SRC_ALPHA;
-        if (blend == Blend.Over) {
-            gl.blendFuncSeparate(own, GL.ONE_MINUS_SRC_ALPHA, GL.ONE, GL.ONE_MINUS_SRC_ALPHA);
-        } else if (blend == Blend.Add) {
-            gl.blendFuncSeparate(own, GL.ONE, GL.ONE, GL.ONE);
-        } else if (blend == Blend.Multiply) {
-            gl.blendFuncSeparate(GL.DST_COLOR, GL.ZERO, GL.ZERO, GL.ONE);
+        if (built.eyeAt >= 0) {
+            numbers.setAll(this.eye, built.eyeAt);
+        }
+        if (built.sizeAt >= 0) {
+            const target: DrawTarget? = this.goal;
+            numbers.set(built.sizeAt, Float(if (target == null) this.width else target.width));
+            numbers.set(built.sizeAt + 1, Float(if (target == null) this.height else target.height));
         }
     }
 

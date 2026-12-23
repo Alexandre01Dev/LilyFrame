@@ -1,0 +1,60 @@
+// graphic.willow.orbit: a camera that turns around what it looks at.
+import std.math.{atan2, cos, sin, sqrt};
+import graphic.shader.{Vec3};
+import graphic.willow.{Camera};
+
+/// ```froglet
+/// const orbit = Orbit(scene.camera);
+/// orbit.turn(0.1, 0.0);        // a tenth of a radian around
+/// orbit.nearer(1.1);           // a tenth nearer
+/// ```
+/// It starts from where the camera is, and keeps what it looks at. `up` is taken as (0, 1, 0).
+export class Orbit {
+    var camera: Camera;
+    var around: Float;
+    /// Above what it looks at, from almost under it to almost over it.
+    var rise: Float;
+    var far: Float;
+    /// Between which distances it stays.
+    var least: Float;
+    var most: Float;
+    /// Between which heights, in radians: from 0 up, it never goes under a ground.
+    var lowest: Float;
+    var highest: Float;
+
+    init(camera: Camera, least: Float = 0.0, most: Float = 0.0, lowest: Float = -1.5, highest: Float = 1.5) {
+        this.camera = camera;
+        const x = camera.at.x - camera.look.x;
+        const y = camera.at.y - camera.look.y;
+        const z = camera.at.z - camera.look.z;
+        const flat = sqrt(x * x + z * z);
+        this.around = atan2(x, z);
+        this.rise = atan2(y, flat);
+        this.far = max(sqrt(flat * flat + y * y), 0.0001);
+        this.least = if (least > 0.0) least else this.far * 0.25;
+        this.most = if (most > 0.0) most else this.far * 4.0;
+        this.lowest = clamp(lowest, -1.55, 1.55);
+        this.highest = clamp(highest, this.lowest, 1.55);
+    }
+
+    /// `x` radians around, `y` up.
+    fun turn(x: Float, y: Float) {
+        this.around += x;
+        this.rise = clamp(this.rise + y, this.lowest, this.highest);
+        this.put();
+    }
+
+    /// `by` times as near.
+    fun nearer(by: Float) {
+        if (by > 0.0) {
+            this.far = clamp(this.far / by, this.least, this.most);
+            this.put();
+        }
+    }
+
+    fun put() {
+        const look = this.camera.look;
+        const flat = cos(this.rise) * this.far;
+        this.camera.at = Vec3(look.x + sin(this.around) * flat, look.y + sin(this.rise) * this.far, look.z + cos(this.around) * flat);
+    }
+}

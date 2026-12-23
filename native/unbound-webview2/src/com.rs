@@ -1488,7 +1488,8 @@ fn navigate(id: u32, uri: String, given: Option<Vec<u8>>) {
         return;
     }
     if let Some(bytes) = given {
-        start(&sender, &st, &uri, &bytes);
+        // (The app's own page.)
+        start(&sender, &st, &uri, &bytes, true);
         return;
     }
     let st2 = st.clone();
@@ -1504,7 +1505,7 @@ fn navigate(id: u32, uri: String, given: Option<Vec<u8>>) {
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
         Box::new(move |answer| match answer {
             // (A page the web redirected is the page of the address it ended at: its files are named from there.)
-            Some(a) if (200..300).contains(&a.status) => start(&sender2, &st2, a.url.as_deref().unwrap_or(&uri2), &a.body),
+            Some(a) if (200..300).contains(&a.status) => start(&sender2, &st2, a.url.as_deref().unwrap_or(&uri2), &a.body, may_keep(&a.headers)),
             Some(a) => {
                 eprintln!("unbound-webview2: {uri2} answered {} {}", a.status, a.reason);
                 completed(&sender2, &st2, false, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN);
@@ -1519,7 +1520,12 @@ fn navigate(id: u32, uri: String, given: Option<Vec<u8>>) {
     );
 }
 
-fn start(sender: &ICoreWebView2, st: &Rc<State>, uri: &str, page: &[u8]) {
+fn may_keep(headers: &[(String, String)]) -> bool {
+    crate::disk::may_keep(headers.iter().map(|(name, value)| (name.as_str(), value.as_str())))
+}
+
+/// `kept`: the page's answer may be kept (disk.rs).
+fn start(sender: &ICoreWebView2, st: &Rc<State>, uri: &str, page: &[u8], kept: bool) {
     trace(|| format!("web view {}: page answered ({} bytes), FrogLight starts", st.id, page.len()));
     // Another page in the same web view: FrogLight takes its page at its start, so the window's FrogLight is started
     // again on it (as unbound-electron does for a BrowserWindow's loadURL), the window and its place kept.
@@ -1565,6 +1571,7 @@ fn start(sender: &ICoreWebView2, st: &Rc<State>, uri: &str, page: &[u8]) {
             "schemeSite": { "root": site.to_string_lossy(), "base": base },
             // (The page's requests of the web come here: the app's filters answer them.)
             "network": true,
+            "disk": crate::disk::of(&site, &base, &host.spool.join(".pages").join(st.id.to_string()), &file, kept),
             "appName": "unbound-webview2",
         });
         host.start(&st.win, init.to_string(), &site, &name)
@@ -1692,7 +1699,7 @@ pub fn request(id: u32, link: Arc<Link>, request_id: u64, msg: Value) {
                 Box::new(move |answer| {
                     let reply = match answer {
                         Some(a) if (200..300).contains(&a.status) => match keep(&file, &a.body) {
-                            Ok(()) => json!({ "path": file.to_string_lossy() }),
+                            Ok(()) => json!({ "path": file.to_string_lossy(), "keep": may_keep(&a.headers) }),
                             Err(e) => json!({ "error": e }),
                         },
                         Some(a) => json!({ "error": format!("{} {}", a.status, a.reason) }),

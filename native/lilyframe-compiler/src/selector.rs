@@ -82,7 +82,8 @@ pub enum Simple {
     Id(Name),
     Class(Name),
     Attribute(Box<AttributeSelector>),
-    Pseudo(Box<PseudoClass>),
+    /// (Shared: the names of an @scope rule are in the selector of each rule in it.)
+    Pseudo(Arc<PseudoClass>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +100,49 @@ pub struct PseudoClass {
     pub selectors: Option<SelectorList>,
     pub nth: Option<(i32, i32)>,
     pub argument: String,
+    known: Known,
+}
+
+impl PseudoClass {
+    fn new(name: String, selectors: Option<SelectorList>, nth: Option<(i32, i32)>, argument: String) -> PseudoClass {
+        let known = match name.as_str() {
+            n if is_state(n) => Known::State,
+            n if AT_REST.contains(&n) => Known::AtRest,
+            "not" => Known::Not,
+            "is" | "where" | "matches" => Known::Any,
+            "root" | "scope" => Known::Root,
+            _ => Known::Other,
+        };
+        PseudoClass { name, selectors, nth, argument, known }
+    }
+
+    /// `:is()` with each of its selectors as `ease` has it, which matches what it does; None for another, or when one of
+    /// them cannot be eased.
+    pub fn easing(&self, ease: impl Fn(&Complex) -> Option<Complex>) -> Option<PseudoClass> {
+        let selectors = self.any_of()?.selectors.iter().map(ease).collect::<Option<Vec<_>>>()?;
+        Some(PseudoClass { selectors: Some(SelectorList { selectors, ..self.selectors.clone()? }), ..self.clone() })
+    }
+
+    /// The selectors one of which it wants the element to match: those of `:is()` and its other names.
+    pub fn any_of(&self) -> Option<&SelectorList> {
+        self.selectors.as_ref().filter(|_| self.known == Known::Any)
+    }
+}
+
+/// Which one a pseudo-class is, for those style sheets use the most, told once as it is read: its name was compared with
+/// some thirty others at each element it was tried on, a fourteenth of compiling GitHub's page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Known {
+    /// The pointer's or the focus's (`is_state`).
+    State,
+    /// Another of `AT_REST`: matches nothing.
+    AtRest,
+    Not,
+    /// `:is()` and its other names.
+    Any,
+    Root,
+    /// Told by its name.
+    Other,
 }
 
 /// Simple selectors that all apply to one element, and the pseudo-element the compound targets, if any.
@@ -279,8 +323,12 @@ pub fn parse(text: &str, forgiving: bool) -> Result<SelectorList, ParseError> {
 }
 
 fn parse_list(text: &str, forgiving: bool) -> Result<SelectorList, ParseError> {
-    let mut selectors = Vec::new();
-    for part in split_top_level(text, b',') {
+    if !text.as_bytes().contains(&b',') && !forgiving {
+        return parse_complex(text.trim()).map(|one| SelectorList { selectors: vec![one] });
+    }
+    let parts = split_top_level(text, b',');
+    let mut selectors = Vec::with_capacity(parts.len());
+    for part in parts {
         match parse_complex(part.trim()) {
             Ok(selector) => selectors.push(selector),
             Err(ParseError::Unsupported(u)) => return Err(ParseError::Unsupported(u)),
@@ -304,17 +352,31 @@ fn parse_list(text: &str, forgiving: bool) -> Result<SelectorList, ParseError> {
 /// Each once (`div div … div` of 300 compounds asked for `div` 299 times of every element it was tried on).
 pub fn ancestor_keys(selector: &Complex) -> Box<[u64]> {
     let mut keys: Vec<u64> = Vec::new();
-    for i in (0..selector.compounds.len().saturating_sub(1)).rev() {
+    add_ancestor_keys(selector, false, &mut keys);
+    keys.into_boxed_slice()
+}
+
+/// `above`: the selector's own subject is an ancestor too. What `:is()` asks with one selector alone is asked of the
+/// element it is on (Tailwind's `:is(.dark .dark\:text-white)`, hundreds of rules none of which a light page's match).
+fn add_ancestor_keys(selector: &Complex, above: bool, keys: &mut Vec<u64>) {
+    for i in (0..selector.compounds.len()).rev() {
         // A compound joined by a descendant or child combinator is an ancestor of the subject, however many sibling
         // combinators come after it (A > B ~ C: A is C's parent too); one joined by a sibling combinator is not.
-        if !reaches_down(selector.combinators[i]) {
+        let above = above || i + 1 < selector.compounds.len();
+        if selector.combinators.get(i).is_some_and(|&c| !reaches_down(c)) {
             continue;
         }
         for part in selector.compounds[i].parts.iter() {
             let key = match part {
-                Simple::Type(n) if &**n != "*" => ancestor_key(0, n),
-                Simple::Id(n) => ancestor_key(1, n),
-                Simple::Class(n) => ancestor_key(2, n),
+                Simple::Type(n) if above && &**n != "*" => ancestor_key(0, n),
+                Simple::Id(n) if above => ancestor_key(1, n),
+                Simple::Class(n) if above => ancestor_key(2, n),
+                Simple::Pseudo(p) => {
+                    if let Some([alone]) = p.any_of().map(|list| &list.selectors[..]) {
+                        add_ancestor_keys(alone, above, keys);
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             if !keys.contains(&key) {
@@ -322,7 +384,6 @@ pub fn ancestor_keys(selector: &Complex) -> Box<[u64]> {
             }
         }
     }
-    keys.into_boxed_slice()
 }
 
 /// A type's, an id's or a class's key in the ancestor filter (kind 0, 1, 2): FNV-1a of the kind and the name.
@@ -474,6 +535,67 @@ pub const ANY_TREE: i32 = i32::MIN;
 thread_local! {
     /// The tree the rule being matched is of (`Element::tree`: 0 the document's), or `ANY_TREE`.
     static TREE: Cell<i32> = const { Cell::new(ANY_TREE) };
+    /// The scoping root `:scope` is while a rule of an @scope is matched (CSS Cascade 6 §2.5.3); None: the document's root.
+    static SCOPE: Cell<Option<ElementId>> = const { Cell::new(None) };
+}
+
+/// `matches` in the tree `tree` (`ANY_TREE`: in any) with `:scope` as the element `root` (None: the document's root).
+pub fn matches_scoped(tree: i32, root: Option<ElementId>, dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>) -> Match {
+    let outer = SCOPE.with(|s| s.replace(root));
+    let m = in_tree(tree, || matches(dom, selector, element, unknown));
+    SCOPE.with(|s| s.set(outer));
+    m
+}
+
+/// `element` when it is in the tree `tree` or its host, and the elements above it that are, the nearest first: those an
+/// @scope rule of the tree's style sheets may have as its scoping roots for `element`.
+pub fn inclusive_ancestors(dom: &Dom, element: ElementId, tree: i32) -> impl Iterator<Item = ElementId> + '_ {
+    std::iter::successors(Some(element), |&e| parent_element(dom, e)).filter(move |&e| tree == ANY_TREE || dom[e].tree == tree || is_host(dom, e, tree))
+}
+
+/// The names in these lists' selectors, for what is told from the names of a rule's selector (its reach, its states): one
+/// compound that names them all, those of a selector whose siblings count with it whole. None when they name nothing.
+pub fn naming(lists: &[&SelectorList]) -> Option<Compound> {
+    let is_scope = |p: &Simple| matches!(p, Simple::Pseudo(p) if p.name == "scope");
+    let mut selectors = Vec::new();
+    for complex in lists.iter().flat_map(|l| &l.selectors) {
+        if complex.combinators.iter().all(|&c| reaches_down(c)) {
+            for compound in &complex.compounds {
+                let parts: Box<[Simple]> = compound.parts.iter().filter(|p| !is_scope(p) && !matches!(p, Simple::Type(_))).cloned().collect();
+                if !parts.is_empty() {
+                    let compounds = Box::new([Compound { parts, pseudo_element: None }]);
+                    selectors.push(Complex { compounds, combinators: Box::new([]), specificity: Specificity::default() });
+                }
+            }
+        } else {
+            selectors.push(complex.clone());
+        }
+    }
+    let named = !selectors.is_empty();
+    let of = PseudoClass::new("is".into(), Some(SelectorList { selectors }), None, String::new());
+    named.then(|| Compound { parts: Box::new([Simple::Pseudo(Arc::new(of))]), pseudo_element: None })
+}
+
+/// Whether what the selector matches is the scoping root itself (`:scope`).
+pub fn is_of_scope(selector: &Complex) -> bool {
+    selector.compounds.last().is_some_and(|c| {
+        c.parts.iter().any(|part| match part {
+            Simple::Pseudo(p) => p.name == "scope" || matches!(p.name.as_str(), "is" | "where") && p.selectors.iter().flat_map(|l| &l.selectors).any(is_of_scope),
+            _ => false,
+        })
+    })
+}
+
+/// Whether the compound is on the scoping root by naming it (`:scope`): the host has that feature too.
+fn names_scope(compound: &Compound, element: ElementId) -> bool {
+    SCOPE.with(Cell::get) == Some(element)
+        && compound.parts.iter().any(|part| match part {
+            Simple::Pseudo(p) if p.name == "scope" => true,
+            Simple::Pseudo(p) if matches!(p.name.as_str(), "is" | "where" | "matches") => {
+                p.selectors.iter().flat_map(|l| &l.selectors).any(|c| c.compounds.last().is_some_and(|c| names_scope(c, element)))
+            }
+            _ => false,
+        })
 }
 
 /// `f` run with `tree` as the tree matched in.
@@ -489,6 +611,14 @@ fn in_tree<T>(tree: i32, f: impl FnOnce() -> T) -> T {
 /// `:host` alone.
 pub fn matches_in(tree: i32, dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>) -> Match {
     in_tree(tree, || matches(dom, selector, element, unknown))
+}
+
+/// `f`, what it matches being none of the rule's subject (an @scope's roots and limits): a `:has()` asked there is wide.
+pub fn around_subject<T>(f: impl FnOnce() -> T) -> T {
+    let subject = IN_SUBJECT.with(|s| s.replace(false));
+    let out = f();
+    IN_SUBJECT.with(|s| s.set(subject));
+    out
 }
 
 /// Whether `element` is the host of the tree matched in: it has no feature there but being that (`match_host`).
@@ -579,7 +709,7 @@ fn part_host(dom: &Dom, element: ElementId, names: &str) -> Option<ElementId> {
 /// A compound on the host of the tree matched in, which has no feature there (CSS Scoping 1 §3.2.1): `:host`, the
 /// arguments of `:host()` and `:host-context()` matched as the host's own tree sees it, and the lists naming them.
 fn match_host(dom: &Dom, compound: &Compound, element: ElementId, unknown: &mut Option<String>) -> Match {
-    if !names_host(compound) {
+    if !names_host(compound) && !names_scope(compound, element) {
         return Match::No;
     }
     let mut result = Match::Yes;
@@ -588,6 +718,7 @@ fn match_host(dom: &Dom, compound: &Compound, element: ElementId, unknown: &mut 
             Simple::Type(name) => of(&**name == "*"),
             Simple::Pseudo(p) => match (p.name.as_str(), &p.selectors) {
                 ("host", None) => Match::Yes,
+                ("scope", None) => of(SCOPE.with(Cell::get) == Some(element)),
                 ("host", Some(list)) => in_tree(dom[element].tree, || match_list_steps(dom, list, element, unknown)),
                 ("host-context", Some(list)) => {
                     let (mut found, mut at) = (Match::No, Some(element));
@@ -612,6 +743,10 @@ fn match_host(dom: &Dom, compound: &Compound, element: ElementId, unknown: &mut 
 }
 
 fn match_steps(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>) -> Match {
+    // (A compound alone, as most of a list's are: its match is the selector's.)
+    if let [compound] = &*selector.compounds {
+        return if spend(1, unknown) { match_compound(dom, compound, element, unknown) } else { Match::Unknown };
+    }
     // Whether the selector is matched as its rule's subject (the rule's own, or a list's in its subject compound): its
     // last compound then is, the others are not.
     let subject = IN_SUBJECT.with(Cell::get);
@@ -625,9 +760,14 @@ fn match_steps(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut 
             if !spend(1, unknown) {
                 return Match::Unknown;
             }
-            IN_SUBJECT.with(|s| s.set(subject && index + 1 == selector.compounds.len()));
+            let above = subject && index + 1 < selector.compounds.len();
+            if above {
+                IN_SUBJECT.with(|s| s.set(false));
+            }
             let here = match_compound(dom, &selector.compounds[index], element, unknown);
-            IN_SUBJECT.with(|s| s.set(subject));
+            if above {
+                IN_SUBJECT.with(|s| s.set(true));
+            }
             if here == Match::No {
                 (status, maybe) = (Status::FailsLocally, false);
             } else if index == 0 {
@@ -834,7 +974,11 @@ fn contains_ci(a: &str, part: &str) -> bool {
 }
 
 pub(crate) fn match_attribute(dom: &Dom, element: ElementId, name: &str, op: Option<&str>, value: &str, ignore_case: bool) -> bool {
-    let Some(actual) = dom[element].attr(name) else { return false };
+    dom[element].attr(name).is_some_and(|actual| attribute_is(actual, op, value, ignore_case))
+}
+
+/// Whether an attribute whose value is `actual` is what an attribute selector says (`op`: None for `[name]`).
+pub(crate) fn attribute_is(actual: &str, op: Option<&str>, value: &str, ignore_case: bool) -> bool {
     let Some(op) = op else { return true };
     let eq = |a: &str, b: &str| if ignore_case { eq_ci(a, b) } else { a == b };
     match op {
@@ -1177,6 +1321,12 @@ fn place(dom: &Dom, element: ElementId, unknown: &mut Option<String>) -> Option<
     }))
 }
 
+/// What `sibling-index()` and `sibling-count()` are on `element` (CSS Values 5 §9), text not counted; None past the budget.
+pub(crate) fn among_siblings(dom: &Dom, element: ElementId) -> Option<[u32; 2]> {
+    let place = in_pass(|| place(dom, element, &mut None))?;
+    Some(place.map_or([1, 1], |place| [place.before + 1, place.elements]))
+}
+
 /// Walks `element`'s siblings on one side, nearest first: those before it, or with `after` those after it. Each node
 /// walked is a step (text too); `each` is given each element and says whether to go on. False past the budget. The C#
 /// `CssSelectors.WalkSiblings`.
@@ -1375,6 +1525,12 @@ fn is_hidden_input(dom: &Dom, e: ElementId) -> bool {
     dom[e].tag == "input" && dom[e].attr("type").is_some_and(|t| eq_ci(t.trim(), "hidden"))
 }
 
+/// Whether an element is the outermost of an editable part of the page (`contenteditable`).
+pub(crate) fn editing_host(dom: &Dom, element: ElementId) -> bool {
+    let said = |e: ElementId| dom[e].attr("contenteditable").map(|v| ["", "true", "plaintext-only"].iter().any(|on| eq_ci(v, on)));
+    said(element) == Some(true) && std::iter::successors(dom[element].parent, |&e| dom[e].parent).find_map(said) != Some(true)
+}
+
 /// An element that takes text: a text field, a text area, an editable element.
 fn takes_text(dom: &Dom, element: ElementId) -> bool {
     let e = &dom[element];
@@ -1390,11 +1546,25 @@ fn takes_text(dom: &Dom, element: ElementId) -> bool {
 
 fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &mut Option<String>) -> Match {
     let name = pseudo.name.as_str();
-    if AT_REST.contains(&name) {
-        return match_at_rest(dom, name, element);
+    match pseudo.known {
+        Known::State => return match_state(dom, name, element),
+        Known::AtRest => return Match::No,
+        Known::Not => {
+            return match match_list_steps(dom, pseudo.selectors.as_ref().unwrap(), element, unknown) {
+                Match::Yes => Match::No,
+                Match::No => Match::Yes,
+                Match::Unknown => Match::Unknown,
+            };
+        }
+        Known::Any => return match_list_steps(dom, pseudo.selectors.as_ref().unwrap(), element, unknown),
+        Known::Root => {
+            let scope = if name == "scope" { SCOPE.with(Cell::get) } else { None };
+            return of(scope.map_or_else(|| parent_element(dom, element).is_none(), |root| root == element));
+        }
+        Known::Other => {}
     }
     let e = &dom[element];
-    let control = FORM_CONTROLS.contains(&e.tag.as_str());
+    let control = || FORM_CONTROLS.contains(&e.tag.as_str());
     let tag = e.tag.as_str();
     // Its place among its siblings (`place`, its parent's children listed once a pass): alone without a parent.
     macro_rules! placed {
@@ -1407,7 +1577,6 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
     }
     match name {
         "part" => of(e.has_attr("part")),
-        "root" | "scope" => of(parent_element(dom, element).is_none()),
         "empty" => match_empty(dom, element, unknown),
         "first-child" => of(placed!().before == 0),
         "last-child" => {
@@ -1435,12 +1604,6 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
             let p = placed!();
             of(nth_matches(pseudo.nth.unwrap_or_default(), (p.of_type - p.before_of_type) as i32))
         }
-        "not" => match match_list_steps(dom, pseudo.selectors.as_ref().unwrap(), element, unknown) {
-            Match::Yes => Match::No,
-            Match::No => Match::Yes,
-            Match::Unknown => Match::Unknown,
-        },
-        "is" | "where" | "matches" => match_list_steps(dom, pseudo.selectors.as_ref().unwrap(), element, unknown),
         "has" => match_has(dom, pseudo.selectors.as_ref().unwrap(), element, unknown),
         HAS_ANCHOR_NAME => of(HAS_ANCHOR.with(|a| a.get()) == Some(element)),
         "link" | "any-link" | "-webkit-any-link" => of((tag == "a" || tag == "area") && e.has_attr("href")),
@@ -1472,8 +1635,8 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
                 Match::Unknown
             }
         }
-        "disabled" => of(control && disabled(dom, element)),
-        "enabled" => of(control && !disabled(dom, element)),
+        "disabled" => of(control() && disabled(dom, element)),
+        "enabled" => of(control() && !disabled(dom, element)),
         "read-write" => of(read_write(dom, element)),
         "read-only" => of(!read_write(dom, element)),
         "open" => of((tag == "details" || tag == "dialog") && e.has_attr("open")),
@@ -1486,7 +1649,7 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
         "dir" => of(direction(dom, element) == pseudo.argument.trim()),
         _ => {
             // Keep unsupported form states unknown on controls.
-            if control {
+            if control() {
                 if unknown.is_none() {
                     *unknown = Some(format!(":{name}"));
                 }
@@ -1497,11 +1660,8 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
     }
 }
 
-/// A pseudo-class of the pointer or the focus (one of AT_REST): unknown while any state is on, as at rest otherwise.
-fn match_at_rest(dom: &Dom, name: &str, element: ElementId) -> Match {
-    if !is_state(name) {
-        return Match::No;
-    }
+/// A pseudo-class of the pointer or the focus: unknown while any state is on, as at rest otherwise.
+fn match_state(dom: &Dom, name: &str, element: ElementId) -> Match {
     let s = state();
     if s.any_state {
         return Match::Unknown;
@@ -1769,8 +1929,8 @@ fn parse_through_shadow(s: &str, i: &mut usize) -> Result<Option<(u8, Compound)>
         if argument.is_empty() || !argument.split_ascii_whitespace().all(|n| n.chars().all(is_name_char)) {
             return invalid(format!("::part({argument})"));
         }
-        let part = PseudoClass { name, selectors: None, nth: None, argument: argument.to_string() };
-        (PART, vec![Simple::Pseudo(Box::new(part))])
+        let part = PseudoClass::new(name, None, None, argument.to_string());
+        (PART, vec![Simple::Pseudo(Arc::new(part))])
     };
     let mut pseudo_element = None;
     if s.as_bytes().get(*i) == Some(&b':') && !through_shadow(s, *i) {
@@ -1819,8 +1979,19 @@ fn max_of(list: &SelectorList) -> Specificity {
 }
 
 fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
+    thread_local! {
+        // The room a compound's parts are gathered in, each compound's then of its exact size.
+        static ROOM: std::cell::Cell<Vec<Simple>> = const { std::cell::Cell::new(Vec::new()) };
+    }
+    let mut parts = ROOM.take();
+    let read = parse_compound_in(s, i, &mut parts);
+    parts.clear();
+    ROOM.set(parts);
+    read
+}
+
+fn parse_compound_in(s: &str, i: &mut usize, parts: &mut Vec<Simple>) -> Result<Compound, ParseError> {
     let b = s.as_bytes();
-    let mut parts: Vec<Simple> = Vec::new();
     let mut pseudo_element: Option<String> = None;
     while *i < b.len() {
         let c = b[*i];
@@ -1845,22 +2016,22 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
                     return invalid("two pseudo-elements in one compound");
                 }
                 // (Alone: any slot, any host.)
-                return Ok(Compound { parts: parts.into_boxed_slice(), pseudo_element: None });
+                return Ok(Compound { parts: parts.drain(..).collect(), pseudo_element: None });
             }
             let (element, pname, argument) = read_pseudo(s, i)?;
             if element || matches!(pname.as_str(), "before" | "after" | "first-line" | "first-letter") {
-                pseudo_element = Some(checked_pseudo_element(pname, pseudo_element.as_deref())?);
+                pseudo_element = Some(checked_pseudo_element(pname, argument.as_deref(), pseudo_element.as_deref())?);
                 continue;
             }
             if let Some(pe) = pseudo_element.as_mut() {
                 // A state of the pseudo-element stays in its name, read only by what asks for that state.
-                if pseudo_element_state(&pname) {
+                if pseudo_element_state(&pname) || pe.starts_with("scroll-") && scroll_part_state(&pname) {
                     pe.push(':');
                     pe.push_str(&pname);
                 }
                 continue;
             }
-            parts.push(Simple::Pseudo(Box::new(parse_pseudo_class(&pname, argument)?)));
+            parts.push(Simple::Pseudo(Arc::new(parse_pseudo_class(&pname, argument)?)));
         } else if c == b'&' {
             return unsupported("a nesting selector &");
         } else if c == b'|' {
@@ -1876,7 +2047,7 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
             invalid("an empty selector")
         };
     }
-    Ok(Compound { parts: parts.into_boxed_slice(), pseudo_element: pseudo_element.map(|p| intern(&p)) })
+    Ok(Compound { parts: parts.drain(..).collect(), pseudo_element: pseudo_element.map(|p| intern(&p)) })
 }
 
 /// A universal (`*`) or type selector at `i`, first in its compound (`first`) or invalid; a namespace unsupported.
@@ -1938,24 +2109,34 @@ fn pseudo_element_state(name: &str) -> bool {
     is_state(name) || matches!(name, "window-inactive" | "disabled")
 }
 
+/// What `::scroll-button()` and `::scroll-marker` match by besides (CSS Overflow 5 §2.1.2 and §3.3).
+fn scroll_part_state(name: &str) -> bool {
+    matches!(name, "enabled" | "target-current" | "target-before" | "target-after")
+}
+
 fn pseudo_element_name(name: &str) -> bool {
     PSEUDO_ELEMENTS.contains(&name) || name.starts_with("-webkit-") || name.starts_with("-internal-")
 }
 
 /// A compound's pseudo-element: one at most, a known one or a vendor's; or the marker of the box `::before` or `::after`
-/// makes (CSS Pseudo-Elements 4 §4.1).
-fn checked_pseudo_element(pname: String, already: Option<&str>) -> Result<String, ParseError> {
+/// makes (CSS Pseudo-Elements 4 §4.1). `::scroll-button()` keeps the way it scrolls in its name.
+fn checked_pseudo_element(pname: String, argument: Option<&str>, already: Option<&str>) -> Result<String, ParseError> {
     if let Some(of) = already {
         return if pname == "marker" && matches!(of, "before" | "after") { Ok(format!("{of}::marker")) } else { invalid("two pseudo-elements in one compound") };
     }
     if !pseudo_element_name(&pname) {
         return invalid(format!("unknown pseudo-element ::{pname}"));
     }
+    if pname == "scroll-button" {
+        const WAYS: [&str; 9] = ["*", "up", "down", "left", "right", "block-start", "block-end", "inline-start", "inline-end"];
+        let way = argument.map(|a| a.trim().lower_invariant()).unwrap_or_default();
+        return if WAYS.contains(&way.as_str()) { Ok(format!("{pname}({way})")) } else { invalid(format!("::{pname}({way})")) };
+    }
     Ok(pname)
 }
 
 fn parse_pseudo_class(name: &str, argument: Option<String>) -> Result<PseudoClass, ParseError> {
-    let pc = |selectors, nth, argument: String| PseudoClass { name: name.to_string(), selectors, nth, argument };
+    let pc = |selectors, nth, argument: String| PseudoClass::new(name.to_string(), selectors, nth, argument);
     let Some(argument) = argument else {
         if STRUCTURAL.contains(&name) || AT_REST.contains(&name) {
             return Ok(pc(None, None, String::new()));
@@ -2054,7 +2235,7 @@ fn relative_selectors(argument: &str) -> Result<SelectorList, ParseError> {
 
 fn has_anchor() -> Compound {
     Compound {
-        parts: vec![Simple::Pseudo(Box::new(PseudoClass { name: HAS_ANCHOR_NAME.to_string(), selectors: None, nth: None, argument: String::new() }))].into_boxed_slice(),
+        parts: vec![Simple::Pseudo(Arc::new(PseudoClass::new(HAS_ANCHOR_NAME.to_string(), None, None, String::new())))].into_boxed_slice(),
         pseudo_element: None,
     }
 }
@@ -2311,7 +2492,14 @@ fn is_ident_start(s: &str, i: usize) -> bool {
 pub fn name(s: &str, i: &mut usize) -> String {
     let b = s.as_bytes();
     let mut out = String::new();
-    while let Some(c) = char_at(s, *i) {
+    loop {
+        // (Plain letters, nearly always the whole name, taken at once.)
+        let plain = b[(*i).min(b.len())..].iter().take_while(|&&c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_').count();
+        if plain > 0 {
+            out.push_str(&s[*i..*i + plain]);
+            *i += plain;
+        }
+        let Some(c) = char_at(s, *i) else { break };
         if c == '\\' && *i + 1 < b.len() {
             *i += 1;
             out.push(escaped(s, i));

@@ -1,0 +1,280 @@
+== 0,0||
+mouseMoved 150,58 left ; hear ; mousePressed 150,58 left :: pointerdown=50 mousedown=50 input=81 focus=81 focusin=81 gotpointercapture=81 => 81 s
+mouseReleased 150,58 left :: pointerup=81 mouseup=81 change=81 lostpointercapture=81 click=81 => 81 s
+mouseMoved 150,58 left ; hear ; mousePressed 150,58 left :: pointerdown=81 mousedown=81 => 81 s
+mouseReleased 150,58 left :: gotpointercapture=81 pointerup=81 mouseup=81 lostpointercapture=81 click=81 => 81 s
+== 0,0||
+mouseMoved 116,58 left ; hear ; mousePressed 116,58 left :: pointerdown=50 mousedown=50 focus=50 focusin=50 => 50 s
+mouseReleased 116,58 left :: gotpointercapture=50 pointerup=50 mouseup=50 lostpointercapture=50 click=50 => 50 s
+== 0,0||
+mouseMoved 120,58 left ; hear ; mousePressed 120,58 left :: pointerdown=50 mousedown=50 focus=50 focusin=50 => 50 s
+mouseMoved 121,58 left :: gotpointercapture=50 pointermove=50 mousemove=50 input=56 => 56 s
+mouseMoved 140,58 left :: pointermove=56 mousemove=56 input=73 => 73 s
+mouseMoved 139.5,58 left :: pointermove=73 mousemove=73 input=72 => 72 s
+mouseMoved 120,58 left :: pointermove=72 mousemove=72 input=55 => 55 s
+mouseReleased 120,58 left :: pointerup=55 mouseup=55 change=55 lostpointercapture=55 click=55 => 55 s
+== 0,0||
+mouseMoved 120,58 left ; hear ; mousePressed 120,58 left :: pointerdown=50 mousedown=50 focus=50 focusin=50 => 50 s
+mouseMoved 140,58 left :: gotpointercapture=50 pointermove=50 mousemove=50 input=73 => 73 s
+mouseMoved 114.5,58 left :: pointermove=73 mousemove=73 input=50 => 50 s
+mouseReleased 114.5,58 left :: pointerup=50 mouseup=50 lostpointercapture=50 click=50 => 50 s
+== 0,0||
+mouseMoved 70,58 left ; hear ; mousePressed 70,58 left :: pointerdown=50 mousedown=50 input=11 focus=11 focusin=11 gotpointercapture=11 => 11 s
+mouseMoved 350,250 left :: pointermove=11 mousemove=11 input=100 => 100 s
+mouseMoved -150,30 left :: pointermove=100 mousemove=100 input=0 => 0 s
+mouseMoved 80,350 left :: pointermove=0 mousemove=0 input=19 => 19 s
+mouseReleased 80,350 left :: pointerup=19 mouseup=19 change=19 lostpointercapture=19 click=19 => 19 s
+== 0,0||
+mouseMoved 150,50 left ; hear ; mousePressed 150,50 left :: pointerdown=50 mousedown=50 input=81 focus=81 focusin=81 gotpointercapture=81 => 81 s
+mouseReleased 150,50 left :: pointerup=81 mouseup=81 change=81 lostpointercapture=81 click=81 => 81 s
+== 0,0||
+mouseMoved 150,58 left ; hear ; mousePressed 150,58 right :: pointerdown=50 mousedown=50 focus=50 focusin=50 => 50 s
+mouseReleased 150,58 right :: pointerup=50 mouseup=50 auxclick=50 => 50 s
+== 0,0|disabled|
+mouseMoved 150,58 left ; hear ; mousePressed 150,58 left :: pointerdown=50 => 50 -
+mouseMoved 70,58 left :: pointermove=50 mousemove=50 => 50 -
+mouseReleased 70,58 left :: pointerup=50 => 50 -
+== 0,0|readonly|
+mouseMoved 150,58 left ; hear ; mousePressed 150,58 left :: pointerdown=50 mousedown=50 input=81 focus=81 focusin=81 gotpointercapture=81 => 81 s
+mouseReleased 150,58 left :: pointerup=81 mouseup=81 change=81 lostpointercapture=81 click=81 => 81 s
+== 0,0||fieldset
+mouseMoved 152,260 left ; hear ; mousePressed 152,260 left :: pointerdown=50 => 50 -
+mouseReleased 152,260 left :: pointerup=50 => 50 -
+== 0,0||
+js refuse = "mousedown" ; mouseMoved 150,58 left ; hear ; mousePressed 150,58 left :: pointerdown=50 mousedown=50 => 50 -
+mouseMoved 70,58 left :: pointermove=50 mousemove=50 => 50 -
+mouseReleased 70,58 left :: pointerup=50 mouseup=50 click=50 => 50 -
+== 0,0||
+js refuse = "pointerdown" ; mouseMoved 150,58 left ; hear ; mousePressed 150,58 left :: pointerdown=50 => 50 -
+mouseMoved 70,58 left :: pointermove=50 => 50 -
+mouseReleased 70,58 left :: pointerup=50 click=50 => 50 -
+== 0,0||
+js refuse = "mousemove" ; mouseMoved 150,58 left ; hear ; mousePressed 150,58 left :: pointerdown=50 mousedown=50 input=81 focus=81 focusin=81 gotpointercapture=81 => 81 s
+mouseMoved 70,58 left :: pointermove=81 mousemove=81 => 81 s
+mouseReleased 70,58 left :: pointerup=81 mouseup=81 change=81 lostpointercapture=81 click=81 => 81 s
+== 0,0||
+js refuse = "pointermove" ; mouseMoved 150,58 left ; hear ; mousePressed 150,58 left :: pointerdown=50 mousedown=50 input=81 focus=81 focusin=81 gotpointercapture=81 => 81 s
+mouseMoved 70,58 left :: pointermove=81 mousemove=81 input=11 => 11 s
+mouseReleased 70,58 left :: pointerup=11 mouseup=11 change=11 lostpointercapture=11 click=11 => 11 s
+== 0,0||
+js refuse = "mouseup" ; mouseMoved 150,58 left ; hear ; mousePressed 150,58 left :: pointerdown=50 mousedown=50 input=81 focus=81 focusin=81 gotpointercapture=81 => 81 s
+mouseMoved 70,58 left :: pointermove=81 mousemove=81 input=11 => 11 s
+mouseReleased 70,58 left :: pointerup=11 mouseup=11 lostpointercapture=11 change=11 click=11 => 11 s
+== 0,0||label
+mouseMoved 55,205 left ; hear ; mousePressed 55,205 left :: pointerdown:l mousedown:l => 50 -
+mouseReleased 55,205 left :: pointerup:l mouseup:l click:l focus=50 focusin=50 click=50 => 50 s
+== 0,0||
+hear ; mousePressed 150,58 left :: pointerdown=50 mousedown=50 input=81 focus=81 focusin=81 gotpointercapture=81 => 81 s
+js s.disabled = true ; mouseMoved 70,58 left :: change=81 blur=81 focusout=81 lostpointercapture=81 pointermove=81 mousemove=81 => 81 -
+mouseReleased 70,58 left :: pointerup=81 => 81 -
+== 0,0||
+hear ; mousePressed 150,58 left :: pointerdown=50 mousedown=50 input=81 focus=81 focusin=81 gotpointercapture=81 => 81 s
+js s.value = 5 ; mouseMoved 151,58 left :: pointermove=5 mousemove=5 input=82 => 82 s
+js s.value = 5 ; mouseReleased 151,58 left :: pointerup=5 mouseup=5 change=5 lostpointercapture=5 click=5 => 5 s
+== 0,0||
+hear ; mousePressed 150,58 left :: pointerdown=50 mousedown=50 input=81 focus=81 focusin=81 gotpointercapture=81 => 81 s
+js s.blur() ; mouseMoved 70,58 left :: change=81 blur=81 focusout=81 pointermove=81 mousemove=81 input=11 => 11 -
+mouseReleased 70,58 left :: pointerup=11 mouseup=11 change=11 lostpointercapture=11 click=11 => 11 -
+== 0,0|min=0 max=200 value=100|
+mouseMoved 80,58 left ; hear ; mousePressed 80,58 left :: pointerdown=100 mousedown=100 input=39 focus=39 focusin=39 gotpointercapture=39 => 39 s
+mouseReleased 80,58 left :: pointerup=39 mouseup=39 change=39 lostpointercapture=39 click=39 => 39 s
+js s.value = 100 ; hear ; js s.value = 100 ; key ArrowLeft 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowRight 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowUp 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowDown 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key PageUp 0 :: keydown=100 input=120 change=120 keyup=120 => 120 s
+js s.value = 100 ; key PageDown 0 :: keydown=100 input=80 change=80 keyup=80 => 80 s
+js s.value = 100 ; key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+js s.value = 100 ; key End 0 :: keydown=100 input=200 change=200 keyup=200 => 200 s
+== 0,1|min=0 max=200 value=100|
+mouseMoved 80,58 left ; hear ; mousePressed 80,58 left :: pointerdown=100 mousedown=100 input=161 focus=161 focusin=161 gotpointercapture=161 => 161 s
+mouseReleased 80,58 left :: pointerup=161 mouseup=161 change=161 lostpointercapture=161 click=161 => 161 s
+js s.value = 100 ; hear ; js s.value = 100 ; key ArrowLeft 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowRight 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowUp 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowDown 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key PageUp 0 :: keydown=100 input=120 change=120 keyup=120 => 120 s
+js s.value = 100 ; key PageDown 0 :: keydown=100 input=80 change=80 keyup=80 => 80 s
+js s.value = 100 ; key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+js s.value = 100 ; key End 0 :: keydown=100 input=200 change=200 keyup=200 => 200 s
+== 1,0|min=0 max=200 value=100|
+mouseMoved 58,80 left ; hear ; mousePressed 58,80 left :: pointerdown=100 mousedown=100 input=39 focus=39 focusin=39 gotpointercapture=39 => 39 s
+mouseReleased 58,80 left :: pointerup=39 mouseup=39 change=39 lostpointercapture=39 click=39 => 39 s
+js s.value = 100 ; hear ; js s.value = 100 ; key ArrowLeft 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowRight 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowUp 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowDown 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key PageUp 0 :: keydown=100 input=120 change=120 keyup=120 => 120 s
+js s.value = 100 ; key PageDown 0 :: keydown=100 input=80 change=80 keyup=80 => 80 s
+js s.value = 100 ; key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+js s.value = 100 ; key End 0 :: keydown=100 input=200 change=200 keyup=200 => 200 s
+== 1,0|min=0 max=200 value=100|
+mouseMoved 58,80 left ; hear ; mousePressed 58,80 left :: pointerdown=100 mousedown=100 input=39 focus=39 focusin=39 gotpointercapture=39 => 39 s
+mouseReleased 58,80 left :: pointerup=39 mouseup=39 change=39 lostpointercapture=39 click=39 => 39 s
+js s.value = 100 ; hear ; js s.value = 100 ; key ArrowLeft 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowRight 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowUp 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowDown 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key PageUp 0 :: keydown=100 input=120 change=120 keyup=120 => 120 s
+js s.value = 100 ; key PageDown 0 :: keydown=100 input=80 change=80 keyup=80 => 80 s
+js s.value = 100 ; key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+js s.value = 100 ; key End 0 :: keydown=100 input=200 change=200 keyup=200 => 200 s
+== 1,1|min=0 max=200 value=100|
+mouseMoved 58,80 left ; hear ; mousePressed 58,80 left :: pointerdown=100 mousedown=100 input=161 focus=161 focusin=161 gotpointercapture=161 => 161 s
+mouseReleased 58,80 left :: pointerup=161 mouseup=161 change=161 lostpointercapture=161 click=161 => 161 s
+js s.value = 100 ; hear ; js s.value = 100 ; key ArrowLeft 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowRight 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowUp 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowDown 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key PageUp 0 :: keydown=100 input=120 change=120 keyup=120 => 120 s
+js s.value = 100 ; key PageDown 0 :: keydown=100 input=80 change=80 keyup=80 => 80 s
+js s.value = 100 ; key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+js s.value = 100 ; key End 0 :: keydown=100 input=200 change=200 keyup=200 => 200 s
+== 1,1|min=0 max=200 value=100|
+mouseMoved 58,80 left ; hear ; mousePressed 58,80 left :: pointerdown=100 mousedown=100 input=161 focus=161 focusin=161 gotpointercapture=161 => 161 s
+mouseReleased 58,80 left :: pointerup=161 mouseup=161 change=161 lostpointercapture=161 click=161 => 161 s
+js s.value = 100 ; hear ; js s.value = 100 ; key ArrowLeft 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowRight 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowUp 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowDown 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key PageUp 0 :: keydown=100 input=120 change=120 keyup=120 => 120 s
+js s.value = 100 ; key PageDown 0 :: keydown=100 input=80 change=80 keyup=80 => 80 s
+js s.value = 100 ; key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+js s.value = 100 ; key End 0 :: keydown=100 input=200 change=200 keyup=200 => 200 s
+== 2,1|min=0 max=200 value=100|
+mouseMoved 58,80 left ; hear ; mousePressed 58,80 left :: pointerdown=100 mousedown=100 input=161 focus=161 focusin=161 gotpointercapture=161 => 161 s
+mouseReleased 58,80 left :: pointerup=161 mouseup=161 change=161 lostpointercapture=161 click=161 => 161 s
+js s.value = 100 ; hear ; js s.value = 100 ; key ArrowLeft 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowRight 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowUp 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowDown 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key PageUp 0 :: keydown=100 input=120 change=120 keyup=120 => 120 s
+js s.value = 100 ; key PageDown 0 :: keydown=100 input=80 change=80 keyup=80 => 80 s
+js s.value = 100 ; key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+js s.value = 100 ; key End 0 :: keydown=100 input=200 change=200 keyup=200 => 200 s
+== 2,0|min=0 max=200 value=100|
+mouseMoved 58,80 left ; hear ; mousePressed 58,80 left :: pointerdown=100 mousedown=100 input=39 focus=39 focusin=39 gotpointercapture=39 => 39 s
+mouseReleased 58,80 left :: pointerup=39 mouseup=39 change=39 lostpointercapture=39 click=39 => 39 s
+js s.value = 100 ; hear ; js s.value = 100 ; key ArrowLeft 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowRight 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowUp 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowDown 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key PageUp 0 :: keydown=100 input=120 change=120 keyup=120 => 120 s
+js s.value = 100 ; key PageDown 0 :: keydown=100 input=80 change=80 keyup=80 => 80 s
+js s.value = 100 ; key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+js s.value = 100 ; key End 0 :: keydown=100 input=200 change=200 keyup=200 => 200 s
+== 1,0|min=0 max=200 value=100|
+mouseMoved 58,80 left ; hear ; mousePressed 58,80 left :: pointerdown=100 mousedown=100 input=39 focus=39 focusin=39 gotpointercapture=39 => 39 s
+mouseReleased 58,80 left :: pointerup=39 mouseup=39 change=39 lostpointercapture=39 click=39 => 39 s
+js s.value = 100 ; hear ; js s.value = 100 ; key ArrowLeft 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowRight 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key ArrowUp 0 :: keydown=100 input=99 change=99 keyup=99 => 99 s
+js s.value = 100 ; key ArrowDown 0 :: keydown=100 input=101 change=101 keyup=101 => 101 s
+js s.value = 100 ; key PageUp 0 :: keydown=100 input=120 change=120 keyup=120 => 120 s
+js s.value = 100 ; key PageDown 0 :: keydown=100 input=80 change=80 keyup=80 => 80 s
+js s.value = 100 ; key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+js s.value = 100 ; key End 0 :: keydown=100 input=200 change=200 keyup=200 => 200 s
+== 0,0|min=0 max=100 value=0|
+js s.focus() ; hear :: => 0 s
+key ArrowDown 0 :: keydown=0 keyup=0 => 0 s
+key Home 0 :: keydown=0 keyup=0 => 0 s
+key Enter 0 :: keydown=0 keyup=0 => 0 s
+key ArrowRight 8 :: keydown=0 input=1 change=1 keyup=1 => 1 s
+key ArrowRight 2 :: keydown=1 input=2 change=2 keyup=2 => 2 s
+key ArrowRight 1 :: keydown=2 input=3 change=3 keyup=3 => 3 s
+key ArrowRight 4 :: keydown=3 input=4 change=4 keyup=4 => 4 s
+js refuse = "keydown" ; key ArrowRight 0 :: keydown=4 keyup=4 => 4 s
+== 0,0|min=0 max=10 step=any value=5|
+js s.focus() ; hear ; key ArrowRight 0 :: keydown=5 input=5.1 change=5.1 keyup=5.1 => 5.1 s
+key ArrowRight 0 :: keydown=5.1 input=5.2 change=5.2 keyup=5.2 => 5.2 s
+key PageUp 0 :: keydown=5.2 input=6.2 change=6.2 keyup=6.2 => 6.2 s
+key PageDown 0 :: keydown=6.2 input=5.2 change=5.2 keyup=5.2 => 5.2 s
+key End 0 :: keydown=5.2 input=10 change=10 keyup=10 => 10 s
+key Home 0 :: keydown=10 input=0 change=0 keyup=0 => 0 s
+== 0,0|min=0 max=1 step=any|
+js s.focus() ; hear ; key ArrowRight 0 :: keydown=0.5 input=0.51 change=0.51 keyup=0.51 => 0.51 s
+key ArrowRight 0 :: keydown=0.51 input=0.52 change=0.52 keyup=0.52 => 0.52 s
+key PageUp 0 :: keydown=0.52 input=0.62 change=0.62 keyup=0.62 => 0.62 s
+key PageDown 0 :: keydown=0.62 input=0.52 change=0.52 keyup=0.52 => 0.52 s
+key End 0 :: keydown=0.52 input=1 change=1 keyup=1 => 1 s
+key Home 0 :: keydown=1 input=0 change=0 keyup=0 => 0 s
+== 0,0|step=30 value=30|
+js s.focus() ; hear ; key ArrowRight 0 :: keydown=30 input=60 change=60 keyup=60 => 60 s
+key ArrowRight 0 :: keydown=60 input=90 change=90 keyup=90 => 90 s
+key PageUp 0 :: keydown=90 keyup=90 => 90 s
+key PageDown 0 :: keydown=90 input=60 change=60 keyup=60 => 60 s
+key End 0 :: keydown=60 input=90 change=90 keyup=90 => 90 s
+key Home 0 :: keydown=90 input=0 change=0 keyup=0 => 0 s
+== 0,0|min=0 max=1 step=0.1 value=0.2|
+js s.focus() ; hear ; key ArrowRight 0 :: keydown=0.2 input=0.3 change=0.3 keyup=0.3 => 0.3 s
+key ArrowRight 0 :: keydown=0.3 input=0.4 change=0.4 keyup=0.4 => 0.4 s
+key PageUp 0 :: keydown=0.4 input=0.5 change=0.5 keyup=0.5 => 0.5 s
+key PageDown 0 :: keydown=0.5 input=0.4 change=0.4 keyup=0.4 => 0.4 s
+key End 0 :: keydown=0.4 input=1 change=1 keyup=1 => 1 s
+key Home 0 :: keydown=1 input=0 change=0 keyup=0 => 0 s
+== 0,0|min=1 max=10 step=2 value=5|
+js s.focus() ; hear ; key ArrowRight 0 :: keydown=5 input=7 change=7 keyup=7 => 7 s
+key ArrowRight 0 :: keydown=7 input=9 change=9 keyup=9 => 9 s
+key PageUp 0 :: keydown=9 keyup=9 => 9 s
+key PageDown 0 :: keydown=9 input=7 change=7 keyup=7 => 7 s
+key End 0 :: keydown=7 input=9 change=9 keyup=9 => 9 s
+key Home 0 :: keydown=9 input=1 change=1 keyup=1 => 1 s
+== 0,0|min=0 max=10 step=3 value=9|
+js s.focus() ; hear ; key ArrowRight 0 :: keydown=9 keyup=9 => 9 s
+key ArrowRight 0 :: keydown=9 keyup=9 => 9 s
+key PageUp 0 :: keydown=9 keyup=9 => 9 s
+key PageDown 0 :: keydown=9 input=6 change=6 keyup=6 => 6 s
+key End 0 :: keydown=6 input=9 change=9 keyup=9 => 9 s
+key Home 0 :: keydown=9 input=0 change=0 keyup=0 => 0 s
+== 0,0|min=0 max=3 value=1|
+js s.focus() ; hear ; key ArrowRight 0 :: keydown=1 input=2 change=2 keyup=2 => 2 s
+key ArrowRight 0 :: keydown=2 input=3 change=3 keyup=3 => 3 s
+key PageUp 0 :: keydown=3 keyup=3 => 3 s
+key PageDown 0 :: keydown=3 input=2 change=2 keyup=2 => 2 s
+key End 0 :: keydown=2 input=3 change=3 keyup=3 => 3 s
+key Home 0 :: keydown=3 input=0 change=0 keyup=0 => 0 s
+== 0,0|step=0 value=5|
+js s.focus() ; hear ; key ArrowRight 0 :: keydown=5 input=6 change=6 keyup=6 => 6 s
+key ArrowRight 0 :: keydown=6 input=7 change=7 keyup=7 => 7 s
+key PageUp 0 :: keydown=7 input=17 change=17 keyup=17 => 17 s
+key PageDown 0 :: keydown=17 input=7 change=7 keyup=7 => 7 s
+key End 0 :: keydown=7 input=100 change=100 keyup=100 => 100 s
+key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+== 0,0|step=-1 value=5|
+js s.focus() ; hear ; key ArrowRight 0 :: keydown=5 input=6 change=6 keyup=6 => 6 s
+key ArrowRight 0 :: keydown=6 input=7 change=7 keyup=7 => 7 s
+key PageUp 0 :: keydown=7 input=17 change=17 keyup=17 => 17 s
+key PageDown 0 :: keydown=17 input=7 change=7 keyup=7 => 7 s
+key End 0 :: keydown=7 input=100 change=100 keyup=100 => 100 s
+key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+== 0,0|step=abc value=5|
+js s.focus() ; hear ; key ArrowRight 0 :: keydown=5 input=6 change=6 keyup=6 => 6 s
+key ArrowRight 0 :: keydown=6 input=7 change=7 keyup=7 => 7 s
+key PageUp 0 :: keydown=7 input=17 change=17 keyup=17 => 17 s
+key PageDown 0 :: keydown=17 input=7 change=7 keyup=7 => 7 s
+key End 0 :: keydown=7 input=100 change=100 keyup=100 => 100 s
+key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+== 0,0|disabled value=5|
+js s.focus() ; hear ; key ArrowRight 0 :: keydown:BODY keyup:BODY => 5 -
+key ArrowRight 0 :: keydown:BODY keyup:BODY => 5 -
+key PageUp 0 :: keydown:BODY keyup:BODY => 5 -
+key PageDown 0 :: keydown:BODY keyup:BODY => 5 -
+key End 0 :: keydown:BODY keyup:BODY => 5 -
+key Home 0 :: keydown:BODY keyup:BODY => 5 -
+== 0,0|value=0|
+js s.focus({ preventScroll: true }) ; hear ; key ArrowDown 0 :: keydown=0 keyup=0 => 0 s
+key PageDown 0 :: keydown=0 keyup=0 => 0 s
+key ArrowDown 0 :: keydown=0 keyup=0 => 0 s
+== 0,0|value=100|
+js s.focus({ preventScroll: true }) ; hear ; key End 0 :: keydown=100 keyup=100 => 100 s
+key ArrowUp 0 :: keydown=100 keyup=100 => 100 s
+key Home 0 :: keydown=100 input=0 change=0 keyup=0 => 0 s
+== 0,0|value=50|
+js s.focus({ preventScroll: true }) ; hear ; key ArrowDown 0 :: keydown=50 input=49 change=49 keyup=49 => 49 s
+key PageDown 0 :: keydown=49 input=39 change=39 keyup=39 => 39 s
+key End 0 :: keydown=39 input=100 change=100 keyup=100 => 100 s
+== 0,0||
+js s.focus() ; mouseMoved 150,58 left ; hear ; mousePressed 150,58 left :: pointerdown=50 mousedown=50 input=81 gotpointercapture=81 => 81 s
+mouseMoved 70,58 left :: pointermove=81 mousemove=81 input=11 => 11 s
+mouseReleased 70,58 left :: pointerup=11 mouseup=11 change=11 lostpointercapture=11 click=11 => 11 s
+js s.blur() :: blur=11 focusout=11 => 11 -

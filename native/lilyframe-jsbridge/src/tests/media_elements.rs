@@ -218,8 +218,9 @@ fn a_video_tells_what_it_loads_in_html_s_order() {
     for part in ["1 {", "\"range\":\"bytes=0-1048575\"", "\"mode\":\"no-cors\"", "\"credentials\":\"include\"", "\"destination\":\"video\""] {
         assert!(ask.contains(part), "{part} in {ask}");
     }
-    p.says(r#"{"came":{"status":0,"type":"opaque","url":"https://cdn.test/film.mp4","behind":{"status":206,"range":"bytes 0-1048575/3000000"}}}"#);
-    assert_eq!(p.ops("media.take"), ["1 0 3000000"]);
+    // (Another origin's, asked without CORS: the host gave the player its bytes, and says no more of them.)
+    p.says(r#"{"came":{"type":"opaque","did":"given"}}"#);
+    assert!(p.ops("media.take").is_empty(), "{:?}", p.ops("media.take"));
     p.says(r#"{"ready":4}"#);
     assert_eq!(p.log(), "progress durationchange resize loadedmetadata loadeddata canplay canplaythrough");
     assert_eq!(p.eval("[v.networkState, v.readyState, v.duration, v.videoWidth, v.videoHeight, v.buffered.length, v.buffered.end(0), v.seekable.end(0), v.error].join()"), "2,4,10,64,36,1,10,10,");
@@ -454,4 +455,29 @@ fn a_host_without_players_plays_nothing_and_says_so() {
     p.turn();
     assert_eq!(p.log(), "true false played false volumechange play");
     assert!(p.ops("media.open").is_empty());
+}
+
+/// A media element in a document without a window (a template's contents, DOMParser's, createHTMLDocument's) asks for
+/// nothing, whatever way its address came, and one on its way is let go of as it goes in: a page that cleans markup
+/// reads it there first. Each line, and which files are asked for, are Chromium 152.0.7977.30's (2026-12-23, a server on
+/// this machine counting the requests).
+#[test]
+fn security_media_without_a_window_ask_for_nothing() {
+    for base in ["https://site.test", "https://other.test"] {
+        let mut p = Page::new(true, true, "<!doctype html><body></body>");
+        let run = include_str!("inert_media.js").trim_end();
+        p.eval(&format!("globalThis.said = ''; const run = {run};\nrun('{base}').catch((e) => 'threw ' + e.stack).then((v) => {{ said = v; }}); 0"));
+        for _ in 0..200 {
+            p.pass(50.0);
+        }
+        let (said, wanted) = (p.eval("said"), include_str!("inert_media.txt"));
+        for (at, (said, wanted)) in said.lines().zip(wanted.lines()).enumerate() {
+            assert_eq!(said, wanted, "line {at}, {base}");
+        }
+        assert_eq!(said.lines().count(), wanted.lines().count(), "{said}");
+        let mut files: Vec<String> = p.host.asked.iter().flat_map(|(_, arg)| arg.split(['\t', '"', ' ', '\n'])).filter(|word| word.contains(".wav") || word.contains(".mp4")).map(String::from).collect();
+        files.sort();
+        files.dedup();
+        assert_eq!(files, ["first", "late", "page", "set_out"].map(|name| format!("{base}/{name}.wav")));
+    }
 }

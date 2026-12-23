@@ -110,6 +110,7 @@ fn timing(animation: &Json) -> Option<Animation> {
         iteration_start: 0.0,
         end_delay: 0.0,
         easing: Easing::linear(),
+        discrete: Vec::new(),
     })
 }
 

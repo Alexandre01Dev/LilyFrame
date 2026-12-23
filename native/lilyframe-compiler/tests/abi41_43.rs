@@ -86,13 +86,14 @@ fn calc_of_a_length_and_a_percentage_is_sent_as_one() {
 
 #[test]
 fn calc_stays_refused_where_the_core_takes_none() {
-    // text-indent, the vertical-align value and contain-intrinsic-size take no calc() of both (the core refuses them),
+    // text-indent and contain-intrinsic-size take no calc() of both (the core refuses them),
     // nor does a min() of two percentages that depends on what they are of reduce to one bounded sum: unsupported.
     let p = page("p { text-indent: calc(10px + 5%) } span { vertical-align: calc(2px + 10%) } #m { width: min(90%, 100% - 20px) }", "<p>x <span>y</span></p><div id=m>m</div>");
     assert_eq!(node(&p, "p").style.text_indent, UiLength::Auto);
     assert_eq!(node(&p, "m").style.width, UiLength::Auto);
     assert!(p.unsupported.iter().any(|u| u.starts_with("text-indent: calc(")), "{:?}", p.unsupported);
-    assert!(p.unsupported.iter().any(|u| u.starts_with("vertical-align: calc(")), "{:?}", p.unsupported);
+    // (vertical-align's is of the line, whose height is known here.)
+    assert!(!p.unsupported.iter().any(|u| u.starts_with("vertical-align")), "{:?}", p.unsupported);
     assert!(p.unsupported.iter().any(|u| u.starts_with("width: min(")), "{:?}", p.unsupported);
 }
 
@@ -166,9 +167,9 @@ fn calc_out_of_a_floats_domain_is_refused_without_a_panic() {
         assert!(w.unit != UiLengthUnit::Calc || ((w.value as f32).is_finite() && w.calc_percent().is_finite()), "{value}: {w:?}");
         assert_eq!(w, UiLength::Auto, "{value}");
     }
-    // The largest a float holds is sent as it is.
+    // One a float holds is the longest a box can be.
     let p = page("#a { width: calc(3e38px + 1%) }", "<div id=a>a</div>");
-    assert_eq!(node(&p, "a").style.width, calc(3e38, 1.0));
+    assert_eq!(node(&p, "a").style.width, calc(33554428.0, 1.0));
 }
 
 #[test]
@@ -380,6 +381,8 @@ fn the_style_record_is_laid_out_as_the_c_header_says() {
     assert_eq!(UiLengthUnit::Calc.0, 7);
     assert!(header.contains("#define LF_UI_LENGTH_MIN 8u") && header.contains("#define LF_UI_LENGTH_MAX 9u"));
     assert!(header.contains("#define LF_UI_LENGTH_CLAMP 10u"));
+    assert!(header.contains("#define LF_UI_LENGTH_SIZE 11u"));
+    assert_eq!(UiLengthUnit::Size.0, 11);
     assert_eq!((UiLengthUnit::Min.0, UiLengthUnit::Max.0, UiLengthUnit::Clamp.0), (8, 9, 10));
     assert!(header.contains("#define LF_UI_PAINT_FLAG_OUTLINE (1u << 0)"));
     assert_eq!(UiPaintFlags::Outline.0, 1);
@@ -390,6 +393,9 @@ fn the_style_record_is_laid_out_as_the_c_header_says() {
         ("LF_UI_BASELINE_EDGE_MARGIN", UiBaselineFlags::EdgeMargin),
         ("LF_UI_BASELINE_EDGE_BORDER", UiBaselineFlags::EdgeBorder),
         ("LF_UI_BASELINE_EDGE_CONTENT", UiBaselineFlags::EdgeContent),
+        ("LF_UI_BASELINE_SOURCE_AUTO", UiBaselineFlags::SourceAuto),
+        ("LF_UI_BASELINE_SOURCE_FIRST", UiBaselineFlags::SourceFirst),
+        ("LF_UI_BASELINE_SOURCE_LAST", UiBaselineFlags::SourceLast),
     ] {
         assert!(header.contains(&format!("#define {define} {}u", value.0)), "{define}");
     }
@@ -404,6 +410,7 @@ fn the_style_record_is_laid_out_as_the_c_header_says() {
         ("LF_UI_TEXT_FLAGS_UNICODE_BIDI_BIDI_OVERRIDE", UiTextFlags::UnicodeBidiBidiOverride),
         ("LF_UI_TEXT_FLAGS_UNICODE_BIDI_ISOLATE_OVERRIDE", UiTextFlags::UnicodeBidiIsolateOverride),
         ("LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT", UiTextFlags::UnicodeBidiPlaintext),
+        ("LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT_ALIGNED", UiTextFlags::UnicodeBidiPlaintextAligned),
     ] {
         assert!(header.contains(&format!("#define {define} {}u", value.0)), "{define}");
     }

@@ -96,3 +96,48 @@ fn a_custom_property_is_zoomed_where_it_is_used() {
     );
     assert_eq!((node(&p, "a").style.width, node(&p, "b").style.width), (px(200.0), px(200.0)));
 }
+
+#[test]
+fn a_static_box_s_insets_are_inherited_in_the_child_s_zoom() {
+    let p = page(".p { bottom: 50px } #a { zoom: 2; position: absolute; bottom: inherit }", "<div id=p class=p><div id=a></div></div>");
+    assert_eq!((node(&p, "p").style.inset.bottom, node(&p, "a").style.inset.bottom), (UiLength::Auto, px(100.0)));
+}
+
+#[test]
+fn a_shape_s_lengths_are_zoomed_once() {
+    let p = page(
+        ".p { font-size: 10px; shape-outside: circle(25px at 5em 10%); shape-margin: 3px; clip-path: inset(1px 2em 3% 4px) }\
+         div div { float: left; zoom: 2; width: 10px; height: 10px } #b { shape-outside: inherit; shape-margin: inherit; clip-path: inherit }\
+         #c { shape-outside: circle(50px at 10em 10%); shape-margin: 6px; clip-path: inset(2px 4em 3% 8px); zoom: 1; width: 20px; height: 20px }",
+        "<div class=p><div id=a class=p></div><div id=b></div><div id=c></div></div>",
+    );
+    let shape = |name: &str| (node(&p, name).shape.clone(), node(&p, name).clip_path.clone());
+    let zoomed = shape("a");
+    assert!(zoomed.0.is_some() && zoomed.1.is_some());
+    assert_eq!(zoomed, shape("b"));
+    assert_eq!(zoomed, shape("c"));
+}
+
+#[test]
+fn a_broken_image_s_icon_is_zoomed() {
+    let p = page("img { zoom: .5 }", "<img src='' alt=none>");
+    let icon = node(&p, "#broken-image-icon");
+    assert_eq!((icon.style.width, icon.style.height), (px(8.0), px(8.0)));
+}
+
+/// A shape inherited by an element of another zoom is in that element's pixels, as if it were its own (Edge 159, probed for
+/// `shape-outside`, `shape-margin` and `clip-path`; WPT css-viewport `zoom/shape-outside-inset`. Chromium 152 kept the
+/// parent's own pixels).
+#[test]
+fn an_inherited_shape_is_zoomed_as_its_elements_own() {
+    for shape in ["inset(20px 30px 20px 0)", "circle(40px at 30px 50px)", "polygon(0 0, 40px 0, 40px 100px, 0 100px)", "inset(10% 30% 10% 0)"] {
+        let p = page(
+            &format!(".p {{ shape-outside: {shape}; shape-margin: 10px; clip-path: {shape} }} div div {{ float: left; zoom: 2; width: 100px; height: 100px }} #b {{ shape-outside: inherit; shape-margin: inherit; clip-path: inherit }} #c {{ clip-path: path('M0 0H40V80H0Z') }} #d {{ clip-path: inherit }}"),
+            "<div class=p><div id=a class=p></div><div id=b></div></div><div style=\"clip-path: path('M0 0H40V80H0Z')\"><div id=c></div><div id=d></div></div>",
+        );
+        let shape_of = |name: &str| (node(&p, name).shape.clone(), node(&p, name).clip_path.clone());
+        assert!(shape_of("a").0.is_some() && shape_of("a").1.is_some() && shape_of("c").1.is_some(), "{shape}");
+        assert_eq!(shape_of("a"), shape_of("b"), "{shape}");
+        assert_eq!(shape_of("c").1, shape_of("d").1, "path()");
+    }
+}

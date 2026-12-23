@@ -858,7 +858,7 @@ fn a_bundles_abi_41_and_43_fields_are_taken_and_out_of_domain_ones_refused_witho
     let view = frame(&ok).expect("taken");
     assert_eq!(view.doc.box_of(1).map(|b| b.width), Some(190.0));
     std::fs::remove_file(ok).ok();
-    for (width, paint, text) in [(calc(f32::NAN, 0.0), 0, 0), (calc(1.0, f64::INFINITY), 0, 0), (calc(50.0, 0.0), 1 << 31, 0), (calc(50.0, 0.0), 0, 1 << 7)] {
+    for (width, paint, text) in [(calc(f32::NAN, 0.0), 0, 0), (calc(1.0, f64::INFINITY), 0, 0), (calc(50.0, 0.0), 1 << 31, 0), (calc(50.0, 0.0), 0, 1 << 9), (calc(50.0, 0.0), 0, 7 << 4)] {
         let bad = page(width, paint, text);
         assert!(frame(&bad).is_err(), "refused: paint {paint:#x}, text {text:#x}");
         std::fs::remove_file(bad).ok();
@@ -932,7 +932,11 @@ fn a_bundles_multicol_record_is_taken_and_one_out_of_the_cores_domain_left_out()
     let view = open(record(2, 0, 0.0, 2.0, 4));
     assert_eq!(view.page.nodes[1].multicol.as_deref().map(|m| m.column_count), Some(2));
     assert_eq!(view.doc.box_of(3).map(|b| (b.x, b.y)), Some((150.0, 0.0)));
-    for bad in [record(70_000, 0, 0.0, 0.0, 0), record(2, 1 << 9, 0.0, 0.0, 0), record(2, (1 << 5) | (1 << 6), 0.0, 0.0, 0), record(0, 0, f64::NAN, 0.0, 0), record(0, 0, 2e9, 0.0, 0), record(2, 0, 0.0, f64::INFINITY, 4), record(2, 0, 0.0, 1.0, 10)] {
+    // `box-decoration-break: clone` (bit 9) is taken, not left out as unknown.
+    let view = open(record(2, 1 << 9, 0.0, 0.0, 0));
+    assert_eq!(view.page.nodes[1].multicol.as_deref().map(|m| m.flags), Some(1 << 9));
+    assert_eq!(view.doc.box_of(3).map(|b| (b.x, b.y)), Some((150.0, 0.0)));
+    for bad in [record(70_000, 0, 0.0, 0.0, 0), record(2, 1 << 10, 0.0, 0.0, 0), record(2, (1 << 5) | (1 << 6), 0.0, 0.0, 0), record(0, 0, f64::NAN, 0.0, 0), record(0, 0, 2e9, 0.0, 0), record(2, 0, 0.0, f64::INFINITY, 4), record(2, 0, 0.0, 1.0, 10)] {
         let view = open(bad);
         assert_eq!(view.page.nodes[1].multicol, None);
         assert_eq!(view.doc.box_of(3).map(|b| (b.x, b.y)), Some((0.0, 40.0)));

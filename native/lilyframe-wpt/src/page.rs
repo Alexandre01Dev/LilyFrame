@@ -31,6 +31,8 @@ pub struct Laid {
     pub boxes: Vec<Option<[f64; 4]>>,
     /// What the compiler approximated (best effort) for this page.
     pub unsupported: Vec<String>,
+    /// What is not painted where it is laid out (`painted.rs`), when it is asked for.
+    pub misplaced: Option<Vec<String>>,
 }
 
 /// The elements Edge's walk does not enter (ChromeLayout's runner): an svg's picture, a media element's fallback, a
@@ -75,8 +77,9 @@ fn describe(dom: &Dom, e: ElementId) -> String {
 
 /// Lays `page` (a path from the checkout's root) out. Err: the page is not compiled, with the reason.
 pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String> {
-    // Edge's references are taken in the light scheme, whatever the system's.
+    // Edge's references are taken in the light scheme and with all motion, whatever the system's settings.
     lilyframe_host::set_color_scheme(Some(false));
+    lilyframe_host::set_reduced_motion(Some(false));
     // A headless shell has Blink's own generic families (sans-serif Arial, serif Times New Roman), not Chrome's.
     if std::env::var("LILYFRAME_WPT_SCROLLBAR").is_ok_and(|w| w == "0") {
         lilyframe_compiler::fallback::set_embedder_defaults(true);
@@ -103,7 +106,7 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     if let Some(file) = ahem
         && html.contains("/fonts/ahem.css")
         && !std::path::Path::new(&*os_path(&format!("{root}\\fonts\\Ahem.ttf"))).is_file()
-        && let Some(sfnt) = lilyframe_compiler::woff::font_file(file)
+        && let Some(sfnt) = lilyframe_compiler::woff::font_file(&root, file)
     {
         lilyframe_compiler::site::register_site_face("ahem", &sfnt);
     }
@@ -134,10 +137,20 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     lap("compiled by the host");
     let node_of: HashMap<i32, i32> = bundle.dom.as_ref().map(|d| d.map.iter().copied().collect()).unwrap_or_default();
     let mut opened = lilyframe_host::open_bundle(bundle, None)?;
-    opened.view.lay_out_as_shown(VIEWPORT, VIEWPORT).map_err(|e| format!("the core refused the page: {}", e.0))?;
+    let serial = opened.view.page_serial;
+    // (Its animations at their first frame, as the references have them: read once the page is loaded, edge-refs.mjs. On
+    // the clock of captures, which only frames advance.)
+    opened.view.motion_virtual_clock = true;
+    opened.view.lay_out_in_motion(VIEWPORT, VIEWPORT).map_err(|e| format!("the core refused the page: {}", e.0))?;
+    // (What its query containers hold may have other boxes once they are laid out: the elements' nodes as they are then.)
+    let moved: Option<HashMap<ElementId, usize>> =
+        (opened.view.page_serial != serial).then(|| opened.view.page.live().map(|l| l.element_places().into_iter().collect())).flatten();
     opened.view.doc.refresh_scene().map_err(|e| format!("the core gave no scene: {}", e.0))?;
 
     lap("laid out");
+    if std::env::var_os("LILYFRAME_WPT_PAINTED").is_some() {
+        laid.misplaced = Some(crate::painted::misplaced(&mut opened.view.doc)?);
+    }
     let dom = live.dom();
     let Some(body) = dom.find(DOCUMENT, "body") else {
         return Err("the page has no body".into());
@@ -148,9 +161,11 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     walk(dom, body, -1, &mut order, &attached);
     // The box where it is drawn, through the transformations: what the references' getBoundingClientRect gives.
     let mut box_of = |e: ElementId| -> Option<[f64; 4]> {
-        let node = *node_of.get(&live.js_id(e)?)?;
-        let (b, _) = opened.view.doc.read_box(usize::try_from(node).ok()?)?;
-        Some([b.drawn_x, b.drawn_y, b.drawn_width, b.drawn_height])
+        let node = match &moved {
+            Some(places) => *places.get(&e)?,
+            None => usize::try_from(*node_of.get(&live.js_id(e)?)?).ok()?,
+        };
+        opened.view.box_shown(node)
     };
     let origin = box_of(body);
     for (i, &(e, parent)) in order.iter().enumerate() {
@@ -187,14 +202,15 @@ pub fn to_json(page: &str, result: &Result<Laid, String>, status_on_error: &str)
     match result {
         Err(reason) => format!("{{\"page\":{},\"status\":{},\"reason\":{}}}", quote(page), quote(status_on_error), quote(reason)),
         Ok(l) => format!(
-            "{{\"page\":{},\"status\":\"laid\",\"tags\":{},\"names\":{},\"parents\":[{}],\"displays\":{},\"boxes\":[{}],\"unsupported\":{}}}",
+            "{{\"page\":{},\"status\":\"laid\",\"tags\":{},\"names\":{},\"parents\":[{}],\"displays\":{},\"boxes\":[{}],\"unsupported\":{}{}}}",
             quote(page),
             strings(&l.tags),
             strings(&l.names),
             l.parents.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","),
             strings(&l.displays),
             l.boxes.iter().map(box_json).collect::<Vec<_>>().join(","),
-            strings(&l.unsupported)
+            strings(&l.unsupported),
+            l.misplaced.as_ref().map(|m| format!(",\"misplaced\":{}", strings(m))).unwrap_or_default()
         ),
     }
 }

@@ -20,7 +20,7 @@ fn font() -> &'static Font {
 }
 
 const METRICS: FontMetrics = FontMetrics {
-    x_height: 0.0,
+    x_height: 0.0, cap_height: 0.0,
     pixel_size: 16.0,
     ascent: 12.0,
     descent: -4.0,
@@ -31,6 +31,8 @@ const METRICS: FontMetrics = FontMetrics {
 const STYLE: TextStyle = TextStyle {
     orientation: crate::text::TextOrientation::Mixed,
     combine_upright: false,
+    autospace: false,
+    hollow: false,
     font_size: 16.0,
     line_height: LineHeight::Normal,
     letter_spacing: 0.0,
@@ -42,6 +44,7 @@ const STYLE: TextStyle = TextStyle {
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
     align_last: crate::text::TextAlignLast::Auto,
+    justify: crate::text::TextJustify::Auto,
 };
 
 fn request(mode: MeasureMode, size: f64) -> MeasureRequest {
@@ -80,7 +83,7 @@ fn white_space_collapses_and_takes_no_room_at_line_ends() {
     let reference = measured("Hello world", MeasureMode::Undefined, 0.0);
     for text in [
         "  Hello world  ",
-        "Hello \t\n\r\x0C world",
+        "Hello \t\n\r world",
         "\nHello   world\n",
     ] {
         assert_eq!(
@@ -935,26 +938,29 @@ fn lines_break_after_a_hyphen_or_a_slash_before_a_letter() {
         ('\u{e9}', '-', 'a', true),
         ('a', '?', '\u{e9}', true),
     ] {
-        assert_eq!(super::breaks_after(Some(before), character, next, false), breaks, "{before}{character}{next}");
+        let word = format!("{before}{character}");
+        let found = super::breaks_after(Some(before), character, next)
+            || super::breaks_touching(&word, &next.to_string(), character, next, TextWrap::NORMAL);
+        assert_eq!(found, breaks, "{before}{character}{next}");
     }
     // At the start of a word: a question mark and a hyphen break before a letter ("?" then "a", "-" then "a" in
     // Edge), a slash does not.
-    assert!(super::breaks_after(None, '?', 'a', true) && super::breaks_after(None, '-', 'a', true));
-    assert!(!super::breaks_after(None, '/', '\u{e8}', true));
+    assert!(super::breaks_after(None, '?', 'a') && super::breaks_after(None, '-', 'a'));
+    assert!(!super::breaks_after(None, '/', '\u{e8}'));
     // After a hyphen (57 strings probed 2026-11-26): Edge breaks before each of these, wherever the hyphen is...
     for next in "ab-([{'\"#<=+*@&_~%>|^`".chars() {
-        assert!(super::breaks_after(Some('a'), '-', next, false), "a-{next}");
-        assert!(super::breaks_after(None, '-', next, true), "-{next}");
+        assert!(super::breaks_after(Some('a'), '-', next), "a-{next}");
+        assert!(super::breaks_after(None, '-', next), "-{next}");
     }
     // ...and before none of these, nor before a space or past the text's ASCII before what is no letter (a digit of
     // another script among them: U+0661, U+0967).
-    for next in ".,:;!?)]}/$\\ \t\u{a0}\u{2014}\u{661}\u{967}".chars() {
-        assert!(!super::breaks_after(Some('a'), '-', next, false), "a-{next}");
+    for next in ".,:;!?)]}/$ \t\u{a0}\u{2014}\u{661}\u{967}".chars() {
+        assert!(!super::breaks_after(Some('a'), '-', next), "a-{next}");
     }
     // Before a digit, only after a letter or a digit: "1--2" is "1-" "-2", "a--1" is "a-" "-1", "(-1" whole.
-    assert!(super::breaks_after(Some('1'), '-', '2', false) && super::breaks_after(Some('z'), '-', '0', false));
+    assert!(super::breaks_after(Some('1'), '-', '2') && super::breaks_after(Some('z'), '-', '0'));
     for before in [None, Some('-'), Some('('), Some('='), Some('\u{e9}')] {
-        assert!(!super::breaks_after(before, '-', '1', before.is_none()), "{before:?}-1");
+        assert!(!super::breaks_after(before, '-', '1'), "{before:?}-1");
     }
     // nowrap still sets one line.
     let nowrap = TextStyle {
@@ -1041,6 +1047,7 @@ fn pre_wrap_wraps_lets_trailing_spaces_hang_and_keeps_empty_lines() {
     let justified = TextStyle {
         align: TextAlign::Justify,
         align_last: Default::default(),
+        justify: Default::default(),
         ..styled(WhiteSpace::PreWrap)
     };
     let (_, lines) = set_lines("ab cd ef\ngh", &justified, 40.0);
@@ -1124,6 +1131,7 @@ fn an_empty_text_kept_as_pre_has_one_line() {
     let centered = TextStyle {
         align: TextAlign::Center,
         align_last: Default::default(),
+        justify: Default::default(),
         ..styled(WhiteSpace::PreWrap)
     };
     let (glyphs, lines) = set_lines("", &centered, 40.0);
@@ -1236,7 +1244,7 @@ fn kerning_pairs_adjust_advances_between_characters() {
         1000.0,
         &mut Glyphs(&mut glyphs),
     );
-    assert_eq!(glyphs, [('A', 0.0), ('V', 6.0), ('a', 14.0), ('A', 25.25)]);
+    assert_eq!(glyphs, [('A', 0.0), ('V', 6.0), ('a', 14.0), ('A', 25.5)]);
     // `font-kerning: none` sets the text without them, measured and placed.
     let unkerned = TextStyle {
         kerning: crate::text::FontKerning::None,
@@ -1398,7 +1406,8 @@ fn a_line_breaks_at_dashes_and_soft_hyphens_past_ascii() {
     assert_eq!(lines("wait\u{2026}what"), 2.0);
     assert_eq!(lines("ab\u{2014}cd"), 3.0);
     assert_eq!(lines("ab\u{2014}, cd"), 3.0);
-    assert_eq!(lines("ab\u{2013}\u{A0}cd"), 1.0);
+    // (A no-break space is no closing punctuation: a dash breaks before it.)
+    assert_eq!(lines("ab\u{2013}\u{A0}cd"), 2.0);
     // A line wide enough keeps the word whole, its soft hyphen taking no room.
     assert_eq!(wrapped("ab\u{AD}cd", TextWrap::NORMAL, WhiteSpace::Normal, 100.0), (32.0, 1.0));
 }
@@ -1420,4 +1429,51 @@ fn kept_tabs_go_to_the_next_tab_stop() {
     assert_eq!(width("abcde\tb", TabSize::default()), 64.0 + 8.0);
     assert_eq!(width("a\tb", TabSize::Spaces(4)), 16.0 + 8.0);
     assert_eq!(width("a\t\tb", TabSize::Pixels(50)), 100.0 + 8.0);
+}
+
+/// Where lines may break around the white space `white-space: break-spaces` keeps, and after the ogham space mark, as
+/// Chromium 152 breaks a box of two letters (`trailing-other-space-separators-break-spaces-*`, `trailing-ogham-*`).
+#[test]
+fn a_line_breaks_after_each_space_kept_and_after_a_row_of_separators() {
+    let pieces = |white_space: WhiteSpace, text: &'static str| -> Vec<&'static str> {
+        let style = Box::leak(Box::new(styled(white_space)));
+        run_words(font(), style, text).map(|word| word.text).collect()
+    };
+    for (text, expected) in [
+        ("xx  xx", vec!["xx ", " ", "xx"]),
+        ("xx\u{2000}xx", vec!["xx\u{2000}", "xx"]),
+        ("xx\u{2000}\u{2009}xx", vec!["xx\u{2000}\u{2009}", "xx"]),
+        ("xx\u{3000}\u{3000}xx", vec!["xx\u{3000}", "\u{3000}", "xx"]),
+        ("xx \u{2000}xx", vec!["xx ", "\u{2000}", "xx"]),
+        ("xx\u{2000} xx", vec!["xx\u{2000} ", "xx"]),
+        ("x\u{1680}\u{1680}x", vec!["x\u{1680}\u{1680}", "x"]),
+    ] {
+        assert_eq!(pieces(WhiteSpace::BreakSpaces, text), expected, "{text:?}");
+    }
+    assert_eq!(pieces(WhiteSpace::Normal, "x\u{1680}\u{1680}x"), ["x\u{1680}\u{1680}", "x"]);
+    // Between two texts, as inside one.
+    let wrap = STYLE.wrap;
+    assert!(breaks_across("\u{2000}", "x", wrap, true) && breaks_across(" ", " ", wrap, true));
+    assert!(!breaks_across("x", "\u{2000}", wrap, true) && !breaks_across("\u{2000}", "\u{2000}", wrap, true));
+    assert!(!breaks_across("x", "x", wrap, true) && breaks_across("\u{1680}", "x", wrap, false));
+}
+
+/// A font's traits change none of its lines (its marks are annotations, `inline.rs`); those out of range are refused.
+#[test]
+fn a_font_with_traits_sets_the_same_lines() {
+    let with = |over: f64, under: f64, em_ascent: f64| font().clone().with(FontTraits { over, under, em_ascent, split_kerning: false, upright: 0.0 });
+    let marked = with(9.0, 5.0, 11.0).unwrap();
+    assert_eq!(line_metrics(&marked, &STYLE), line_metrics(font(), &STYLE));
+    assert_eq!(content_area(&marked, &STYLE), content_area(font(), &STYLE));
+    let two = |font: &Font| measure(font, "ab cd", &STYLE, request(MeasureMode::AtMost, 20.0)).unwrap();
+    assert_eq!(two(&marked), two(font()));
+    let scaled = scaled_traits(&marked, &TextStyle { font_size: 32.0, ..STYLE });
+    assert_eq!((scaled.over, scaled.under, scaled.em_ascent), (18.0, 10.0, 22.0));
+    // (All of the em may be over the baseline, no more.)
+    assert!(with(0.0, 0.0, 16.0).is_ok() && with(0.0, 0.0, 16.5).is_err());
+    for wrong in [-1.0, f64::NAN, f64::INFINITY, 1e9] {
+        for refused in [with(wrong, 0.0, 0.0), with(0.0, wrong, 0.0), with(0.0, 0.0, wrong)] {
+            assert_eq!(refused.err(), Some(FontError::InvalidTraits), "{wrong}");
+        }
+    }
 }

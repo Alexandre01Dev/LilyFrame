@@ -8,7 +8,7 @@
 //!   with a round thumb in `::before`; Bootstrap's `.form-check-input`, a light rounded square).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::{Control, Node};
-use lilyframe_compiler::ui::{multicol_flags, UiDisplay, UiLength};
+use lilyframe_compiler::ui::{multicol_flags, UiDisplay, UiEdgeLengths, UiLength, UiMarginTrim};
 
 fn page(css: &str, body: &str) -> CompiledPage {
     compile(
@@ -136,11 +136,11 @@ fn a_toggle_with_appearance_none_is_the_pages_box() {
     let bare = page("#bare { appearance: none }", "<input type=checkbox id=bare>");
     let b = node(&bare, "bare");
     assert!(b.page_look);
-    assert_ne!((b.style.width.value, b.style.height.value), (13.0, 13.0), "the system's size is not given to the page's box");
+    assert_ne!((b.style.contain_intrinsic_width.value, b.style.contain_intrinsic_height.value), (13.0, 13.0), "the system's size is not given to the page's box");
     // The system's control, as before: not the page's look, nothing built in it.
     let n = node(&p, "native");
     assert!(!n.page_look && n.control == Control::Checkbox && n.children.is_empty());
-    assert_eq!((n.style.width.value, n.style.height.value), (13.0, 13.0), "the system's control keeps its size");
+    assert_eq!((n.style.contain_intrinsic_width.value, n.style.contain_intrinsic_height.value), (13.0, 13.0), "the system's control keeps its size");
     let nr = node(&p, "nativeradio");
     assert!(!nr.page_look && nr.control == Control::Radio && nr.checked);
 }
@@ -164,8 +164,11 @@ fn an_svgs_size_attributes_keep_their_units() {
     let none = page("", "<svg id=none viewBox='0 0 16 16'><rect width=16 height=16 /></svg>");
     assert_eq!(node(&p, "bad").style.width, node(&none, "none").style.width);
     assert_eq!(node(&p, "bad").style.height, node(&none, "none").style.height);
-    // Text after the unit, a number no double holds, a unit alone, zero: no hint either.
-    for value in ["1em;color:red", "1e400", "em", "0", "1px1px"] {
+    // Zero is a size.
+    let zero = page("", "<svg id=z width=0 viewBox='0 0 16 16'><rect width=16 height=16 /></svg>");
+    assert_eq!(node(&zero, "z").style.width, UiLength::Points(0.0));
+    // Text after the unit, a number no double holds, a unit alone: no hint either.
+    for value in ["1em;color:red", "1e400", "em", "1px1px"] {
         let q = page("", &format!("<svg id=q width='{value}' viewBox='0 0 16 16'><rect width=16 height=16 /></svg>"));
         assert_eq!(node(&q, "q").style.width, node(&none, "none").style.width, "{value:?}");
     }
@@ -288,14 +291,55 @@ fn fieldset_takes_its_first_in_flow_legend_out_of_the_content_grid() {
     assert_eq!(node(&p,"a").parent, node(&p,"b").parent);
 }
 
+/// In vertical lines its legend's band is at the block axis's start: on the right, or on the left. And its baselines are
+/// its content's (Chromium 152, WPT css-flexbox `alignment/flex-align-baseline-fieldset-002`).
 #[test]
-fn fieldset_without_a_rendered_legend_does_not_change_its_layout() {
+fn a_vertical_fieldset_has_its_legend_where_its_lines_start() {
+    use lilyframe_compiler::ui::{UiBaselineFlags, UiContain};
+    let px = UiLength::Points;
+    for (mode, right) in [("vertical-rl", true), ("sideways-rl", true), ("vertical-lr", false), ("sideways-lr", false)] {
+        let p = page(
+            &format!("fieldset {{ writing-mode: {mode}; display: inline-block; border: 4px solid; border-top-width: 1px; padding: 6px }}"),
+            "<fieldset id=group><input id=a><legend id=title>Access</legend></fieldset>",
+        );
+        let group = node(&p, "group");
+        let sides = |start: UiLength, other: UiLength| if right { (start, other) } else { (other, start) };
+        let across = |edges: &UiEdgeLengths| (edges.right, edges.left);
+        let (row, body) = (&p.tree[group.children[0]], &p.tree[group.children[1]]);
+        assert_eq!(row.name.as_deref(), Some("#fieldset-legend"), "{mode}");
+        assert_eq!((row.style.min_width, row.style.min_height), (px(4.0), UiLength::Auto), "{mode}");
+        assert_eq!(across(&row.style.margin), sides(px(-4.0), row.style.margin.top), "{mode}");
+        assert!(row.style.contain.has(UiContain::Anonymous | UiContain::NoBaseline));
+        assert_eq!(across(&group.style.padding), sides(UiLength::Zero, px(6.0)), "{mode}");
+        assert_eq!(across(&body.style.padding), sides(px(6.0), body.style.padding.top), "{mode}");
+        assert_eq!((row.style.writing_mode, body.style.writing_mode), (group.style.writing_mode, group.style.writing_mode));
+        assert_eq!(group.style.baseline_flags.0 & UiBaselineFlags::SourceLast.0, UiBaselineFlags::SourceLast.0);
+    }
+}
+
+#[test]
+fn fieldset_without_a_rendered_legend_keeps_its_layout_in_its_content_box() {
     let p = page(
         "#one {display:flex} legend {display:none}",
         "<fieldset id=one><legend>Hidden</legend><input id=n></fieldset>",
     );
-    assert_eq!(node(&p,"one").style.display, UiDisplay::Flex);
-    assert_eq!(p.tree[node(&p,"n").parent.unwrap()].name.as_deref(),Some("one"));
+    // The page's flex container is its anonymous content box, as with a legend.
+    let content = &p.tree[node(&p, "n").parent.unwrap()];
+    assert_eq!((content.name.as_deref(), content.style.display), (Some("#fieldset-content"), UiDisplay::Flex));
+    assert_eq!(p.tree[content.parent.unwrap()].name.as_deref(), Some("one"));
+    // A block one of an auto height has no such box.
+    let p = page("", "<fieldset id=one><input id=n></fieldset>");
+    assert_eq!(p.tree[node(&p, "n").parent.unwrap()].name.as_deref(), Some("one"));
+}
+
+/// The HTML Standard §15.3.13; Bootstrap's reset, among others, takes it back.
+#[test]
+fn fieldset_is_no_narrower_than_its_content() {
+    let p = page("#sideways { writing-mode: vertical-rl } #reset { min-width: 0 }", "<fieldset id=one></fieldset><fieldset id=sideways></fieldset><fieldset id=reset></fieldset>");
+    let narrowest = |id: &str| (node(&p, id).style.min_width == UiLength::MinContent, node(&p, id).style.min_height == UiLength::MinContent);
+    assert_eq!(narrowest("one"), (true, false));
+    assert_eq!(narrowest("sideways"), (false, true));
+    assert_eq!(narrowest("reset"), (false, false));
 }
 
 #[test]
@@ -340,7 +384,7 @@ fn list_boxes_keep_css_padding_and_options_use_their_own_font_and_box() {
     );
     let list = node(&p, "worlds");
     assert_eq!(list.style.padding.right, UiLength::Points(7.0));
-    assert_eq!(list.style.height, UiLength::Points(3.0 * 27.0 + 8.0 + 2.0));
+    assert_eq!((list.style.height, list.style.contain_intrinsic_height), (UiLength::Auto, UiLength::Points(3.0 * 27.0)));
     let start = node(&p, "start");
     assert_eq!(start.style.padding.bottom, UiLength::Points(1.0));
     assert_eq!(start.style.height, UiLength::Points(21.0));
@@ -381,13 +425,15 @@ fn audio_controls_keep_their_intrinsic_height_when_width_is_styled() {
         "<audio controls id=empty></audio><audio id=narrow controls muted loop>
             <source src=sample.wav>Fallback</audio><audio controls id=tall></audio><audio id=silent></audio>",
     );
-    for (id, w, h) in [("empty", 300.0, 54.0), ("narrow", 180.0, 54.0), ("tall", 300.0, 68.0)] {
+    let auto = UiLength::Auto;
+    for (id, w, h) in [("empty", auto, auto), ("narrow", UiLength::Points(180.0), auto), ("tall", auto, UiLength::Points(68.0))] {
         let n = node(&p, id);
-        assert_eq!(n.style.width, UiLength::Points(w));
-        assert_eq!(n.style.height, UiLength::Points(h));
+        assert_eq!((n.style.width, n.style.height), (w, h), "{id}");
+        // (No ratio: each side is its own.)
+        assert_eq!((n.natural.as_deref().copied(), n.style.aspect_ratio), (Some((300.0, 54.0)), 0.0), "{id}");
         assert!(n.control_dark);
         let media = n.media.as_ref().unwrap();
-        assert!(media.controls && !media.auto_width && !media.auto_height);
+        assert!(media.controls);
         assert!(media.no_picture_in_picture);
         assert!(media.controls_list.iter().any(|token| token == "nofullscreen"));
         assert!(n.children.is_empty());
@@ -451,4 +497,19 @@ fn a_box_with_an_appearance_is_never_an_inline_box() {
     // A list item made a block is no list item: no marker.
     let li = p.tree.nodes.iter().position(|n| n.name.as_deref() == Some("li")).unwrap();
     assert!(p.tree.descendants_and_self(li).into_iter().all(|n| p.tree[n].name.as_deref() != Some("::marker")));
+}
+
+/// A fieldset's own height is what its content's percentages are of while its widths are measured, but beside a legend; and
+/// with a legend, whose content takes the padding before it, a content box's height counts that padding still (Edge 159,
+/// probed: 130 high for `height: 100px`, 10 of padding and 5 of border).
+#[test]
+fn a_fieldsets_height_reaches_its_content() {
+    let css = "fieldset { height: 100px; padding: 10px; border: 5px solid; margin: 0 } #edge { box-sizing: border-box }";
+    let p = page(css, "<fieldset id=bare><i>a</i></fieldset><fieldset id=told><legend>L</legend></fieldset><fieldset id=edge><legend>L</legend></fieldset>");
+    let passes = |id: &str| {
+        let content = *node(&p, id).children.last().unwrap();
+        p.tree[content].style.margin_trim.0 & UiMarginTrim::Passes.0 != 0
+    };
+    assert_eq!((passes("bare"), passes("told")), (true, false));
+    assert_eq!(["bare", "told", "edge"].map(|id| node(&p, id).style.height), [100.0, 110.0, 100.0].map(UiLength::Points));
 }

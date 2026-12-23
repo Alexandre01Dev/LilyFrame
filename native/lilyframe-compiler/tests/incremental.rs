@@ -110,6 +110,34 @@ fn fieldset_keeps_the_rendered_legend_when_its_content_or_style_changes() {
     });
 }
 
+#[test]
+fn an_editing_host_keeps_a_line_only_while_it_is_empty() {
+    // The first letter typed, then the last one taken out.
+    same("<div id=e contenteditable></div><p>after</p>", |dom| {
+        let e = id(dom, "e");
+        let letter = dom.create(Element { tag: "#text".into(), text: Some("a".into()), ..Default::default() });
+        dom.add(e, letter);
+        parents(&[e])
+    });
+    same("<div id=e contenteditable>a</div><p>after</p>", |dom| {
+        let e = id(dom, "e");
+        let letter = dom[e].children[0];
+        dom.detach(letter);
+        parents(&[e])
+    });
+    same("<div id=e contenteditable></div>", |dom| attributes(&[set(dom, "e", "contenteditable", Some("false"))]));
+    same("<div id=e contenteditable></div>", |dom| attributes(&[set(dom, "e", "class", Some("wide"))]));
+}
+
+#[test]
+fn a_line_break_takes_its_parents_line() {
+    let sheet = "<style>br { line-height: 3 } .tall { line-height: 40px } .gone br { display: none }</style>";
+    for class in ["tall", "gone"] {
+        same(&format!("{sheet}<div id=e>a<br>b</div>"), |dom| attributes(&[set(dom, "e", "class", Some(class))]));
+        same(&format!("{sheet}<div id=e class={class}>a<br>b</div>"), |dom| attributes(&[set(dom, "e", "class", None)]));
+    }
+}
+
 fn parents(list: &[ElementId]) -> DomChanges {
     DomChanges { parents: list.iter().copied().collect(), ..Default::default() }
 }
@@ -143,6 +171,52 @@ fn attributes_restyle_what_is_under_them_and_their_next_siblings() {
     same("<input id=c type=checkbox>", |dom| attributes(&[set(dom, "c", "checked", Some(""))]));
     // What is not drawn changes nothing.
     same("<p>p</p>", |dom| attributes(&[set(dom, "m", "content", Some("z"))]));
+}
+
+/// What an element takes of its parent by name, of a property that is not inherited, follows the parent's: under a change
+/// of a class, of the hover, of a place among siblings; through an element that takes it too, from a generated box, from
+/// the fallback of a `var()`, a table's own rules.
+#[test]
+fn what_is_taken_by_name_follows_the_parent() {
+    let css = "<style>.one { padding-left: 2px; background: red; border: 1px solid; vertical-align: top; width: 9px }
+        .two { padding-left: 3px; background: linear-gradient(red, blue); border: 2px dashed blue; vertical-align: bottom; width: 8px }";
+    for rule in [
+        "i { padding-left: inherit }",
+        "i { padding: inherit }",
+        "i { background: inherit }",
+        "i { background-image: INHERIT }",
+        "i { border: inherit }",
+        "i { width: inherit }",
+        "i { padding-left: var(--none, inherit) }",
+        "i { all: inherit }",
+        "i, u { padding-left: inherit }",
+        "i::before { content: 'a'; padding-left: inherit }",
+        "* { box-sizing: inherit; width: inherit }",
+        "td { vertical-align: inherit }",
+    ] {
+        let body = format!("{css} {rule}</style><p id=p><b id=b class=one><i>c<u>d</u></i>e</b></p><table><tr id=r class=one><td>f</table>");
+        for e in ["b", "r"] {
+            let patched = same(&body, |dom| noted(dom, e, "class", Some("two")));
+            assert!(patched > 0, "{rule}");
+        }
+    }
+    // Hovered, and a sibling before it.
+    let body = "<style>b:hover { padding-left: 5px } b { margin-left: calc(sibling-index() * 1px) } i { padding-left: inherit; margin-left: inherit }</style><p id=p><u>a</u><b id=b><i>c</i></b></p>";
+    let mut page = page_of(body);
+    let of = |page: &CompiledPage, name: &str| page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(name)).unwrap();
+    let padding = |page: &CompiledPage| page.tree.nodes[of(page, "i")].style.padding.left.value;
+    let b = of(&page, "b");
+    assert_eq!(padding(&page), 0.0);
+    page.apply_states(Some(b), None, None, false);
+    assert_eq!(padding(&page), 5.0);
+    page.apply_states(None, None, None, false);
+    assert_eq!(padding(&page), 0.0);
+    same(body, |dom| {
+        let (p, first) = (id(dom, "p"), dom[id(dom, "p")].children[0]);
+        let new = element(dom, "em", &[], Some("n"));
+        dom.insert_before(p, new, Some(first));
+        parents(&[p])
+    });
 }
 
 /// A change is seen by the :has() above it or before it (the audit of 2026-11-25, N-5: a change built again what is
@@ -449,6 +523,53 @@ fn nodes_removed_and_moved() {
     });
 }
 
+/// The parts of a table in a `display: contents` box are its parent's: a change under it, of it or beside it builds that
+/// parent again, or the page where a cell that stays goes into another anonymous row.
+#[test]
+fn table_parts_in_boxes_that_are_not_there_follow_the_changes() {
+    const TABLE: &str = "<style>.t { display: table } .n { display: contents } .r { display: table-row } .c { display: table-cell }</style>
+        <div id=t class=t><div id=u class=n><span id=a class=c>a</span></div><div id=v class=n><span id=b class=c>b</span></div></div>";
+    // Whether the change was compiled in place; the page is then the one compiled again.
+    let in_place = |body: &str, change: &dyn Fn(&mut Dom) -> DomChanges| {
+        let mut page = page_of(body);
+        let changes = change(&mut page.dom);
+        let done = page.restructure(&changes).is_ok();
+        if done {
+            assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())), "{body}");
+        }
+        done
+    };
+    let cell = |dom: &mut Dom| element(dom, "span", &[("class", "c")], Some("new"));
+    let mut done = Vec::new();
+    done.push(in_place(TABLE, &|dom| {
+        let (u, new) = (id(dom, "u"), cell(dom));
+        dom.add(u, new);
+        parents(&[u])
+    }));
+    done.push(in_place(TABLE, &|dom| {
+        let (t, new) = (id(dom, "t"), cell(dom));
+        dom.add(t, new);
+        parents(&[t])
+    }));
+    done.push(in_place(TABLE, &|dom| {
+        let (u, a) = (id(dom, "u"), id(dom, "a"));
+        dom.detach(a);
+        parents(&[u])
+    }));
+    for (what, class) in [("u", "r"), ("u", ""), ("u", "c"), ("a", "r"), ("a", ""), ("a", "n"), ("t", "n"), ("t", "")] {
+        done.push(in_place(TABLE, &|dom| attributes(&[set(dom, what, "class", Some(class))])));
+    }
+    for (what, class) in [("u", "n"), ("a", "c")] {
+        done.push(in_place(&TABLE.replace(&format!("id={what} class={class}"), &format!("id={what}")), &|dom| attributes(&[set(dom, what, "class", Some(class))])));
+    }
+    // Its text or its look alone.
+    done.push(in_place(TABLE, &|dom| attributes(&[set(dom, "a", "style", Some("color: red"))])));
+    done.push(in_place(TABLE, &|dom| attributes(&[set(dom, "u", "style", Some("font-size: 30px"))])));
+    // (Whole: the table that goes into the body's flow, the parts that come where there was none.)
+    let whole: Vec<usize> = (0..done.len()).filter(|&i| !done[i]).collect();
+    assert_eq!(whole, [9, 11, 12]);
+}
+
 /// As `same`, returning how many drawn elements the change restyled.
 fn same_restyled(body: &str, change: impl FnOnce(&mut Dom) -> DomChanges) -> usize {
     let mut page = page_of(body);
@@ -709,7 +830,7 @@ fn canvas_of(page: &CompiledPage) -> (u32, u32) {
 /// A script changing the html element's or the body's background colour (VS Code's `initialShellColors`: a `<style>`
 /// giving the body one, made at its start and taken out once the workbench shows): the canvas taken again in place
 /// (which element paints it, its colour, the viewport's node), as the same DOM compiled again takes it. What it cannot
-/// take so compiles the page again: an image on either, an overflow, another body.
+/// take so compiles the page again: an image on either, another body.
 #[test]
 fn a_colour_of_the_html_element_or_the_body_recolours_the_canvas_in_place() {
     let cases = [
@@ -760,8 +881,8 @@ fn a_colour_of_the_html_element_or_the_body_recolours_the_canvas_in_place() {
         let fresh = windowed(page.dom.clone());
         assert_eq!((records(&page), canvas_of(&page), canvas_of(&page)), (records(&fresh), canvas_of(&fresh), canvas), "{step}");
     }
-    // An image on either, before or after; an overflow.
-    for (body_class, element, class) in [("dark", "b", "pic"), ("dark", "h", "pic"), ("pic", "b", "dark"), ("dark", "b", "scroll"), ("dark", "h", "scroll")] {
+    // An image on either, before or after.
+    for (body_class, element, class) in [("dark", "b", "pic"), ("dark", "h", "pic"), ("pic", "b", "dark")] {
         let mut page = canvas_page("", body_class);
         let changes = noted(&mut page.dom, element, "class", Some(class));
         assert!(page.restructure(&changes).is_err(), "body {body_class:?}: #{element} .{class}");
@@ -778,6 +899,57 @@ fn a_colour_of_the_html_element_or_the_body_recolours_the_canvas_in_place() {
             page.dom.add(html, other);
         }
         assert!(page.restructure(&parents(&[html])).is_err(), "another body (before the first: {before})");
+    }
+}
+
+/// The body or the html element kept from scrolling and let scroll again, as a site does under a menu or a dialog: the
+/// viewport's overflow taken again in place (which of the two it is of, the other's box with its own), as the same DOM
+/// compiled again takes it; an iframe that never scrolls never does.
+#[test]
+fn an_overflow_of_the_html_element_or_the_body_reaches_the_viewport_in_place() {
+    use lilyframe_compiler::ui::UiOverflow;
+    let seen = |page: &CompiledPage| {
+        let top = page.tree[page.root.unwrap()].parent.unwrap();
+        (page.viewport.as_ref().unwrap().overflow, page.tree[top].style.overflow, records(page), canvas_of(page))
+    };
+    let steps = [
+        ("b", Some("overflow: hidden")),
+        ("b", Some("overflow: hidden; background: teal")),
+        // The html element's takes the place of the body's, whose box then clips on its own.
+        ("h", Some("overflow-y: scroll")),
+        ("b", Some("overflow: clip")),
+        ("h", None),
+        ("b", None),
+        ("h", Some("overflow: hidden; background: #123")),
+        ("h", Some("background: #123")),
+        ("b", Some("overflow: hidden scroll")),
+        ("b", None),
+        ("h", None),
+    ];
+    let mut page = canvas_page("", "dark");
+    let start = seen(&page);
+    for (element, style) in steps {
+        let changes = noted(&mut page.dom, element, "style", style);
+        let before = seen(&page).1;
+        let r = page.restructure(&changes).unwrap_or_else(|why| panic!("#{element} {style:?}: compiled again ({why})"));
+        let top = page.tree[page.root.unwrap()].parent.unwrap();
+        let now = seen(&page);
+        assert_eq!(now, seen(&windowed(page.dom.clone())), "#{element} {style:?}");
+        assert!(now.1 == before || r.patched.contains(&top), "#{element} {style:?}: the viewport's node is sent again");
+    }
+    assert_eq!(seen(&page), start);
+    // An image on the body stays where it is.
+    let mut page = canvas_page("", "pic");
+    let changes = noted(&mut page.dom, "b", "style", Some("overflow: hidden"));
+    page.restructure(&changes).expect("in place");
+    assert_eq!(seen(&page), seen(&windowed(page.dom.clone())));
+    // `scrolling=no`.
+    let mut page = compile_dom(canvas_page("", "dark").dom, options());
+    let top = lilyframe_compiler::site::viewport_root_in(&mut page, 0, true).unwrap();
+    for style in [Some("overflow: scroll"), None] {
+        let changes = noted(&mut page.dom, "b", "style", style);
+        page.restructure(&changes).expect("in place");
+        assert_eq!(page.tree[top].style.overflow, UiOverflow::Hidden, "{style:?}");
     }
 }
 
@@ -819,6 +991,60 @@ fn keyframes_added_alone_restyle_the_elements_animated_with_them() {
     let restyled = same(&bar, add(".bar > * { padding: 2px } .menu .bar :focus { color: red }"));
     assert!(restyled < 12, "{restyled} nodes restyled for rules under .bar");
     same(&bar, add(".bar + * { margin: 3px }"));
+}
+
+/// A sheet whose rules name an attribute alone (a banner's, `[class*=banner]`), whose fonts are its own (a consent
+/// box's), or a shadow tree's whose keyframes its host is animated with: what they are about restyled, not the page.
+#[test]
+fn a_sheet_added_restyles_what_its_attributes_and_its_fonts_name() {
+    let add = |css: &'static str| {
+        move |dom: &mut Dom| {
+            let head = dom.find(DOCUMENT, "head").unwrap();
+            let style = element(dom, "style", &[], None);
+            dom[style].text = Some(css.into());
+            dom.add(head, style);
+            DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }
+        }
+    };
+    let many = "<p class=plain>p</p>".repeat(30);
+    let body = format!("<div class='my-banner big'>b</div><div data-Kind=shop><i>s</i></div><input disabled>{many}");
+    for (css, most) in [
+        ("[class*=banner] { padding: 3px } [class^=other] { color: red }", 1),
+        ("[data-kind] { margin: 2px } [DATA-KIND=shop] > :first-child { color: teal } [data-none] { color: red }", 2),
+        (".gone [data-kind], [data-kind=none] *, [title] { color: red }", 0),
+        (":not([data-kind], .plain)[class] { color: green }", 31),
+        (":host { color: red } :host(.my-banner) > p { color: red }", 0),
+    ] {
+        let restyled = same_restyled(&body, add(css));
+        assert!(restyled <= most + 1, "{restyled} elements restyled for {css} (the head, whose child is new, among them)");
+    }
+    // An attribute taken away in the same batch as the rule naming it.
+    same(&body, |dom| {
+        let e = dom.find(DOCUMENT, "input").unwrap();
+        let mut changes = DomChanges::default();
+        changes.attributes.insert(e);
+        changes.note_previous(e, "disabled", Some(""));
+        dom[e].attributes.retain(|(n, _)| n != "disabled");
+        let mut added = add("[disabled] { width: 40px }")(dom);
+        (added.attributes, added.previous) = (changes.attributes, changes.previous);
+        added
+    });
+    // Fonts: a family some name, one a generated box has, one named through var(), one no one does.
+    let fonts = format!(
+        "<style>.a {{ font-family: 'Shop Sans', serif }} .b::before {{ content: 'x'; font: 12px \"Shop Icons\" }} .c {{ --f: Shop Sans; font-family: var(--f) }}
+         .d::after {{ content: 'y'; font-family: var(--g) }}</style>
+         <div class=a>a <em>b</em></div><div class=b>b</div><div class=c>c</div><div class=d>d</div>
+         <svg id=s width=60 height=20><text y=12 font-family='Shop Sans'>t</text></svg>{many}"
+    );
+    // (The head, the svg with a text and the element whose generated box may name any family, whatever the font.)
+    for (family, most) in [("Shop Sans", 6), ("shop icons", 4), ("Other", 3)] {
+        let css = format!("@font-face {{ font-family: '{family}'; src: url(shop.woff2) }}");
+        let css: &'static str = Box::leak(css.into_boxed_str());
+        let restyled = same_restyled(&fonts, add(css));
+        assert!(restyled <= most, "{restyled} elements restyled for the fonts of {family}");
+    }
+    let all = "<style>body { font-family: Shop Sans } p { font-family: serif }</style><div>a</div><p>b</p>";
+    same(all, add("@font-face { font-family: Shop Sans; src: url(shop.woff2) }"));
 }
 
 #[test]
@@ -2145,5 +2371,25 @@ fn a_pictures_sources_changed_choose_its_image_again() {
         let changes = change(&mut page.dom);
         page.restructure(&changes).unwrap_or_else(|why| panic!("not compiled in place ({why}): {inner}"));
         assert_eq!(shown(&page).as_deref(), want, "{inner}");
+    }
+}
+
+/// A side taken by a name of the text's direction is the one it is for the element that takes it, in a writing mode or a
+/// direction of its own.
+#[test]
+fn a_logical_side_taken_by_name_follows_the_parent() {
+    for (changed, rule) in [
+        ("padding-right", "direction: rtl; padding-inline-start: inherit"),
+        ("padding-left", "direction: rtl; padding-inline-end: inherit"),
+        ("padding-top", "writing-mode: vertical-rl; padding-inline-start: inherit"),
+        ("padding-right", "writing-mode: vertical-rl; padding-block-start: inherit"),
+        ("padding-bottom", "writing-mode: sideways-lr; padding-inline-start: inherit"),
+        ("height", "writing-mode: vertical-lr; inline-size: inherit"),
+        ("border-top-right-radius", "direction: rtl; border-start-start-radius: inherit"),
+    ] {
+        let body = format!(
+            "<style>b, i {{ display: block }} .one {{ {changed}: 2px }} .two {{ {changed}: 5px }} i {{ {rule} }}</style><p id=p><b id=b class=one><i>c</i></b></p>"
+        );
+        assert!(same(&body, |dom| noted(dom, "b", "class", Some("two"))) > 0, "{changed}, {rule}");
     }
 }

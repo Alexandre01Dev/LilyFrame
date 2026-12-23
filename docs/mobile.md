@@ -46,6 +46,7 @@ adapted otherwise.
 | Pixel ratio | `devicePixelRatio`, `(resolution: …)` | the screen's density × the zoom (2.63) | the monitor's scale × the zoom |
 | Pointer | `(pointer: coarse)`, `(any-pointer: coarse)`, `(hover: none)`, `(any-hover: none)` | coarse, none | fine, hover |
 | Colour scheme | `(prefers-color-scheme: dark)` | the system's dark theme | the system's |
+| Less motion | `(prefers-reduced-motion: reduce)` | not read yet: `no-preference` | the user's setting on macOS and Windows |
 | System bars | `env(safe-area-inset-top / right / bottom / left)` | the status bar, the navigation bar and the cut-outs, in CSS px, when the page asks for `viewport-fit=cover`; 0 otherwise | 0 |
 | Platform | `<html data-platform="…">` | `android`, `ios` | `windows`, `macos`, `linux`; `web` in a browser |
 | Form factor | `<html data-form-factor="…">` | `mobile`; `tablet` when the screen's smallest width is 600 dp or more | `desktop` |

@@ -11,12 +11,12 @@ use std::sync::Arc;
 use super::document::{RawMeasureAxis, RawMeasureRequest, RawSize, disjoint, optional_range};
 use super::{INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::{MeasureAxis, MeasureMode, MeasureRequest};
-use crate::text::{self, Font, FontError, FontMetrics, LineHeight, TextError, TextStyle};
+use crate::text::{self, Font, FontError, FontMetrics, FontTraits, LineHeight, TextError, TextStyle};
 
 /// Version of the text structures and exports, checked by `lf_ui_text_font_create`.
 /// Version 2: kerning. `lf_ui_text_font_create_kerned` takes a font's kerning pairs (`lf_ui_kern_pair`) with its
 /// glyphs; version 1 is refused.
-pub(crate) const TEXT_ABI_VERSION: u32 = 3;
+pub(crate) const TEXT_ABI_VERSION: u32 = 4;
 
 const INVALID_COUNT: u32 = 2;
 const ALLOCATION_FAILED: u32 = 9;
@@ -44,6 +44,8 @@ pub struct RawFontMetrics {
     pub missing_advance: f64,
     /// Text ABI 3: the lowercase x's height, `>= 0`, 0 when unknown.
     pub x_height: f64,
+    /// Text ABI 4: the capitals' height, `>= 0`, 0 when unknown.
+    pub cap_height: f64,
 }
 
 /// `lf_ui_glyph_advance`.
@@ -64,6 +66,22 @@ pub struct RawKernPair {
     pub adjustment: f64,
 }
 
+/// `lf_ui_font_traits`: the height of its text's emphasis marks and the em's part over the baseline, at the font's pixel
+/// size, and `FONT_*` flags.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawFontTraits {
+    pub over: f64,
+    pub under: f64,
+    pub em_ascent: f64,
+    pub flags: u32,
+    pub reserved: u32,
+    pub upright: f64,
+}
+
+/// `LF_UI_FONT_SPLIT_KERNING`: its kerning is shared between a pair's two glyphs.
+pub(crate) const FONT_SPLIT_KERNING: u32 = 1;
+
 /// `lf_ui_text_style`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -74,9 +92,10 @@ pub struct RawTextStyle {
 }
 
 const _: () = {
-    assert!(size_of::<RawFontMetrics>() == 48);
+    assert!(size_of::<RawFontMetrics>() == 56);
     assert!(size_of::<RawGlyphAdvance>() == 16);
     assert!(size_of::<RawKernPair>() == 16);
+    assert!(size_of::<RawFontTraits>() == 40);
     assert!(size_of::<RawTextStyle>() == 24);
 };
 
@@ -144,19 +163,55 @@ pub unsafe extern "C" fn lf_ui_text_font_create_kerned(
     pair_count: u32,
     out_font: *mut *mut UiTextFont,
 ) -> u32 {
+    let traits = RawFontTraits::default();
+    // SAFETY: the caller's guarantees; the traits live through the call.
+    unsafe {
+        lf_ui_text_font_create_with(
+            abi_version,
+            metrics,
+            glyphs,
+            glyph_count,
+            pairs,
+            pair_count,
+            &traits,
+            out_font,
+        )
+    }
+}
+
+/// `lf_ui_text_font_create_kerned` with the font's traits (added to text ABI 3): how high its text's emphasis marks are over
+/// and under it, how much of an em is over the baseline, whether its kerning is shared between a pair's glyphs
+/// (`FONT_SPLIT_KERNING`), and how far a character that stands upright takes a vertical line on. A number not finite or negative, a height over the layout's maximum, an em's part over the pixel
+/// size, an unknown flag or a non-zero reserved field: `INVALID_FONT`.
+///
+/// # Safety
+/// As `lf_ui_text_font_create_kerned`; `traits` is live, aligned and in one allocation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_text_font_create_with(
+    abi_version: u32,
+    metrics: *const RawFontMetrics,
+    glyphs: *const RawGlyphAdvance,
+    glyph_count: u32,
+    pairs: *const RawKernPair,
+    pair_count: u32,
+    traits: *const RawFontTraits,
+    out_font: *mut *mut UiTextFont,
+) -> u32 {
     let count = glyph_count as usize;
     let used = if count <= MAX_GLYPHS { count } else { 0 };
     let kerned = pair_count as usize;
     let kerned_used = if kerned <= MAX_KERN_PAIRS { kerned } else { 0 };
-    let (Some(out_range), Some(metrics_range), Some(glyph_range), Some(pair_range)) = (
+    let (Some(out_range), Some(metrics_range), Some(traits_range), Some(glyph_range), Some(pair_range)) = (
         checked_range(out_font.cast_const(), 1),
         checked_range(metrics, 1),
+        checked_range(traits, 1),
         optional_range(glyphs, used),
         optional_range(pairs, kerned_used),
     ) else {
         return INVALID_ARGUMENT;
     };
     if overlaps(&out_range, &metrics_range)
+        || overlaps(&out_range, &traits_range)
         || [&glyph_range, &pair_range].into_iter().any(|range| {
             range
                 .as_ref()
@@ -172,9 +227,10 @@ pub unsafe extern "C" fn lf_ui_text_font_create_kerned(
         return INVALID_COUNT;
     }
     // SAFETY: checked shapes; the caller guarantees initialized, unmutated input for the call.
-    let (metrics, glyphs, pairs) = unsafe {
+    let (metrics, traits, glyphs, pairs) = unsafe {
         (
             *metrics,
+            *traits,
             if count == 0 {
                 &[][..]
             } else {
@@ -188,7 +244,10 @@ pub unsafe extern "C" fn lf_ui_text_font_create_kerned(
         )
     };
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        if glyphs.iter().any(|glyph| glyph.reserved != 0) {
+        if traits.reserved != 0
+            || traits.flags & !FONT_SPLIT_KERNING != 0
+            || glyphs.iter().any(|glyph| glyph.reserved != 0)
+        {
             return Err(INVALID_FONT);
         }
         let mut advances = Vec::new();
@@ -213,10 +272,20 @@ pub unsafe extern "C" fn lf_ui_text_font_create_kerned(
                 line_gap: metrics.line_gap,
                 missing_advance: metrics.missing_advance,
                 x_height: metrics.x_height,
+                cap_height: metrics.cap_height,
             },
             &advances,
             &kerning,
         )
+        .and_then(|font| {
+            font.with(FontTraits {
+                over: traits.over,
+                under: traits.under,
+                em_ascent: traits.em_ascent,
+                split_kerning: traits.flags & FONT_SPLIT_KERNING != 0,
+                upright: traits.upright,
+            })
+        })
         .map_err(|error| match error {
             FontError::AllocationFailed => ALLOCATION_FAILED,
             _ => INVALID_FONT,
@@ -378,39 +447,41 @@ mod tests;
 mod x_height_tests {
     use super::*;
 
-    /// Text ABI 3 reads a 48-byte metrics record with the font's x-height; text ABI 1, 2 and 4 are refused; a negative or NaN x-height is an
-    /// invalid font.
+    /// Text ABI 4 reads a 56-byte metrics record with the font's x-height and its capitals'; the ABIs before it and
+    /// after are refused before any record is read; a negative or NaN height is an invalid font.
     #[test]
-    fn fonts_take_an_x_height_from_text_abi_3_and_text_abi_2_is_refused() {
+    fn fonts_take_their_heights_from_text_abi_4_and_the_others_are_refused() {
         let create = |abi: u32, metrics: *const RawFontMetrics| {
             let mut font = std::ptr::null_mut();
-            // SAFETY: live records of the size each version reads, no glyphs.
+            // SAFETY: live records of the size the version reads, no glyphs.
             let status = unsafe { lf_ui_text_font_create(abi, metrics, std::ptr::null(), 0, &mut font) };
-            let x_height = (status == OK).then(|| {
+            let heights = (status == OK).then(|| {
                 // SAFETY: a font just created.
-                let height = unsafe { &*font }.font.x_height();
+                let font_ref = unsafe { &*font };
+                let heights = (font_ref.font.x_height(), font_ref.font.metrics().cap_height);
                 // SAFETY: created here, destroyed once.
                 unsafe { lf_ui_text_font_destroy(font) };
-                height
+                heights
             });
-            (status, x_height)
+            (status, heights)
         };
-        let three = RawFontMetrics {
+        let four = RawFontMetrics {
             pixel_size: 16.0,
             ascent: 12.0,
             descent: -4.0,
             line_gap: 0.0,
             missing_advance: 0.0,
             x_height: 8.5,
+            cap_height: 11.25,
         };
-        assert_eq!(create(3, &three), (OK, Some(Some(8.5))));
-        assert_eq!(create(3, &RawFontMetrics { x_height: 0.0, ..three }), (OK, Some(None)));
+        assert_eq!(create(4, &four), (OK, Some((Some(8.5), 11.25))));
+        assert_eq!(create(4, &RawFontMetrics { x_height: 0.0, cap_height: 0.0, ..four }), (OK, Some((None, 0.0))));
         for bad in [-1.0, f64::NAN, f64::INFINITY] {
-            assert_eq!(create(3, &RawFontMetrics { x_height: bad, ..three }).0, INVALID_FONT, "{bad}");
+            assert_eq!(create(4, &RawFontMetrics { x_height: bad, ..four }).0, INVALID_FONT, "{bad}");
+            assert_eq!(create(4, &RawFontMetrics { cap_height: bad, ..four }).0, INVALID_FONT, "{bad}");
         }
-        // Text ABI 2 (40-byte metrics) and 1 are refused since document ABI 50, before any record is read.
-        assert_eq!(create(2, &three).0, ABI_MISMATCH);
-        assert_eq!(create(1, &three).0, ABI_MISMATCH);
-        assert_eq!(create(4, &three).0, ABI_MISMATCH);
+        for abi in [1, 2, 3, 5] {
+            assert_eq!(create(abi, &four).0, ABI_MISMATCH, "{abi}");
+        }
     }
 }

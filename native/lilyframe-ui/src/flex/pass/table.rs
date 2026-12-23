@@ -625,14 +625,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let cell_style = self.style(node);
             let extra = extra_of(&cell_style, true, None);
             self.cells += 1;
-            let measured = self
-                .intrinsic_content(node, depth + 1, true, true, None, None, None)
-                .and_then(|min| {
-                    Ok((
-                        min,
-                        self.intrinsic_content(node, depth + 1, true, false, None, None, None)?,
-                    ))
-                });
+            let measured = if self.orthogonal(node) {
+                // A cell in the other writing mode: its block size, laid out in the inline size it gets (its own,
+                // else the fallback room), is its min- and max-content width alike (CSS Writing Modes 3 §7.3; Chromium
+                // 158 `BlockNode::ComputeMinMaxSizes` lays an orthogonal root out; Edge 158, WPT css-writing-modes
+                // `line-box-direction-vlr-016`: a `vertical-lr` cell 7em high around seven lines is 420 wide).
+                self.intrinsic(node, depth + 1, true, true, None, None)
+                    .map(|size| ((size - extra).max(0.0), (size - extra).max(0.0)))
+            } else {
+                self.intrinsic_content(node, depth + 1, true, true, None, None, None)
+                    .and_then(|min| {
+                        Ok((
+                            min,
+                            self.intrinsic_content(node, depth + 1, true, false, None, None, None)?,
+                        ))
+                    })
+            };
             self.cells -= 1;
             let (min, max) = measured?;
             let (min, max) = (min + extra, max + extra);
@@ -776,6 +784,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let columns = &self.ws.table_columns[grid.columns..grid.columns + grid.column_count];
         grid.min = columns.iter().map(|column| column.min).sum::<f64>() + spacing_total;
         grid.max = columns.iter().map(Column::widest).sum::<f64>() + spacing_total;
+        // In the fixed layout what the cells hold and their `min-width` make no column wider: only the widths given to
+        // its columns count (Blink's `ComputeGridInlineMinMax`; Chromium 152: `width: 100%` around 30 px makes a
+        // `min-content` block 0 wide, 66 with a cell `width: 50px; padding: 0 8px`).
+        if fixed_by_width(&style) {
+            grid.min = columns.iter().filter(|column| !column.fixed.is_nan()).map(|column| column.max).sum::<f64>() + spacing_total;
+        }
         grid.max = grid.max.max(grid.min);
         grid.max_percent = percent_max(columns, grid.max - spacing_total).max(grid.min - spacing_total) + spacing_total;
         grid.captions = captions_min;
@@ -979,12 +993,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// A cell laid out with `border` (its collapsed border) in place of its own and without a height of its own (the
-    /// least its rows get): a variant, kept while its style stays the same; the cell itself when it needs neither.
+    /// least its rows get; that of a cell in the other writing mode is how long its lines are, and stays): a variant, kept while its style stays the same; the cell itself when it needs neither.
     fn cell_variant(&mut self, node: u32, border: Option<Edges>) -> Result<u32, PassError> {
         let original = self.style(node);
         let style = Style {
             border: border.unwrap_or(original.border),
-            height: Length::Auto,
+            height: if self.orthogonal(node) && matches!(original.height, Length::Points(_)) { original.height } else { Length::Auto },
             ..*original
         };
         if style == *original {
@@ -1666,6 +1680,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.end_grid(grid);
             let value = if minimum {
                 grid.min
+            } else if fixed_by_width(&self.style(node)) && self.style(node).width.has_percent() {
+                WIDEST_TABLE
             } else if self.column_percentages(node) {
                 grid.max_percent
             } else {
@@ -1684,11 +1700,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             } else {
                 value
             };
-            let value = match grid.collapsed {
-                Some(border) => value + border.horizontal() - style_extra,
-                None => value,
-            };
-            return Ok(value.max(grid.captions - style_extra).max(0.0));
+            // (Under nothing where its collapsed border is less than the style's: that is still to be added.)
+            return Ok(match grid.collapsed {
+                Some(border) => (value + border.horizontal()).max(grid.captions) - style_extra,
+                None => value.max(grid.captions - style_extra).max(0.0),
+            });
         }
         let style = self.style(node);
         let record = self.compute(
@@ -1708,6 +1724,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.end_grid(grid);
         let extra = grid.collapsed.map_or(extra, |border| border.horizontal());
         Ok((grid.min + extra).max(grid.captions))
+    }
+
+    /// A collapsing table's border alone, across: it has no padding (CSS 2.1 §17.6.2; Chromium 152, WPT CSS2
+    /// `collapsing-border-model-013`: a float around an empty one 100 wide with a padding of 100 is 100 wide).
+    pub(super) fn collapsing_table_edges(&mut self, node: u32, depth: usize, extra: f64) -> Result<f64, PassError> {
+        let grid = self.table_grid(node, depth)?;
+        self.end_grid(grid);
+        Ok(grid.collapsed.map_or(extra, |border| border.horizontal()))
     }
 
     /// A collapsing table's own width as a border box: its `width` with its collapsed border and no padding (CSS 2.1
@@ -1767,15 +1791,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         })
     }
 
-    /// `record` with its children moved down by `dy` (a cell's content aligned in its row): a new record.
+    /// `record` with its children moved down by `dy` (a cell's content aligned in its row): a new record. The absolute
+    /// boxes a block inset places in the cell stay (Chromium 152: `top: 0` in a relative cell with `vertical-align:
+    /// middle` is at the cell's top; WPT css-position `position-absolute-dynamic-static-position-table-cell`).
     fn shifted(&mut self, record: u32, dy: f64) -> Result<u32, PassError> {
         if dy == 0.0 {
             return Ok(record);
         }
         let laid = self.ws.records[record as usize];
         let base = self.ws.results.len();
+        let holds = self.in_own_frame(laid.node) && self.contains_absolutes(laid.node, &self.style(laid.node));
         for index in 0..laid.child_count as usize {
-            let child = self.ws.record_children[laid.children as usize + index];
+            let mut child = self.ws.record_children[laid.children as usize + index];
+            if holds {
+                if self.inset_in_block(child) {
+                    push(&mut self.ws.results, child)?;
+                    continue;
+                }
+                child = self.insets_kept(child, dy, 0)?.unwrap_or(child);
+            }
             let mut moved = self.ws.records[child as usize];
             moved.y += dy;
             let moved = self.push_record(moved)?;
@@ -1795,6 +1829,50 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         self.ws.results.truncate(base);
         Ok(shifted)
+    }
+
+    /// Whether what `node` holds is placed along the axes of the frame being laid out.
+    fn in_own_frame(&self, node: u32) -> bool {
+        self.uniform || self.frame_of(node).mode == self.frame.mode
+    }
+
+    /// Whether the box of `record` is an absolute one its containing block placed by a block inset.
+    fn inset_in_block(&self, record: u32) -> bool {
+        let laid = &self.ws.records[record as usize];
+        laid.flags & super::PENDING == 0 && {
+            let style = self.style(laid.node);
+            style.position == Position::Absolute && !(style.inset.top.is_auto() && style.inset.bottom.is_auto())
+        }
+    }
+
+    /// The box of `record`, in the flow of a cell whose content moves down by `dy`, with the absolute boxes below it
+    /// that the cell placed by a block inset kept where they were (`shifted`): a new record, none when it has none.
+    fn insets_kept(&mut self, record: u32, dy: f64, depth: usize) -> Result<Option<u32>, PassError> {
+        let laid = self.ws.records[record as usize];
+        if depth > crate::flex::MAX_FLEX_DEPTH
+            || laid.child_count == 0
+            || !self.in_own_frame(laid.node)
+            || self.contains_absolutes(laid.node, &self.style(laid.node))
+        {
+            return Ok(None);
+        }
+        let base = self.ws.results.len();
+        let mut changed = false;
+        for index in 0..laid.child_count as usize {
+            let child = self.ws.record_children[laid.children as usize + index];
+            let kept = if self.inset_in_block(child) {
+                let mut kept = self.ws.records[child as usize];
+                kept.y -= dy;
+                Some(self.push_record(kept)?)
+            } else {
+                self.insets_kept(child, dy, depth + 1)?
+            };
+            changed |= kept.is_some();
+            push(&mut self.ws.results, kept.unwrap_or(child))?;
+        }
+        let kept = if changed { Some(self.with_children(laid, base, laid.child_count as usize)?) } else { None };
+        self.ws.results.truncate(base);
+        Ok(kept)
     }
 
     /// Lay a table out (CSS 2.1 §17.5, the auto layout, separate borders).
@@ -1879,6 +1957,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 };
                 let widest = max + extra_width + gutter_width;
                 let fit = limit_width.map_or(widest, |limit| widest.min(limit));
+                // Its height's limits through its ratio first, as any box's (`ratio_sizes`; Edge 159, WPT css-sizing
+                // `aspect-ratio/table-element-intrinsic-contribution-001`).
+                let fit = match (style.aspect_ratio, height) {
+                    (Some(ratio), None) => super::transferred_limits(&style, true, ratio, cb_height, extra_height, extra_width).clamp(fit),
+                    _ => fit,
+                };
                 clamp_dimension(fit, &style, true, cb_width, extra_width).max(outer_min)
             }
         };
@@ -1986,6 +2070,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         for cell in grid.cells..grid.cells + grid.cell_count {
             let entry = self.ws.table_cells[cell];
             let width = self.span_width(grid, entry, spacing_x);
+            let outer = self.restricts(entry)?;
             let record = self.compute(
                 entry.node,
                 depth + 1,
@@ -1998,6 +2083,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 false,
                 false,
             )?;
+            self.restricted = outer;
             let laid = self.ws.records[record as usize];
             let cell_style = self.style(entry.node);
             let cell_padding = cell_style.padding.resolve(Some(inner_width));
@@ -2012,7 +2098,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 self.style(self.source_of(entry.node)).height
             };
             let extra = cell_style.border.vertical() + cell_padding.vertical();
-            let own = dimension(own_height, None, extra, &cell_style).unwrap_or(0.0);
+            let own = if cell_style.margin_trim & margin_trim::WHOLE_HEIGHT != 0 {
+                own_height.resolve(None).unwrap_or(0.0)
+            } else {
+                dimension(own_height, None, extra, &cell_style).unwrap_or(0.0)
+            };
             // A cell that holds no box takes no part in its row's baseline (as Blink:
             // `RowBaselineTabulator::ProcessCell`, `table_layout_utils.cc` @158.0.8127.100, BSD; Edge 158, WPT CSS2
             // `empty-cells-applies-to-014`: an empty cell 26 high beside a line of text makes a row 26 high, not 35).
@@ -2158,23 +2248,35 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 clamped
             }
         };
-        // Collapsed rows are 0 high once the heights are dealt, take no spacing, and the grid box is shorter by them
+        // Collapsed rows are 0 high once the heights are dealt, take no spacing in their row group (which keeps its own
+        // before it, all its rows collapsed or not: Chromium 152, two groups of a row each under `visibility: collapse`
+        // with a spacing of 3 make a table 9 high), and the grid box is shorter by them
         // and their spacing (as Blink: `ComputeRows`, `table_layout_algorithm.cc` @158.0.8127.100, and the sections'
         // `is_first_non_collapsed_row`; Edge 158, WPT CSS2 `row-visibility-001`: two rows of 100, the first collapsed,
         // make a table 100 high whose second row is at its top).
         let mut box_height = box_height;
-        let (mut removed, mut visible, mut shown) = (0.0, 0usize, 0.0);
-        for row in &mut self.ws.table_rows[grid.rows..grid.rows + row_count] {
-            if row.sizing.collapsed {
-                removed += row.height + if row_count > 1 { spacing_y } else { 0.0 };
-                row.height = 0.0;
-            } else {
-                visible += 1;
-                shown += row.height;
+        let (mut removed, mut hidden, mut gaps, mut shown) = (0.0, false, 0usize, 0.0);
+        for group in grid.groups..grid.groups + grid.group_count {
+            let Group { first_row, row_count, .. } = self.ws.table_groups[group];
+            let mut visible = 0usize;
+            for row in &mut self.ws.table_rows[first_row as usize..(first_row + row_count) as usize] {
+                if row.sizing.collapsed {
+                    removed += row.height;
+                    row.height = 0.0;
+                    hidden = true;
+                } else {
+                    visible += 1;
+                    shown += row.height;
+                }
+            }
+            if row_count > 0 {
+                let kept = visible.max(1);
+                removed += spacing_y * (row_count as usize - kept) as f64;
+                gaps += kept;
             }
         }
-        if visible < row_count {
-            let content = shown + spacing_y * (visible + 1) as f64;
+        if hidden {
+            let content = shown + spacing_y * (gaps + 1) as f64;
             box_height = (box_height - removed).max(content + extra_height + gutter_height);
         }
         // The collapsed columns, their cells measured, are 0 wide where they were placed.
@@ -2193,29 +2295,35 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // `tentative/table-rows-with-zero-columns`).
         let no_columns = column_count == 0;
         let (place_x, place_y) = if no_columns { (0.0, 0.0) } else { (spacing_x, spacing_y) };
-        // The spacing goes before each row that does not collapse but the first; a collapsed row is where the next one
-        // would be without it (Blink's `TableSectionLayoutAlgorithm::Layout`, `table_section_layout_algorithm.cc`
+        // The spacing goes before each group but the first and, in it, before each row that does not collapse but its
+        // first; a collapsed row is where the next one would be without it (Blink's `TableSectionLayoutAlgorithm::Layout`, `table_section_layout_algorithm.cc`
         // @158.0.8127.100; Edge 158, WPT CSS2 `row-visibility-003`: a collapsed last row at its previous row's bottom).
         let mut y = grid_top + place_y;
-        let mut placed = false;
-        for row in grid.rows..grid.rows + row_count {
-            let row = &mut self.ws.table_rows[row];
-            if row.sizing.collapsed {
-                row.y = y;
+        let mut group_before = false;
+        for group in grid.groups..grid.groups + grid.group_count {
+            let Group { first_row, row_count, .. } = self.ws.table_groups[group];
+            if row_count == 0 {
                 continue;
             }
-            if placed {
+            if group_before {
                 y += place_y;
             }
-            row.y = y;
-            y += row.height;
-            placed = true;
+            group_before = true;
+            let mut placed = false;
+            for row in &mut self.ws.table_rows[first_row as usize..(first_row + row_count) as usize] {
+                if row.sizing.collapsed {
+                    row.y = y;
+                    continue;
+                }
+                if placed {
+                    y += place_y;
+                }
+                row.y = y;
+                y += row.height;
+                placed = true;
+            }
         }
-        let rows_bottom = if placed {
-            y
-        } else {
-            grid_top
-        };
+        let rows_bottom = if group_before { y } else { grid_top };
         // The records: captions, columns, row groups and rows in the table's child order.
         let result_base = self.ws.results.len();
         for _ in 0..child_count {
@@ -2398,8 +2506,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             result_base,
             child_count,
         )?;
-        // A table's last baseline is its first too (Chromium's): its record's `last` stays `NONE`.
+        // Its last baseline is its last row's (Chromium 152, probed: a table of two rows 50 high with cells aligned to
+        // their tops, a caption below or not, gives a flex row's `last baseline` the second row's bottom, as a block
+        // or a grid holding it; WPT css-flexbox `alignment/flex-align-baseline-table-001`).
         self.ws.records[record as usize].baseline = first_baseline.unwrap_or(f64::NAN);
+        let last = row_count.checked_sub(1).map(|last| {
+            let row = self.ws.table_rows[grid.rows + last];
+            row.y + row.baseline()
+        });
+        self.set_last_baseline(record, last.or(first_baseline))?;
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         self.end_grid(grid);
@@ -2852,6 +2967,64 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .find(|&cell| self.ws.table_cells[cell].index == index as u32)
     }
 
+    /// A cell about to be laid out without a height its children's percentages could be of: a child that scrolls down it
+    /// and has a percentage of its height asks nothing of its row when the cell has a height (a length) or its table any
+    /// (CSS Tables 3, row layout; Blink's `TableCellChildLayoutMode::kMeasureRestricted`). A box at 100 % of a cell 100
+    /// high, twice as much in it, made the row 200 high. The cell that was so before, to be put back after.
+    fn restricts(&mut self, cell: Cell) -> Result<u32, PassError> {
+        let outer = self.restricted;
+        let own = cell.index != ANONYMOUS && matches!(self.style(self.source_of(cell.node)).height, Length::Points(_));
+        if !own && !self.ws.table_rows[cell.row as usize].sizing.table_height {
+            return Ok(outer);
+        }
+        let (child_base, child_count) = self.push_children(cell.node)?;
+        let found = self.ws.children[child_base..child_base + child_count].iter().any(|&child| scrolled_percentage(&self.style(child)));
+        self.ws.children.truncate(child_base);
+        if found {
+            self.restricted = cell.node;
+        }
+        Ok(outer)
+    }
+
+    /// The height such a child of the cell being laid out has: its padding and borders, and its least height. None for
+    /// any other box.
+    pub(super) fn restricted_height(&self, node: u32, cb_width: Option<f64>) -> Option<f64> {
+        let style = self.style(node);
+        if !scrolled_percentage(&style) || self.source.parent(self.source_of(node)) != Some(self.source_of(self.restricted)) {
+            return None;
+        }
+        let extra = style.border.vertical() + style.padding.resolve(cb_width).vertical();
+        Some(dimension(style.min_height, None, extra, &style).unwrap_or(0.0).max(extra))
+    }
+
+    /// What the percentage heights of a replaced box in a cell with a height of its own (a length) are of: that height's
+    /// content box, within the cell's own limits, while the rows are measured and once they are sized, however tall they
+    /// made the cell; any other box's are of the cell its rows sized (`laid_cell`). Edge 159, probed: a canvas of 200%
+    /// in a cell 50 high beside one 150 high is 100 high, a block 300; WPT css-tables
+    /// `percent-height-replaced-in-percent-cell-002` to `-004`.
+    pub(super) fn cell_height_for(&self, node: u32) -> Option<f64> {
+        let source = self.source_of(node);
+        if !self.source.is_replaced(source) || !super::percent_of_height(&self.style(node)) {
+            return None;
+        }
+        let mut parent = self.source.parent(source)?;
+        while self.inline_box(parent) || self.own_style(parent).anonymous {
+            parent = self.source.parent(parent)?;
+        }
+        if self.own_style(parent).display != Display::TableCell {
+            return None;
+        }
+        let cell = self.style(parent);
+        if !matches!(cell.height, Length::Points(_)) {
+            return None;
+        }
+        let extra = extra_of(&cell, false, None);
+        let height = dimension(cell.height, None, extra, &cell)?;
+        // (Limits that say nothing of the cell itself: `clamp_dimension` leaves them out.)
+        let limit = |length: Length| dimension(length, None, extra, &cell);
+        Some((within(height, (limit(cell.min_height), limit(cell.max_height))) - extra).max(0.0))
+    }
+
     /// A cell of the row at `depth` laid out at its columns' width and its rows' height, its content aligned in them
     /// (its `vertical-align`): its record and its left in the table.
     fn laid_cell(
@@ -2894,6 +3067,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let base = cell_percentage_base(inner_width, spacing_x);
         let mut cell_entry = cell_entry;
         if units(base) != units(inner_width) && percent_padding(&self.style(cell_entry.node)) {
+            let outer = self.restricts(cell_entry)?;
             let measured = self.compute(
                 cell_entry.node,
                 depth + 1,
@@ -2906,12 +3080,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 false,
                 false,
             )?;
+            self.restricted = outer;
             let laid = self.ws.records[measured as usize];
             let style = self.style(cell_entry.node);
             let below = style.padding.resolve(Some(base)).bottom + style.border.bottom;
             cell_entry.content = laid.height;
             cell_entry.baseline = laid.first_baseline().unwrap_or(laid.height - below);
         }
+        let outer = if own || grown { self.restricted } else { self.restricts(cell_entry)? };
         let record = self.compute(
             cell_entry.node,
             depth + 1,
@@ -2924,6 +3100,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             false,
             !(own || grown),
         )?;
+        self.restricted = outer;
         // A cell is as wide as its columns, narrower than its padding and borders if they are (fixed layout; Edge 158:
         // a 100 wide column's empty cell with 60 px side padding is 100 wide, WPT CSS2 `fixed-table-layout-003a01`).
         if self.ws.records[record as usize].width > width + 1e-9 {
@@ -3040,6 +3217,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 row += 1;
             }
         }
+        // Its absolute boxes, at its start without insets.
+        let height = (bottom - top).max(0.0);
+        self.position_absolute(entry.node, depth + 1, child_base, child_count, base, width, height, Edges::default(), None, (0.0, 0.0), false)?;
         self.finish(depth + 1, child_base, child_count, base)?;
         // So is a positioned row group.
         let style = self.style(entry.node);
@@ -3127,6 +3307,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let inner_span = inner_style.table.column_span.max(1) as usize;
                 let (inner_left, inner_width) = bounds(self, column, inner_span).unwrap_or((left, 0.0));
                 self.note_computed(inner);
+                // (What it holds is not laid out.)
+                let (held_base, held_count) = self.push_children(inner)?;
+                let held = self.ws.results.len();
+                for _ in 0..held_count {
+                    push(&mut self.ws.results, NONE)?;
+                }
+                self.finish(depth + 2, held_base, held_count, held)?;
                 let record = self.new_box(
                     inner,
                     Size {
@@ -3135,9 +3322,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     },
                     Edges::default(),
                     Edges::default(),
-                    self.ws.results.len(),
-                    0,
+                    held,
+                    held_count,
                 )?;
+                self.ws.results.truncate(held);
+                self.ws.children.truncate(held_base);
                 // A collapsed column inside a group that keeps its room stays at the group's top (Edge 158, WPT
                 // css-tables `visibility-collapse-colspan-003`: bare `<col>`s sit in an anonymous group).
                 self.ws.results[base + index] =
@@ -3161,6 +3350,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.ws.children.truncate(child_base);
         self.place(record, left, top, Edges::default(), None, None)
     }
+}
+
+/// Whether a box scrolls down its block axis and has a percentage as its height or its least height.
+fn scrolled_percentage(style: &Style) -> bool {
+    matches!(style.overflow_y(), Overflow::Auto | Overflow::Scroll)
+        && (style.height.has_percent() || style.min_height.has_percent())
 }
 
 /// Whether a box's padding has a percentage.
@@ -3403,6 +3598,16 @@ fn percent_max(columns: &[Column], max: f64) -> f64 {
         100.0 / (100.0 - sum) * others
     };
     max.max(from_others).max(estimate).min(MOST.max(max))
+}
+
+/// The max-content width of a table of the fixed layout whose width has a percentage (Blink's `kTableMaxInlineSize`):
+/// as wide as its container may be, within its `max-width`.
+const WIDEST_TABLE: f64 = 1_000_000.0;
+
+/// Whether a table is laid out in the fixed layout by its style alone: `table-layout: fixed` and a width that is not
+/// `auto` nor `max-content` (CSS 2.1 §17.5.2.1, Chromium 152).
+fn fixed_by_width(style: &Style) -> bool {
+    style.table.fixed && !style.width.is_auto() && style.width != Length::MaxContent
 }
 
 /// A width as a table column or cell takes it (Blink's `InlineSizesFromStyle`, `table_layout_algorithm_types.cc`

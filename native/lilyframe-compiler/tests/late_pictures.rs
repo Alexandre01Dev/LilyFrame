@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges};
-use lilyframe_compiler::html;
+use lilyframe_compiler::html::{self, DOCUMENT};
 use lilyframe_compiler::site::{
     desktop_options, full_path, set_scheme_files, set_scheme_pictures, set_scheme_site, site_options, PictureAnswer,
 };
@@ -14,7 +14,7 @@ use lilyframe_compiler::site::{
 #[path = "support/in_place.rs"]
 #[allow(dead_code)]
 mod in_place;
-use in_place::{id, records};
+use in_place::{element, id, records};
 
 /// The pictures' answers come so far, and the folder their files are in.
 static COME: Mutex<Option<(HashSet<String>, String)>> = Mutex::new(None);
@@ -140,6 +140,54 @@ fn same_as_whole(page: &CompiledPage, options: &CompileOptions, what: &str) {
     }
 }
 
+/// A style sheet a script adds is not waited for: the page stays as it was, then has its rules once it came, as if it had
+/// been there from the start; one that is not there is asked once and holds nothing.
+#[test]
+fn a_sheet_a_script_adds_is_taken_once_it_has_come() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (folder, options) = site("sheet");
+    std::fs::write(folder.0.join("answers/late.css"), "#first { color: teal; margin-left: 40px } #hidden { display: block }").unwrap();
+    std::fs::write(folder.0.join("answers/there.css"), "#gen { font-size: 30px }").unwrap();
+    let mut page = compiled(&options);
+    let head = page.dom.find(DOCUMENT, "head").unwrap();
+    let link = |page: &mut CompiledPage, href: &str| {
+        let link = element(&mut page.dom, "link", &[("rel", "stylesheet"), ("href", href)], None);
+        page.dom.add(head, link);
+        page.restructure(&DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }).expect("in place");
+    };
+    let come = |address: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(address);
+    let whole = |page: &CompiledPage| records(&compile_dom(page.dom.clone(), options.clone()));
+    // As the page whose links are to something else than sheets. (Hidden elements have nodes here, the links theirs.)
+    let without = |page: &CompiledPage| {
+        let mut dom = page.dom.clone();
+        for link in dom.descendants_and_self(DOCUMENT) {
+            if dom[link].tag == "link" {
+                dom[link].attributes.iter_mut().filter(|(n, _)| n == "rel").for_each(|(_, v)| *v = "next".into());
+            }
+        }
+        records(&compile_dom(dom, options.clone()))
+    };
+    for address in ["late.css", "https://cdn.test/missing.css"] {
+        link(&mut page, address);
+        assert!(records(&page) == without(&page), "without {address} meanwhile");
+    }
+    assert!(page.awaits_sheet(Some("https://app.test/late.css")) && page.awaits_sheet(Some("https://cdn.test/missing.css")));
+    assert!(!page.awaits_sheet(Some("https://app.test/other.css")) && !page.sheet_come(&come));
+    // One that is there is taken at once.
+    answer("https://app.test/there.css");
+    link(&mut page, "there.css");
+    assert!(records(&page) != without(&page) && !page.sheet_come(&come));
+    answer("https://cdn.test/missing.css");
+    assert!(page.sheet_come(&come));
+    page.restructure(&DomChanges { sheets: true, ..Default::default() }).expect("in place");
+    assert!(!page.awaits_sheet(Some("https://cdn.test/missing.css")) && page.awaits_sheet(None));
+    answer("https://app.test/late.css");
+    assert!(page.sheet_come(&come));
+    page.restructure(&DomChanges { sheets: true, ..Default::default() }).expect("in place");
+    assert!(!page.awaits_sheet(None));
+    assert_eq!(records(&page), whole(&page), "as if it had been there");
+}
+
 #[test]
 fn a_page_is_built_before_its_pictures_and_then_with_them() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -247,4 +295,66 @@ fn a_picture_a_script_puts_in_a_foreign_object_shows_once_it_has_come() {
     answer("https://app.test/plain.gif");
     assert!(bring_in(&mut page) >= 1);
     assert!(shown(&page, "plain.gif"));
+}
+
+const LETTERS: &str = "<!doctype html><html><head><style>
+    @font-face { font-family: Late; src: url(late.ttf) }
+    @font-face { font-family: Swapped; src: url(swapped.ttf); font-display: swap }
+    @font-face { font-family: Gone; src: url(missing.ttf) }
+    p:hover { color: red }
+    #late { font-family: Late, monospace } #swapped { font-family: Swapped, monospace } #gone { font-family: Gone, monospace }
+    </style></head><body>
+    <p id=late>In a font <b>of the page</b></p><p id=swapped>In another</p><p id=gone>In none</p><p id=plain>In the reader's</p>
+    </body></html>";
+
+/// A page's fonts to come are not waited for either: its texts are laid out in the next of their list, those of a font
+/// that does not say `swap` not seen, and set in theirs once it is there.
+#[test]
+fn a_page_is_built_before_its_fonts_and_then_with_them() {
+    use lilyframe_compiler::site::{fonts_came, late_fonts, show_late_texts};
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let font = |mac: &str, windows: &str| [mac, windows].into_iter().find(|p| std::path::Path::new(p).exists()).map(std::path::PathBuf::from);
+    let (Some(arial), Some(georgia)) = (
+        font("/System/Library/Fonts/Supplemental/Arial.ttf", r"C:\Windows\Fonts\arial.ttf"),
+        font("/System/Library/Fonts/Supplemental/Georgia.ttf", r"C:\Windows\Fonts\georgia.ttf"),
+    ) else {
+        return;
+    };
+    let (folder, options) = site("letters");
+    std::fs::copy(georgia, folder.0.join("answers").join("late.ttf")).unwrap();
+    std::fs::copy(arial, folder.0.join("answers").join("swapped.ttf")).unwrap();
+    let compiled = || compile_dom(html::parse_with(LETTERS, false, true), options.clone());
+    let texts = |page: &CompiledPage, name: &str| {
+        let node = page.element_nodes().unwrap().of(id(&page.dom, name));
+        let all = page.tree.descendants_and_self(node).into_iter().filter(|&n| page.tree[n].text.is_some());
+        all.map(|n| (page.tree[n].text_style.face.clone().unwrap_or_default(), page.tree[n].text_style.rgba & 0xFF)).collect::<Vec<_>>()
+    };
+    let come = |a: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(a);
+    let mut page = compiled();
+    assert_eq!(late_fonts().unwrap().0.len(), 3);
+    assert!(page.awaits_pictures());
+    let first = texts(&page, "late");
+    assert!(first.len() >= 2 && first.iter().all(|(face, seen)| !face.contains("late") && *seen == 0), "not seen: {first:?}");
+    assert!(texts(&page, "swapped").iter().all(|(face, seen)| !face.contains("swapped") && *seen == 255), "seen in another");
+    assert!(texts(&page, "plain").iter().all(|(_, seen)| *seen == 255));
+    for (n, name) in ["late", "swapped", "missing"].into_iter().enumerate() {
+        answer(&format!("https://app.test/{name}.ttf"));
+        fonts_came(&come);
+        assert!(bring_in(&mut page) >= 1, "{name} is in no element");
+        assert_eq!(bring_in(&mut page), 0, "{name} brought in twice");
+        assert_eq!(late_fonts().map_or(0, |l| l.0.len()), 2 - n);
+        let fresh = compiled();
+        assert!(records(&page) == records(&fresh), "{name}: in place differs from compiled whole");
+        fonts_came(&come);
+    }
+    assert!(!page.awaits_pictures(), "none is waited for any more");
+    assert!(texts(&page, "late").iter().all(|(face, seen)| face.contains("late") && *seen == 255));
+    assert!(texts(&page, "swapped").iter().all(|(face, _)| face.contains("swapped")));
+    assert!(texts(&page, "gone").iter().all(|(face, seen)| !face.contains("gone") && *seen == 255), "the next of its list");
+    // One that takes too long: its texts are seen in the next of their list.
+    COME.lock().unwrap().as_mut().unwrap().0.clear();
+    assert!(show_late_texts());
+    let page = compiled();
+    assert!(texts(&page, "late").iter().all(|(face, seen)| !face.contains("late") && *seen == 255));
+    fonts_came(&|_| true);
 }

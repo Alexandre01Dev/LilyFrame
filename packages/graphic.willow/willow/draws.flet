@@ -1,6 +1,6 @@
 // graphic.willow.draws: what a scene gives a host to draw, as plain data. The format is a page of LilyFrame's
 // docs/webgl-scene.md.
-import graphic.shader.{Shader, Vec3};
+import graphic.shader.{Shader, Texture, Vec3, Vec4};
 import graphic.willow.form.{Form};
 
 export enum Mix { Solid, Over, Add }
@@ -19,6 +19,8 @@ export class Draw {
     /// Where it comes in the list: the number of its program, and how far it is from the eye, squared.
     var program: Int = 0;
     var far: Float;
+    /// For the host: what it keeps with this draw from one frame to the next.
+    var kept: Any? = null;
 
     init(form: Form, shader: Shader, model: Any) {
         this.form = form;
@@ -29,6 +31,27 @@ export class Draw {
     }
 }
 
+/// What the first sun with a `shadow` sees: a host draws it before the rest, into a square picture of `side` pixels that
+/// starts white, and gives that picture to the scene once (`Scene.map`).
+export class Shade {
+    /// False when no sun of the frame makes a shadow: nothing to draw then.
+    var isOn: Bool = false;
+    var side: Int = 1024;
+    /// From the world to that picture, with depth from -1 to 1.
+    var camera: Any;
+    var draws: List<Draw> = [];
+    /// For who reads the picture: a place of the world gives its x, its y and its depth there, each from 0 to 1.
+    var sides: List<Vec4> = [];
+    /// How large a point of it is, in the world.
+    var grain: Float;
+    var map: Texture? = null;
+
+    init(camera: Any) {
+        this.camera = camera;
+        this.grain = 0.0;
+    }
+}
+
 export class Frame {
     var width: Int = 0;
     var height: Int = 0;
@@ -36,9 +59,11 @@ export class Frame {
     var camera: Any;
     var eye: Vec3;
     var draws: List<Draw> = [];
+    var shade: Shade;
 
-    init(camera: Any) {
+    init(camera: Any, sun: Any) {
         this.camera = camera;
+        this.shade = Shade(sun);
         this.eye = Vec3(0.0, 0.0, 0.0);
     }
 }

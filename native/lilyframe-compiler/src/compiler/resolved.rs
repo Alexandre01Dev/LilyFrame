@@ -63,6 +63,8 @@ const OWN: &[(&[&str], &str)] = &[
     (&["background-blend-mode"], "normal"),
     (&["view-transition-name"], "none"),
     (&["shape-outside"], "none"),
+    (&["shape-margin"], "0px"),
+    (&["text-box-trim"], "none"),
     (&["vector-effect"], "none"),
     (&["break-before"], "auto"),
     (&["break-after"], "auto"),
@@ -73,6 +75,11 @@ const OWN: &[(&[&str], &str)] = &[
     (&["clip"], "auto"),
     (&["-webkit-box-orient"], "horizontal"),
     (&["object-view-box"], "none"),
+    (&["offset-path"], "none"),
+    (&["offset-distance"], "0px"),
+    (&["offset-position"], "normal"),
+    (&["offset-rotate"], "auto"),
+    (&["offset-anchor"], "auto"),
     (&["overflow-clip-margin"], "0px"),
 ];
 
@@ -98,6 +105,8 @@ const PARTS: &[(&str, &str, usize, &str)] = &[
 /// The same, inherited: the nearest ancestor's that declares one. (`fill` and `stroke` are presentation attributes too.)
 const INHERITED_AS_DECLARED: &[(&[&str], &str)] = &[
     (&["hyphens"], "manual"),
+    (&["hyphenate-limit-chars"], "auto"),
+    (&["text-box-edge"], "auto"),
     (&["font-feature-settings"], "normal"),
     (&["-webkit-font-smoothing"], "auto"),
     (&["text-rendering"], "auto"),
@@ -277,7 +286,7 @@ impl Compilation {
             Some(name) => of_pseudo.iter().filter(|(which, _)| which == name).map(|(_, d)| d.declaration.clone()).collect(),
             None => {
                 let at = own.iter().position(|d| !d.source.starts_with("the browser's defaults")).unwrap_or(own.len());
-                let mut ordered: Vec<Rc<Declaration>> = own.into_iter().map(|d| d.declaration).collect();
+                let mut ordered: Vec<Rc<Declaration>> = own.iter().map(|d| d.declaration.clone()).collect();
                 let hints = self.hints(element);
                 ordered.splice(at..at, hints.into_iter().map(Rc::new));
                 ordered
@@ -345,13 +354,12 @@ impl Compilation {
 
         // The box's kind.
         put!("display", {
-            let webkit = c.webkit_box.as_deref().filter(|_| declared!(&["display"]).is_some_and(|(_, v)| v.starts_with("-webkit-")));
-            let clamped = c.box_vertical && c.line_clamp > 0;
-            let display = match webkit {
-                Some("-webkit-inline-box") if clamped => "inline-block",
-                Some(_) if clamped => "flow-root",
-                Some(kind) => kind,
-                None => c.display.as_str(),
+            let display = match c.legacy_box.as_deref() {
+                Some(l) if l.display.is_some() && !l.clamps() => if l.display == Some(true) { "-webkit-inline-box" } else { "-webkit-box" },
+                Some(l) if l.display == Some(false) && c.display == "block" => "flow-root",
+                _ if c.ruby == super::ruby::TEXT => "ruby-text",
+                _ if c.ruby != 0 => if c.display == "block" { "block ruby" } else { "ruby" },
+                _ => c.display.as_str(),
             };
             let block = root || out_of_flow || item || s.float != UiFloat::None;
             match if block { blockified(display) } else { display } {
@@ -364,7 +372,7 @@ impl Compilation {
         put!("position", c.position.to_string());
         put!("float", if out_of_flow { "none" } else { match s.float { UiFloat::Left => "left", UiFloat::Right => "right", _ => "none" } }.into());
         put!("clear", match s.clear { UiClear::Left => "left", UiClear::Right => "right", UiClear::Both => "both", _ => "none" }.into());
-        put!("visibility", if c.visible { "visible" } else if c.collapsed { "collapse" } else { "hidden" }.into());
+        put!("visibility", if c.visible || c.skipped { "visible" } else if c.collapsed { "collapse" } else { "hidden" }.into());
         put!("opacity", css_number(c.opacity));
         put!("z-index", c.z_index.map_or("auto".into(), |z| z.to_string()));
         let (overflow_x, overflow_y) = match self.browsers_overflow(element, pseudo) {
@@ -498,15 +506,24 @@ impl Compilation {
         put!("font-kerning", other("font-kerning", "auto"));
         put!("font-optical-sizing", other("font-optical-sizing", "auto"));
         put!("font-variation-settings", other("font-variation-settings", "normal"));
+        put!("font-size-adjust", self.size_adjust_of(c));
         put!("line-height", match c.line_height_kind {
             LineHeightKind::Normal => "normal".into(),
             LineHeightKind::Number => px(c.line_height * c.font_size),
             LineHeightKind::Length => px(c.line_height),
         });
-        put!("letter-spacing", if c.letter_spacing == 0.0 { "normal".into() } else { px(c.letter_spacing) });
+        put!("letter-spacing", match c.text_other.get("letter-spacing") {
+            Some(share) if c.letter_spacing == 0.0 => format!("{share}%"),
+            Some(share) => format!("calc({share}% + {})", px(c.letter_spacing)),
+            None if c.letter_spacing == 0.0 => "normal".into(),
+            None => px(c.letter_spacing),
+        });
         put!("word-spacing", tidy(&other("word-spacing", "0px"), c.color));
         put!("text-align", c.text_align.to_string());
+        put!("text-combine-upright", other("text-combine-upright", "none"));
         put!("text-align-last", other("text-align-last", "auto"));
+        put!("text-justify", other("text-justify", "auto"));
+        put!("text-autospace", other("text-autospace", "no-autospace"));
         put!("text-indent", tidy(&other("text-indent", "0px"), c.color));
         put!("text-transform", other("text-transform", "none"));
         put!("text-decoration-line", {
@@ -528,6 +545,12 @@ impl Compilation {
             None => "auto".into(),
         });
         put!("text-underline-offset", tidy(&other("text-underline-offset", "auto"), c.color));
+        put!("text-emphasis-style", other("text-emphasis-style", "none"));
+        put!("text-emphasis-color", color(c.text_other.get("text-emphasis-color").and_then(|v| super::paint::try_color(v)).flatten()));
+        put!("text-emphasis-position", match other("text-emphasis-position", "over") {
+            position if position.ends_with(" right") => position[..position.len() - 6].into(),
+            position => position,
+        });
         put!("text-overflow", if c.text_overflow_ellipsis { "ellipsis" } else { "clip" }.into());
         put!("text-shadow", shadows(c.text_shadows.as_ref().map(|s| s.as_slice()), c.color, false));
         let area = pseudo.is_none() && self.dom[element].tag == "textarea";
@@ -538,17 +561,24 @@ impl Compilation {
             "break-spaces" => "break-spaces",
             _ => "collapse",
         }.into());
-        put!("text-wrap-mode", if matches!(c.white_space.as_str(), "nowrap" | "pre") || c.text_other.get("text-wrap").is_some_and(|w| w == "nowrap") { "nowrap" } else { "wrap" }.into());
-        put!("text-wrap-style", match c.text_other.get("text-wrap").map(String::as_str) {
+        put!("text-wrap-mode", if matches!(c.white_space.as_str(), "nowrap" | "pre") { "nowrap" } else { "wrap" }.into());
+        put!("text-wrap-style", match c.text_other.get("text-wrap-style").map(String::as_str) {
             Some(style @ ("balance" | "pretty" | "stable")) => style.into(),
             _ => "auto".into(),
         });
         put!("word-break", other("word-break", "normal"));
         put!("overflow-wrap", if area && declared!(&["overflow-wrap", "word-wrap"]).is_none() { "break-word".into() } else { c.text_other.get("overflow-wrap").or_else(|| c.text_other.get("word-wrap")).cloned().unwrap_or_else(|| "normal".into()) });
         put!("line-break", other("line-break", "auto"));
+        put!("text-orientation", match other("text-orientation", "mixed") { v if v == "sideways-right" => "sideways".into(), v => v });
         put!("direction", c.direction.to_string());
         put!("writing-mode", c.writing_mode.to_string());
         put!("unicode-bidi", match declared!(&["unicode-bidi"]) { Some((_, v)) => lower_invariant(&v), None => "normal".into() });
+        put!("field-sizing", if c.field_sizing { "content" } else { "fixed" }.into());
+        put!("baseline-source", match s.baseline_flags {
+            crate::ui::UiBaselineFlags::SourceFirst => "first",
+            crate::ui::UiBaselineFlags::SourceLast => "last",
+            _ => "auto",
+        }.into());
         put!("vertical-align", match s.vertical_align {
             UiVerticalAlign::Sub => "sub".into(),
             UiVerticalAlign::Super => "super".into(),
@@ -562,7 +592,7 @@ impl Compilation {
             _ => "baseline".into(),
         });
         put!("-webkit-text-fill-color", color(c.text_fill_color));
-        put!("-webkit-line-clamp", if c.line_clamp > 0 { c.line_clamp.to_string() } else { "none".into() });
+        put!("-webkit-line-clamp", c.legacy_box.as_ref().filter(|l| l.line_clamp > 0).map_or("none".into(), |l| l.line_clamp.to_string()));
         put!("caret-color", color(c.caret_color));
         put!("accent-color", c.accent_color.map_or("auto".into(), color));
         put!("orphans", if c.orphans == 0 { 2 } else { c.orphans }.to_string());
@@ -613,7 +643,7 @@ impl Compilation {
             UiFlexDirection::ColumnReverse => "column-reverse",
             _ => "row",
         }.into());
-        put!("flex-wrap", match UiFlexWrap(s.wrap.0 & 0xff) { UiFlexWrap::Wrap => "wrap", UiFlexWrap::WrapReverse => "wrap-reverse", _ => "nowrap" }.into());
+        put!("flex-wrap", match UiFlexWrap(s.wrap.0 & 0xff) { UiFlexWrap::Wrap => "wrap", UiFlexWrap::WrapReverse => "wrap-reverse", UiFlexWrap::Balance => "balance", UiFlexWrap::BalanceReverse => "wrap-reverse balance", _ => "nowrap" }.into());
         put!("flex-grow", css_number(s.grow));
         put!("flex-shrink", css_number(s.shrink));
         put!("flex-basis", match declared!(&["flex-basis", "flex"]) {
@@ -660,17 +690,26 @@ impl Compilation {
         // Transforms, transitions, animations.
         let motion = c.motion.as_deref();
         let [width, height] = boxed.map_or([0.0; 2], |u| u.size);
-        put!("transform", match motion.and_then(|m| m.transform.as_deref()).and_then(|t| transform::functions(t, &transform::compiled_length)) {
+        put!("transform", match motion.and_then(|m| m.transform.as_deref()).and_then(|t| transform::functions_in_depth(t, &transform::compiled_length)) {
             None => "none".into(),
-            Some(t) => {
-                let (e, f) = (t.e + t.ew * width + t.eh * height, t.f + t.fw * width + t.fh * height);
-                format!("matrix({})", [t.a, t.b, t.c, t.d, e, f].map(css_number).join(", "))
+            Some(list) => {
+                let m = list.at(width, height);
+                if (transform::Spatial { m, ..transform::FLAT }).is_flat() {
+                    format!("matrix({})", [m[0][0], m[1][0], m[0][1], m[1][1], m[0][3], m[1][3]].map(css_number).join(", "))
+                } else {
+                    format!("matrix3d({})", (0..16).map(|i| css_number(m[i % 4][i / 4])).collect::<Vec<_>>().join(", "))
+                }
             }
         });
-        put!("transform-origin", match transform::transform_origin(motion.and_then(|m| m.transform_origin.as_deref()), &transform::compiled_length) {
-            Some((x, y)) if used.is_some() => format!("{} {}", px(x.points + x.fraction * width), px(y.points + y.fraction * height)),
-            Some((x, y)) => format!("{} {}", points_and_percent(x.points, x.fraction * 100.0), points_and_percent(y.points, y.fraction * 100.0)),
-            None => "50% 50%".into(),
+        put!("transform-origin", {
+            let given = motion.and_then(|m| m.transform_origin.as_deref());
+            let z = transform::origin_z(given, &transform::compiled_length);
+            let deep = if z == 0.0 { String::new() } else { format!(" {}", px(z)) };
+            match transform::transform_origin(given, &transform::compiled_length) {
+                Some((x, y)) if used.is_some() => format!("{} {}{deep}", px(x.points + x.fraction * width), px(y.points + y.fraction * height)),
+                Some((x, y)) => format!("{} {}{deep}", points_and_percent(x.points, x.fraction * 100.0), points_and_percent(y.points, y.fraction * 100.0)),
+                None => "50% 50%".into(),
+            }
         });
         put!("perspective-origin", {
             let given = declared!(&["perspective-origin"]).map(|(_, v)| v);
@@ -872,6 +911,7 @@ fn points_and_percent(points: f64, percent: f64) -> String {
     if points == 0.0 {
         return format!("{}%", css_number(percent));
     }
+    let percent = if percent as f32 == crate::values::NO_PERCENT { 0.0 } else { percent };
     format!("calc({}% {} {})", css_number(percent), if points < 0.0 { '-' } else { '+' }, px(points.abs()))
 }
 
@@ -905,6 +945,8 @@ fn blockified(display: &str) -> &str {
         "inline-grid" => "grid",
         "inline-table" => "table",
         "inline-math" => "block-math",
+        "ruby" => "block ruby",
+        "ruby-text" => "block",
         "-webkit-inline-box" => "-webkit-box",
         other => other,
     }
@@ -1202,7 +1244,8 @@ fn tidy(value: &str, color: u32) -> String {
         let lower = lower_invariant(word);
         if let Some(open) = word.find('(').filter(|_| word.ends_with(')')) {
             let inner = &word[open + 1..word.len() - 1];
-            match &lower[..open.min(lower.len())] {
+            // (Its own lower case: a letter's may be longer or shorter than it, `Ⱥ` or the kelvin sign.)
+            match lower_invariant(&word[..open]).as_str() {
                 "url" => {
                     let address = inner.trim();
                     out.push_str(&format!("url({})", quoted(&if address.starts_with(['"', '\'']) { unquoted(address) } else { address.to_string() })));
@@ -1438,6 +1481,14 @@ mod tests {
         assert_eq!(of("m"), "clip auto normal normal none");
         assert_eq!(of("k").split(' ').next(), Some("visible"));
         assert_eq!(of("b"), "visible default normal normal none");
+    }
+
+    /// A function's name is read whole, whatever the length of its lower case.
+    #[test]
+    fn a_function_s_name_may_be_of_any_script() {
+        assert_eq!(tidy("Ⱥ(1px)", 0), "ⱥ(1px)");
+        assert_eq!(tidy("\u{212A}\u{212A}(1px  2px)", 0), "kk(1px 2px)");
+        assert_eq!(tidy("URL(Ⱥ.png)", 0), "url(\"Ⱥ.png\")");
     }
 
     /// An element without a box of its own (display none, in one, in the head) has its values all the same, a

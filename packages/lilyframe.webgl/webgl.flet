@@ -19,39 +19,57 @@
 /// `_` for null, `@f32` (or `@u8`, `@u16`, `@i32`...) for the list given to `callWith` as that typed array, `#u8:<n>`
 /// for an array of n the op fills (its numbers come back in the answer's "out").
 
-import graphic.angle.{open};
+import graphic.angle.{open, owner};
 
+extern "lilyframe_webgl" fun lfw_use_angle(owner: Pointer): Int32
 extern "lilyframe_webgl" fun lfw_pages_new(): Pointer
 extern "lilyframe_webgl" fun lfw_pages_free(pages: Pointer)
 extern "lilyframe_webgl" fun lfw_call(pages: Pointer, request: String, length: Int, data: List<Float>): String? free "lfw_string_free"
 
-/// One context, in a set of its own (freed with it by `close`).
-export record Gl { pages: Pointer, id: Int }
+/// One context, in a set of its own (freed with it by `close`). Once closed, a call on it answers {"error":...} and the
+/// library is not asked: the set is gone.
+export class Gl {
+    var pages: Pointer?;
+    var id: Int;
 
-/// A context of `width`×`height` for WebGL `version` (1 or 2) with an alpha channel and nothing else (no depth, no
-/// stencil, no antialiasing), or null: no ANGLE on this machine, a size refused, or the budget spent.
-export fun openContext(width: Int, height: Int, version: Int): Gl? {
+    init(pages: Pointer, id: Int) {
+        this.pages = pages;
+        this.id = id;
+    }
+}
+
+/// A context of `width`×`height` for WebGL `version` (1 or 2) with an alpha channel, a depth buffer when `depth` is
+/// true, no stencil and no antialiasing, or null: no ANGLE on this machine, a size refused, or the budget spent.
+export fun openContext(width: Int, height: Int, version: Int, depth: Bool = false): Gl? {
     match (open()) {
         Ok(_) => {},
         Err(_) => { return null; }
     }
+    if (lfw_use_angle(owner()) == 0) {
+        return null;
+    }
     Pointer pages = lfw_pages_new();
-    String created = ask(pages, "0 create ${width} ${height} ${version} 1 0 0 0 0 0", []);
+    String created = ask(pages, "0 create ${width} ${height} ${version} 1 ${if (depth) 1 else 0} 0 0 0 0", []);
     if (!created.startsWith("{\"ret\":[")) {
         lfw_pages_free(pages);
         return null;
     }
-    return Gl(pages: pages, id: number(created, 8));
+    return Gl(pages, number(created, 8));
 }
 
 /// One call on `gl` (the request without its context): the answer as JSON, {"ret":...} or {"error":...}.
 export fun call(gl: Gl, request: String): String {
-    return ask(gl.pages, "${gl.id} ${request}", []);
+    return callWith(gl, request, []);
 }
 
 /// One call with a list for its `@` argument.
 export fun callWith(gl: Gl, request: String, data: List<Float>): String {
-    return ask(gl.pages, "${gl.id} ${request}", data);
+    Pointer? pages = gl.pages;
+    if (pages == null) {
+        return "{\"error\":\"the context is closed\"}";
+    }
+    // Joined, not written between quotes: a text put there is cut after 16 KB, and a shader's can be longer.
+    return ask(pages, str(gl.id) + " " + request, data);
 }
 
 /// The RGBA bytes of a rectangle of the drawing buffer, bottom row first (OpenGL's order); [] when refused.
@@ -63,21 +81,25 @@ export fun readPixels(gl: Gl, x: Int, y: Int, width: Int, height: Int): List<Int
         return out;
     }
     Int i = at + 7;
-    while (i < a.length && a.substring(i, i + 1) != "]") {
+    while (i < a.length && a.substring(i, 1) != "]") {
         out.add(number(a, i));
-        while (i < a.length && a.substring(i, i + 1) != "," && a.substring(i, i + 1) != "]") {
+        while (i < a.length && a.substring(i, 1) != "," && a.substring(i, 1) != "]") {
             i = i + 1;
         }
-        if (i < a.length && a.substring(i, i + 1) == ",") {
+        if (i < a.length && a.substring(i, 1) == ",") {
             i = i + 1;
         }
     }
     return out;
 }
 
-/// The context and its set freed (its GPU memory with them).
+/// The context and its set freed (its GPU memory with them). Closing twice does nothing more.
 export fun close(gl: Gl) {
-    lfw_pages_free(gl.pages);
+    Pointer? pages = gl.pages;
+    gl.pages = null;
+    if (pages != null) {
+        lfw_pages_free(pages);
+    }
 }
 
 fun ask(pages: Pointer, request: String, data: List<Float>): String {
@@ -88,13 +110,13 @@ fun ask(pages: Pointer, request: String, data: List<Float>): String {
 fun number(text: String, at: Int): Int {
     Int i = at;
     Int sign = 1;
-    if (i < text.length && text.substring(i, i + 1) == "-") {
+    if (i < text.length && text.substring(i, 1) == "-") {
         sign = -1;
         i = i + 1;
     }
     Int value = 0;
     while (i < text.length) {
-        Int d = "0123456789".indexOf(text.substring(i, i + 1));
+        Int d = "0123456789".indexOf(text.substring(i, 1));
         if (d < 0) {
             break;
         }

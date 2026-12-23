@@ -417,6 +417,8 @@ struct Log {
     decoded: Vec<Ticks>,
     heard: Vec<Ticks>,
     outputs: usize,
+    /// How many of them, the first ones, gave up.
+    broken: usize,
 }
 #[derive(Default)]
 struct Fake(Arc<Mutex<Log>>);
@@ -440,7 +442,7 @@ impl Clock for FakeClock {
         c.1 + from_seconds(c.0.elapsed().as_secs_f64() * c.2)
     }
 }
-struct FakeOutput(Arc<FakeClock>, Arc<Mutex<Log>>);
+struct FakeOutput(Arc<FakeClock>, Arc<Mutex<Log>>, usize);
 impl Output for FakeOutput {
     fn clock(&self) -> Arc<dyn Clock> {
         self.0.clone()
@@ -458,7 +460,7 @@ impl Output for FakeOutput {
     }
     fn flush(&mut self) {}
     fn failed(&self) -> Option<String> {
-        None
+        (self.2 <= self.1.lock().unwrap().broken).then(|| "it gave up".into())
     }
 }
 
@@ -470,8 +472,9 @@ impl Platform for Fake {
         Ok(Box::new(FakeDecoder(sink, self.0.clone())))
     }
     fn output(&self) -> Result<Box<dyn Output>, String> {
-        self.0.lock().unwrap().outputs += 1;
-        Ok(Box::new(FakeOutput(Arc::new(FakeClock(Mutex::new((Instant::now(), 0, 0.0)))), self.0.clone())))
+        let mut log = self.0.lock().unwrap();
+        log.outputs += 1;
+        Ok(Box::new(FakeOutput(Arc::new(FakeClock(Mutex::new((Instant::now(), 0, 0.0)))), self.0.clone(), log.outputs)))
     }
 }
 
@@ -495,6 +498,22 @@ fn wait(what: &str, p: &Player, done: impl Fn(&State) -> bool) {
         }
         std::thread::sleep(Duration::from_millis(3));
     }
+}
+
+/// The system's output gives up (its device goes away): the one that takes its place has again what the first was given
+/// and had not played. It was lost, a second of it: a shorter sound ended at once, unheard.
+#[test]
+fn what_an_output_that_gave_up_had_is_given_to_the_next() {
+    let (p, log) = player(From::Disk(fixture("tone.wav")));
+    wait("its sound", &p, |s| s.ready == 4 && log.lock().unwrap().heard.len() == 50);
+    let first = log.lock().unwrap().heard.clone();
+    log.lock().unwrap().broken = 1;
+    p.play();
+    wait("its end", &p, |s| s.ended);
+    assert_eq!(p.state().duration, Some(SECOND));
+    let log = log.lock().unwrap();
+    assert_eq!(log.outputs, 2);
+    assert!(log.heard[..50] == first && log.heard[50..] == first, "{:?}", log.heard);
 }
 
 #[test]
@@ -537,6 +556,69 @@ fn a_file_plays_to_its_end() {
     drop(s);
     let heard = log.lock().unwrap().heard.clone();
     assert!(heard.last().unwrap() > &from_seconds(2.95) && heard.windows(2).filter(|w| w[0] >= w[1]).count() <= 1);
+}
+
+/// A decoder that keeps some pictures, to give them in the order they are shown in (Media Foundation's), is asked for them
+/// once there are no more to give it: a film's last ones were never shown. So too when the film ends on the way to a time
+/// sought near its end, whose own picture is there already.
+#[test]
+fn the_pictures_a_decoder_keeps_are_shown_at_the_end() {
+    struct Keeps(Arc<Mutex<usize>>, usize);
+    /// How many it keeps, at the end.
+    struct Keeper(Arc<dyn Sink>, Vec<(Ticks, Ticks, bool)>, Arc<Mutex<usize>>, usize);
+    impl Keeper {
+        fn give(&mut self, kept: usize) {
+            while self.1.len() > kept {
+                let i = (0..self.1.len()).min_by_key(|&i| self.1[i].0).unwrap();
+                let (pts, duration, show) = self.1.swap_remove(i);
+                if show {
+                    self.0.picture(pts, duration, Ok(Arc::new(Dot)));
+                }
+            }
+        }
+    }
+    impl Decoder for Keeper {
+        fn decode(&mut self, s: &Sample, show: bool) -> Result<(), String> {
+            self.1.push((s.pts, s.duration, show));
+            self.give(self.3);
+            Ok(())
+        }
+        fn flush(&mut self) {
+            *self.2.lock().unwrap() += 1;
+            self.give(0);
+        }
+    }
+    impl Platform for Keeps {
+        fn decodes(&self, _: Codec) -> bool {
+            true
+        }
+        fn decoder(&self, _: &Track, sink: Arc<dyn Sink>) -> Result<Box<dyn Decoder>, String> {
+            Ok(Box::new(Keeper(sink, Vec::new(), self.0.clone(), self.1)))
+        }
+        fn output(&self) -> Result<Box<dyn Output>, String> {
+            Err("none".into())
+        }
+    }
+    let (movie, given) = samples("film.mp4", None);
+    let last = given.iter().flatten().filter(|s| movie.tracks[s.track].codec.is_video()).map(|s| s.pts).max().unwrap();
+    for (kept, sought) in [(4, None), (2, None), (2, Some(2.9)), (4, Some(2.9))] {
+        let flushes = Arc::new(Mutex::new(0));
+        let p = Player::new(Arc::new(Keeps(flushes.clone(), kept)), From::Disk(fixture("film.mp4")), true, Arc::new(|| {})).unwrap();
+        wait("its first picture", &p, |s| s.ready == 4);
+        if let Some(to) = sought {
+            p.seek(from_seconds(to));
+            wait("the seek", &p, |s| !s.seeking);
+            assert_eq!(p.picture().unwrap().pts, from_seconds(2.875), "{kept} kept");
+        }
+        let before = *flushes.lock().unwrap();
+        p.play();
+        wait("its end", &p, |s| s.ended);
+        assert_eq!(p.picture().unwrap().pts, last, "{kept} kept, from {sought:?}");
+        // (Once: a decoder that is drained has its group to decode again.)
+        if sought.is_none() {
+            assert_eq!(*flushes.lock().unwrap() - before, 1);
+        }
+    }
 }
 
 /// A film none of whose pictures its decoder gives back is told as one not decoded, not waited for.

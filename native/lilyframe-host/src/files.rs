@@ -21,19 +21,43 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// What each character of base64 stands for, of the addresses' alphabet too; 0xFF for any other.
+const SIXTETS: [u8; 256] = {
+    let (mut table, mut i) = ([0xFF; 256], 0);
+    while i < 64 {
+        table[ALPHABET[i] as usize] = i as u8;
+        i += 1;
+    }
+    table[b'-' as usize] = 62;
+    table[b'_' as usize] = 63;
+    table
+};
+
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let mut out = Vec::with_capacity(text.len() / 4 * 3 + 3);
     let (mut acc, mut bits) = (0u32, 0u32);
-    for c in text.bytes() {
+    let mut rest = text.as_bytes();
+    loop {
+        // (Between two groups of four: as many whole ones as follow, at once.)
+        while bits == 0
+            && let Some((four, after)) = rest.split_first_chunk::<4>()
+        {
+            let v = four.map(|c| SIXTETS[c as usize]);
+            if (v[0] | v[1] | v[2] | v[3]) > 63 {
+                break;
+            }
+            out.extend_from_slice(&[v[0] << 2 | v[1] >> 4, v[1] << 4 | v[2] >> 2, v[2] << 6 | v[3]]);
+            rest = after;
+        }
+        let Some((&c, after)) = rest.split_first() else { break };
+        rest = after;
         let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
             b'=' | b'\r' | b'\n' | b' ' => continue,
-            _ => return None,
+            _ => SIXTETS[c as usize],
         };
+        if v > 63 {
+            return None;
+        }
         acc = acc << 6 | v as u32;
         bits += 6;
         if bits >= 8 {
@@ -693,13 +717,12 @@ pub fn fetch_path(path: &str) -> String {
     if path.replace('\\', "/").starts_with("//") {
         return "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into();
     }
-    let path = Path::new(path);
-    if !fs::metadata(path).is_ok_and(|m| m.is_file()) {
+    if !lilyframe_compiler::held::is_file(path) {
         return "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into();
     }
-    match fs::read(path) {
+    match lilyframe_compiler::held::read(path) {
         Ok(bytes) => {
-            let kind = match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+            let kind = match Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
                 Some("json") => "application/json",
                 Some("js" | "mjs") => "text/javascript",
                 Some("css") => "text/css",
@@ -851,6 +874,18 @@ mod tests {
             assert_eq!(base64_decode(&base64_encode(s.as_bytes())).unwrap(), s.as_bytes());
         }
         assert_eq!(base64_encode(b"abc"), "YWJj");
+        // Every byte; the addresses' alphabet; lines cut anywhere; what is no base64.
+        let all: Vec<u8> = (0..=255).cycle().take(1000).collect();
+        let text = base64_encode(&all);
+        assert_eq!(base64_decode(&text).as_deref(), Some(&all[..]));
+        assert_eq!(base64_decode(&text.replace('+', "-").replace('/', "_")).as_deref(), Some(&all[..]));
+        for every in [1, 3, 4, 5, 76] {
+            let lines: Vec<&str> = text.as_bytes().chunks(every).map(|l| std::str::from_utf8(l).unwrap()).collect();
+            assert_eq!(base64_decode(&lines.join("\r\n")).as_deref(), Some(&all[..]), "cut every {every}");
+        }
+        for bad in ["YWJj*", "*WJj", "YWJjYW\u{e9}j", "YW\tJj"] {
+            assert_eq!(base64_decode(bad), None, "{bad}");
+        }
     }
 
     #[test]

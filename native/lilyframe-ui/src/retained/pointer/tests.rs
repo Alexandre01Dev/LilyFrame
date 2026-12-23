@@ -458,3 +458,18 @@ fn a_discarded_pointer_batch_leaves_committed_state_unchanged() {
         [(PointerEventKind::Leave, a1), (PointerEventKind::Move, a)]
     );
 }
+
+#[test]
+fn a_box_transformed_after_its_layout_is_found_where_it_is_drawn() {
+    use super::super::{StylePatch, Transform, fields};
+    let (mut document, [root, a, _, a1]) = scene();
+    document.verify_commits = true;
+    assert_eq!(document.hit_test(15.0, 15.0), Some(a1));
+    // Out of the box it is in, by a patch of its transformation alone.
+    let moved = Style { transform: Some(Transform { e: 50.0, f: 60.0, ..Transform::IDENTITY }), ..document.style_of(a1).copied().unwrap() };
+    let patch = Mutation::Patch { target: NodeRef::Existing(a1), fields: StylePatch { fields: fields::POSITION, style: moved, ..StylePatch::default() } };
+    document.apply_batch(document.document_revision(), &[patch]).unwrap();
+    assert_eq!(document.hit_test(65.0, 75.0), Some(a1));
+    assert_eq!(document.hit_test(15.0, 15.0), Some(a));
+    assert_eq!(document.hit_test(90.0, 90.0), Some(root));
+}

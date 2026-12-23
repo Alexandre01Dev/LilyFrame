@@ -145,6 +145,8 @@ const BASE_LAST: u8 = 1;
 const BASE_OWN: u8 = 2;
 const BASE_FLIPPED: u8 = 4;
 const BASE_FALLBACK: u8 = 8;
+/// A baseline synthesized is the central one: a vertical grid whose text is not `sideways`.
+const BASE_CENTRAL: u8 = 16;
 
 /// A subgrid's item carried up into a grid (CSS Grid 2 §9.3): the index (from the frame's first item) of the grid's
 /// subgrid item it comes through and its index among that subgrid's entries, its parent box, what its subgrids'
@@ -702,6 +704,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             ..
         } = sizes;
         let style = self.style(node);
+        let synthesized = self.synthesized_part(node);
         let (inset_width, inset_height) =
             (extra_width + gutter_width, extra_height + gutter_height);
         // Its width: given, else fit-content within the line it is in.
@@ -726,6 +729,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }),
             _ => None,
         });
+        // Without one, in the height its tracks alone give it.
+        let height = match height {
+            None if style.contain & contain::BLOCK_SIZE != 0 => {
+                let rows = self.grid_without_items(node, depth, 1, Space::MaxContent, [Some(inner_width), None], (cb_width, cb_height))?;
+                Some(clamp_dimension(rows + inset_height, &style, false, cb_height, extra_height))
+            }
+            height => height,
+        };
         let inner_height = height.map(|height| (height - inset_height).max(0.0));
         let percent_height = inner_height.filter(|_| !indefinite_height);
         let mut gaps = self.grid_gaps(node, &style, Some(inner_width), percent_height);
@@ -756,7 +767,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let row_space = inner_height.map_or(Space::MaxContent, Space::Definite);
         self.size_axis(&frame, 1, row_space, row_gaps, percent_height, depth)?;
         // Items whose widths follow their rows' height: the columns again, then the rows (CSS Grid 2 §12.1).
-        if self.rows_known(&frame, gaps, depth)? {
+        if self.rows_known(&frame, gaps, inner_height, depth)? {
             let space = Space::Definite(inner_width);
             self.size_axis(&frame, 0, space, gaps, Some(inner_width), depth)?;
             self.forget_rows(&frame);
@@ -922,7 +933,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 } else {
                     placed.first_baseline()
                 };
-                let baseline = placed.y + own.unwrap_or(placed.height);
+                let baseline = placed.y + own.unwrap_or(placed.height * synthesized);
                 let major = entry.group[1] == 1;
                 let slots = [
                     (major && entry.lines[1].0 == first_row, 0),
@@ -939,13 +950,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if entry.lines[1].0 == first_row
                 && first.is_none_or(|(column, _)| entry.lines[0].0 < column)
             {
-                let baseline = placed.y + placed.first_baseline().unwrap_or(placed.height);
+                let baseline = placed.y + placed.first_baseline().unwrap_or(placed.height * synthesized);
                 first = Some((entry.lines[0].0, baseline));
             }
             if entry.lines[1].1 == last_row
                 && last.is_none_or(|(column, _)| entry.lines[0].0 >= column)
             {
-                let baseline = placed.y + self.ws.last_baseline(&placed).unwrap_or(placed.height);
+                let baseline = placed.y + self.ws.last_baseline(&placed).unwrap_or(placed.height * synthesized);
                 last = Some((entry.lines[0].0, baseline));
             }
         }
@@ -1025,6 +1036,41 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(record)
     }
 
+    /// The content size of a size-contained grid along `axis`: its explicit tracks' and their gaps', as if it held no item
+    /// (CSS Containment 2 §3.1; Chromium's `ComputeIntrinsicBlockSizeIgnoringChildren`; Edge 159, WPT css-contain
+    /// `contain-size-grid-002` to `-006`).
+    fn grid_without_items(
+        &mut self,
+        node: u32,
+        depth: usize,
+        axis: usize,
+        space: Space,
+        inner: [Option<f64>; 2],
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+    ) -> Result<f64, PassError> {
+        let style = self.style(node);
+        let (extra_width, extra_height) = (extra_of(&style, true, cb_width), extra_of(&style, false, cb_width));
+        let gaps = self.grid_gaps(node, &style, inner[0], inner[1]);
+        let limits = self.grid_limits(&style, cb_width, cb_height, extra_width, extra_height);
+        let frame = self.grid_frame(node, (self.ws.children.len(), 0), inner, limits, gaps)?;
+        self.size_axis(&frame, axis, space, gaps, inner[axis], depth)?;
+        let size = self.axis_size(&frame, axis, gaps[axis]);
+        self.end_grid_frame(&frame);
+        Ok(size)
+    }
+
+    /// The content width of a size-contained grid that gives none of its own (`contain-intrinsic-width`).
+    pub(super) fn contained_grid_width(
+        &mut self,
+        node: u32,
+        depth: usize,
+        minimum: bool,
+        cbs: (Option<f64>, Option<f64>),
+    ) -> Result<f64, PassError> {
+        let space = if minimum { Space::MinContent } else { Space::MaxContent };
+        self.grid_without_items(node, depth, 0, space, [None, None], cbs)
+    }
+
     /// A grid container's content width (`row`; its columns' under a min- or max-content constraint) or height.
     pub(super) fn grid_content(
         &mut self,
@@ -1037,8 +1083,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     ) -> Result<f64, PassError> {
         let style = self.style(node);
         if !row {
+            // (At the width it has when it fills its container, not the narrower one of its content: three columns around
+            // `container-type: inline-size` boxes, which are 0 wide by their content, were each one word wide and forty
+            // lines high there; stripe.com 7,000 px too long.)
+            let width = self.filled_width(node, &style, cb_width);
             let record = self.compute(
-                node, depth, cb_width, cb_height, None, None, cb_width, None, false, false,
+                node, depth, cb_width, cb_height, width, None, cb_width, None, false, false,
             )?;
             let extra = extra_of(&style, false, cb_width) + scroll_gutter_block(&style);
             return Ok((self.ws.records[record as usize].height - extra).max(0.0));
@@ -1076,7 +1126,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             });
             let rows = own.map_or(Space::MaxContent, Space::Definite);
             self.size_axis(&frame, 1, rows, gaps, own, depth)?;
-            if self.rows_known(&frame, gaps, depth)? {
+            if self.rows_known(&frame, gaps, own, depth)? {
                 self.size_axis(&frame, 0, space, gaps, None, depth)?;
             }
         }
@@ -1690,7 +1740,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// The axes a grid item is a subgrid in (bit 0 columns, bit 1 rows; CSS Grid 2 §9.1): a grid container whose
-    /// track list there is `subgrid`, in this grid's writing mode and direction.
+    /// track list there is `subgrid`; this grid's axes, one across its writing mode in the other one.
     fn subgrid_axes(&self, child: u32) -> u8 {
         let style = self.style(child);
         if style.display != Display::Grid {
@@ -1699,11 +1749,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let own = parts(self.grid_text(child));
         let bits = u8::from(strings::is_subgrid(own[0])) | (u8::from(strings::is_subgrid(own[1])) << 1);
         let turn = self.subgrid_turn(child);
-        // Orthogonal, only in both axes for now: its items are then sized in this grid's tracks alone, never in
-        // tracks of its own.
-        if turn.swap && bits != 3 {
-            return 0;
-        }
         turn.bits(bits)
     }
 
@@ -3453,7 +3498,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             for track in &mut self.ws.grid_tracks[span.0..span.1] {
                 track.touched |= affected(track);
             }
-            let scroller = scroll_container(&self.style(self.ws.grid_items[item].node));
+            let scroller = scrolls_along(&self.style(self.ws.grid_items[item].node), axis == 0);
             let mut contribution =
                 self.contribution(frame, item, axis, step.contribution(), gaps, depth)?;
             // Under a min- or max-content constraint, an intrinsic minimum takes the item's limited min-content
@@ -3777,14 +3822,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let kind = if minimum == Length::MinContent { 1 } else { 2 };
             return self.raw_contribution(frame, item, axis, kind, gaps, depth);
         }
+        let extra = extra_of(style, axis == 0, reference);
         if !minimum.is_auto() {
             // A percentage has nothing to resolve against yet: none, the padding and border stay (same page:
             // `min-width: 50%` with 41 of padding and border and 24 of margins makes the column 65).
-            let extra = extra_of(style, axis == 0, reference);
             return Ok(dimension(minimum, None, extra, style).unwrap_or(extra) + outer);
         }
-        if scroll_container(style) {
-            return Ok(outer);
+        // An automatic minimum of nothing is of the content: the padding and border stay (Chromium 152).
+        if scrolls_along(style, axis == 0) {
+            return Ok(outer + extra);
         }
         let runs = self.runs_of(frame, axis, &entry);
         let tracks = &self.ws.grid_tracks[runs.0..runs.1];
@@ -3792,13 +3838,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let spans_flex = tracks.iter().any(|track| track.flex().is_some());
         let lines = entry.lines[axis];
         if !spans_auto || (lines.1 - lines.0 > 1 && spans_flex) {
-            return Ok(outer);
+            return Ok(outer + extra);
         }
         // Its content-based minimum, within the fixed maximums it spans (§6.6), never below its own padding and
         // border (clamped by `contribution`, after any shim).
         if let Some(limit) = self.fixed_limit(runs, gaps[axis]) {
-            let floor = outer + extra_of(style, axis == 0, reference);
-            self.ws.grid_items[item].clamp[axis] = (limit, floor);
+            self.ws.grid_items[item].clamp[axis] = (limit, outer + extra);
         }
         self.raw_contribution(frame, item, axis, 1, gaps, depth)
     }
@@ -3954,6 +3999,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 (height - style.border.vertical() - gutters.1).max(0.0),
             ],
         };
+        // (Anchor boxes found for an earlier layout of it are not this one's: `Pass::position_absolute`.)
+        let anchor_mark = self.anchor_mark();
+        self.end_anchor_scope(frame.node, result_base, anchor_mark);
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             let child_style = self.style(child);
@@ -3968,9 +4016,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 height: area[1].1,
                 block_y: None,
                 inline_x: None,
+                rooms: None,
             };
-            let (record, x, y, margins) =
-                self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;
+            let site = super::anchor::AnchorSite {
+                cb: frame.node,
+                result_base: result_base as u32,
+                count: child_count as u32,
+                child: index as u32,
+                origin: (style.border.left + area[0].0, style.border.top + area[1].0),
+            };
+            let (record, x, y, margins) = match self.placing_anchoring(child) {
+                Some(anchoring) => {
+                    self.anchored_box(child, depth, (area[0].1, area[1].1), &style, static_frame, site, anchoring)?
+                }
+                None => self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?,
+            };
             let laid_out = self.ws.records[record as usize];
             let placed = self.push_record(BoxRecord {
                 x: style.border.left + area[0].0 + x,
@@ -3979,6 +4039,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 ..laid_out
             })?;
             self.ws.results[result_base + index] = placed;
+            self.note_anchor_box(site, placed, (0.0, 0.0), true)?;
         }
         Ok(())
     }
@@ -4183,7 +4244,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// Give the items whose widths follow their rows' height that height, forgetting their column contributions;
     /// whether there is any.
-    fn rows_known(&mut self, frame: &GridFrame<'s>, gaps: [f64; 2], depth: usize) -> Result<bool, PassError> {
+    fn rows_known(
+        &mut self,
+        frame: &GridFrame<'s>,
+        mut gaps: [f64; 2],
+        height: Option<f64>,
+        depth: usize,
+    ) -> Result<bool, PassError> {
+        if let Some(height) = height {
+            let align = Distribute::from_content(self.style(frame.node).align_content);
+            gaps[1] = self.distributed_gap(frame, 1, height, gaps[1], align);
+        }
         let (items, count) = frame.items;
         let mut any = false;
         for item in items..items + count {
@@ -4387,21 +4458,31 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if auto_count(&style.margin, axis == 0) > 0 {
             return None;
         }
+        let (bits, start, mode) = self.baseline_mode(frame.node, entry.node, axis == 1, last);
+        Some((bits, start == last, mode))
+    }
+
+    /// The writing mode the baseline of `node`, an item of the flex or grid container `container`, is read in along
+    /// the axis the container's lines stack in (`block`) or the other one, with its `BASE_*` bits and whether that mode
+    /// starts the axis where the container does (Chromium's `DetermineBaselineWritingMode` and `DetermineBaselineGroup`).
+    pub(super) fn baseline_mode(
+        &self,
+        container: u32,
+        node: u32,
+        block: bool,
+        last: bool,
+    ) -> (u8, bool, WritingMode) {
         let grid = self.frame;
-        let own = if self.uniform {
-            grid
-        } else {
-            self.frame_of(entry.node)
-        };
+        let own = if self.uniform { grid } else { self.frame_of(node) };
         let parallel = grid.is_vertical() == own.is_vertical();
-        let mode = match (axis == 1, parallel) {
+        let mode = match (block, parallel) {
             (true, true) | (false, false) => own.mode,
             (true, false) => grid.mode,
             (false, true) if own.mode != WritingMode::HorizontalTb => WritingMode::HorizontalTb,
             (false, true) if grid.rtl => WritingMode::VerticalRl,
             (false, true) => WritingMode::VerticalLr,
         };
-        let start = if axis == 1 {
+        let start = if block {
             mode == grid.mode
         } else {
             matches!(mode, WritingMode::VerticalRl | WritingMode::SidewaysRl) == grid.rtl
@@ -4416,16 +4497,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if mode == WritingMode::VerticalLr {
             bits |= BASE_FLIPPED;
         }
-        Some((bits, start == last, mode))
+        if self.synthesized_part(container) == 0.5 {
+            bits |= BASE_CENTRAL;
+        }
+        (bits, start, mode)
     }
 
     /// A baseline synthesized from a box `size` long in the baseline's block axis, as far from the edge its
     /// alignment measures from (the block start for a first baseline, the block end for a last one): the
-    /// alphabetic one, at the block end, or at the block start where lines are flipped (Chromium's
-    /// `LogicalBoxFragment::SynthesizedBaseline`; the central baseline of an upright vertical grid is not told to the
-    /// core).
+    /// alphabetic one, at the block end, or at the block start where lines are flipped; the central one, its middle, in a
+    /// vertical grid (Chromium's `LogicalBoxFragment::SynthesizedBaseline`).
     fn synthesized_baseline(bits: u8, size: f64) -> f64 {
-        if (bits & BASE_FLIPPED != 0) == (bits & BASE_LAST != 0) {
+        if bits & BASE_CENTRAL != 0 {
+            size / 2.0
+        } else if (bits & BASE_FLIPPED != 0) == (bits & BASE_LAST != 0) {
             size
         } else {
             0.0
@@ -4435,53 +4520,30 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// A laid out item's baseline in an axis, from its border box's edge on the side its alignment measures from,
     /// and whether it had to be synthesized (it has no first baseline in the baseline's writing mode; Chromium's
     /// `GetLogicalBaseline`). `turned`: its own baselines when its writing mode is not the grid's (`Pass::turned`).
-    fn baseline_value(
+    pub(super) fn baseline_value(
         &self,
-        entry: &GridItem,
-        axis: usize,
+        node: u32,
+        bits: u8,
+        block: bool,
         record: &BoxRecord,
         turned: [f64; 2],
     ) -> (f64, bool) {
-        let bits = entry.bits[axis];
-        let size = if axis == 1 {
+        let size = if block {
             record.height
         } else {
             record.width
         };
         let (mut first, mut last) = (None, None);
         if bits & BASE_OWN != 0 {
-            let style = self.style(entry.node);
+            let style = self.style(node);
             let grid = self.frame;
-            let own = if self.uniform {
-                grid
-            } else {
-                self.frame_of(entry.node)
-            };
+            let own = if self.uniform { grid } else { self.frame_of(node) };
             if own.mode == grid.mode {
                 first = record.first_baseline();
                 last = self.ws.last_baseline(record);
             } else {
                 first = (!turned[0].is_nan()).then_some(turned[0]);
                 last = (!turned[1].is_nan()).then_some(turned[1]);
-            }
-            // Flipped lines: the pass lays a `vertical-lr` box's lines out as a `vertical-rl` one's, their over side
-            // towards the block start, where Chromium has it towards the block end. Its baselines from the block
-            // start are then its content's mirrored (exact for a box of lines alike).
-            if own.mode == WritingMode::VerticalLr {
-                let edges = frame::reframe(
-                    Edges {
-                        left: style.border.left + record.padding.left,
-                        top: style.border.top + record.padding.top,
-                        right: style.border.right + record.padding.right,
-                        bottom: style.border.bottom + record.padding.bottom,
-                    },
-                    grid,
-                    own,
-                );
-                let shift = edges.top - edges.bottom;
-                let (was_first, was_last) = (first, last);
-                first = was_last.map(|last| size - last + shift);
-                last = was_first.map(|first| size - first + shift);
             }
             // A scroll container's baselines stay in its box (Chromium's `LogicalBoxFragment::FirstBaseline`).
             if scroll_container(&style) {
@@ -4613,7 +4675,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let (value, synthesized) = match measured {
                 Some(record) => {
                     let record = self.ws.records[record as usize];
-                    self.baseline_value(&entry, axis, &record, turned)
+                    self.baseline_value(entry.node, bits, axis == 1, &record, turned)
                 }
                 None => {
                     // A width that needs no track: a length, or its content's (an automatic one, which no baseline
@@ -4883,7 +4945,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             || entry.subgrid != 0
             || !style.width.is_auto()
             || !style.min_width.is_auto()
-            || scroll_container(&style)
+            || scrolls_along(&style, true)
         {
             return None;
         }

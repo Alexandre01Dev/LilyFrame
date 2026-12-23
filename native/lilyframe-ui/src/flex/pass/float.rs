@@ -40,12 +40,19 @@ pub(super) struct Exclusion {
     pub bottom: f64,
     /// A right float (else a left one).
     pub right_side: bool,
+    /// An `initial-letter`, which the next one goes below.
+    pub letter: bool,
     /// The top of the line a float of a run went on beside content before it there, NaN for other floats.
     /// Chromium places such a float while it breaks that line, whose place is already chosen: the line stays there
     /// even where its content does not fit beside the float (Edge 158, WPT CSS2 `float-nowrap-7`: a nowrap line
     /// overflows the float at its top instead of going below it).
     pub pinned: f64,
+    /// Its `shape-outside` in `Workspace::shapes`, [`NO_SHAPE`] for none: what the lines beside it keep to.
+    pub shape: u32,
 }
+
+/// [`Exclusion::shape`] of a float without one.
+pub(super) const NO_SHAPE: u32 = u32::MAX;
 
 /// The block formatting context of the box being laid out: where its floats start in `Workspace::exclusions`, and
 /// where the box's border box is in it.
@@ -71,9 +78,11 @@ pub(super) struct Above {
 }
 
 /// The floats a band of a context's height overlaps: the room they leave of `left..right`, and the highest of their
-/// bottoms (where the room changes), `None` when no float overlaps the band.
+/// bottoms (where the room changes), `None` when no float overlaps the band. With `shapes`, the room of a line, which
+/// comes up to a float's shape: it may change at every height beside one.
 fn opening(
     exclusions: &[Exclusion],
+    shapes: Option<&super::shape::Shapes>,
     top: f64,
     height: f64,
     left: f64,
@@ -91,30 +100,56 @@ fn opening(
         }
         // A float outside the band's span takes nothing of it, and lowers nothing (CSS 2.1 §9.5.1 rules 3 and 7: a
         // float wider than its containing block stays where no float narrows its room).
-        if exclusion.right_side {
-            if exclusion.left >= right {
-                continue;
-            }
-            to = to.min(exclusion.left);
-        } else {
-            if exclusion.right <= left {
-                continue;
-            }
-            from = from.max(exclusion.right);
+        if if exclusion.right_side { exclusion.left >= right } else { exclusion.right <= left } {
+            continue;
         }
-        next = Some(next.map_or(exclusion.bottom, |next: f64| next.min(exclusion.bottom)));
+        let (mut starts, mut ends, mut below) = (exclusion.left, exclusion.right, exclusion.bottom);
+        if let Some(shapes) = shapes
+            && exclusion.shape != NO_SHAPE
+        {
+            // The line is tried a pixel lower beside a shape, as Blink does (152, `inline_layout_algorithm.cc`), and at
+            // no more than two thousand places of one: a float may be a million pixels high.
+            let step = ((exclusion.bottom - exclusion.top) / 2048.0).max(1.0);
+            below = below.min(top + step);
+            next = Some(next.map_or(below, |next: f64| next.min(below)));
+            let Some((first, last)) =
+                shapes.reach(exclusion.shape, top - exclusion.top, top + height - exclusion.top)
+            else {
+                // (Above or below the shape, the lines have as much room as beside it: see below.)
+                if !exclusion.right_side {
+                    to = to.max(exclusion.right);
+                }
+                continue;
+            };
+            // What of it is in the float's margin box (CSS Shapes 1 §3: it gives the lines more room, never less).
+            let inside = |x: f64| (exclusion.left + x).max(exclusion.left).min(exclusion.right);
+            (starts, ends) = (inside(first), inside(last));
+        }
+        if exclusion.right_side {
+            to = to.min(starts);
+        } else {
+            from = from.max(ends);
+            // (A float wider than its container leaves an opening of no width at its margin box's end: its shape gives
+            // the lines the room up to there; Chromium 152, WPT css-shapes `shape-outside-content-box-with-margin`.)
+            if ends < exclusion.right {
+                to = to.max(exclusion.right);
+            }
+        }
+        next = Some(next.map_or(below, |next: f64| next.min(below)));
     }
     (from, to, next)
 }
 
 /// The rooms a run's lines got beside floats (`FloatLines`): its container's record's children (its layout
-/// identity, [`NONE`] until the record is made), the run's first child, and its rooms in `Workspace::float_rooms`.
+/// identity, [`NONE`] until the record is made), the run's first child, and its rooms in `Workspace::float_rooms`. And
+/// which of its lines, from 1, ends with a line clamp's ellipsis (0: none), beside floats or not.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FloatLines {
     pub children: u32,
     pub first: u32,
     pub start: u32,
     pub count: u32,
+    pub clamped: u32,
 }
 
 /// One answer of a [`crate::inline::Shape`]: the room's left and width, and where it changes (NaN for never).
@@ -198,6 +233,7 @@ impl crate::inline::Shape for ReplayShape<'_> {
 /// context.
 pub(super) struct FloatShape<'a> {
     pub exclusions: &'a [Exclusion],
+    pub shapes: &'a super::shape::Shapes,
     pub left: f64,
     pub top: f64,
     pub width: f64,
@@ -208,6 +244,7 @@ impl crate::inline::Shape for FloatShape<'_> {
         let at = self.top + top;
         let (from, to, next) = opening(
             self.exclusions,
+            Some(self.shapes),
             at,
             height,
             self.left,
@@ -286,7 +323,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         left: f64,
         right: f64,
     ) -> (f64, f64, Option<f64>) {
-        opening(self.exclusions(), top, height, left, right)
+        opening(self.exclusions(), None, top, height, left, right)
+    }
+
+    /// Forget the floats from the `count`th of `Workspace::exclusions` on, and their shapes.
+    pub(super) fn drop_floats(&mut self, count: usize) {
+        if let Some(first) = self
+            .ws
+            .exclusions
+            .get(count..)
+            .and_then(|gone| gone.iter().map(|exclusion| exclusion.shape).find(|&shape| shape != NO_SHAPE))
+        {
+            self.ws.shapes.truncate(first as usize);
+        }
+        self.ws.exclusions.truncate(count);
     }
 
     /// The bottom of the current context's floats `clear` names, `None` without any.
@@ -351,10 +401,49 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 top,
                 bottom: top + height,
                 right_side,
+                letter: false,
                 pinned: f64::NAN,
+                shape: NO_SHAPE,
             },
         )?;
         Ok((x, top))
+    }
+
+    /// Give the float just placed its `shape-outside`.
+    fn shape_float(
+        &mut self,
+        node: u32,
+        style: &Style,
+        (width, height): (f64, f64),
+        margins: Edges,
+        basis: f64,
+    ) -> Result<(), PassError> {
+        let source: &S = self.source;
+        let Some(text) = source
+            .grid_text(self.source_of(node))
+            .and_then(|parts| parts.split('\0').nth(crate::retained::grid_part::SHAPE))
+            .filter(|text| !text.is_empty())
+        else {
+            return Ok(());
+        };
+        let frame = self.frame;
+        let (width, height) = if frame.is_vertical() { (height, width) } else { (width, height) };
+        let boxes = super::shape::Boxes {
+            width,
+            height,
+            margin: frame::physical_edges(margins, frame),
+            border: frame::physical_edges(style.border, frame),
+            padding: frame::physical_edges(style.padding.resolve(Some(basis)), frame),
+        };
+        let shape = self
+            .ws
+            .shapes
+            .place(text, &boxes, basis, frame)
+            .map_err(|()| allocation_failed())?;
+        if let (Some(shape), Some(placed)) = (shape, self.ws.exclusions.last_mut()) {
+            placed.shape = shape;
+        }
+        Ok(())
     }
 
     /// Lay out a float child of a block container whose content box starts at `content_left` (in the container) and
@@ -368,6 +457,33 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         top: f64,
     ) -> Result<u32, PassError> {
         self.lay_out_float_after(child, depth, sizes, content_left, top, (None, Clear::None))
+    }
+
+    /// Lay out an `initial-letter`, a float before `container`'s first line, as [`Self::lay_out_float`]: below the letters
+    /// of the blocks before it, indented as its line (CSS Inline 3 §7.4). Its record, and how much lower than `top` the
+    /// line starts (Chromium 152, WPT css-inline `initial-letter-short-para-initial-letter-clears`).
+    pub(super) fn lay_out_letter(
+        &mut self,
+        (container, child): (u32, u32),
+        depth: usize,
+        (inner_width, inner_height): (f64, Option<f64>),
+        content_left: f64,
+        top: f64,
+    ) -> Result<(u32, f64), PassError> {
+        let style = self.style(child);
+        let strut = self.measurer.as_deref().and_then(|measurer| measurer.strut(NodeId(self.source_of(container))));
+        let line = strut.and_then(|strut| strut.metrics).map_or(0.0, |metrics| metrics.height);
+        let raised = style.initial_letter.map_or(0.0, |letter| (f64::from(letter.size_64ths) / 64.0).ceil() - f64::from(letter.sink));
+        let from = self.floats.y + top;
+        let below = self.exclusions().iter().filter(|exclusion| exclusion.letter).map(|exclusion| exclusion.bottom).fold(from, f64::max) - from;
+        let indent = strut.map_or(0.0, |strut| strut.indent.resolve(inner_width));
+        let left = if style.float == Float::Right { content_left } else { content_left + indent };
+        let placed = self.lay_out_float(child, depth, ((inner_width - indent).max(0.0), inner_height), left, top + below)?;
+        if let Some(exclusion) = self.ws.exclusions.last_mut() {
+            exclusion.letter = true;
+        }
+        // (No longer than Blink's lengths, which saturate: a page with a vast letter is laid out all the same.)
+        Ok((placed, below + (raised.max(0.0) * line).min(crate::flex::style::LAYOUT_UNIT_MAX)))
     }
 
     /// A float of a run at `run_top` (in the container), after content that ends at `anchor` (its line's top and
@@ -434,6 +550,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         {
             placed.pinned = line;
         }
+        self.shape_float(child, &style, (laid.width, laid.height), margins, inner_width)?;
         self.place(
             record,
             x - space.x + margins.left,

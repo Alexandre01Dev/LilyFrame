@@ -14,6 +14,7 @@ use crate::test_alloc::allocations;
 
 const METRICS: RawFontMetrics = RawFontMetrics {
     x_height: 0.0,
+    cap_height: 0.0,
     pixel_size: 16.0,
     ascent: 12.0,
     descent: -4.0,
@@ -67,6 +68,8 @@ fn text_style(font: u32, start: u32, length: u32) -> Style {
             style: crate::text::TextStyle {
                 orientation: crate::text::TextOrientation::Mixed,
                 combine_upright: false,
+                autospace: false,
+                hollow: false,
                 font_size: 16.0,
                 line_height: crate::text::LineHeight::Normal,
                 letter_spacing: 0.0,
@@ -78,6 +81,7 @@ fn text_style(font: u32, start: u32, length: u32) -> Style {
                 white_space: crate::text::WhiteSpace::Normal,
                 align: crate::text::TextAlign::Start,
                 align_last: Default::default(),
+                justify: Default::default(),
             },
             start,
             length,
@@ -320,7 +324,7 @@ fn fonts_text_leaves_and_the_display_list_cross_the_abi() {
         ]
     );
     // Reserved and unused fields are zero.
-    assert_eq!(doc.paint[0].reserved, 0);
+    assert_eq!(doc.paint[0].flags, 0);
     assert_eq!(doc.paint[0].font, 0);
     assert_eq!(doc.paint[3].rect, RawPaintRect::default());
 
@@ -658,7 +662,7 @@ fn abi43_outline_commands_never_write_past_the_capacity() {
     assert!(listed.iter().filter(|command| command.kind == PAINT_OUTLINE).count() >= 9);
     let sentinel = RawPaintCommand {
         kind: 0xdead_beef,
-        reserved: 0x5a5a_5a5a,
+        flags: 0x5a5a_5a5a,
         ..RawPaintCommand::default()
     };
     for capacity in 0..=needed {
@@ -1100,7 +1104,8 @@ fn abi44_hostile_multicol_records_are_refused_and_commit_nothing() {
         RawMulticol { rule_style: crate::flex::column_rule::LAST + 1, ..good },
         RawMulticol { rule_style: u32::MAX, ..good },
     ];
-    for bit in 9..32 {
+    // Bit 9 is `box-decoration-break: clone`; the bits past it are unknown.
+    for bit in 10..32 {
         records.push(RawMulticol { flags: 1 << bit, ..good });
     }
     let mut cases = Vec::new();
@@ -1118,7 +1123,8 @@ fn abi44_hostile_multicol_records_are_refused_and_commit_nothing() {
     let mut stray = insert_under(root_id, raw_style(&child));
     stray.multicol = good;
     cases.push(stray);
-    for bit in 2..32 {
+    // (Bit 2, a shape, comes with a display alone; bit 3, a depth, with none.)
+    for bit in (2..32).filter(|&bit| bit != 3) {
         let mut unknown = raw_patch(child_id, 0, RawStyle::default());
         unknown.extras = 1 << bit;
         cases.push(unknown);
@@ -1930,8 +1936,8 @@ fn abi45_hostile_orphans_widows_and_baselines_are_refused_and_commit_nothing() {
     let valid = raw_patch(root_id, fields::RGBA, RawStyle { rgba: 0x00ff_00ff, ..RawStyle::default() });
     // A patch of the display alone: every other member zero.
     let display = RawStyle { display: raw_style(&root).display, ..RawStyle::default() };
-    let mut hostile: Vec<u32> = (3..32).map(|bit| 1u32 << bit).collect();
-    hostile.extend([u32::MAX, 6, 7, BASELINE_IGNORES_OVERFLOW | (1 << 9)]);
+    let mut hostile: Vec<u32> = (5..32).map(|bit| 1u32 << bit).collect();
+    hostile.extend([u32::MAX, 6, 7, 24, BASELINE_IGNORES_OVERFLOW | (1 << 9)]);
     let mut cases = Vec::new();
     for &flags in &hostile {
         cases.push(insert_under(root_id, RawStyle { baseline_flags: flags, ..child }));
@@ -1970,7 +1976,7 @@ fn abi45_hostile_orphans_widows_and_baselines_are_refused_and_commit_nothing() {
         RawStyle { orphans: 4, widows: 1, baseline_flags: BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE_CONTENT, ..display },
     );
     assert_eq!(doc.apply(&[patch], b"").0, OK);
-    let button = flex::InlineBaseline { ignores_overflow: true, edge: flex::BaselineEdge::Content };
+    let button = flex::InlineBaseline { ignores_overflow: true, edge: flex::BaselineEdge::Content, ..Default::default() };
     assert_eq!(kept(&mut doc), Some((0x0000_ffff, 4, 1, button)));
     // The stacking context's marker goes with the background (document ABI 45), and comes off with it.
     let marked = |doc: &mut Doc| doc.document().style_of(node).map(|style| (style.stacking_context, style.outline));

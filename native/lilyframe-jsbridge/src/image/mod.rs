@@ -112,25 +112,58 @@ pub extern "C" fn lfimage_done() {
 
 // ---- An image file's pixels, for a canvas. ----
 
+/// What each character of base64 stands for; 0xFF for any other.
+const SIXTETS: [u8; 256] = {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut table, mut i) = ([0xFF; 256], 0);
+    while i < 64 {
+        table[alphabet[i] as usize] = i as u8;
+        i += 1;
+    }
+    table
+};
+
+/// How many of `text`'s characters from its start are base64 alone, four at a time, their bytes added to `out`: the rest
+/// (its padding, its white space and what follows it) is read one by one.
+fn plain_base64(text: &[u8], out: &mut Vec<u8>) -> usize {
+    let mut read = 0;
+    for four in text.chunks_exact(4) {
+        let v = [SIXTETS[four[0] as usize], SIXTETS[four[1] as usize], SIXTETS[four[2] as usize], SIXTETS[four[3] as usize]];
+        if (v[0] | v[1] | v[2] | v[3]) > 63 {
+            break;
+        }
+        out.extend_from_slice(&[v[0] << 2 | v[1] >> 4, v[1] << 4 | v[2] >> 2, v[2] << 6 | v[3]]);
+        read += 4;
+    }
+    read
+}
+
 /// The bytes of base64 (the forgiving base64 of atob and of a data: URL: ASCII whitespace passed, the padding
 /// optional); None for any other character, or a length no base64 has.
 pub fn unbase64(text: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3 + 3);
     let (mut acc, mut bits, mut seen, mut pad) = (0u32, 0u32, 0usize, 0usize);
-    for &c in text {
+    let mut rest = text;
+    loop {
+        // (Between two groups of four: as many whole ones as follow.)
+        if bits == 0 && pad == 0 {
+            let read = plain_base64(rest, &mut out);
+            seen += read;
+            rest = &rest[read..];
+        }
+        let Some((&c, after)) = rest.split_first() else { break };
+        rest = after;
         let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
             b'=' => {
                 pad += 1;
                 continue;
             }
             b' ' | b'\t' | b'\n' | b'\x0C' | b'\r' => continue,
-            _ => return None,
+            _ => SIXTETS[c as usize],
         };
+        if v > 63 {
+            return None;
+        }
         if pad > 0 {
             return None;
         }
@@ -373,6 +406,7 @@ pub(crate) mod tests {
             assert_eq!(unbase64(text.trim_end_matches('=').as_bytes()).as_deref(), Some(&data[..]), "{text}");
         }
         assert_eq!(unbase64(b" YW Jj\nZGU\t=\r").as_deref(), Some(&b"abcde"[..]));
+        assert_eq!(unbase64(b"YWJjZGVm\nZ2hp amts").as_deref(), Some(&b"abcdefghijkl"[..]), "groups of four, then white space, then others");
         assert_eq!(unbase64(b"YQ==").as_deref(), Some(&b"a"[..]));
         for bad in [&b"YWJjZGU=a"[..], b"Y", b"YWJjZ", b"YW===", b"YW=", b"=", b"Y-Jj", b"YWJj\0", b"YQ==YQ=="] {
             assert_eq!(unbase64(bad), None, "{}", String::from_utf8_lossy(bad));

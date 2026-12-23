@@ -1,0 +1,47 @@
+// A frog on its leaf: a model from a file, a sun with shadows, a material of our own, and a camera the mouse turns.
+include std.dom;
+include std.ui;
+include "scene.moss" as s;
+import graphic.willow.draws.{Mix, Shade};
+import graphic.willow.paint.{Lights, Material};
+import lilyframe.willow.{Camera, Light, Model, Plane, Scene};
+import water.{Water};
+
+/// The water takes the lights and the shadows of the scene.
+class Pool extends Material {
+    var water: Water;
+
+    init() {
+        super(Water(time: 0.0), Mix.Over);
+        this.water = this.shader as Water;
+    }
+
+    override fun lit(lights: Lights) {
+        const water = this.water;
+        water.sources = lights.sources;
+        water.count = lights.sources.length;
+        water.ambient = lights.ambient;
+        const shade: Shade? = lights.shade;
+        if (shade != null) {
+            water.map = shade.map;
+            water.sides = shade.sides;
+            water.side = Float(shade.side);
+            water.grain = shade.grain;
+        }
+    }
+}
+
+const pool = Pool();
+
+export fun App(): Node {
+    return <main class={s.page}>
+        <Scene className={className(s.scene)} label="A green frog on the leaf of a water lily, its shadow on the water" ambient={[0.32, 0.36, 0.4]} onFrame={fun(dt: Float) { pool.water.time += dt; }} fallback={<p id="fallback">This browser has no WebGL2.</p>}>
+            <Camera at={[2.3, 1.7, 3.2]} look={[0.0, 0.3, 0.0]} orbit={true} lowest={0.08}/>
+            <Light at={[-3.0, 5.5, 2.5]} color={[1.0, 0.95, 0.85]} strength={2.6} shadow={2.4}/>
+            <Light kind="lamp" at={[2.5, 1.2, -2.0]} color={[0.5, 0.7, 1.0]} strength={1.6} reach={7.0}/>
+            <Plane size={12.0} at={[0.0, -0.03, 0.0]} material={pool}/>
+            <Model src="frog.glb"/>
+        </Scene>
+        <p class={s.hint}>Drag to turn around the frog, turn the wheel to come nearer.</p>
+    </main>;
+}

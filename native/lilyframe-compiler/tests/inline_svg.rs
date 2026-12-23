@@ -68,6 +68,21 @@ fn an_svg_whose_overflow_the_page_makes_visible_says_so_on_its_root() {
 }
 
 #[test]
+fn an_svg_shrinks_in_a_row_unless_its_overflow_is_visible() {
+    // svg.css hides its overflow, whose automatic minimum is then 0 (Chromium 152); the picture is cut without the core.
+    use lilyframe_compiler::ui::{UiLength, UiOverflow};
+    let seen = |css: &str| {
+        let page = compile(&format!("<!DOCTYPE html><html><head><style>{css}</style></head><body><p style='display:flex'><svg width=24 height=24></svg></p></body></html>"), CompileOptions::default());
+        let node = page.tree.nodes.iter().find(|n| n.tag.as_deref() == Some("svg")).unwrap();
+        (node.style.min_width, node.style.min_height, node.style.overflow)
+    };
+    assert_eq!(seen(""), (UiLength::Zero, UiLength::Zero, UiOverflow::Visible));
+    assert_eq!(seen("svg { min-width: 24px }"), (UiLength::Points(24.0), UiLength::Zero, UiOverflow::Visible));
+    assert_eq!(seen("svg { overflow: visible }"), (UiLength::Auto, UiLength::Auto, UiOverflow::Visible));
+    assert_eq!(seen("svg { border-radius: 50% }"), (UiLength::Zero, UiLength::Zero, UiOverflow::Hidden));
+}
+
+#[test]
 fn an_svg_holding_text_takes_the_pages_font() {
     // The C# host's InlineSvgTests.AnSvgHoldingTextTakesThePagesFont.
     let text = markup(

@@ -156,8 +156,31 @@ function originOf(url) {
   }
 }
 
-/** The Referer a request of `url` from a page at `from` carries (strict-origin-when-cross-origin), or null. */
-function referrerFor(from, url) {
+const REFERRER_POLICIES = new Set([
+  'no-referrer',
+  'no-referrer-when-downgrade',
+  'same-origin',
+  'origin',
+  'strict-origin',
+  'origin-when-cross-origin',
+  'strict-origin-when-cross-origin',
+  'unsafe-url',
+]);
+/** The policy an answer's Referrer-Policy header gives its document: the last of its words that is one, else ''. */
+function referrerPolicyOf(headers) {
+  let policy = '';
+  for (const [name, value] of Object.entries(headers || {})) {
+    if (name.toLowerCase() !== 'referrer-policy') continue;
+    for (const word of String(value).split(',')) if (REFERRER_POLICIES.has(word.trim().toLowerCase())) policy = word.trim().toLowerCase();
+  }
+  return policy;
+}
+
+/**
+ * The Referer a request of `url` from a page at `from` carries (Referrer Policy, "determine request's referrer"; `policy`:
+ * strict-origin-when-cross-origin, a browser's own, unless one is given), or null.
+ */
+function referrerFor(from, url, policy = '') {
   let f;
   let u;
   try {
@@ -167,15 +190,17 @@ function referrerFor(from, url) {
     return null;
   }
   if (!/^https?:$/.test(f.protocol)) return null;
-  // (From a secure page to an insecure address: nothing.)
-  if (f.protocol === 'https:' && u.protocol === 'http:') return null;
-  if (f.origin === u.origin) {
-    f.hash = '';
-    f.username = '';
-    f.password = '';
-    return f.href;
-  }
-  return f.origin + '/';
+  const same = f.origin === u.origin;
+  // (From a secure page to an insecure address: nothing, but by the policies that say so.)
+  const lower = f.protocol === 'https:' && u.protocol === 'http:';
+  if (policy === 'no-referrer' || (policy === 'same-origin' && !same)) return null;
+  if (lower && !['origin', 'origin-when-cross-origin', 'unsafe-url'].includes(policy)) return null;
+  f.hash = '';
+  f.username = '';
+  f.password = '';
+  const whole = policy === 'unsafe-url' || policy === 'no-referrer-when-downgrade' || (same && policy !== 'origin' && policy !== 'strict-origin');
+  // (A long one is its origin's alone: 4,096 characters at most, as Chromium's.)
+  return whole && f.href.length <= 4096 ? f.href : f.origin + '/';
 }
 
 /** Request headers fetch's CORS lets through without a preflight (with a safe value). */
@@ -961,6 +986,8 @@ module.exports = {
   forbiddenRequestHeader,
   originOf,
   referrerFor,
+  referrerPolicyOf,
+  REFERRER_POLICIES,
   corsCheck,
   exposedHeaders,
   preflightNeeds,

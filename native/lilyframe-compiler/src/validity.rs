@@ -2,7 +2,7 @@
 
 const ALIGN: &[&str] = &[
     "normal", "stretch", "baseline", "center", "start", "end", "self-start", "self-end", "flex-start", "flex-end",
-    "anchor-center", "left", "right", "space-between", "space-around", "space-evenly",
+    "flow-start", "flow-end", "anchor-center", "left", "right", "space-between", "space-around", "space-evenly",
 ];
 const BORDER_STYLES: &[&str] = &["none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset"];
 const FONT_SIZE_KEYWORDS: &[&str] =
@@ -14,15 +14,23 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
         "display" => vec![
             "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "flow-root", "none",
             "contents", "table", "inline-table", "table-row", "table-cell", "table-row-group", "table-header-group",
-            "table-footer-group", "table-column", "table-column-group", "table-caption", "list-item", "ruby", "math",
+            "table-footer-group", "table-column", "table-column-group", "table-caption", "list-item", "ruby", "ruby-text", "math",
             "flow", "-webkit-box", "-webkit-inline-box",
         ],
         "position" => vec!["static", "relative", "absolute", "fixed", "sticky"],
         // Inherited, laid out by the core (document ABI 39): without its keywords font-kerning: none would be dropped.
         "font-kerning" => vec!["auto", "normal", "none"],
-        "font-optical-sizing" | "font-synthesis-weight" => vec!["auto", "none"],
+        "font-optical-sizing" | "font-synthesis-weight" | "font-synthesis-small-caps" => vec!["auto", "none"],
         "-webkit-font-smoothing" => vec!["auto", "none", "antialiased", "subpixel-antialiased"],
         "font-synthesis-style" => vec!["auto", "none", "oblique-only"],
+        "image-orientation" => vec!["none", "from-image"],
+        "baseline-source" => vec!["auto", "first", "last"],
+        "field-sizing" => vec!["fixed", "content"],
+        "backface-visibility" => vec!["visible", "hidden"],
+        "transform-box" => vec!["content-box", "border-box", "fill-box", "stroke-box", "view-box"],
+        "ruby-align" => vec!["start", "center", "space-between", "space-around"],
+        "ruby-position" => vec!["over", "under"],
+        "ruby-overhang" => vec!["auto", "none", "spaces"],
         "box-sizing" => vec!["content-box", "border-box"],
         "margin-trim" => vec!["none", "block", "inline", "block-start", "block-end", "inline-start", "inline-end"],
         "flex-direction" => vec!["row", "row-reverse", "column", "column-reverse"],
@@ -39,11 +47,13 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
         // Inherited, one keyword (document ABI 48). match-parent is behind a flag that is off in Edge 158
         // (css_parser_fast_paths.cc, CSSTextAlignMatchParent).
         "text-align-last" => vec!["auto", "start", "end", "left", "right", "center", "justify"],
+        "text-autospace" => vec!["normal", "no-autospace"],
+        "text-justify" => vec!["auto", "none", "inter-word", "inter-character", "distribute"],
         "text-align" => vec![
             "start", "end", "left", "right", "center", "justify", "match-parent", "justify-all", "-webkit-left",
             "-webkit-right", "-webkit-center", "-webkit-match-parent",
         ],
-        "writing-mode" => vec!["horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"],
+        "writing-mode" => vec!["horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr", "lr", "lr-tb", "rl", "rl-tb", "tb", "tb-rl"],
         "float" => vec!["left", "right", "none", "inline-start", "inline-end"],
         "clear" => vec!["left", "right", "both", "none", "inline-start", "inline-end"],
         "border-style" | "border-left-style" | "border-top-style" | "border-right-style" | "border-bottom-style"
@@ -84,23 +94,33 @@ const OTHER_PROPERTIES: &[&str] = &[
     "grid-column-start", "grid-column-end", "grid-area", "place-items", "place-content", "place-self", "transform",
     "contain", "visibility", "white-space", "word-break", "overflow-wrap", "vertical-align", "font", "font-weight",
     "scrollbar-width", "scrollbar-gutter", "content-visibility", "box-shadow", "font-family",
-    "font-stretch", "text-transform", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse",
+    "font-stretch", "text-transform", "line-break", "hyphens", "hyphenate-limit-chars", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse",
     "zoom", "columns", "column-count", "column-width", "container", "container-name", "container-type",
     "list-style-position", "box-decoration-break", "shape-outside", "-webkit-box-sizing", "animation",
     "animation-name", "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count",
-    "animation-direction", "animation-fill-mode", "animation-play-state", "translate", "rotate", "scale", "perspective", "transform-origin", "-webkit-transform-origin", "word-wrap", "border-inline-start",
+    "animation-direction", "animation-fill-mode", "animation-play-state", "translate", "rotate", "scale", "perspective", "perspective-origin", "transform-origin", "-webkit-transform-origin", "word-wrap", "border-inline-start",
     "border-inline-end", "border-block-start", "border-block-end", "content", "unicode-bidi", "text-orientation",
+    "text-combine-upright", "-webkit-text-combine",
     "-webkit-line-clamp", "clip", "quotes", "tab-size",
-    // Read with display: -webkit-box and -webkit-line-clamp (document ABI 32).
-    "-webkit-box-orient",
+    // The flexible boxes of 2009 (`LegacyBox`).
+    "-webkit-box-orient", "-webkit-box-direction", "-webkit-box-pack", "-webkit-box-align", "-webkit-box-flex", "-webkit-box-ordinal-group",
     // Size containment's sizes (document ABI 29).
-    "contain-intrinsic-size", "contain-intrinsic-width", "contain-intrinsic-height",
+    "contain-intrinsic-size", "contain-intrinsic-width", "contain-intrinsic-height", "contain-intrinsic-inline-size",
+    "contain-intrinsic-block-size",
     // MathML Core §4: math-depth, math-style, math-shift (MathML boxes, document ABI 42).
     "math-depth", "math-style", "math-shift",
-    // Whether a missing bold or italic is made (its values: `is_valid`).
-    "font-synthesis",
+    // Whether a missing bold, italic or small capital is made; a variable font's axes; the size its glyphs are brought
+    // to (their values: `is_valid`).
+    "font-synthesis", "font-variation-settings", "font-size-adjust",
     // CSS Anchor Positioning 1 (RECORD prop ANCHOR, resolved by the host).
     "anchor-name", "position-anchor", "position-try-fallbacks", "position-try",
+    // CSS Scroll Snap 1 (RECORD prop SCROLL_SNAP, their values read by `compiler/snap.rs`).
+    "scroll-snap-type", "scroll-snap-align", "scroll-snap-stop", "scroll-margin", "scroll-margin-left",
+    "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-inline",
+    "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-margin-block", "scroll-margin-block-start",
+    "scroll-margin-block-end", "scroll-padding", "scroll-padding-left", "scroll-padding-top",
+    "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-inline", "scroll-padding-inline-start",
+    "scroll-padding-inline-end", "scroll-padding-block", "scroll-padding-block-start", "scroll-padding-block-end",
 ];
 
 /// The properties whose value is colours, with how many each takes (`border-color` one to four, as a box's sides). The
@@ -132,6 +152,41 @@ fn colors_valid(property: &str, value: &str, count: usize) -> bool {
         && tokens.iter().all(|t| crate::compiler::paint::try_color(t).is_some() || (matches!(property, "caret-color" | "accent-color") && t == "auto"))
 }
 
+/// Whether `property` is a line's width, style and colour in one: a border's, an outline's, a column rule's.
+fn is_line(property: &str) -> bool {
+    matches!(
+        property,
+        "border" | "border-left" | "border-top" | "border-right" | "border-bottom" | "border-inline" | "border-block" | "border-inline-start"
+            | "border-inline-end" | "border-block-start" | "border-block-end" | "outline" | "column-rule"
+    )
+}
+
+/// Whether `value` is one: each of the three once at most, in any order, and nothing else (`red solid 16px red`, `solid
+/// -1px` are dropped whole). What a substitution or a calculation gives is judged once it is computed.
+fn line_valid(property: &str, value: &str) -> bool {
+    if value.contains("var(") || value.contains("env(") || value.contains("attr(") {
+        return true;
+    }
+    let outline = property == "outline";
+    let (mut width, mut style, mut color) = (0, 0, 0);
+    let tokens = top_level_tokens(value);
+    for token in &tokens {
+        let t = token.as_str();
+        if matches!(t, "thin" | "medium" | "thick") || starts_with_function(t) || is_length(t) && !t.ends_with('%') && !t.starts_with('-') || is_number(t) && is_zero(t) {
+            width += 1;
+        } else if matches!(t, "none" | "dotted" | "dashed" | "solid" | "double" | "groove" | "ridge" | "inset" | "outset")
+            || t == if outline { "auto" } else { "hidden" }
+        {
+            style += 1;
+        } else if crate::compiler::paint::try_color(t).is_some() || outline && t == "invert" {
+            color += 1;
+        } else {
+            return false;
+        }
+    }
+    !tokens.is_empty() && width <= 1 && style <= 1 && color <= 1
+}
+
 /// The properties a box's size is: fit-content() and stretch() are not theirs in Edge 158.
 const SIZE_PROPERTIES: &[&str] = &[
     "width", "height", "min-width", "min-height", "max-width", "max-height", "flex-basis", "inline-size", "block-size",
@@ -142,7 +197,7 @@ pub const WIDE_KEYWORDS: &[&str] = &["inherit", "initial", "unset", "revert", "r
 
 pub(crate) const LENGTH_UNITS: &[&str] = &[
     "px", "em", "rem", "%", "vw", "vh", "vmin", "vmax", "ch", "ex", "cm", "mm", "in", "pt", "pc", "q", "fr", "lh",
-    "rlh", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "svh", "lvh", "dvh", "svw", "lvw", "dvw", "vi", "vb", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax",
+    "rlh", "cap", "ic", "rex", "rch", "rcap", "ric", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "svh", "lvh", "dvh", "svw", "lvw", "dvw", "vi", "vb", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax",
 ];
 
 /// The end of `[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?` from `i`, if a number starts there.
@@ -258,6 +313,9 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if value.is_empty() {
         return false;
     }
+    if value.contains('(') && let Some(counted) = crate::compiler::siblings_counted(value) {
+        return is_valid(property, &counted);
+    }
     // (Most values name no anchor: the scan only for those that may.)
     // Anchor positioning's (CSS Anchor Positioning 1): its functions in the insets and sizes the host resolves.
     if matches!(property, "anchor-name" | "position-anchor" | "position-try-fallbacks" | "position-try") {
@@ -279,6 +337,9 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if let Some(count) = color_count(property) {
         return WIDE_KEYWORDS.contains(&value) || colors_valid(property, value, count);
     }
+    if is_line(property) {
+        return known(property) && (WIDE_KEYWORDS.contains(&value) || line_valid(property, value));
+    }
     // A CSS-wide keyword, or a value with a function in it (calc(), var(), min()…): valid when the property is.
     if WIDE_KEYWORDS.contains(&value) || starts_with_function(value) || value.contains('(') {
         return known(property);
@@ -286,6 +347,9 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     // A variable font's axes: normal, or quoted four-letter tags each with a number.
     if property == "font-variation-settings" {
         return value == "normal" || !crate::var_instance::variation_settings(value).is_empty();
+    }
+    if property == "font-size-adjust" {
+        return value == "none" || crate::var_instance::size_adjust(value).is_some();
     }
     if property == "font-size" && FONT_SIZE_KEYWORDS.contains(&value) {
         return true;
@@ -296,6 +360,11 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if let Some(valid) = alignment_valid(property, value) {
         return valid;
     }
+    match property {
+        "flex-wrap" => return crate::values::flex_wrap(value).is_some(),
+        "flex-flow" => return crate::values::flex_flow(value).is_some(),
+        _ => {}
+    }
     let tokens: Vec<&str> = value.split(' ').filter(|t| !t.is_empty()).collect();
     if property == "text-align-last" && tokens.len() != 1 {
         return false;
@@ -303,6 +372,9 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     // A number of spaces, or a length: one, not negative.
     if property == "tab-size" {
         return tokens.len() == 1 && (tokens[0].parse::<f64>().is_ok_and(|n| n >= 0.0) || lengths_valid("padding-left", &tokens) && !tokens[0].ends_with('%'));
+    }
+    if property == "hyphenate-limit-chars" {
+        return crate::hyphenate::limits(value).is_some();
     }
     // none, or what may be made, each named once.
     if property == "font-synthesis" {
@@ -340,16 +412,36 @@ pub fn white_space(value: &str) -> Option<&'static str> {
             return None;
         }
     }
-    Some(match (collapse, wrap) {
-        (None, None) => return None,
-        (None | Some("collapse"), Some("nowrap")) => "nowrap",
-        (Some("preserve"), Some("nowrap")) => "pre",
-        (Some("preserve"), _) => "pre-wrap",
+    if collapse.is_none() && wrap.is_none() {
+        return None;
+    }
+    Some(white_space_of(collapse.unwrap_or("collapse"), wrap == Some("nowrap")))
+}
+
+/// The keyword of `white-space` that says a `white-space-collapse` and whether lines do not wrap (`text-wrap-mode`).
+pub fn white_space_of(collapse: &str, unwrapped: bool) -> &'static str {
+    match (collapse, unwrapped) {
+        // (Where no line wraps, the spaces `break-spaces` keeps are laid out as `pre`'s.)
+        ("preserve" | "break-spaces", true) => "pre",
+        ("preserve", false) => "pre-wrap",
         // (Breaks kept without wrapping has no keyword of CSS 2: its breaks count for more.)
-        (Some("preserve-breaks"), _) => "pre-line",
-        (Some("break-spaces"), _) => "break-spaces",
+        ("preserve-breaks", _) => "pre-line",
+        ("break-spaces", false) => "break-spaces",
+        (_, true) => "nowrap",
         _ => "normal",
-    })
+    }
+}
+
+/// The `white-space-collapse` of a `white-space` keyword, and whether its lines do not wrap.
+pub fn white_space_parts(keyword: &str) -> (&'static str, bool) {
+    match keyword {
+        "nowrap" => ("collapse", true),
+        "pre" => ("preserve", true),
+        "pre-wrap" => ("preserve", false),
+        "pre-line" => ("preserve-breaks", false),
+        "break-spaces" => ("break-spaces", false),
+        _ => ("collapse", false),
+    }
 }
 
 /// A length property's value (`tokens`): one to four lengths it allows, or its keywords.
@@ -455,8 +547,9 @@ fn alignment_valid(property: &str, value: &str) -> Option<bool> {
     })
 }
 
-const SELF_POSITIONS: &[&str] = &["start", "end", "center", "self-start", "self-end", "flex-start", "flex-end", "anchor-center"];
-const CONTENT_POSITIONS: &[&str] = &["start", "end", "center", "flex-start", "flex-end"];
+const SELF_POSITIONS: &[&str] =
+    &["start", "end", "center", "self-start", "self-end", "flex-start", "flex-end", "flow-start", "flow-end", "anchor-center"];
+const CONTENT_POSITIONS: &[&str] = &["start", "end", "center", "flex-start", "flex-end", "flow-start", "flow-end"];
 const DISTRIBUTIONS: &[&str] = &["space-between", "space-around", "space-evenly", "stretch"];
 
 /// One of `positions` or `extra`, after an overflow position (safe, unsafe) or not.

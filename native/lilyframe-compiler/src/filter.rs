@@ -74,6 +74,12 @@ pub enum FilterOpKind {
     /// shadows (the text is drawn over them on its own). Text shadows next to one another all shadow the same picture,
     /// stacked, the first on top.
     TextShadow = 4,
+    /// The picture given a side: itself, drawn again from where it is to an offset, each time in the shade, and laid over
+    /// them (`-unbound-depth()`): what stands above a page that leans shows what it is made of, in its own colours.
+    Depth = 5,
+    /// The picture, as the steps before made it, is not laid on the page: it is given apart, under a number (`rgba`), to the
+    /// program that shows the page (`-unbound-layer()`), which puts it where it wants. Nothing where no program can take it.
+    Apart = 6,
 }
 
 /// One step of a parsed filter (the C# `LilyFilterStep`): lengths in CSS pixels; a shadow's colour None for currentcolor.
@@ -116,9 +122,29 @@ impl FilterOp {
         FilterOp { kind: FilterOpKind::TextShadow, matrix: ColorMatrix::ZERO, sigma: sigma.max(0.0), dx, dy, rgba }
     }
 
-    /// A shadow (drop or text): its silhouette tinted, blurred and offset.
+    /// A side that goes as far as `dx`, `dy`; `light`: how bright it is, 1 as the picture; `alpha`: how much it hides, 1
+    /// all of it (less: glass).
+    pub fn depth(dx: f32, dy: f32, light: f32, alpha: f32) -> FilterOp {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let l = byte(light);
+        FilterOp { kind: FilterOpKind::Depth, matrix: ColorMatrix::ZERO, sigma: 0.0, dx, dy, rgba: l << 24 | l << 16 | l << 8 | byte(alpha) }
+    }
+
+    /// Given apart, under `number`.
+    pub fn apart(number: u32) -> FilterOp {
+        FilterOp { kind: FilterOpKind::Apart, matrix: ColorMatrix::ZERO, sigma: 0.0, dx: 0.0, dy: 0.0, rgba: number }
+    }
+
+    /// What reaches past the picture by an offset: a shadow (drop or text), its silhouette tinted and blurred, or a side.
     pub fn is_shadow(&self) -> bool {
-        matches!(self.kind, FilterOpKind::DropShadow | FilterOpKind::TextShadow)
+        matches!(self.kind, FilterOpKind::DropShadow | FilterOpKind::TextShadow | FilterOpKind::Depth)
+    }
+
+    /// A side is made by doubling: how many times, for no gap to show between two of its pictures on a screen of two
+    /// pixels a point.
+    pub fn doublings(&self) -> usize {
+        let far = (self.dx.abs().max(self.dy.abs()) * 2.0).ceil() as u32;
+        (32 - far.leading_zeros()).clamp(1, 6) as usize
     }
 }
 
@@ -163,6 +189,11 @@ impl NodeFilter {
     /// Whether it only changes colours (no blur, no shadow): then at most one step, a matrix.
     pub fn is_color_only(&self) -> bool {
         self.ops.iter().all(|op| op.kind == FilterOpKind::Matrix)
+    }
+
+    /// The number its picture is given apart under, if it is (the last one it names).
+    pub fn apart(&self) -> Option<u32> {
+        self.ops.iter().rev().find(|op| op.kind == FilterOpKind::Apart).map(|op| op.rgba)
     }
 
     /// Its colour matrices multiplied, left to right (None when it has none; the identity kept): what a renderer that
@@ -246,6 +277,8 @@ impl Filter {
             FilterOpKind::DropShadow | FilterOpKind::TextShadow => {
                 FilterOp::drop_shadow(s.dx as f32, s.dy as f32, s.sigma as f32, s.rgba.unwrap_or(current_color))
             }
+            FilterOpKind::Apart => FilterOp::apart(s.rgba.unwrap_or(0)),
+            FilterOpKind::Depth => FilterOp { rgba: s.rgba.unwrap_or(0xFF), ..FilterOp::depth(s.dx as f32, s.dy as f32, 1.0, 1.0) },
         }));
         (!filter.is_empty()).then_some(filter)
     }
@@ -278,6 +311,8 @@ impl Filter {
                 "url" => not_drawn.push(format!("filter: {name}()")),
                 "blur" => steps.push(blur(args, length)?),
                 "drop-shadow" => steps.push(drop_shadow(args, length, color)?),
+                "-unbound-depth" => steps.push(depth(args, length)?),
+                "-unbound-layer" => steps.push(apart(args)?),
                 "opacity" => opacity *= amount(args, true)?,
                 _ => push_matrix(&mut steps, color_function(name, args)?),
             }
@@ -401,6 +436,25 @@ fn drop_shadow(
     }
     let sigma = if lengths.len() == 3 { lengths[2] } else { 0.0 };
     Some(FilterStep { kind: FilterOpKind::DropShadow, matrix: ColorMatrix::ZERO, sigma, dx: lengths[0], dy: lengths[1], rgba })
+}
+
+/// -unbound-depth(<length>{2} <number>{0,2}): how far its side goes, how bright it is (0 to 1, 0.75 when left out), and how
+/// much it hides of what is under it (0 to 1, 1 when left out).
+fn depth(args: &str, length: &mut dyn FnMut(&str) -> Option<f64>) -> Option<FilterStep> {
+    let tokens = shadow_tokens(args);
+    if tokens.len() < 2 || tokens.len() > 4 {
+        return None;
+    }
+    let (dx, dy) = (length(&tokens[0])?, length(&tokens[1])?);
+    let part = |n: usize, usual: f64| tokens.get(n).map_or(Some(usual), |t| crate::number::parse_double(t)).filter(|v| (0.0..=1.0).contains(v));
+    let made = FilterOp::depth(dx as f32, dy as f32, part(2, 0.75)? as f32, part(3, 1.0)? as f32);
+    Some(FilterStep { kind: FilterOpKind::Depth, matrix: ColorMatrix::ZERO, sigma: 0.0, dx, dy, rgba: Some(made.rgba) })
+}
+
+/// -unbound-layer(<number>): given apart under this number, a whole one from 1 to 65535.
+fn apart(args: &str) -> Option<FilterStep> {
+    let number = args.parse::<u16>().ok().filter(|n| *n > 0 && args.bytes().all(|b| b.is_ascii_digit()))?;
+    Some(FilterStep { kind: FilterOpKind::Apart, matrix: ColorMatrix::ZERO, sigma: 0.0, dx: 0.0, dy: 0.0, rgba: Some(number.into()) })
 }
 
 /// Lengths without a compiler: pixels and zero.
@@ -559,6 +613,23 @@ mod tests {
         let shadow = f.steps[2];
         assert_eq!((shadow.dx, shadow.dy, shadow.sigma, shadow.rgba), (1.0, 2.0, 0.0, Some(0xFF0000FF)));
         assert_eq!(f.steps[2], Filter::parse("drop-shadow(1px 2px red)").unwrap().steps[0]);
+        // A side: how far, how bright; it reaches as far as it goes, and is doubled until no gap shows.
+        let side = Filter::parse("-unbound-depth(-6px 3px 0.5) drop-shadow(0 2px 1px)").unwrap().to_filter(0xFF).unwrap();
+        assert_eq!(side.ops[0], FilterOp::depth(-6.0, 3.0, 0.5, 1.0));
+        assert_eq!((side.ops[0].rgba, side.ops[0].doublings(), side.reach(2.0)), (0x808080FF, 4, 12 + 10));
+        assert_eq!(Filter::parse("-unbound-depth(1px 1px)").unwrap().steps[0].rgba, Some(0xBFBFBFFF));
+        assert_eq!(Filter::parse("-unbound-depth(1px 1px 1 0.5)").unwrap().steps[0].rgba, Some(0xFFFFFF80));
+        for wrong in ["-unbound-depth(1px)", "-unbound-depth(1px 1px 2)", "-unbound-depth(1px 1px 1 -1)", "-unbound-depth(1px 1px 1 1 1)", "-unbound-depth(1px 1px 1px)"] {
+            assert_eq!(Filter::parse(wrong), None, "{wrong}");
+        }
+        // Given apart: under a number, after what else is done to it; it reaches no farther, and is more than colours.
+        let apart = Filter::parse("blur(1px) -unbound-layer(12)").unwrap().to_filter(0xFF).unwrap();
+        assert_eq!((apart.apart(), apart.reach(1.0), apart.ops.len()), (Some(12), 3, 2));
+        assert!(!Filter::parse("-unbound-layer(1)").unwrap().to_filter(0xFF).unwrap().is_color_only());
+        assert_eq!(side.apart(), None);
+        for wrong in ["-unbound-layer()", "-unbound-layer(0)", "-unbound-layer(1.5)", "-unbound-layer(+1)", "-unbound-layer(65536)", "-unbound-layer(a)"] {
+            assert_eq!(Filter::parse(wrong), None, "{wrong}");
+        }
         let drawn = Filter::parse("drop-shadow(1px 2px 3px)").unwrap().to_filter(0x336699FF).unwrap();
         assert_eq!(drawn.ops[0], FilterOp::drop_shadow(1.0, 2.0, 3.0, 0x336699FF));
         // Colours only: one matrix step, the whole filter its colour matrix.

@@ -159,11 +159,13 @@ class Early {
     this._read = null;
     this._decode = undefined;
     this.page = null;
+    this.headers = {};
   }
   head(url, status, headers) {
     this._end();
     this._files.clear();
     this.page = url;
+    this.headers = headers;
     if ((status >= 300 && status < 400) || status === 204 || !/^\s*text\/html\b/i.test(String(headers['content-type'] || ''))) return;
     const decode = decoder(headers['content-encoding']);
     if (decode === null) return;

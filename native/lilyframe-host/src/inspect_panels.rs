@@ -330,12 +330,12 @@ fn resource_record(kind: &str, href: &str, initiator: &str, directory: &str, roo
             mime = m;
             ("done", 200.0, "data", bytes as f64, "")
         }
-        Place::File(full) => match std::fs::metadata(&full) {
-            Ok(meta) if meta.is_file() => {
+        Place::File(full) => match lilyframe_compiler::held::stamp(&full) {
+            Some((length, _)) => {
                 file = Some(full);
-                ("done", 200.0, "OK", meta.len() as f64, "")
+                ("done", 200.0, "OK", length as f64, "")
             }
-            _ => ("failed", 404.0, "Not Found", 0.0, "net::ERR_FILE_NOT_FOUND"),
+            None => ("failed", 404.0, "Not Found", 0.0, "net::ERR_FILE_NOT_FOUND"),
         },
         Place::Outside => ("failed", 0.0, "(blocked)", 0.0, "outside the site: not loaded"),
     };
@@ -399,17 +399,14 @@ pub fn site_files(root: &Path) -> (Vec<(String, u64)>, bool) {
 /// A file of the site as the Sources and Network panels show it: its text (at most `max` bytes of it), or, for an
 /// image, its bytes in base64; for anything else only its size.
 pub fn file_json(full: &str, max: u64) -> Result<Json, String> {
-    let meta = std::fs::metadata(full).map_err(|_| "no such file".to_string())?;
-    if !meta.is_file() {
-        return Err("not a file".into());
-    }
+    let missing = || if Path::new(full).exists() { "not a file" } else { "no such file" };
+    let (size, _) = lilyframe_compiler::held::stamp(full).ok_or_else(missing)?;
     let mime = mime_of(full);
-    let size = meta.len();
     let mut fields = vec![("mime", s(mime)), ("size", n(size as f64))];
     let read = |limit: u64| -> Result<Vec<u8>, String> {
         use std::io::Read;
         let mut bytes = Vec::new();
-        std::fs::File::open(full).and_then(|f| f.take(limit).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
+        lilyframe_compiler::held::open(full).and_then(|f| f.take(limit).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
         Ok(bytes)
     };
     let looks_text = |b: &[u8]| !b.iter().take(4096).any(|&c| c == 0);
@@ -508,7 +505,7 @@ impl Inspector {
         let mut found: Vec<(String, Json, Option<String>, &'static str)> = Vec::new();
         // The page itself first.
         let page = crate::files::path_of(&t.info.url);
-        if page.is_file()
+        if lilyframe_compiler::held::is_file(&page.to_string_lossy())
             && let Some(name) = page.file_name()
         {
             let (id, record, file) = resource_record("document", &name.to_string_lossy(), "", &directory, &root);
@@ -525,7 +522,7 @@ impl Inspector {
             .filter(|f| f.3 == "stylesheet")
             .filter_map(|f| {
                 let file = f.2.as_ref()?;
-                let text = std::fs::read(file).ok().filter(|b| b.len() as u64 <= MAX_SOURCE)?;
+                let text = lilyframe_compiler::held::read(file).ok().filter(|b| b.len() as u64 <= MAX_SOURCE)?;
                 let folder = Path::new(file).parent()?.to_string_lossy().into_owned();
                 let name = Path::new(file).file_name()?.to_string_lossy().into_owned();
                 Some((String::from_utf8_lossy(&text).into_owned(), folder, name))

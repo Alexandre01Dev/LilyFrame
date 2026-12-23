@@ -271,7 +271,7 @@
     const pixelsOf = (n) => {
       const w = n.w, h = n.h;
       const px = new S.U8C(bufferOf(n.d));
-      if (!S.isInteger(w) || !S.isInteger(h) || w <= 0 || h <= 0 || px.length !== w * h * 4) throw fail('DataCloneError', 'A malformed message.');
+      if (!S.isInteger(w) || !S.isInteger(h) || w <= 0 || h <= 0 || S.apply(S.byteLength, px, []) !== w * h * 4) throw fail('DataCloneError', 'A malformed message.');
       return px;
     };
     const value = (n, depth) => {
@@ -526,8 +526,9 @@
     showFrame(record, w, h, tainted !== true, new S.U8C(bufferOfBinary(pixels)));
   }
 
-  // A script's text by its address: a blob: URL's own bytes, a data: URL, a file of the site through the host.
-  function workerScriptText(href) {
+  // A script's text by its address: a blob: URL's own bytes, a data: URL, a file of the site through the host. `own`: a
+  // worker's own, of the page's origin only, by the host's word (086-frames.js).
+  function workerScriptText(href, own) {
     if (href.startsWith('blob:')) {
       const blob = blobURLs.get(href);
       return blob ? new TextDecoderImpl().decode(blobData.get(blob).bytes) : undefined;
@@ -536,7 +537,7 @@
       const r = hostFetchData(href);
       return r ? new TextDecoderImpl().decode(r) : undefined;
     }
-    const text = hostCall('script.load', sitePath(href));
+    const text = hostCall('script.load', (own && shared.network ? 'own\n' : '') + sitePath(href));
     return typeof text === 'string' ? text : undefined;
   }
   function hostFetchData(href) {
@@ -596,7 +597,7 @@
       };
       queueTask(() => {
         if (state.closed) return;
-        const source = workerScriptText(href);
+        const source = workerScriptText(href, true);
         // (No world is asked for: the end handed to it is taken back, with what was posted to it. ports.rs, W4.)
         if (source === undefined) { closeNative(theirs); failed(new Error(`${href} could not be loaded`)); return; }
         try {
@@ -604,7 +605,7 @@
           // primitives: no toJSON of the page's is asked of anything.
           const options = '{"href":' + workerJson('' + href) + ',"name":' + workerJson('' + name) + ',"type":' + workerJson('' + type) +
             ',"port":' + workerJson('' + theirs) + ',"source":' + workerJson('' + source) + ',"viewport":[' + workerJson(+viewport[0]) + ',' +
-            workerJson(+viewport[1]) + ',' + workerJson(+viewport[2]) + '],"secure":' + workerJson(pageSecureContext() === true) +
+            workerJson(+viewport[1]) + ',' + workerJson(+viewport[2]) + '],"secure":' + workerJson(pageSecureContext() === true) + ',"network":' + workerJson(shared.network === true) +
             ',"clock":' + workerJson(+clock) + '}';
           // Its own world on its own thread: started there (`__lily_worker_start`), with this clock.
           state.handle = hostCall('lily.worker.new', options);
@@ -666,6 +667,8 @@
       __lily_worker_start(now) {
         const o = workerOptions;
         hostFunctions.__lily_load(JSON.stringify({ href: o.href, name: o.name, viewport: o.viewport || [0, 0, 1], secureContext: o.secure === true }));
+        // (What it makes workers of is of its page's origin, as its own text.)
+        if (o.network === true) shared.network = true;
         clockLive = true;
         setClock(+now);
         hostCall('lily.port.adopt', o.port);
@@ -717,7 +720,7 @@
         // message before the frames the worker sends at the end of its turn.)
         own('postMessage', function postMessage(message, transfer) {
           postMessageArity(arguments.length, 'DedicatedWorkerGlobalScope');
-          if (!closed) { takeCanvases(); postNative(o.port, message, transfer); }
+          if (!closed) { takeCanvases(null); postNative(o.port, message, transfer); }
         });
         // (Its thread ends after this turn.)
         own('close', () => { closed = true; try { hostCall('lily.worker.close'); } catch { /* ending */ } });
@@ -761,14 +764,14 @@
         } catch (e) {
           failed(e);
         }
-        takeCanvases();
+        takeCanvases(null);
         return '';
       },
       // A turn of its event loop, then the frames of the OffscreenCanvases it drew into sent to the canvas elements they
       // show in (0864-canvas.js): a worker has no host of its own to give them to.
       __lily_pump(text) {
         const next = pump(+text || 0);
-        takeCanvases();
+        takeCanvases(null);
         return next;
       },
       // (Its Worker terminated: nothing of this scope is called. Its thread is told to stop, its world freed, and its

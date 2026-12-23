@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lilyframe_host::composing::TextCaret;
-use lilyframe_host::view_link::{self, Channel, Input, Layout, Listener, Region, kind};
+use lilyframe_host::view_link::{self, Apart, Channel, Input, Layout, Listener, Region, kind};
 
 use crate::view_surface::{Awake, GpuWaiter, Pool, SurfaceSender};
 
@@ -169,7 +169,7 @@ impl ViewOut {
             self.pool.abandon();
             return false;
         }
-        self.end()
+        self.end(h, 1.0, &[])
     }
 
     /// Calls `done` with the last frame's surface once the GPU has drawn it.
@@ -340,8 +340,9 @@ impl ViewOut {
     }
 
     /// The frame drawn into the surface `begin` gave: its surface sent to the window if it never was, FRAME said once the
-    /// GPU has drawn it. False when it could not be sent.
-    pub fn end(&mut self) -> bool {
+    /// GPU has drawn it. False when it could not be sent. `apart`: the things of the page given apart in it, under its first
+    /// `page` rows, at `scale` pixels a point.
+    pub fn end(&mut self, page: i32, scale: f32, apart: &[Apart]) -> bool {
         let Some((id, w, h, announce, dropped)) = self.pool.finish() else {
             trace_sent("not sent: no surface drawn, after frame", self.seq);
             return false;
@@ -357,7 +358,7 @@ impl ViewOut {
         };
         self.seq += 1;
         trace_sent("sent: frame", self.seq);
-        let frame = view_link::Frame { surface: id, width: w, height: h, seq: self.seq, input: std::mem::take(&mut self.input_sent), dropped };
+        let frame = view_link::Frame { surface: id, width: w, height: h, seq: self.seq, input: std::mem::take(&mut self.input_sent), dropped, page, scale, apart: apart.to_vec() };
         let (link, frame) = (link.clone(), frame.to_json());
         let done = move || link.send(kind::FRAME, &frame);
         match self.gpu.get_or_insert_with(GpuWaiter::start) {

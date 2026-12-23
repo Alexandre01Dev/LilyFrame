@@ -90,11 +90,23 @@ app.whenReady().then(async () => {
   const scripts = ran;
   await later(300);
   const before = await files();
+  const restFiles = [wc._win._restFiles];
+  session.defaultSession.setHttpCache({ folder: path.join(process.env.COMPILE_CACHE_PROFILE, 'answers') });
+  await load(() => wc.loadURL(`${base}/`));
+  restFiles.push(wc._win._restFiles);
   const noStore = await load(() => wc.loadURL(`${base}/secret/`));
+  restFiles.push(wc._win._restFiles);
+  const secret = new WebContentsView({ webPreferences: { partition: 'in memory' } });
+  win.contentView.addChildView(secret);
+  await secret.webContents.loadURL(`${base}/`);
+  restFiles.push(secret.webContents._win._restFiles);
+  session.defaultSession.setRestFiles(false);
+  await load(() => wc.loadURL(`${base}/`));
+  restFiles.push(wc._win._restFiles);
   if ((await files()).length !== before.length) throw new Error('a page not to be stored was kept');
   await session.defaultSession.clearCompileCache();
   const left = await files();
-  process.stdout.write(`compile-cache ${JSON.stringify({ loads, filesOff, styles: styles.slice(1, 8), scripts, noStore, modes, left })}\n`);
+  process.stdout.write(`compile-cache ${JSON.stringify({ loads, filesOff, styles: styles.slice(1, 8), scripts, noStore, restFiles, modes, left })}\n`);
   app.quit();
 }).catch((e) => {
   process.stderr.write(`${e.stack}\n`);

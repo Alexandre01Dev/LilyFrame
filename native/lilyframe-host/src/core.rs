@@ -23,17 +23,26 @@ use crate::style::Style;
 /// 50: text-orientation, text-combine-upright, column-height (`lf_ui_multicol` 40 bytes, `lf_ui_op` 1168),
 /// column-wrap and avoid-break flags, scrollbar-gutter, overflow-clip-margin, hidden borders; text ABI 3. The host
 /// sends their initial values until the compilers write them.
-pub const DOCUMENT_ABI: u32 = 51;
+/// 52: a float's `shape-outside`, a string of the batch's text (`shape_offset`, `shape_length`), and what a node is to
+/// depth, another (`depth_offset`, `depth_length`; `lf_ui_op` 1184 bytes).
+pub const DOCUMENT_ABI: u32 = 52;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
 /// `LF_UI_EXTRA_MULTICOL` (document ABI 44): an insert or a patch sets the node's columns.
 pub const EXTRA_MULTICOL: u32 = 2;
+/// `LF_UI_EXTRA_SHAPE` (document ABI 52): an insert or a patch of the display sets the float's shape.
+pub const EXTRA_SHAPE: u32 = 4;
+/// `LF_UI_EXTRA_DEPTH` (document ABI 52): an insert or a patch says what the node is to depth.
+pub const EXTRA_DEPTH: u32 = 8;
 /// The most operations one batch carries (`LF_UI_MAX_OPERATIONS`); a document holds up to 2^20 nodes.
 pub const MAX_OPERATIONS: usize = 10_000;
+/// The text of a batch from which the next begins: half the most the core takes (`LF_UI_MAX_TEXT_BYTES`), room for what
+/// one more box says.
+pub const FULL_TEXT: usize = 1 << 23;
 pub const DOCUMENT_MAX_NODES: u32 = 1 << 20;
 /// `LF_UI_MEASURE_EXACTLY`: the side the core fixed.
 pub const MEASURE_EXACTLY: u32 = 1;
-pub const TEXT_ABI: u32 = 3;
+pub const TEXT_ABI: u32 = 4;
 
 pub const OK: u32 = 0;
 pub const BUFFER_TOO_SMALL: u32 = 7;
@@ -60,6 +69,10 @@ pub const PAINT_POP_CLIP: u32 = 6;
 /// the commands inside as laid out, within the transformations already pushed.
 pub const PAINT_PUSH_TRANSFORM: u32 = 7;
 pub const PAINT_POP_TRANSFORM: u32 = 8;
+/// A PUSH_TRANSFORM's flags (document ABI 52): a plane seen in depth, in place of a matrix (`planes`), in the 3D rendering
+/// context of the plane it comes in.
+pub const PAINT_PLANE: u32 = 1;
+pub const PAINT_PLANE_INSIDE: u32 = 2;
 /// Document ABI 44: a rule between two columns (`node` the container, `rect` the rule, `rgba`, `content` its style).
 pub const PAINT_COLUMN_RULE: u32 = 10;
 /// Document ABI 43: a node's outline (its border box in `rect`), where Chromium paints it; the host draws the ring.
@@ -69,6 +82,8 @@ pub const PAINT_FLAG_OUTLINE: u32 = 1;
 /// `LF_UI_PAINT_FLAG_STACKING_CONTEXT` (document ABI 45): a stacking context the core does not see (`isolation`, ...),
 /// which the compilers mark.
 pub const PAINT_FLAG_STACKING_CONTEXT: u32 = 2;
+/// `LF_UI_CONTAIN_FIRST_LINE` (document ABI 52): with `display: none`, a node of its block's first line alone.
+pub const CONTAIN_FIRST_LINE: u32 = 1 << 6;
 
 pub const KEY_FOCUS_NEXT: u32 = 4;
 pub const KEY_FOCUS_PREVIOUS: u32 = 5;
@@ -133,6 +148,12 @@ pub struct Op {
     pub math: Math,
     /// A box's columns, with [`EXTRA_MULTICOL`] (document ABI 44).
     pub multicol: Multicol,
+    /// A float's shape in the batch's text, with [`EXTRA_SHAPE`] (document ABI 52).
+    pub shape_offset: u32,
+    pub shape_length: u32,
+    /// What the node is to depth, in the batch's text, with [`EXTRA_DEPTH`] (document ABI 52).
+    pub depth_offset: u32,
+    pub depth_length: u32,
 }
 
 /// `lf_ui_multicol` (document ABI 44): a multi-column container's `column-count` (0 auto), flags
@@ -165,10 +186,35 @@ impl Op {
     pub fn extras_of(math: &Math) -> u32 {
         if math.kind == 0 { 0 } else { EXTRA_MATH }
     }
+
+    /// The same with its float's shape, where it has one (its place in the batch's text).
+    pub fn shaped(mut self, (offset, length): (u32, u32)) -> Self {
+        if length > 0 {
+            self.extras |= EXTRA_SHAPE;
+            (self.shape_offset, self.shape_length) = (offset, length);
+        }
+        self
+    }
+
+    /// The same saying what the node is to depth (`depth`'s place in the batch's text, empty for a flat box); as it was
+    /// without one.
+    pub fn seen(mut self, depth: Option<(u32, u32)>) -> Self {
+        if let Some((offset, length)) = depth {
+            self.extras |= EXTRA_DEPTH;
+            (self.depth_offset, self.depth_length) = (offset, length);
+        }
+        self
+    }
 }
 
-/// `LF_UI_MULTICOL_*` bits (document ABI 44): a container's fill, a child's span and breaks.
-pub const MULTICOL_FLAGS: u32 = 0b1_1111_1111;
+/// `LF_UI_MULTICOL_*` bits (document ABI 44): a container's fill, a child's span and breaks, and any box's
+/// `box-decoration-break: clone` (bit 9).
+pub const MULTICOL_FLAGS: u32 = 0b11_1111_1111;
+/// `LF_UI_MAX_ANCHOR_NAMES`, `LF_UI_MAX_ANCHOR_FALLBACKS`: what an anchor record holds at most (document ABI 52).
+pub const MAX_ANCHOR_NAMES: usize = 8;
+pub const MAX_ANCHOR_FALLBACKS: usize = 16;
+/// `LF_UI_MAX_ANCHOR_RECORD`.
+pub const MAX_ANCHOR_RECORD: usize = 512;
 /// `LF_UI_MULTICOL_MAX_COUNT`.
 pub const MULTICOL_MAX_COUNT: u32 = 65535;
 /// `LF_UI_RULE_OUTSET`, the last rule style.
@@ -267,7 +313,8 @@ pub struct PaintCommand {
     pub glyph_count: u32,
     pub font_size: f32,
     pub baseline: f32,
-    pub reserved: u32,
+    /// PUSH_TRANSFORM: `PAINT_PLANE`, `PAINT_PLANE_INSIDE`.
+    pub flags: u32,
     /// The corners' vertical radii (document ABI 45), as `radii`.
     pub radii_y: [f32; 4],
 }
@@ -275,8 +322,27 @@ pub struct PaintCommand {
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct PaintGlyph {
+    /// With `GLYPH_UPRIGHT` where it stands upright on a vertical line.
     pub codepoint: u32,
     pub x: f32,
+}
+
+/// `LF_UI_GLYPH_UPRIGHT`.
+const GLYPH_UPRIGHT: u32 = 1 << 31;
+
+impl PaintGlyph {
+    /// Its character's code.
+    pub fn code(&self) -> u32 {
+        self.codepoint & !GLYPH_UPRIGHT
+    }
+
+    pub fn character(&self) -> Option<char> {
+        char::from_u32(self.code())
+    }
+
+    pub fn upright(&self) -> bool {
+        self.codepoint & GLYPH_UPRIGHT != 0
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -434,6 +500,8 @@ pub struct FontMetrics {
     pub missing_advance: f64,
     /// Text ABI 3: the lowercase x's height, 0 when unknown.
     pub x_height: f64,
+    /// The capitals' height (text ABI 4), 0 when unknown.
+    pub cap_height: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -451,6 +519,21 @@ pub struct KernPair {
     pub right: u32,
     pub adjustment: f64,
 }
+
+/// `lf_ui_font_traits`: the height of its text's emphasis marks, the em's part over the baseline and `FONT_*` flags.
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct FontTraits {
+    pub over: f64,
+    pub under: f64,
+    pub em_ascent: f64,
+    pub flags: u32,
+    pub reserved: u32,
+    pub upright: f64,
+}
+
+/// `LF_UI_FONT_SPLIT_KERNING`.
+pub const FONT_SPLIT_KERNING: u32 = 1;
 
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
@@ -493,7 +576,9 @@ pub type MeasureFn = Option<unsafe extern "C" fn(*mut c_void, *const MeasureRequ
 const _: () = {
     assert!(size_of::<NodeId>() == 16);
     assert!(size_of::<NodeRef>() == 24);
-    assert!(size_of::<Op>() == 1168);
+    assert!(size_of::<Op>() == 1184);
+    assert!(std::mem::offset_of!(Op, shape_offset) == 1168);
+    assert!(std::mem::offset_of!(Op, depth_offset) == 1176);
     assert!(std::mem::offset_of!(Op, multicol) == 1128);
     assert!(size_of::<Multicol>() == 40);
     assert!(size_of::<Math>() == 64);
@@ -516,9 +601,10 @@ const _: () = {
     assert!(size_of::<TreeNode>() == 48);
     assert!(size_of::<TreeInfo>() == 16);
     assert!(size_of::<Style>() == crate::style::STYLE_SIZE);
-    assert!(size_of::<FontMetrics>() == 48);
+    assert!(size_of::<FontMetrics>() == 56);
     assert!(size_of::<GlyphAdvance>() == 16);
     assert!(size_of::<KernPair>() == 16);
+    assert!(size_of::<FontTraits>() == 40);
     assert!(size_of::<TextStyleRaw>() == 24);
     assert!(size_of::<MeasureRequest>() == 56);
 };
@@ -607,6 +693,8 @@ unsafe extern "C" {
     pub fn lf_ui_document_set_paint_window(document: *mut Document, enabled: u32, top: f64, bottom: f64) -> u32;
     pub fn lf_ui_document_hold_layout(document: *mut Document, held: u32) -> u32;
     pub fn lf_ui_document_want_scene(document: *mut Document, wanted: u32) -> u32;
+    /// A node's anchor record (document ABI 52; `Document::sync_anchors` makes it).
+    pub fn lf_ui_document_set_anchors(document: *mut Document, node: NodeId, record: *const u8, length: u32) -> u32;
     pub fn lf_ui_document_add_font(document: *mut Document, font: *const TextFont, out: *mut u32) -> u32;
     pub fn lf_ui_document_key_events(
         document: *mut Document,
@@ -639,13 +727,15 @@ unsafe extern "C" {
         cursor_capacity: u32,
         out: *mut PointerResult,
     ) -> u32;
-    pub fn lf_ui_text_font_create_kerned(
+    /// `lf_ui_text_font_create_kerned` with the font's traits (added to text ABI 3).
+    pub fn lf_ui_text_font_create_with(
         abi: u32,
         metrics: *const FontMetrics,
         glyphs: *const GlyphAdvance,
         glyph_count: u32,
         pairs: *const KernPair,
         pair_count: u32,
+        traits: *const FontTraits,
         out: *mut *mut TextFont,
     ) -> u32;
     pub fn lf_ui_text_font_destroy(font: *mut TextFont);

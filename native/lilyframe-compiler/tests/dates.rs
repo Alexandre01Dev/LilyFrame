@@ -23,6 +23,8 @@ fn they_show_their_value_or_their_fields_placeholders_as_edge_does_here() {
     assert_eq!(shown("time", "23:59:30", Some("1")), "23:59:30");
     assert_eq!(shown("datetime-local", "", None), "jj-mm-aaaa --:--");
     assert_eq!(shown("datetime-local", "2026-11-30T10:30", None), "30-11-2026 10:30");
+    let english = shown_in("datetime-local", "", None, "en", "MM/dd/yyyy", "hh:mm tt");
+    assert_eq!(english, if cfg!(windows) { "mm/dd/yyyy --:-- --" } else { "mm/dd/yyyy, --:-- --" });
     assert_eq!(shown("month", "", None), "--------- ----");
     assert_eq!(shown("month", "2026-01", None), "janvier 2026");
     assert_eq!(shown("week", "", None), "Semaine --, ----");

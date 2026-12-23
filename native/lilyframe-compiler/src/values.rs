@@ -3,7 +3,7 @@
 //! `clamp()`), the `font` shorthand, logical properties; the C# regexes written by hand.
 
 use crate::number::parse_double;
-use crate::ui::{UiAlign, UiEdgeLengths, UiJustify, UiLength, UiStyle};
+use crate::ui::{UiAlign, UiEdgeLengths, UiFlexDirection, UiFlexWrap, UiJustify, UiLength, UiStyle};
 use crate::validity::scan_number;
 
 /// A logical property (CSS Logical 1) as the physical one it is in the element's writing mode, left to right: in
@@ -80,9 +80,15 @@ pub fn logical_to_physical(property: &str) -> &str {
         "overflow-block" => "overflow-y",
         // Chromium's alias of the decoration shorthand.
         "-webkit-text-decoration" => "text-decoration",
+        "-webkit-text-emphasis" => "text-emphasis",
+        "-webkit-text-emphasis-style" => "text-emphasis-style",
+        "-webkit-text-emphasis-color" => "text-emphasis-color",
+        "-webkit-text-emphasis-position" => "text-emphasis-position",
         // Chromium's aliases of transforms, animations and transitions.
         "-webkit-transform" => "transform",
         "-webkit-perspective" => "perspective",
+        "-webkit-perspective-origin" => "perspective-origin",
+        "-webkit-backface-visibility" => "backface-visibility",
         "-webkit-transform-style" => "transform-style",
         "-webkit-transition" => "transition",
         "-webkit-transform-origin" => "transform-origin",
@@ -117,6 +123,8 @@ pub fn logical_to_physical(property: &str) -> &str {
         "min-block-size" => "min-height",
         "max-inline-size" => "max-width",
         "max-block-size" => "max-height",
+        "contain-intrinsic-inline-size" => "contain-intrinsic-width",
+        "contain-intrinsic-block-size" => "contain-intrinsic-height",
         "border-inline-start-width" => "border-left-width",
         "border-inline-end-width" => "border-right-width",
         "border-block-start-width" => "border-top-width",
@@ -134,6 +142,7 @@ pub fn logical_to_physical(property: &str) -> &str {
         "border-block-start" => "border-top",
         "border-block-end" => "border-bottom",
         "-webkit-box-sizing" => "box-sizing",
+        "-webkit-box-decoration-break" => "box-decoration-break",
         "-webkit-flex-direction" => "flex-direction",
         "-webkit-flex-wrap" => "flex-wrap",
         "-webkit-flex-flow" => "flex-flow",
@@ -185,11 +194,53 @@ pub fn font_size(value: &str, parent_size: f64) -> Option<f64> {
     px(value).filter(|&s| s >= 0.0)
 }
 
+/// `flex-wrap` (CSS Flexbox 2): `nowrap`, or `wrap` or `wrap-reverse` and `balance` in either order (Edge 159).
+pub fn flex_wrap(value: &str) -> Option<UiFlexWrap> {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    match words[..] {
+        ["nowrap"] => Some(UiFlexWrap::NoWrap),
+        ["wrap"] => Some(UiFlexWrap::Wrap),
+        ["wrap-reverse"] => Some(UiFlexWrap::WrapReverse),
+        // Lines of balanced lengths (document ABI 33, reversed 52).
+        ["balance"] | ["wrap", "balance"] | ["balance", "wrap"] => Some(UiFlexWrap::Balance),
+        ["wrap-reverse", "balance"] | ["balance", "wrap-reverse"] => Some(UiFlexWrap::BalanceReverse),
+        _ => None,
+    }
+}
+
+pub fn flex_direction(value: &str) -> Option<UiFlexDirection> {
+    match value {
+        "row" => Some(UiFlexDirection::Row),
+        "row-reverse" => Some(UiFlexDirection::RowReverse),
+        "column" => Some(UiFlexDirection::Column),
+        "column-reverse" => Some(UiFlexDirection::ColumnReverse),
+        _ => None,
+    }
+}
+
+/// `flex-flow`: a direction before or after the words of a `flex-wrap`, or one of the two alone.
+pub fn flex_flow(value: &str) -> Option<(UiFlexDirection, UiFlexWrap)> {
+    let value = value.trim();
+    if let Some(direction) = flex_direction(value) {
+        return Some((direction, UiFlexWrap::NoWrap));
+    }
+    if let Some(wrap) = flex_wrap(value) {
+        return Some((UiFlexDirection::Row, wrap));
+    }
+    let (first, rest) = value.split_once(char::is_whitespace)?;
+    if let Some(direction) = flex_direction(first) {
+        return Some((direction, flex_wrap(rest)?));
+    }
+    let (rest, last) = value.rsplit_once(char::is_whitespace)?;
+    Some((flex_direction(last)?, flex_wrap(rest)?))
+}
+
 pub fn align(value: &str, allow_auto: bool) -> Option<UiAlign> {
     match value {
         "auto" if allow_auto => Some(UiAlign::Auto),
-        "flex-start" | "start" | "self-start" => Some(UiAlign::FlexStart),
-        "flex-end" | "end" | "self-end" => Some(UiAlign::FlexEnd),
+        // flow-start and flow-end are the newer names of flex-start and flex-end (CSS Box Alignment 3 §4.2).
+        "flex-start" | "flow-start" | "start" | "self-start" => Some(UiAlign::FlexStart),
+        "flex-end" | "flow-end" | "end" | "self-end" => Some(UiAlign::FlexEnd),
         "center" => Some(UiAlign::Center),
         // normal is not stretch (document ABI 24): in a grid it stretches only a box without a ratio; in flex it is stretch.
         "normal" => Some(UiAlign::Normal),
@@ -215,6 +266,7 @@ pub fn justify(value: &str, own: bool) -> Option<UiJustify> {
         _ => {}
     }
     let safe = words.len() == 2 && words[0] == "safe";
+    let stays = own && words.len() == 2 && words[0] == "unsafe";
     if words.len() == 2 && words[0] != "safe" && words[0] != "unsafe" {
         return None;
     }
@@ -228,57 +280,63 @@ pub fn justify(value: &str, own: bool) -> Option<UiJustify> {
             }
         }
         "stretch" => UiJustify::Stretch,
-        "start" | "flex-start" | "self-start" | "left" => UiJustify::Start,
-        "end" | "flex-end" | "self-end" | "right" => UiJustify::End,
+        "start" | "flex-start" | "flow-start" | "self-start" | "left" => UiJustify::Start,
+        "end" | "flex-end" | "flow-end" | "self-end" | "right" => UiJustify::End,
         "center" => UiJustify::Center,
         _ => return None,
     };
     if words.len() > 2 || (safe && (keyword == UiJustify::Auto || keyword == UiJustify::Normal || keyword == UiJustify::Stretch)) {
         return None;
     }
-    Some(if safe { UiJustify(keyword.0 | UiJustify::Safe.0) } else { keyword })
+    // (`unsafe` is told for an absolute box alone: `finish`.)
+    Some(UiJustify(keyword.0 | if safe { UiJustify::Safe.0 } else { 0 } | if stays { UiJustify::Unsafe.0 } else { 0 }))
 }
 
-pub fn flex(parts: &[&str], s: &mut UiStyle) -> bool {
+pub fn flex(parts: &[&str], s: &mut UiStyle, basis: impl Fn(&str) -> Option<UiLength>) -> bool {
     match parts {
         ["none"] => {
             (s.grow, s.shrink, s.basis) = (0.0, 0.0, UiLength::Auto);
-            true
+            return true;
         }
         ["auto"] => {
             (s.grow, s.shrink, s.basis) = (1.0, 1.0, UiLength::Auto);
-            true
+            return true;
         }
-        [one] => {
-            if let Some(grow) = number(one) {
-                (s.grow, s.shrink, s.basis) = (grow, 1.0, UiLength::Percent(0.0));
-                return grow >= 0.0;
-            }
-            if let Some(basis) = box_length(one, true) {
-                (s.grow, s.shrink, s.basis) = (1.0, 1.0, basis);
-                return true;
-            }
-            false
-        }
-        [a, b] => {
-            let Some(g) = number(a) else { return false };
-            if let Some(sh) = number(b) {
-                (s.grow, s.shrink, s.basis) = (g, sh, UiLength::Percent(0.0));
-                return g >= 0.0 && sh >= 0.0;
-            }
-            if let Some(bb) = box_length(b, true) {
-                (s.grow, s.shrink, s.basis) = (g, 1.0, bb);
-                return g >= 0.0;
-            }
-            false
-        }
-        [a, b, c] => {
-            let (Some(g3), Some(s3), Some(b3)) = (number(a), number(b), box_length(c, true)) else { return false };
-            (s.grow, s.shrink, s.basis) = (g3, s3, b3);
-            g3 >= 0.0 && s3 >= 0.0
-        }
-        _ => false,
+        _ => {}
     }
+    // One or two factors side by side, the growing one first, and the basis before or after them; a factor left out
+    // is 1, a basis left out 0. A third number is the basis: only 0 is a length without a unit.
+    let factors = |parts: &[&str]| parts.iter().take(2).map_while(|part| flex_factor(part)).collect::<Vec<_>>();
+    let first = factors(parts);
+    let (numbers, size) = match (first.len(), parts.len()) {
+        (0, 1) => (first, Some(parts[0])),
+        (0, 2 | 3) => (factors(&parts[1..]), Some(parts[0])),
+        (count, len) if count == len => (first, None),
+        (count, len) if count + 1 == len => (first, Some(parts[count])),
+        _ => return false,
+    };
+    if size.is_some() && numbers.len() + 1 != parts.len() || numbers.iter().any(|factor| *factor < 0.0) {
+        return false;
+    }
+    let size = match size {
+        None => UiLength::Percent(0.0),
+        Some(size) => match basis(size) {
+            Some(size) => size,
+            None => return false,
+        },
+    };
+    (s.grow, s.shrink, s.basis) = (numbers.first().copied().unwrap_or(1.0), numbers.get(1).copied().unwrap_or(1.0), size);
+    true
+}
+
+/// A number of `flex-grow` or `flex-shrink`: `calc(infinity)` is the largest one (CSS Values 4 §10.9: clamped to
+/// what the property takes), as Chromium's floats.
+pub fn flex_factor(value: &str) -> Option<f64> {
+    number(value).or_else(|| match value.to_ascii_lowercase().as_str() {
+        "calc(infinity)" => Some(f64::from(f32::MAX)),
+        "calc(-infinity)" | "calc(nan)" => Some(0.0),
+        _ => None,
+    })
 }
 
 /// One to four lengths in CSS's top, right, bottom, left order (calc() of a length and a percentage too).
@@ -388,6 +446,11 @@ pub fn gap(value: &str) -> Option<UiLength> {
     box_length(value, false)
 }
 
+/// The longest length there is and the least, Blink's `kMaxValueForCssLength` and `kMinValueForCssLength`: any past them is
+/// that one. (The core refuses a page with a box past 1e9 px: one `left: -99999999999px` lost it all.)
+pub(crate) const LONGEST: f64 = (i32::MAX / 64 - 2) as f64;
+const LEAST: f64 = (i32::MIN / 64 + 2) as f64;
+
 pub fn length(value: &str, allow_auto: bool) -> Option<UiLength> {
     if value == "auto" {
         return allow_auto.then_some(UiLength::Auto);
@@ -397,7 +460,7 @@ pub fn length(value: &str, allow_auto: bool) -> Option<UiLength> {
             return Some(UiLength::Percent(percent));
         }
     }
-    px(value).map(UiLength::Points)
+    px(value).map(|px| UiLength::Points(px.clamp(LEAST, LONGEST)))
 }
 
 /// A length of a box's size, its limits, the flex basis, a gap, padding, a margin or an inset: a length, a percentage,
@@ -428,12 +491,105 @@ pub fn calc_length(value: &str) -> Option<UiLength> {
     if ![px, percent, v.least.map_or(0.0, bound), v.most.map_or(0.0, bound)].iter().all(|n| n.is_finite()) {
         return None;
     }
+    let px = px.clamp(LEAST as f32, LONGEST as f32);
+    let bound = |b: f64| bound(b).clamp(LEAST as f32, LONGEST as f32);
+    // (A percentage of 0 is one still: the core knows it by a part that is not 0.)
+    let percent = if percent == 0.0 && v.is_of_percentage() { NO_PERCENT } else { percent };
     match (v.least, v.most) {
         (None, None) => Some(UiLength::Calc(px, percent)),
         (None, Some(most)) => Some(UiLength::Min(px + 0.0, percent, bound(most))),
         (Some(least), None) => Some(UiLength::Max(px + 0.0, percent, bound(least))),
         (Some(least), Some(most)) => (px == 0.0).then(|| UiLength::Clamp(bound(least), percent, bound(most))),
     }
+}
+
+/// The percentage of a `calc()` whose percentages come to 0 (`calc(40px + 0%)`): too small to count.
+pub const NO_PERCENT: f32 = f32::MIN_POSITIVE;
+
+/// `calc-size()` (CSS Values 5 §10.4) with its units in pixels: of a length, that calculation; of a size keyword, the
+/// core's `LF_UI_LENGTH_SIZE` (document ABI 52). None for what it does not hold (a function of `size` but one min() or
+/// max() around it all), and for `auto` where it is not `allowed`.
+pub fn calc_size(value: &str, allowed: bool) -> Option<UiLength> {
+    // (Each basis nested in another is written where the outer calculation says `size`, which may be several times:
+    // `with_size` bounds what that makes.)
+    const MAX_NESTED: usize = 8;
+    let split = |value: &str| -> Option<(String, String)> {
+        let inner = value.strip_prefix("calc-size(")?.strip_suffix(')')?;
+        let parts = crate::selector::split_top_level(inner, b',');
+        let [basis, calculation] = parts.as_slice() else { return None };
+        Some((basis.trim().to_string(), calculation.trim().to_string()))
+    };
+    let (mut basis, mut calculation) = split(value)?;
+    for _ in 0..MAX_NESTED {
+        if !basis.starts_with("calc-size(") {
+            break;
+        }
+        let (inner, of) = split(&basis)?;
+        calculation = with_size(&calculation, &format!("({of})"))?;
+        basis = inner;
+    }
+    let keyword = match basis.as_str() {
+        "auto" if allowed => 0,
+        "min-content" | "-webkit-min-content" => 1,
+        "max-content" | "-webkit-max-content" => 2,
+        "fit-content" | "-webkit-fit-content" => 3,
+        "stretch" | "-webkit-fill-available" => 4,
+        "any" => return calc_length(&format!("calc({})", with_size(&calculation, "0px")?)),
+        _ => {
+            let length = box_length(&basis, false).map(|_| format!("({basis})"))?;
+            return calc_length(&format!("calc({})", with_size(&calculation, &length)?));
+        }
+    };
+    // `size * times + px + percent`, read from its values at two sizes: a sum and products of them are nothing else.
+    let linear = |of: &str| -> Option<[f64; 3]> {
+        const FAR: f64 = 1024.0;
+        let at = |size: &str| pixels_and_percent(&format!("calc({})", with_size(of, size)?));
+        let functions = of.match_indices('(').any(|(i, _)| of[..i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '-') && !of[..i].ends_with("calc"));
+        let ((px, percent), (far, _)) = (at("0px").filter(|_| !functions)?, at("1024px")?);
+        Some([(far - px) / FAR, px, percent])
+    };
+    let bound = ["min(", "max("].iter().position(|f| calculation.starts_with(f)).map(|i| (i as u32 + 1, &calculation[4..]));
+    let (bound, [times, px, percent]) = match bound {
+        None => (0, linear(&calculation)?),
+        Some((bound, inner)) => {
+            let parts = crate::selector::split_top_level(inner.strip_suffix(')')?, b',');
+            let [a, b] = parts.as_slice() else { return None };
+            let (mut a, mut b) = (linear(a.trim())?, linear(b.trim())?);
+            if a[0] == 0.0 {
+                std::mem::swap(&mut a, &mut b);
+            }
+            if b[0] != 0.0 || a[2] != 0.0 || b[2] != 0.0 {
+                return None;
+            }
+            (bound, [a[0], a[1], b[1]])
+        }
+    };
+    let parts = [times as f32, px as f32, percent as f32].map(|n| n + 0.0);
+    parts.iter().all(|n| n.is_finite()).then(|| UiLength::CalcSize(keyword, bound, parts[0], parts[1], parts[2]))
+}
+
+/// The longest calculation of a `calc-size()` with its `size` written out.
+const MAX_CALCULATION: usize = 16 * 1024;
+
+/// A `calc-size()`'s calculation, `with` in place of its `size`; None when that is longer than `MAX_CALCULATION`.
+fn with_size(calculation: &str, with: &str) -> Option<String> {
+    let b = calculation.as_bytes();
+    let word = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'('));
+    let mut out = String::with_capacity(calculation.len().min(MAX_CALCULATION));
+    let mut copied = 0;
+    for (i, _) in calculation.match_indices("size") {
+        if (i > 0 && b[i - 1] != b'(' && word(i - 1)) || word(i + 4) {
+            continue;
+        }
+        if out.len() + (i - copied) + with.len() > MAX_CALCULATION {
+            return None;
+        }
+        out.push_str(&calculation[copied..i]);
+        out.push_str(with);
+        copied = i + 4;
+    }
+    out.push_str(&calculation[copied..]);
+    (out.len() <= MAX_CALCULATION).then_some(out)
 }
 
 /// The pixels and the percentage of a math function of both that no length bounds (`calc(-50% + 320px)`), for a
@@ -475,7 +631,12 @@ pub fn px(value: &str) -> Option<f64> {
     if matches!(value, "0" | "-0" | "+0") {
         return Some(0.0);
     }
-    number(value.strip_suffix("px")?)
+    match value.strip_suffix("px") {
+        Some(n) => number(n),
+        // (A length of 0 needs no unit, however it is written: `0.0`.)
+        None if value.starts_with(['0', '.', '-', '+']) => number(value).filter(|&n| n == 0.0).map(|_| 0.0),
+        None => None,
+    }
 }
 
 /// `double.TryParse(…, Float, Invariant)` and finite.
@@ -692,6 +853,17 @@ fn closing_parenthesis(b: &[u8], open: usize) -> usize {
 
 /// Evaluates the math functions of `value` that reduce to one pixel or percentage value.
 pub fn resolve_math(value: &str) -> String {
+    reduce_math(value, false)
+}
+
+/// `resolve_math` for a box's size, its limits, an inset, a margin, padding, a gap or a flex basis: a sum whose percentage
+/// comes to none (`calc(40px + 0%)`) is a percentage's all the same, for what is `auto` where that has nothing to be of
+/// (Blink's `PixelsAndPercent::has_explicit_percent`).
+pub fn resolve_box_math(value: &str) -> String {
+    reduce_math(value, true)
+}
+
+fn reduce_math(value: &str, of_box: bool) -> String {
     if !value.contains('(') {
         return value.to_string();
     }
@@ -710,7 +882,12 @@ pub fn resolve_math(value: &str) -> String {
         }
         let expression = &value[at..end + 1];
         let evaluated = MathParser { text: expression, i: 0, depth: 0 }.parse();
-        match evaluated.and_then(|e| e.to_css()) {
+        let evaluated = evaluated.and_then(|e| match e.px {
+            _ if !of_box || !e.is_of_percentage() || e.percent != 0.0 || e.is_bounded() => e.to_css(),
+            0.0 => Some("0%".into()),
+            _ => None,
+        });
+        match evaluated {
             Some(css) => result.push_str(&css),
             None => result.push_str(expression),
         }
@@ -760,6 +937,11 @@ enum MathKind {
 impl MathValue {
     fn is_number(&self) -> bool {
         self.has_number && !self.angle && self.px == 0.0 && self.percent == 0.0
+    }
+
+    /// Made from a percentage, though it may come to 0.
+    fn is_of_percentage(&self) -> bool {
+        self.operation || self.percentage
     }
 
     /// Kept from some pixels by a min(), max() or clamp() of a percentage.
@@ -1035,8 +1217,7 @@ impl MathParser<'_> {
         // CSS Values 4 §10.7.1's constants, whole words: e, pi, infinity, -infinity, NaN (case-insensitive).
         let rest = &self.text[self.i..];
         for (word, value) in [("-infinity", f64::NEG_INFINITY), ("infinity", f64::INFINITY), ("pi", std::f64::consts::PI), ("e", std::f64::consts::E), ("nan", f64::NAN)] {
-            if rest.len() >= word.len()
-                && rest[..word.len()].eq_ignore_ascii_case(word)
+            if rest.get(..word.len()).is_some_and(|start| start.eq_ignore_ascii_case(word))
                 && !rest[word.len()..].chars().next().is_some_and(|c| is_word_char(c) || c == '-' || c == '(')
             {
                 self.i += word.len();
@@ -1263,8 +1444,8 @@ pub fn words(value: &str) -> Vec<&str> {
     words
 }
 
-const UNIT_NUMBER_UNITS: &[&str] =
-    &["em", "rem", "ex", "ch", "lh", "vw", "vh", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "in", "cm", "mm", "q", "pt", "pc", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "vi", "vb", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax"];
+pub(crate) const UNIT_NUMBER_UNITS: &[&str] =
+    &["em", "rem", "ex", "ch", "lh", "cap", "ic", "rex", "rch", "rlh", "rcap", "ric", "vw", "vh", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "in", "cm", "mm", "q", "pt", "pc", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "vi", "vb", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax"];
 
 /// `(?<![\w#.-])(?<n>number)(?<u>em|rem|…|pc)(?![\w%-])` replaced left to right by `f(number, unit)` (None keeps it).
 pub fn replace_unit_numbers(value: &str, f: &mut dyn FnMut(&str, &str) -> Option<String>) -> String {
@@ -1301,7 +1482,8 @@ fn replace_numbers_in(value: &str, units: &[&'static str], f: &mut dyn FnMut(&st
     let mut copied = 0;
     let mut i = 0;
     while i < b.len() {
-        if !value.is_char_boundary(i) {
+        // (Where a number may start: never inside a character.)
+        if !matches!(b[i], b'0'..=b'9' | b'+' | b'-' | b'.') {
             i += 1;
             continue;
         }
@@ -1431,7 +1613,7 @@ fn font_size_end(value: &str, i: usize) -> Option<usize> {
     if let Some(end) = scan_number(b, j, false).filter(|_| j >= b.len() || b[j] != b'-') {
         for unit in [
             "px", "em", "rem", "%", "pt", "pc", "in", "cm", "mm", "q", "vw", "vh", "vmin", "vmax", "vi", "vb", "svw", "svh", "lvw", "lvh",
-            "dvw", "dvh", "ex", "ch", "lh", "rlh", "cap", "ic", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax",
+            "dvw", "dvh", "ex", "ch", "lh", "rlh", "cap", "ic", "rex", "rch", "rcap", "ric", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax",
         ] {
             if value[end..].starts_with(unit) {
                 return Some(end + unit.len());
@@ -1473,6 +1655,17 @@ mod tests {
         assert_eq!(resolve_math("calc(10px + 2 * 5px) auto min(50%, 20%)"), "20px auto 20%");
         assert_eq!(resolve_math("clamp(1px, 5px, 3px)"), "3px");
         assert_eq!(resolve_math("calc(1px + 10%)"), "calc(1px + 10%)");
+        // Percentages that come to 0: pixels, but for what a percentage of nothing makes `auto`.
+        for (value, plain, of_box) in [
+            ("calc(40px + 10% - 20% / 2)", "40px", "calc(40px + 10% - 20% / 2)"),
+            ("calc(0px + 0%)", "0px", "0%"),
+            ("calc(1px + 2px)", "3px", "3px"),
+            ("calc(50%)", "50%", "50%"),
+        ] {
+            assert_eq!((resolve_math(value), resolve_box_math(value)), (plain.to_string(), of_box.to_string()), "{value}");
+        }
+        assert_eq!(calc_length("calc(40px + 0%)"), Some(UiLength::Calc(40.0, NO_PERCENT)));
+        assert_eq!(calc_length("calc(40px)"), Some(UiLength::Calc(40.0, 0.0)));
         let f = font_shorthand("italic bold 12px/1.5 \"Helvetica Neue\", Arial").unwrap();
         assert_eq!((f.pre, f.size, f.line_height, f.family), ("italic bold ", "12px", Some("1.5"), "\"Helvetica Neue\", Arial"));
         let mut seen = Vec::new();
@@ -1487,6 +1680,15 @@ mod tests {
         assert_eq!(text_of(" a  b \n  c ", "pre-line", true), " a b\nc ");
         assert_eq!(text_of("  ", "pre-line", true), " ");
         assert_eq!(text_of(" \n ", "pre-line", true), "\n");
+    }
+
+    #[test]
+    fn a_length_is_no_longer_than_blink_s() {
+        assert_eq!(length("-99999999999px", false), Some(UiLength::Points(-33554430.0)));
+        assert_eq!(length("12345674890px", false), Some(UiLength::Points(33554429.0)));
+        assert_eq!(length("33554429px", false), Some(UiLength::Points(33554429.0)));
+        assert_eq!(box_length("calc(100% - 9999999999px)", false), Some(UiLength::Calc(LEAST as f32, 100.0)));
+        assert_eq!(box_length("min(50%, 9999999999px)", false), Some(UiLength::Min(0.0, 50.0, LONGEST as f32)));
     }
 
     #[test]
@@ -1515,6 +1717,11 @@ mod tests {
         assert_eq!(resolve_math("calc(1px + 1deg)"), "calc(1px + 1deg)");
         assert_eq!(resolve_math("round(calc(1px + 10%))"), "round(calc(1px + 10%))");
         assert_eq!(resolve_math("calc(infinity * 1px)"), "calc(infinity * 1px)");
+        // A word of another script is no constant, wherever its characters end.
+        for word in ["é", "né", "ïnfinity", "infinit画", "-画", "画像"] {
+            let written = format!("calc(1px * {word})");
+            assert_eq!(resolve_math(&written), written);
+        }
         assert_eq!(resolve_math("mod(5px, 0px)"), "mod(5px, 0px)");
         // Only functions: words that end with a function's name are not one.
         assert_eq!(resolve_math("my-sqrt(4) xsin(1)"), "my-sqrt(4) xsin(1)");

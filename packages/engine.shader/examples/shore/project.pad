@@ -1,4 +1,5 @@
-// The library named `engine` is the game's own copy of FrogEngine: put it, or a link to it, at this path.
+// The library named `engine` is the game's own copy of FrogEngine: put it at this path (a link that leaves the project is
+// refused), then `frog install --allow-capability ffi`: engine.shader calls it.
 project shore {
     include std
     startup = "main.flet"

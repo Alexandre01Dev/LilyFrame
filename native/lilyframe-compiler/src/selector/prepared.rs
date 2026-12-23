@@ -263,7 +263,7 @@ impl<'a> Reader<'a> {
                     let op = (!op.is_empty()).then(|| op.to_owned());
                     Simple::Attribute(Box::new(AttributeSelector { name, op, value, ignore_case }))
                 }
-                PSEUDO => Simple::Pseudo(Box::new(self.pseudo(depth)?)),
+                PSEUDO => Simple::Pseudo(self.pseudo(depth)?.into()),
                 _ => return None,
             });
         }
@@ -290,7 +290,7 @@ impl<'a> Reader<'a> {
             _ => return None,
         }
         let selectors = if nested { Some(self.list(depth + 1, name)?) } else { None };
-        Some(PseudoClass { name: name.to_owned(), selectors, nth, argument: argument.to_owned() })
+        Some(PseudoClass::new(name.to_owned(), selectors, nth, argument.to_owned()))
     }
 }
 
@@ -382,7 +382,7 @@ mod tests {
         }
         let mut list = parse(":not(.x)", false).unwrap();
         let Simple::Pseudo(p) = &mut list.selectors[0].compounds[0].parts[0] else { panic!() };
-        p.selectors = None;
+        std::sync::Arc::make_mut(p).selectors = None;
         assert!(decode(&encode(&Ok(list))).is_none());
     }
 

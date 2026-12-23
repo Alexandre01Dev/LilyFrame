@@ -111,6 +111,11 @@ impl UiMarginTrim {
     pub const Block: Self = Self(Self::BlockStart.0 | Self::BlockEnd.0);
     pub const Inline: Self = Self(Self::InlineStart.0 | Self::InlineEnd.0);
     pub const Fills: Self = Self(16);
+    /// Additive in document ABI 52: a block through which percentage heights go up.
+    pub const Passes: Self = Self(32);
+    pub const WholeHeight: Self = Self(64);
+    /// Additive in document ABI 52: an editing host, a line high with nothing in it.
+    pub const LineIfEmpty: Self = Self(128);
 }
 impl core::ops::BitOr for UiMarginTrim { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
 impl core::ops::BitOrAssign for UiMarginTrim { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }
@@ -192,6 +197,7 @@ impl UiJustify {
     pub const Baseline: Self = Self(6);
     pub const LastBaseline: Self = Self(7);
     pub const Safe: Self = Self(0x100);
+    pub const Unsafe: Self = Self(0x200);
 }
 
 #[repr(transparent)]
@@ -212,6 +218,7 @@ impl UiFlexWrap {
     pub const Wrap: Self = Self(1);
     pub const WrapReverse: Self = Self(2);
     pub const Balance: Self = Self(3);
+    pub const BalanceReverse: Self = Self(4);
 }
 
 #[repr(transparent)]
@@ -243,6 +250,7 @@ impl UiAlign {
     pub const Normal: Self = Self(6);
     pub const LastBaseline: Self = Self(7);
     pub const Safe: Self = Self(0x100);
+    pub const Unsafe: Self = Self(0x200);
 }
 
 #[repr(transparent)]
@@ -278,6 +286,12 @@ impl UiContain {
     pub const InlineSize: Self = Self(1);
     pub const BlockSize: Self = Self(2);
     pub const Size: Self = Self(3);
+    pub const HoldsAbsolutes: Self = Self(4);
+    pub const HoldsFixed: Self = Self(8);
+    pub const NoBaseline: Self = Self(16);
+    pub const RubyColumn: Self = Self(32);
+    pub const FirstLine: Self = Self(64);
+    pub const Spaced: Self = Self(128);
     pub const Compressible: Self = Self(256);
     pub const Anonymous: Self = Self(512);
 }
@@ -318,6 +332,10 @@ impl UiTextFlags {
     pub const UnicodeBidiBidiOverride: Self = Self(3 << 4);
     pub const UnicodeBidiIsolateOverride: Self = Self(4 << 4);
     pub const UnicodeBidiPlaintext: Self = Self(5 << 4);
+    pub const UnicodeBidiPlaintextAligned: Self = Self(6 << 4);
+    /// Additive in document ABI 52: a box that gives its lines nothing of its own font where they hold none of its text.
+    pub const Hollow: Self = Self(1 << 8);
+    pub const CombineUpright: Self = Self(1 << 18);
     pub const WrapBalance: Self = Self(1 << 19);
     pub const WrapPretty: Self = Self(2 << 19);
 }
@@ -342,6 +360,9 @@ impl UiBaselineFlags {
     pub const EdgeMargin: Self = Self(0);
     pub const EdgeBorder: Self = Self(2);
     pub const EdgeContent: Self = Self(4);
+    pub const SourceAuto: Self = Self(0);
+    pub const SourceFirst: Self = Self(8);
+    pub const SourceLast: Self = Self(16);
 }
 
 #[repr(transparent)]
@@ -534,6 +555,7 @@ impl UiLengthUnit {
     pub const Min: Self = Self(8);
     pub const Max: Self = Self(9);
     pub const Clamp: Self = Self(10);
+    pub const Size: Self = Self(11);
 }
 
 /// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 45: 976 bytes).

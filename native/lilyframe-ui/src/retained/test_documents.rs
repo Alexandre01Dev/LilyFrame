@@ -13,6 +13,7 @@ pub(crate) fn font() -> Arc<Font> {
     let glyphs: Vec<(u32, f64)> = (32u32..127).map(|c| (c, 8.0)).collect();
     let metrics = FontMetrics {
         x_height: 0.0,
+        cap_height: 0.0,
         pixel_size: 16.0,
         ascent: 12.0,
         descent: -4.0,
@@ -65,6 +66,8 @@ pub(crate) fn words(text: &mut String, string: &str) -> Style {
             style: TextStyle {
                 orientation: crate::text::TextOrientation::Mixed,
                 combine_upright: false,
+                autospace: false,
+                hollow: false,
                 font_size: 16.0,
                 line_height: crate::text::LineHeight::Normal,
                 letter_spacing: 0.0,
@@ -76,6 +79,7 @@ pub(crate) fn words(text: &mut String, string: &str) -> Style {
                 white_space: crate::text::WhiteSpace::Normal,
                 align: crate::text::TextAlign::Start,
                 align_last: Default::default(),
+                justify: Default::default(),
             },
             start,
             length: string.len() as u32,

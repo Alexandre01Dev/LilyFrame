@@ -24,7 +24,7 @@ int lilyjs_past_budget(JSContext *ctx);
 
 #define LINK(name) uint32_t lfdom_##name(DomWorld *w, uint32_t id);
 LINK(parent) LINK(first) LINK(last) LINK(prev) LINK(next) LINK(owner) LINK(kind) LINK(ns) LINK(root) LINK(index)
-LINK(child_count) LINK(template_content) LINK(quirks) LINK(name_key)
+LINK(child_count) LINK(template_content) LINK(quirks) LINK(inert) LINK(inert_of) LINK(brings) LINK(name_key)
 #undef LINK
 uint32_t lfdom_main(DomWorld *w);
 uint32_t lfdom_contains(DomWorld *w, uint32_t a, uint32_t b);
@@ -50,7 +50,7 @@ uint32_t lfdom_create_doctype(DomWorld *w, uint32_t doc, const char *name, size_
 void lfdom_insert(DomWorld *w, uint32_t parent, uint32_t node, uint32_t before);
 void lfdom_remove(DomWorld *w, uint32_t node);
 uint32_t lfdom_clone(DomWorld *w, uint32_t id, uint32_t deep, uint32_t owner);
-void lfdom_adopt(DomWorld *w, uint32_t id, uint32_t doc);
+uint32_t lfdom_adopt(DomWorld *w, uint32_t id, uint32_t doc);
 uint32_t lfdom_parse_fragment(DomWorld *w, uint32_t context, uint32_t owner, const char *html, size_t n, uint32_t no_scripting);
 uint32_t lfdom_parse_document(DomWorld *w, uint32_t doc, const char *html, size_t n, uint32_t no_scripting);
 uint32_t lfdom_stream_open(DomWorld *w, uint32_t context, uint32_t parent, uint32_t reference, uint32_t no_scripting, uint32_t run_scripts, uint32_t shadow_roots);
@@ -148,7 +148,8 @@ static void sfree(JSContext *ctx, str *s)
 
 #define LINKFN(name) FN(name) { (void)this_val; return JS_NewUint32(ctx, lfdom_##name(W, u(ctx, argc, argv, 0))); }
 LINKFN(parent) LINKFN(first) LINKFN(last) LINKFN(prev) LINKFN(next) LINKFN(owner) LINKFN(kind) LINKFN(ns) LINKFN(root)
-LINKFN(index) LINKFN(child_count) LINKFN(template_content) LINKFN(quirks) LINKFN(name_key)
+LINKFN(index) LINKFN(child_count) LINKFN(template_content) LINKFN(quirks) LINKFN(inert) LINKFN(inert_of) LINKFN(brings)
+LINKFN(name_key)
 
 FN(main) { (void)this_val; (void)argc; (void)argv; return JS_NewUint32(ctx, lfdom_main(W)); }
 FN(contains) { (void)this_val; return JS_NewBool(ctx, lfdom_contains(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
@@ -375,7 +376,7 @@ FN(clone)
     STOPPED_AT_BUDGET();
     return JS_NewUint32(ctx, copy);
 }
-FN(adopt) { (void)this_val; lfdom_adopt(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1)); return JS_UNDEFINED; }
+FN(adopt) { (void)this_val; return JS_NewUint32(ctx, lfdom_adopt(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
 
 FN(parse_fragment)
 {
@@ -1334,6 +1335,9 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("childCount", 1, js_child_count),
     JS_CFUNC_DEF("templateContent", 1, js_template_content),
     JS_CFUNC_DEF("quirks", 1, js_quirks),
+    JS_CFUNC_DEF("inert", 1, js_inert),
+    JS_CFUNC_DEF("inertOf", 1, js_inert_of),
+    JS_CFUNC_DEF("brings", 1, js_brings),
     JS_CFUNC_DEF("nameKey", 1, js_name_key),
     JS_CFUNC_DEF("main", 0, js_main),
     JS_CFUNC_DEF("contains", 2, js_contains),

@@ -118,6 +118,7 @@
       const c = controls.size ? controls.get(id) : undefined;
       if (!c) return;
       if (c.dirty) hostProperty(id, 'value', c.value);
+      else if (c.kept !== undefined && isSlider(id)) hostProperty(id, 'value', c.kept);
       if (c.checkedDirty) hostProperty(id, 'checked', !!c.checked);
       if (c.selectedDirty) hostProperty(id, 'selected', !!c.selected);
       if (c.indeterminate) hostProperty(id, 'indeterminate', true);
@@ -132,25 +133,18 @@
   let canvasesShown = !realmParent;
   let canvasBytes = true;
   function flushCanvases() {
-    if (!canvasesShown) { takeCanvases(); return; }
-    for (const { element, px, w, h: height } of takeCanvases()) {
-      const id = idOf(element);
-      const h = id ? N.hostId(id) : Number.NaN;
-      if (numberIsNaN(h) || !px || !w || !height || inDocument(id) !== mainDocument) continue;
-      if (canvasBytes) {
-        if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}\n`, px) === '1') continue;
-        canvasBytes = false;
-      }
-      let b64;
-      if (nativeBase64) {
-        b64 = nativeBase64(px);
-      } else {
-        let s = '';
-        for (let i = 0; i < px.length; i += 0x8000) s += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
-        b64 = btoaImpl(s);
-      }
-      if (hostCall('canvas', `${h} ${w} ${height} ${b64}`) === undefined) { canvasesShown = false; return; }
+    takeCanvases(canvasesShown ? showCanvas : null);
+  }
+  function showCanvas(element, px, w, height) {
+    const id = idOf(element);
+    const h = id ? N.hostId(id) : Number.NaN;
+    if (!canvasesShown || numberIsNaN(h) || !px || !w || !height || inDocument(id) !== mainDocument) return;
+    if (canvasBytes) {
+      if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}\n`, px) === '1') return;
+      canvasBytes = false;
     }
+    const b64 = nativeBase64 ? nativeBase64(px) : btoaImpl(binaryOfView(px));
+    if (hostCall('canvas', `${h} ${w} ${height} ${b64}`) === undefined) canvasesShown = false;
   }
   // A question about the layout after the page changed: the changes given to the host now, which lays the page out
   // before it answers (a forced reflow). A host that does not do that (no answer) keeps them for the end of the call.
@@ -1113,6 +1107,7 @@
       }
       resolvedModules.set(key, name);
     }
+    if (withCookies.size && withCookies.has(base)) withCookies.add(name);
     return name;
   }
   // Most of a module graph, exactly and without a URL parsed: a relative specifier of plain characters (nothing to
@@ -1190,10 +1185,17 @@
       return href === src ? null : href;
     } catch { return null; }
   }
+  // What the host is asked for a module with, in a page from the web and its documents of no address: its own words
+  // (`module`, `script.load`), for its page reads what a module exports, another origin's only as CORS lets it: without
+  // the user's cookies there (`module+`: with them), but for a script whose element says crossorigin="use-credentials",
+  // and for what it imports (`withCookies`, by their names).
+  const withCookies = new Set();
+  const asksCookies = (id) => (N.getAttr(id, 'crossorigin') || '').toLowerCase() === 'use-credentials';
+  const asModule = (name, cookies) => (shared.network ? (cookies ? 'module+\n' : 'module\n') + name : name);
   const moduleSources = (url) => {
     // (A blob: module is the page's own bytes, a data: one its URL's: VS Code's import map of its style sheets gives
     // each one a blob: module that adds its <link>.)
-    let code = /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', url.startsWith('/') ? url : sitePath(url));
+    let code = /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', asModule(url.startsWith('/') ? url : sitePath(url), withCookies.has(url)));
     // (A module of a page of an Electron app's own scheme is named by its path too, which the host reads as one of this
     // disk: its address is what it is asked for then, as a script element's.)
     if ((code === undefined || code === null) && url.startsWith('/') && !/^(https?|file):/i.test(currentURL())) {
@@ -1208,27 +1210,32 @@
   // Before, each was fetched when it was loaded, one after the other: Claude's sign-in page spent 7 s of a white window
   // on its 174 modules, and its challenge's frame (on the same thread) stood still while 137 more came. Names as
   // moduleSources is given them (a site path, or a URL). Nothing for a page of this disk or of an app's own scheme.
-  function scriptsAhead(names) {
+  function scriptsAhead(names, module, cookies) {
     if (!/^https?:/i.test(currentURL())) return;
     const srcs = [];
     for (const name of names) {
       if (typeof name !== 'string' || name === '' || /^(blob|data):/i.test(name)) continue;
-      srcs.push(name.startsWith('/') ? name : sitePath(name));
+      const path = name.startsWith('/') ? name : sitePath(name);
+      srcs.push(module ? asModule(path, cookies || withCookies.has(name)) : path);
     }
     if (srcs.length) try { hostCall('script.ahead', srcs); } catch { /* a host without it */ }
   }
   // An element's script asked ahead: a `<link rel=modulepreload>` (or `rel=preload as=script`), a `<script src>` the
   // parser runs later (a module, a deferred or async one). Its address as the document's base URL reads it.
   function elementAhead(id) {
-    let href = null;
+    let href = null, module = false;
     if (isHtml(id, 'link')) {
       const rel = (N.getAttr(id, 'rel') || '').toLowerCase().split(/\s+/);
       if (rel.includes('modulepreload') || (rel.includes('preload') && (N.getAttr(id, 'as') || '').trim().toLowerCase() === 'script')) href = N.getAttr(id, 'href');
-    } else if (isHtml(id, 'script')) href = N.getAttr(id, 'src');
+      module = rel.includes('modulepreload');
+    } else if (isHtml(id, 'script')) {
+      href = N.getAttr(id, 'src');
+      module = scriptKind(id) === 'module';
+    }
     if (href === null || href.trim() === '' || inDocument(id) !== mainDocument) return;
     let url;
     try { url = new URL(href.trim(), documentBaseURL(mainDocument)).href; } catch { return; }
-    scriptsAhead([url]);
+    scriptsAhead([url], module, asksCookies(id));
   }
   // An icon a script gave the loaded document (a page counting its messages on its icon): said anew.
   function iconMoved(id) {
@@ -1237,7 +1244,7 @@
   function runScriptElement(id, module, errorNow) {
     const previous = currentScript;
     currentScript = module || shadowRoots.has(N.root(id)) ? null : wrap(id);
-    let code, name;
+    let code, name, asked;
     const src = N.getAttr(id, 'src');
     if (src !== null) {
       name = src;
@@ -1246,11 +1253,11 @@
         code = r ? new TextDecoderImpl().decode(r.bytes) : null;
       } else {
         // (A page from the web's by its address; as written, it is one of the folder the page is kept in.)
-        const first = networkPage ? comingName(src) : src;
-        code = hostCall('script.load', first);
+        const first = module && shared.network ? asModule(comingName(src), asksCookies(id)) : networkPage ? comingName(src) : src;
+        code = hostCall('script.load', asked = first);
         const address = code === undefined || code === null ? scriptAddress(src) : null;
-        const again = address === null ? null : networkPage ? src : sitePath(address);
-        if (again !== null && again !== first) code = hostCall('script.load', again);
+        const again = address === null || (module && shared.network) ? null : networkPage ? src : sitePath(address);
+        if (again !== null && again !== first) code = hostCall('script.load', asked = again);
       }
       if (code === undefined || code === null) {
         hostCall('console', ['error', `Failed to load the script ${src}.`]);
@@ -1269,8 +1276,10 @@
       const address = scriptAddress(src);
       if (address !== null) name = moduleName(address);
     }
+    if (shared.network && asksCookies(id)) withCookies.add(name);
     try {
-      const evaluation = evalScript(code, name, module);
+      // (`asked`: whose answer it is, whatever `src` the page gave it.)
+      const evaluation = evalScript(code, name, module, asked);
       // A module evaluates to a promise: its rejection is the module script's error.
       if (module && evaluation && typeof evaluation.then === 'function') evaluation.then(undefined, reportException);
     } catch (e) { reportException(e); }
@@ -1280,13 +1289,14 @@
   // The scripts with a src a page from the web inserted, their files on their way (`script.coming`): each runs in a task
   // of its own once its file is there, the page going on meanwhile, as in a browser; those the page made not `async`
   // in the order they were inserted. (Elsewhere a file is read at once: the script runs in the next task.)
+  const askedName = (id, src, module) => (module ? asModule(comingName(src), asksCookies(id)) : comingName(src));
   const comingName = (src) => (src = src.trim(), src.startsWith('/') || /^https?:/i.test(src) ? src : sitePath(scriptAddress(src) || src));
   function runInsertedScript(id, module) {
     const run = () => { if (runScriptElement(id, module)) fireEvent(wrap(id), new Event('load')); };
     const ordered = wrap(id).async === false;
     const src = N.getAttr(id, 'src').trim();
     if (/^https?:/i.test(currentURL()) && src !== '' && !/^(blob|data):/i.test(src)) {
-      const name = comingName(src);
+      const name = askedName(id, src, module);
       const coming = hostJson('script.coming', [name]);
       if ((coming && coming[0]) || (ordered && comingScripts.some((s) => s.ordered))) {
         comingScripts.push({ name, ordered, run });
@@ -1340,7 +1350,11 @@
       previous(e, local, ns, old, value);
       handlerAttributeChanged(e, local, ns, value);
       if (ns === null && local === 'src' && isHtml(e, 'script') && old === null && !alreadyStarted.has(e) && !parserInserted.has(e) && isConnected(e)) connectedSteps(e);
-      if (ns === null && local === 'value' && isHtml(e, 'input')) hostProperty(e, 'value', inputValue(e));
+      if (ns === null && local === 'value' && isHtml(e, 'input')) {
+        if (controls.get(e)?.kept !== undefined) controls.get(e).kept = undefined;
+        hostProperty(e, 'value', inputValue(e));
+      }
+      if (ns === null && (local === 'min' || local === 'max' || local === 'step') && isSlider(e)) sliderChanged(e, local, old);
     };
   }
   // A link the page's source holds, once it is in its place; and the events of those, which the window's own `load` waits
@@ -1382,16 +1396,30 @@
       const answer = hostCall('resource.exists', sitePath(url.href));
       return answer !== '0' && answer !== 0 && answer !== false;
     };
+    // A sheet of the web a script added, still on its way: its event waits for it, as the window's `load` does, and the
+    // page goes on meanwhile.
+    const sheetComing = (id, href) => {
+      if (!readNow(id) || !/^https?:/i.test(currentURL())) return null;
+      let url;
+      try { url = new URL(href, documentBaseURL(mainDocument)).href; } catch { return null; }
+      const coming = /^https?:/.test(url) ? hostJson('script.coming', [url]) : null;
+      return coming && coming[0] ? url : null;
+    };
     const loadSheet = (id) => {
       const href = N.getAttr(id, 'href');
       if (href === null || href.trim() === '' || !sheetLink(id)) return;
       const n = (sheetRequests.get(id) || 0) + 1;
       sheetRequests.set(id, n);
-      queueTask(() => {
+      const come = () => {
         if (sheetRequests.get(id) !== n) return;
         sheetRequests.delete(id);
         if (sheetLink(id)) fireEvent(wrap(id), new Event(!readNow(id) || sheetExists(href) ? 'load' : 'error'));
-      });
+      };
+      const name = sheetComing(id, href);
+      if (name === null) return queueTask(come);
+      const holdsLoad = readyState !== 'complete';
+      if (holdsLoad) asyncComing++;
+      comingScripts.push({ name, ordered: false, run: () => { come(); if (holdsLoad && --asyncComing === 0 && loadWaits) readOn(); } });
     };
     const pageLinks = [];
     linkInserted = (id) => { if (sheetLink(id)) pageLinks.push(id); };
@@ -1608,10 +1636,10 @@
   }
   // The name of a script of the page whose file is on its way, null for one that is there: a page from the web is shown,
   // and goes on, while its files come. (An iframe's waits for its own: its page is told of its load as it starts.)
-  function scriptComing(id) {
+  function scriptComing(id, module = false) {
     const src = (N.getAttr(id, 'src') || '').trim();
     if (!networkPage || frameWorld || src === '' || /^(blob|data):/i.test(src)) return null;
-    const name = comingName(src), coming = hostJson('script.coming', [name]);
+    const name = askedName(id, src, module), coming = hostJson('script.coming', [name]);
     return coming && coming[0] ? name : null;
   }
   const namespaceOf = (id) => (N.ns(id) === 2 ? SVG_NS : N.ns(id) === 3 ? MATHML_NS : HTML_NS);
@@ -1934,6 +1962,102 @@
     if (idOf(doc) !== mainDocument || !pointerLockHeld()) return null;
     return retarget(wrap(pointerLock), doc);
   }
+  // ---- A slider (input type=range) moved by the user, as Blink's RangeInputType and SliderThumbElement do it: the
+  // default action of a press on its track, of the mouse's moves while its thumb is held, and of the keys. ----
+  const HALF_THUMB = 8;
+  let sliderHeld = 0;
+  let sliderCaptured = 0;
+  // Held, it has the pointer: the page is told at once when the press moved it, else before the next pointer event.
+  function captureSlider(m) {
+    if (!sliderHeld || sliderCaptured || !isConnected(sliderHeld)) return;
+    sliderCaptured = sliderHeld;
+    fireEvent(wrap(sliderHeld), pointerEvent('gotpointercapture', m, { bubbles: true, cancelable: false }));
+  }
+  function freeSlider(m) {
+    const id = sliderCaptured;
+    sliderHeld = sliderCaptured = 0;
+    if (id && isConnected(id)) fireEvent(wrap(id), pointerEvent('lostpointercapture', m, { bubbles: true, cancelable: false }));
+  }
+  // Where a point of the viewport is on it, as the host shows it: [its values go down the page (2: on lines turned to the
+  // left), they start at the right or the bottom, how far along its track from their start, across it from its middle,
+  // the track's length].
+  function sliderAt(id, x, y) {
+    const h = N.hostId(id);
+    if (numberIsNaN(h)) return null;
+    forceLayout();
+    const at = hostJson('slider', `${h},${x},${y}`);
+    return Array.isArray(at) && at.length === 5 ? at : null;
+  }
+  // Its value as the user sets it, and its input event; false when that is its value already.
+  function slide(id, value) {
+    const from = inputValue(id), to = String(value);
+    if (to === from) return false;
+    if (!slid || slid.id !== id) slid = { id, from };
+    setInputValue(id, to, false);
+    fireSimple(id, 'input', { bubbles: true, composed: true });
+    return true;
+  }
+  // Its thumb to the pointer; whether its value changed.
+  function slideToPointer() {
+    const id = sliderHeld;
+    if (!isConnected(id) || !isSlider(id) || isDisabledControl(id)) return false;
+    const at = sliderAt(id, input.x, input.y);
+    if (!at) return false;
+    const s = sliderOf(id), range = s.max - s.min, way = at[4] - 2 * HALF_THUMB;
+    const to = way > 0 ? Math.max(0, Math.min(way, at[2] - HALF_THUMB)) : 0;
+    let value = sliderValue(s, s.min + (way > 0 ? to / way : 0) * range);
+    // The nearest of its datalist's values, within 5 px.
+    const list = wrap(id).list;
+    if (list && range > 0) {
+      let near = null;
+      for (const o of list.options) {
+        const v = numberOf(o.value);
+        if (v === null || v < s.min || v > s.max || sliderValue(s, v) !== v) continue;
+        if (near === null || Math.abs(v - value) < Math.abs(near - value)) near = v;
+      }
+      if (near !== null && Math.abs((near - s.min) / range * way - to) <= 5) value = near;
+    }
+    return slide(id, value);
+  }
+  function pressSlider(id) {
+    if (!isSlider(id) || isDisabledControl(id)) return false;
+    const at = sliderAt(id, input.x, input.y);
+    if (!at) return false;
+    sliderHeld = id;
+    const s = sliderOf(id), way = Math.max(0, at[4] - 2 * HALF_THUMB);
+    const middle = HALF_THUMB + (s.max > s.min ? (+inputValue(id) - s.min) / (s.max - s.min) : 0) * way;
+    // (On its thumb, it waits for the pointer to move.)
+    return (Math.abs(at[2] - middle) > HALF_THUMB || Math.abs(at[3]) > HALF_THUMB) && slideToPointer();
+  }
+  // Let go: its change event, then the capture's end; the other way round when the page cancelled the mouseup.
+  function releaseSlider(m, ok) {
+    if (slid && !isConnected(slid.id)) slid = null;
+    if (ok && slid) commitSlid();
+    freeSlider(m);
+    if (slid) commitSlid();
+  }
+  // A key on it: true for one that moves sliders, whether or not it can move this one any further (it does not scroll the
+  // page then either). The arrows along its lines go with its values; across them, up is more, and right too but on lines
+  // turned to the left.
+  function slideKey(id, key) {
+    const s = sliderOf(id), range = s.max - s.min, step = s.step || range / 100, far = Math.max(range / 10, step);
+    const [down, back] = sliderAt(id, 0, 0) ?? [0, 0];
+    const value = +inputValue(id);
+    let to;
+    switch (key) {
+      case 'ArrowUp': to = down && !back ? value - step : value + step; break;
+      case 'ArrowDown': to = down && !back ? value + step : value - step; break;
+      case 'ArrowRight': to = (down ? down === 2 : back) ? value - step : value + step; break;
+      case 'ArrowLeft': to = (down ? down === 2 : back) ? value + step : value - step; break;
+      case 'PageUp': to = value + far; break;
+      case 'PageDown': to = value - far; break;
+      case 'Home': to = s.min; break;
+      case 'End': to = s.max; break;
+      default: return false;
+    }
+    if (slide(id, sliderValue(s, to)) && slid) commitSlid();
+    return true;
+  }
   const BUTTON_BITS = [1, 4, 2, 8, 16];
   function pointerInput(m) {
     const i = m.init || {};
@@ -1950,17 +2074,24 @@
     }
     const hit = m.target === undefined || m.target === null || m.target === 'none' ? 0 : pointerTarget(N.byHostId(+m.target));
     const under = isElementId(hit) ? hit : bodyId();
-    const captured = locked || (pointerCapture && isConnected(pointerCapture) ? pointerCapture : 0);
+    // A held slider disabled since lets go of the pointer, and of the focus.
+    if (sliderHeld && isConnected(sliderHeld) && isDisabledControl(sliderHeld)) {
+      if (focused === sliderHeld) focusElement(0);
+      releaseSlider(m, true);
+    }
+    const captured = locked || (pointerCapture && isConnected(pointerCapture) ? pointerCapture : 0) || (sliderHeld && isConnected(sliderHeld) ? sliderHeld : 0);
     const target = captured || under;
     if (!target) return '';
     const button = i.button | 0;
     switch (m.type) {
       case 'move': {
         if (!captured) hoverTo(under, m);
+        captureSlider(m);
         const ev = pointerEvent('pointermove', m);
         coalescedMoves.set(ev, pointerEvent('pointermove', m));
         const ok = fireEvent(wrap(target), ev);
-        if (ok && !input.suppressMouse) fireEvent(wrap(target), mouseEvent('mousemove', m));
+        // (Cancelled, it keeps no mousemove from the page: only a pointerdown does.)
+        if (!input.suppressMouse && fireEvent(wrap(target), mouseEvent('mousemove', m)) && sliderHeld) slideToPointer();
         if (input.buttons & 1) dragEditing();
         captureEvents(m);
         return ok ? '' : 'prevented';
@@ -1977,13 +2108,17 @@
         const okPointer = fireEvent(wrap(target), pointerEvent('pointerdown', m, { button }));
         // A cancelled pointerdown keeps the mouse events (not click) from the page until the button goes up.
         input.suppressMouse = !okPointer;
-        const ok = okPointer && fireEvent(wrap(target), mouseEvent('mousedown', m, { button, detail: input.clicks }));
+        // (A disabled control hears no mousedown, mouseup nor click, but the moves.)
+        const ok = okPointer && (isDisabledControl(target) || fireEvent(wrap(target), mouseEvent('mousedown', m, { button, detail: input.clicks })));
         let editing = false;
-        if (ok && button === 0) {
+        if (ok) {
+          // (Any button's press moves the focus.)
+          const slides = button === 0 && pressSlider(target);
           let f = target;
           while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
           focusElement(f && N.kind(f) === 1 ? f : 0, null, 'press');
-          editing = pressEditing(target, input.clicks, !!i.shiftKey);
+          if (slides) captureSlider(m);
+          editing = button === 0 && pressEditing(target, input.clicks, !!i.shiftKey);
         }
         captureEvents(m);
         // ('editing': the caret is placed; the host selects nothing of its own.)
@@ -1993,8 +2128,10 @@
         input.buttons &= ~(BUTTON_BITS[button] || 0);
         if (button === 0) pressing = null;
         pressEnds(target, input.x, input.y);
+        if (button === 0) captureSlider(m);
         fireEvent(wrap(target), pointerEvent('pointerup', m, { button }));
-        if (!input.suppressMouse) fireEvent(wrap(target), mouseEvent('mouseup', m, { button, detail: input.clicks }));
+        const ok = input.suppressMouse || isDisabledControl(target) || fireEvent(wrap(target), mouseEvent('mouseup', m, { button, detail: input.clicks }));
+        if (button === 0 && sliderHeld) releaseSlider(m, ok);
         // click on what the press's target and the release's share (the release's own when nothing was pressed here).
         const pressed = input.down && isConnected(input.down) ? input.down : 0;
         let clickTarget = 0;
@@ -2391,6 +2528,7 @@
       }
     }
     if (!ctrl && isElementId(id) && isHtml(id, 'select') && selectKey(id, key, i.altKey)) return true;
+    if (isElementId(id) && isSlider(id) && !isDisabledControl(id) && slideKey(id, key)) return true;
     if (key === ' ' && !ctrl && !i.altKey && isElementId(id) && isHtml(id, 'input') &&
         ['checkbox', 'radio'].includes(inputType(id))) {
       if (!isDisabledControl(id) && !i.repeat) wrap(id).click();
@@ -2469,7 +2607,7 @@
       checkpoint();
     };
     for (const [id, module] of later) {
-      const name = scriptComing(id);
+      const name = scriptComing(id, module);
       if (name !== null && N.getAttr(id, 'async') !== null) {
         asyncComing++;
         comingScripts.push({ name, ordered: false, run: () => { run(id, module); if (--asyncComing === 0 && loadWaits) readOn(); } });
@@ -2570,9 +2708,14 @@
       if (!hostLoaded) {
         // (A page from the web whose network is an Electron app's main process: its cookies and navigations are its.)
         networkPage = !!m.network;
+        // (Of all this world's realms: an iframe's asks for its iframes' and its workers' texts as this page does.)
+        // (So does one of no address, a srcdoc or a data: URL's document, within a page from the web: `ofNetwork`.)
+        if (networkPage || m.ofNetwork === true) shared.network = true;
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
         frameCrossOrigin = frameWorld && !!m.crossOrigin;
+        if (typeof m.referrer === 'string') pageReferrer = m.referrer;
+        if (Array.isArray(m.ancestors)) pageAncestors = m.ancestors.filter((o) => typeof o === 'string');
         // (An opaque origin's page: no storage, no cookies, no caches. Its `caches` (0868-cache-storage.js) is
         // replaced by what Chromium gives it, a SecurityError to read, as it is in Chromium.)
         opaqueOrigin = m.opaque === true;
@@ -2791,7 +2934,7 @@
   // itself: the text then goes from the host's answer to the engine's without being a JS string in between
   // (VsCompiled's 18.9 MB workbench: 60 ms, and 38 MB made and thrown away). null when only moduleSources can tell (a
   // blob: or data: module); the engine calls moduleSources too when the host has nothing there.
-  hostFunctions.__lily_module_place = (url) => (/^(blob|data):/i.test(url) ? null : url.startsWith('/') ? url : sitePath(url));
+  hostFunctions.__lily_module_place = (url) => (/^(blob|data):/i.test(url) ? null : asModule(url.startsWith('/') ? url : sitePath(url), withCookies.has(url)));
   // A module's imports, from V8's loader as soon as it is compiled (its specifiers, its name): asked ahead.
   hostFunctions.__lily_module_ahead = (specifiers, base) => {
     if (!/^https?:/i.test(currentURL())) return;
@@ -2799,7 +2942,7 @@
     for (const s of specifiers) {
       try { names.push(resolveModule(String(s), base)); } catch { /* the import says so when it is reached */ }
     }
-    scriptsAhead(names);
+    scriptsAhead(names, true);
   };
   hostFunctions.__lily_module_url = moduleURL;
   // A task of this realm for the engine (import()'s module loaded and run in one, never inside the call: v8world.rs's

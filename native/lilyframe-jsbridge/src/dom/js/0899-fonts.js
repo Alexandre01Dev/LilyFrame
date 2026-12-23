@@ -298,12 +298,12 @@
 
   // ---- document.fonts ----
   const fontSets = new Map(); // document -> its set
-  const fontSetState = new WeakMap(); // { doc, added, loading, came, failed, ready }
+  const fontSetState = new WeakMap(); // { doc, added, loading, came, failed, looked, ready }
   const facesOf = (set) => { const s = fontSetState.get(set); return [...connectedFaces(s.doc), ...s.added]; };
   class FontFaceSet extends EventTarget {
     constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); super(); }
     get size() { return facesOf(this).length; }
-    get status() { return fontSetState.get(this).loading.size ? 'loading' : 'loaded'; }
+    get status() { const s = fontSetState.get(this); return s.loading.size || fontsCome(s) ? 'loading' : 'loaded'; }
     get ready() { return fontSetState.get(this).ready.promise; }
     add(face) {
       const s = fontFaceState.get(face), set = fontSetState.get(this);
@@ -354,7 +354,7 @@
       allowConstruct++;
       try { set = new FontFaceSet(); } finally { allowConstruct--; }
       fontSets.set(doc, set);
-      fontSetState.set(set, { doc, added: new Set(), loading: new Set(), came: [], failed: [], ready: readyPromise() });
+      fontSetState.set(set, { doc, added: new Set(), loading: new Set(), came: [], failed: [], looked: false, ready: readyPromise() });
       settleFonts(set);
     }
     return set;
@@ -374,11 +374,19 @@
     else if (status === 'error') s.failed.push(face);
     settleFonts(set);
   }
+  /** Whether the page is shown before a font its rules name: the host's to know, and to bring in. */
+  function fontsCome(s) { return s.doc === N.main() && hostCall('fonts.coming', '') === '1'; }
   /** No face is loading any more, and the document is read: its set says so, once each time. */
   function settleFonts(set) {
     const s = fontSetState.get(set);
     queueTask(() => {
-      if (s.loading.size || (s.doc === N.main() && readyState === 'loading')) return;
+      if (s.loading.size || s.looked || (s.doc === N.main() && readyState === 'loading')) return;
+      // (Looked at again until they are there: a script that measures its texts once its fonts are ready measures them so.)
+      if (fontsCome(s)) {
+        s.looked = true;
+        addInternalTimer(() => { s.looked = false; settleFonts(set); }, 20);
+        return;
+      }
       const came = s.came.splice(0), failed = s.failed.splice(0);
       if (came.length || failed.length) fireEvent(set, new FontFaceSetLoadEvent('loadingdone', { fontfaces: came }));
       if (failed.length) fireEvent(set, new FontFaceSetLoadEvent('loadingerror', { fontfaces: failed }));

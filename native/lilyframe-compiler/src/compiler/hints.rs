@@ -26,11 +26,13 @@ pub fn hints(dom: &Dom, element: ElementId, sized_by: ElementId) -> Vec<Declarat
     let e = &dom[element];
     let attribute = |id: ElementId, name: &str| dom[id].attr(name).map(|v| v.trim().to_string());
     // MathML's attributes (MathML Core §2.1.3).
-    if super::mathml::MATH_TAGS.contains(&e.tag.as_str()) || matches!(e.tag.as_str(), "math" | "mtable" | "mtr" | "mtd") {
+    if super::mathml::is_math(&e.tag) {
         return super::mathml::math_hints(dom, element);
     }
     // An outer svg's width and height attributes are its CSS width and height too.
-    if matches!(e.tag.as_str(), "img" | "video" | "embed" | "object" | "svg") {
+    // (An image button's attributes are an image's: Chromium's `HTMLInputElement::CollectStyleForPresentationAttribute`.)
+    let image = e.tag == "img" || e.tag == "input" && e.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("image"));
+    if image || matches!(e.tag.as_str(), "video" | "embed" | "object" | "svg") {
         let mut dimensions = Vec::new();
         for name in ["width", "height"] {
             // An svg's are lengths with their units (SVG 2 §8.1: Bootstrap's icons, width="1em": read as an HTML
@@ -40,7 +42,7 @@ pub fn hints(dom: &Dom, element: ElementId, sized_by: ElementId) -> Vec<Declarat
                 add(&mut dimensions, name, size);
             }
         }
-        if e.tag == "img" {
+        if image {
             match attribute(element, "align").map(|a| super::lower_invariant(&a)).as_deref() {
                 Some(side @ ("left" | "right")) => add(&mut dimensions, "float", side.to_string()),
                 Some("middle" | "center" | "absmiddle" | "abscenter") => add(&mut dimensions, "vertical-align", "middle".into()),
@@ -87,7 +89,8 @@ pub fn hints(dom: &Dom, element: ElementId, sized_by: ElementId) -> Vec<Declarat
     }
     let mut out = Vec::new();
     let size = |out: &mut Vec<Declaration>, attr: &str, property: &str| {
-        if let Some(s) = dimension(attribute(element, attr).as_deref()) {
+        // (A table's parts take no zero: HTML's nonzero dimension values.)
+        if let Some(s) = dimension(attribute(element, attr).as_deref()).filter(|s| e.tag == "iframe" || !matches!(s.as_str(), "0px" | "0%")) {
             add(out, property, s);
         }
     };
@@ -118,9 +121,29 @@ pub fn hints(dom: &Dom, element: ElementId, sized_by: ElementId) -> Vec<Declarat
                 add(&mut out, "border-spacing", format!("{spacing}px"));
             }
             let border = border_of(dom, element);
-            if border > 0 {
+            if e.has_attr("border") {
                 add(&mut out, "border-width", format!("{border}px"));
-                add(&mut out, "border-style", "outset".into());
+            }
+            let color = attribute(element, "bordercolor").and_then(|c| attribute_color(&c));
+            if let Some(color) = &color {
+                add(&mut out, "border-color", color.clone());
+            }
+            let rules = Rules::of(dom, element);
+            if rules.is_some() {
+                add(&mut out, "border-collapse", "collapse".into());
+            }
+            if let Some(sides) = attribute(element, "frame").and_then(|f| frame_sides(&f)) {
+                add(&mut out, "border-width", "thin".into());
+                add(&mut out, "border-style", sides.map(|shown| if shown { "solid" } else { "hidden" }).join(" "));
+            }
+            // (`hidden` wins over its cells' borders where they meet.)
+            let style = if border > 0 || color.is_some() {
+                Some(if color.is_some() { "solid" } else { "outset" })
+            } else {
+                rules.map(|_| "hidden")
+            };
+            if let Some(style) = style.filter(|_| !e.has_attr("frame")) {
+                add(&mut out, "border-style", style.into());
             }
             match attribute(element, "align").map(|a| super::lower_invariant(&a)).as_deref() {
                 Some("center") => {
@@ -147,19 +170,43 @@ pub fn hints(dom: &Dom, element: ElementId, sized_by: ElementId) -> Vec<Declarat
                 if let Some(padding) = pixels(attribute(table, "cellpadding").as_deref()) {
                     add(&mut out, "padding", format!("{padding}px"));
                 }
-                if border_of(dom, table) > 0 {
-                    add(&mut out, "border-width", "1px".into());
-                    add(&mut out, "border-style", "inset".into());
+                // (Blink's `HTMLTableElement::GetCellBorders`.)
+                let (width, style) = match Rules::of(dom, table) {
+                    Some(Rules::None | Rules::Groups) => ("", ""),
+                    Some(Rules::All) => ("1px", "solid"),
+                    Some(Rules::Columns) => BESIDE,
+                    Some(Rules::Rows) => OVER_AND_UNDER,
+                    None if border_of(dom, table) == 0 => ("", ""),
+                    None if dom[table].attr("bordercolor").is_some_and(|c| !c.is_empty()) => ("1px", "solid"),
+                    None => ("1px", "inset"),
+                };
+                if !width.is_empty() {
+                    add(&mut out, "border-width", width.into());
+                    add(&mut out, "border-style", style.into());
                     add(&mut out, "border-color", "inherit".into());
                 }
+            }
+            if let Some(color) = attribute(element, "bordercolor").and_then(|c| attribute_color(&c)) {
+                add(&mut out, "border-color", color);
             }
         }
         "tr" | "tbody" | "thead" | "tfoot" => {
             size(&mut out, "height", "height");
             colour(&mut out);
             aligns(&mut out);
+            if e.tag != "tr" {
+                group_border(dom, element, OVER_AND_UNDER, &mut out);
+            }
+            if let Some(color) = attribute(element, "bordercolor").and_then(|c| attribute_color(&c)) {
+                add(&mut out, "border-color", color);
+            }
         }
-        "col" | "colgroup" => size(&mut out, "width", "width"),
+        "col" | "colgroup" => {
+            size(&mut out, "width", "width");
+            if e.tag == "colgroup" {
+                group_border(dom, element, BESIDE, &mut out);
+            }
+        }
         "iframe" => {
             // Chromium: width and height as lengths, and frameborder="0" (or anything that does not start with a
             // non-zero number) takes its border away.
@@ -228,7 +275,8 @@ fn text_hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
         }
         "hr" => {
             if let Some(width) = dimension(attribute("width").as_deref()) {
-                add(&mut out, "width", width);
+                // (Blink's HTMLHRElement: a rule of no width is a pixel wide.)
+                add(&mut out, "width", if width == "0px" { "1px".into() } else { width });
             }
             match align.as_deref() {
                 Some("left") => {
@@ -272,6 +320,57 @@ fn text_hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
     out
 }
 
+/// A table's `rules` attribute: where it has borders between its cells (Blink's `ParseRulesAttribute`).
+#[derive(Clone, Copy, PartialEq)]
+enum Rules {
+    None,
+    Groups,
+    Rows,
+    Columns,
+    All,
+}
+
+impl Rules {
+    fn of(dom: &Dom, table: ElementId) -> Option<Rules> {
+        Some(match super::lower_invariant(dom[table].attr("rules")?).as_str() {
+            "none" => Rules::None,
+            "groups" => Rules::Groups,
+            "rows" => Rules::Rows,
+            "cols" => Rules::Columns,
+            "all" => Rules::All,
+            _ => return None,
+        })
+    }
+}
+
+/// The widths and the styles of borders over and under a box, and beside it.
+const OVER_AND_UNDER: (&str, &str) = ("thin medium", "solid none");
+const BESIDE: (&str, &str) = ("medium thin", "none solid");
+
+/// The borders `rules="groups"` gives the group `element`.
+fn group_border(dom: &Dom, element: ElementId, (width, style): (&str, &str), out: &mut Vec<Declaration>) {
+    let table = dom[element].parent.filter(|&t| dom[t].tag == "table");
+    if table.is_some_and(|t| Rules::of(dom, t) == Some(Rules::Groups)) {
+        add(out, "border-width", width.into());
+        add(out, "border-style", style.into());
+    }
+}
+
+/// The sides a table's `frame` attribute draws: top, right, bottom, left (Blink's `GetBordersFromFrameAttributeValue`).
+fn frame_sides(frame: &str) -> Option<[bool; 4]> {
+    Some(match super::lower_invariant(frame).as_str() {
+        "void" => [false; 4],
+        "above" => [true, false, false, false],
+        "below" => [false, false, true, false],
+        "hsides" => [true, false, true, false],
+        "vsides" => [false, true, false, true],
+        "lhs" => [false, false, false, true],
+        "rhs" => [false, true, false, false],
+        "box" | "border" => [true; 4],
+        _ => return None,
+    })
+}
+
 /// A table's `border` attribute: its pixels, 1 when it is there without a number; 0 without it.
 fn border_of(dom: &Dom, table: ElementId) -> i32 {
     match dom[table].attr("border") {
@@ -290,29 +389,30 @@ pub fn pixels(value: Option<&str>) -> Option<i32> {
     value[..digits].parse::<i32>().ok()
 }
 
-/// A dimension attribute (width, height): pixels, or a percentage; None when it is neither (or zero).
-/// An svg's width or height attribute as the CSS length it maps to: a positive number with one of CSS's absolute or
-/// font-relative units or a percentage, kept as written (`1em` is the element's font size); a bare number is pixels.
-/// None for anything else (a negative or zero size, another unit, text after the unit): no hint, as for a bad value.
+/// An svg's width or height attribute as the CSS length it maps to: a number, zero included, with one of CSS's absolute
+/// or font-relative units or a percentage, kept as written (`1em` is the element's font size); a bare number is pixels.
+/// None for anything else (a negative size, another unit, text after the unit): no hint, as for a bad value.
 pub fn svg_dimension(value: Option<&str>) -> Option<String> {
     let trimmed = value?.trim();
     let end = trimmed.bytes().take_while(|&b| b.is_ascii_digit() || b == b'.').count();
     if end == 0 {
         return None;
     }
-    let n = parse_double(&trimmed[..end]).filter(|&n| n > 0.0 && n.is_finite())?;
+    let n = parse_double(&trimmed[..end]).filter(|&n| n >= 0.0 && n.is_finite())?;
     let unit = trimmed[end..].to_ascii_lowercase();
     let known = matches!(unit.as_str(), "" | "px" | "em" | "rem" | "ex" | "ch" | "pt" | "pc" | "in" | "cm" | "mm" | "q" | "vw" | "vh" | "vmin" | "vmax" | "%");
     known.then(|| format!("{}{}", format_double(n), if unit.is_empty() { "px" } else { unit.as_str() }))
 }
 
+/// A dimension attribute (width, height): pixels, or a percentage; None when it is neither (HTML's rules for parsing
+/// dimension values).
 pub fn dimension(value: Option<&str>) -> Option<String> {
     let trimmed = value?.trim();
     let end = trimmed.bytes().take_while(|&b| b.is_ascii_digit() || b == b'.').count();
     if end == 0 {
         return None;
     }
-    let n = parse_double(&trimmed[..end]).filter(|&n| n > 0.0)?;
+    let n = parse_double(&trimmed[..end]).filter(|&n| n >= 0.0)?;
     let number = format_double(n);
     Some(if trimmed.as_bytes().get(end) == Some(&b'%') { format!("{number}%") } else { format!("{number}px") })
 }
@@ -346,7 +446,8 @@ mod tests {
         assert_eq!(svg_dimension(Some("24")).as_deref(), Some("24px"));
         assert_eq!(svg_dimension(Some("2.5REM")).as_deref(), Some("2.5rem"));
         assert_eq!(svg_dimension(Some("50%")).as_deref(), Some("50%"));
-        for refused in ["1em;color:red", "1furlong", "1px1px", "1 em", "em", "0", "-3", "1e400", "", "1px}body{display:none"] {
+        assert_eq!(svg_dimension(Some("0")).as_deref(), Some("0px"));
+        for refused in ["1em;color:red", "1furlong", "1px1px", "1 em", "em", "-3", "1e400", "", "1px}body{display:none"] {
             assert_eq!(svg_dimension(Some(refused)), None, "{refused:?}");
         }
         assert_eq!(svg_dimension(None), None);

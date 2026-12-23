@@ -78,7 +78,9 @@ pub struct LfhFilter {
 
 /// One step of a filter (`lfh_filter_op`, 68 bytes), the compiler's `FilterOp`: `kind` 1 a colour matrix (`matrix`, the
 /// rows R, G, B of four: three factors and an offset), 2 a Gaussian blur (`sigma`), 3 a drop shadow (`sigma`, `dx`,
-/// `dy`, `rgba`), 4 a text shadow (the same, without the picture). Lengths in CSS pixels; `rgba` straight 0xRRGGBBAA.
+/// `dy`, `rgba`), 4 a text shadow (the same, without the picture), 5 a side
+/// (`dx`, `dy`, `rgba`: how bright it is, as a grey, and how much it hides). Lengths in CSS pixels; `rgba` straight
+/// 0xRRGGBBAA.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct LfhFilterOp {
@@ -686,6 +688,9 @@ impl Inner {
         let mut picture = mix(0xCBF2_9CE4_8422_2325, bytes_of(&l.items));
         picture = mix(picture, bytes_of(&l.clips));
         picture = mix(picture, bytes_of(&l.matrices));
+        for (_, map) in &l.tilts {
+            picture = mix(picture, bytes_of(map));
+        }
         picture = mix(picture, bytes_of(&self.filters));
         picture = mix(picture, bytes_of(&self.filter_ops));
         LfhFrame {

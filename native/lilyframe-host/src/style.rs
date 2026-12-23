@@ -74,18 +74,6 @@ pub struct Style(pub [u8; STYLE_SIZE]);
 #[derive(Clone, Default)]
 pub struct SharedStyle(std::rc::Rc<Style>);
 
-impl SharedStyle {
-    /// The one copy of `style` in `table` (added there when it is new).
-    pub fn interned(style: Style, table: &mut std::collections::HashMap<Style, SharedStyle>) -> SharedStyle {
-        if let Some(shared) = table.get(&style) {
-            return shared.clone();
-        }
-        let shared = SharedStyle(std::rc::Rc::new(style.clone()));
-        table.insert(style, shared.clone());
-        shared
-    }
-}
-
 /// The styles of a live page's nodes, one copy each (`Page::rebase`): each node a restyle or a script's change brings
 /// was given a style of its own, 976 bytes, the same as its siblings' (a list of 3,000 rows, 50 MB). Keyed by a quick
 /// hash of the bytes (a page made again in full hashes each of its nodes' styles); the styles no node has any more are
@@ -105,6 +93,15 @@ impl StyleTable {
             h = (h.rotate_left(5) ^ w).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
         }
         h
+    }
+
+    /// The table's copy of a style read from a record, added there when it is new: no copy is made of one it has.
+    pub fn of(&mut self, style: Style) -> SharedStyle {
+        let h = Self::quick_hash(&style);
+        if let Some(found) = self.by_hash.get(&h).and_then(|list| list.iter().find(|s| *s.0 == style)) {
+            return found.clone();
+        }
+        self.intern(&style.into())
     }
 
     /// `style` as the table's copy of it (`style` itself, added, when it is new).
@@ -363,6 +360,21 @@ impl Style {
         self.transform() != [0.0; 10]
     }
 
+    /// The ratio of its box, or below zero of its content box (its natural one); 0 for none.
+    pub fn aspect_ratio(&self) -> f64 {
+        self.f64_at(64)
+    }
+
+    /// Whether its size is contained along an axis (`LF_UI_CONTAIN_SIZE`).
+    pub fn size_contained(&self) -> bool {
+        self.u32_at(784) & 3 != 0
+    }
+
+    /// Whether the node is for its block's first line only (`LF_UI_CONTAIN_FIRST_LINE`): no box of its own.
+    pub fn first_line(&self) -> bool {
+        self.display() == DISPLAY_NONE && self.u32_at(784) & crate::core::CONTAIN_FIRST_LINE != 0
+    }
+
     /// Whether the absolute boxes in it have it as their containing block: it is positioned or transformed (CSS Transforms
     /// 1 §2; not an inline box, which is not), and has a box.
     pub fn contains_absolute(&self) -> bool {
@@ -449,6 +461,23 @@ impl Style {
     /// Whether its direction is right to left (CSS direction, the word at offset 636, document ABI 27).
     pub fn text_direction_rtl(&self) -> bool {
         self.u32_at(636) == 1
+    }
+    /// Its writing mode (`LF_UI_WRITING_MODE_*`, 0 where its lines are horizontal).
+    pub fn writing_mode(&self) -> u32 {
+        self.u32_at(core::mem::offset_of!(lilyframe_compiler::ui::UiStyle, writing_mode))
+    }
+    /// Its writing mode's axes: whether its lines run down or up the page, whether they start at the end of that axis (the
+    /// right, or the bottom), and whether its blocks do (they start at the right).
+    pub fn axes(&self) -> (bool, bool, bool) {
+        use lilyframe_compiler::ui::UiWritingMode;
+        let (vertical, reversed) = self.line_axis();
+        (vertical, reversed, [UiWritingMode::VerticalRl, UiWritingMode::SidewaysRl].contains(&UiWritingMode(self.writing_mode())))
+    }
+    /// Where its lines run (CSS Writing Modes 4 §2.1): whether down or up the page, and whether they start at the end of
+    /// that axis (the right, or the bottom).
+    pub fn line_axis(&self) -> (bool, bool) {
+        let mode = lilyframe_compiler::ui::UiWritingMode(self.writing_mode());
+        (mode != lilyframe_compiler::ui::UiWritingMode::HorizontalTb, self.text_direction_rtl() != (mode == lilyframe_compiler::ui::UiWritingMode::SidewaysLr))
     }
     /// `LF_UI_FLOAT_*`: `float_side`'s low byte (document ABI 48: its bits 8 to 31 are a `::first-letter`'s
     /// `initial-letter`).

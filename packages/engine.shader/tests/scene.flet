@@ -1,0 +1,92 @@
+// What both sides draw: the same points, the same camera, the same values. SCENE names one of three scenes.
+import graphic.shader.{Color, Shader, Vec2, Vec3};
+import shore.{Shore};
+import std.math.{cos, sin};
+import stones.{Lamp, Stones};
+include std.env as env;
+
+export const PICTURE = 256;
+export const SIDE = 64;
+
+/// stones; near: the same material from close by, one lamp, smaller tiles; shore: the game's own shader.
+export fun shown(): Shader {
+    const scene = env.get("SCENE");
+    if (scene == "shore") {
+        return Shore(time: 1.7, boat: Vec2(1.1, -0.4));
+    }
+    return if (scene == "near") close() else stones();
+}
+
+fun close(): Shader {
+    const lamps = [
+        Lamp(place: Vec3(0.3, 0.6, 0.9), tint: Vec3(2.5, 2.4, 2.0)),
+        Lamp(place: Vec3(0.0, 0.0, 0.0), tint: Vec3(9.0, 0.0, 0.0))];
+    return Stones(lamps: lamps, count: 1, tone: Color(0.8, 0.35, 0.3, 1.0), tiles: Vec2(17.0, 23.0), height: -0.1);
+}
+
+fun stones(): Shader {
+    const lamps = [
+        Lamp(place: Vec3(1.2, 1.0, 0.4), tint: Vec3(3.0, 2.2, 1.4)),
+        Lamp(place: Vec3(-1.4, 0.8, -0.6), tint: Vec3(0.6, 1.4, 3.2))];
+    return Stones(lamps: lamps, count: 2, tone: Color(0.55, 0.6, 0.5, 1.0), tiles: Vec2(8.0, 6.0), height: 0.18);
+}
+
+/// A flat square of 4 by 4: a place, a normal and a uv for each point.
+export fun points(): List<Float> {
+    List<Float> out = [];
+    for (y in 0..SIDE + 1) {
+        for (x in 0..SIDE + 1) {
+            const u = Float(x) / Float(SIDE);
+            const v = Float(y) / Float(SIDE);
+            for (n in [u * 4.0 - 2.0, 0.0, v * 4.0 - 2.0, 0.0, 1.0, 0.0, u, v]) {
+                out.add(n);
+            }
+        }
+    }
+    return out;
+}
+
+export fun order(): List<Int> {
+    List<Int> out = [];
+    for (y in 0..SIDE) {
+        for (x in 0..SIDE) {
+            const a = y * (SIDE + 1) + x;
+            for (n in [a, a + SIDE + 1, a + 1, a + 1, a + SIDE + 1, a + SIDE + 2]) {
+                out.add(n);
+            }
+        }
+    }
+    return out;
+}
+
+fun away(): Float {
+    return if (env.get("SCENE") == "near") 1.4 else 3.0;
+}
+
+/// From above and in front, 3 from the middle or 1.4: 16 numbers, column after column.
+export fun camera(): List<Float> {
+    const near = 0.1;
+    const far = 20.0;
+    const c = cos(0.7);
+    const s = sin(0.7);
+    const deep = (far + near) / (near - far);
+    List<Float> out = [
+        1.5, 0.0, 0.0, 0.0,
+        0.0, 1.5 * c, deep * s, 0.0 - s,
+        0.0, 0.0 - 1.5 * s, deep * c, 0.0 - c,
+        0.0, 0.0, 0.0 - away() * deep + 2.0 * far * near / (near - far), away()];
+    return out;
+}
+
+/// The thing a little turned and moved, so that its own matrix counts.
+export fun model(): List<Float> {
+    const c = cos(0.4);
+    const s = sin(0.4);
+    List<Float> out = [c, 0.0, 0.0 - s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.1, -0.05, 0.0, 1.0];
+    return out;
+}
+
+export fun eye(): List<Float> {
+    List<Float> out = [0.0, away() * sin(0.7), away() * cos(0.7)];
+    return out;
+}

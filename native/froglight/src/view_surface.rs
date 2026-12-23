@@ -14,7 +14,7 @@
 //! LOCAL_PEERPID). A global surface id (`kIOSurfaceIsGlobal`, `IOSurfaceLookup`) also works on Darwin 27 but is
 //! deprecated: it is not used.
 //!
-//! How frames are kept whole: a page host has up to three surfaces (`Pool`). It draws into one the window does not
+//! How frames are kept whole: a page host has up to four surfaces (`Pool`). It draws into one the window does not
 //! show and the system does not use (`IOSurfaceIsInUse`), waits for the GPU (`glFinish`), then says FRAME on the link.
 //! The window shows the latest FRAME of each view, and gives back (RELEASE) the one it showed before and any it skipped:
 //! a surface is never drawn into while it is on screen, and what is on screen is always a finished frame.
@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use lilyframe_host::draw::Rect;
 use lilyframe_host::view_link::Frame;
-use lilyframe_host::view_pages::{RemoteNews, ViewPages};
+use lilyframe_host::view_pages::{Part, RemoteNews, Turn, ViewPages};
 
 pub type Id = *mut c_void;
 pub(crate) type Sel = *mut c_void;
@@ -421,6 +421,15 @@ unsafe extern "C" {
     fn glBindTexture(target: u32, id: u32);
     fn glGenFramebuffers(n: i32, out: *mut u32);
     fn glDeleteFramebuffers(n: i32, ids: *const u32);
+    fn glGenRenderbuffers(n: i32, out: *mut u32);
+    fn glDeleteRenderbuffers(n: i32, ids: *const u32);
+    fn glBindRenderbuffer(target: u32, id: u32);
+    fn glRenderbufferStorage(target: u32, internal: u32, w: i32, h: i32);
+    fn glFramebufferRenderbuffer(target: u32, attachment: u32, kind: u32, id: u32);
+    fn glClear(mask: u32);
+    fn glIsEnabled(what: u32) -> u8;
+    fn glEnable(what: u32);
+    fn glDisable(what: u32);
     fn glBindFramebuffer(target: u32, id: u32);
     fn glFramebufferTexture2D(target: u32, attachment: u32, textarget: u32, tex: u32, level: i32);
     fn glCheckFramebufferStatus(target: u32) -> u32;
@@ -447,6 +456,10 @@ const GL_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
 const GL_READ_FRAMEBUFFER: u32 = 0x8CA8;
 const GL_DRAW_FRAMEBUFFER: u32 = 0x8CA9;
 const GL_READ_FRAMEBUFFER_BINDING: u32 = 0x8CAA;
+const GL_RENDERBUFFER: u32 = 0x8D41;
+const GL_RENDERBUFFER_BINDING: u32 = 0x8CA7;
+const GL_RGBA8: u32 = 0x8058;
+const GL_SCISSOR_TEST: u32 = 0x0C11;
 const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
 const GL_NEAREST: u32 = 0x2600;
 const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
@@ -625,7 +638,37 @@ impl Drop for Slot {
     }
 }
 
-/// A page host's surfaces: up to three (one on screen, one the window shows next, one the GPU draws).
+/// A pixel of its own cleared: macOS's OpenGL keeps the last framebuffer drawn into, with its surface, deleted or not,
+/// until something is drawn into another.
+fn draw_elsewhere() {
+    let (mut was_fbo, mut was_buffer) = (0i32, 0i32);
+    let (mut buffer, mut fbo) = (0u32, 0u32);
+    // SAFETY: the current context's objects, made and deleted here; its bindings and its scissor put back as they were.
+    unsafe {
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &mut was_fbo);
+        glGetIntegerv(GL_RENDERBUFFER_BINDING, &mut was_buffer);
+        let scissor = glIsEnabled(GL_SCISSOR_TEST) != 0;
+        glGenRenderbuffers(1, &mut buffer);
+        glBindRenderbuffer(GL_RENDERBUFFER, buffer);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 1, 1);
+        glGenFramebuffers(1, &mut fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+        glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, buffer);
+        glDisable(GL_SCISSOR_TEST);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFlush();
+        if scissor {
+            glEnable(GL_SCISSOR_TEST);
+        }
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, was_fbo as u32);
+        glBindRenderbuffer(GL_RENDERBUFFER, was_buffer as u32);
+        glDeleteFramebuffers(1, &fbo);
+        glDeleteRenderbuffers(1, &buffer);
+    }
+}
+
+/// A page host's surfaces: up to four (one on screen, one the window shows next, one the GPU draws, one the window gave
+/// back that the system still holds).
 #[derive(Default)]
 pub struct Pool {
     slots: Vec<Slot>,
@@ -635,9 +678,10 @@ pub struct Pool {
     drawing: Option<usize>,
 }
 
-/// (A fourth, one being prepared while the GPU draws another, held 16 MB of a common window and showed no frame more at
-/// 120 a second.)
-pub const MAX_SURFACES: usize = 3;
+/// (The system holds a surface for one or two refreshes more after the window gave it back. With three, a page that
+/// answers each event of a wheel found none free for every other frame. The fourth, 16 MB of a common window, is made
+/// only when the others are taken, and goes a second after the last frame that needed it: `Pool::rest`.)
+pub const MAX_SURFACES: usize = 4;
 
 impl Pool {
     /// A framebuffer `w` by `h` to draw the next frame into (None: every surface is on screen or on its way).
@@ -723,6 +767,9 @@ impl Pool {
             !goes
         });
         self.drawing = None;
+        if self.slots.is_empty() && !dropped.is_empty() {
+            draw_elsewhere();
+        }
         std::mem::take(dropped)
     }
 
@@ -765,6 +812,15 @@ impl Pool {
             s.announced = false;
         }
         self.dropped.clear();
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        if !self.slots.is_empty() {
+            self.slots.clear();
+            draw_elsewhere();
+        }
     }
 }
 
@@ -914,6 +970,8 @@ pub const ROWS_GO_UP: bool = true;
 /// One view's layers: its clip (with its colour under the page) and the page's frame in it.
 struct Entry {
     clip: Id,
+    /// The part of the frame it shows, which cuts the rest.
+    part: Id,
     content: Id,
 }
 
@@ -921,20 +979,23 @@ impl Entry {
     fn new(container: Id) -> Entry {
         let clip = new_layer();
         msg![(); clip, "setMasksToBounds:", true => bool];
+        let part = new_layer();
         let content = new_layer();
         if ROWS_GO_UP {
             let mut t = CATransform3D { m: [0.0; 16] };
             (t.m[0], t.m[5], t.m[10], t.m[15]) = (1.0, -1.0, 1.0, 1.0);
             msg![(); content, "setTransform:", t => CATransform3D];
         }
-        msg![(); clip, "addSublayer:", content => Id];
+        msg![(); part, "addSublayer:", content => Id];
+        msg![(); clip, "addSublayer:", part => Id];
         msg![(); container, "addSublayer:", clip => Id];
-        Entry { clip, content }
+        Entry { clip, part, content }
     }
 
     fn remove(self) {
         msg![(); self.clip, "removeFromSuperlayer"];
         msg![(); self.content, "release"];
+        msg![(); self.part, "release"];
         msg![(); self.clip, "release"];
     }
 }
@@ -945,8 +1006,40 @@ struct Shown {
     id: u64,
     bounds: Rect,
     clip: Rect,
+    radius: f32,
+    transform: Option<Turn>,
+    opacity: f32,
     background: u32,
+    /// Whose frame (its own but for a mirror), and how bright.
+    of: u64,
+    light: f32,
     surface: Option<(u32, i32, i32)>,
+    /// What of its frame it shows (`view_pages::Layer::part`).
+    part: Part,
+}
+
+impl Shown {
+    /// Its corners' radius as it is shown: none once it is cut by what is around it (they are its bounds').
+    fn round(&self) -> f32 {
+        round(&self.bounds, &self.clip, self.radius)
+    }
+}
+
+fn round(bounds: &Rect, clip: &Rect, radius: f32) -> f32 {
+    if bounds.intersect(clip) == *bounds { radius.min(bounds.w / 2.0).min(bounds.h / 2.0).max(0.0) } else { 0.0 }
+}
+
+/// A view on screen, for a capture: as `Shown` (window points), its frame at hand.
+pub struct OnScreen<'a> {
+    pub bounds: Rect,
+    pub clip: Rect,
+    pub radius: f32,
+    pub transform: Option<Turn>,
+    pub opacity: f32,
+    pub background: u32,
+    pub light: f32,
+    pub surface: Option<&'a Surface>,
+    pub part: Part,
 }
 
 /// The window's compositor: its views' pages' frames over its own page, as Core Animation layers on its content
@@ -1043,16 +1136,17 @@ impl Compositor {
             .layers()
             .into_iter()
             .map(|l| {
-                let surface = (l.id != 0)
-                    .then(|| self.showing.get(&l.id).and_then(|s| self.surfaces.get(&(l.id, *s)).map(|io| (*s, io.width(), io.height()))))
+                let surface = (l.of != 0)
+                    .then(|| self.showing.get(&l.of).and_then(|s| self.surfaces.get(&(l.of, *s)).map(|io| (*s, io.width(), io.height()))))
                     .flatten();
                 let background = if surface.is_some() { l.background } else { self.colors.get(&l.id).copied().unwrap_or(l.background) };
-                Shown { id: l.id, bounds: l.bounds, clip: l.clip, background, surface }
+                Shown { id: l.id, bounds: l.bounds, clip: l.clip, radius: l.radius, transform: l.transform, opacity: l.opacity, background, of: l.of, light: l.light, surface, part: l.part }
             })
             .collect();
         let changed = want != self.applied || size != self.size || scale != self.scale;
+        let over = pages.take_motion();
         if changed {
-            self.apply(&want, size, scale);
+            self.apply(&want, size, scale, over);
             self.applied = want;
             (self.size, self.scale) = (size, scale);
         }
@@ -1095,10 +1189,19 @@ impl Compositor {
         }
     }
 
-    fn apply(&mut self, want: &[Shown], size: (f32, f32), scale: f32) {
+    /// `over`: the seconds the views take to get where they are wanted (0: at once). Core Animation moves them then, at the
+    /// screen's own rate and with nothing to do here, each page's frames going on in it.
+    fn apply(&mut self, want: &[Shown], size: (f32, f32), scale: f32, over: f64) {
         let ca = class(c"CATransaction");
+        let moves = over > 0.0 && want.len() == self.entries.len();
         msg![(); ca, "begin"];
-        msg![(); ca, "setDisableActions:", true => bool];
+        msg![(); ca, "setDisableActions:", !moves => bool];
+        if moves {
+            msg![(); ca, "setAnimationDuration:", over => f64];
+            let name = msg![Id; class(c"NSString"), "stringWithUTF8String:", c"easeInEaseOut".as_ptr() => *const c_char];
+            let ease = msg![Id; class(c"CAMediaTimingFunction"), "functionWithName:", name => Id];
+            msg![(); ca, "setAnimationTimingFunction:", ease => Id];
+        }
         msg![(); self.container, "setFrame:", CGRect { x: 0.0, y: 0.0, w: size.0 as f64, h: size.1 as f64 } => CGRect];
         while self.entries.len() > want.len() {
             self.entries.pop().unwrap().remove();
@@ -1109,16 +1212,34 @@ impl Compositor {
         for (e, s) in self.entries.iter().zip(want) {
             let shown = s.bounds.intersect(&s.clip);
             let frame = CGRect { x: shown.x as f64, y: shown.y as f64, w: shown.w.max(0.0) as f64, h: shown.h.max(0.0) as f64 };
-            msg![(); e.clip, "setFrame:", frame => CGRect];
+            // (Not its frame, which a turned layer has none of: its size, and where its centre is, which it turns about.)
+            msg![(); e.clip, "setBounds:", CGRect { x: 0.0, y: 0.0, ..frame } => CGRect];
+            msg![(); e.clip, "setPosition:", CGPoint { x: frame.x + frame.w / 2.0, y: frame.y + frame.h / 2.0 } => CGPoint];
+            msg![(); e.clip, "setTransform:", matrix(s.transform) => CATransform3D];
+            // (A turned view's edges cross the pixels: smoothed. A flat one's are the pixels', left sharp.)
+            msg![(); e.clip, "setAllowsEdgeAntialiasing:", s.transform.is_some() => bool];
+            msg![(); e.clip, "setOpacity:", s.opacity => f32];
+            // (The clip cuts the page's frame, `masksToBounds`: its corners go with it.)
+            msg![(); e.clip, "setCornerRadius:", s.round() as f64 => f64];
             set_color(e.clip, s.background);
-            match s.surface.and_then(|(key, _, _)| self.surfaces.get(&(s.id, key))) {
+            // (The page's frame in it is where it is at once: a new one is never faded in.)
+            msg![(); ca, "begin"];
+            msg![(); ca, "setDisableActions:", true => bool];
+            match s.surface.and_then(|(key, _, _)| self.surfaces.get(&(s.of, key))) {
                 Some(io) => {
                     let (w, h) = (io.width() as f64 / scale as f64, io.height() as f64 / scale as f64);
-                    let at = CGRect { x: (s.bounds.x - shown.x) as f64, y: (s.bounds.y - shown.y) as f64, w, h };
+                    // (What of the frame is not the part shown, the sheet under a page or the rest of it, is cut.)
+                    let points = |pixels: i32| pixels as f64 / scale as f64;
+                    let (px, py, pw, ph) = (points(s.part.0), points(s.part.1), points(s.part.2), points(s.part.3));
+                    let within = CGRect { x: (s.bounds.x - shown.x) as f64, y: (s.bounds.y - shown.y) as f64, w: pw, h: ph };
+                    msg![(); e.part, "setFrame:", within => CGRect];
+                    msg![(); e.part, "setMasksToBounds:", (s.part.2, s.part.3) != (io.width(), io.height()) => bool];
+                    let at = CGPoint { x: -px, y: -py };
                     msg![(); e.content, "setBounds:", CGRect { x: 0.0, y: 0.0, w, h } => CGRect];
                     msg![(); e.content, "setPosition:", CGPoint { x: at.x + w / 2.0, y: at.y + h / 2.0 } => CGPoint];
                     msg![(); e.content, "setContentsScale:", scale as f64 => f64];
                     msg![(); e.content, "setContents:", io.raw() => Id];
+                    msg![(); e.content, "setOpacity:", s.light => f32];
                     msg![(); e.content, "setHidden:", false => bool];
                 }
                 None => {
@@ -1126,6 +1247,7 @@ impl Compositor {
                     msg![(); e.content, "setHidden:", true => bool];
                 }
             }
+            msg![(); ca, "commit"];
         }
         msg![(); ca, "commit"];
         msg![(); ca, "flush"];
@@ -1138,12 +1260,32 @@ impl Compositor {
     }
 
     /// Each view's surface on screen, by view (for a capture).
-    pub fn shown(&self) -> Vec<(Rect, Rect, u32, Option<&Surface>)> {
+    pub fn shown(&self) -> Vec<OnScreen<'_>> {
         self.applied
             .iter()
-            .map(|s| (s.bounds, s.clip, s.background, s.surface.and_then(|(key, _, _)| self.surfaces.get(&(s.id, key)))))
+            .map(|s| OnScreen {
+                bounds: s.bounds,
+                clip: s.clip,
+                radius: s.radius,
+                transform: s.transform,
+                opacity: s.opacity,
+                background: s.background,
+                light: s.light,
+                part: s.part,
+                surface: s.surface.and_then(|(key, _, _)| self.surfaces.get(&(s.of, key))),
+            })
             .collect()
     }
+}
+
+/// A turn as Core Animation takes it: its numbers are in the same order as a CSS matrix3d's.
+fn matrix(turn: Option<Turn>) -> CATransform3D {
+    let mut m = [0.0; 16];
+    match turn {
+        Some(t) => m.iter_mut().zip(t).for_each(|(to, from)| *to = from as f64),
+        None => (m[0], m[5], m[10], m[15]) = (1.0, 1.0, 1.0, 1.0),
+    }
+    CATransform3D { m }
 }
 
 /// `Compositor::uncovered_top`: the views that span the window's width to its bottom, the highest top of a stack of
@@ -1152,7 +1294,7 @@ fn uncovered_top(shown: &[Shown], size: (f32, f32)) -> Option<f32> {
     let (w, h) = size;
     let mut bands: Vec<(f32, f32)> = shown
         .iter()
-        .filter(|s| s.background & 0xFF == 0xFF)
+        .filter(|s| s.background & 0xFF == 0xFF && s.round() == 0.0 && s.transform.is_none() && s.opacity >= 1.0)
         .map(|s| s.bounds.intersect(&s.clip))
         .filter(|r| r.x <= 0.0 && r.x + r.w >= w)
         .map(|r| (r.y, r.y + r.h))
@@ -1179,10 +1321,67 @@ impl Drop for Compositor {
 
 // ---- A capture: the views' frames over the window's page, as the screen shows them ----
 
-/// Draws `layers` (bottom to top: bounds, clip, colour, frame; window points) over the window's page captured in the
+/// A turned view's plane, for a capture: from a point of the window back to the view's own as it is flat, in pixels (what
+/// of a matrix3d a box without depth shows is a plane seen in perspective: nine numbers, undone).
+struct Plane {
+    back: [f32; 9],
+    there: [f32; 9],
+    centre: (f32, f32),
+}
+
+impl Plane {
+    fn of(t: &Turn, scale: f32, centre: (f32, f32)) -> Plane {
+        // x' = (m11 x + m21 y + m41) / w, y' = (m12 x + m22 y + m42) / w, w = m14 x + m24 y + m44; lengths in pixels.
+        let there = [t[0], t[4], t[12] * scale, t[1], t[5], t[13] * scale, t[3] / scale, t[7] / scale, t[15]];
+        let [a, b, c, d, e, f, g, h, i] = there;
+        let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+        let k = if det.abs() > 1e-9 { 1.0 / det } else { 0.0 };
+        let back = [e * i - f * h, c * h - b * i, b * f - c * e, f * g - d * i, a * i - c * g, c * d - a * f, d * h - e * g, b * g - a * h, a * e - b * d].map(|v| v * k);
+        Plane { back, there, centre }
+    }
+    fn through(m: &[f32; 9], x: f32, y: f32) -> Option<(f32, f32)> {
+        let w = m[6] * x + m[7] * y + m[8];
+        (w > 1e-6).then(|| ((m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w))
+    }
+    /// The point of the flat view seen at this one of the window; None behind the eye, or on a view seen edge on.
+    fn flat(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let (cx, cy) = self.centre;
+        Self::through(&self.back, x - cx, y - cy).map(|(u, v)| (u + cx, v + cy))
+    }
+    /// The window's pixels the view may be seen at: its corners' box, all of the window when one is behind the eye.
+    fn reach(&self, (x0, y0, x1, y1): (i32, i32, i32, i32), (w, h): (i32, i32)) -> (i32, i32, i32, i32) {
+        let (cx, cy) = self.centre;
+        let mut box_ = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+            let Some((u, v)) = Self::through(&self.there, x as f32 - cx, y as f32 - cy) else { return (0, 0, w, h) };
+            box_ = (box_.0.min(u + cx), box_.1.min(v + cy), box_.2.max(u + cx), box_.3.max(v + cy));
+        }
+        ((box_.0.floor() as i32).max(0), (box_.1.floor() as i32).max(0), (box_.2.ceil() as i32).min(w), (box_.3.ceil() as i32).min(h))
+    }
+}
+
+/// A turned view in a capture: each pixel is seen at so many places across, and down.
+const FINER: i32 = 3;
+
+/// How much of the pixel at (`x`, `y`) a box shows whose corners are rounded by `r`, 0 to 255 (its curve antialiased): `x0`
+/// to `x1`, `y0` to `y1`, all in pixels.
+fn cover(x: i32, y: i32, (x0, y0, x1, y1): (i32, i32, i32, i32), r: f32) -> u32 {
+    if r <= 0.0 {
+        return 255;
+    }
+    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+    let dx = (x0 as f32 + r - px).max(px - (x1 as f32 - r)).max(0.0);
+    let dy = (y0 as f32 + r - py).max(py - (y1 as f32 - r)).max(0.0);
+    if dx == 0.0 || dy == 0.0 {
+        return 255;
+    }
+    ((r - dx.hypot(dy) + 0.5).clamp(0.0, 1.0) * 255.0).round() as u32
+}
+
+/// Draws `layers` (bottom to top; `OnScreen`) over the window's page captured in the
 /// BMP at `path` (`scale` its pixels per point): the picture the screen shows, Core Animation's composition done on the
 /// CPU. A BMP of 24 or 32 bits a pixel, its rows up or down.
-pub fn composite_into_bmp(path: &str, scale: f32, layers: &[(Rect, Rect, u32, Option<&Surface>)]) -> Result<(), String> {
+pub fn composite_into_bmp(path: &str, scale: f32, layers: &[OnScreen<'_>]) -> Result<(), String> {
     if layers.is_empty() {
         return Ok(());
     }
@@ -1219,33 +1418,71 @@ pub fn composite_into_bmp(path: &str, scale: f32, layers: &[(Rect, Rect, u32, Op
             bmp[at + 3] = (a + bmp[at + 3] as u32 * (255 - a) / 255).min(255) as u8;
         }
     };
-    for (bounds, clip, background, surface) in layers {
+    for OnScreen { bounds, clip, radius, transform, opacity, background, light, surface, part } in layers {
         let shown = bounds.intersect(clip);
         let (x0, y0) = ((shown.x * scale).round() as i32, (shown.y * scale).round() as i32);
         let (x1, y1) = (((shown.x + shown.w) * scale).round() as i32, ((shown.y + shown.h) * scale).round() as i32);
+        let r = round(bounds, clip, *radius) * scale;
         let a = background & 0xFF;
-        if a != 0 {
-            let pre = |shift: u32| (((background >> shift) & 0xFF) * a / 255) as u8;
-            let p = [pre(8), pre(16), pre(24), a as u8];
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    blend(x, y, p);
-                }
-            }
-        }
-        let Some(io) = surface else { continue };
+        let pre = |shift: u32| (((background >> shift) & 0xFF) * a / 255) as u8;
+        let ground = [pre(8), pre(16), pre(24), a as u8];
         let (ox, oy) = ((bounds.x * scale).round() as i32, (bounds.y * scale).round() as i32);
-        let (sw, sh) = (io.width(), io.height());
-        io.read(|pixels, s_stride| {
-            for y in y0.max(oy)..y1.min(oy + sh) {
-                let sy = y - oy;
-                let src_row = if ROWS_GO_UP { sh - 1 - sy } else { sy } as usize;
-                for x in x0.max(ox)..x1.min(ox + sw) {
-                    let at = src_row * s_stride + (x - ox) as usize * 4;
-                    blend(x, y, [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]);
+        // Where each pixel of the window falls in the view as it is flat, and the window's pixels it may reach.
+        let turn = transform.map(|t| Plane::of(&t, scale, ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0)));
+        let (fx0, fy0, fx1, fy1) = match &turn {
+            Some(p) => p.reach((x0, y0, x1, y1), (width, rows)),
+            None => (x0, y0, x1, y1),
+        };
+        let mut lay = |pixels: Option<(&[u8], usize, i32, i32)>| {
+            // What the view shows at a pixel of its own, premultiplied: nothing outside it.
+            let seen = |px: i32, py: i32| -> [u32; 4] {
+                if px < x0 || py < y0 || px >= x1 || py >= y1 {
+                    return [0; 4];
+                }
+                let mut p = if a != 0 { ground } else { [0; 4] };
+                if let Some((all, s_stride, sw, sh)) = pixels {
+                    let (sx, sy) = (px - ox + part.0, py - oy + part.1);
+                    if sx >= part.0 && sy >= part.1 && sx < sw.min(part.0 + part.2) && sy < sh.min(part.1 + part.3) {
+                        let src_row = if ROWS_GO_UP { sh - 1 - sy } else { sy } as usize;
+                        let at = src_row * s_stride + sx as usize * 4;
+                        let of = |c: usize| (all[at + c] as f32 * light) as u32;
+                        let under = 255 - of(3);
+                        p = std::array::from_fn(|c| (of(c) + p[c] as u32 * under / 255).min(255) as u8);
+                    }
+                }
+                let c = (cover(px, py, (x0, y0, x1, y1), r) as f32 * opacity).round() as u32;
+                p.map(|v| v as u32 * c / 255)
+            };
+            for y in fy0..fy1 {
+                for x in fx0..fx1 {
+                    let p = match &turn {
+                        // (A turned view's pixels are not the window's: the mean of what falls in each of these, its
+                        // edges with it, as Core Animation smooths them.)
+                        Some(plane) => {
+                            let mut sum = [0u32; 4];
+                            for n in 0..FINER * FINER {
+                                let part = |n: i32| (n as f32 + 0.5) / FINER as f32;
+                                let Some((u, v)) = plane.flat(x as f32 + part(n % FINER), y as f32 + part(n / FINER)) else { continue };
+                                let one = seen(u.floor() as i32, v.floor() as i32);
+                                sum.iter_mut().zip(one).for_each(|(all, v)| *all += v);
+                            }
+                            sum.map(|v| (v / (FINER * FINER) as u32) as u8)
+                        }
+                        None => seen(x, y).map(|v| v as u8),
+                    };
+                    if p != [0; 4] {
+                        blend(x, y, p);
+                    }
                 }
             }
-        });
+        };
+        match surface {
+            Some(io) => {
+                let (sw, sh) = (io.width(), io.height());
+                io.read(|pixels, s_stride| lay(Some((pixels, s_stride, sw, sh))));
+            }
+            None => lay(None),
+        }
     }
     std::fs::write(path, bmp).map_err(|e| format!("{path}: {e}"))
 }
@@ -1253,6 +1490,45 @@ pub fn composite_into_bmp(path: &str, scale: f32, layers: &[(Rect, Rect, u32, Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A view turned about its vertical axis, seen from 400 points away: the side that comes nearer is larger, the other
+    /// smaller, and each point of the window goes back to the view's own.
+    #[test]
+    fn a_turned_view_is_a_plane_in_perspective() {
+        let angle = 0.6f32;
+        let (sin, cos) = angle.sin_cos();
+        // perspective(400px) rotateY(0.6rad), as CSS multiplies them.
+        let t: Turn = [cos, 0.0, -sin, sin / 400.0, 0.0, 1.0, 0.0, 0.0, sin, 0.0, cos, -cos / 400.0, 0.0, 0.0, 0.0, 1.0];
+        let p = Plane::of(&t, 1.0, (100.0, 50.0));
+        let there = |x: f32, y: f32| Plane::through(&p.there, x - 100.0, y - 50.0).map(|(u, v)| (u + 100.0, v + 50.0)).unwrap();
+        for (x, y) in [(0.0, 0.0), (100.0, 50.0), (200.0, 100.0), (30.0, 80.0)] {
+            let (u, v) = there(x, y);
+            let (bx, by) = p.flat(u, v).unwrap();
+            assert!((bx - x).abs() < 0.01 && (by - y).abs() < 0.01, "({x}, {y}) comes back as ({bx}, {by})");
+        }
+        let (left, right) = (there(0.0, 100.0).1 - there(0.0, 0.0).1, there(200.0, 100.0).1 - there(200.0, 0.0).1);
+        assert!((left - right).abs() > 10.0, "one side is nearer: {left} and {right} high");
+        let (x0, y0, x1, y1) = p.reach((0, 0, 200, 100), (1000, 1000));
+        assert!(x0 > 0 && x1 < 200 && y0 == 0 && y1 > 100, "{x0} {y0} {x1} {y1}");
+    }
+
+    /// A view's corners are rounded while it is seen whole, by half its smaller side at most; a rounded view does not
+    /// cover the window behind it.
+    #[test]
+    fn a_view_s_corners_are_its_bounds() {
+        let all = Rect::new(0.0, 0.0, 100.0, 80.0);
+        assert_eq!(round(&all, &all, 12.0), 12.0);
+        assert_eq!(round(&all, &all, 90.0), 40.0);
+        assert_eq!(round(&all, &Rect::new(0.0, 0.0, 100.0, 40.0), 12.0), 0.0, "cut: square");
+        let shown = |radius| Shown { id: 1, bounds: all, clip: all, radius, transform: None, opacity: 1.0, background: 0xFFFF_FFFF, of: 1, light: 1.0, surface: None, part: (0, 0, 0, 0) };
+        assert_eq!(uncovered_top(&[shown(0.0)], (100.0, 80.0)), Some(0.0));
+        assert_eq!(uncovered_top(&[shown(12.0)], (100.0, 80.0)), None);
+        let turned = Shown { transform: Some(matrix(None).m.map(|v| v as f32)), ..shown(0.0) };
+        assert_eq!(uncovered_top(&[turned], (100.0, 80.0)), None, "turned, it does not cover the window");
+        let square = |x, y| cover(x, y, (0, 0, 100, 80), 12.0);
+        assert_eq!((square(0, 0), square(50, 0), square(0, 40), square(12, 12)), (0, 255, 255, 255));
+        assert!((1..255).contains(&square(3, 3)), "its curve is antialiased: {}", square(3, 3));
+    }
 
     /// A surface's port crosses the window's rendezvous with the view and surface it is, and who sent it; the surface
     /// looked up from it is the one sent (its pixels).
@@ -1289,6 +1565,86 @@ mod tests {
         assert_eq!(trailer_word(24, &trailer, 1), None);
         assert_eq!(trailer_word(0, &trailer, 1), None);
         assert_eq!(trailer_word(u32::MAX, &trailer, 1), None, "past the buffer");
+    }
+
+    /// An OpenGL context that shows nowhere, current on this thread; None when the system has none.
+    fn context() -> Option<*mut c_void> {
+        #[link(name = "OpenGL", kind = "framework")]
+        unsafe extern "C" {
+            fn CGLChoosePixelFormat(attributes: *const i32, format: *mut *mut c_void, screens: *mut i32) -> i32;
+        }
+        // (kCGLPFAAccelerated, kCGLPFAOpenGLProfile: 3.2 Core, as the page hosts' own.)
+        let wanted = [73, 99, 0x3200, 0];
+        let (mut format, mut screens, mut made) = (std::ptr::null_mut(), 0, std::ptr::null_mut());
+        // SAFETY: a list ended by 0, and out-parameters; the context lives as long as the test's thread.
+        unsafe {
+            if CGLChoosePixelFormat(wanted.as_ptr(), &mut format, &mut screens) != 0 || format.is_null() {
+                return None;
+            }
+            (CGLCreateContext(format, std::ptr::null_mut(), &mut made) == 0 && CGLSetCurrentContext(made) == 0).then_some(made)
+        }
+    }
+
+    /// A page that moves has a fourth surface when the three others are taken, no fifth; a second after the last frame
+    /// that needed them, two stay: the one shown and one to draw into.
+    #[test]
+    fn a_page_at_rest_goes_back_to_two_surfaces() {
+        if context().is_none() {
+            eprintln!("no OpenGL here: not tested");
+            return;
+        }
+        let mut pool = Pool::default();
+        for n in 1..=4 {
+            assert!(pool.acquire(4, 4).unwrap().is_some(), "surface {n}");
+            assert_eq!(pool.finish().unwrap().0, n);
+        }
+        assert_eq!(pool.acquire(4, 4), Ok(None), "all four on their way");
+        assert!(pool.full());
+        for given_back in 1..=3 {
+            pool.release(given_back);
+        }
+        assert!(pool.rest(Instant::now()).is_empty(), "still moving");
+        assert_eq!(pool.rest(Instant::now() + Duration::from_secs(2)), vec![1, 2]);
+        assert_eq!(pool.slots.iter().map(|s| s.id).collect::<Vec<_>>(), vec![3, 4]);
+        assert!(pool.rest(Instant::now() + Duration::from_secs(9)).is_empty(), "two stay");
+    }
+
+    /// A page nobody sees, and a page host done with its warm page, leave no surface to OpenGL. (Before, the last one drawn
+    /// into stayed whole, deleted, until the next frame.)
+    #[test]
+    fn a_page_nobody_sees_keeps_no_surface() {
+        unsafe extern "C" {
+            fn IOSurfaceGetID(surface: IOSurfaceRef) -> u32;
+            fn IOSurfaceLookup(id: u32) -> IOSurfaceRef;
+        }
+        if context().is_none() {
+            eprintln!("no OpenGL here: not tested");
+            return;
+        }
+        let lives = |id: u32| {
+            // SAFETY: a surface's number; the reference taken is given back.
+            let io = unsafe { IOSurfaceLookup(id) };
+            (!io.is_null()).then(|| Surface(io)).is_some()
+        };
+        for hidden in [true, false] {
+            let mut pool = Pool::default();
+            let fbo = pool.acquire(64, 64).unwrap().unwrap();
+            // SAFETY: a live surface; the framebuffer over it, the context current here.
+            let id = unsafe {
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                glClear(GL_COLOR_BUFFER_BIT);
+                IOSurfaceGetID(pool.slots[0].io.raw())
+            };
+            finish();
+            assert!(lives(id));
+            if hidden {
+                pool.finish();
+                assert_eq!(pool.trim(true), vec![1]);
+            } else {
+                drop(pool);
+            }
+            assert!(!lives(id), "hidden {hidden}");
+        }
     }
 
     /// A view's page host linked again (the window told `viewRemote` once more) sends its surfaces anew at once: those
@@ -1367,7 +1723,8 @@ mod tests {
                 }
             }
         });
-        let layers = [(Rect::new(2.0, 0.0, 4.0, 4.0), Rect::new(0.0, 0.0, 5.0, 4.0), 0x00FF_00FF, Some(&io))];
+        let on = |bounds, clip, radius, background| OnScreen { bounds, clip, radius, transform: None, opacity: 1.0, background, light: 1.0, surface: Some(&io), part: (0, 0, 4, 4) };
+        let layers = [on(Rect::new(2.0, 0.0, 4.0, 4.0), Rect::new(0.0, 0.0, 5.0, 4.0), 2.0, 0x00FF_00FF)];
         composite_into_bmp(&path.to_string_lossy(), 1.0, &layers).unwrap();
         let out = std::fs::read(&path).unwrap();
         let pixel = |x: usize, y: usize| {
@@ -1379,6 +1736,38 @@ mod tests {
         assert_eq!(pixel(4, 0), [0, 0, 255]);
         assert_eq!(pixel(2, 1), [255, 0, 0], "blue under it");
         assert_eq!(pixel(5, 0), [0, 0, 0], "clipped at x 5");
+        // (Cut above, its corners are not its bounds': square.) Whole, they are round: the window's page shows there.
+        std::fs::write(&path, &bmp).unwrap();
+        composite_into_bmp(&path.to_string_lossy(), 1.0, &[on(Rect::new(2.0, 0.0, 4.0, 4.0), Rect::new(0.0, 0.0, 8.0, 4.0), 2.0, 0x0000_00FF)]).unwrap();
+        let out = std::fs::read(&path).unwrap();
+        let red = |x: usize, y: usize| out[54 + (h - 1 - y) * stride + x * 3 + 2];
+        assert!(red(2, 0) < 160 && red(3, 0) > red(2, 0), "its corner is rounded: {} then {}", red(2, 0), red(3, 0));
+        assert_eq!(pixel(4, 0), [0, 0, 255]);
+        // Leaned to the side (a shear: x' = x + y / 4), its edge crosses the pixels: some of them are part view, part window.
+        std::fs::write(&path, &bmp).unwrap();
+        let mut lean: Turn = [0.0; 16];
+        (lean[0], lean[4], lean[5], lean[10], lean[15]) = (1.0, 0.25, 1.0, 1.0, 1.0);
+        let whole = Rect::new(2.0, 0.0, 4.0, 4.0);
+        composite_into_bmp(&path.to_string_lossy(), 1.0, &[OnScreen { transform: Some(lean), ..on(whole, whole, 0.0, 0x0000_00FF) }]).unwrap();
+        let out = std::fs::read(&path).unwrap();
+        let blue = |x: usize, y: usize| out[54 + (h - 1 - y) * stride + x * 3];
+        let edge: Vec<u8> = (1..4).map(|y| blue(2, y)).collect();
+        assert!(edge.iter().any(|&v| v > 20 && v < 235), "its edge is smooth: {edge:?}");
+        assert_eq!((blue(4, 2), blue(0, 2)), (255, 0));
+        // A mirror: the same frame, darkened by the black under it.
+        std::fs::write(&path, &bmp).unwrap();
+        let all = Rect::new(2.0, 0.0, 4.0, 4.0);
+        composite_into_bmp(&path.to_string_lossy(), 1.0, &[OnScreen { light: 0.5, ..on(all, all, 0.0, 0x0000_00FF) }]).unwrap();
+        let out = std::fs::read(&path).unwrap();
+        let dark = out[54 + (h - 1) * stride + 4 * 3 + 2];
+        assert!((126..=128).contains(&dark), "half as bright: {dark}");
+        // A thing of it given apart: the pixels from there alone, nothing behind them (the frame's second row on, blue).
+        std::fs::write(&path, &bmp).unwrap();
+        let place = Rect::new(0.0, 0.0, 4.0, 4.0);
+        composite_into_bmp(&path.to_string_lossy(), 1.0, &[OnScreen { part: (1, 1, 2, 2), ..on(place, place, 0.0, 0) }]).unwrap();
+        let out = std::fs::read(&path).unwrap();
+        let at = |x: usize, y: usize| out[54 + (h - 1 - y) * stride + x * 3..][..3].to_vec();
+        assert_eq!((at(0, 0), at(1, 1), at(2, 0), at(0, 2)), (vec![255, 0, 0], vec![255, 0, 0], vec![0, 0, 0], vec![0, 0, 0]));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

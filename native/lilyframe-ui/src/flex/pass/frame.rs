@@ -160,6 +160,9 @@ pub(crate) fn reframe(edges: Edges, from: Frame, to: Frame) -> Edges {
 }
 
 /// A style's sizes, edges and ratio turned between the physical axes and a vertical frame's (the same both ways).
+/// `border-spacing` stays: its first value is the spacing in the table's inline axis, its second in its block axis
+/// (Chromium 152 probed: a `vertical-lr` table with `border-spacing: 10px 0` has its cells 10 apart from top to bottom,
+/// its rows touching; WPT css-writing-modes `border-spacing-vlr-003`).
 fn turn(style: &Style) -> Style {
     let mut turned = *style;
     turned.width = style.height;
@@ -169,8 +172,6 @@ fn turn(style: &Style) -> Style {
     turned.max_width = style.max_height;
     turned.max_height = style.max_width;
     turned.aspect_ratio = style.aspect_ratio.map(|ratio| 1.0 / ratio);
-    turned.table.spacing_x = style.table.spacing_y;
-    turned.table.spacing_y = style.table.spacing_x;
     turned.contain_intrinsic_width = style.contain_intrinsic_height;
     turned.contain_intrinsic_height = style.contain_intrinsic_width;
     // `overflow` is the inline axis's value in a frame, `overflow_y` the block axis's.

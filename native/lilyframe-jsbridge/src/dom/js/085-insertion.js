@@ -132,7 +132,7 @@
   // to run only for an Unsafe method with runScripts.
   function fragmentFor(context, html, options, safe) {
     options = options || {};
-    const owner = N.owner(context) || currentDocumentId();
+    const owner = markupOwner(context);
     const fragment = N.parseFragment(context, owner, String(html), noScripting(owner));
     if (safe || options.sanitizer !== undefined) sanitizeTree(fragment, options.sanitizer === 'default' ? null : options.sanitizer, safe);
     if (safe || !options.runScripts) for (const s of N.elements(fragment, 1, 'script')) alreadyStarted.add(s);

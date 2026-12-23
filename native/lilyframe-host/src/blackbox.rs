@@ -362,14 +362,21 @@ fn c_string(s: &str) -> std::ffi::CString {
     std::ffi::CString::new(s).unwrap_or_default()
 }
 
-/// The crate's `eprintln!`: printed to the error output as `std::eprintln!` does, and kept by the black box.
+/// A line written to one of the process's outputs; one that is gone takes nothing. (`std::eprintln!` panics there. A page
+/// whose browser has ended writes to a closed pipe: its console's line became an error in its script, told by another line,
+/// without end, and it never came to see that its browser was gone. A core each, for ever.)
+pub fn write_line(mut to: impl std::io::Write, line: &str) {
+    let _ = to.write_all(format!("{line}\n").as_bytes());
+}
+
+/// The crate's `eprintln!`: printed to the error output and kept by the black box.
 #[macro_export]
 macro_rules! lf_eprintln {
     () => { ::std::eprintln!() };
     ($($arg:tt)*) => {{
         let line = ::std::format!($($arg)*);
         $crate::blackbox::printed(&line);
-        ::std::eprintln!("{}", line);
+        $crate::blackbox::write_line(::std::io::stderr(), &line);
     }};
 }
 
@@ -380,13 +387,30 @@ macro_rules! lf_println {
     ($($arg:tt)*) => {{
         let line = ::std::format!($($arg)*);
         $crate::blackbox::printed(&line);
-        ::std::println!("{}", line);
+        $crate::blackbox::write_line(::std::io::stdout(), &line);
     }};
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_no_one_can_read_is_dropped() {
+        struct Gone;
+        impl std::io::Write for Gone {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        write_line(Gone, "a page whose browser has ended");
+        let mut kept = Vec::new();
+        write_line(&mut kept, "one line");
+        assert_eq!(kept, b"one line\n");
+    }
 
     #[test]
     fn without_the_engine_everything_is_quiet() {

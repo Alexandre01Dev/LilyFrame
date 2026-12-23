@@ -135,6 +135,9 @@ pub struct Optional {
     /// A glyph at a quarter-pixel offset of its pen (0..3), as font_get_glyph_info_uv.
     pub font_get_glyph_info_subpixel: Option<GlyphInfoSubpixelFn>,
     pub font_get_glyph_info_variant: Option<GlyphInfoVariantFn>,
+    /// Glyphs about to be asked for, drawn several at a time: fonts, codepoints, quarters and flags as
+    /// font_get_glyph_info_variant takes them, one of each a glyph; how many were drawn.
+    pub font_draw_glyphs_ahead: Option<unsafe extern "C" fn(*const i32, *const u32, *const i32, *const i32, i32) -> i32>,
     /// Whether a glyph's texture is a colour page (an emoji face's COLR glyph composed in its palette's colours, straight
     /// RGBA drawn as an image): 1 yes, 0 no (FrogEngine-CPP lf-color-emoji on).
     pub font_texture_is_color: Option<unsafe extern "C" fn(u32) -> i32>,
@@ -287,6 +290,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoSubpixelFn>(p)),
                         font_get_glyph_info_variant: find(b"font_get_glyph_info_variant\0")
                             .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoVariantFn>(p)),
+                        font_draw_glyphs_ahead: find(b"font_draw_glyphs_ahead\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const i32, *const u32, *const i32, *const i32, i32) -> i32>(p)),
                         font_texture_is_color: find(b"font_texture_is_color\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32) -> i32>(p)),
                         texture_register_external: find(b"texture_register_external\0")

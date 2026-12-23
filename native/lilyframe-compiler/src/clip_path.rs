@@ -223,6 +223,106 @@ pub fn split_shapes(value: &str) -> Vec<(&str, Option<u8>)> {
     if pending.is_some() { Vec::new() } else { shapes }
 }
 
+/// A float's `shape-outside` (CSS Shapes 1 §3.1): a basic shape in one of its boxes, that box alone with its corners, or
+/// what an image covers in its content box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeOutside {
+    /// `m` the margin box, `b` the border box, `p` the padding box, `c` the content box.
+    pub within: char,
+    pub shape: Option<ClipPath>,
+    /// The image's address.
+    pub image: Option<std::rc::Rc<str>>,
+}
+
+/// What a picture covers where its alpha is above a threshold: for as many equal rows as it has, from the top, where the
+/// first such pixel starts and the last one ends, parts of its width (`1 0` for none).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageRows {
+    /// Its natural size in pixels.
+    pub size: (f64, f64),
+    pub rows: std::rc::Rc<[[f32; 2]]>,
+}
+
+impl ImageRows {
+    /// The text the core lays the lines out by, the picture's size `zoom` times its own, or its box's (`fills`: an image's
+    /// element shows it so).
+    pub fn text(&self, margin: ClipLength, fills: bool, zoom: f64) -> String {
+        use std::fmt::Write;
+        let mut text = format!("c {} {} ", margin.px, margin.percent);
+        let _ = if fills { write!(text, "r") } else { write!(text, "n {} {}", self.size.0 * zoom, self.size.1 * zoom) };
+        for [from, to] in self.rows.iter() {
+            let _ = write!(text, " {from} {to}");
+        }
+        text
+    }
+}
+
+impl ShapeOutside {
+    /// A value of one basic shape, of one box, or of both in any order (`cased`: as written, for path()'s data).
+    pub fn parse(value: &str, cased: &str) -> Option<ShapeOutside> {
+        let (mut within, mut shape) = (None, None);
+        for token in tokens(value) {
+            let boxed = match token {
+                "margin-box" => Some('m'),
+                "border-box" => Some('b'),
+                "padding-box" => Some('p'),
+                "content-box" => Some('c'),
+                _ => None,
+            };
+            if boxed.is_some() {
+                if within.is_some() {
+                    return None;
+                }
+                within = boxed;
+            } else {
+                if shape.is_some() {
+                    return None;
+                }
+                let written = cased.to_ascii_lowercase().find(token).and_then(|at| cased.get(at..at + token.len()));
+                shape = Some(ClipPath::parse(token, written)?);
+            }
+        }
+        (within.is_some() || shape.is_some()).then(|| ShapeOutside { within: within.unwrap_or('m'), shape, image: None })
+    }
+
+    /// The text the core lays the lines out by (`lilyframe-ui`'s `flex/pass/shape.rs` says what it holds), with the box's
+    /// corners' radii, horizontal then vertical, from the top left clockwise. None for a shape it does not know: shape().
+    pub fn text(&self, margin: ClipLength, corners: [[ClipLength; 4]; 2]) -> Option<String> {
+        use std::fmt::Write;
+        let mut text = format!("{} {} {}", self.within, margin.px, margin.percent);
+        let mut add = |kind: char, lengths: &mut dyn Iterator<Item = ClipLength>| {
+            let _ = write!(text, " {kind}");
+            for length in lengths {
+                let _ = write!(text, " {} {}", length.px, length.percent);
+            }
+        };
+        match &self.shape {
+            None => add('k', &mut corners.iter().flatten().copied()),
+            Some(ClipPath { kind, values, .. }) => match *kind {
+                CIRCLE => add('o', &mut values.iter().copied()),
+                ELLIPSE => add('e', &mut values.iter().copied()),
+                POLYGON => add('p', &mut values.iter().copied()),
+                // (Its corners are not rounded here.)
+                ROUND_POLYGON => add('p', &mut values.iter().skip(1).copied()),
+                // (In the box's pixels: its curves as straight pieces.)
+                PATH => {
+                    let track = crate::compiler::motion_path::Track::of_data(self.shape.as_ref()?.path.as_deref()?, 1.0)?;
+                    let lengths = track.outline().into_iter().flat_map(|(x, y)| [ClipLength::new(x, 0.0), ClipLength::new(y, 0.0)]);
+                    add('p', &mut lengths.collect::<Vec<_>>().into_iter());
+                }
+                INSET if values.len() == 12 => {
+                    let radii = &values[4..];
+                    let across = radii.iter().step_by(2);
+                    let down = radii.iter().skip(1).step_by(2);
+                    add('i', &mut values[..4].iter().chain(across).chain(down).copied());
+                }
+                _ => return None,
+            },
+        }
+        Some(text)
+    }
+}
+
 /// A polygon's `points` with each vertex rounded by a circle of radius `radius` (CSS Shapes 1 §3.1: centred on the
 /// bisector of the vertex's angle and tangent to both its sides, the radius clamped at each vertex on its own so that
 /// the arc takes at most half of either side), as SVG path data. A vertex where the outline goes straight on, or back
@@ -284,6 +384,12 @@ pub struct ClipPath {
 }
 
 impl ClipPath {
+    /// Its lengths times `r` (a path()'s data left as it is).
+    pub fn scaled(&self, r: f64) -> ClipPath {
+        let values = self.values.iter().map(|v| ClipLength::new(v.px * r, v.percent)).collect();
+        ClipPath { values, ..self.clone() }
+    }
+
     fn new(kind: u8, even_odd: bool, values: Vec<ClipLength>) -> ClipPath {
         ClipPath { kind, even_odd, values, path: None }
     }
@@ -321,6 +427,56 @@ impl ClipPath {
                     .unwrap_or(args);
                 path_of(data)
             }
+            _ => None,
+        }
+    }
+
+    /// A circle or an ellipse about another centre, in pixels (one that does not say where its own is: CSS Motion Path 1
+    /// §2.1.2); another shape as it is.
+    pub fn centred_at(&self, (x, y): (f64, f64)) -> ClipPath {
+        let mut shape = self.clone();
+        if matches!(self.kind, CIRCLE | ELLIPSE) && self.values.len() >= 3 {
+            let at = shape.values.len() - 2;
+            (shape.values[at], shape.values[at + 1]) = (ClipLength::new(x, 0.0), ClipLength::new(y, 0.0));
+        }
+        shape
+    }
+
+    /// The shape's outline in a `width` × `height` box as SVG path data, from the point and the way round CSS Motion
+    /// Path 1 §2.1.2 gives it (a circle and an ellipse from their right, a rectangle from the end of its top left
+    /// corner, clockwise); None for a shape of a border's.
+    pub fn outline(&self, width: f64, height: f64) -> Option<String> {
+        let v = &self.values;
+        let oval = |cx: f64, cy: f64, rx: f64, ry: f64| {
+            let (r, l, t, b) = (f(cx + rx), f(cx - rx), f(cy - ry), f(cy + ry));
+            let (cx, cy, rx, ry) = (f(cx), f(cy), f(rx), f(ry));
+            format!("M{r},{cy} A{rx},{ry} 0 0 1 {cx},{b} A{rx},{ry} 0 0 1 {l},{cy} A{rx},{ry} 0 0 1 {cx},{t} A{rx},{ry} 0 0 1 {r},{cy} Z")
+        };
+        match self.kind {
+            POLYGON => {
+                let mut d = String::new();
+                for (i, p) in v.chunks_exact(2).enumerate() {
+                    d.push_str(&format!("{}{},{} ", if i == 0 { "M" } else { "L" }, f(p[0].of(width)), f(p[1].of(height))));
+                }
+                d.push('Z');
+                Some(d)
+            }
+            CIRCLE => {
+                let (cx, cy) = (v[1].of(width), v[2].of(height));
+                let r = side(v[0], cx, cy, width, height, (width * width + height * height).sqrt() / 2f64.sqrt(), false, true);
+                Some(oval(cx, cy, r, r))
+            }
+            ELLIPSE => {
+                let (cx, cy) = (v[2].of(width), v[3].of(height));
+                Some(oval(cx, cy, side(v[0], cx, cy, width, height, width, true, false), side(v[1], cx, cy, width, height, height, false, false)))
+            }
+            INSET => {
+                let (x0, y0) = (v[3].of(width), v[0].of(height));
+                let (w, h) = ((width - v[1].of(width) - x0).max(0.0), (height - v[2].of(height) - y0).max(0.0));
+                Some(inset_data(x0, y0, x0 + w, y0 + h, inset_radii(v, w, h)))
+            }
+            PATH => self.path.clone(),
+            SHAPE => shape_path(self.path.as_deref().unwrap_or(""), v, width, height),
             _ => None,
         }
     }
@@ -422,8 +578,13 @@ fn push_inset(s: &mut String, v: &[ClipLength], width: f64, height: f64, paint: 
     if x1 <= x0 || y1 <= y0 {
         return;
     }
-    let (w, h) = (x1 - x0, y1 - y0);
-    let r = inset_radii(v, w, h);
+    s.push_str(&format!("<path {paint} d=\"{}\"/>", inset_data(x0, y0, x1, y1, inset_radii(v, x1 - x0, y1 - y0))));
+}
+
+/// A rectangle's outline, its corners' radii x then y from the top left clockwise, as SVG path data.
+fn inset_data(x0: f64, y0: f64, x1: f64, y1: f64, r: [f64; 8]) -> String {
+    let mut data = String::new();
+    let s = &mut data;
     // A corner: an arc to (x, y), or a line when it has no radius.
     let corner = |s: &mut String, rx: f64, ry: f64, x: f64, y: f64| {
         if rx > 0.0 && ry > 0.0 {
@@ -433,7 +594,7 @@ fn push_inset(s: &mut String, v: &[ClipLength], width: f64, height: f64, paint: 
         }
         s.push_str(&format!("{},{}", f(x), f(y)));
     };
-    s.push_str(&format!("<path {paint} d=\"M{},{}", f(x0 + r[0]), f(y0)));
+    s.push_str(&format!("M{},{}", f(x0 + r[0]), f(y0)));
     s.push_str(&format!(" L{},{}", f(x1 - r[2]), f(y0)));
     corner(s, r[2], r[3], x1, y0 + r[3]);
     s.push_str(&format!(" L{},{}", f(x1), f(y1 - r[5])));
@@ -442,7 +603,8 @@ fn push_inset(s: &mut String, v: &[ClipLength], width: f64, height: f64, paint: 
     corner(s, r[6], r[7], x0, y1 - r[7]);
     s.push_str(&format!(" L{},{}", f(x0), f(y0 + r[1])));
     corner(s, r[0], r[1], x0 + r[0], y0);
-    s.push_str(" Z\"/>");
+    s.push_str(" Z");
+    data
 }
 
 /// An inset() shape's corner radii (x then y, from the top left clockwise) as border-radius's: percentages of its `w`
@@ -705,11 +867,28 @@ fn radius(token: Option<&str>) -> Option<ClipLength> {
     }
 }
 
-/// A position after "at": one or two values, keywords or lengths (the centre when left out).
-fn position(tokens: &[&str]) -> Option<(ClipLength, ClipLength)> {
+/// A position after "at": one or two values, keywords or lengths, or each side with a distance from it
+/// (`bottom 25% right 10px`; the centre when left out).
+pub(crate) fn position(tokens: &[&str]) -> Option<(ClipLength, ClipLength)> {
     let centre = ClipLength::new(0.0, 50.0);
     if tokens.is_empty() {
         return Some((centre, centre));
+    }
+    if tokens.len() == 4 {
+        let side = |keyword: &str, l: &str| -> Option<(bool, ClipLength)> {
+            let l = length(l)?;
+            Some(match keyword {
+                "left" => (true, l),
+                "right" => (true, ClipLength::new(-l.px, 100.0 - l.percent)),
+                "top" => (false, l),
+                "bottom" => (false, ClipLength::new(-l.px, 100.0 - l.percent)),
+                _ => return None,
+            })
+        };
+        return match (side(tokens[0], tokens[1])?, side(tokens[2], tokens[3])?) {
+            ((true, x), (false, y)) | ((false, y), (true, x)) => Some((x, y)),
+            _ => None,
+        };
     }
     if tokens.len() > 2 {
         return None;
@@ -816,8 +995,7 @@ fn side(r: ClipLength, cx: f64, cy: f64, width: f64, height: f64, basis: f64, ho
 /// `units` before the shape is read (its percentages stay, for the box they are of): the C# `ShapeLengthUnits` regex,
 /// `(?<![\w.\-])-?(?:\d+\.?\d*|\.\d+)(?:e-?\d+)?(?:em|rem|ex|ch|vw|vh|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|pt|pc|cm|mm|in|q)(?![\w%])`.
 pub fn resolve_shape_units(value: &str, units: &mut dyn FnMut(&str) -> String) -> String {
-    const UNITS: [&str; 40] =
-        ["em", "rem", "ex", "ch", "vw", "vh", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "pt", "pc", "cm", "mm", "in", "q", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "vi", "vb", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax"];
+    use crate::values::UNIT_NUMBER_UNITS as UNITS;
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let b = value.as_bytes();
     let mut out = String::with_capacity(value.len());
@@ -826,7 +1004,7 @@ pub fn resolve_shape_units(value: &str, units: &mut dyn FnMut(&str) -> String) -
     while i < b.len() {
         let before_ok = value[..i].chars().next_back().is_none_or(|p| !(word(p) || p == '.' || p == '-'));
         if before_ok && (b[i] == b'-' || b[i].is_ascii_digit() || b[i] == b'.') {
-            if let Some(end) = unit_match(value, i, &UNITS, &word) {
+            if let Some(end) = unit_match(value, i, UNITS, &word) {
                 out.push_str(&value[copied..i]);
                 out.push_str(&units(&value[i..end]));
                 copied = end;

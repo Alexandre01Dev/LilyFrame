@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges, UsedBox};
 use lilyframe_compiler::html::{Dom, Element, ElementId, DOCUMENT};
 use lilyframe_compiler::node::{NodeId, Tree};
-use lilyframe_compiler::record::{node_section, read_nodes, record};
+use lilyframe_compiler::record::{node_records, record};
 use lilyframe_compiler::site::{decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
 
 use crate::bundle::Bundle;
@@ -20,6 +20,8 @@ use crate::record::{Node, NodeKind, Record};
 /// exact): the page in that state or at that width is the one compiled there.
 pub struct LiveStates {
     page: CompiledPage,
+    /// The document's geometry its containers were last measured in (`View::lay_out`).
+    containers_at: Option<u64>,
     /// Until the first change a prepared static page only needs its DOM,
     /// element places and the inputs for rebuilding the live compilation.
     deferred: Option<Box<Deferred>>,
@@ -162,6 +164,7 @@ impl LiveStates {
         page.set_holds_visibility(true);
         LiveStates {
             page,
+            containers_at: None,
             deferred: None,
             at,
             epoch,
@@ -184,7 +187,7 @@ impl LiveStates {
         let mismatch = "prepared page differs from its live compilation";
         let root = viewport_root_in(&mut page, pending.canvas, false).ok_or(mismatch)?;
         let bytes = pending.archive.load(crate::prepared::Part::Page, &[]).ok_or(mismatch)?;
-        if !page.has_states() || prepared_nodes(&bytes).is_none_or(|b| b.nodes != section_nodes(&node_section(&page.tree, root))) {
+        if !page.has_states() || prepared_nodes(&bytes).is_none_or(|b| b.nodes != node_records(&page.tree, root)) {
             return Err(mismatch);
         }
         let (at, refusal) = Placement::of(&page.tree, page.tree.placed(root));
@@ -290,6 +293,16 @@ impl LiveStates {
         self.restyled(before, patched)
     }
 
+    /// The page for a user who asked for less motion, or no longer does; the records of the nodes that changed.
+    pub fn set_less_motion(&mut self, less: bool) -> Restyled {
+        if self.resume().is_err() {
+            return Restyled::Records(Vec::new());
+        }
+        let before = self.page.restructured();
+        let (_, patched) = self.page.set_less_motion(less);
+        self.restyled(before, patched)
+    }
+
     pub fn window_border(&self) -> lilyframe_compiler::compiler::WindowBorder {
         self.page.window_border()
     }
@@ -341,6 +354,38 @@ impl LiveStates {
         }
         let before = self.page.restructured();
         let (_, patched) = self.page.resize(width, height);
+        self.restyled(before, patched)
+    }
+
+    /// Whether something of the page asks the size of a query container (`CompiledPage::holds_containers`).
+    pub fn holds_containers(&self) -> bool {
+        self.page.holds_containers()
+    }
+
+    /// Whether its containers are to be measured in the document's geometry as it is now: not once they were
+    /// (`containers_measured`), until boxes move.
+    pub fn containers_unmeasured(&self, geometry: u64) -> bool {
+        self.holds_containers() && self.containers_at != Some(geometry)
+    }
+
+    pub fn containers_measured(&mut self, geometry: u64) {
+        self.containers_at = Some(geometry);
+    }
+
+    /// The page's query containers: each one's place and node.
+    pub fn containers(&self) -> Vec<(usize, NodeId)> {
+        self.page.containers().into_iter().filter_map(|n| self.at.place(n).map(|p| (p, n))).collect()
+    }
+
+    /// The sizes they were laid out at (`CompiledPage::measure_containers`).
+    pub fn measure_containers(&mut self, sizes: &[(NodeId, f64, f64)], round: u8) -> [bool; 2] {
+        self.page.measure_containers(sizes, round)
+    }
+
+    /// What they hold styled for those sizes (`CompiledPage::restyle_contained`); the records of the nodes that changed.
+    pub fn restyle_contained(&mut self, first: bool) -> Restyled {
+        let before = self.page.restructured();
+        let (_, patched) = self.page.restyle_contained(first);
         self.restyled(before, patched)
     }
 
@@ -641,6 +686,28 @@ impl LiveStates {
         let out = if self.patches_in_place(&r) { self.patched_in_place(&r) } else { self.retree(r.remap.as_deref(), &r.patched).map(DomRestructured::Tree) };
         if crate::trace::live() {
             eprintln!("trace: live: pictures come for {count} elements, built again in {:.2} ms ({})", started.elapsed().as_secs_f64() * 1000.0, self.how);
+        }
+        out.map(Some)
+    }
+
+    /// Whether a style sheet a script added is to come, the page made without it: the one at `address`, or any.
+    pub fn awaits_sheet(&self, address: Option<&str>) -> bool {
+        self.page.awaits_sheet(address)
+    }
+
+    /// The page restyled with the style sheets that have come since it was made without them (`come` holds of their
+    /// addresses); None when none has. Err as `restructure`'s.
+    pub fn bring_in_sheets(&mut self, come: &dyn Fn(&str) -> bool) -> Result<Option<TreeChange>, &'static str> {
+        if !self.page.sheet_come(come) {
+            return Ok(None);
+        }
+        self.resume()?;
+        let unheld = self.unhold_all();
+        let started = std::time::Instant::now();
+        let r = self.page.restructure(&with_unheld(std::borrow::Cow::Owned(DomChanges { sheets: true, ..DomChanges::default() }), &unheld))?;
+        let out = self.retree(r.remap.as_deref(), &r.patched);
+        if crate::trace::live() {
+            eprintln!("trace: live: a style sheet came, the page restyled in {:.2} ms ({})", started.elapsed().as_secs_f64() * 1000.0, self.how);
         }
         out.map(Some)
     }
@@ -1375,22 +1442,6 @@ impl TreeChange {
     }
 }
 
-/// A NODE section's nodes as a bundle carries them (`Bundle::nodes`): each one's parent's place and its record.
-fn section_nodes(section: &[u8]) -> Vec<(i32, Vec<u8>)> {
-    read_nodes(section)
-        .into_iter()
-        .map(|(parent, props)| {
-            let mut record = (props.len() as u16).to_le_bytes().to_vec();
-            for (tag, bytes) in props {
-                record.extend_from_slice(&tag.to_le_bytes());
-                record.extend_from_slice(&(bytes.len() as i32).to_le_bytes());
-                record.extend_from_slice(&bytes);
-            }
-            (parent, record)
-        })
-        .collect()
-}
-
 /// The page compiled again for the window as it is now and shown in place of the old one, the element with the focus
 /// keeping it (`node_element`: the old page's elements by node); the new page's DOM for its scripts.
 pub fn recompile_into(
@@ -1588,7 +1639,14 @@ pub fn read_site_file(root: &str, file: &str) -> std::io::Result<Vec<u8>> {
     if !lilyframe_compiler::site::within_root(&root, file) {
         return Err(missing());
     }
-    std::fs::read(&*lilyframe_compiler::site::os_path(file)).map_err(|_| missing())
+    lilyframe_compiler::held::read(file).map_err(|_| missing())
+}
+
+/// The text of a page's document, or an iframe's, its fonts kept as it is (`keep::fonts_of`).
+fn read_document(root: &str, file: &str) -> Result<String, String> {
+    let text = decode_text(&read_site_file(root, file).map_err(|e| format!("{file}: {e}"))?);
+    lilyframe_compiler::keep::fonts_of(file, &text);
+    Ok(text)
 }
 
 /// Only accept the four sections emitted by Bundle::write_page. A page
@@ -1720,7 +1778,7 @@ impl LiveSite {
         let (options, file) = site_options(folder, page, desktop_options(width, height));
         let root = lilyframe_compiler::site::full_path(folder);
         let dom = crate::prepared::page_document(page, options.xhtml, options.scripting, || {
-            read_site_file(&root, &file).map(|bytes| decode_text(&bytes)).map_err(|e| format!("{file}: {e}"))
+            read_document(&root, &file)
         })?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         let href = page_href(&file, rest);
@@ -1755,7 +1813,7 @@ impl LiveSite {
         let Some(file) = file else { return Ok(None) };
         let file = lilyframe_compiler::site::full_path(file);
         // A file of the site only: the one a bundle's record names is the bundle's word (V1 of the audit of 2026-11-25).
-        let bytes = read_site_file(&root, &file).map_err(|e| format!("{file}: {e}"))?;
+        let text = read_document(&root, &file)?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
         let xhtml = lilyframe_compiler::site::is_xhtml(&file);
@@ -1766,7 +1824,7 @@ impl LiveSite {
             Some(address) => format!("{address}{rest}"),
             None => format!("{}{rest}", file_href(&file)),
         };
-        Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
+        Ok(Some(LiveSite::from_html(options, root, directory, href, &text, Some(no_scrolling), width, height)))
     }
 
     /// The page a `data:` iframe shows (`frames::data_kind`): its decoded text `html` (XHTML read as XML), at its address
@@ -1792,7 +1850,7 @@ impl LiveSite {
         LiveSite::from_html(options, root, directory, href.to_owned(), html, Some(no_scrolling), width, height)
     }
 
-    /// The page of an iframe from the web whose document the main process loaded (`electron::load_frame`): its file
+    /// The page of an iframe from the web whose document the main process loaded (`electron::ask_frame`): its file
     /// `file`, kept in the folder `root` that stands for its origin (`site::set_scheme_site`), at the address `href` it
     /// ended at (query and fragment kept), for a frame of `width` by `height`. Its files are its origin's, asked of the
     /// main process by address as the page's are.
@@ -1809,10 +1867,10 @@ impl LiveSite {
         let (width, height) = (width.max(1.0), height.max(1.0));
         let root = lilyframe_compiler::site::full_path(root);
         let file = lilyframe_compiler::site::full_path(file);
-        let bytes = read_site_file(&root, &file).map_err(|e| format!("{file}: {e}"))?;
+        let text = read_document(&root, &file)?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         let options = CompileOptions { math_budget, ..page_options(&root, &directory, desktop_options(width, height)) };
-        Ok(LiveSite::from_html(options, root, directory, href.to_owned(), &decode_text(&bytes), Some(no_scrolling), width, height))
+        Ok(LiveSite::from_html(options, root, directory, href.to_owned(), &text, Some(no_scrolling), width, height))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1863,6 +1921,11 @@ impl LiveSite {
         let image_size: lilyframe_compiler::compiler::ImageSizeFn = std::rc::Rc::new(move |src: &str| {
             base_size.as_ref().and_then(|s| s(src)).or_else(|| crate::images::live_image_size(src))
         });
+        let image_rows: lilyframe_compiler::compiler::ImageRowsFn = {
+            let (resolve, root, framed) = (resolve_image.clone(), root.clone(), frame.is_some());
+            let pictures = crate::images::ShapePictures::default();
+            std::rc::Rc::new(move |src: &str, threshold| pictures.rows(&resolve(src)?, threshold, &root, framed))
+        };
         // Its stylesheets parsed once: each compilation after the scripts' changes starts from the last one's; its
         // compilation kept, for the scripts' changes to be compiled into its tree (`LiveStates::restructure`).
         // Its selectors' matching counted over its compilations and restyles together, in one window (the audit of
@@ -1874,6 +1937,7 @@ impl LiveSite {
             match_window: Some(Default::default()),
             resolve_image: Some(resolve_image),
             image_size: Some(image_size),
+            image_rows: Some(image_rows),
             ..options
         };
         let mut live = LiveSite {
@@ -1994,7 +2058,7 @@ impl LiveSite {
         let mut data = b"LFEL\x03".to_vec();
         let canvas = WINDOW_CANVAS.load(std::sync::atomic::Ordering::Relaxed);
         data.extend_from_slice(&canvas.to_le_bytes());
-        data.push(self.color_scheme_dark() as u8);
+        data.push(self.color_scheme_dark() as u8 | (lilyframe_compiler::motion_preference::reduced_motion() as u8) << 1);
         for value in [self.width, self.height, o.scrollbar_width, o.thin_scrollbar_width] {
             if !value.is_finite() {
                 return None;
@@ -2067,6 +2131,7 @@ impl LiveSite {
             viewport_height: self.height,
             color_scheme_dark: Some(self.color_scheme_dark()),
             pixel_ratio: ratio,
+            less_motion: Some(lilyframe_compiler::motion_preference::reduced_motion()),
             ..self.options.clone()
         };
         let canvas = WINDOW_CANVAS.load(std::sync::atomic::Ordering::Relaxed);
@@ -2211,7 +2276,7 @@ impl LiveSite {
             return Err(why);
         }
         let (at, _) = Placement::of(&page.tree, page.tree.placed(root));
-        let mut bundle = Bundle { nodes: section_nodes(&node_section(&page.tree, root)), page_scrollbar, ..Bundle::default() };
+        let mut bundle = Bundle { nodes: node_records(&page.tree, root), page_scrollbar, ..Bundle::default() };
         // The fonts: the page's own (Times New Roman), then each face its texts and struts name.
         let faces = platform_faces();
         bundle.faces.push((String::new(), faces.get("times new roman").cloned().unwrap_or_default()));
@@ -2258,7 +2323,9 @@ impl LiveSite {
         let read = self.frame.is_some() || !crate::electron::network_page();
         for n in nodes_and_self(dom, DOCUMENT) {
             let e = &dom[n];
-            if e.tag == "script" && read {
+            // (Nor a module of an iframe's page: it is asked for as one.)
+            let module = self.frame.is_some() && crate::electron::network_page() && e.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("module"));
+            if e.tag == "script" && read && !module {
                 // The site's own files only, found as its style sheets and images are (`site::resolve`: from its root or
                 // the page's folder, inside it by `within_root`); one outside it is not read, as one missing is not.
                 if let Some(src) = e.attr("src")
@@ -4046,10 +4113,10 @@ mod tests {
         assert!(lilyframe_compiler::selector::is_empty(live.dom(), live.element(f).unwrap()), "empty now");
     }
 
-    /// The page made again from a tree as a compilation makes it (`node_section`): what a page rebased change after
+    /// The page made again from a tree as a compilation makes it (`node_records`): what a page rebased change after
     /// change must be.
     fn page_of(tree: &Tree, root: NodeId) -> crate::page::Page {
-        crate::page::Page::from_bundle(&Bundle { nodes: section_nodes(&node_section(tree, root)), ..Bundle::default() }).unwrap()
+        crate::page::Page::from_bundle(&Bundle { nodes: node_records(tree, root), ..Bundle::default() }).unwrap()
     }
 
     /// Two states of one DOM compiled twice, one following its changes' places from the nodes whose children changed
@@ -4287,6 +4354,30 @@ mod tests {
         assert_eq!(twins.change("the deep subtree taken out", &[format!(r#"{{"o":"remove","p":{inner},"i":{chain}}}"#)]).0, "walked whole");
         assert!(!twins.spliced.at.deep);
         assert_eq!(twins.change("a node put in once the page is shallow again", &[small(9204)]).0, "spliced");
+    }
+
+    /// A page compiled again is still of its origin, asks the main process as the iframe it is and stays in its sandbox, is
+    /// told what it was told of the page around it, and the messages waiting for its iframes go to them.
+    #[test]
+    fn a_page_compiled_again_keeps_its_origin_and_its_iframes_messages() {
+        let html = "<!doctype html><p>a<iframe srcdoc=b></iframe>";
+        let mut live = LiveSite::from_html(desktop_options(400.0, 300.0), String::new(), String::new(), "https://page.test/a".into(), html, None, 400.0, 300.0);
+        let mut opened = crate::open_bundle(live.compile().unwrap(), None).unwrap();
+        let view = &mut opened.view;
+        assert_eq!(view.origin, "https://page.test");
+        let elements: HashMap<usize, i32> = opened.dom.unwrap().map.iter().map(|&(e, n)| (n as usize, e)).collect();
+        let iframe = view.page.nodes.iter().position(|n| n.iframe.is_some()).unwrap();
+        (view.parent_origin, view.frame_withheld) = (Some("https://around.test".into()), true);
+        let frame = crate::electron::WebFrame { id: 7, url: "https://page.test/a".into(), root: String::new() };
+        let asker = crate::electron::Asker { frame: Some(frame), apart: true };
+        let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true };
+        (view.asker, view.sandboxed) = (asker.clone(), sandboxed);
+        assert!(view.post_to_frame(iframe, "https://page.test", "hello".into()));
+        recompile_into(&mut live, view, &elements).unwrap();
+        assert_eq!((view.origin.as_str(), view.parent_origin.as_deref(), view.frame_withheld), ("https://page.test", Some("https://around.test"), true));
+        assert_eq!((&view.asker, view.sandboxed), (&asker, sandboxed));
+        let iframe = view.page.nodes.iter().position(|n| n.iframe.is_some()).unwrap();
+        assert_eq!(view.frame_posts[&iframe].len(), 1);
     }
 
     #[test]

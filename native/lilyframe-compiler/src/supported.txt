@@ -10,7 +10,7 @@
 -webkit-animation-name animation-name|1,|ksvw||||
 -webkit-animation-play-state animation-play-state|1,|||paused running||
 -webkit-animation-timing-function animation-timing-function|1|||ease ease-in ease-in-out ease-out linear step-end step-start||cubic-bezier
--webkit-app-region app-region d object-view-box vector-effect|1|||none||
+-webkit-app-region app-region d vector-effect|1|||none||
 -webkit-appearance appearance|1|||auto button none textfield||
 -webkit-backface-visibility backface-visibility|1|||hidden visible||
 -webkit-background-clip|2,|||border-box content-box padding-box text||
@@ -48,9 +48,9 @@
 -webkit-flex flex|3|chipuz||auto content fit-content max-content min-content none stretch||
 -webkit-flex-basis flex-basis|1|cpz||auto content fit-content max-content min-content stretch||
 -webkit-flex-direction flex-direction|1|||column column-reverse row row-reverse||
--webkit-flex-flow flex-flow|2|||balance column column-reverse nowrap row row-reverse wrap wrap-reverse||
+-webkit-flex-flow flex-flow|3|||balance column column-reverse nowrap row row-reverse wrap wrap-reverse||
 -webkit-flex-grow -webkit-flex-shrink flex-grow flex-shrink stroke-miterlimit|1|hiuz||||
--webkit-flex-wrap flex-wrap|1|||balance nowrap wrap wrap-reverse||
+-webkit-flex-wrap flex-wrap|2|||balance nowrap wrap wrap-reverse||
 -webkit-font-feature-settings font-feature-settings|2,|s|iz|normal|off on|
 -webkit-font-smoothing|1|||antialiased auto none subpixel-antialiased||
 -webkit-hyphenate-character -webkit-locale hyphenate-character|1|s||auto||
@@ -92,7 +92,7 @@
 -webkit-text-security|1|||circle disc none square||
 -webkit-text-size-adjust text-size-adjust|1|c||auto none||
 -webkit-text-stroke|1|kpz||medium thick thin||
--webkit-transform transform|3|||none||matrix perspective rotate rotatey scale scale3d scalex scaley scalez skew skewx skewy translate translate3d translatex translatey translatez
+-webkit-transform transform|64|||none||matrix matrix3d perspective rotate rotate3d rotatex rotatey rotatez scale scale3d scalex scaley scalez skew skewx skewy translate translate3d translatex translatey translatez
 -webkit-transform-origin transform-origin|3|CPcpz||bottom center left right top||
 -webkit-transform-origin-z outline-offset scroll-margin-block-end scroll-margin-block-start scroll-margin-bottom scroll-margin-inline-end scroll-margin-inline-start scroll-margin-left scroll-margin-right scroll-margin-top|1|Ppz||||
 -webkit-transform-style transform-style|1|||flat preserve-3d||
@@ -167,6 +167,7 @@ font-family|3,|ksvw||||
 font-kerning|1|||auto none normal||
 font-palette|1|v||dark light normal||
 font-size|1|cpz||large larger medium small smaller x-large x-small xx-large xx-small xxx-large||
+font-size-adjust|2|hiuz|hiuz|from-font none|cap-height ch-width ex-height from-font ic-height ic-width|
 font-stretch|1|c||condensed extra-condensed normal semi-condensed ultra-condensed||
 font-style|2||d|italic normal oblique||
 font-synthesis|3|||none small-caps style weight||
@@ -224,6 +225,7 @@ object-fit|1|||contain cover fill none scale-down||
 offset|8/|CPcpz|d|auto border-box bottom center content-box fill-box left none normal padding-box right stroke-box top view-box|reverse|path ray url
 offset-anchor|4|CPcpz||auto bottom center left right top||
 offset-distance|1|CPcpz||||
+object-view-box|1|||none||inset rect xywh
 offset-path|2|||border-box content-box fill-box none padding-box stroke-box view-box||circle ellipse inset path polygon ray rect shape url xywh
 offset-position|4|CPcpz||auto bottom center left normal right top||
 offset-rotate|2|d||auto reverse||
@@ -312,3 +314,6 @@ white-space-collapse|1|||break-spaces collapse preserve preserve-breaks||
 word-break|1|||auto-phrase break-all break-word keep-all normal||
 z-index|1|Iiz||auto||
 zoom|1|chiuz||normal||
+text-box|3|||normal none text trim-both trim-end trim-start|alphabetic auto cap ex|
+text-box-edge|2|||auto text|alphabetic cap ex|
+text-box-trim|1|||none trim-both trim-end trim-start||

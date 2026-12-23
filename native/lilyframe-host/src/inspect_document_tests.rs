@@ -101,6 +101,10 @@ impl Doc {
                     extras: 0,
                     math: Default::default(),
                     multicol: Default::default(),
+                    shape_offset: 0,
+                    shape_length: 0,
+                    depth_offset: 0,
+                    depth_length: 0,
                 }
             })
             .collect();
@@ -123,6 +127,10 @@ impl Doc {
             extras: 0,
             math: Default::default(),
             multicol: Default::default(),
+            shape_offset: 0,
+            shape_length: 0,
+            depth_offset: 0,
+            depth_length: 0,
         };
         self.apply(&[op], "", &mut []);
     }

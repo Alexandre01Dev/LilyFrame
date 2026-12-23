@@ -6,7 +6,7 @@
 //   `did-frame-finish-load`), `mainFrame.framesInSubtree`, and webRequest's `subFrame`;
 // - each realm's origin, and HTML's cross-origin WindowProxy both ways (contentDocument null, SecurityError);
 // - postMessage both ways with event.origin and event.source;
-// - each origin's cookies, kept apart;
+// - each origin's cookies, kept apart, the frame's only those that say SameSite=None (another site's);
 // - a classic script of the other origin in the page.
 // It runs in a window, in a WebContentsView, and in a WebContentsView drawn in its window's process
 // (UNBOUND_ELECTRON_VIEWS=inprocess). It is skipped when FrogLight, the engine or the JS bridge is not built. Only
@@ -65,10 +65,23 @@ function assertFrames(report) {
   assert.deepEqual(report.cookies, { page: ['pageSide=1'], other: ['frameScript=3', 'frameSide=2'] });
 }
 
+/** What the page and its iframe have of each other, which goes by where the iframe's document came from. */
+function assertApart(seen) {
+  assert.equal(seen.error, undefined, seen.error);
+  const { origin, href, cookie, parentDocument, topLocation } = seen.fromFrame || {};
+  assert.deepEqual({ origin, href, cookie, parentDocument, topLocation }, { origin: 'OTHER', href: 'OTHER/frame.html', cookie: 'frameSide=2; frameScript=3', parentDocument: 'SecurityError', topLocation: 'SecurityError' });
+  assert.deepEqual([seen.helloOrigin, seen.contentDocument, seen.contentWindowDocument, seen.contentWindowLocation], ['OTHER', 'null', 'SecurityError', 'SecurityError']);
+  assert.equal(seen.echo, 'echo ping (PAGE) from OTHER');
+}
+
 const skip = !built && 'FrogLight, the engine or the JS bridge is not built';
 
 test("a page from the web in a window has an iframe of another origin, run as Chromium runs it", { skip, timeout: 90000 }, async () => {
   assertFrames(await framesReport({}));
+});
+
+test("an iframe at the page's own address, sent on to another origin, is that origin's to the page: they reach each other by messages", { skip, timeout: 90000 }, async () => {
+  assertApart((await framesReport({ FRAME_SENT_ON: '1' })).seen);
 });
 
 test("a WebContentsView's page from the web has an iframe of another origin, run as Chromium runs it", { skip, timeout: 90000 }, async () => {

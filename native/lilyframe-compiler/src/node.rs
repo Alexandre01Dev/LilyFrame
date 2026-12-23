@@ -18,19 +18,35 @@ pub struct SharedStyle(Rc<UiStyle>);
 impl SharedStyle {
     /// The one copy of this style in `table` (added there when it is new), found by its bytes.
     pub fn interned(&self, table: &mut Styles) -> SharedStyle {
-        let asked = ByBytes(self.clone());
-        if let Some(one) = table.0.get(&asked) {
-            return one.0.clone();
+        // One already shared was most often asked about before, by another that shares it: found by where it is.
+        let at = Rc::as_ptr(&self.0);
+        let shared = Rc::strong_count(&self.0) > 1;
+        if let Some((_, one)) = table.asked.get(&at).filter(|_| shared) {
+            return one.clone();
         }
-        table.0.insert(asked);
-        self.clone()
+        let asked = ByBytes(self.clone());
+        let one = match table.kept.get(&asked) {
+            Some(one) => one.0.clone(),
+            None => {
+                table.kept.insert(asked);
+                self.clone()
+            }
+        };
+        if shared {
+            table.asked.insert(at, (self.clone(), one.clone()));
+        }
+        one
     }
 }
 
 /// One copy of each of a page's styles (`SharedStyle::interned`), hashed eight bytes at a time: with a copy of its 976
 /// bytes for each node asked about and SipHash over them, they were a tenth of Wikipedia's compilation.
 #[derive(Default)]
-pub struct Styles(HashSet<ByBytes, StyleHashing>);
+pub struct Styles {
+    kept: HashSet<ByBytes, StyleHashing>,
+    /// The shared styles asked about, by where each is, with its one copy (held, so that no other takes its place).
+    asked: HashMap<*const UiStyle, (SharedStyle, SharedStyle)>,
+}
 
 /// A style as its bytes tell it from others (0 and -0, or two NaNs, are not one style: the core is handed the bytes).
 struct ByBytes(SharedStyle);
@@ -115,6 +131,21 @@ impl std::fmt::Debug for SharedStyle {
     }
 }
 
+/// Its text's emphasis marks (CSS Text Decoration 3 §3): a character of half its size over each of its characters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Emphasis {
+    pub mark: char,
+    /// On the under side of its lines, the left one of vertical lines.
+    pub under: bool,
+    /// The marks' colour, 0 for the text's.
+    pub rgba: u32,
+    /// The face that draws the mark, when the text's own has none.
+    pub face: Option<String>,
+    /// In a ruby, whose column makes the marks' room: how far past the text's em box they are (CSS pixels), over the
+    /// annotation of that side. `None`: the lines leave their room.
+    pub clear: Option<f64>,
+}
+
 /// How a text leaf looks (`LilyTextStyle`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextStyle {
@@ -144,6 +175,8 @@ pub struct TextStyle {
     pub underline_offset: Option<f64>,
     /// Its lines' thickness (text-decoration-thickness, CSS pixels), None for auto.
     pub decoration_thickness: Option<f64>,
+    /// Its emphasis marks, drawn by the host (a box's strut has them for the boxes on its lines).
+    pub emphasis: Option<Box<Emphasis>>,
 }
 
 /// A value most of its owners have at its first value (`none`): they hold nothing then, the others a box of it.
@@ -406,6 +439,7 @@ impl TextStyle {
         decoration_style: 0,
         underline_offset: None,
         decoration_thickness: None,
+        emphasis: None,
     };
 
     /// A quick hash of what tells most looks apart.
@@ -573,7 +607,7 @@ impl Cursor {
         let mut images = Vec::new();
         for part in &cased_parts[..cased_parts.len() - 1] {
             let part = part.trim();
-            if part.len() < 4 || !part[..4].eq_ignore_ascii_case("url(") {
+            if !part.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("url(")) {
                 return None;
             }
             let close = part.find(')').filter(|&c| c > 0)?;
@@ -671,14 +705,22 @@ impl Field {
     /// right-to-left text in visual order); a value is left as typed, the caret counts its characters.
     pub fn shown(&self) -> String {
         if self.value.is_empty() {
+            if self.kind == FieldKind::TextArea && self.placeholder.is_empty() {
+                return LAST_LINE.into();
+            }
             crate::arabic::shape(&self.placeholder).into_owned()
         } else if self.kind == FieldKind::Password {
             "•".repeat(self.value.encode_utf16().count())
         } else {
-            self.value.clone()
+            let last = if self.kind == FieldKind::TextArea && self.value.ends_with('\n') { LAST_LINE } else { "" };
+            self.value.clone() + last
         }
     }
 }
+
+/// What holds the line after a text area's last newline, after which a text of the page has none (Chromium's editor has a
+/// `<br>` there), and the only line of an empty one.
+pub const LAST_LINE: &str = "\u{200B}";
 
 fn clean(kind: FieldKind, text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -709,7 +751,8 @@ pub enum Control {
 }
 
 /// A slider's, progress bar's or meter's value, its range and a meter's regions (HTML's defaults resolved); a colour
-/// well's colour in `rgba` (the C# `LilyGauge`).
+/// well's colour in `rgba` (the C# `LilyGauge`). A slider's `low` and `high` are its step (0 for any value) and where its
+/// steps start from (`slider::Slider`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Gauge {
     pub value: f64,
@@ -753,6 +796,27 @@ pub struct Iframe {
     /// A `sandbox` attribute without the `allow-same-origin` token (flag 64, `OPAQUE_ORIGIN`): its page's origin is
     /// opaque, and it may learn nothing of the page around it (HTML §4.8.5, the sandboxed origin browsing context flag).
     pub opaque_origin: bool,
+    /// What its document's request says of the page it is in: its `referrerpolicy`, else its page's `<meta name=referrer>`,
+    /// as its place in `REFERRER_POLICIES` from 1 (flag 128 and a byte at the record's end); 0 when neither says.
+    pub referrer_policy: u8,
+}
+
+/// The policies of Referrer Policy, in the order `Iframe::referrer_policy` numbers them.
+pub const REFERRER_POLICIES: [&str; 8] = [
+    "no-referrer",
+    "no-referrer-when-downgrade",
+    "same-origin",
+    "origin",
+    "strict-origin",
+    "origin-when-cross-origin",
+    "strict-origin-when-cross-origin",
+    "unsafe-url",
+];
+
+/// The number `name` has in `REFERRER_POLICIES`, from 1; 0 for none of them.
+pub fn referrer_policy(name: &str) -> u8 {
+    let name = name.trim();
+    REFERRER_POLICIES.iter().position(|p| p.eq_ignore_ascii_case(name)).map_or(0, |i| i as u8 + 1)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -951,6 +1015,8 @@ pub struct Rare {
     /// Its columns (document ABI 44): a multi-column container's count, width, fill and rule, or a child's breaks; None
     /// for a box with none of them (the C# `Multicol`). Sent with `LF_UI_EXTRA_MULTICOL`.
     pub multicol: Option<Box<crate::ui::UiMulticol>>,
+    /// The shape the lines beside a float keep to (`clip_path::ShapeOutside::text`).
+    pub shape: Option<Box<str>>,
     pub grid: Option<Box<Grid>>,
     pub grid_placement: Option<Box<GridPlacement>>,
     pub media: Option<Box<Media>>,
@@ -1003,6 +1069,8 @@ pub struct Rare {
     pub gauge: Option<Box<Gauge>>,
     /// A list box that lets several options be chosen.
     pub multiple: bool,
+    /// A `display: contents` box's children that are parts of a table.
+    pub table_parts: TableParts,
     /// A list box's text colour, its options' when not chosen.
     pub list_text_rgba: u32,
     /// An iframe's page and how it is shown.
@@ -1013,6 +1081,10 @@ pub struct Rare {
     /// has one: a transition of it interpolates them as Blink does (a chevron turned about its centre stays there), not
     /// its matrix.
     pub transform_source: Option<Box<crate::compiler::transform::TransformSource>>,
+    /// What it is to the depth of those it holds, and its back (record DEPTH).
+    pub depth: Option<Box<Depth>>,
+    /// How it snaps what it scrolls, or is snapped to (record SCROLL_SNAP).
+    pub snap: Option<Box<ScrollSnap>>,
     pub motion: Option<Box<NodeMotion>>,
     /// An element drawn as one picture faded as a whole (CSS's group opacity: its opacity under 1, or moved by an
     /// animation): its own opacity, everything inside it compiled unfaded (the C# `LilyNode.GroupOpacity`).
@@ -1052,6 +1124,57 @@ pub struct Rare {
     pub math: Option<Box<crate::ui::UiMath>>,
 }
 
+/// What a box declares of scroll snapping (CSS Scroll Snap 1): of what it scrolls, and of itself in what scrolls it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollSnap {
+    /// scroll-snap-type's axes, x then y, and whether it is mandatory (else by proximity).
+    pub axes: [bool; 2],
+    pub mandatory: bool,
+    /// scroll-snap-align: along the block axis, then the inline one (whose writing mode: the host knows by its size).
+    pub align: [SnapAlign; 2],
+    /// scroll-snap-stop: always.
+    pub always: bool,
+    /// scroll-padding (pixels and a percentage of the scrollport; auto: 0) and scroll-margin, left, top, right, bottom.
+    pub padding: [[f64; 2]; 4],
+    pub margin: [f64; 4],
+}
+
+impl Default for ScrollSnap {
+    fn default() -> Self {
+        Self {
+            axes: [false; 2],
+            mandatory: false,
+            align: [SnapAlign::None; 2],
+            always: false,
+            padding: [[0.0; 2]; 4],
+            margin: [0.0; 4],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SnapAlign {
+    #[default]
+    None = 0,
+    Start = 1,
+    End = 2,
+    Center = 3,
+}
+
+/// What a box says of depth beside its transformation (CSS Transforms 2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Depth {
+    /// transform-style: preserve-3d, as used: those it holds are in its 3D rendering context.
+    pub preserves: bool,
+    /// backface-visibility: hidden.
+    pub hides_back: bool,
+    /// How far from the page the eye that sees those it holds is, None: they are seen from no point.
+    pub perspective: Option<f64>,
+    /// Where on its border box that eye faces (perspective-origin).
+    pub origin: (crate::compiler::transform::Length, crate::compiler::transform::Length),
+}
+
 /// What moves an element's values over time.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeMotion {
@@ -1061,6 +1184,18 @@ pub struct NodeMotion {
     pub animations: Option<Vec<crate::motion::Animation>>,
     /// An element whose opacity an animation moves: its own opacity, the element compiled at opacity 1.
     pub animated_opacity: Option<f64>,
+}
+
+/// What a `display: contents` box has to do with a table around it: the anonymous boxes CSS puts around a table's parts
+/// out of place hold those of several such boxes together, so that the parts stand beside the box, in its parent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TableParts {
+    #[default]
+    None,
+    /// Some of its children, through boxes like it, are parts of a table.
+    Held,
+    /// They are its parent's children now, after it, and it has none.
+    Moved,
 }
 
 /// `Node::visibility`'s values (record VISIBILITY).
@@ -1080,6 +1215,7 @@ impl Rare {
         tab_index: None,
         outline: None,
         multicol: None,
+        shape: None,
         grid: None,
         grid_placement: None,
         media: None,
@@ -1113,9 +1249,12 @@ impl Rare {
         natural: None,
         gauge: None,
         multiple: false,
+        table_parts: TableParts::None,
         list_text_rgba: 0,
         iframe: None,
         transform_source: None,
+        depth: None,
+        snap: None,
         motion: None,
         group_opacity: None,
         filter: None,
@@ -1254,6 +1393,25 @@ impl std::ops::IndexMut<NodeId> for Tree {
 }
 
 impl Tree {
+    /// Each node's style is the first equal one's, numbers compared as numbers (0 and -0 are equal): one copy for the
+    /// nodes that have it. The C# compiler shares equal styles so while it compiles a page (`LilyNode.SharingStyles`, by
+    /// .NET's equality): a node whose style differs from an earlier one's only by a zero's sign carries the earlier
+    /// one's (`margin-left: -0.00px` after `+00px`).
+    pub fn share_equal_styles(&mut self) {
+        let hashing = StyleHashing::default();
+        // By the hash of their bytes once every zero is positive: those bytes, and the first style that has them.
+        let mut first: HashMap<u64, Vec<(Box<UiStyle>, SharedStyle)>> = HashMap::new();
+        for node in &mut self.nodes {
+            let mut key = *node.style;
+            key.zeroes_positive();
+            let same = first.entry(hashing.hash_one(key.as_bytes())).or_default();
+            match same.iter().find(|(known, _)| known.as_bytes() == key.as_bytes()) {
+                Some((_, style)) => node.style = style.clone(),
+                None => same.push((Box::new(key), node.style.clone())),
+            }
+        }
+    }
+
     /// One copy of each distinct style (in `table`), shared by the nodes that have it, and child lists no longer than
     /// their children (a page kept for its states: 28,000 nodes of wikipedia-earth have a few hundred styles).
     pub fn intern_styles(&mut self, table: &mut Styles) {

@@ -240,7 +240,7 @@ struct HostData {
     /// What it posted to another iframe of the page around it (`frame.side`): that one's serial, the target origin, the
     /// message (`take_side_outbox`).
     side_outbox: Vec<(u64, String, String)>,
-    /// The iframe of a page from the web this world runs, as the main process loaded it (`electron::load_frame`): its
+    /// The iframe of a page from the web this world runs, as the main process loaded it (`electron::ask_frame`): its
     /// requests, files and cookies are asked of the main process as that frame's (`electron::in_frame`).
     web_frame: Option<crate::electron::WebFrame>,
     /// The user's own clipboard gesture being given to the page (`key_event`: Ctrl+V, Shift+Insert; Ctrl+C, Ctrl+X,
@@ -357,6 +357,9 @@ thread_local! {
 pub const REALM_PAGE: i32 = 0;
 pub const REALM_FRAME: i32 = 1;
 pub const REALM_WORKER: i32 = 2;
+/// A data: URL's worker, or one made by it: a worker, whose origin is opaque whatever its page's (as Chromium's: a page
+/// that runs a text it was given in one keeps it from what its site has for its user).
+pub const REALM_WORKER_APART: i32 = 3;
 /// A bridge that cannot say which realm asks (one without `lfjs_calling_realm`): served as another realm than the page's
 /// (no grant), since its workers may run in the page's realm.
 pub const REALM_UNKNOWN: i32 = -1;
@@ -372,8 +375,9 @@ pub fn with_calling_realm<T>(realm: i32, f: impl FnOnce() -> T) -> T {
             CALLER.with(|c| c.set(self.0));
         }
     }
-    let _restore = Restore(CALLER.with(|c| c.replace(realm)));
-    f()
+    let apart = realm == REALM_WORKER_APART;
+    let _restore = Restore(CALLER.with(|c| c.replace(if apart { REALM_WORKER } else { realm })));
+    if apart { crate::electron::from_no_origin(f) } else { f() }
 }
 
 /// `host_op` as asked by `realm` (`with_calling_realm`).
@@ -449,6 +453,7 @@ fn used_box(view: &mut View, node: Option<usize>, pseudo: Option<&str>) -> Optio
             view.page.nodes.get(node?)?.children.iter().copied().find(named)?
         }
     };
+    view.ensure_viewport_layout();
     let (b, offset_parent) = view.doc.read_box(node)?;
     let scrollbar = |b: &crate::core::LayoutBox| {
         if b.flags & BOX_SCROLLS == 0 {
@@ -526,6 +531,7 @@ pub fn reflow_records(records: &mut Vec<Record>) -> bool {
         scripts.apply(view, &records);
     }
     view.reflow();
+    scripts.sync_view_rebase(view);
     true
 }
 
@@ -562,6 +568,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
     if op == "css.supports" {
         // (Asks nothing of the page: any realm, any view, or none.)
         return css_supports(arg).map(|yes| yes.to_string());
+    }
+    if op == "css.refused" {
+        // Whether a browser throws away a value a script sets, or reads in a style attribute: `property\nvalue`.
+        let (property, value) = arg.split_once('\n')?;
+        return Some(lilyframe_compiler::cascade::refused_declaration(property, value).to_string());
     }
     let (data, view, scripts) = HOST.with(|h| h.borrow().clone())?;
     // SAFETY: the pointers are set only for the duration of a call made by `Scripts` with an exclusive borrow of the
@@ -630,7 +641,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             scripts.apply_text(view, arg);
         }
         view.reflow();
+        scripts.sync_view_rebase(view);
         return Some("1".into());
+    }
+    if matches!(op, "layout" | "layouts" | "window.size") {
+        // A native resize handler can read a client size before making any changes, in which case there are no records to
+        // force a reflow. (What its query containers hold may then have moved.)
+        view.ensure_viewport_layout();
+        unsafe { &*scripts }.sync_view_rebase(view);
+    } else if op == "computed" && view.page.live().is_some_and(|l| l.holds_containers()) {
+        // (Its style may ask the size of a container: known once laid out.)
+        view.reflow();
+        unsafe { &*scripts }.sync_view_rebase(view);
     }
     let mut data = data.borrow_mut();
     // What the host granted is the page's: an iframe's realm or a worker asks with none of it (`with_calling_realm`).
@@ -677,6 +699,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // own and its ancestors' transformations, moved by the scroll of the boxes around it as its paint moves it (up
             // to a fixed box), and by the window's; none without a box.
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
+            view.ensure_viewport_layout();
             let dy = view.shift(Some(node)) as f64;
             let mut out = None;
             view.doc.read_places([Some(node)], |b| {
@@ -690,6 +713,22 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             });
             out
         }
+        "slider" => {
+            // A slider (input type=range), `<id>,<x>,<y>`: [whether its values go down (2 on lines turned to the left,
+            // `sideways-lr`), whether they start at the right or the bottom, how far the viewport's point is along its
+            // track from their start, across it from its middle, the track's length]; none for what shows no slider.
+            let mut parts = arg.split(',');
+            let node = *data.element_node.get(&parts.next()?.trim().parse::<i32>().ok()?)?;
+            let mut at = || parts.next().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite());
+            let place = view.slider_place(node, (at()?, at()?))?;
+            let style = &view.page.nodes[node].style;
+            let (vertical, back) = style.line_axis();
+            let sideways_lr = style.writing_mode() == lilyframe_compiler::ui::UiWritingMode::SidewaysLr.0;
+            let mut out = format!("[{},{},", vertical as u8 + sideways_lr as u8, back as u8);
+            push_numbers(&mut out, [place.along, place.across, place.long]);
+            out.push(']');
+            Some(out)
+        }
         "layouts" => {
             // Where many elements' boxes are, as a frame's observers read them in one question: `<ids>;<ids>`, the
             // second list's those that are only looked at for what they clip, then, for some, `;<left>,<top>,<right>,
@@ -697,7 +736,6 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // a box, 0 for one of the second list that neither scrolls nor is fixed, 1 for one of the first drawn wholly
             // out of the band, else [x, y, width, height, flags, border left, top, right, bottom, client width, height,
             // drawn x, y, width, height], as `layout` gives them.
-            view.ensure_viewport_layout();
             let mut parts = arg.split(';');
             let (whole, around) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
             let band: Option<[f64; 4]> = parts.next().and_then(|b| {
@@ -746,9 +784,6 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(out)
         }
         "layout" => {
-            // A native resize handler can read a client size before making any
-            // changes, in which case there are no records to force a reflow.
-            view.ensure_viewport_layout();
             // The CSSOM View's boxes (ABI 26): [x, y, width, height, flags (1 scrolls, 2 fixed, 4 inline), margin, border,
             // padding (left, top, right, bottom each), client width and height, scroll width and height, scroll x and y,
             // the offset parent's id (-1 for none), offset x and y, then (ABI 46) the drawn box's x, y, width and height,
@@ -790,7 +825,6 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // The window's as its scroller has it: [client width, client height (less its classic scrollbars), its
             // content's width, height]: what the root element's (the body's in quirks mode) clientWidth and scrollHeight
             // give, whatever their own boxes are (CSSOM View §6).
-            view.ensure_viewport_layout();
             let ([w, h], [wide, high]) = view.scroller_size();
             Some(format!("[{w},{h},{wide},{high}]"))
         }
@@ -819,6 +853,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // widths and paddings (used values, in px as Chromium writes them). What it does not answer is read from the
             // element's own style. (xterm.js and VS Code's terminal add the paddings up: '' made them NaN.)
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
+            view.ensure_viewport_layout();
             let (b, _) = view.doc.read_box(node)?;
             let px = |v: f64| {
                 let v = (v * 1000.0).round() / 1000.0;
@@ -875,18 +910,42 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(format!("{{{}}}", fields.join(",")))
         }
         "script.load" => {
-            let src = arg.trim_matches('"');
+            // (`own`: an iframe's document or a worker's own script, which its asker reads: of the page's origin where it was
+            // asked and where it ended, by this side's word. A page whose own address was sent on to another site, or that
+            // replaced a getter of URL, read that site's page in its iframe.)
+            let own = arg.strip_prefix(OWN_ONLY);
+            // (`module`: its page reads what it exports, so it is asked of the main process as one (`file_asked`), which gives
+            // another origin's as CORS lets it only: a page's import() of a site's private script gave it what the script
+            // had for the site's user.)
+            let (module, name) = crate::electron::module_of(arg);
+            let src = own.unwrap_or(name).trim_matches('"');
+            let origin = asking_origin(view);
             // A `<script src>` of the page by its `src` as written: read when the page was compiled, the site's own
             // files only (`live::read_site_file`), or the bundle's text. Nothing for another name that only ends like it
             // (the audit of 2026-11-25, H2): any other file is found as the site's, by the same rule.
-            if let Some(known) = data.sources.get(src) {
+            // (Not for one its asker reads, which a script element's own request was not judged for: a sandboxed document that
+            // named a site's script in an element would import it after.)
+            if let Some(known) = data.sources.get(src).filter(|_| own.is_none() && module.is_none() && origin == view.origin) {
                 return Some(known.clone());
             }
             // (A page from the web names its files by their path from its origin, `/assets/a.js`, or by another origin's
             // address: the main process, its network, answers them, as a browser fetches them.)
             if let Some(address) = crate::electron::network_address(src) {
-                let file = lilyframe_compiler::site::scheme_file(&address)?;
-                return std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(decode_script);
+                if own.is_some() && crate::frames::origin_of(&address) != origin {
+                    return None;
+                }
+                let file = match module {
+                    Some(_) => crate::electron::scheme_file(&file_asked(src, module)?)?,
+                    None => lilyframe_compiler::site::scheme_file(&address)?,
+                };
+                if own.is_some() && !kept_at_its_origin(&address, &file) {
+                    return None;
+                }
+                return lilyframe_compiler::held::read(&file).ok().map(decode_script);
+            }
+            // (No other name is a module's in a page from the web: its folder keeps what every page of its site was given.)
+            if module.is_some() && crate::electron::network_page() {
+                return None;
             }
             let root = data.site_root.clone()?;
             let file = crate::files::within_site_granted(&root, src, &granted_fs)?;
@@ -917,7 +976,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 if data.sources.contains_key(src) {
                     continue;
                 }
-                if let Some(address) = crate::electron::network_address(src) {
+                let (module, src) = crate::electron::module_of(src);
+                if let Some(address) = file_asked(src, module) {
                     crate::electron::scheme_file_ahead(&address);
                     sent += 1;
                 }
@@ -932,7 +992,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // Scripts a page from the web inserts (named as `script.load` is asked), sent for as `script.ahead` does:
             // whether each is still on its way (`[1,0]`), the page going on meanwhile, as a browser's; `script.load`
             // answers at once for one that came. Wikipedia's page stood still for 200 ms at a time for the scripts its
-            // loader inserts. An answer wakes the page (`plugins::wake`), which asks again.
+            // loader inserts. An answer wakes the page (`plugins::wake`), which asks again. A style sheet it adds is asked
+            // so too, and is on its way until the page has its rules (`View::bring_in_sheets`).
             let asked = json::parse(arg)?;
             let coming: Vec<&str> = asked
                 .array()
@@ -940,10 +1001,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 .map(|src| {
                     let address = Json::str(src)
                         .filter(|s| CALLER.with(|c| c.get()) != REALM_WORKER && !data.sources.contains_key(*s))
-                        .and_then(crate::electron::network_address);
+                        .map(crate::electron::module_of)
+                        .and_then(|(module, src)| file_asked(src, module));
                     let coming = address.is_some_and(|a| {
                         crate::electron::scheme_file_ahead(&a);
-                        !crate::electron::picture_come(&a)
+                        !crate::electron::picture_come(&a) || view.page.live().is_some_and(|l| l.awaits_sheet(Some(&a)))
                     });
                     if coming { "1" } else { "0" }
                 })
@@ -1039,7 +1101,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             if !crate::frames::target_matches(target, &view.origin, &view.frame_origin(node)) {
                 return Some("0".into());
             }
-            let queued = view.post_to_frame(node, format!("{}\n{message}", crate::frames::serialized(&view.origin)));
+            let queued = view.post_to_frame(node, target, format!("{}\n{message}", crate::frames::serialized(&view.origin)));
             view.wake_now();
             Some(if queued { "1" } else { "0" }.into())
         }
@@ -1122,12 +1184,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(format!("[{w},{h}]"))
         }
         // The bytes `image.put` keeps for an address, in base64, for a canvas to draw them (its decoded pixels are the
-        // bridge's); nothing once they are gone (the bridge fetches them again).
+        // bridge's); nothing once they are gone (the bridge fetches them again). Those of an img's answer (`fetch.answers`)
+        // by its address, resolved, and on the next line `cors` or `no-cors`: what CORS let this page read, or what it did
+        // not, which taints the canvas.
         "image.bytes" => {
-            if !page {
-                return None;
-            }
-            crate::images::web_image_bytes(arg.trim()).map(|bytes| crate::files::base64_encode(&bytes))
+            let bytes = match arg.split_once('\n') {
+                Some((address, mode)) if page || CALLER.with(|c| c.get()) == REALM_FRAME => {
+                    crate::images::web_image_bytes(&crate::images::answered_image_key(address, mode == "cors", &view.origin))
+                }
+                None if page => crate::images::put_image_bytes(arg.trim()),
+                _ => None,
+            };
+            bytes.map(|bytes| crate::files::base64_encode(&bytes))
         }
         // Whether an image of the web is still to come ("1"), asked now if it was not (`electron::picture_file`): its img
         // waits for it, not its page.
@@ -1138,6 +1206,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
             let coming = crate::electron::picture_file(&address) == lilyframe_compiler::site::PictureAnswer::Coming;
             Some(if coming { "1".into() } else { "0".into() })
+        }
+        // Whether the page is shown before a font of its rules ("1"), which is to come (`site::late_fonts`): its
+        // `document.fonts` is not ready until then.
+        "fonts.coming" => {
+            if !page {
+                return None;
+            }
+            Some(if lilyframe_compiler::site::late_fonts().is_some() { "1".into() } else { "0".into() })
         }
         // An image file's size as it shows (`images::file_image_size`: "[w,h]", turned by its EXIF orientation;
         // "[w,h,1]" for an SVG; "0" for no file or no image): its img's naturalWidth and naturalHeight, the file found
@@ -1174,7 +1250,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
             if !address.starts_with("file:") && crate::electron::answers(&address) {
                 let file = lilyframe_compiler::site::scheme_file(&address);
-                let exists = file.is_some_and(|f| std::path::Path::new(&*lilyframe_compiler::site::os_path(&f)).is_file());
+                let exists = file.is_some_and(|f| lilyframe_compiler::held::is_file(&f));
                 return Some(if exists { "1".into() } else { "0".into() });
             }
             let root = data.site_root.as_deref()?;
@@ -1285,15 +1361,28 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 // texture): read from the file the main process keeps for its address, rather than the request sent to
                 // the network again and its bytes carried back in base64 (a second a texture on webglsamples' aquarium).
                 if request.get("picture").and_then(Json::boolean) == Some(true)
+                    && (!crate::electron::web_address(url) || crate::frames::origin_of(url) == asking_origin(view))
                     && let Some(file) = lilyframe_compiler::site::scheme_file(url)
                     && kept_at_its_origin(url, &file)
                 {
                     let path = lilyframe_compiler::site::os_path(&file);
-                    if std::path::Path::new(&*path).is_file() {
+                    if lilyframe_compiler::held::is_file(&path) {
                         return Some(crate::files::fetch_path(&path));
                     }
                 }
-                return Some(crate::electron::protocol_fetch(arg).unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()));
+                let answer = crate::electron::protocol_fetch(arg).unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
+                if !is_opaque(&answer) {
+                    return Some(answer);
+                }
+                let image = is_image(&request);
+                let keep = request.get("keep").and_then(Json::str).filter(|_| page);
+                return Some(match image.then(|| keep_opaque(url, keep, &answer, None, &view.origin)).flatten() {
+                    Some(size) => {
+                        view.wake_now();
+                        format!("{},\"kept\":{size}}}", opaque_told(false).trim_end_matches('}'))
+                    }
+                    None => opaque_told(image).into(),
+                });
             }
             // (An Electron app's own scheme, `vscode-file://…`: the file its main process says, wherever it is.)
             if !url.starts_with("file:") {
@@ -1340,6 +1429,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 crate::images::trace_image!("asked", url, "{url}: an image of another origin asked of the network");
                 later.traced = Some(url.to_owned());
             }
+            // (`keep`: an img's request, whose bytes stay here, drawn by that address, its script told their size.)
+            if raw && page {
+                later.keep = request.get("keep").and_then(Json::str).filter(|k| !k.is_empty()).map(str::to_owned);
+            }
+            later.image = is_image(&request).then(|| url.to_owned());
             let ticket = data.next_later;
             data.next_later += 1;
             data.later.insert(ticket, later);
@@ -1349,7 +1443,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // The answers come of the tickets asked (`[1,2]`): `[[1,{answer}]]`, each given once and forgotten; a
             // request the main process went before answering is answered as `fetch`'s, not found. Those not come yet
             // are not in it. One whose body came as bytes says its length after it, `[1,{answer},length]`, and
-            // `fetch.body` gives them.
+            // `fetch.body` gives them. An image kept here (`keep`) says its size instead, `[1,{answer},null,[w,h]]`, as
+            // `image.size` says a file's.
             let asked = json::parse(arg)?;
             data.bodies.clear();
             let mut answers = Vec::new();
@@ -1357,12 +1452,37 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 let ticket = ticket as u64;
                 let Some(later) = data.later.get_mut(&ticket) else { continue };
                 let Some(answer) = later.take_raw() else { continue };
-                let traced = later.traced.take();
+                let (traced, keep, image) = (later.traced.take(), later.keep.take(), later.image.take());
                 data.later.remove(&ticket);
                 let (answer, body) = answer.unwrap_or_else(|| ("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into(), None));
                 if let Some(url) = traced {
                     trace_network_image(&url, &answer);
                 }
+                if is_opaque(&answer) {
+                    answers.push(match image.as_ref().and_then(|url| keep_opaque(url, keep.as_deref(), &answer, body, &view.origin)) {
+                        Some(size) => {
+                            view.wake_now();
+                            format!("[{ticket},{},null,{size}]", opaque_told(false))
+                        }
+                        None => format!("[{ticket},{}]", opaque_told(image.is_some())),
+                    });
+                    continue;
+                }
+                let body = match (keep.zip(image), body) {
+                    (Some((name, url)), Some(body)) if answered_well(&answer) => {
+                        let key = crate::images::answered_image_key(&url, true, &view.origin);
+                        match crate::images::keep_answered_image(Some(&name), &key, body, false, says_no_store(&answer)) {
+                            Ok(size) => {
+                                crate::images::trace_image!("put", &url, "{}: kept as it came, {size}", crate::images::traced(&url));
+                                view.wake_now();
+                                answers.push(format!("[{ticket},{answer},null,{size}]"));
+                                continue;
+                            }
+                            Err(body) => Some(body),
+                        }
+                    }
+                    (_, body) => body,
+                };
                 answers.push(match body {
                     Some(body) => {
                         let length = body.len();
@@ -1479,6 +1599,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // The element at a point of the viewport (`elementFromPoint`), as the core hit-tests: its id.
             let p = json::parse(arg)?;
             let (x, y) = (p.array().first()?.num()?, p.array().get(1)?.num()?);
+            view.ensure_viewport_layout();
             let node = view.node_at(x as f32 + view.bounds.x, y as f32 + view.bounds.y)?;
             element_of(&view.page, &data.node_element, node).map(|e| e.to_string())
         }
@@ -1540,6 +1661,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 return None;
             }
             if v.first()?.is_null() {
+                view.snapping.at_once = true;
                 view.set_scroll_x(x as f32);
                 view.set_scroll_y((y as f32).clamp(0.0, view.max_scroll_y()));
                 data.window_scroll = (view.scroll_x as f64, view.scroll_y as f64);
@@ -1551,6 +1673,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 view.script_box_scrolls.push((node, Some(x), Some(y)));
                 return None;
             }
+            view.snapping.at_once = true;
             let Some(state) = view.doc.scroll(node, x, y) else { return Some("[0,0]".into()) };
             view.doc.scrolled.retain(|&m| m != node);
             Some(format!("[{},{}]", state.x, state.y))
@@ -1573,6 +1696,53 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Whether the network's answer to an img's request brings an image: not refused, its status none (a file's) or a success.
+fn answered_well(answer: &str) -> bool {
+    let Some(answer) = json::parse(answer) else { return false };
+    let status = answer.get("status").and_then(Json::num).unwrap_or(200.0);
+    answer.get("failed").and_then(Json::boolean) != Some(true) && (status == 0.0 || (200.0..300.0).contains(&status))
+}
+
+/// The mark of a `script.load` whose text its asker reads (an iframe's document, a worker's own script), before its name.
+const OWN_ONLY: &str = "own\n";
+
+/// Whether the main process's answer to a request is opaque: another origin's, asked without CORS (Fetch §3.2.6).
+fn is_opaque(answer: &str) -> bool {
+    json::parse(answer).is_some_and(|a| a.get("type").and_then(Json::str) == Some("opaque"))
+}
+
+fn is_image(request: &Json) -> bool {
+    request.get("destination").and_then(Json::str) == Some("image")
+}
+
+/// Keeps the image an opaque answer brought (`body`, or its text's own `body64`) for the page of `origin` to draw, by the
+/// address it wrote (`name`), and its canvases: its size, as `image.size` says a file's. None for what is no image here, or
+/// more than one may be: its bytes are dropped, for they are given to no script in any form.
+fn keep_opaque(url: &str, name: Option<&str>, answer: &str, body: Option<Vec<u8>>, origin: &str) -> Option<String> {
+    if !answered_well(answer) {
+        return None;
+    }
+    let body = body.or_else(|| json::parse(answer)?.get("body64").and_then(Json::str).and_then(crate::files::base64_decode))?;
+    let size = crate::images::keep_answered_image(name, &crate::images::answered_image_key(url, false, origin), body, true, says_no_store(answer)).ok()?;
+    crate::images::trace_image!("put", url, "{}: kept as it came, {size}", crate::images::traced(url));
+    Some(size)
+}
+
+/// All a script is told of an opaque answer: neither its bytes, their length, its status, nor the address it was sent on
+/// to. `broken`: an image's that is none, or too large a one, which fires `error` as a failed request does.
+fn opaque_told(broken: bool) -> &'static str {
+    if broken { r#"{"status":0,"statusText":"","headers":{},"failed":true}"# } else { r#"{"status":0,"statusText":"","headers":{},"type":"opaque"}"# }
+}
+
+/// Whether the server of an answer said `no-store`: the main process's word (`noStore`: the headers of another origin's
+/// are not told), or its headers'.
+fn says_no_store(answer: &str) -> bool {
+    let Some(answer) = json::parse(answer) else { return true };
+    let said = answer.get("headers").and_then(|h| h.get("cache-control")).and_then(Json::str).unwrap_or("");
+    answer.get("noStore").and_then(Json::boolean) == Some(true)
+        || said.split(|c: char| c == ',' || c.is_ascii_whitespace()).any(|w| w.eq_ignore_ascii_case("no-store"))
 }
 
 /// The image trace's line (`images::trace_images`) for the main process's answer to an image of another origin a
@@ -1598,7 +1768,7 @@ fn text_leaves(page: &crate::page::Page, node: usize) -> Vec<usize> {
     let mut out = Vec::new();
     let mut stack = vec![node];
     while let Some(n) = stack.pop() {
-        let Some(node) = page.nodes.get(n) else { continue };
+        let Some(node) = page.nodes.get(n).filter(|node| !node.style.first_line()) else { continue };
         if node.text.is_some() {
             out.push(n);
         }
@@ -1676,6 +1846,8 @@ pub struct Scripts {
     /// The viewport the page's scripts were last told of (`__lily_viewport`): its size in CSS pixels and its
     /// `devicePixelRatio`, which follows the view's (`View::device_pixel_ratio`) at each frame.
     viewport: (f64, f64, f64),
+    /// `prefers-reduced-motion`, as the page's scripts were last told of it.
+    less_motion: bool,
     /// Whether the world had news for the page at its last frame (`JsWorld::pending`: a fetch transport's answers
     /// waiting in it): not idle then, whatever its timers say.
     world_pending: bool,
@@ -1742,7 +1914,7 @@ impl Scripts {
     }
 
     /// As `start_named`, for an iframe of a page from the web whose document the main process loaded (`frame`,
-    /// `electron::load_frame`): its world asks the main process for its files, fetches and cookies as that frame's.
+    /// `electron::ask_frame`): its world asks the main process for its files, fetches and cookies as that frame's.
     #[allow(clippy::too_many_arguments)]
     pub fn start_web_frame(
         world: &mut dyn JsWorld,
@@ -1903,6 +2075,7 @@ impl Scripts {
             viewport: (viewport.0, viewport.1, view.device_pixel_ratio()),
             world_pending: false,
             records: 0,
+            less_motion: lilyframe_compiler::motion_preference::reduced_motion(),
             selection: None,
         };
         // E1 (audit 2026-11-25): the content's bytecode only when the host trusts it; else its sources are compiled.
@@ -1950,7 +2123,7 @@ impl Scripts {
             // compares them; the frame's world reaches it as HTML's cross-origin WindowProxy then, 09-host.js.)
             // (And whether this one is opaque, a sandbox's without allow-same-origin or a data: page's: no storage, no
             // cookies, none of its address's origin, `load_fields`.)
-            load_fields(frame, &view.origin, view.parent_origin.as_deref()),
+            load_fields(frame, &view.origin, view.parent_origin.as_deref()) + &place_fields(frame, view),
             dom.document
         );
         scripts.call(world, view, "__lily_load", &load);
@@ -1968,9 +2141,9 @@ impl Scripts {
     fn eval(&mut self, world: &mut dyn JsWorld, view: &mut View, code: &str, filename: &str) {
         self.sync_view_rebase(view);
         let me = self as *mut Scripts;
-        let web_frame = self.data.borrow().web_frame.clone();
+        let asker = view.asker.clone();
         HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View, me)));
-        let (result, jobs, changes) = crate::electron::in_frame(web_frame.as_ref(), || {
+        let (result, jobs, changes) = crate::electron::asked_by(&asker, || {
             let result = world.eval(code, filename);
             let jobs = world.run_jobs();
             (result, jobs, Changes::of(world))
@@ -1987,7 +2160,7 @@ impl Scripts {
         if let Ok(changes) = changes
             && !changes.is_empty()
         {
-            crate::electron::in_frame(web_frame.as_ref(), || self.apply_changes(view, changes));
+            crate::electron::asked_by(&asker, || self.apply_changes(view, changes));
         }
     }
 
@@ -2030,7 +2203,7 @@ impl Scripts {
         self.sync_view_rebase(view);
         let started = std::time::Instant::now();
         let me = self as *mut Scripts;
-        let web_frame = self.data.borrow().web_frame.clone();
+        let asker = view.asker.clone();
         HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View, me)));
         // The page's clock first: what a script reads (`performance.now()`, an event's time) and what it asks for (a
         // timer, an animation's start) is counted from now, not from the last pump, seconds ago after a rest.
@@ -2039,8 +2212,8 @@ impl Scripts {
             let _ = world.call("__lily_clock", &format!("{now:.3}"));
         }
         self.told_clock = self.told_clock.max(now);
-        // (An iframe from the web's world asks the main process as its frame's, `electron::in_frame`.)
-        let (result, jobs, changes) = crate::electron::in_frame(web_frame.as_ref(), || {
+        // (An iframe's world asks the main process as its own page, `electron::asked_by`.)
+        let (result, jobs, changes) = crate::electron::asked_by(&asker, || {
             let result = world.call(name, arg);
             let jobs = world.run_jobs();
             (result, jobs, Changes::of(world))
@@ -2082,7 +2255,7 @@ impl Scripts {
                     let _ = std::fs::write(std::path::Path::new(&dir).join(format!("records-{n}.txt")), text.as_bytes());
                 }
             }
-            crate::electron::in_frame(web_frame.as_ref(), || self.apply_changes(view, changes));
+            crate::electron::asked_by(&asker, || self.apply_changes(view, changes));
         }
         // FROG_TRACE_SCRIPTS=1: each call to the JS world over 8 ms, its script's time and its changes' (compiled into
         // the page) apart.
@@ -2109,6 +2282,17 @@ impl Scripts {
         if view.device_pixel_ratio() != self.viewport.2 {
             let (width, height, _) = self.viewport;
             self.viewport(world, view, width, height);
+        }
+        let asker = view.asker.clone();
+        if self.live.is_some() && crate::electron::asked_by(&asker, || view.bring_in_sheets()) {
+            self.sync_view_rebase(view);
+            view.wake_now();
+        }
+        // The user asked the system for less motion, or no longer does: the matchMedia lists that ask.
+        let less_motion = lilyframe_compiler::motion_preference::reduced_motion();
+        if less_motion != self.less_motion {
+            self.less_motion = less_motion;
+            self.call(world, view, "__lily_window", &format!("{{\"reducedMotion\":{less_motion}}}"));
         }
         // A window resized across a breakpoint that adds or removes boxes: the page compiled again for its size.
         if view.recompile_wanted && self.live.is_some() {
@@ -2428,6 +2612,7 @@ impl Scripts {
     /// default action (typing in a text control, Tab…) took it: the host does nothing more with it.
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
         let _bb = crate::blackbox::span_named(crate::blackbox::scripts(), || format!("handler: {}", k.kind));
+        view.dom_slides = world.runs_host_scripts();
         if k.kind == "keydown" && k.key != "Escape" {
             self.data.borrow_mut().activate();
             // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert; V by its place too (KeyV), for a layout whose key
@@ -2522,6 +2707,7 @@ impl Scripts {
     ) -> bool {
         let _bb = crate::blackbox::span_named(crate::blackbox::scripts(), || format!("handler: {kind}"));
         self.sync_view_rebase(view);
+        view.dom_slides = world.runs_host_scripts();
         let target = {
             let data = self.data.borrow();
             node.and_then(|n| element_of(&view.page, &data.node_element, n))
@@ -3179,6 +3365,10 @@ fn window_state(view: &View, width: f32) -> Option<String> {
     if lilyframe_compiler::device::get().touch {
         fields.push("\"touch\":true".into());
     }
+    // As a finger's: said at the load only of a user who asked for less motion (`frame` says a change).
+    if lilyframe_compiler::motion_preference::reduced_motion() {
+        fields.push("\"reducedMotion\":true".into());
+    }
     // (Reading the clipboard is the `clipboard-read` capability now, declared to the bridge with the others: not a field
     // of the window's that the page's own state could hold.)
     (!fields.is_empty()).then(|| format!("{{{}}}", fields.join(",")))
@@ -3213,6 +3403,21 @@ fn load_fields(frame: bool, origin: &str, parent_origin: Option<&str>) -> String
     format!(",\"frame\":true,\"crossOrigin\":{cross}{}", if opaque { ",\"opaque\":true" } else { "" })
 }
 
+/// What `__lily_load` says of where a page came from (`document.referrer`; the window's page's, the main process says) and
+/// of the pages around it (`location.ancestorOrigins`).
+fn place_fields(frame: bool, view: &View) -> String {
+    let referrer = if frame { view.referrer.clone() } else { crate::electron::page_referrer() };
+    let mut out = String::new();
+    if !referrer.is_empty() {
+        out.push_str(&format!(",\"referrer\":{}", json::quote(&referrer)));
+    }
+    if !view.ancestors.is_empty() {
+        let origins: Vec<String> = view.ancestors.iter().map(|o| json::quote(o)).collect();
+        out.push_str(&format!(",\"ancestors\":[{}]", origins.join(",")));
+    }
+    out
+}
+
 /// Whether a page's `cookie.get` and `cookie.set` are refused because its origin is opaque (an iframe's page whose
 /// `View::origin` is ""): the cookies of the address it came from are another origin's.
 fn opaque_cookies(frame: bool, origin: &str) -> bool {
@@ -3225,6 +3430,18 @@ fn opaque_cookies(frame: bool, origin: &str) -> bool {
 /// an Electron window's sandboxed iframe of the web, whose address's cookies are another origin's.
 fn cookies_refused(page: bool, frame: bool, web_frame: bool, origin: &str) -> bool {
     !page || (frame && !web_frame) || opaque_cookies(frame, origin)
+}
+
+/// The address a script `name` names is asked of the main process as (`electron::network_address`): a module's
+/// (`electron::module_of`) with its mark before it.
+fn file_asked(name: &str, module: Option<&str>) -> Option<String> {
+    let address = crate::electron::network_address(name)?;
+    Some(module.map(|mark| format!("{mark}{address}")).unwrap_or(address))
+}
+
+/// The origin a request of `view`'s page is from: its own, or none ("", an opaque one's) for a data: URL's worker of it.
+fn asking_origin(view: &View) -> &str {
+    if crate::electron::apart() { "" } else { &view.origin }
 }
 
 /// Whether the file the main process keeps for `url` (`scheme_file`) stands for an address of `url`'s own origin (its
@@ -3263,6 +3480,25 @@ mod tests {
     }
 
     #[test]
+    fn a_page_starts_an_engine_for_its_scripts_alone() {
+        let of = |document: &str| super::Dom { document: document.into(), ..Default::default() }.has_scripts();
+        for needs in [
+            r#"{"i":1,"t":"script","a":{},"c":[]}"#,
+            r#"{"i":1,"t":"p","a":{"id":"a","onclick":"b()"},"c":[]}"#,
+        ] {
+            assert!(of(needs), "{needs}");
+        }
+        for without in [
+            r#"{"i":1,"t":"p","a":{"title":"\"onclick\":"},"c":[{"i":2,"x":"\"t\":\"script\""}]}"#,
+            r#"{"i":1,"t":"details","a":{},"c":[{"i":2,"t":"summary","a":{},"c":[]}]}"#,
+            r#"{"i":1,"t":"button","a":{"popovertarget":"menu"},"c":[]}"#,
+            r#"{"i":1,"t":"button","a":{"commandfor":"box","command":"show-modal"},"c":[]}"#,
+        ] {
+            assert!(!of(without), "{without}");
+        }
+    }
+
+    #[test]
     fn script_buffers_keep_the_site_decoders_bom_and_replacement_rules() {
         for bytes in [b"".as_slice(), "const a = '🐸'".as_bytes(), b"\xef\xbb\xbftext", b"\xff\xfet\x00", b"\xfe\xff\x00t",
                       b"\xff\xfe\x00\x00t\x00\x00\x00", b"\x00\x00\xfe\xff\x00\x00\x00t", b"malformed\xff"] {
@@ -3286,6 +3522,17 @@ mod tests {
         assert!(super::cookies_refused(true, true, false, "https://page.example"), "a frame the main process did not load");
         assert!(super::cookies_refused(false, false, false, "https://page.example"), "a worker of the page");
         assert!(super::cookies_refused(false, true, true, "https://other.example"), "a worker of a web frame");
+    }
+
+    /// `no-store` is read as the main process says it, or in the answer's own headers; an answer nobody can read says it too.
+    #[test]
+    fn an_answer_that_may_not_be_stored_is_known() {
+        for no in ["{\"noStore\":true,\"headers\":{}}", "{\"headers\":{\"cache-control\":\"private, No-Store\"}}", "not json"] {
+            assert!(super::says_no_store(no), "{no}");
+        }
+        for yes in ["{\"headers\":{}}", "{\"headers\":{\"cache-control\":\"max-age=60, no-cache\"}}", "{\"status\":200}"] {
+            assert!(!super::says_no_store(yes), "{yes}");
+        }
     }
 
     /// An iframe's page of an opaque origin (a sandbox without allow-same-origin, a data: page: `View::origin` "") is
@@ -3327,6 +3574,21 @@ mod tests {
         }
         assert_eq!(asked("not json"), None);
         assert_eq!(asked(r#"{"property":"top"}"#), None);
+    }
+
+    #[test]
+    fn css_refused_says_which_values_a_script_sets_for_nothing() {
+        let asked = |arg: &str| super::host_op("css.refused", arg);
+        for (arg, answer) in [
+            ("left\nNaNpx", "true"),
+            ("bottom\ncalc(100% + )", "true"),
+            ("left\n1px", "false"),
+            ("--x\nNaNpx", "false"),
+            ("not-a-property\nNaNpx", "false"),
+        ] {
+            assert_eq!(asked(arg).as_deref(), Some(answer), "{arg}");
+        }
+        assert_eq!(asked("left"), None);
     }
 
     #[test]

@@ -217,7 +217,7 @@ pub fn register(name: &str, descriptors: &[(String, String)]) -> Option<(String,
         Some(v) => {
             let lower = v.to_ascii_lowercase();
             // Computationally independent: no font-relative or viewport length, no var().
-            if lower.contains("var(") || ["em", "ex", "ch", "lh", "vw", "vh", "vmin", "vmax", "cq"].iter().any(|u| has_unit(&lower, u)) {
+            if lower.contains("var(") || ["em", "ex", "ch", "lh", "cap", "ic", "rcap", "ric", "vw", "vh", "vmin", "vmax", "cq"].iter().any(|u| has_unit(&lower, u)) {
                 return None;
             }
             Some(syntax.compute(&crate::values::resolve_math(&crate::values::replace_unit_numbers(v, &mut |n, unit| {

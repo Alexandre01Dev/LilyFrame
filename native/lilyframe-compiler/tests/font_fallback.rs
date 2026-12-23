@@ -119,3 +119,26 @@ fn a_collections_face_is_named_by_its_index() {
         assert!(lilyframe_compiler::truetype::TrueType::load(&format!("{gothic}#2")).expect("MS PGothic").has(0x2460));
     }
 }
+
+#[test]
+fn a_text_of_characters_its_face_is_known_to_have_is_not_asked_about_again() {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let star = |r: &FallbackRequest| match r.text.encode_utf16().position(|u| u == 0x2726) {
+        Some(at) => vec![run(at, None), run(1, Some("Segoe UI Symbol")), run(r.text.encode_utf16().count() - at - 1, None)],
+        None => vec![run(r.text.encode_utf16().count(), None)],
+    };
+    let page = page(
+        "<!DOCTYPE html><html><head><style>p { font-family: Georgia }</style></head><body><p>café</p><p>é</p><p>é ✦</p><p>“é”</p><p>é\u{301}</p></body></html>",
+        &asked,
+        star,
+    );
+    let texts = texts(&page);
+    for (text, face) in [("café", "georgia"), ("é", "georgia"), ("é ", "georgia"), ("✦", "segoe ui symbol"), ("“é”", "georgia"), ("é\u{301}", "georgia")] {
+        assert!(texts.contains(&(text.to_string(), face.to_string())), "{text} in {face}: {texts:?}");
+    }
+    // (Where the face has a file here: one that has none may have one later, and is asked about each time.)
+    if lilyframe_compiler::site::face_file("georgia").is_some() {
+        let asked: Vec<String> = asked.borrow().iter().map(|r| r.text.clone()).collect();
+        assert_eq!(asked, ["café", "é ✦", "“é”", "é\u{301}"]);
+    }
+}

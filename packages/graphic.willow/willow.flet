@@ -1,11 +1,11 @@
 // graphic.willow: a scene of things, seen by a camera, that ends in an ordered list of draws. It knows no page, no
 // WebGL, no engine, no file and no network: a host draws the list. The format of the list is a page of LilyFrame's
 // docs/webgl-scene.md.
-import std.math.{sqrt, tan};
-import graphic.shader.{Program, Shader, Vec3, Vec4};
-import graphic.willow.draws.{Draw, Frame, Mix};
+import std.math.{floor, sqrt, tan};
+import graphic.shader.{Program, Shader, Texture, Vec3, Vec4};
+import graphic.willow.draws.{Draw, Frame, Mix, Shade};
 import graphic.willow.form.{Form, Channel};
-import graphic.willow.lit.{Source};
+import graphic.willow.lit.{Cast, Source};
 import graphic.willow.maths.{Maths};
 import graphic.willow.paint.{Lights, Material, Paint};
 
@@ -66,6 +66,8 @@ export class Mesh extends Thing {
     var material: Material;
     var instances: Int = 1;
     var draw: Draw? = null;
+    /// The same thing as the sun sees it.
+    var cast: Draw? = null;
 
     init(form: Form, material: Material? = null, at: Vec3? = null, turn: Vec3? = null, size: Vec3? = null) {
         super(at, turn, size);
@@ -75,18 +77,21 @@ export class Mesh extends Thing {
 }
 
 /// A sun shines on everything the same way, from its place towards (0, 0, 0). A lamp shines around itself up to `reach`.
+/// The first sun with a `shadow` makes some, that far around what the camera looks at: the smaller, the sharper.
 export class Light extends Thing {
     var isSun: Bool;
     var color: Vec3;
     var strength: Float;
     var reach: Float;
+    var shadow: Float;
 
-    init(isSun: Bool = true, color: Vec3? = null, strength: Float = 1.0, reach: Float = 10.0, at: Vec3? = null) {
+    init(isSun: Bool = true, color: Vec3? = null, strength: Float = 1.0, reach: Float = 10.0, at: Vec3? = null, shadow: Float = 0.0) {
         super(at ?? Vec3(1.0, 2.0, 1.5));
         this.isSun = isSun;
         this.color = color ?? Vec3(1.0, 1.0, 1.0);
         this.strength = strength;
         this.reach = reach;
+        this.shadow = shadow;
     }
 }
 
@@ -150,17 +155,33 @@ export class Scene {
     var found: List<Draw> = [];
     var back: Any;
     var canSee: Bool = false;
+    /// The camera and the shape of the picture `sight` was worked out for: it is worked out again when they change.
+    var seen: Camera? = null;
+    var ratio: Float;
+    var hasBack: Bool = false;
+    /// The same for the sun that makes shadows: from where, around what, how far.
+    var sunSight: Any? = null;
+    var sunAt: Vec3;
+    var sunLook: Vec3;
+    var sunFar: Float;
+    /// The picture the host draws the shadows into (Shade). Without one there is no shadow.
+    var map: Texture? = null;
+    var caster: Cast? = null;
 
     init(maths: Maths? = null) {
         this.maths = maths ?? Maths();
         this.root = Thing();
         this.camera = Camera();
         this.ambient = Vec3(0.15, 0.15, 0.15);
-        this.last = Frame(this.maths.matrix());
+        this.last = Frame(this.maths.matrix(), this.maths.matrix());
         this.lights = Lights();
         this.own = this.maths.matrix();
         this.sight = [0.0];
         this.back = this.maths.matrix();
+        this.ratio = 0.0;
+        this.sunAt = Vec3(0.0, 0.0, 0.0);
+        this.sunLook = Vec3(0.0, 0.0, 0.0);
+        this.sunFar = 0.0;
     }
 
     /// Works out one frame of `width` by `height` pixels. What it gives is used again by the next call.
@@ -175,19 +196,36 @@ export class Scene {
         if (width < 1 || height < 1) {
             return frame;
         }
-        this.see(Float(width) / Float(height));
+        const ratio = Float(width) / Float(height);
+        if (!this.isSeenAs(ratio)) {
+            this.see(ratio);
+        }
+        this.canSee = this.hasBack;
         this.walk(this.root, null);
+        this.shade();
         this.light();
         for (mesh in this.meshes) {
-            this.give(mesh);
+            this.draw(mesh);
         }
         this.sort(frame.draws);
         return frame;
     }
 
+    /// Is the camera as it was when its matrix was worked out?
+    fun isSeenAs(ratio: Float): Bool {
+        const camera = this.camera;
+        const seen: Camera? = this.seen;
+        return seen != null && this.ratio == ratio && seen.at == camera.at && seen.look == camera.look && seen.up == camera.up &&
+            seen.angle == camera.angle && seen.near == camera.near && seen.far == camera.far;
+    }
+
     /// The matrix of the camera, its eye, and the sides of what it sees.
     fun see(ratio: Float) {
         const camera = this.camera;
+        const seen = Camera(camera.at, camera.look, camera.angle, camera.near, camera.far);
+        seen.up = camera.up;
+        this.seen = seen;
+        this.ratio = ratio;
         const eye = camera.at;
         const back = unit(eye.x - camera.look.x, eye.y - camera.look.y, eye.z - camera.look.z, Vec3(0.0, 0.0, 1.0));
         // Looking straight along `up`, any side will do.
@@ -207,25 +245,30 @@ export class Scene {
             0.0, 0.0, (far + near) / (near - far), -1.0, 0.0, 0.0, 2.0 * far * near / (near - far), 0.0]);
         this.maths.product(frame.camera, frame.camera, this.own);
         frame.eye = eye;
-        this.canSee = this.maths.inverse(this.back, frame.camera);
-        const m = frame.camera;
+        this.hasBack = this.maths.inverse(this.back, frame.camera);
+        this.sight = this.sidesOf(frame.camera, eye);
+    }
+
+    /// The six sides of what a camera sees, then its eye.
+    fun sidesOf(m: Any, eye: Vec3): Any {
+        const maths = this.maths;
+        const x = maths.get(m, 3);
+        const y = maths.get(m, 7);
+        const z = maths.get(m, 11);
+        const w = maths.get(m, 15);
         List<Float> sides = [];
         for (row in 0..3) {
-            for (sign in [1.0, -1.0]) {
-                const a = this.maths.get(m, 3) + sign * this.maths.get(m, row);
-                const b = this.maths.get(m, 7) + sign * this.maths.get(m, 4 + row);
-                const c = this.maths.get(m, 11) + sign * this.maths.get(m, 8 + row);
-                const d = this.maths.get(m, 15) + sign * this.maths.get(m, 12 + row);
-                const length = max(sqrt(a * a + b * b + c * c), 0.000001);
-                for (each in [a, b, c, d]) {
-                    sides.add(each / length);
-                }
-            }
+            const a = maths.get(m, row);
+            const b = maths.get(m, 4 + row);
+            const c = maths.get(m, 8 + row);
+            const d = maths.get(m, 12 + row);
+            addSide(sides, x + a, y + b, z + c, w + d);
+            addSide(sides, x - a, y - b, z - c, w - d);
         }
-        for (each in [eye.x, eye.y, eye.z]) {
-            sides.add(each);
-        }
-        this.sight = this.maths.numbers(sides);
+        sides.add(eye.x);
+        sides.add(eye.y);
+        sides.add(eye.z);
+        return maths.numbers(sides);
     }
 
     fun walk(thing: Thing, parent: Any?) {
@@ -234,10 +277,8 @@ export class Scene {
         }
         const world = thing.world ?? this.maths.matrix();
         thing.world = world;
-        const at = thing.at;
-        const turn = thing.turn;
-        const size = thing.size;
-        this.maths.place(world, at.x, at.y, at.z, turn.x, turn.y, turn.z, size.x, size.y, size.z);
+        this.maths.place(world, thing.at.x, thing.at.y, thing.at.z, thing.turn.x, thing.turn.y, thing.turn.z,
+            thing.size.x, thing.size.y, thing.size.z);
         if (parent != null) {
             this.maths.product(world, parent, world);
         }
@@ -251,20 +292,114 @@ export class Scene {
         }
     }
 
-    /// Hands the lights to every material, suns first, eight at most.
+    /// What the first sun that makes shadows sees: a square of the world, seen from far away.
+    fun shade() {
+        const shade = this.last.shade;
+        shade.isOn = false;
+        shade.draws.clear();
+        const map: Texture? = this.map;
+        const sun: Light? = this.sunWithShadow();
+        if (map == null || sun == null) {
+            return;
+        }
+        shade.isOn = true;
+        shade.map = map;
+        const m = this.maths;
+        const world = sun.world as Any;
+        const from = Vec3(m.get(world, 12), m.get(world, 13), m.get(world, 14));
+        if (this.sunSight == null || this.sunFar != sun.shadow || this.sunAt != from || this.sunLook != this.camera.look) {
+            this.sunAt = from;
+            this.sunLook = this.camera.look;
+            this.sunFar = sun.shadow;
+            this.shine(shade, from, sun.shadow);
+        }
+        const sight = this.sunSight as Any;
+        const cast = this.caster as Cast;
+        for (mesh in this.meshes) {
+            const material = mesh.material;
+            const form = mesh.form;
+            // Where the instances stand only their shader knows.
+            if (material.mix != Mix.Solid || !material.casts || mesh.instances != 1 || form.isPoints) {
+                continue;
+            }
+            const place = mesh.world as Any;
+            if (!(m.reach(place, form.center.x, form.center.y, form.center.z, form.radius, sight) >= 0.0)) {
+                continue;
+            }
+            const draw: Draw = mesh.cast ?? Draw(form, cast, place);
+            mesh.cast = draw;
+            draw.form = form;
+            draw.shader = cast;
+            draw.model = place;
+            draw.twoSided = material.twoSided;
+            shade.draws.add(draw);
+        }
+    }
+
+    /// The camera of a sun at `from`, that looks towards the middle of the world and sees `shadow` around what the
+    /// camera looks at.
+    fun shine(shade: Shade, from: Vec3, shadow: Float) {
+        const back = unit(from.x, from.y, from.z, Vec3(0.0, 1.0, 0.0));
+        const right = unit(back.z, 0.0, 0.0 - back.x, Vec3(1.0, 0.0, 0.0));
+        const top = Vec3(back.y * right.z - back.z * right.y, back.z * right.x - back.x * right.z, back.x * right.y - back.y * right.x);
+        const around = this.camera.look;
+        const grain = shadow * 2.0 / Float(shade.side);
+        // By whole points of the picture, so that the edges of the shadows stand still when the camera moves.
+        const x = floor((right.x * around.x + right.y * around.y + right.z * around.z) / grain) * grain;
+        const y = floor((top.x * around.x + top.y * around.y + top.z * around.z) / grain) * grain;
+        const z = back.x * around.x + back.y * around.y + back.z * around.z;
+        const wide = 0.5 / shadow;
+        // What stands far above still makes a shadow.
+        const deep = 0.125 / shadow;
+        shade.grain = grain;
+        shade.sides.clear();
+        shade.sides.add(Vec4(right.x * wide, right.y * wide, right.z * wide, 0.5 - x * wide));
+        shade.sides.add(Vec4(top.x * wide, top.y * wide, top.z * wide, 0.5 - y * wide));
+        const far = Vec4(0.0 - back.x * deep, 0.0 - back.y * deep, 0.0 - back.z * deep, 0.5 + z * deep);
+        shade.sides.add(far);
+        List<Float> camera = [];
+        for (column in 0..4) {
+            for (side in shade.sides) {
+                const part = match (column) { 0 => side.x, 1 => side.y, 2 => side.z, _ => side.w - 0.5 };
+                camera.add(part * 2.0);
+            }
+            camera.add(if (column == 3) 1.0 else 0.0);
+        }
+        this.maths.fill(shade.camera, camera);
+        this.sunSight = this.sidesOf(shade.camera, around);
+        const cast: Cast = this.caster ?? Cast(deep: far);
+        this.caster = cast;
+        cast.deep = far;
+    }
+
+    fun sunWithShadow(): Light? {
+        for (light in this.shining) {
+            if (light.isSun && light.shadow > 0.0) {
+                return light;
+            }
+        }
+        return null;
+    }
+
+    /// Hands the lights to every material, suns first, eight at most. The sun that makes shadows is the first.
     fun light() {
         const lights = this.lights;
+        const shade = this.last.shade;
+        const first: Light? = if (shade.isOn) this.sunWithShadow() else null;
         lights.ambient = this.ambient;
+        lights.shade = if (shade.isOn) shade else null;
         lights.sources.clear();
-        for (suns in [true, false]) {
-            for (light in this.shining) {
-                if (light.isSun != suns || lights.sources.length >= 8) {
-                    continue;
-                }
-                const world = light.world as Any;
-                const tint = Vec3(light.color.x * light.strength, light.color.y * light.strength, light.color.z * light.strength);
-                const w = if (suns) 0.0 else 1.0;
-                lights.sources.add(Source(Vec4(this.maths.get(world, 12), this.maths.get(world, 13), this.maths.get(world, 14), w), tint, light.reach));
+        if (first != null) {
+            this.give(first);
+        }
+        for (light in this.shining) {
+            if (light.isSun && light != first) {
+                this.give(light);
+            }
+        }
+        for (light in this.shining) {
+            if (!light.isSun) {
+                this.give(light);
             }
         }
         // Things that share a material often follow each other.
@@ -278,8 +413,20 @@ export class Scene {
         }
     }
 
+    fun give(light: Light) {
+        const sources = this.lights.sources;
+        if (sources.length >= 8) {
+            return;
+        }
+        const world = light.world as Any;
+        const strength = light.strength;
+        const tint = Vec3(light.color.x * strength, light.color.y * strength, light.color.z * strength);
+        const w = if (light.isSun) 0.0 else 1.0;
+        sources.add(Source(Vec4(this.maths.get(world, 12), this.maths.get(world, 13), this.maths.get(world, 14), w), tint, light.reach));
+    }
+
     /// Adds the draw of a mesh to the frame, unless the camera cannot see it.
-    fun give(mesh: Mesh) {
+    fun draw(mesh: Mesh) {
         const form = mesh.form;
         const world = mesh.world as Any;
         const material = mesh.material;
@@ -328,6 +475,8 @@ export class Scene {
         const order = this.order;
         order.clear();
         this.found.clear();
+        var least = 0;
+        var isSorted = true;
         for (i in 0..count) {
             const draw = draws[i];
             const far = Int(draw.far * step);
@@ -335,6 +484,11 @@ export class Scene {
             const key = if (draw.writesDepth) draw.program * 16777216 + far else 34359738368 + 16777215 - far;
             order.add(key * 65536 + i);
             this.found.add(draw);
+            isSorted = isSorted && key >= least;
+            least = key;
+        }
+        if (isSorted) {
+            return;
         }
         order.sort();
         draws.clear();
@@ -469,6 +623,15 @@ export class Scene {
         const numbers = channel.numbers;
         return if (numbers is List<Float>) (numbers as List<Float>).length / channel.size else 0;
     }
+}
+
+/// The numbers of one side, for a place inside it to be as far from it as they say.
+fun addSide(sides: List<Float>, a: Float, b: Float, c: Float, d: Float) {
+    const length = max(sqrt(a * a + b * b + c * c), 0.000001);
+    sides.add(a / length);
+    sides.add(b / length);
+    sides.add(c / length);
+    sides.add(d / length);
 }
 
 /// The order of Scene.sort, for a scene too large for it.

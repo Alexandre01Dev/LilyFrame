@@ -101,6 +101,10 @@ pub struct World {
     /// (with the functions compiled meanwhile), or when the world ends.
     uncached: Vec<Uncached>,
     cache_hits: u32,
+    /// The trim under way, in steps (`lilyjs_trim_step`).
+    trimming: Option<Trimming>,
+    /// When the last trim was, and the bytes used after it.
+    trimmed: Option<(Instant, usize)>,
     isolate: v8::SharedIsolate,
 }
 
@@ -117,12 +121,6 @@ enum UncachedCode {
     Module(v8::Global<v8::Module>),
     Script(v8::Global<v8::UnboundScript>),
 }
-
-/// How long after a compile its code cache is taken at the latest, at a host entry: a page's start runs (and V8
-/// compiles) most of what it will need in its first seconds; the cache then has those functions too, not only the
-/// outer ones. The host's first rest after the start takes them before (`lilyjs_trim`): taking one holds the thread
-/// (275 ms for VsCompiled's 18.9 MB workbench), which a page at rest does not feel, and a page still busy does.
-const CODE_CACHE_AFTER: Duration = Duration::from_secs(20);
 
 /// What callbacks find the world by.
 struct WorldSlot(*mut World);
@@ -584,12 +582,12 @@ fn utf8<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> v8::Local<'s, v8::Stri
 ///
 /// A big one (code_cache::MIN_MAPPED), Latin-1 so or ASCII already, is not copied into the heap at all on Unix: V8 reads
 /// it from its file in the code cache's folder, mapped (code_cache::mapped_source), pages the system does not count in
-/// the process's footprint.
-pub(crate) fn source_text<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
-    source_with_hint(scope, text, None)
+/// the process's footprint; one that may not be `kept` (None: code_cache::may_keep) from a file without a name.
+pub(crate) fn source_text<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], kept: Option<crate::code_cache::Site>) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
+    source_with_hint(scope, text, None, kept)
 }
 
-fn source_with_hint<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], _name_hash: Option<u64>) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
+fn source_with_hint<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], _name_hash: Option<u64>, _kept: Option<crate::code_cache::Site>) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
     static ESCAPE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let latin1 = if *ESCAPE.get_or_init(|| std::env::var("LFJS_ESCAPE_SOURCES").map_or(true, |v| v != "0")) {
         crate::latin1::escaped(text)
@@ -603,7 +601,7 @@ fn source_with_hint<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], _name_hash: O
             None => (text.len() >= crate::code_cache::MIN_MAPPED && text.is_ascii()).then_some(text),
         };
         if let Some(bytes) = one_byte
-            && let Some(m) = crate::code_cache::mapped_source(engine_tag(), bytes, _name_hash)
+            && let Some(m) = crate::code_cache::mapped_source(engine_tag(), bytes, _name_hash, _kept)
         {
             // SAFETY: `m` is a mapping of `m.length` Latin-1 bytes that stays until V8 calls `unmap` on it, once.
             match unsafe { v8::String::new_external_onebyte_raw(scope, m.address.cast(), m.length, crate::code_cache::unmap) } {
@@ -1045,28 +1043,34 @@ fn console_detail() -> bool {
 /// the script lives, and the caller's string can go. VS Code's editor and TextMate workers held their sources as 6.6 and
 /// 6.9 MB of large objects. As it is when it is smaller than code_cache::MIN_MAPPED, external already, or holds a lone
 /// surrogate (which UTF-8, source_text's input, cannot carry).
-fn big_source<'s>(scope: &v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>) -> v8::Local<'s, v8::String> {
+fn big_source<'s>(scope: &v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, kept: Option<crate::code_cache::Site>) -> v8::Local<'s, v8::String> {
     if code.length() < crate::code_cache::MIN_MAPPED || code.is_external() {
         return code;
     }
     let mut units = vec![0u16; code.length()];
     code.write_v2(scope, 0, &mut units, v8::WriteFlags::empty());
     match String::from_utf16(&units) {
-        Ok(text) => source_text(scope, text.as_bytes()).0,
+        Ok(text) => source_text(scope, text.as_bytes(), kept).0,
         Err(_) => code,
     }
 }
 
 fn eval_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     if args.length() < 1 {
-        throw_error(scope, "__lily_eval(code, filename, module): no code");
+        throw_error(scope, "__lily_eval(code, filename, module, asked): no code");
         return;
     }
     let Some(code) = args.get(0).to_string(scope) else { return };
-    let code = big_source(scope, code);
     let name = if args.length() > 1 && !args.get(1).is_undefined() { args.get(1).to_rust_string_lossy(scope) } else { "<script>".into() };
     let module = args.length() > 2 && args.get(2).boolean_value(scope);
-    if let Some(value) = evaluate(scope, code, &name, module) {
+    // (What the host was asked for, when the script is not named so: a relative `src`.)
+    let kept = if args.length() > 3 && args.get(3).is_string() {
+        crate::code_cache::may_keep(&args.get(3).to_rust_string_lossy(scope))
+    } else {
+        crate::code_cache::may_keep(&name)
+    };
+    let code = big_source(scope, code, kept);
+    if let Some(value) = evaluate(scope, code, &name, module, kept) {
         rv.set(value);
     }
 }
@@ -1129,8 +1133,8 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
         let k = utf8(scope, b"__lily_realm_secure");
         let secure = v8::Boolean::new(scope, secure);
         g.set(scope, k.into(), secure.into());
-        let (source, _) = source_text(scope, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1]);
-        if evaluate(scope, source, "lily-dom.js", false).is_none() {
+        let (source, _) = source_text(scope, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1], Some(crate::code_cache::EVERY));
+        if evaluate(scope, source, "lily-dom.js", false, Some(crate::code_cache::EVERY)).is_none() {
             return; // its exception goes on to the caller
         }
     }
@@ -1913,12 +1917,12 @@ fn origin<'s>(scope: &v8::PinScope<'s, '_>, name: &str, module: bool) -> v8::Scr
 
 /// A classic script (in the global scope, its declarations shared with the others) or a module, in the current
 /// context; None with an exception pending.
-fn evaluate<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, module: bool) -> Option<v8::Local<'s, v8::Value>> {
+fn evaluate<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, module: bool, kept: Option<crate::code_cache::Site>) -> Option<v8::Local<'s, v8::Value>> {
     if !module {
-        let script = compile_script(scope, code, name)?;
+        let script = compile_script(scope, code, name, kept)?;
         return script.run(scope);
     }
-    let m = compile_module(scope, code, name, None, None)?;
+    let m = compile_module(scope, code, name, None, None, kept)?;
     ask_ahead(scope, m, name);
     m.instantiate_module(scope, resolve_module)?;
     m.evaluate(scope)
@@ -1944,9 +1948,11 @@ pub(crate) fn engine_tag() -> &'static str {
 
 /// The code cache file of a source (the bytes of the text V8 compiles, when the caller has them: a module's UTF-8, or its
 /// Latin-1 once escaped) and what its seal names the source by;
-/// None when the cache is off, the source is too small for one, or `name`s one a page makes up (code_cache::cacheable).
-fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&[u8]>, module: bool, name: &str) -> Option<(std::path::PathBuf, crate::code_cache::SourceId)> {
+/// None when the cache is off, the source is too small for one, `name`s one a page makes up (code_cache::cacheable) or may
+/// not be `kept`.
+fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&[u8]>, module: bool, name: &str, kept: Option<crate::code_cache::Site>) -> Option<(std::path::PathBuf, crate::code_cache::SourceId)> {
     // (A string of fewer UTF-16 units than a third of the threshold cannot have its bytes.)
+    let site = kept?;
     if crate::code_cache::dir().is_none() || code.length() * 3 < crate::code_cache::MIN_SOURCE || !crate::code_cache::cacheable(name) {
         return None;
     }
@@ -1963,7 +1969,7 @@ fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&
             owned.as_bytes()
         }
     };
-    let path = crate::code_cache::path(engine_tag(), b, module)?;
+    let path = crate::code_cache::path(engine_tag(), b, module, site)?;
     let id = crate::code_cache::source_id(&path, b)?;
     Some((path, id))
 }
@@ -1987,10 +1993,10 @@ fn after_compile(scope: &v8::PinScope, file: Option<(std::path::PathBuf, crate::
 }
 
 /// A classic script compiled, from its code cache when it has one V8 takes.
-fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str) -> Option<v8::Local<'s, v8::Script>> {
+fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, kept: Option<crate::code_cache::Site>) -> Option<v8::Local<'s, v8::Script>> {
     use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
     let origin = origin(scope, name, false);
-    let path = cache_file(scope, code, None, false, name);
+    let path = cache_file(scope, code, None, false, name, kept);
     let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), false, id));
     let had = cached.as_ref().map(Vec::len);
     let (script, used) = match &cached {
@@ -2010,7 +2016,7 @@ fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
 }
 
 /// A module compiled, from its code cache when it has one V8 takes (`bytes`: its source's, when the caller has them).
-fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, bytes: Option<&[u8]>, ready: Option<preload::Ready>) -> Option<v8::Local<'s, v8::Module>> {
+fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, bytes: Option<&[u8]>, ready: Option<preload::Ready>, kept: Option<crate::code_cache::Site>) -> Option<v8::Local<'s, v8::Module>> {
     use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
     let origin = origin(scope, name, true);
     let mut times = SourceTimes::start();
@@ -2018,7 +2024,7 @@ fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
         times.lap(0);
         (Some(prepared.file), prepared.cached)
     } else {
-        let path = cache_file(scope, code, bytes, true, name);
+        let path = cache_file(scope, code, bytes, true, name, kept);
         times.lap(0);
         let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), true, id));
         (path, cached)
@@ -2048,21 +2054,15 @@ fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
     Some(m)
 }
 
-/// Writes the code caches of what was compiled from its source `CODE_CACHE_AFTER` ago, or all of them with `all`. V8
-/// makes each on this thread; its file is written on a thread of its own (the page goes on), or before returning with
-/// `wait` (the world ends).
-fn write_code_caches(scope: &v8::PinScope, all: bool, wait: bool) {
+/// Writes the code caches of what was compiled from its source: at the page's first rest, or as the world ends for one
+/// that never rested. Its start ran (and V8 compiled) most of what it needs by then, and the cache has those functions
+/// too, not only the outer ones. V8 makes each on this thread, which only a page at rest does not feel (40 ms for
+/// YouTube's largest script, 275 ms for VsCompiled's workbench); its file is written on a thread of its own, or before
+/// returning with `wait` (the world ends).
+fn write_code_caches(scope: &v8::PinScope, wait: bool) {
     let w = world(scope);
-    if w.preload.as_ref().is_some_and(preload::Pending::expired) {
-        w.preload = None;
-    }
-    if w.uncached.is_empty() {
-        return;
-    }
     let now = Instant::now();
-    let due: Vec<Uncached>;
-    (due, w.uncached) = std::mem::take(&mut w.uncached).into_iter().partition(|u| all || now.duration_since(u.compiled) >= CODE_CACHE_AFTER);
-    for u in due {
+    for u in std::mem::take(&mut w.uncached) {
         let started = Instant::now();
         let data = match &u.code {
             UncachedCode::Module(m) => v8::Local::new(scope, m).get_unbound_module_script(scope).create_code_cache(),
@@ -2146,13 +2146,15 @@ fn load_module<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<v8::L
         return None;
     };
     times.lap(1);
-    let ready = preload::Pending::take(&mut world(scope).preload, name, source.as_bytes());
-    let (code, latin1) = source_with_hint(scope, source.as_bytes(), ready.as_ref().map(|p| p.hash));
+    let kept = crate::code_cache::may_keep(name);
+    // (The one read ahead is every page's: an app's.)
+    let ready = if kept == Some(crate::code_cache::EVERY) { preload::Pending::take(&mut world(scope).preload, name, source.as_bytes()) } else { None };
+    let (code, latin1) = source_with_hint(scope, source.as_bytes(), ready.as_ref().map(|p| p.hash), kept);
     times.lap(2);
     if source.len() >= crate::code_cache::MIN_SOURCE {
         times.report(name, ["fetched", "made UTF-8", "made V8's text"]);
     }
-    let m = compile_module(scope, code, name, Some(latin1.as_deref().unwrap_or(source.as_bytes())), ready)?;
+    let m = compile_module(scope, code, name, Some(latin1.as_deref().unwrap_or(source.as_bytes())), ready, kept)?;
     ask_ahead(scope, m, name);
     Some(m)
 }
@@ -2471,10 +2473,13 @@ macro_rules! paste_lfdom {
     (child_count) => { dom::lfdom_child_count };
     (template_content) => { dom::lfdom_template_content };
     (quirks) => { dom::lfdom_quirks };
+    (inert) => { dom::lfdom_inert };
+    (inert_of) => { dom::lfdom_inert_of };
+    (brings) => { dom::lfdom_brings };
     (name_key) => { dom::lfdom_name_key };
 }
 
-link!(parent, first, last, prev, next, owner, kind, ns, root, index, child_count, template_content, quirks, name_key);
+link!(parent, first, last, prev, next, owner, kind, ns, root, index, child_count, template_content, quirks, inert, inert_of, brings, name_key);
 
 /// The functions a page's scripts call the most, from a node's number (or nothing) to a number: V8's optimised code calls
 /// each straight, with its arguments in registers, and one called otherwise (`$slow`) takes the DOM it was made with
@@ -2712,9 +2717,9 @@ fn clone(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     rv.set_uint32(copy);
 }
 
-fn adopt(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+fn adopt(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let (id, doc) = (u(scope, &args, 0), u(scope, &args, 1));
-    unsafe { dom::lfdom_adopt(dom_of(scope), id, doc) };
+    rv.set_uint32(unsafe { dom::lfdom_adopt(dom_of(scope), id, doc) });
 }
 
 fn parse_fragment(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
@@ -3092,7 +3097,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "setHtmlDocument" => set_html_document, "setShadow" => set_shadow, "adoptSheets" => adopt_sheets, "resend" => resend,
         "sheetText" => sheet_text, "parent" => parent, "first" => first,
         "last" => last, "prev" => prev, "next" => next, "owner" => owner, "kind" => kind, "ns" => ns, "root" => root,
-        "index" => index, "childCount" => child_count, "templateContent" => template_content, "quirks" => quirks,
+        "index" => index, "childCount" => child_count, "templateContent" => template_content, "quirks" => quirks, "inert" => inert, "inertOf" => inert_of, "brings" => brings,
         "nameKey" => name_key,
         "main" => main_fn, "contains" => contains, "compare" => compare, "childAt" => child_at, "string" => string,
         "setData" => set_data, "setTextContent" => set_text_content, "attrCount" => attr_count, "attrAt" => attr_at,
@@ -3346,6 +3351,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
     }
     let mut isolate = v8::Isolate::new(params);
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+    isolate.add_gc_epilogue_callback(marked, std::ptr::null_mut(), v8::GCType::kGCTypeMarkSweepCompact);
     isolate.set_host_initialize_import_meta_object_callback(import_meta);
     isolate.set_host_import_module_dynamically_callback(dynamic_import);
     isolate.set_promise_reject_callback(promise_reject);
@@ -3398,6 +3404,8 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         dom: std::ptr::null_mut(),
         uncached: Vec::new(),
         cache_hits: 0,
+        trimming: None,
+        trimmed: None,
         isolate: shared,
     }));
     let world = unsafe { &mut *w };
@@ -3428,7 +3436,7 @@ pub unsafe fn lilyjs_free(js: *mut Lfjs) {
     // The code caches not written yet: now, before the world goes.
     if !unsafe { &*(js as *mut World) }.uncached.is_empty() {
         entry(js, |_, tc| {
-            write_code_caches(tc, true, true);
+            write_code_caches(tc, true);
             LFJS_OK
         });
     }
@@ -3475,6 +3483,148 @@ pub unsafe fn lilyjs_collect_soon(js: *mut Lfjs) {
     w.locker = None;
 }
 
+/// The garbage a trim is worth: an eighth of the heap, or what half a minute left. (YouTube's page, still, works a little
+/// every two seconds: it was stopped 270 ms every 2.3 s, for 2 to 5 MB.)
+const GARBAGE_WORTH: usize = 4 << 20;
+const TRIM_AGAIN: Duration = Duration::from_secs(30);
+
+/// Whether a heap trimmed to `kept` bytes `since` ago, that uses `used` now, is worth collecting.
+fn worth_trimming(used: usize, kept: usize, since: Duration) -> bool {
+    used >= kept.saturating_add(if since >= TRIM_AGAIN { GARBAGE_WORTH } else { GARBAGE_WORTH.max(kept / 8) })
+}
+
+/// Whether `lilyjs_trim` has something to give back: never trimmed, code caches to take, or garbage enough.
+pub unsafe fn lilyjs_worth_trimming(js: *mut Lfjs) -> bool {
+    let w = unsafe { &mut *(js as *mut World) };
+    if w.dead || w.depth > 0 {
+        return false;
+    }
+    let Some((at, kept)) = w.trimmed.filter(|_| w.uncached.is_empty()) else { return true };
+    let used = isolate_of(w).get_heap_statistics().used_heap_size();
+    w.locker = None;
+    worth_trimming(used, kept, at.elapsed())
+}
+
+thread_local! {
+    /// The full collections of this thread's isolate so far.
+    static MARKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+unsafe extern "C" fn marked(_: v8::UnsafeRawIsolatePtr, _: v8::GCType, _: v8::GCCallbackFlags, _: *mut c_void) {
+    MARKED.set(MARKED.get().wrapping_add(1));
+}
+
+/// A trim in steps: its collections, each marked on V8's threads and in the tasks V8 posts to this one.
+struct Trimming {
+    /// The collections still to come after this one, and when the next may.
+    left: u8,
+    next: Option<Instant>,
+    /// `MARKED` when this one was asked for.
+    marked: u32,
+    since: Instant,
+    /// For the trace: the heap before, the steps taken and the longest.
+    before: usize,
+    steps: u32,
+    longest: Duration,
+}
+
+/// Under this much used, the two collections of `lilyjs_trim` take a frame's time at most.
+const TRIMMED_AT_ONCE: usize = 6 << 20;
+/// Between two steps, and between two collections: V8 sweeps the first one's pages on its threads, and the next would wait
+/// for them on this one.
+const TRIM_STEPS_APART: Duration = Duration::from_millis(2);
+const TRIMS_APART: Duration = Duration::from_millis(500);
+/// Left to V8's threads once a collection is asked for: a task run at once ends the marking here, which waits for them all
+/// (64 ms for YouTube's heap).
+const MARKING: Duration = Duration::from_millis(50);
+/// A collection V8 has not ended by then is left to it.
+const TRIM_PATIENCE: Duration = Duration::from_secs(5);
+
+/// `lilyjs_trim`, about `milliseconds` of it: how long to wait for the next step, None when none is left. (Its two full collections stop the page 240 to
+/// 280 ms for YouTube's 230 MB, two seconds after its last frame, when it may well be scrolled again.)
+pub unsafe fn lilyjs_trim_step(js: *mut Lfjs, milliseconds: u32) -> Option<Duration> {
+    let w = unsafe { &mut *(js as *mut World) };
+    if w.dead || w.depth > 0 {
+        return None;
+    }
+    // (One script's cache a step: V8 makes each in one go.)
+    if w.trimming.is_none() && !w.uncached.is_empty() {
+        let others = w.uncached.split_off(1);
+        entry(js, |_, tc| {
+            write_code_caches(tc, false);
+            LFJS_OK
+        });
+        let w = unsafe { &mut *(js as *mut World) };
+        w.uncached.extend(others);
+        w.locker = None;
+        return Some(TRIM_STEPS_APART);
+    }
+    let begun = Instant::now();
+    let budget = Duration::from_millis(u64::from(milliseconds));
+    let mut t = match w.trimming.take() {
+        Some(t) => t,
+        None => {
+            if !unsafe { lilyjs_worth_trimming(js) } {
+                return None;
+            }
+            let used = isolate_of(w).get_heap_statistics().used_heap_size();
+            if used < TRIMMED_AT_ONCE {
+                unsafe { lilyjs_trim(js) };
+                return None;
+            }
+            trim_doms(w);
+            let isolate = isolate_of(w);
+            let before = isolate.get_heap_statistics().total_physical_size();
+            let t = Trimming { left: 1, next: None, marked: MARKED.get(), since: begun, before, steps: 0, longest: Duration::ZERO };
+            isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+            w.trimming = Some(t);
+            w.locker = None;
+            return Some(MARKING);
+        }
+    };
+    let w = unsafe { &mut *(js as *mut World) };
+    let isolate = isolate_of(w);
+    if let Some(platform) = PLATFORM.get() {
+        while begun.elapsed() < budget && v8::Platform::pump_message_loop(platform, isolate, false) {}
+    }
+    let mut asked = false;
+    if MARKED.get() != t.marked && t.left > 0 {
+        let next = *t.next.get_or_insert_with(|| Instant::now() + TRIMS_APART);
+        if Instant::now() >= next {
+            (t.left, t.next, t.marked, t.since) = (t.left - 1, None, MARKED.get(), Instant::now());
+            asked = true;
+            isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+        }
+    }
+    t.steps += 1;
+    t.longest = t.longest.max(begun.elapsed());
+    let more = if MARKED.get() == t.marked { t.since.elapsed() < TRIM_PATIENCE } else { t.left > 0 };
+    let wait = match t.next {
+        Some(next) => next.saturating_duration_since(Instant::now()),
+        None if asked => MARKING,
+        None => TRIM_STEPS_APART,
+    };
+    if !more && trace_heap() {
+        eprintln!("{}; trimmed in {} steps, the longest {:.1} ms", heap_report(isolate, js as usize, t.before), t.steps, t.longest.as_secs_f64() * 1000.0);
+    }
+    if !more {
+        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size()));
+    }
+    w.trimming = more.then_some(t);
+    w.locker = None;
+    more.then_some(wait)
+}
+
+/// What the page's DOM and its workers' realms' keep to be quicker, given back.
+fn trim_doms(w: &mut World) {
+    for dom in std::iter::once(w.dom).chain(w.realm_doms.iter().copied()) {
+        // SAFETY: the world's own and its workers' realms', live as long as it; no script of its is running.
+        if let Some(dom) = unsafe { dom.as_mut() } {
+            dom.trim();
+        }
+    }
+}
+
 pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
     if js.is_null() {
         return;
@@ -3486,17 +3636,13 @@ pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
     // The code caches not taken yet: now, the page at rest, rather than at a host entry of a busy one.
     if !w.uncached.is_empty() {
         entry(js, |_, tc| {
-            write_code_caches(tc, true, false);
+            write_code_caches(tc, false);
             LFJS_OK
         });
     }
     let w = unsafe { &mut *(js as *mut World) };
-    for dom in std::iter::once(w.dom).chain(w.realm_doms.iter().copied()) {
-        // SAFETY: the world's own and its workers' realms', live as long as it; no script of its is running.
-        if let Some(dom) = unsafe { dom.as_mut() } {
-            dom.trim();
-        }
-    }
+    w.trimming = None;
+    trim_doms(w);
     {
         let isolate = isolate_of(w);
         let before = trace_heap().then(|| isolate.get_heap_statistics().total_physical_size());
@@ -3510,6 +3656,7 @@ pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
         if let Some(before) = before {
             eprintln!("{}", heap_report(isolate, js as usize, before));
         }
+        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size()));
     }
     w.locker = None;
 }
@@ -3638,9 +3785,9 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::Tr
         v8::tc_scope!(let tc, scope);
         let w = world(tc);
         let status = f(w, tc);
-        // (The host's own entry, not one made from inside it: the code caches due written.)
-        if world(tc).depth == 1 {
-            write_code_caches(tc, false, false);
+        let w = world(tc);
+        if w.depth == 1 && w.preload.as_ref().is_some_and(preload::Pending::expired) {
+            w.preload = None;
         }
         status
     };
@@ -3669,12 +3816,12 @@ pub(crate) unsafe fn cache_script(js: *mut Lfjs, code: *const c_char, length: us
         // Imports go through source_text even below MIN_MAPPED and are keyed
         // by the bytes it produced. Script elements instead follow eval_call.
         let (text, file) = if imported {
-            let (text, latin1) = source_text(tc, bytes);
-            (text, cache_file(tc, text, Some(latin1.as_deref().unwrap_or(bytes)), true, &name))
+            let (text, latin1) = source_text(tc, bytes, Some(crate::code_cache::EVERY));
+            (text, cache_file(tc, text, Some(latin1.as_deref().unwrap_or(bytes)), true, &name, Some(crate::code_cache::EVERY)))
         } else {
             let text = utf8(tc, bytes);
-            let text = big_source(tc, text);
-            (text, cache_file(tc, text, None, module, &name))
+            let text = big_source(tc, text, Some(crate::code_cache::EVERY));
+            (text, cache_file(tc, text, None, module, &name, Some(crate::code_cache::EVERY)))
         };
         let Some((path, id)) = file else {
             set_text(&mut w.error, b"no code cache for this source");
@@ -3706,8 +3853,9 @@ pub unsafe fn lilyjs_eval(js: *mut Lfjs, code: *const c_char, length: usize, fil
     let code = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), length) };
     let name = if filename.is_null() { "<script>".to_string() } else { unsafe { CStr::from_ptr(filename) }.to_string_lossy().into_owned() };
     entry(js, |w, tc| {
-        let (source, _) = source_text(tc, code);
-        match evaluate(tc, source, &name, module != 0) {
+        let kept = crate::code_cache::may_keep(&name);
+        let (source, _) = source_text(tc, code, kept);
+        match evaluate(tc, source, &name, module != 0, kept) {
             None => take_exception(w, tc),
             Some(value) if module != 0 => {
                 // A module evaluates to a promise (top-level await): its jobs run now, its rejection is the error.

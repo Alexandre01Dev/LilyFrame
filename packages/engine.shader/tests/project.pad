@@ -1,0 +1,21 @@
+// One material drawn by the engine and by a page's WebGL2, and the pictures compared: node check.mjs says how.
+project engineshadertests {
+    version = "0.1.0"
+    include std
+    capabilities env, ffi, fs
+    native c
+    native engine {
+        osx-arm64 = "native/libengine.dylib"
+    }
+    native graphic_angle {
+        osx-arm64 = "native/libgraphic_angle.dylib"
+    }
+    native lilyframe_webgl {
+        osx-arm64 = "native/liblilyframe_webgl.dylib"
+    }
+    dependencies {
+        engine.shader { path = ".." }
+        graphic.angle { path = "../../graphic.angle" }
+        lilyframe.webgl { path = "../../lilyframe.webgl" }
+    }
+}

@@ -1,6 +1,6 @@
-//! A page deeper than the core takes (`LF_UI_MAX_DEPTH`, 128 levels) and a box past its geometry (3e9 px), opened from
-//! their folder and through the C ABI: a status, never a panic (the deep page refused on main, flattened to the core's
-//! depth by lily/depth-bounds; the wide box refused); one within the limits opens and draws.
+//! A page deeper than the core takes (`LF_UI_MAX_DEPTH`, 128 levels) and a box 3e9 px wide, opened from their folder and
+//! through the C ABI: both open and draw, as one within the limits does (the deep page flattened to the core's depth, the
+//! box as wide as Blink's longest length: past the core's geometry it was refused).
 
 #[path = "support/lfh.rs"]
 mod lfh;
@@ -13,7 +13,7 @@ fn nested(levels: usize) -> String {
 }
 
 #[test]
-fn a_page_deeper_than_the_core_takes_or_a_box_it_refuses_panics_nothing() {
+fn a_page_deeper_than_the_core_takes_and_a_box_past_the_longest_length_open_and_draw() {
     // On a stack as large as FrogLight's main thread has (64 MB, its build.rs) and as a host of the C ABI gives its
     // thread: the compiler on main still recurses a frame or more an element (it overflows 1 MB from some 80 levels;
     // lily/depth-bounds bounds it).
@@ -32,26 +32,17 @@ fn deep_page() {
     let view = open(&dir, "shallow.html", None, "");
     frames(view, &host, 2);
     destroy(view);
-    // Past the core's depth (refused on main, flattened to it by lily/depth-bounds) and a box past the core's geometry
-    // (3e9 px wide: its GeometryLimit), through the ABI: a status, never a panic; the view, when it opened, still answers.
-    let mut refused = 0;
+    // Past the core's depth, and a box longer than lengths go, through the ABI: they open and draw, and the view answers.
     for page in ["deep.html", "wide.html"] {
-        let o = Options::new(&folder, page, None, "");
-        let (status, view) = o.open();
-        if status != LFH_OK {
-            assert_eq!((status, view.is_null()), (LFH_OPEN_FAILED, true), "{page}");
-            refused += 1;
-            continue;
-        }
+        let (status, view) = Options::new(&folder, page, None, "").open();
+        assert_eq!((status, view.is_null()), (LFH_OK, false), "{page}");
         let (mut items, mut clips) = (0u32, 0u32);
         // SAFETY: a live view and table, writable counts.
         let frame = unsafe { lfh_view_frame(view, &host, 0.0, 0.0, 400.0, 300.0, 1.0, &mut items, &mut clips) };
-        assert!(frame == LFH_OK || frame == LFH_CORE_FAILED, "{page}: {frame}");
-        refused += (frame == LFH_CORE_FAILED) as u32;
+        assert_eq!(frame, LFH_OK, "{page}");
         assert_eq!(info(view).flags & LFH_VIEW_SITE, LFH_VIEW_SITE, "{page}: not poisoned");
         destroy(view);
     }
-    assert!(refused >= 1, "the box past the core's geometry is refused");
     // From its folder, as FrogLight opens it: an error, not a panic.
     let opened = std::panic::catch_unwind(|| lilyframe_host::open_site(&folder, "deep.html", 400.0, 300.0, None).map(|_| ()));
     assert!(opened.is_ok(), "open_site panicked");

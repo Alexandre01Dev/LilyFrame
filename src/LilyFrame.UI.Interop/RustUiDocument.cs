@@ -22,7 +22,7 @@ namespace LilyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    internal const uint EXPECTED_DOCUMENT_ABI_VERSION = 51;
+    internal const uint EXPECTED_DOCUMENT_ABI_VERSION = 52;
     private const uint MAX_RESERVE = 1 << 20;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may
@@ -63,6 +63,7 @@ public sealed unsafe class RustUiDocument : IDisposable
         UiDocumentStatus> _setScroll;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiScroll*, uint, UiPointerResult*,
         UiDocumentStatus> _scrollStates;
+    private readonly delegate* unmanaged[Cdecl]<IntPtr, UiNodeId, byte*, uint, UiDocumentStatus> _setAnchors;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiBox*, uint, UiPointerResult*,
         UiDocumentStatus> _readBoxes;
     private readonly delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiStyle*, uint, UiPointerResult*,
@@ -138,6 +139,8 @@ public sealed unsafe class RustUiDocument : IDisposable
                 UiDocumentStatus>)owner.Export("lf_ui_document_set_scroll", path);
             _scrollStates = (delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiScroll*, uint, UiPointerResult*,
                 UiDocumentStatus>)owner.Export("lf_ui_document_scroll_states", path);
+            _setAnchors = (delegate* unmanaged[Cdecl]<IntPtr, UiNodeId, byte*, uint, UiDocumentStatus>)
+                owner.Export("lf_ui_document_set_anchors", path);
             _readBoxes = (delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiBox*, uint, UiPointerResult*,
                 UiDocumentStatus>)owner.Export("lf_ui_document_read_boxes", path);
             _readStyles = (delegate* unmanaged[Cdecl]<IntPtr, UiNodeId*, uint, UiStyle*, uint, UiPointerResult*,
@@ -566,6 +569,30 @@ public sealed unsafe class RustUiDocument : IDisposable
             }
             GC.KeepAlive(_owner);
             result = local;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Gives a node its anchor record (CSS Anchor Positioning 1, document ABI 52): the names it is an anchor by, its
+    /// default anchor, the insets and sizes its anchors give it, the axes it is centered on one in (anchor-center) and
+    /// its fallbacks, in the record format of
+    /// <c>lf_ui_document_set_anchors</c> (lilyframe_ui.h); an empty record takes it away. The record is read whole: one
+    /// refused (<see cref="UiDocumentStatus.MalformedOperation"/>, <see cref="UiDocumentStatus.InvalidCount"/>) leaves
+    /// the node's as it was. The next batch, an empty one too, lays the document out again.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">This document has been disposed.</exception>
+    public UiDocumentStatus SetAnchors(UiNodeId node, ReadOnlySpan<byte> record)
+    {
+        lock (_lifetime)
+        {
+            Enter();
+            UiDocumentStatus status;
+            fixed (byte* bytes = record)
+            {
+                status = _setAnchors(_owner.Document, node, bytes, (uint)record.Length);
+            }
+            GC.KeepAlive(_owner);
             return status;
         }
     }

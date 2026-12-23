@@ -63,6 +63,7 @@ const points = (mesh.form.channel("position") as Channel).numbers as List<Float>
 check("the points", points == [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, -1.0] || (points.length == 9 && points[3] == 2.0 && points[8] == -1.0), points);
 check("the indices", mesh.form.indices.length == 3 && mesh.form.indices[2] == 2);
 const normals = (mesh.form.channel("normal") as Channel).numbers as List<Float>;
+check("a uv of zero for a model without one", ((mesh.form.channel("uv") as Channel).numbers as List<Float>).length == normals.length / 3 * 2, mesh.form.channels.length);
 check("normals made from the triangle", close(normals[1], 1.0) && close(normals[0], 0.0), normals);
 check("the ball", close(mesh.form.center.x, 1.0) && close(mesh.form.radius, 1.118033988749895), mesh.form.radius);
 const paint = mesh.material as Paint;

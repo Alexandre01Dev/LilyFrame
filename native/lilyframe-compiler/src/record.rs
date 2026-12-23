@@ -93,6 +93,16 @@ pub mod prop {
     /// keyframe the count of its shadows (i32, -1 for none known) and each shadow as BOX_SHADOW lays one out (format 14
     /// too: an older reader skips it, the shadows then not animated).
     pub const ANIMATION_SHADOWS: u16 = 58;
+    /// After ANIMATIONS, when one of them gives custom properties something reads (`motion::Animation::discrete`): an
+    /// i32, the animations' count, then for each its properties' count (i32) and for each its name, its keys' count
+    /// (i32) and for each key its offset, its easing and its value (none: the element's own) (format 14 too: an older
+    /// reader skips it, the custom properties then not animated).
+    pub const ANIMATION_CUSTOM: u16 = 70;
+    /// How a box snaps what it scrolls, or is snapped to (`node::ScrollSnap`, CSS Scroll Snap 1): a byte (1 along x, 2
+    /// along y, 4 mandatory, 8 scroll-snap-stop: always), its alignments along the block and the inline axis (a byte
+    /// each: 0 none, 1 start, 2 end, 3 center), its scroll-padding (pixels and a percentage a side: left, top,
+    /// right, bottom) and its scroll-margin (a side each), all doubles. An older reader skips it: nothing snaps.
+    pub const SCROLL_SNAP: u16 = 71;
     /// An element's group opacity (format 12).
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix (format 13 too: an older reader skips it).
@@ -163,6 +173,18 @@ pub mod prop {
     /// byte each, the top one first), when one of them is not from and in its border box, or not added to the ones under
     /// it. Skipped by older readers.
     pub const MASK_LAYERS: u16 = 66;
+    /// A float's `shape-outside` (a string, `clip_path::ShapeOutside::text`), which the core reads (document ABI 52).
+    /// Skipped by older readers.
+    pub const SHAPE_OUTSIDE: u16 = 67;
+    /// After TEXT_STYLE or STRUT: its text's emphasis marks (`node::Emphasis`): a byte (1: on the under side, 2: a ruby's
+    /// column makes their room), the mark (u32), its colour (u32), how far past the em box it is (an f32, 0 when the lines
+    /// leave its room), and its face. Skipped by older readers (no marks, and no room for them).
+    pub const EMPHASIS: u16 = 68;
+    /// What a box is to the depth of those it holds (`node::Depth`): a byte (1 its 3D rendering context holds them, 2 its
+    /// back is not drawn, 4 the eye they are seen from follows): its distance, then its place across and down the border
+    /// box, each a length and a fraction of the box's side (doubles). Its own functions are TRANSFORM_SOURCE's. Skipped by
+    /// older readers (all then flat). 68 is EMPHASIS.
+    pub const DEPTH: u16 = 69;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -291,6 +313,16 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     }
     if let Some(strut) = &n.strut {
         add(prop::STRUT, &|b| text_style(b, strut));
+    }
+    let marked = if n.text.is_some() { Some(&n.text_style) } else { n.strut.as_ref() };
+    if let Some(emphasis) = marked.and_then(|look| look.emphasis.as_deref()) {
+        add(prop::EMPHASIS, &|b| {
+            b.u8(u8::from(emphasis.under) | u8::from(emphasis.clear.is_some()) << 1);
+            b.u32(emphasis.mark as u32);
+            b.u32(emphasis.rgba);
+            b.f32(emphasis.clear.unwrap_or(0.0) as f32);
+            b.str(emphasis.face.as_deref());
+        });
     }
     add(prop::FLAGS, &|b| b.u32(flags_of(n)));
     if n.cursor.keyword != crate::node::CursorKind::Auto || !n.cursor.images.is_empty() {
@@ -443,6 +475,26 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     if let Some(source) = n.transform_source.as_deref() {
         add(prop::TRANSFORM_SOURCE, &|b| write_numbers(b, &source.encode()));
     }
+    if let Some(d) = n.depth.as_deref() {
+        add(prop::DEPTH, &|b| {
+            b.u8(d.preserves as u8 | (d.hides_back as u8) << 1 | (d.perspective.is_some() as u8) << 2);
+            if let Some(eye) = d.perspective {
+                for v in [eye, d.origin.0.points, d.origin.0.fraction, d.origin.1.points, d.origin.1.fraction] {
+                    b.f64(v);
+                }
+            }
+        });
+    }
+    if let Some(s) = n.snap.as_deref() {
+        add(prop::SCROLL_SNAP, &|b| {
+            b.u8(s.axes[0] as u8 | (s.axes[1] as u8) << 1 | (s.mandatory as u8) << 2 | (s.always as u8) << 3);
+            b.u8(s.align[0] as u8);
+            b.u8(s.align[1] as u8);
+            for v in s.padding.into_iter().flatten().chain(s.margin) {
+                b.f64(v);
+            }
+        });
+    }
     // Its visibility when it is not visible, as drawn and as computed (a transition of it runs while they differ).
     if n.visibility != [crate::node::VISIBLE; 2] {
         add(prop::VISIBILITY, &|b| {
@@ -559,6 +611,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
             }
         });
     }
+    if let Some(shape) = n.shape.as_deref() {
+        add(prop::SHAPE_OUTSIDE, &|b| b.str(Some(shape)));
+    }
     if let Some(motion) = n.motion.as_deref()
         && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())
     {
@@ -571,6 +626,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         }
         if animations.iter().any(|a| a.fields & crate::motion::field::VISIBILITY != 0) {
             add(prop::ANIMATION_VISIBILITY, &|b| write_animation_visibility(b, animations));
+        }
+        if animations.iter().any(|a| !a.discrete.is_empty()) {
+            add(prop::ANIMATION_CUSTOM, &|b| write_animation_custom(b, animations));
         }
     }
     // A date or time input's fields (DATE_INPUT, 44): FrogLight edits them as the C# view does.
@@ -754,13 +812,18 @@ fn write_iframe(b: &mut Writer, f: &crate::node::Iframe) {
             | (f.webview as u8) << 3
             | (f.keep_alive as u8) << 4
             | (f.sandbox_known as u8) << 5
-            | (f.opaque_origin as u8) << 6,
+            | (f.opaque_origin as u8) << 6
+            | ((f.referrer_policy != 0) as u8) << 7,
     );
     for s in strings.into_iter().flatten() {
         b.str(Some(s));
     }
     for v in [f.suspend_after, f.unload_after].into_iter().flatten() {
         b.f64(v);
+    }
+    // (With flag 128 only.)
+    if f.referrer_policy != 0 {
+        b.u8(f.referrer_policy);
     }
 }
 
@@ -917,6 +980,26 @@ fn write_animation_visibility(b: &mut Writer, animations: &[crate::motion::Anima
         b.i32(a.frames.len() as i32);
         for k in &a.frames {
             b.u8(k.visibility);
+        }
+    }
+}
+
+/// ANIMATION_CUSTOM's body: each animation's custom properties and their keys.
+fn write_animation_custom(b: &mut Writer, animations: &[crate::motion::Animation]) {
+    b.i32(animations.len() as i32);
+    for a in animations {
+        b.i32(a.discrete.len() as i32);
+        for d in &a.discrete {
+            b.str(Some(&d.property));
+            b.i32(d.keys.len() as i32);
+            for (offset, easing, value) in &d.keys {
+                b.f64(*offset);
+                easing_of(b, easing);
+                b.u8(value.is_some() as u8);
+                if let Some(value) = value {
+                    b.str(Some(value));
+                }
+            }
         }
     }
 }
@@ -1221,17 +1304,26 @@ pub fn with_flattened(tree: &Tree, patched: &std::collections::HashSet<NodeId>) 
     (all, refusal)
 }
 
-/// The bundle's `NODE` section body: the count, then each node in pre-order with its parent's place (-1 for the
-/// root) and its record; no deeper than the core lays out (`core_parents`).
-pub fn node_section(tree: &Tree, root: NodeId) -> Vec<u8> {
+/// The nodes a bundle holds, in pre-order: each one's parent's place (-1 for the root) and its record; no deeper than the
+/// core lays out (`core_parents`).
+pub fn node_records(tree: &Tree, root: NodeId) -> Vec<(i32, Vec<u8>)> {
     let nodes = tree.placed(root);
-    let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+    let mut index = vec![-1; tree.nodes.len()];
+    for (place, &n) in nodes.iter().enumerate() {
+        index[n] = place as i32;
+    }
     let (parents, _) = core_tree(tree, &nodes, &index);
-    let mut w = Writer::default();
-    w.i32(nodes.len() as i32);
-    for (&n, &parent) in nodes.iter().zip(&parents) {
-        w.i32(parent);
-        w.raw(&record(tree, n, &index));
+    parents.into_iter().zip(&nodes).map(|(parent, &n)| (parent, record(tree, n, &index))).collect()
+}
+
+/// The bundle's `NODE` section body: the count, then each node's parent's place and record (`node_records`).
+pub fn node_section(tree: &Tree, root: NodeId) -> Vec<u8> {
+    let records = node_records(tree, root);
+    let mut w = Writer { bytes: Vec::with_capacity(4 + records.iter().map(|(_, record)| 4 + record.len()).sum::<usize>()) };
+    w.i32(records.len() as i32);
+    for (parent, record) in &records {
+        w.i32(*parent);
+        w.raw(record);
     }
     w.bytes
 }
@@ -1333,6 +1425,13 @@ fn steps(b: &mut Writer, filter: &crate::filter::NodeFilter) {
                 }
             }
             crate::filter::FilterOpKind::Blur => b.f32(op.sigma),
+            crate::filter::FilterOpKind::Apart => b.u32(op.rgba),
+            // (A side: how far it goes, then its light as a grey and how much it hides.)
+            crate::filter::FilterOpKind::Depth => {
+                b.f32(op.dx);
+                b.f32(op.dy);
+                b.u32(op.rgba);
+            }
             crate::filter::FilterOpKind::DropShadow | crate::filter::FilterOpKind::TextShadow => {
                 b.f32(op.dx);
                 b.f32(op.dy);

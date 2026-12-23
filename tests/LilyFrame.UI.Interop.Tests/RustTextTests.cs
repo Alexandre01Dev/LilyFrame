@@ -58,7 +58,7 @@ public sealed class RustTextTests
     [Fact]
     public void TextStructuresMatchTheCHeaderLayout()
     {
-        Assert.Equal(48, Unsafe.SizeOf<UiFontMetrics>());
+        Assert.Equal(56, Unsafe.SizeOf<UiFontMetrics>());
         Assert.Equal(16, Unsafe.SizeOf<UiGlyphAdvance>());
         Assert.Equal(24, Unsafe.SizeOf<UiTextStyle>());
         Assert.Equal(8, Marshal.OffsetOf<UiGlyphAdvance>("Advance").ToInt32());

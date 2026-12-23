@@ -15,3 +15,46 @@ fn texts_a_comment_parts_are_one_item() {
     // An element between two parts them, a space alone between elements is no item.
     assert_eq!(texts("flex", "a<!-- --> b<i>c</i> <!-- --> <i>d</i> e<!-- --> f"), ["a b", "c", "d", "e f"]);
 }
+
+/// The texts of each of the box's items in the core's order, those of an anonymous item joined.
+fn items(display: &str, body: &str) -> Vec<String> {
+    let html = format!(
+        "<!DOCTYPE html><html><head><style>#box {{ display: {display} }} s {{ display: contents }}</style></head><body><div id=box>{body}</div></body></html>"
+    );
+    let p = compile(&html, CompileOptions { best_effort: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() });
+    let nodes = &p.tree.nodes;
+    let written = |n: usize| {
+        let (mut out, mut walk) = (String::new(), vec![n]);
+        while let Some(n) = walk.pop() {
+            if nodes[n].style.display == lilyframe_compiler::ui::UiDisplay::None {
+                continue;
+            }
+            out.push_str(if nodes[n].line_break { "/" } else { nodes[n].text.as_deref().unwrap_or("") });
+            walk.extend(nodes[n].children.iter().rev());
+        }
+        out
+    };
+    let list = nodes.iter().position(|n| n.name.as_deref() == Some("box")).unwrap();
+    nodes[list].children.iter().map(|&n| written(n)).filter(|t| !t.is_empty()).collect()
+}
+
+#[test]
+fn texts_with_no_box_between_them_are_one_item() {
+    for display in ["flex", "inline-flex", "grid", "inline-grid"] {
+        assert_eq!(items(display, "one <i style='display: none'>no</i> two"), ["one two"], "{display}");
+    }
+    assert_eq!(items("flex", "a<script></script>b<template>c</template> d"), ["ab d"]);
+    // A box out of the flow parts them all the same, and a text beside boxes is an item without a box of ours.
+    assert_eq!(items("grid", "a<i style='position: absolute'></i>b"), ["a", "b"]);
+    assert_eq!(items("flex", "a <i>b</i> c"), ["a", "b", "c"]);
+    // A line break goes with the texts.
+    assert_eq!(items("flex", "a<br> b<i>c</i><br>"), ["a/ b", "c", "/"]);
+}
+
+#[test]
+fn texts_of_boxless_elements_join_those_around_them() {
+    assert_eq!(items("flex", "a <s>x</s> <s>y</s>b"), ["a x yb"]);
+    assert_eq!(items("flex", "a<s></s> b"), ["a b"]);
+    assert_eq!(items("flex", "<s>a <script></script>b</s><i>c</i>"), ["a b", "c"]);
+    assert_eq!(items("grid", "<s><s>x</s> <template></template>y </s>z<i>i</i><s> w </s>"), ["x y z", "i", "w"]);
+}

@@ -14,6 +14,11 @@
 //! on a channel, -1 without one; flat 1 when FrogLight's picture is of one colour), or `ERROR name shot why` (`why`
 //! begins with `the reference:` when the reference could not be drawn). With `FROGLIGHT_BATCH_BOXES=1`, a line a node with a box-shadow:
 //! `BOX name shot node tag name x y width height` (its border box in the page).
+//!
+//! With `FROGLIGHT_BENCH=<n>`, nothing is compared: each line's page (a site's folder and, last on the line, its page) is
+//! opened, compiled, and laid out n times in this process, and two lines say what the first time took and the median of
+//! the others, in milliseconds and in millions of instructions (this process's, 0 where the system does not count them):
+//! `BENCH name first|warm open layout again open layout nodes` (`again`: a second frame, nothing changed).
 
 use std::time::{Duration, Instant};
 
@@ -171,6 +176,10 @@ pub fn run(args: Args, plan_path: &str) -> Result<(), String> {
             return Ok(());
         }
         let clock = Instant::now();
+        if let Some(times) = std::env::var("FROGLIGHT_BENCH").ok().and_then(|v| v.parse::<usize>().ok()) {
+            bench(shot, times.max(2), &args, &options, &mut host, &mut list, (fb_w, fb_h), scale)?;
+            continue;
+        }
         let picture = [".bmp", ".png"].iter().any(|x| shot.bundle.to_ascii_lowercase().ends_with(x));
         let result = if picture {
             diff::read(&shot.bundle).map(|p| (p, 0))
@@ -294,6 +303,57 @@ fn start(e: &Engine, args: &Args, width: i32, height: i32) -> Result<(i32, u32, 
         fbo
     };
     Ok((window, fbo, (fb_w, fb_h), (win_w, win_h)))
+}
+
+/// A site's page opened and laid out `times` times, what the first one took and the median of the others said
+/// (`FROGLIGHT_BENCH`).
+#[allow(clippy::too_many_arguments)]
+fn bench(
+    shot: &Shot,
+    times: usize,
+    args: &Args,
+    options: &ViewOptions,
+    host: &mut host::EngineHost,
+    list: &mut DrawList,
+    (fb_w, fb_h): (i32, i32),
+    scale: f32,
+) -> Result<(), String> {
+    let (w, h) = args.size.unwrap_or((1000, 1000));
+    let page = shot.site.as_deref().unwrap_or("index.html");
+    let bounds = Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale);
+    let mut runs: Vec<[f64; 5]> = Vec::with_capacity(times);
+    let mut nodes = 0;
+    for _ in 0..times {
+        let mut marks = vec![(Instant::now(), crate::sys::work().0)];
+        let mut opened = lilyframe_host::open_site(&shot.bundle, page, f64::from(w), f64::from(h), Some(options.clone()))?;
+        marks.push((Instant::now(), crate::sys::work().0));
+        host.images = ImageStore::new(std::mem::take(&mut opened.images));
+        host.scale = scale;
+        let mut view = opened.view;
+        nodes = view.page.nodes.len();
+        for _ in 0..2 {
+            list.clear();
+            host.images.begin_frame();
+            view.frame(host, list, bounds, scale).map_err(|err| format!("the core refused the page: {}", err.0))?;
+            marks.push((Instant::now(), crate::sys::work().0));
+        }
+        let ms = |k: usize| (marks[k + 1].0 - marks[k].0).as_secs_f64() * 1000.0;
+        let million = |k: usize| marks[k + 1].1 - marks[k].1;
+        runs.push([ms(0), ms(1), ms(2), million(0), million(1)]);
+    }
+    let median = |k: usize| {
+        let mut values: Vec<f64> = runs[1..].iter().map(|run| run[k]).collect();
+        values.sort_by(f64::total_cmp);
+        values[values.len() / 2]
+    };
+    let warm = [0, 1, 2, 3, 4].map(median);
+    for (when, [open, layout, again, open_instructions, layout_instructions]) in [("first", runs[0]), ("warm", warm)] {
+        println!(
+            "BENCH\t{}\t{when}\topen {open:.1}\tlayout {layout:.1}\tagain {again:.2}\topen {open_instructions:.0} M\tlayout {layout_instructions:.0} M\t{nodes} nodes",
+            shot.name
+        );
+    }
+    Ok(())
 }
 
 /// One shot: the bundle opened afresh at its scroll, drawn until it has settled as `--capture` waits for it (the frames

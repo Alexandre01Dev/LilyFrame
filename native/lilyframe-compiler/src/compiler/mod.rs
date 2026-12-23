@@ -3,25 +3,41 @@
 
 mod apply;
 mod border_image;
-pub(crate) use apply::computed_where_declared;
+pub(crate) use apply::{computed_where_declared, siblings_counted};
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
+mod combine;
 mod compute;
+mod containers;
 #[doc(hidden)]
 pub use compute::{matched_hits, set_matched_cache};
-mod counter_styles;
+pub(crate) mod counter_styles;
 mod density;
+pub mod emphasis;
+mod facts;
 mod finish;
+mod first_line;
 mod grid;
 mod hints;
+mod joins;
+pub mod motion_path;
 pub(crate) mod mathml;
 pub use mathml::MathBudget;
 pub(crate) mod paint;
 pub(crate) mod pseudo;
 pub(crate) mod resolved;
+mod ruby;
+pub(crate) mod scroll_parts;
+mod small_caps;
+mod snap;
+pub mod spatial;
 mod states;
 mod structure;
+mod taken;
+mod text_case;
+mod text_items;
 
+pub use containers::CONTAINER_ROUNDS;
 pub use resolved::UsedBox;
 pub use structure::{DomChanges, Restructured, ASLEEP, REFUSED};
 pub mod transform;
@@ -41,6 +57,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub type ImageSizeFn = Rc<dyn Fn(&str) -> Option<(f64, f64)>>;
+/// What the picture an address names covers above an alpha (`shape-image-threshold`), None for one the page may not read
+/// (CSS Shapes 1 §3.2: another origin's without CORS) or that is not there.
+pub type ImageRowsFn = Rc<dyn Fn(&str, f64) -> Option<crate::clip_path::ImageRows>>;
 pub type FontMetricsFn = Rc<dyn Fn(&str, f64) -> Option<(f64, f64)>>;
 pub type TextWidthFn = Rc<dyn Fn(&str, f64, &str) -> Option<f64>>;
 pub type FontAscentFn = Rc<dyn Fn(&str, f64) -> Option<f64>>;
@@ -97,6 +116,8 @@ pub struct CompileOptions {
     pub color_scheme_dark: Option<bool>,
     /// The density of the screen it is compiled for; None: the device's (`device::set_pixel_ratio`).
     pub pixel_ratio: Option<f64>,
+    /// `prefers-reduced-motion` it is compiled for; None: the user's (`motion_preference::reduced_motion`).
+    pub less_motion: Option<bool>,
     /// The title bar area of a window with a Window Controls Overlay (an installed app drawing its own title bar):
     /// `env(titlebar-area-*)` then answer it; None (a browser's tab, a window with its system title bar): they are
     /// undefined and their fallbacks are used.
@@ -115,6 +136,8 @@ pub struct CompileOptions {
     pub states: bool,
     pub platform: Option<Platform>,
     pub image_size: Option<ImageSizeFn>,
+    /// For a float's `shape-outside` of an image; None: the lines keep to its margin box.
+    pub image_rows: Option<ImageRowsFn>,
     pub font_metrics: Option<FontMetricsFn>,
     pub text_width: Option<TextWidthFn>,
     /// Font fallback by character (`crate::fallback`; `fallback::platform` asks the engine, as Edge 158 picks fonts on
@@ -165,6 +188,7 @@ impl Default for CompileOptions {
             large_viewport: None,
             color_scheme_dark: None,
             pixel_ratio: None,
+            less_motion: None,
             titlebar_area: None,
             scripting: true,
             root_id: None,
@@ -178,6 +202,7 @@ impl Default for CompileOptions {
             states: true,
             platform: None,
             image_size: None,
+            image_rows: None,
             font_metrics: None,
             text_width: None,
             font_fallback: None,
@@ -223,6 +248,9 @@ pub struct CompiledViewport {
     /// window, transparent for an iframe), kept so that a script's change of the canvas paints the viewport's node as
     /// that function did (`CompiledPage::restructure`); 0 until the page is given its viewport's node.
     pub host_canvas: u32,
+    /// The host lets this page scroll by nothing (`site::viewport_root_in`: an iframe with `scrolling=no`), whatever its
+    /// `overflow`.
+    pub no_scrolling: bool,
 }
 
 impl CompiledViewport {
@@ -310,7 +338,7 @@ impl CompiledPage {
     /// including linked sheets and selectors nested in functional pseudos.
     pub fn can_defer_styles(&mut self) -> bool {
         self.root.is_some() && self.unsupported.is_empty() && self.compilation.as_mut().is_some_and(|c| {
-            !c.cascade.has_states() && !c.cascade.has_container_queries() && !c.cascade.has_starting_style()
+            !c.cascade.has_states() && !c.cascade.has_container_queries() && c.container_units.is_empty() && !c.cascade.has_starting_style()
                 && c.cascade.keyframes.is_empty() && c.cascade.font_faces.is_empty()
                 && c.cascade.registered.is_empty() && c.cascade.unsupported.is_empty()
         })
@@ -336,11 +364,10 @@ impl CompiledPage {
 }
 
 /// Properties that do not move a box: paint, interaction, and what only other layout modes read.
-pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "-webkit-text-decoration", "-webkit-text-decoration-line", "-webkit-text-decoration-color", "-webkit-text-decoration-style", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scroll-snap-type", "scroll-snap-align", "scroll-margin", "scroll-padding", "scrollbar-color", "scrollbar-gutter", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "text-orientation", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left", "scroll-margin-block", "scroll-margin-inline", "scroll-margin-block-start", "scroll-margin-block-end", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left", "scroll-padding-block", "scroll-padding-inline", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "overscroll-behavior-block", "overscroll-behavior-inline", "backface-visibility", "-webkit-backface-visibility", "text-anchor", "text-underline-position", "font-variant-alternates", "text-decoration-skip-ink", "column-span", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-box-ordinal-group", "-webkit-box-direction", "-webkit-box-lines", "-webkit-box-flex-group"];
+pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "-webkit-text-decoration", "-webkit-text-decoration-line", "-webkit-text-decoration-color", "-webkit-text-decoration-style", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scrollbar-color", "scrollbar-gutter", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "overscroll-behavior-block", "overscroll-behavior-inline", "text-anchor", "text-underline-position", "font-variant-alternates", "text-decoration-skip-ink", "column-span", "-webkit-box-lines", "-webkit-box-flex-group"];
 
 /// Inherited properties the compiler reads (`user-select` included because `ComputedStyle::inherit_from` propagates `selectable`).
-pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "text-align-last", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse", "font-stretch", "font-kerning", "math-depth", "math-style", "math-shift", "user-select", "-webkit-user-select", "text-underline-offset", "font-optical-sizing", "font-variation-settings", "font-synthesis", "font-synthesis-weight", "font-synthesis-style", "quotes", "tab-size", "-webkit-font-smoothing"];
-
+pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "text-align-last", "text-combine-upright", "text-justify", "text-autospace", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "text-orientation", "hyphens", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse", "font-stretch", "font-kerning", "math-depth", "math-style", "math-shift", "user-select", "-webkit-user-select", "text-underline-offset", "ruby-align", "ruby-position", "ruby-overhang", "text-emphasis-style", "text-emphasis-color", "text-emphasis-position", "font-optical-sizing", "font-variation-settings", "font-size-adjust", "font-synthesis", "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "quotes", "tab-size", "hyphenate-limit-chars", "-webkit-font-smoothing", "image-orientation"];
 pub const INVALID_PREFIX: &str = "ignored, invalid CSS: ";
 
 /// Compiles the page `html` with `options`.
@@ -391,25 +418,15 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
         };
     };
     let mut compilation = Compilation::new(options, dom);
+    crate::site::mark(|| "page's rules ready".into());
     let mut page = compilation.run(root);
+    crate::site::mark(|| format!("page built ({:.1} ms for its fonts)", f64::from(crate::site::fonts_waited()) / 1000.0));
     // What it holds of the budget it shares (with its page, or its frames).
     compilation.settle_math_budget(false);
     if let Some(seed) = &compilation.options.cascade_seed {
         compilation.cascade.keep_indexes(seed);
     }
-    // The C# compiler shares equal styles while it compiles a page (LilyNode.SharingStyles), by .NET's equality: a node
-    // whose style differs from an earlier one's only by a zero's sign carries the earlier one's (`margin-left: -0.00px`
-    // after `+00px`).
-    let mut first: HashMap<Vec<u8>, crate::ui::UiStyle> = HashMap::new();
-    for node in &mut page.tree.nodes {
-        let mut key = *node.style;
-        key.zeroes_positive();
-        let shared = *first.entry(key.as_bytes().to_vec()).or_insert(*node.style);
-        if shared.as_bytes() != node.style.as_bytes() {
-            node.style = shared.into();
-        }
-    }
-    drop(first);
+    page.tree.share_equal_styles();
     // The compilation stays with the page when it has states, with only what they read kept.
     if page.root.is_some()
         && compilation.options.states
@@ -457,6 +474,16 @@ pub(crate) fn noted_place(element: ElementId, after: bool) -> usize {
     2 * element + after as usize
 }
 
+/// The character before the text to come, in the inline boxes around it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Said {
+    /// None: a line starts, or a box that is no text is there.
+    Nothing,
+    One(char),
+    /// What the page's boxes have before this one, which is built again.
+    Before(NodeId),
+}
+
 /// One page being compiled: its cascade, and what it found.
 pub struct Compilation {
     pub(crate) options: CompileOptions,
@@ -466,7 +493,12 @@ pub struct Compilation {
     pub(crate) warnings: HashSet<String>,
     pub(crate) not_drawn: HashSet<String>,
     pub(crate) computed: ByElement<Rc<Computed>>,
+    /// The font list and the language of the elements whose values are not kept (`trim`), when they are not their
+    /// parent's: which of them a new font draws (`drawn_in`).
+    pub(super) own_fonts: HashMap<ElementId, (crate::atom::Atom, Option<crate::atom::Atom>)>,
     pub(crate) root_font_size: f64,
+    /// The root element's values, for the units of its font and line height (`rlh`, `rex`, `rch`, `rcap`, `ric`).
+    pub(super) root_text: Option<Rc<Computed>>,
     pub(crate) tree: Tree,
     // PseudoElements.
     pub(crate) pseudo_of: HashMap<ElementId, crate::cascade::OfPseudo>,
@@ -475,6 +507,14 @@ pub struct Compilation {
     pub(crate) build_depth: usize,
     // States.
     pub(crate) root_element: Option<ElementId>,
+    /// The document is in quirks mode; its lines are as high as what they hold (`html::has_line_quirk`).
+    pub(crate) quirks: bool,
+    pub(crate) line_quirk: bool,
+    /// The body's colour, which the tables of a page in quirks mode take (`quirks::BODY_COLOR`), whether one took it, and
+    /// whether it changed after: the page is then compiled again.
+    pub(super) body_color: Option<(u32, bool)>,
+    pub(super) body_color_taken: bool,
+    pub(super) body_recoloured: bool,
     pub(crate) root_parent: Computed,
     pub(crate) node_of: NumberOf<NodeId>,
     pub(crate) element_of: NumberOf<ElementId>,
@@ -543,12 +583,33 @@ pub struct Compilation {
     /// The elements whose marker, or first letter, was looked a place for in their first line when they were last built,
     /// in whatever box of theirs holds it (`Compilation::line_owner`).
     pub(crate) line_starts: std::collections::HashSet<ElementId>,
+    /// The elements whose lines hold rubies (`ruby.rs`), and while they are built, the annotations that wait for their
+    /// column, and the columns that wait for their block's end.
+    pub(crate) rubies: std::collections::HashSet<ElementId>,
+    /// A text of the page has Arabic letters (`join_texts`).
+    pub(crate) arabic: bool,
+    /// What was last written on the line being built, for the next text's `text-transform: capitalize`.
+    pub(crate) said: Said,
+    pub(crate) annotations: HashMap<NodeId, ruby::Annotation>,
+    pub(crate) columns: HashMap<NodeId, ruby::Column>,
+    /// The elements whose first line had a style when they were last built, and what those being built hold for it
+    /// (`first_line.rs`).
+    pub(crate) first_lined: std::collections::HashSet<ElementId>,
+    pub(crate) first_lines: first_line::FirstLines,
+    pub(crate) taken: taken::Taken,
     /// Whether the boxes asked about have a line in them (`Compilation::has_line`), while elements are built: a box built
     /// keeps what it holds until they are.
     pub(crate) lines: std::cell::RefCell<Option<HashMap<NodeId, bool>>>,
+    /// The elements being built, where a rule styles the parts of a scroll container (`scroll_parts`); the boxes to put
+    /// beside a node just built; the elements that have such boxes.
+    pub(crate) scroll_scopes: Vec<scroll_parts::Scope>,
+    pub(crate) beside: HashMap<NodeId, scroll_parts::Beside>,
+    pub(crate) beside_of: std::collections::HashSet<ElementId>,
     /// The elements built without a picture of theirs, asked and to come, with its address (their ::before's and ::after's,
     /// a background, a mask: each its own): built again once it has come (`CompiledPage::pictures_come`).
     pub(crate) coming: HashMap<ElementId, Vec<String>>,
+    /// The addresses of the style sheets scripts added that are to come (`CompiledPage::sheet_come`).
+    pub(crate) coming_sheets: Vec<String>,
     /// The counters last noted, and as they were (`pseudo::CountersNoted::after` compares with them).
     pub(crate) last_note: Rc<pseudo::CountersNoted>,
     pub(crate) last_counters: Vec<pseudo::Counter>,
@@ -575,12 +636,24 @@ pub struct Compilation {
     pub(crate) viewport_width: f64,
     pub(crate) viewport_height: f64,
     pub(crate) viewport_elements: HashSet<ElementId>,
+    /// The elements sized in container query units: styled again as their containers are laid out at other sizes.
+    pub(crate) container_units: HashSet<ElementId>,
+    /// What is applied is a pseudo-element's of `current_element`, which may be its container (`query_size`).
+    pub(crate) of_pseudo: bool,
+    /// The elements whose values read `sibling-index()` or `sibling-count()`: styled again as their siblings come and go.
+    pub(crate) sibling_readers: HashSet<ElementId>,
+    /// The containers the layouts measured (`containers`).
+    pub(crate) measured: HashMap<ElementId, containers::Measured>,
+    /// Those of them the last layout gave another size than what they hold is styled for, first those no layout before
+    /// it measured; each with whether an @container condition then answers otherwise.
+    pub(crate) moved_containers: [HashMap<ElementId, bool>; 2],
     pub(crate) counters: Vec<pseudo::Counter>,
     pub(crate) elements_by_id: Option<HashMap<String, ElementId>>,
     pub(crate) uses_viewport: bool,
     /// The element being computed (`compute`): where a container query unit looks for its container.
     pub(crate) current_element: Option<ElementId>,
-    /// Whether what is being computed read an attribute (`attr()`): not another element's then.
+    /// Whether what is being computed read an attribute (`attr()`) or the element's place among its siblings: not another
+    /// element's then.
     pub(crate) reads_attributes: bool,
     /// The last `content` declared to what declarations were just applied to.
     pub(crate) content_declared: Option<Rc<crate::css_parser::Declaration>>,
@@ -594,6 +667,8 @@ pub struct Compilation {
     pub(crate) var_dependents: HashMap<ElementId, Rc<Vec<crate::css_parser::Declaration>>>,
     /// The natural size of the replaced element being built (`Node::natural`), None for any other.
     pub(crate) natural: Option<(f64, f64)>,
+    /// The last image address asked for its file's natural size, and the answer (`size_of_file`).
+    pub(crate) file_size: Option<(String, Option<(f64, f64)>, f64)>,
     /// The node each element became when the page was built (not by a restyling pass).
     pub(crate) built: NumberOf<NodeId>,
     /// The custom properties' layers made (`custom_layer`), by their declarations and the layer they are over.
@@ -652,18 +727,31 @@ pub struct Compilation {
     pub(crate) around: Vec<u32>,
     pub(crate) around_mark: u32,
     /// The faces `face_of` found, by family list, then language, weight and slant; for the site's faces and the
-    /// installed families as they were counted (both only grow: once either has, the memo starts again).
+    /// installed families as they were counted (both only grow: once either has, the memo starts again); with each, the
+    /// place of its @font-face rule in the cascade's when that has settings of its own (`face_settings`).
     pub(crate) face_memo: FaceMemo,
+    /// Whether a text's list began with a family without the space, passed over for its first font (`family_of`).
+    pub(crate) spaceless: std::cell::Cell<bool>,
+    /// Whether a text's face came of an @font-face rule with settings of its own (`face_settings`).
+    pub(crate) rules_set: std::cell::Cell<bool>,
+    /// By a platform face: the characters past ASCII known to stay in it (`engine_runs`).
+    pub(crate) own_characters: std::cell::RefCell<HashMap<String, HashSet<char>>>,
     /// How many nodes the tree's top reaches, when known: kept by `structure::rebuild_reconciling`, forgotten by a
     /// restyle that adds or takes out boxes (`states::rebuild`).
     pub(crate) live_nodes: Option<usize>,
 }
 
+/// A text's face, and the place in the cascade of the @font-face rule it came of when that has settings of its own.
+pub(crate) type FoundFace = (String, Option<usize>);
+
 /// `Compilation::face_memo`.
-pub(crate) type FaceMemo = RefCell<((usize, usize), HashMap<String, Vec<(Option<String>, i32, (bool, bool, bool), String)>>)>;
+pub(crate) type FaceMemo = RefCell<((usize, usize), HashMap<String, Vec<(Option<String>, i32, (bool, bool, bool), FoundFace)>>)>;
 
 /// How many cascades a compilation keeps beside its own (`Compilation::set_aside`).
 pub(crate) const KEPT_CASCADES: usize = 4;
+
+/// The source of the browser's own rules.
+pub(super) const DEFAULTS: &str = "the browser's defaults";
 
 impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
@@ -672,6 +760,9 @@ impl Compilation {
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
         let mut cascade = Cascade::new(media, options.load_stylesheet.clone());
+        if let Some(less) = options.less_motion {
+            cascade.set_less_motion(less);
+        }
         if let Some(ratio) = options.pixel_ratio {
             cascade.set_ratio(ratio);
         }
@@ -679,8 +770,9 @@ impl Compilation {
         let mut shadow_sheets = Vec::new();
         files_ahead(&options, &dom, &linked_sheets, options.scripting);
         let started = std::time::Instant::now();
-        let (inputs, unsupported, trees) = sheet_inputs(&options, &dom, &mut linked_sheets, &mut shadow_sheets);
+        let (inputs, unsupported, trees) = sheet_inputs(&options, &dom, &mut linked_sheets, None, &mut shadow_sheets);
         let read = started.elapsed();
+        crate::site::mark(|| "page's sheets there".into());
         cascade.add_all(inputs, options.cascade_seed.as_deref());
         crate::sheets_ahead::end();
         // LF_TRACE_SHEETS=1: how long a page's sheets took as it opened (those of a change: `reload_sheets`).
@@ -694,7 +786,11 @@ impl Compilation {
         // What the document may take of the assembly glyphs: its own budget, or what its page and frames leave it.
         let start = options.math_budget.as_ref().map_or(mathml::MAX_PAGE_ASSEMBLY_GLYPHS, |(budget, key)| budget.left(*key));
         let options_window = options.match_window.clone().unwrap_or_default();
+        let quirks = in_quirks_mode(&options, &dom);
+        let line_quirk = quirks || options.standards_mode.is_none() && !options.xhtml && html::has_line_quirk(&dom);
         Compilation {
+            quirks,
+            line_quirk,
             viewport_width: options.viewport_width,
             viewport_height: options.viewport_height,
             options,
@@ -704,7 +800,12 @@ impl Compilation {
             warnings: HashSet::new(),
             not_drawn: HashSet::new(),
             computed: Default::default(),
+            own_fonts: Default::default(),
             root_font_size: 16.0,
+            root_text: None,
+            body_color: None,
+            body_color_taken: false,
+            body_recoloured: false,
             tree: Tree::default(),
             pseudo_of: HashMap::new(),
             pending_after: None,
@@ -740,8 +841,20 @@ impl Compilation {
             counters_at: Default::default(),
             counters_end: Default::default(),
             line_starts: Default::default(),
+            rubies: Default::default(),
+            arabic: false,
+            said: Said::Nothing,
+            annotations: Default::default(),
+            columns: Default::default(),
+            first_lined: Default::default(),
+            first_lines: Default::default(),
+            taken: Default::default(),
             lines: Default::default(),
+            scroll_scopes: Vec::new(),
+            beside: HashMap::new(),
+            beside_of: Default::default(),
             coming: HashMap::new(),
+            coming_sheets: Vec::new(),
             last_note: Rc::new(pseudo::CountersNoted::empty()),
             last_counters: Vec::new(),
             counters_used: false,
@@ -753,6 +866,11 @@ impl Compilation {
             counters_stale: HashMap::new(),
             reading_late: false,
             viewport_elements: HashSet::new(),
+            container_units: HashSet::new(),
+            of_pseudo: false,
+            sibling_readers: HashSet::new(),
+            measured: HashMap::new(),
+            moved_containers: Default::default(),
             current_element: None,
             reads_attributes: false,
             content_declared: None,
@@ -763,6 +881,7 @@ impl Compilation {
             elements_by_id: None,
             uses_viewport: false,
             natural: None,
+            file_size: None,
             built: Default::default(),
             custom_layers: HashMap::new(),
             matched: None,
@@ -787,6 +906,9 @@ impl Compilation {
             around: Vec::new(),
             around_mark: 0,
             face_memo: Default::default(),
+            spaceless: Default::default(),
+            rules_set: Default::default(),
+            own_characters: Default::default(),
             live_nodes: None,
         }
     }
@@ -865,6 +987,7 @@ impl Compilation {
         let held = self.start_matched();
         // (Not waiting for its pictures when they can be brought in later: its compilation is kept.)
         let late = crate::site::LatePictures::during(self.options.states && self.options.keep_compilation);
+        crate::site::wait_for_fonts_a_little();
         let node = self.build(root, &parent, true, false, &mut elements);
         drop(late);
         self.end_matched(held, "build");
@@ -875,7 +998,7 @@ impl Compilation {
             let of = |e: Option<ElementId>| e.and_then(|e| self.computed.get(&e)).and_then(|v| v.scrollbar.clone());
             let scrollbar = of(Some(root)).or_else(|| of(body));
             // The principal writing mode (CSS Writing Modes 3 §8): the root's used writing mode is the body's.
-            if body.is_some() {
+            if body.is_some_and(|body| self.body_propagates(root, body)) {
                 let body_node = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(node)).map(|e| e.node);
                 if let Some(body_node) = body_node {
                     // And its direction (the principal writing mode is both).
@@ -932,7 +1055,7 @@ fn font_preload(e: &crate::html::Element) -> bool {
 
 pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<String, Rc<str>>, scripts: bool) {
     let Some((root, directory)) = options.site.as_ref().filter(|_| crate::site::asks_ahead()) else { return };
-    let mut later: Vec<&str> = Vec::new();
+    let mut later: Vec<(&str, &str)> = Vec::new();
     for element in dom.descendants_and_self(DOCUMENT) {
         let e = &dom[element];
         if let Some(href) = sheet_link(e) {
@@ -941,33 +1064,43 @@ pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<
             }
         } else if e.tag == "link" && font_preload(e) {
             // (The fonts the page says it is about to draw with.)
-            later.extend(e.attr("href"));
+            later.extend(e.attr("href").map(|href| (href, "")));
         } else if scripts && e.tag == "script" && e.tree == 0 && e.attr("nomodule").is_none() {
             let ty = e.attr("type").map_or(String::new(), |t| t.trim().lower_invariant());
             if matches!(ty.as_str(), "" | "text/javascript" | "application/javascript" | "module") {
-                later.extend(e.attr("src"));
+                let cookies = e.attr("crossorigin").is_some_and(|c| c.trim().eq_ignore_ascii_case("use-credentials"));
+                let mark = if ty != "module" { "" } else if cookies { "module+\n" } else { "module\n" };
+                later.extend(e.attr("src").map(|src| (src, mark)));
             }
         }
     }
-    for src in later {
-        crate::site::resolve_ahead(root, directory, src);
+    for (src, mark) in later {
+        crate::site::script_ahead(root, directory, src, mark);
     }
+}
+
+/// Whether a page is laid out in quirks mode: what the options say, else its doctype.
+fn in_quirks_mode(options: &CompileOptions, dom: &Dom) -> bool {
+    options.standards_mode.map_or_else(|| !options.xhtml && html::is_quirks_mode(dom), |standards| !standards)
 }
 
 /// The stylesheets a compilation adds, in order: the user agent's, the options', the page's (`<style>`, `<link
 /// rel=stylesheet>`) in document order; and the links it cannot load.
 /// `linked`: the linked sheets already read, by address (those read now are added; those the document links no more
 /// are forgotten: a script linking `a.css?1`, `a.css?2`… in turn kept a copy of each for the page's life).
+/// `coming`: where the addresses of the sheets still on their way go, the page made without them; None, each is waited for.
 /// Then the shadow trees', each list of them once however many trees have it (`Trees`), in the order `known` has them,
 /// those new to it after the others: the ones already read stay the same from the start, and are not read again.
 pub(crate) fn sheet_inputs(
     options: &CompileOptions,
     dom: &Dom,
     linked: &mut HashMap<String, Rc<str>>,
+    mut coming: Option<&mut Vec<String>>,
     known: &mut Vec<u64>,
 ) -> (Vec<SheetInput>, HashSet<String>, Trees) {
-    /// A shadow tree's style sheet: its text (a `<style>`'s, or a linked one's with its address), its media.
-    type InShadow<'a> = (Result<&'a str, (Rc<str>, String)>, Option<&'a str>);
+    /// A shadow tree's style sheet: its text (a `<style>`'s, or a linked one's with its address), its media, and the
+    /// element it is in when that counts (`SheetInput::owner`).
+    type InShadow<'a> = (Result<&'a str, (Rc<str>, String)>, Option<&'a str>, Option<ElementId>);
     /// The style sheets of `tree`, in the order the trees came.
     fn in_tree<'a, 'b>(all: &'b mut Vec<(i32, Vec<InShadow<'a>>)>, place: &mut HashMap<i32, usize>, tree: i32) -> &'b mut Vec<InShadow<'a>> {
         let at = *place.entry(tree).or_insert_with(|| {
@@ -987,9 +1120,16 @@ pub(crate) fn sheet_inputs(
         if ahead {
             crate::sheets_ahead::begin(&css);
         }
-        SheetInput { css, origin, source: source.to_string(), media, sheets: 0 }
+        SheetInput { css, origin, source: source.to_string(), media, sheets: 0, owner: None }
     };
-    let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None)];
+    let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, DEFAULTS, None)];
+    if in_quirks_mode(options, dom) {
+        inputs.push(input(crate::quirks::CSS, Origin::UserAgent, DEFAULTS, None));
+    }
+    // Chromium's sheet for Windows.
+    if cfg!(windows) {
+        inputs.push(input("textarea { font-family: Consolas, monospace; }", Origin::UserAgent, "the browser's defaults on Windows", None));
+    }
     // A browser running scripts renders no noscript (Chromium's sheet for scripting).
     if options.scripting {
         inputs.push(input("noscript { display: none !important; }", Origin::UserAgent, "the browser's defaults with scripts", None));
@@ -1003,17 +1143,26 @@ pub(crate) fn sheet_inputs(
         if e.shadow != 0 {
             trees.hosts.insert(e.shadow, element);
         }
+        // (At the top of a shadow tree: that tree's root, its host.)
+        let owner = || crate::selector::parent_element(dom, element).filter(|&p| e.tree == 0 || dom[p].tree == e.tree);
+        let owner_in_shadow = |css: &str| if crate::cascade::has_scope(css) { owner() } else { None };
         if e.tag == "style" {
             let ty = e.attr("type").map(|t| t.trim().lower_invariant());
             if ty.as_deref().is_none_or(|t| t.is_empty() || t == "text/css") {
                 let text = e.text.as_deref().unwrap_or_default();
                 if e.tree != 0 {
-                    in_tree(&mut in_shadow, &mut place, e.tree).push((Ok(text), e.attr("media")));
+                    in_tree(&mut in_shadow, &mut place, e.tree).push((Ok(text), e.attr("media"), owner_in_shadow(text)));
                     continue;
                 }
-                inputs.push(input(text, Origin::Author, "<style>", e.attr("media").map(str::to_string)));
+                inputs.push(SheetInput { owner: owner(), ..input(text, Origin::Author, "<style>", e.attr("media").map(str::to_string)) });
             }
         } else if let Some(href) = sheet_link(e).map(str::to_string) {
+            if let Some(coming) = coming.as_deref_mut().filter(|_| !linked.contains_key(&href))
+                && let Some(address) = crate::site::sheet_coming(options.site.as_ref(), &href)
+            {
+                coming.push(address);
+                continue;
+            }
             let css = match linked.get(&href) {
                 Some(css) => Some(css.clone()),
                 None => options.load_stylesheet.as_ref().and_then(|load| load(&href)).map(|css| {
@@ -1026,9 +1175,9 @@ pub(crate) fn sheet_inputs(
             match css {
                 Some(css) => {
                     if e.tree != 0 {
-                        in_tree(&mut in_shadow, &mut place, e.tree).push((Err((css, href.clone())), e.attr("media")));
+                        in_tree(&mut in_shadow, &mut place, e.tree).push((Err((css.clone(), href.clone())), e.attr("media"), owner_in_shadow(&css)));
                     } else {
-                        inputs.push(SheetInput { css, origin: Origin::Author, source: href.clone(), media: e.attr("media").map(str::to_string), sheets: 0 });
+                        inputs.push(SheetInput { css, origin: Origin::Author, source: href.clone(), media: e.attr("media").map(str::to_string), sheets: 0, owner: owner() });
                     }
                     still_linked.insert(href);
                 }
@@ -1047,7 +1196,7 @@ pub(crate) fn sheet_inputs(
     hosts.sort_unstable();
     for (host, tree) in hosts {
         for css in &dom[host].adopted {
-            in_tree(&mut in_shadow, &mut place, tree).push((Ok(css), None));
+            in_tree(&mut in_shadow, &mut place, tree).push((Ok(css), None, None));
         }
     }
     // (A sheet every component of a page adopts is one text: hashed once.)
@@ -1056,7 +1205,8 @@ pub(crate) fn sheet_inputs(
     for (i, (tree, sheets)) in in_shadow.iter().enumerate() {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        for (sheet, media) in sheets {
+        for (sheet, media, owner) in sheets {
+            owner.hash(&mut h);
             match sheet {
                 Ok(text) => hashes.entry((text.as_ptr(), text.len())).or_insert_with(|| crate::woff::fnv1a(text.as_bytes())).hash(&mut h),
                 Err((css, href)) => (css, href).hash(&mut h),
@@ -1072,12 +1222,12 @@ pub(crate) fn sheet_inputs(
     new.sort_unstable();
     known.extend(new.into_iter().map(|(_, n)| n));
     for number in known.iter() {
-        for (sheet, media) in &in_shadow[lists[number]].1 {
+        for (sheet, media, owner) in &in_shadow[lists[number]].1 {
             let (css, source) = match sheet {
                 Ok(text) => (Rc::from(*text), "<style>".to_string()),
                 Err((css, href)) => (css.clone(), href.clone()),
             };
-            inputs.push(SheetInput { css, origin: Origin::Author, source, media: media.map(str::to_string), sheets: *number });
+            inputs.push(SheetInput { css, origin: Origin::Author, source, media: media.map(str::to_string), sheets: *number, owner: *owner });
         }
     }
     (inputs, unsupported, trees)
@@ -1090,21 +1240,24 @@ struct RuleFont {
     /// Where its rule says it is, given up once looked for (a data: address is the whole font).
     sources: std::sync::Mutex<Vec<String>>,
     metrics: crate::cascade::FaceMetrics,
+    /// Whether its texts are not seen while it is to come (`FontFaceRule::hides`).
+    hides: bool,
     /// The first sources of the rules a page that draws this one likely draws too (`beside`), asked with it.
     ahead: Vec<String>,
+    /// Its sources were asked for ahead (`ask_ahead`).
+    asked: std::sync::Once,
     /// Its file, and whether its weight varies.
     found: std::sync::OnceLock<Option<(String, bool)>>,
 }
 
 impl RuleFont {
     fn get(&self) -> Option<&(String, bool)> {
+        if self.found.get().is_none() && !self.there() {
+            return None;
+        }
         let find = || {
             let sources = std::mem::take(&mut *self.sources.lock().unwrap_or_else(|e| e.into_inner()));
-            for address in sources.first().into_iter().filter(|_| !self.ahead.is_empty()).chain(&self.ahead) {
-                if !address.starts_with("local(") {
-                    crate::site::resolve_ahead(&self.root, &self.directory, address);
-                }
-            }
+            self.ask_ahead(&sources);
             // The first source the host reads (a WOFF 2.0 that does not decode gives way to the next).
             let file = sources.iter().find_map(|address| crate::site::font_source(&self.root, &self.directory, address))?;
             // Its own measures over its file's: another file, of the same glyphs (one that cannot be made stays as it is).
@@ -1113,6 +1266,24 @@ impl RuleFont {
             Some((file, variable))
         };
         self.found.get_or_init(find).as_ref()
+    }
+
+    /// Its first source asked for, and the ones a page set in it writes in too, once, before any is waited for.
+    fn ask_ahead(&self, sources: &[String]) {
+        self.asked.call_once(|| {
+            for address in sources.first().into_iter().filter(|_| !self.ahead.is_empty()).chain(&self.ahead) {
+                if !address.starts_with("local(") {
+                    crate::site::resolve_ahead(&self.root, &self.directory, address);
+                }
+            }
+        });
+    }
+
+    /// Whether it can be looked for now: not while the first source that may be there is to come (`site::font_there`).
+    fn there(&self) -> bool {
+        let sources = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+        self.ask_ahead(&sources);
+        sources.iter().find_map(|address| crate::site::font_there(&self.root, &self.directory, address, self.hides)).unwrap_or(true)
     }
 }
 
@@ -1216,7 +1387,9 @@ pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade, ag
                     directory: directory.clone(),
                     sources: std::sync::Mutex::new(rule.sources.clone()),
                     metrics: rule.metrics,
+                    hides: rule.hides,
                     ahead: if crate::site::asks_ahead() { beside(rule, &cascade.font_faces) } else { Vec::new() },
+                    asked: std::sync::Once::new(),
                     found: std::sync::OnceLock::new(),
                 })
             });
@@ -1312,7 +1485,10 @@ fn register_segmented_face(face: &str, rules: &[FaceRule]) {
         .unwrap_or(0);
     let register = |name: &str, sources: &[FaceSource]| {
         let sources = sources.to_vec();
-        crate::site::register_site_face_later(name, sources.iter().all(|s| s.varies), move || sources.iter().find_map(FaceSource::file));
+        let sources_vary = sources.iter().all(|s| s.varies);
+        // (One to come is not passed over for the next.)
+        let find = move || sources.iter().find_map(|s| s.file().map(Some).or_else(|| crate::site::font_is_late().then_some(None))).flatten();
+        crate::site::register_site_face_later(name, sources_vary, find);
     };
     register(face, &rules[primary].0);
     if rules.len() == 1 && rules[0].1.is_empty() {

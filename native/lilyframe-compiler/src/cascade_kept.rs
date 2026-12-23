@@ -572,7 +572,7 @@ impl Rules {
             if !holds {
                 continue;
             }
-            let decided = e.unknown.is_none() && (e.sheets == EVERY_TREE || e.sheets == DOCUMENT_SHEETS);
+            let decided = e.unknown.is_none() && e.scoped.is_none() && (e.sheets == EVERY_TREE || e.sheets == DOCUMENT_SHEETS);
             let contained = e.conditions.iter().any(|c| c.starts_with(CONTAINER_MARK));
             // (Read into a copy: a selector that is not kept leaves nothing of itself.)
             if !decided || contained || !out.reads_too(&e.selector) {
@@ -611,8 +611,8 @@ struct Before {
 /// The rules the elements of one signature match, but those matched on every load.
 struct Shared {
     rules: Box<[u32]>,
-    found: Rc<[(u32, u32)]>,
-    pseudo: Rc<[(String, Cascaded)]>,
+    found: Rc<Declared>,
+    pseudo: OfPseudo,
     /// As it was at the load before, its rules' declarations too.
     reused: bool,
 }
@@ -767,14 +767,13 @@ impl Cascade {
         }
     }
 
-    /// The rules of `of` (those that `are`) that match the element, added to `out`; None past the budget, and `sure`
+    /// The rules of `of` that match the element, added to `out`; None past the budget or for one of an @scope, and `sure`
     /// false when one could not be decided.
     pub(super) fn match_these(
         &mut self,
         dom: &Dom,
         element: ElementId,
         of: &RuleIndex,
-        are: fn(&Entry) -> bool,
         out: &mut Vec<u32>,
         sure: &mut bool,
     ) -> Option<()> {
@@ -782,7 +781,7 @@ impl Cascade {
         let mut ancestors = None;
         for candidate in of.candidates(dom, element) {
             let entry = self.entries[candidate].clone();
-            if !are(&entry) || !entry.is_of(&within) {
+            if !entry.is_of(&within) {
                 continue;
             }
             if !selector::spend(1 + entry.ancestor_keys.len() as u64, &mut None) {
@@ -796,6 +795,10 @@ impl Cascade {
             if m == Match::No {
                 continue;
             }
+            // (Among a scope's rules the nearest root wins: each element weighs them on its own.)
+            if m == Match::Yes && entry.scoped.is_some() {
+                return None;
+            }
             if m == Match::Unknown || entry.unknown.is_some() {
                 let reason = why.or_else(|| entry.unknown.as_deref().map(str::to_string)).unwrap_or_default();
                 self.note_unsupported(format!("{reason} ({})", entry.source()));
@@ -805,17 +808,6 @@ impl Cascade {
             out.push(candidate as u32);
         }
         Some(())
-    }
-
-    /// These rules' declarations as `cascade` sorts them.
-    pub(super) fn weigh(&self, rules: &[u32]) -> (Vec<Found>, Vec<(String, Found)>) {
-        let (mut found, mut generated) = (Vec::new(), Vec::new());
-        for &r in rules {
-            self.entries[r as usize].push_found(r as usize, self.orders[r as usize], None, &mut found, &mut generated);
-        }
-        found.sort_by(precedence);
-        generated.sort_by(|a, b| precedence(&a.1, &b.1));
-        (found, generated)
     }
 
     /// Matches the element with what is kept, for `cascade` to take from `matched_rules`; without effect for an element
@@ -831,8 +823,7 @@ impl Cascade {
         self.kept = Some(kept);
     }
 
-    #[allow(clippy::type_complexity)]
-    fn match_with(&mut self, kept: &mut Kept, dom: &Dom, element: ElementId) -> Option<(MatchState, Rc<[(u32, u32)]>, Rc<[(String, Cascaded)]>)> {
+    fn match_with(&mut self, kept: &mut Kept, dom: &Dom, element: ElementId) -> Option<(MatchState, Rc<Declared>, OfPseudo)> {
         let signature = kept.now.get(element).copied().filter(|&s| s != 0)?;
         let shared = match kept.shared.get(&signature) {
             Some(shared) => shared.clone(),
@@ -849,7 +840,7 @@ impl Cascade {
                     }
                     if let Some(added) = &kept.added {
                         let had = rules.len();
-                        self.match_these(dom, element, added, |_| true, &mut rules, &mut sure)?;
+                        self.match_these(dom, element, added, &mut rules, &mut sure)?;
                         reused &= rules.len() == had;
                     }
                 } else {
@@ -857,7 +848,7 @@ impl Cascade {
                         let of = kept.rules.keys.iter().enumerate().filter(|k| *k.1 != 0).map(|k| k.0).collect();
                         RuleIndex::new(&self.entries, of)
                     });
-                    self.match_these(dom, element, every, |_| true, &mut rules, &mut sure)?;
+                    self.match_these(dom, element, every, &mut rules, &mut sure)?;
                     kept.anew |= sure;
                 }
                 rules.sort_unstable();
@@ -872,7 +863,7 @@ impl Cascade {
         };
         let mut always = Vec::new();
         if let Some(live) = &kept.live {
-            self.match_these(dom, element, live, |_| true, &mut always, &mut true)?;
+            self.match_these(dom, element, live, &mut always, &mut true)?;
         }
         kept.report.elements += 1;
         kept.report.reused += shared.reused as u32;

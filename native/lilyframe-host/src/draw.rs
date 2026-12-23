@@ -175,6 +175,9 @@ pub struct DrawList {
     /// Matrices pushed with `push_matrix`, each composed with those around it: `[m11, m12, m21, m22, m31, m32]`, a point
     /// p drawn at p·m (x' = m11 x + m21 y + m31, y' = m12 x + m22 y + m32). What `Item::matrix` indexes.
     pub matrices: Vec<[f32; 6]>,
+    /// The matrices that are a plane seen in depth (`push_plane`), by what an item names them (1 + their index), in that
+    /// order: their map whole. What `matrices` holds of them is the flat map nearest to it about their middle.
+    pub tilts: Vec<(u32, Tilt)>,
     matrix_stack: Vec<i32>,
     current_matrix: i32,
     /// Layers open, and whether one was pushed since the list was cleared.
@@ -351,6 +354,7 @@ impl DrawList {
             raw_clips: None,
             current: -1,
             matrices: Vec::new(),
+            tilts: Vec::new(),
             matrix_stack: Vec::new(),
             current_matrix: -1,
             layers: 0,
@@ -393,6 +397,7 @@ impl DrawList {
         self.stack.clear();
         self.current = -1;
         self.matrices.clear();
+        self.tilts.clear();
         self.matrix_stack.clear();
         self.current_matrix = -1;
         self.layers = 0;
@@ -671,10 +676,89 @@ impl DrawList {
     /// rectangle stays a rectangle in its own space (its rounded corners, texture and antialiasing), turned with it on
     /// screen. Clips pushed inside are their transformed bounds.
     pub fn push_matrix(&mut self, m: [f32; 6]) {
+        let whole = self.tilt(self.matrix_now()).map(|around| {
+            let [a, b, c, d, e, f] = m.map(f64::from);
+            composed(around, &[[a, c, e], [b, d, f], [0.0, 0.0, 1.0]])
+        });
         let m = if self.current_matrix >= 0 { multiply(&m, &self.matrices[self.current_matrix as usize]) } else { m };
+        self.push_map(m, whole);
+    }
+
+    /// `push_matrix` for a plane seen in depth: `map`'s rows make x, y and w of a point (x, y, 1), drawn at x / w, y / w where
+    /// w is positive and nowhere else. `around`: the matrix it is in (`matrix_now` when that was pushed), not always the one
+    /// in force; `middle`: a point of what is drawn on it, about its middle.
+    pub fn push_plane(&mut self, map: &Tilt, around: u32, middle: (f32, f32)) {
+        let map = match (self.tilt(around), (around as usize).checked_sub(1).and_then(|at| self.matrices.get(at))) {
+            (Some(around), _) => composed(around, map),
+            (None, Some(m)) => {
+                let [a, b, c, d, e, f] = m.map(f64::from);
+                composed(&[[a, c, e], [b, d, f], [0.0, 0.0, 1.0]], map)
+            }
+            (None, None) => *map,
+        };
+        let [x, y, w] = map;
+        // (Seen from straight ahead, or without a perspective: a matrix as any other.)
+        let flat = w[0] == 0.0 && w[1] == 0.0 && w[2] == 1.0;
+        let (u, v) = (f64::from(middle.0), f64::from(middle.1));
+        let at = |row: [f64; 3]| row[0] * u + row[1] * v + row[2];
+        let far = at(w).max(NEAREST);
+        let (sx, sy) = (at(x) / far, at(y) / far);
+        let slope = |row: [f64; 3], s: f64, k: usize| (row[k] - s * w[k]) / far;
+        let (a, b, c, d) = (slope(x, sx, 0), slope(y, sy, 0), slope(x, sx, 1), slope(y, sy, 1));
+        let near = [a, b, c, d, sx - a * u - c * v, sy - b * u - d * v].map(|v| v as f32);
+        self.push_map(near, (!flat).then_some(map));
+    }
+
+    fn push_map(&mut self, m: [f32; 6], whole: Option<Tilt>) {
         self.matrix_stack.push(self.current_matrix);
         self.matrices.push(m);
         self.current_matrix = self.matrices.len() as i32 - 1;
+        if let Some(whole) = whole {
+            self.tilts.push((self.matrices.len() as u32, whole));
+        }
+    }
+
+    /// The matrix in force as an item names it: 1 + its index, 0 for none.
+    pub fn matrix_now(&self) -> u32 {
+        (self.current_matrix + 1) as u32
+    }
+
+    /// The whole map of a matrix that is a plane seen in depth (as an item names it).
+    pub fn tilt(&self, matrix: u32) -> Option<&Tilt> {
+        if self.tilts.is_empty() {
+            return None;
+        }
+        self.tilts.binary_search_by_key(&matrix, |t| t.0).ok().map(|at| &self.tilts[at].1)
+    }
+
+    /// The translation of a matrix (as an item names it) that only moves what it draws (`translation_of`).
+    pub fn translation(&self, matrix: u32) -> Option<(f32, f32)> {
+        let m = (matrix as usize).checked_sub(1).and_then(|at| self.matrices.get(at))?;
+        translation_of(m).filter(|_| self.tilt(matrix).is_none())
+    }
+
+    /// The bounds of a rectangle as a matrix (as an item names it) draws it: less what is behind the eye on a plane.
+    pub fn drawn_bounds(&self, matrix: u32, r: Rect) -> Rect {
+        let Some(m) = (matrix as usize).checked_sub(1).and_then(|at| self.matrices.get(at)) else { return r };
+        if let Some(map) = self.tilt(matrix) {
+            let (points, count) = drawn_corners(map, [f64::from(r.x), f64::from(r.y), f64::from(r.x) + f64::from(r.w), f64::from(r.y) + f64::from(r.h)]);
+            if count == 0 {
+                return Rect::default();
+            }
+            // (An edge by the eye goes as far as wanted.)
+            const FAR: f64 = 1e7;
+            let least = |k: usize| points[..count].iter().map(|p| p[k]).fold(FAR, f64::min).max(-FAR);
+            let most = |k: usize| points[..count].iter().map(|p| p[k]).fold(-FAR, f64::max).min(FAR);
+            let (x, y) = (least(0), least(1));
+            return Rect::new(x as f32, y as f32, (most(0) - x) as f32, (most(1) - y) as f32);
+        }
+        let p = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+        let corners = [p(r.x, r.y), p(r.right(), r.y), p(r.right(), r.bottom()), p(r.x, r.bottom())];
+        let x0 = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+        let y0 = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+        let x1 = corners.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max);
+        let y1 = corners.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
     }
 
     pub fn pop_matrix(&mut self) {
@@ -690,7 +774,7 @@ impl DrawList {
 
     /// Whether the pushed matrix actually rotates, skews, scales or flips (rather than being an identity / pure translation).
     pub fn is_turned(&self) -> bool {
-        self.current_matrix >= 0 && translation_of(&self.matrices[self.current_matrix as usize]).is_none()
+        self.current_matrix >= 0 && self.translation(self.matrix_now()).is_none()
     }
 
     /// The translation `(tx, ty)` of the pushed matrix when `has_matrix()` is true, else `(0, 0)`.
@@ -705,17 +789,7 @@ impl DrawList {
 
     /// A rectangle of the current space as the bounds of where it lands on screen.
     pub(crate) fn on_screen(&self, r: Rect) -> Rect {
-        if self.current_matrix < 0 {
-            return r;
-        }
-        let m = &self.matrices[self.current_matrix as usize];
-        let p = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
-        let corners = [p(r.x, r.y), p(r.right(), r.y), p(r.right(), r.bottom()), p(r.x, r.bottom())];
-        let x0 = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
-        let y0 = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
-        let x1 = corners.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max);
-        let y1 = corners.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
-        Rect::new(x0, y0, x1 - x0, y1 - y0)
+        if self.current_matrix < 0 { r } else { self.drawn_bounds(self.matrix_now(), r) }
     }
 
     /// Clips what follows to `rect`, within the clip already in force.
@@ -1238,6 +1312,65 @@ impl DrawList {
 fn trace_masks() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("LILY_TRACE_MASKS").is_some())
+}
+
+/// The map of a plane seen in depth: x, y and w of a point (x, y, 1), by rows.
+pub type Tilt = [[f64; 3]; 3];
+
+/// What is nearer to the eye than this (a plane's w) is not drawn: at 0 it is at the eye.
+pub const NEAREST: f64 = 1.0 / 1024.0;
+
+/// What undoes a map, to be divided by its last row (1 over the plane's own w there); none for a plane seen from its edge.
+pub fn undone(m: &Tilt) -> Option<Tilt> {
+    let minor = |r: usize, c: usize| {
+        let (r0, r1, c0, c1) = ((r + 1) % 3, (r + 2) % 3, (c + 1) % 3, (c + 2) % 3);
+        m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0]
+    };
+    let det: f64 = (0..3).map(|c| m[0][c] * minor(0, c)).sum();
+    let out: Tilt = std::array::from_fn(|r| std::array::from_fn(|c| minor(c, r) / det));
+    out.iter().flatten().all(|v| v.is_finite()).then_some(out)
+}
+
+/// Moves what a list's `matrices` of the indices `range`, and their `tilts`, draw by (`dx`, `dy`).
+pub(crate) fn move_matrices(matrices: &mut [[f32; 6]], tilts: &mut [(u32, Tilt)], range: std::ops::Range<usize>, (dx, dy): (f32, f32)) {
+    for m in &mut matrices[range.clone()] {
+        (m[4], m[5]) = (m[4] + dx, m[5] + dy);
+    }
+    for (_, [x, y, w]) in tilts.iter_mut().filter(|(at, _)| range.contains(&(*at as usize - 1))) {
+        for k in 0..3 {
+            (x[k], y[k]) = (x[k] + f64::from(dx) * w[k], y[k] + f64::from(dy) * w[k]);
+        }
+    }
+}
+
+/// `next` applied first, then `map`.
+pub(crate) fn composed(map: &Tilt, next: &Tilt) -> Tilt {
+    std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| map[r][k] * next[k][c]).sum()))
+}
+
+/// The corners of a rectangle (`[left, top, right, bottom]`) as `rows` draw it, the last of them its w: each point divided by
+/// it, less what is behind the eye (`NEAREST`): a polygon of up to five points, their count.
+pub(crate) fn drawn_corners<const N: usize>(rows: &[[f64; 3]; N], [x0, y0, x1, y1]: [f64; 4]) -> ([[f64; N]; 5], usize) {
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| rows.map(|row| row[0] * x + row[1] * y + row[2]));
+    let (mut out, mut count) = ([[0.0; N]; 5], 0);
+    let mut add = |point: [f64; N]| {
+        if count < out.len() {
+            out[count] = point.map(|v| v / point[N - 1]);
+            count += 1;
+        }
+    };
+    for (at, corner) in corners.iter().enumerate() {
+        let next = &corners[(at + 1) % 4];
+        let (w, v) = (corner[N - 1] - NEAREST, next[N - 1] - NEAREST);
+        if w >= 0.0 {
+            add(*corner);
+        }
+        if (w >= 0.0) != (v >= 0.0) {
+            let k = w / (w - v);
+            add(std::array::from_fn(|i| corner[i] + (next[i] - corner[i]) * k));
+        }
+    }
+    (out, count)
 }
 
 /// The translation of a matrix (`[m11, m12, m21, m22, m31, m32]`) that only moves what it draws: none when it turns,

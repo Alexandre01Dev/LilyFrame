@@ -1352,7 +1352,7 @@ impl Panel {
             // The panel's page: its scripts' turn (its timers, the pointer's last move), then its requests, answered
             // against the page as it was just drawn (what painted a point is read from this frame's list).
             if let Some(pages) = self.pages.as_mut() {
-                pages.layout(&[Placement { id: PAGE, bounds: self.place, clip: self.place, visible: true, background: BACKGROUND, plain: false }]);
+                pages.layout(&[Placement::whole(PAGE, self.place, BACKGROUND)]);
                 pages.before_frame(host);
                 for _ in 0..PUMPS {
                     let Some(asked) = pages.call_function(PAGE, "__lilyInspectorOutbox", "") else { break };
@@ -1378,7 +1378,7 @@ impl Panel {
             }
             // The device bar's, the same way; the events of its requests go to the UI too (and the UI's to it, below).
             if let (Some(bar), Some(place)) = (self.bar.as_mut(), bar_place) {
-                bar.layout(&[Placement { id: BAR_PAGE, bounds: place, clip: place, visible: true, background: 0, plain: false }]);
+                bar.layout(&[Placement::whole(BAR_PAGE, place, 0)]);
                 bar.before_frame(host);
                 for _ in 0..PUMPS {
                     let Some(asked) = bar.call_function(BAR_PAGE, "__lilyInspectorOutbox", "") else { break };
@@ -1567,7 +1567,7 @@ impl Panel {
         bar.virtual_clock = self.virtual_clock;
         match bar.open_page(host, BAR_PAGE, &folder.to_string_lossy(), "device.html", (place.w.max(1.0) as f64, place.h.max(1.0) as f64), None, false) {
             Ok(()) => {
-                bar.layout(&[Placement { id: BAR_PAGE, bounds: place, clip: place, visible: true, background: 0, plain: false }]);
+                bar.layout(&[Placement::whole(BAR_PAGE, place, 0)]);
                 self.bar = Some(bar);
                 self.settle = 3;
             }
@@ -1586,11 +1586,11 @@ impl Panel {
         }
         let place = self.place;
         if let (Some(bar), Some(at)) = (self.bar.as_mut(), self.stage.map(|s| s.bar)) {
-            bar.layout(&[Placement { id: BAR_PAGE, bounds: at, clip: at, visible: true, background: 0, plain: false }]);
+            bar.layout(&[Placement::whole(BAR_PAGE, at, 0)]);
             bar.frame(host, list, scale);
         }
         if let Some(pages) = self.pages.as_mut() {
-            pages.layout(&[Placement { id: PAGE, bounds: place, clip: place, visible: true, background: BACKGROUND, plain: false }]);
+            pages.layout(&[Placement::whole(PAGE, place, BACKGROUND)]);
             pages.frame(host, list, scale);
         }
     }

@@ -693,7 +693,8 @@ pub fn fields_of(property: &str) -> u32 {
         "border-color" | "border" | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" | "border-top"
         | "border-right" | "border-bottom" | "border-left" => field::BORDER_RGBA,
         "color" => field::TEXT_RGBA,
-        "transform" | "translate" | "rotate" | "scale" | "-webkit-transform" => field::TRANSFORM,
+        "transform" | "translate" | "rotate" | "scale" | "-webkit-transform" | "offset" | "offset-path" | "offset-distance" | "offset-position"
+        | "offset-rotate" | "offset-anchor" => field::TRANSFORM,
         "opacity" => field::OPACITY,
         "font-size" | "letter-spacing" | "line-height" => field::TEXT,
         "visibility" => field::VISIBILITY,
@@ -814,6 +815,9 @@ pub struct Animation {
     pub iteration_start: f64,
     pub end_delay: f64,
     pub easing: Easing,
+    /// The unregistered custom properties its keyframes give that something reads: their values do not interpolate (CSS
+    /// Properties and Values API 1 §2.3), they switch halfway through each interval (record ANIMATION_CUSTOM).
+    pub discrete: Vec<Discrete>,
 }
 
 /// Where an animation effect is in its time (Web Animations 1 §4.6.2).
@@ -833,7 +837,7 @@ pub struct Sampled {
     pub progress: Option<f64>,
 }
 
-/// Whether two lists name the same animations with the same timing (a restyle that leaves them as they are; the C#
+/// Whether two lists name the same animations with the same timing and values (a restyle that leaves them as they are; the C#
 /// `LilyAnimationRunner.Same`).
 pub fn same_animations(a: Option<&[Animation]>, b: Option<&[Animation]>) -> bool {
     let (a, b) = (a.unwrap_or(&[]), b.unwrap_or(&[]));
@@ -847,6 +851,8 @@ pub fn same_animations(a: Option<&[Animation]>, b: Option<&[Animation]>) -> bool
                 && x.fill == y.fill
                 && x.paused == y.paused
                 && x.fields == y.fields
+                && x.discrete == y.discrete
+                && x.frames == y.frames
         })
 }
 
@@ -973,13 +979,19 @@ fn interval_progress(from: f64, to: f64, progress: f64, outside: bool) -> f64 {
 impl Keyframe {
     /// The values at `offset` between keyframes `a` and `b`, `e` of the way (eased) from `a` to `b`.
     fn between(a: &Keyframe, b: &Keyframe, offset: f64, e: f64) -> Keyframe {
+        // One that leaves its plane keeps its functions: its matrix does not say its depth.
+        let deep = match (&a.transform_source, &b.transform_source) {
+            (Some(from), Some(to)) if !from.is_flat() || !to.is_flat() => Some(Box::new(from.blend(to, e))),
+            _ => None,
+        };
         Keyframe {
             offset,
             rgba: mix(a.rgba, b.rgba, e),
             border_rgba: mix(a.border_rgba, b.border_rgba, e),
             text_rgba: mix(a.text_rgba, b.text_rgba, e),
-            transform: match (&a.transform_source, &b.transform_source) {
-                (Some(from), Some(to)) => from.interpolate(to, e).map(|m| m.to_ui()).unwrap_or_default(),
+            transform: match (&a.transform_source, &b.transform_source, &deep) {
+                (.., Some(deep)) => deep.matrix().map(|m| m.to_ui()).unwrap_or_default(),
+                (Some(from), Some(to), None) => from.interpolate(to, e).map(|m| m.to_ui()).unwrap_or_default(),
                 _ => interpolate_transform(&a.transform, &b.transform, e),
             },
             // (Clamped to 0 to 1 as Blink's style builder clamps opacity, when an easing overshoots.)
@@ -995,7 +1007,7 @@ impl Keyframe {
                 (Some(fa), Some(fb)) => Some(KeyframeFont::between(fa, fb, e)),
                 _ => None,
             },
-            transform_source: None,
+            transform_source: deep,
             visibility: mix_visibility(a.visibility, b.visibility, e),
             // (Lists that do not interpolate, a pair one inset and one not: the first before halfway.)
             shadows: match (&a.shadows, &b.shadows) {
@@ -1109,6 +1121,7 @@ impl ScriptTiming {
             iteration_start: self.iteration_start,
             end_delay: self.end_delay,
             easing: self.easing.clone(),
+            discrete: Vec::new(),
         }
     }
 }
@@ -1122,6 +1135,9 @@ pub(crate) fn css_number(x: f64) -> String {
     let digits = 6 - 1 - x.abs().log10().floor() as i32;
     let scale = 10f64.powi(digits.clamp(0, 12));
     let rounded = (x * scale).round_ties_even() / scale; // (As printf's %g, which Chromium writes them with.)
+    if rounded == 0.0 {
+        return "0".into();
+    }
     format!("{rounded}")
 }
 

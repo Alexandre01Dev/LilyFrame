@@ -428,6 +428,7 @@ impl View {
             self.cursor_point = None;
             return true;
         }
+        self.slider_pointer(&e, local, over);
         // (A text selection: its drag keeps the I-beam, `update_cursor` waits for its release.)
         if self.select_pointer(&e, local, over) {
             return true;
@@ -454,6 +455,10 @@ impl View {
                 if let Some(p) = pressed {
                     let rgba = self.background(p, p == over.unwrap_or(usize::MAX));
                     self.doc.set_background(p, rgba);
+                    // A label gives its control the focus (where a page's DOM does not do it).
+                    if Some(p) == over && !dom_release && let Some(control) = self.labelled(p) {
+                        self.doc.focus(&self.page, Some(control), false);
+                    }
                     // Preserve native press cleanup, but never flip a DOM checkbox a second time.
                     if Some(p) == over && !(dom_release && self.toggle_of(p).is_some()) {
                         if let Some(player) = self.audio_player(p) {
@@ -652,18 +657,25 @@ impl View {
         if node.is_toggle() {
             return Some(n);
         }
-        if node.tag.as_deref() != Some("label") {
+        self.labelled(n).filter(|&control| self.page.nodes[control].is_toggle())
+    }
+
+    /// The control of the label `n`: its `for`'s, else the first in it (HTML's « labeled control »).
+    fn labelled(&self, n: usize) -> Option<usize> {
+        let nodes = &self.page.nodes;
+        if nodes[n].tag.as_deref() != Some("label") {
             return None;
         }
-        if let Some(id) = node.form.as_ref().and_then(|f| f.label_for.as_deref()) {
-            return self.page.nodes.iter().position(|o| o.name.as_deref() == Some(id) && o.is_toggle());
+        let labelable = |node: &crate::page::Node| node.is_toggle() || node.field.is_some() || node.control == Control::Button;
+        if let Some(id) = nodes[n].form.as_ref().and_then(|f| f.label_for.as_deref()) {
+            return nodes.iter().position(|o| o.name.as_deref() == Some(id) && labelable(o));
         }
         let mut stack = vec![n];
         while let Some(m) = stack.pop() {
-            if self.page.nodes[m].is_toggle() {
+            if labelable(&nodes[m]) {
                 return Some(m);
             }
-            stack.extend(self.page.nodes[m].children.iter().rev().copied());
+            stack.extend(nodes[m].children.iter().rev().copied());
         }
         None
     }
@@ -679,7 +691,8 @@ impl View {
             if c.kind != crate::core::PAINT_TEXT {
                 return false;
             }
-            let Some(leaf) = self.doc.node_of(c.node).filter(|&n| self.page.nodes[n].selectable) else { return false };
+            let leaf = self.doc.node_of(c.node).map(|n| self.page.stands_for(n).unwrap_or(n));
+            let Some(leaf) = leaf.filter(|&n| self.page.nodes[n].selectable) else { return false };
             let (left, top) = (origin.0 + c.rect.x, origin.1 + c.rect.y + self.shift(Some(leaf)));
             y >= top && y < top + c.rect.height && x >= left && x < left + c.rect.width
         })
@@ -773,6 +786,7 @@ impl View {
             if x == state.x && y == state.y {
                 continue;
             }
+            self.snapping.directed = !pixels;
             self.doc.scroll(n, x, y);
             if let Some((down, sideways)) = self.box_bars.get_mut(&n) {
                 down.touch();
@@ -812,6 +826,7 @@ impl View {
             if y == state.y {
                 continue;
             }
+            self.snapping.directed = true;
             self.doc.scroll(n, state.x, y);
             if let Some(bars) = self.box_bars.get_mut(&n) {
                 bars.0.touch();
@@ -1069,7 +1084,7 @@ impl View {
                             || self.page.nodes[o].audio_controls()
                             || matches!(
                                 self.page.nodes[o].control,
-                                Control::Checkbox | Control::Radio | Control::Select | Control::ListBox | Control::ListOption
+                                Control::Checkbox | Control::Radio | Control::Select | Control::ListBox | Control::ListOption | Control::Range
                             )
                             || self.page.nodes[o].tag.as_deref() == Some("label")
                     })
@@ -1607,7 +1622,7 @@ impl View {
         if self.date_key(key, mods) {
             return;
         }
-        if self.list_box_key(key) {
+        if self.list_box_key(key) || self.slider_key(key) {
             return;
         }
         if mods & (MOD_CONTROL | MOD_ALT | MOD_SUPER) == 0

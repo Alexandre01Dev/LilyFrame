@@ -10,6 +10,7 @@ use crate::window_motion::mac;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, Ordering};
+use std::time::{Duration, Instant};
 
 /// The window FrogLight believes it has: its number, and its side in points.
 const WINDOW: i32 = 1;
@@ -149,22 +150,47 @@ struct Screen {
     hz: Option<f32>,
 }
 
-static SCREEN: Mutex<Option<Screen>> = Mutex::new(None);
+/// The screen, and since when it may be another (`screen_may_differ`).
+static SCREEN: Mutex<(Option<Screen>, Option<Instant>)> = Mutex::new((None, None));
+
+/// How long what the screen said is still answered once it may differ: the time a page takes to come. (Asked again at
+/// once, macOS's window server answered after 7 to 15 ms, while the first picture of the page waited.)
+const SAID_BEFORE: Duration = Duration::from_secs(1);
 
 fn screen_said<T>(of: impl FnOnce(&Screen) -> T) -> T {
-    let mut screen = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+    static WATCHED: std::sync::Once = std::sync::Once::new();
+    WATCHED.call_once(|| mac::screens_changed(screens_changed));
+    let mut said = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+    let (screen, since) = &mut *said;
+    if since.is_some_and(|since| since.elapsed() > SAID_BEFORE) {
+        (*screen, *since) = (None, None);
+    }
     of(screen.get_or_insert_with(|| Screen { scale: mac::primary_scale(), areas: mac::primary_screen(), hz: mac::primary_refresh_rate() }))
 }
 
-/// The screen is asked again at the next turn: its window came to the front, was shown, or is on another one (a screen's
-/// size, its rate or its Dock is changed from another application's window).
+/// The screen is asked again, soon: its window came to the front, was shown, or is on another one (its Dock is changed
+/// from another application's window).
 pub fn screen_may_differ() {
-    *SCREEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    SCREEN.lock().unwrap_or_else(|e| e.into_inner()).1.get_or_insert_with(Instant::now);
+}
+
+/// macOS says that a screen came, went, or has another size or rate: asked again at the next turn.
+unsafe extern "C" fn screens_changed(_: u32, _: u32, _: *mut c_void) {
+    if let Ok(mut said) = SCREEN.try_lock() {
+        *said = (None, None);
+    }
 }
 
 /// The frames a second the screen shows; None when it does not say.
 pub fn refresh_rate() -> Option<f32> {
     screen_said(|s| s.hz)
+}
+
+/// The screen's pixels a point; None in a process with a window, whose own screen it is. All of the screen is asked for,
+/// ahead of the page: the first time AppKit is asked for it, it answers after some ten milliseconds, a hundred on a busy
+/// machine, while the first picture of the page waited.
+pub fn scale() -> Option<f64> {
+    here().then(|| screen_said(|s| s.scale))
 }
 
 /// Whether this process has no window (`take_over`).

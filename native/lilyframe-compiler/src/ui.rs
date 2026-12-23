@@ -41,6 +41,13 @@ impl UiLength {
     pub fn Clamp(least: f32, percent: f32, most: f32) -> UiLength {
         Self::bounded(UiLengthUnit::Clamp, least, percent, most)
     }
+    /// `calc-size()` of a size keyword (document ABI 52, `LF_UI_LENGTH_SIZE`), `basis` its number (auto 0, min-content,
+    /// max-content, fit-content, stretch): of the size it gives, `size * times + px + percent%`, or with a `bound` the
+    /// min() (1) or the max() (2) of `size * times + px` and of `percent` pixels.
+    pub fn CalcSize(basis: u32, bound: u32, times: f32, px: f32, percent: f32) -> UiLength {
+        let value = f64::from_bits(u64::from(px.to_bits()) << 32 | u64::from(times.to_bits()));
+        UiLength { unit: UiLengthUnit(UiLengthUnit::Size.0 | basis << 8 | bound << 12), reserved: percent.to_bits(), value }
+    }
     fn bounded(unit: UiLengthUnit, px: f32, percent: f32, limit: f32) -> UiLength {
         let value = f64::from_bits(u64::from(limit.to_bits()) << 32 | u64::from(px.to_bits()));
         UiLength { unit, reserved: percent.to_bits(), value }
@@ -249,8 +256,12 @@ pub mod multicol_flags {
     /// A child's `break-before: avoid` or `avoid-column`, and its `break-after` (document ABI 50).
     pub const AVOID_BREAK_BEFORE: u32 = 1 << 7;
     pub const AVOID_BREAK_AFTER: u32 = 1 << 8;
+    /// A box's `box-decoration-break: clone` (CSS Fragmentation 3 §5.4): each of its fragments has its block-start and
+    /// block-end border and padding, its background and radii (else `slice`).
+    pub const DECORATION_CLONE: u32 = 1 << 9;
     /// The bits a child carries (any box), the others a container's.
-    pub const CHILD: u32 = SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER | AVOID_BREAK_BEFORE | AVOID_BREAK_AFTER;
+    pub const CHILD: u32 =
+        SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER | AVOID_BREAK_BEFORE | AVOID_BREAK_AFTER | DECORATION_CLONE;
 }
 
 /// Document ABI 50: `table_layout`'s bits 12 to 15, a `border-style: hidden` side each (`LF_UI_BORDER_HIDDEN_*`), which
@@ -271,6 +282,9 @@ pub mod lot48 {
     /// `text_align`'s bits 8 to 11: CSS `text-align-last` (`LF_UI_TEXT_ALIGN_LAST_*`: 0 auto, 1 start, 2 end, 3 center,
     /// 4 justify).
     pub const TEXT_ALIGN_LAST_SHIFT: u32 = 8;
+    /// `text_align`'s bits 12 to 15: CSS `text-justify` (`LF_UI_TEXT_JUSTIFY_*`: 0 auto, 1 none, 2 inter-word,
+    /// 3 inter-character), or a ruby line's `ruby-align` (4 space-between, 5 space-around).
+    pub const TEXT_JUSTIFY_SHIFT: u32 = 12;
     /// `overflow`'s bits 8 to 11: `overflow-y` plus one, 0 when it is `overflow-x` (`LF_UI_OVERFLOW_Y_SHIFT`).
     pub const OVERFLOW_Y_SHIFT: u32 = 8;
     /// `wrap`'s bits 16 to 31: `flex-line-count` (0 as 1; `LF_UI_FLEX_LINE_COUNT_SHIFT`).

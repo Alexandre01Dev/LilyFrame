@@ -1,8 +1,8 @@
 //! ANGLE's entry points: EGL's and OpenGL ES 3's, by their names (WebKit's build prefixes them EGL_ and GL_; the
 //! usual one, libEGL and libGLESv2, names them egl and gl: both are looked for).
 
-use crate::dl::table;
-use crate::{GlSync, Handle};
+use super::dl::table;
+use super::{GlSync, Handle};
 use std::ffi::{c_char, c_void};
 
 table!(Egl, "EGL_", "egl",

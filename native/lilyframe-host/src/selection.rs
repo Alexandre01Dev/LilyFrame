@@ -202,7 +202,8 @@ impl TextSelection {
             if command.kind != core::PAINT_TEXT {
                 continue;
             }
-            let Some(leaf) = document.node_of(command.node) else { continue };
+            let Some(drawn) = document.node_of(command.node) else { continue };
+            let leaf = page.stands_for(drawn).unwrap_or(drawn);
             if only.as_ref().is_some_and(|nodes| !nodes.contains(&leaf)) {
                 continue;
             }
@@ -210,15 +211,15 @@ impl TextSelection {
             let full: Vec<char> = full.chars().collect();
             // The text as the core has it: as many characters, some standing for several drawn as one glyph (`clusters`).
             // (Read once for a leaf's lines, which follow each other.)
-            if shown_leaf != Some(leaf) {
-                shown = document.core_text(page, leaf).unwrap_or_default().chars().collect();
+            if shown_leaf != Some(drawn) {
+                shown = document.core_text(page, drawn).unwrap_or_default().chars().collect();
                 if shown.len() != full.len() {
                     shown.clone_from(&full);
                 }
-                shown_leaf = Some(leaf);
+                shown_leaf = Some(drawn);
             }
-            let style = page.nodes[leaf].text_style.clone();
-            let word_spacing = page.nodes[leaf].style.word_spacing();
+            let style = page.nodes[drawn].text_style.clone();
+            let word_spacing = page.nodes[drawn].style.word_spacing();
             let dy = shift(leaf);
             let start = *cursors.get(&leaf).unwrap_or(&0);
             let mut cursor = start;
@@ -250,7 +251,7 @@ impl TextSelection {
             };
             let placed: Vec<core::PaintGlyph> = document.glyphs_of(command).to_vec();
             for glyph in placed {
-                let Some(ch) = char::from_u32(glyph.codepoint) else { continue };
+                let Some(ch) = glyph.character() else { continue };
                 let x = origin.0 + glyph.x;
                 if !characters.is_empty() && document.continues(&style, ch) {
                     // The letters after a ligature's first came with it.

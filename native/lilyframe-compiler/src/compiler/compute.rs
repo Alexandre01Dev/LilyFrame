@@ -5,7 +5,8 @@ mod svg_motion;
 
 use super::build::{is_toggle, option_texts, FILL_MARKER};
 use super::Compilation;
-use crate::cascade::Cascaded;
+use crate::atom::Atom;
+use crate::cascade::{Cascaded, OfPseudo, Own, Sheets};
 use crate::computed::{CompiledScrollbar, Computed, CustomProperties, BLACK};
 use crate::css_parser::Declaration;
 use crate::html::{ElementId, DOCUMENT};
@@ -63,7 +64,7 @@ impl Compilation {
         // A single-line editor centres the font's ink in its available box.
         // Rounding both a custom line box and its inner leading moves odd-sized
         // fonts up a pixel. An auto-height field still needs the declared line box.
-        if !multiline && self.tree[node].style.height.unit != UiLengthUnit::Auto {
+        if !multiline && super::build::block_size(&mut self.tree[node].style).unit != UiLengthUnit::Auto {
             text.line_height_kind = crate::computed::LineHeightKind::Normal;
             text.line_height = 0.0;
         }
@@ -113,41 +114,53 @@ impl Compilation {
                     _ => UiLength::Points(extra + super::build::points(v)),
                 };
                 let z = c.zoom as f64;
-                let (left, right) = if c.direction == "rtl" { (16.0 * z, 4.0 * z) } else { (4.0 * z, 16.0 * z) };
-                s.padding.left = add(s.padding.left, left);
-                s.padding.right = add(s.padding.right, right);
-                s.padding.top = add(s.padding.top, z);
-                s.padding.bottom = add(s.padding.bottom, z);
+                // (At its line's start and end, whichever way the line goes.)
+                let (mut start, mut end) = if (c.direction == "rtl") != (s.writing_mode == UiWritingMode::SidewaysLr) { (16.0 * z, 4.0 * z) } else { (4.0 * z, 16.0 * z) };
+                let (mut above, mut below) = (z, z);
+                let turned = super::build::is_turned(s);
+                // (A `contain-intrinsic-size` is of all that is inside the author's padding, this room too: Chromium 152.)
+                let axes = [
+                    (UiContain::InlineSize, &mut s.contain_intrinsic_width, &mut start, &mut end),
+                    (UiContain::BlockSize, &mut s.contain_intrinsic_height, &mut above, &mut below),
+                ];
+                for (axis, size, first, last) in axes {
+                    if !turned && s.contain.has(axis) && size.unit == UiLengthUnit::Points {
+                        let given = super::build::points(*size).max(0.0);
+                        *first = first.min(given);
+                        *last = last.min(given - *first);
+                        *size = UiLength::Points(given - *first - *last);
+                    }
+                }
+                let UiEdgeLengths { left, top, right, bottom } = &mut s.padding;
+                let [first, last, over, under] = if turned { [top, bottom, left, right] } else { [left, right, top, bottom] };
+                for (side, extra) in [(first, start), (last, end), (over, above), (under, below)] {
+                    *side = add(*side, extra);
+                }
             }
             let face = self.face_of(c);
-            let widest = option_texts(&self.dom, element)
-                .iter()
-                .map(|t| self.options.text_width.as_ref().and_then(|tw| tw(&face, c.font_size, t)).unwrap_or(0.0))
-                .fold(None, |m: Option<f64>, w| Some(m.map_or(w, |m| m.max(w))))
-                .unwrap_or(0.0);
-            let across = if s.box_sizing == UiBoxSizing::BorderBox {
-                // (Percentages are of nothing here, as for any box's content size.)
-                let [left, right] = [s.padding.left, s.padding.right].map(|p| p.resolve(0.0).unwrap_or(0.0).max(0.0));
-                left + right + s.border.left + s.border.right
-            } else {
+            // (Size containment: as if it had no option.)
+            let widest = if s.contain.has(UiContain::InlineSize) {
                 0.0
+            } else {
+                option_texts(&self.dom, element)
+                    .iter()
+                    .map(|t| self.options.text_width.as_ref().and_then(|tw| tw(&face, c.font_size, t)).unwrap_or(0.0))
+                    .fold(0.0, f64::max)
             };
-            let total = (widest + across).ceil();
-            if s.width.unit == UiLengthUnit::Auto {
-                s.width = UiLength::Points(total);
+            // The native control is one line of its font high, whatever its caption.
+            let line = (c.appearance != "none").then(|| crate::site::caption_height(&face, c.font_size).unwrap_or_else(|| self.list_line_height(c)));
+            // (`field-sizing: content`: as wide as the option it shows, its caption's text.)
+            let contained = s.contain;
+            super::build::intrinsic_size(s, widest.ceil(), line);
+            if c.field_sizing && !contained.has(UiContain::InlineSize) && !super::build::is_turned(s) {
+                s.contain = UiContain(s.contain.0 & !UiContain::InlineSize.0);
             }
-            super::build::intrinsic_inline_size(s, total - across);
             return None;
         }
         let input = super::build::input_type(&self.dom, element);
         if input.as_deref() == Some("range") {
             // Chromium's slider: 129 by 16 where CSS gives no size (Edge 158), its 2 px margins from the sheet.
-            if s.width.unit == UiLengthUnit::Auto {
-                s.width = UiLength::Points(129.0 * c.zoom as f64);
-            }
-            if s.height.unit == UiLengthUnit::Auto {
-                s.height = UiLength::Points(16.0 * c.zoom as f64);
-            }
+            super::build::intrinsic_size(s, 129.0 * c.zoom as f64, Some(16.0 * c.zoom as f64));
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
             }
@@ -164,20 +177,19 @@ impl Compilation {
             return None;
         }
         if input.as_deref() == Some("color") {
-            // Its baseline is its swatch wrapper's content bottom: 4 px above its own content box's (Edge 158).
-            if s.vertical_align == UiVerticalAlign::Baseline {
+            // Its baseline is its swatch wrapper's content bottom: 4 px above its own content box's (Edge 158); on a turned
+            // line it has none, and its middle stands for it.
+            if s.vertical_align == UiVerticalAlign::Baseline && !super::build::is_turned(s) {
                 let below = super::build::points(s.margin.bottom) + s.border.bottom + super::build::points(s.padding.bottom) + 4.0;
                 s.set_vertical_align(UiVerticalAlign::Length, -below);
             }
             return None;
         }
         if is_toggle(&self.dom, element).is_some() {
-            if s.width.unit == UiLengthUnit::Auto {
-                s.width = UiLength::Points(13.0 * c.zoom as f64);
-            }
-            if s.height.unit == UiLengthUnit::Auto {
-                s.height = UiLength::Points(13.0 * c.zoom as f64);
-            }
+            // (Blink's LayoutTheme::AdjustCheckboxStyle: no padding nor border.)
+            let plain = UiStyle::initial();
+            (s.padding, s.border) = (plain.padding, plain.border);
+            super::build::intrinsic_size(s, 13.0 * c.zoom as f64, Some(13.0 * c.zoom as f64));
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
             }
@@ -187,7 +199,9 @@ impl Compilation {
             let e = &self.dom[element];
             let width = self.pixels(e.attr("width").map(str::trim)).unwrap_or(300);
             let height = self.pixels(e.attr("height").map(str::trim)).unwrap_or(150);
-            self.natural(s, width as f64, height as f64);
+            let [_, _, width, height] = shown_part(c, width as f64, height as f64);
+            self.natural(s, width, height);
+            self.hinted_ratio(s, element, c);
             // (A fill for the host to draw its pixels in, where the page paints it.)
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
@@ -229,76 +243,95 @@ impl Compilation {
                 (Some(w), Some(h)) if w > 0.0 && h > 0.0 => w / h,
                 _ => view_box_ratio(self.dom[element].attr("viewbox")),
             };
-            if ratio > 0.0 && width.is_none() && height.is_none() && s.width.unit == UiLength::Auto.unit && s.height.unit == UiLength::Auto.unit {
-                // A ratio and no size at all (a view box alone): Chromium stretches it across its containing block (CSS 2
-                // §10.3.2's suggestion), its height by the ratio, and its min- and max-content contributions are nothing
-                // (0 by 0 in an inline-block, a float or a table cell; flex items share the line). The C# host's d3979b61.
-                if s.aspect_ratio == 0.0 {
-                    s.aspect_ratio = -ratio;
-                }
-                s.width = UiLength::Stretch;
-                self.natural = Some((0.0, 0.0));
-            } else if ratio > 0.0 {
-                if s.aspect_ratio == 0.0 {
-                    s.aspect_ratio = -ratio;
-                }
-                let across = width.unwrap_or_else(|| height.map_or(300.0, |h| h * ratio));
-                self.natural = Some((across, height.unwrap_or(across / ratio)));
-            } else {
-                self.natural = Some((width.unwrap_or(300.0), height.unwrap_or(150.0)));
-            }
+            self.svg_natural(s, width, height, ratio);
             return drawn;
         }
         if let Some(shown) = super::build::shown_by_content(&self.dom, &self.options, element, c) {
-            let (width, height) = self.content_image_size(shown, c);
-            // (Its natural size out of the zoom, as any: `build_open` scales it.)
-            self.natural(s, width / c.zoom as f64, height / c.zoom as f64);
-            let mut image = Image::new(&self.options.resolve_image.as_ref().and_then(|r| r(shown))?);
+            let density = self.density_of(shown);
+            match self.natural_of(shown, density, c) {
+                Some(Natural { stretched, .. }) if stretched > 0.0 => self.svg_natural(s, None, None, stretched),
+                Some(Natural { width, height, ratio: true, .. }) => self.natural(s, width, height),
+                Some(Natural { width, height, .. }) => self.natural = Some((width, height)),
+                None => self.natural = Some((0.0, 0.0)),
+            }
+            let mut image = Image::new(&self.drawn_from(self.options.resolve_image.as_ref().and_then(|r| r(shown))?, c));
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
             }
             (image.size, image.position) = object_fit(c);
             image.repeat = "no-repeat".into();
-            image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+            image.alpha = if c.shows_contents() { c.group_opacity() } else { 0.0 };
             return Some(image);
         }
-        if tag == "object" {
-            let (w, h) = self.object_size(element)?;
-            self.natural(s, w, h);
-            let data = self.dom[element].attr("data").unwrap_or("").to_string();
-            let shown = self.options.resolve_image.as_ref().and_then(|r| r(&data))?;
+        if tag == "object" || tag == "embed" && !super::build::is_image_embed(&self.dom, element) {
+            let data = self.dom[element].attr(if tag == "object" { "data" } else { "src" }).unwrap_or("").to_string();
+            let shown = self.options.resolve_image.as_ref().filter(|_| !data.trim().is_empty()).and_then(|r| r(&data));
+            // An SVG is a document of its own, whose sides and ratio count one by one; an image is as an img's; another
+            // document, a plugin or nothing has the default object size and no ratio.
+            if let Some(sides) = shown.as_deref().filter(|_| self.options.site.is_some()).and_then(crate::site::svg_sides) {
+                self.svg_natural(s, sides.width, sides.height, sides.ratio.unwrap_or(0.0));
+            } else if let Some((w, h)) = self.object_size(element) {
+                let [_, _, w, h] = shown_part(c, w, h);
+                self.natural(s, w, h);
+            } else {
+                self.natural = Some(DEFAULT_OBJECT_SIZE);
+                return None;
+            }
+            let shown = shown?;
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
             }
             let mut image = Image::new(&shown);
             image.size = "100% 100%".into();
             image.repeat = "no-repeat".into();
-            image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+            image.alpha = if c.shows_contents() { c.group_opacity() } else { 0.0 };
             return Some(image);
         }
         if tag != "img" && input.as_deref() != Some("image") && !super::build::is_image_embed(&self.dom, element) {
             return None;
         }
-        if let Some((w, h)) = self.natural_size(element) {
-            self.natural(s, w, h);
+        let natural = self.natural_size(element, c);
+        let mut part = None;
+        match natural {
+            Some(Natural { stretched, .. }) if stretched > 0.0 => self.svg_natural(s, None, None, stretched),
+            Some(Natural { width, height, ratio: true, .. }) => {
+                let shown = shown_part(c, width, height);
+                part = (shown != [0.0, 0.0, width, height]).then_some((shown, width, height));
+                self.natural(s, shown[2], shown[3]);
+            }
+            Some(Natural { width, height, .. }) => self.natural = Some((width, height)),
+            None => {}
         }
+        self.hinted_ratio(s, element, c);
+        self.file_size = None;
         let source = self.image_source(element).filter(|s| !s.is_empty());
         if let Some(address) = source.and_then(|src| self.options.resolve_image.as_ref().and_then(|r| r(&src))) {
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
             }
-            let mut image = Image::new(&address);
+            let mut image = Image::new(&self.drawn_from(address, c));
             (image.size, image.position) = object_fit(c);
+            // Stretched, the part `object-view-box` shows fills the box: the whole picture that much larger, around it.
+            if let Some(([x, y, w, h], width, height)) = part.filter(|_| image.size == "100% 100%") {
+                let place = |at: f64, part: f64, whole: f64| if whole == part { 0.0 } else { at / (whole - part) * 100.0 };
+                image.size = format!("{}% {}%", crate::values::format(width / w * 100.0), crate::values::format(height / h * 100.0));
+                image.position = format!("{}% {}%", crate::values::format(place(x, w, width)), crate::values::format(place(y, h, height)));
+            }
             image.repeat = "no-repeat".into();
-            image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+            image.alpha = if c.shows_contents() { c.group_opacity() } else { 0.0 };
             return Some(image);
         }
         // Its file to come: nothing drawn for now, and no size but the one its attributes give it, as Blink's image
         // without its content yet.
         if crate::site::picture_coming() {
             if self.natural.is_none() {
-                self.natural(s, 0.0, 0.0);
+                self.natural = Some((0.0, 0.0));
             }
+            return None;
+        }
+        // No src nor attributes for a size: nothing to draw, and no natural size (`fallback_image`).
+        if self.natural.is_none() && self.unasked_image(element) {
+            self.natural = Some((0.0, 0.0));
             return None;
         }
         if s.rgba & 0xFF == 0 {
@@ -310,7 +343,7 @@ impl Compilation {
 
     /// The first element of the page with an id. (Every id is gathered at the first question after a change, and few pages
     /// have svgs that ask: a page's comments, each with its icons, had every id of the page gathered at each load.)
-    fn element_by_id(&mut self, id: &str) -> Option<ElementId> {
+    pub(super) fn element_by_id(&mut self, id: &str) -> Option<ElementId> {
         if self.elements_by_id.is_none() {
             let mut by_id: std::collections::HashMap<String, ElementId> = std::collections::HashMap::new();
             let mut walk = vec![DOCUMENT];
@@ -370,16 +403,10 @@ impl Compilation {
         // The page's SVG properties on the svg itself, from the cascade (presentation attributes lose to it): viewBox is
         // theirs as much as fill's, and an icon's `stroke: currentColor` on the svg's class is what colours its paths.
         let inline = self.dom[svg].attr("style").map(str::to_string);
-        let cascaded = self.cascade.cascade(&self.dom, svg, inline.as_deref(), &mut Vec::new());
-        // Its overflow from the page's rules: hidden unless they say otherwise (svg.css: `svg:not(:root) { overflow:
-        // hidden }`); visible (or auto) written on its root, where the SVG engine and the host read it, which then draw
-        // what reaches past its box (Tadpole's graph draws its wires in an svg of 1×1 px).
-        let overflow_visible = cascaded
-            .iter()
-            .rev()
-            .find(|d| matches!(d.declaration.property.as_str(), "overflow" | "overflow-x" | "overflow-y"))
-            .and_then(|d| d.declaration.value.split_whitespace().next().map(str::to_ascii_lowercase))
-            .is_some_and(|v| v == "visible" || v == "auto");
+        let (cascaded, _) = self.cascade.cascade_shared(&self.dom, svg, inline.as_deref());
+        // Its overflow, which the browser's sheet hides: visible (or auto) written on its root, where the SVG engine and the
+        // host read it, which then draw what reaches past its box (Tadpole's graph draws its wires in an svg of 1×1 px).
+        let overflow_visible = matches!(c.overflow_x.as_str(), "visible" | "auto");
         // A value naming the page's custom properties (fill="var(--bs-secondary-color)", Bootstrap's theme colours) takes
         // their values here, as Edge resolves them: the SVG renderer reads plain colours (the C# host's 0e5a24f9).
         let custom = c.custom.clone();
@@ -430,11 +457,8 @@ impl Compilation {
             walk.extend(self.dom[e].children.iter().copied());
             // (Its rules known and none naming what is read below: nothing to resolve.)
             let named = |p: &str| SVG_PAGE_PROPERTIES.contains(&p) || p.starts_with("animation") || p.eq_ignore_ascii_case("all");
-            let cascaded = if self.cascade.may_declare(e, named) {
-                self.cascade.cascade(&self.dom, e, None, &mut Vec::new())
-            } else {
-                Vec::new()
-            };
+            let declared = self.cascade.may_declare(e, named).then(|| self.cascade.cascade_shared(&self.dom, e, None).0);
+            let cascaded = declared.as_deref().unwrap_or_default();
             let mut parts: Vec<String> = Vec::new();
             for property in SVG_PAGE_PROPERTIES {
                 if let Some(d) = cascaded.iter().rev().find(|d| d.declaration.property == property) {
@@ -449,11 +473,8 @@ impl Compilation {
             // Its CSS animations of SVG properties, which the host plays on the markup (`svg_motion`; its own style's
             // too, which the page's rules lose to). (Its ancestors' page styles are known: they were walked first.)
             let own = self.dom[e].attr("style").filter(|s| s.contains("animation")).map(str::to_string);
-            let animated = match own {
-                Some(own) => self.cascade.cascade(&self.dom, e, Some(&own), &mut Vec::new()),
-                None => cascaded,
-            };
-            if let Some(motion) = self.svg_motion(e, &animated, custom, &color, &page_styles, svg, &root_page) {
+            let with_own = own.map(|own| self.cascade.cascade_shared(&self.dom, e, Some(&own)).0);
+            if let Some(motion) = self.svg_motion(e, with_own.as_deref().unwrap_or(cascaded), custom, &color, &page_styles, svg, &root_page) {
                 // (A style written right before it, where the host puts the values of each moment.)
                 page_styles.entry(e).or_default();
                 page_motion.insert(e, motion);
@@ -656,7 +677,7 @@ impl Compilation {
         let mut image = Image::new(&address);
         image.size = "100% 100%".into();
         image.repeat = "no-repeat".into();
-        image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
+        image.alpha = if c.shows_contents() { c.group_opacity() } else { 0.0 };
         Some(image)
     }
 
@@ -674,7 +695,7 @@ impl Compilation {
         }
         let shows = |p: &str| p == "display" || p.starts_with("animation") || p.eq_ignore_ascii_case("all");
         if self.cascade.may_declare(e, shows)
-            && self.cascade.cascade(&self.dom, e, None, &mut Vec::new()).iter().any(|d| shows(d.declaration.property.as_str()))
+            && self.cascade.cascade_shared(&self.dom, e, None).0.iter().any(|d| shows(d.declaration.property.as_str()))
         {
             return false;
         }
@@ -689,26 +710,48 @@ impl Compilation {
         true
     }
 
+    /// Whether an image is not a broken one (`fallback_image`).
+    pub(super) fn image_reached(&mut self, element: ElementId) -> bool {
+        if self.dom[element].attr("loading").is_some_and(|l| l.trim().eq_ignore_ascii_case("lazy")) {
+            return true;
+        }
+        let Some(source) = self.image_source(element).filter(|s| !s.trim().is_empty()) else { return false };
+        let Some(resolve) = self.options.resolve_image.clone() else { return true };
+        match resolve(&source) {
+            Some(address) => {
+                self.file_size = None;
+                self.options.site.is_none()
+                    || self.size_of_file(&source).is_some()
+                    || crate::site::unsized_image(&address) != crate::site::Unsized::Broken
+            }
+            // (One to come is not broken.)
+            None => crate::site::picture_coming(),
+        }
+    }
+
+    /// An img with no src at all and no text to show for it: nothing was asked for, nothing failed, and it stays a replaced
+    /// box (`HTMLImageElement::NoImageResourceToLoad`; Edge 159, WPT css-sizing
+    /// `abspos-stretch-replaced-percentage-child`: a block one is 0 wide; an empty src is a broken image).
+    pub(super) fn unasked_image(&mut self, element: ElementId) -> bool {
+        let img = &self.dom[element];
+        let bare = img.tag == "img" && img.attr("src").is_none() && img.attr("alt").or_else(|| img.attr("title")).is_none_or(str::is_empty);
+        bare && self.image_source(element).is_none()
+    }
+
     /// What a broken image Blink does not treat as replaced shows instead (core/html/html_image_fallback_helper.cc
     /// @158.0.8127.100, Edge 158 measured): None for an image shown as a replaced box (its file, or broken but sized);
-    /// Some(None) for one that represents nothing (an empty inline box); Some(Some(text)) for the broken image icon and
-    /// that text (alt, else title; empty: the icon alone). An inline one loses its width and height (AdjustHostStyle).
+    /// Some(None) for one that represents nothing (an empty box); Some(Some(text)) for the broken image icon and that
+    /// text (alt, else title; empty: the icon alone). It is a block container (HTMLImageElement::CreateLayoutObject:
+    /// atomic on a line, a formatting context around its floating icon); one that was inline loses its width and height
+    /// (AdjustHostStyle).
     ///
-    /// Broken: no address chosen (no src, an empty one), or one this host does not reach (outside the site, or the
-    /// network when it reads none). Never a lazy one: Edge leaves a `loading="lazy"` image below the first screen waiting,
+    /// Broken: no address chosen (no src, an empty one), one this host does not reach (outside the site, or the
+    /// network when it reads none), or a file of the site that is not there or is no image. Never a lazy one: Edge leaves a `loading="lazy"` image below the first screen waiting,
     /// sized by its attributes (big-wikipedia-ja-earth's `src=""` images). Treated as replaced (TreatImageAsReplaced):
     /// a width and a height, or a ratio (aspect-ratio, or both attributes) and one of them, with no alt (or an empty one),
     /// or any size in quirks mode, where one stands for both (AdjustHostStyle).
     pub(crate) fn fallback_image(&mut self, element: ElementId, style: &mut UiStyle) -> Option<Option<String>> {
-        if self.dom[element].attr("loading").is_some_and(|l| l.trim().eq_ignore_ascii_case("lazy")) {
-            return None;
-        }
-        let reached = match self.image_source(element).filter(|s| !s.trim().is_empty()) {
-            None => false,
-            // (One to come is not broken.)
-            Some(source) => self.options.resolve_image.as_ref().is_none_or(|resolve| resolve(&source).is_some() || crate::site::picture_coming()),
-        };
-        if reached {
+        if self.image_reached(element) || self.unasked_image(element) {
             return None;
         }
         let e = &self.dom[element];
@@ -723,47 +766,76 @@ impl Compilation {
             parse_double(&v[..end])
         };
         let ratio = style.aspect_ratio != 0.0 || ratio_of("width").is_some() && ratio_of("height").is_some();
-        let standards = self.options.standards_mode.unwrap_or(self.options.xhtml || !crate::html::is_quirks_mode(&self.dom));
-        let replaced = if standards {
+        let replaced = if !self.quirks {
             (width && height || ratio && (width || height)) && e.attr("alt").is_none_or(str::is_empty)
         } else {
+            if style.aspect_ratio == 0.0 && width != height {
+                let side = if width { style.width } else { style.height };
+                (style.width, style.height) = (side, side);
+            }
             width || height
         };
         if replaced {
             return None;
         }
         // ImageRepresentsNothing: alt (else title) empty, or none without a src.
-        let alt = e.attr("alt").or_else(|| e.attr("title"));
+        // (An image button's text goes on: HTMLInputElement::AltText.)
+        let alt = e.attr("alt").or_else(|| e.attr("title")).or_else(|| (e.tag == "input").then(|| e.attr("value").unwrap_or("Submit")));
         let src_set = e.attr("src").is_some_and(|s| !s.is_empty());
         let alt_empty = alt.is_some_and(str::is_empty);
         let nothing = src_set && alt_empty || !src_set && (alt.is_none() || alt_empty);
         let shown = (!nothing).then(|| alt.unwrap_or("").to_string());
         if style.display == UiDisplay::Inline {
             (style.width, style.height, style.aspect_ratio) = (UiLength::Auto, UiLength::Auto, 0.0);
-            // One that represents nothing still makes its line (Edge: 18 px in Arial 16 px): an empty atomic box.
-            if shown.is_none() {
-                style.display = UiDisplay::InlineBlock;
-            }
+            style.display = UiDisplay::InlineBlock;
+            super::finish::inline_box_only(style);
+        } else if style.display == UiDisplay::Block && shown.is_some() {
+            style.display = UiDisplay::FlowRoot;
         }
         Some(shown)
     }
 
+    /// The natural size the options give for an image's address, the last one kept while its element is built (each
+    /// answer reads the file's head), and the ratio of an SVG that gives nothing else (0 for any other).
+    fn size_of_file(&mut self, source: &str) -> Option<((f64, f64), f64)> {
+        if let Some((of, size, ratio)) = &self.file_size
+            && of == source
+        {
+            return size.map(|size| (size, *ratio));
+        }
+        let size = self.options.image_size.as_ref().and_then(|f| f(source));
+        // (Only a size that comes from the default one can be such an SVG's: its file is read again.)
+        let ratio = size.filter(|size| size.0 == DEFAULT_OBJECT_SIZE.0 || size.1 == DEFAULT_OBJECT_SIZE.1).and_then(|_| self.view_box_alone(source)).unwrap_or(0.0);
+        self.file_size = Some((source.to_string(), size, ratio));
+        size.map(|size| (size, ratio))
+    }
+
     /// An image's natural size: its file's (its address, `image_source`), else its width and height attributes'.
-    pub(crate) fn natural_size(&mut self, element: ElementId) -> Option<(f64, f64)> {
+    pub(crate) fn natural_size(&mut self, element: ElementId, c: &Computed) -> Option<Natural> {
         // A srcset candidate's file at its density: a 1900w file shown for 1000 CSS px is 1000 wide (HTML §4.8.4.3.6).
-        if let Some((src, density)) = self.image_choice(element) {
-            if let Some((w, h)) = self.options.image_size.as_ref().and_then(|f| f(&src)) {
-                if w > 0.0 && h > 0.0 {
-                    return Some((w / density, h / density));
-                }
-            }
+        if let Some((src, density)) = self.image_choice(element)
+            && let Some(natural) = self.natural_of(&src, density, c)
+        {
+            return Some(natural);
         }
         let sized_by = self.sized_by(element);
         let e = &self.dom[sized_by];
         let (Some(w), Some(h)) = (e.attr("width"), e.attr("height")) else { return None };
         match (parse_double(w), parse_double(h)) {
-            (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some((aw, ah)),
+            (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some(Natural { width: aw, height: ah, ratio: true, stretched: 0.0 }),
             _ => None,
+        }
+    }
+
+    /// The natural size of the picture at an address, at its density; None where there is none.
+    fn natural_of(&mut self, source: &str, density: f64, c: &Computed) -> Option<Natural> {
+        match self.size_of_file(source) {
+            // (An SVG's side may be 0, and is then its natural one.)
+            Some(((w, h), stretched)) => {
+                let (w, h) = if self.unturned(source, c) { (h, w) } else { (w, h) };
+                Some(Natural { width: w / density, height: h / density, ratio: w > 0.0 && h > 0.0, stretched })
+            }
+            None => self.unsized_svg(source).map(|(width, height)| Natural { width, height, ratio: false, stretched: 0.0 }),
         }
     }
 
@@ -793,7 +865,7 @@ impl Compilation {
         let source = self.image_source(img).filter(|s| !s.is_empty())?;
         let address = self.options.resolve_image.as_ref().and_then(|r| r(&source))?;
         let inline = self.dom[img].attr("style").map(str::to_string);
-        let cascaded = self.cascade.cascade(&self.dom, img, inline.as_deref(), &mut Vec::new());
+        let (cascaded, _) = self.cascade.cascade_shared(&self.dom, img, inline.as_deref());
         let fit = cascaded.iter().rev().find(|d| d.declaration.property == "object-fit").map(|d| d.declaration.value.trim().to_ascii_lowercase());
         let aspect = match fit.as_deref() {
             Some("cover") => "xMidYMid slice",
@@ -826,7 +898,7 @@ impl Compilation {
         };
         let (x, y, room_w, room_h) = (place("x", 0)?, place("y", 1)?, place("width", 0)?, place("height", 1)?);
         let inline = self.dom[inner].attr("style").map(str::to_string);
-        let cascaded = self.cascade.cascade(&self.dom, inner, inline.as_deref(), &mut Vec::new());
+        let (cascaded, _) = self.cascade.cascade_shared(&self.dom, inner, inline.as_deref());
         let page = PageValues { custom: &c.custom, dark: self.used_dark(c) };
         // Its size: the foreignObject's width unless it says otherwise, no height unless it has one.
         let side = |name: &str, room: f64, auto: f64| -> f64 {
@@ -1260,18 +1332,26 @@ impl Compilation {
                 "font-kerning" => value == "none",
                 // A variable font's axes (`var_instance::optical_face`).
                 "font-optical-sizing" | "font-variation-settings" => true,
+                // How large it is drawn (`var_instance::adjusted_face`).
+                "font-size-adjust" => true,
                 // Which of its glyphs (`var_instance::featured_face`).
-                "font-feature-settings" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-alternates" => true,
+                "font-feature-settings" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-alternates" | "font-variant-caps" => true,
                 // An svg's, inherited through the text's box.
                 p if SVG_INHERITED.contains(&p) => true,
-                // Whether a missing bold or italic is made (`weighted_face_of`).
-                "font-synthesis-weight" | "font-synthesis-style" => true,
+                // Whether a missing bold or italic is made (`weighted_face_of`), or a small capital (`small_caps`).
+                "font-synthesis-weight" | "font-synthesis-style" | "font-synthesis-small-caps" => true,
                 // Its strokes' weight on macOS (bundle: the text style's bit 8).
                 "-webkit-font-smoothing" => true,
                 // Where the last line goes (document ABI 48, text_align's bits 8 to 11).
-                "text-align-last" => true,
+                "text-align-last" | "text-justify" | "text-autospace" => true,
                 // What generated content writes (`pseudo::quote_mark`).
-                "quotes" => true,
+                "quotes" | "image-orientation" => true,
+                // Where a ruby's annotations go (`ruby.rs`).
+                "ruby-align" | "ruby-position" | "ruby-overhang" => true,
+                // Its marks, drawn by the host (`emphasis.rs`).
+                "text-emphasis-style" | "text-emphasis-color" | "text-emphasis-position" => true,
+                // The baseline of vertical lines (text_flags bits 16 and 17).
+                "text-orientation" | "text-combine-upright" => true,
                 // Which characters may start a line, and the tab stops (text_flags bits 21 to 31).
                 "line-break" => matches!(value.as_str(), "loose" | "normal" | "strict" | "anywhere"),
                 "tab-size" => super::build::tab_size_of(c).is_some() || !matches!(c.white_space.as_str(), "pre" | "pre-wrap" | "break-spaces"),
@@ -1281,9 +1361,12 @@ impl Compilation {
                 "text-decoration-thickness" => super::build::decoration_thickness_of(c).is_some(),
                 // How words break (document ABI 41, text_flags; keep-all is normal in the core, as it breaks no CJK).
                 "overflow-wrap" => value == "break-word" || value == "anywhere",
+                // Where words may be hyphenated (`text_leaf_split`).
+                "hyphens" => value == "none" || value == "auto",
+                "hyphenate-limit-chars" => true,
                 "word-break" => value == "break-all" || value == "keep-all" || value == "break-word",
                 // How a block container's lines are chosen (text_flags bits 19 and 20).
-                "text-wrap" | "text-wrap-style" => value.split_whitespace().any(|w| matches!(w, "balance" | "pretty" | "auto" | "stable")),
+                "text-wrap-style" => matches!(value.as_str(), "balance" | "pretty" | "auto" | "stable"),
                 _ => false,
             };
             if !compiled {
@@ -1295,13 +1378,71 @@ impl Compilation {
     /// The face a text is drawn in (see the C# `FaceOf`): a variable font's at the text's optical size and
     /// `font-variation-settings` (`var_instance::optical_face`).
     pub(crate) fn face_of(&self, c: &Computed) -> String {
-        let face = self.weighted_face_of(c);
+        let face = self.own_face_of(c);
+        self.size_adjusted(&face, c, &face).unwrap_or(face)
+    }
+
+    /// `face`, larger or smaller as `font-size-adjust` says (`var_instance::adjusted_face`); `from-font` is the measure
+    /// of `first`, the face of the text's family. None when it stays as it is.
+    fn size_adjusted(&self, face: &str, c: &Computed, first: &str) -> Option<String> {
+        let (basis, part) = crate::var_instance::size_adjust(c.text_other.get("font-size-adjust")?)?;
+        let part = part.or_else(|| crate::var_instance::aspect(first, basis))?;
+        crate::var_instance::adjusted_face(face, basis, part)
+    }
+
+    /// `font-size-adjust` as `getComputedStyle` gives it: `from-font` is the measure the font has.
+    pub(super) fn size_adjust_of(&self, c: &Computed) -> String {
+        let Some(written) = c.text_other.get("font-size-adjust") else { return "none".to_string() };
+        let Some((basis, None)) = crate::var_instance::size_adjust(written) else { return written.clone() };
+        let Some(part) = crate::var_instance::aspect(&self.own_face_of(c), basis) else { return written.clone() };
+        written.replace("from-font", &crate::values::format((part * 1e6).round() / 1e6))
+    }
+
+    /// What the @font-face rule of a text's face asks for all its texts; None in the common case.
+    fn rule_settings(&self, c: &Computed) -> Option<&crate::cascade::FaceSettings> {
+        if !self.rules_set.get() {
+            return None;
+        }
+        self.settings_at(self.found_face(c).1)
+    }
+
+    /// The settings of the @font-face rule at a place `face_settings` gave.
+    fn settings_at(&self, rule: Option<usize>) -> Option<&crate::cascade::FaceSettings> {
+        self.cascade.font_faces.get(rule?)?.settings.as_deref()
+    }
+
+    /// The place of the @font-face rule `matched_face` found a face by, when it has settings of its own.
+    fn face_settings(&self, family: &str, weight: i32, italic: bool) -> Option<usize> {
+        let mut rules = self.cascade.font_faces.iter().enumerate().rev().filter(|(_, r)| r.family == family && r.italic == italic && !r.sources.is_empty());
+        let (place, rule) = rules.find(|(_, r)| (r.weight.0..=r.weight.1).contains(&weight))?;
+        rule.settings.is_some().then_some(place)
+    }
+
+    /// Whether the @font-face rule of a text's face keeps its letters apart, and the text says nothing of it.
+    pub(super) fn unligated_by_rule(&self, c: &Computed) -> bool {
+        let Some(rule) = self.rule_settings(c) else { return false };
+        let told = |name: &str| c.text_other.get(name).map(String::as_str).unwrap_or("");
+        super::build::asked_ligatures(&rule.features) == Some(false)
+            && super::build::asked_ligatures(told("font-feature-settings")).is_none()
+            && !["font-variant-ligatures", "font-variant-numeric"].iter().any(|name| told(name).split_ascii_whitespace().any(|w| w == "common-ligatures"))
+    }
+
+    /// The face of a text before `font-size-adjust`.
+    fn own_face_of(&self, c: &Computed) -> String {
+        let (face, rule) = self.found_face(c);
+        let rule = self.settings_at(rule);
         let auto = c.text_other.get("font-optical-sizing").map(String::as_str) != Some("none");
         let settings = c.text_other.get("font-variation-settings").map(String::as_str).unwrap_or("");
+        let under = rule.map_or("", |r| r.variations.as_str());
+        let both = if under.is_empty() || settings.is_empty() { None } else { Some(format!("{under}, {settings}")) };
+        let settings = both.as_deref().unwrap_or(if settings.is_empty() { under } else { settings });
         let face = crate::var_instance::optical_face(&face, c.font_size, auto, settings).unwrap_or(face);
         let told = |name: &str| c.text_other.get(name).map(String::as_str).unwrap_or("");
         let (numeric, features, alternates) = (told("font-variant-numeric"), told("font-feature-settings"), told("font-variant-alternates"));
-        if numeric.is_empty() && features.is_empty() && alternates.is_empty() {
+        let caps = told("font-variant-caps");
+        let caps = if caps.is_empty() { "" } else { super::small_caps::own_features(&face, caps).unwrap_or("") };
+        let under = rule.map_or("", |r| r.features.as_str());
+        if numeric.is_empty() && features.is_empty() && alternates.is_empty() && caps.is_empty() && under.is_empty() {
             return face;
         }
         // (The alternates first: font-feature-settings wins over them. The last rule that names one is the one read.)
@@ -1319,11 +1460,21 @@ impl Compilation {
             (false, true) => alternates,
             _ => format!("{alternates}, {features}"),
         };
+        let settings = if caps.is_empty() { settings } else { format!("{caps}, {settings}") };
+        // (The rule's under all of the text's, its figures' too.)
+        let settings = if under.is_empty() { settings } else { format!("{under}, {}, {settings}", crate::var_instance::numeric_settings(numeric)) };
         crate::var_instance::featured_face(&face, numeric, &settings).unwrap_or(face)
     }
 
     /// The face of the text's family and weight.
     pub(super) fn weighted_face_of(&self, c: &Computed) -> String {
+        self.found_face(c).0
+    }
+
+    /// The face of the text's family and weight, and the @font-face rule with settings of its own it came of
+    /// (`face_settings`): both found once, as the rule asked again for each text matched every face of the family anew
+    /// (MDN, whose variable font has settings: 200 of the 460 million instructions its page is opened in).
+    fn found_face(&self, c: &Computed) -> super::FoundFace {
         let italic = c.font_style != "normal";
         // What the face lacks a browser makes, unless the page says not to (`font-synthesis`).
         let made = |what: &str| c.text_other.get(what).is_none_or(|v| v != "none");
@@ -1342,32 +1493,43 @@ impl Compilation {
                 return found.3.clone();
             }
         }
-        let family = self.family_of(c);
-        let (mut face, mut weight, slanted) = self.matched_face(&family, c.font_weight, italic);
-        // (A variable font declared for a range of weights has them all, not only the hundreds matched above: the weight
-        // asked, within the range.)
-        if c.font_weight != weight
-            && let Some((low, high)) = self.weight_range(&family, slanted, c.font_weight, weight)
-            && let Some(exact) = crate::var_instance::face_at_weight(&family, &face, c.font_weight.clamp(low, high))
-        {
-            (face, weight) = (exact, c.font_weight.clamp(low, high));
+        let (found, late, _) = crate::site::with_lateness(|| {
+            let family = self.family_of(c);
+            let (mut face, mut weight, slanted) = self.matched_face(&family, c.font_weight, italic);
+            let rule = self.face_settings(&family, weight, slanted);
+            if rule.is_some() {
+                self.rules_set.set(true);
+            }
+            // (A variable font declared for a range of weights has them all, not only the hundreds matched above: the weight
+            // asked, within the range.)
+            if c.font_weight != weight
+                && let Some((low, high)) = self.weight_range(&family, slanted, c.font_weight, weight)
+                && let Some(exact) = crate::var_instance::face_at_weight(&family, &face, c.font_weight.clamp(low, high))
+            {
+                (face, weight) = (exact, c.font_weight.clamp(low, high));
+            }
+            // One variable file holds every weight of macOS's system font: the face named is its regular one. (A family with
+            // faces of its own for its weights has them matched above.)
+            let alone = !self.options.font_faces.as_ref().is_some_and(|faces| {
+                WEIGHT_NAMES.iter().any(|&(suffix, _)| !suffix.is_empty() && faces.contains(&format!("{family} {suffix}")))
+            });
+            let platform = if alone { crate::var_instance::platform_weight(&face, c.font_weight) } else { None };
+            let face = platform.unwrap_or_else(|| {
+                let (bold, lean) = (style.1 && c.font_weight >= 600 && weight < 600, style.2 && italic && !slanted);
+                crate::var_instance::synthetic_face(&family, &face, bold, lean).unwrap_or(face)
+            });
+            (face, rule)
+        });
+        // (While a font is to come, each element that asks for it is noted: `site::font_there`.)
+        if late {
+            return found;
         }
-        // One variable file holds every weight of macOS's system font: the face named is its regular one. (A family with
-        // faces of its own for its weights has them matched above.)
-        let alone = !self.options.font_faces.as_ref().is_some_and(|faces| {
-            WEIGHT_NAMES.iter().any(|&(suffix, _)| !suffix.is_empty() && faces.contains(&format!("{family} {suffix}")))
-        });
-        let platform = if alone { crate::var_instance::platform_weight(&face, c.font_weight) } else { None };
-        let face = platform.unwrap_or_else(|| {
-            let (bold, lean) = (style.1 && c.font_weight >= 600 && weight < 600, style.2 && italic && !slanted);
-            crate::var_instance::synthetic_face(&family, &face, bold, lean).unwrap_or(face)
-        });
         let mut memo = self.face_memo.borrow_mut();
         if memo.0 != known {
             *memo = (known, HashMap::new());
         }
-        memo.1.entry(c.font_family.to_string()).or_default().push((c.lang.as_deref().map(str::to_string), c.font_weight, style, face.clone()));
-        face
+        memo.1.entry(c.font_family.to_string()).or_default().push((c.lang.as_deref().map(str::to_string), c.font_weight, style, found.clone()));
+        found
     }
 
     /// The range of weights an @font-face rule of `family` declares that holds the weight asked, else the one matched. A rule
@@ -1445,11 +1607,36 @@ impl Compilation {
         order.first().copied().unwrap_or(0)
     }
 
-    /// Whether a family the host is told of draws `c`'s text: not one of the page's own whose font for it no source gives,
-    /// which a browser passes over for the list's next.
-    fn family_draws(&self, family: &str, c: &Computed) -> bool {
-        !self.cascade.font_faces.iter().any(|r| r.family == family)
-            || crate::site::face_reads(&self.matched_face(family, c.font_weight, c.font_style != "normal").0)
+    /// How a family the host is told of draws `c`'s text: None for one of the page's own whose font for it no source gives,
+    /// which a browser passes over for the list's next; Some(false) for one whose rules' ranges leave out the space: its
+    /// characters are drawn in it, but it is never the list's first font, whose metrics lines take (CSS Fonts 4 §5.2;
+    /// Blink's `FontFallbackList::DeterminePrimarySimpleFontData`).
+    fn family_draws(&self, family: &str, c: &Computed) -> Option<bool> {
+        if !self.cascade.font_faces.iter().any(|r| r.family == family) {
+            return Some(true);
+        }
+        let face = self.matched_face(family, c.font_weight, c.font_style != "normal").0;
+        let spaced = || crate::site::face_segments(&face).is_none_or(|all| all.iter().any(|s| crate::cascade::range_covers(&s.ranges, 0x20)));
+        crate::site::face_reads(&face).then(spaced)
+    }
+
+    /// The families without the space (`family_draws`) that come in a text's list before the one it is set in.
+    fn spaceless_families(&self, c: &Computed) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(installed) = self.options.installed_families.as_ref().filter(|_| self.spaceless.get()) else { return out };
+        let script = crate::fallback::script_of(c.lang.as_deref());
+        for listed in c.font_family.split(',') {
+            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
+            if self.generic_family(&name, script).is_some() {
+                break;
+            }
+            match installed.contains(&name).then(|| self.family_draws(&name, c)).flatten() {
+                Some(true) => break,
+                Some(false) => out.push(name),
+                None => {}
+            }
+        }
+        out
     }
 
     /// A generic family's font for a script (`fallback::generic`); on a page compiled for macOS (`Platform::platforms`
@@ -1482,11 +1669,21 @@ impl Compilation {
             if let Some(g) = generic {
                 return g.to_string();
             }
-            if installed.contains(&name) && self.family_draws(&name, c) {
-                return name;
+            match installed.contains(&name).then(|| self.family_draws(&name, c)).flatten() {
+                Some(true) => return name,
+                Some(false) => self.spaceless.set(true),
+                None => {}
             }
         }
         crate::fallback::standard(script).to_string()
+    }
+
+    /// The families, in lower case, a text of this style may be drawn in: the one it is set in, then its fallback's.
+    pub(super) fn families_of(&self, c: &Computed) -> Vec<String> {
+        let mut all = self.font_group(c).0;
+        all.push(self.family_of(c));
+        all.extend(self.spaceless_families(c));
+        all
     }
 
     /// The font group a text's fallback goes through after its face (Blink's FontFallbackList, then its standard font):
@@ -1531,7 +1728,39 @@ impl Compilation {
     /// character is drawn in the first of its rules (the last declared first) whose range holds it and whose file has
     /// it; the characters none of them has go on to the font group and the system's fallback, as a face's own.
     pub(crate) fn fallback_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
+        let before: Vec<_> = self.spaceless_families(c).iter().filter_map(|f| crate::site::face_segments(&self.fallback_face(f, c)?)).collect();
+        if before.is_empty() {
+            return self.face_runs(text, face, c);
+        }
+        // The characters of the families passed over for the first font are drawn in them; the text between, as it is.
+        let mut parts: Vec<(String, Option<String>)> = Vec::new();
+        let mut from = 0;
+        let between = |parts: &mut Vec<_>, text: &str| {
+            if !text.is_empty() {
+                parts.extend(self.face_runs(text, face, c).unwrap_or_else(|| vec![(text.to_string(), None)]));
+            }
+        };
+        for (at, ch) in text.char_indices() {
+            let code = ch as u32;
+            let drawn_in = before.iter().flat_map(|all| all.iter()).find(|s| crate::cascade::range_covers(&s.ranges, code) && s.font().is_some_and(|f| f.has(code)));
+            let Some(segment) = drawn_in else { continue };
+            between(&mut parts, &text[from..at]);
+            match parts.last_mut() {
+                Some(last) if from == at && last.1.as_deref() == Some(segment.face.as_str()) => last.0.push(ch),
+                _ => parts.push((ch.to_string(), Some(segment.face.clone()))),
+            }
+            from = at + ch.len_utf8();
+        }
+        between(&mut parts, &text[from..]);
+        parts.iter().any(|p| p.1.is_some()).then_some(parts)
+    }
+
+    /// The runs of a text (`fallback_runs`) from the family its face is of.
+    fn face_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
         let Some(segments) = crate::site::face_segments(face) else { return self.engine_runs(text, face, c) };
+        // (What no rule's range holds is the next family's, though the file of the face's own rule may have it.)
+        let next = std::cell::OnceCell::new();
+        let next_family = || next.get_or_init(|| self.font_group(c).0.iter().find_map(|family| self.fallback_face(family, c))).as_deref();
         let mut runs: Vec<(String, Option<String>)> = Vec::new();
         for ch in text.chars() {
             let code = ch as u32;
@@ -1539,6 +1768,10 @@ impl Compilation {
                 .iter()
                 .find(|s| crate::cascade::range_covers(&s.ranges, code) && s.font().is_some_and(|f| f.has(code)))
                 .map(|s| s.face.as_str())
+                .or_else(|| {
+                    let named = segments.iter().any(|s| crate::cascade::range_covers(&s.ranges, code));
+                    if named || !crate::site::site_face_has(face, code).unwrap_or(false) { None } else { next_family() }
+                })
                 .filter(|name| *name != face);
             match runs.last_mut() {
                 Some(last) if last.1.as_deref() == drawn_in => last.0.push(ch),
@@ -1569,16 +1802,31 @@ impl Compilation {
         // font, a subset without Latin) is asked about, as a face of the platform is about the rest.
         let site_font = crate::site::site_face_font(face);
         let site_face = site_font.is_some();
+        if text.contains(' ')
+            && site_font.as_ref().is_some_and(|font| !font.has(0x20))
+            && let Some(parts) = self.spaced_runs(text, face, c)
+        {
+            return Some(parts);
+        }
         if let Some(font) = &site_font
             && text.chars().all(|ch| ch.is_whitespace() || font.has(ch as u32))
         {
             return None;
         }
-        let fallback = self.options.font_fallback.as_ref()?;
-        if !site_face && text.chars().all(|ch| (' '..='~').contains(&ch)) {
+        // (A text whose characters were each found in the face already is not asked about again: an accent or a curly
+        // quote sent every other text of a French page to CoreText, 4 % of the page's compilation.)
+        let printable = |ch: char| (' '..='~').contains(&ch);
+        if !site_face
+            && (text.chars().all(printable)
+                || self.own_characters.borrow().get(face).is_some_and(|own| text.chars().all(|ch| printable(ch) || own.contains(&ch))))
+        {
             return None;
         }
         let (rest, first, monospace) = self.font_group(c);
+        if let Some(parts) = self.listed_runs(text, face, &rest, c) {
+            return Some(parts);
+        }
+        let fallback = self.options.font_fallback.as_ref()?;
         let request = crate::fallback::FallbackRequest {
             // (A space its face lacks is set with the face's own space glyph, `TrueType::missing_space`: asked as one.)
             text: text.replace(['\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200A}', '\u{202F}', '\u{205F}'], " "),
@@ -1592,6 +1840,10 @@ impl Compilation {
         };
         let runs = fallback(&request);
         if runs.is_empty() || runs.iter().all(|r| r.family.is_none()) {
+            if !site_face && crate::site::face_file(face).is_some() {
+                let mut own = self.own_characters.borrow_mut();
+                own.entry(face.to_string()).or_default().extend(text.chars().filter(|&ch| !printable(ch) && asked_alone(ch)));
+            }
             return None;
         }
         let units: Vec<u16> = text.encode_utf16().collect();
@@ -1616,19 +1868,84 @@ impl Compilation {
         if parts.len() > 1 || parts[0].1.is_some() { Some(parts) } else { None }
     }
 
+    /// The runs of a text whose face, a font of the page's own, has no space: its spaces are drawn in the first font after
+    /// it that has one, as Chromium draws what a font lacks (WPT css-fonts `font-variation-settings-descriptor-01`); they
+    /// had no width, the words run together. None without such a font.
+    fn spaced_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
+        let has_space = |face: &String| crate::site::face_font(face).is_some_and(|font| font.has(0x20));
+        let spaced = self.font_group(c).0.iter().find_map(|family| self.fallback_face(family, c).filter(has_space))?;
+        let mut parts: Vec<(String, Option<String>)> = Vec::new();
+        for piece in text.split_inclusive(' ') {
+            let word = piece.trim_end_matches(' ');
+            if !word.is_empty() {
+                match self.engine_runs(word, face, c) {
+                    Some(runs) => parts.extend(runs),
+                    None => parts.push((word.to_string(), None)),
+                }
+            }
+            if word.len() < piece.len() {
+                match parts.last_mut() {
+                    Some(last) if last.1.as_ref() == Some(&spaced) => last.0.push(' '),
+                    _ => parts.push((" ".to_string(), Some(spaced.clone()))),
+                }
+            }
+        }
+        Some(parts)
+    }
+
+    /// The runs of a text whose face lacks characters that a font of the page's own has, one of the families listed after
+    /// it (`rest`): the platform's fallback knows none of these. None when no such font draws any of them.
+    fn listed_runs(&self, text: &str, face: &str, rest: &[String], c: &Computed) -> Option<Vec<(String, Option<String>)>> {
+        if !crate::site::has_site_faces() {
+            return None;
+        }
+        let listed: Vec<ListedFont> = rest.iter().filter_map(|family| ListedFont::of(self.fallback_face(family, c)?)).collect();
+        if !listed.iter().any(|font| font.of_page) {
+            return None;
+        }
+        let own = crate::site::face_font(face)?;
+        let mut parts: Vec<(String, Option<String>)> = Vec::new();
+        let (mut at, mut found) = (0, false);
+        while let Some(first) = text[at..].chars().next() {
+            let cluster = &text[at..at + cluster_length(&text[at..])];
+            at += cluster.len();
+            let own_draws = first.is_whitespace() || first.is_control() || shown(cluster).all(|ch| own.has(ch));
+            // (What a font of the platform listed before draws is left to the platform's fallback, which knows that one.)
+            let drawn_in = if own_draws { None } else { listed.iter().find_map(|font| Some((font.of_page, font.face_for(cluster)?))) };
+            let drawn_in = drawn_in.filter(|(of_page, _)| *of_page).map(|(_, name)| name);
+            found |= drawn_in.is_some();
+            match parts.last_mut() {
+                Some(last) if last.1.as_deref() == drawn_in => last.0.push_str(cluster),
+                _ => parts.push((cluster.to_string(), drawn_in.map(str::to_string))),
+            }
+        }
+        if !found {
+            return None;
+        }
+        let asked = |part: (String, Option<String>)| match part.1 {
+            Some(_) => vec![part],
+            None => self.engine_runs(&part.0, face, c).unwrap_or_else(|| vec![part]),
+        };
+        Some(parts.into_iter().flat_map(asked).collect())
+    }
+
     /// The face a fallback family draws in: its face for the text's weight and style (`weighted_face`), else its
     /// regular face; None when the host has neither (the run stays in the text's face).
     fn fallback_face(&self, family: &str, c: &Computed) -> Option<String> {
         let name = super::lower_invariant(family);
         let weighted = self.weighted_face(&name, c.font_weight, c.font_style != "normal");
         let Some(faces) = &self.options.font_faces else { return Some(weighted) };
-        if faces.contains(&weighted) && crate::site::face_reads(&weighted) {
-            Some(weighted)
+        let face = if faces.contains(&weighted) && crate::site::face_reads(&weighted) {
+            weighted
         } else if faces.contains(&name) && crate::site::face_reads(&name) {
-            Some(name)
+            name
         } else {
-            None
+            return None;
+        };
+        if c.text_other.contains_key("font-size-adjust") {
+            return Some(self.size_adjusted(&face, c, &self.own_face_of(c)).unwrap_or(face));
         }
+        Some(face)
     }
 
     /// The width of a text at a size, each of its fallback runs in the face that draws it (`CompileOptions::text_width`).
@@ -1643,11 +1960,15 @@ impl Compilation {
     pub(crate) fn start_matched(&mut self) -> Option<MatchedCache> {
         static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let off = MATCHED_ON.with(|on| on.get()).map_or_else(|| *OFF.get_or_init(|| std::env::var("LF_MATCHED_CACHE").is_ok_and(|v| v.trim() == "0")), |on| !on);
+        self.cascade.keep_lists(true);
         std::mem::replace(&mut self.matched, (!off).then(MatchedCache::default))
     }
 
     /// A pass ends: its cache dropped, the one it was inside of back. LF_TRACE_MATCHED=1: its hits and misses on stderr.
     pub(crate) fn end_matched(&mut self, held: Option<MatchedCache>, what: &str) {
+        if held.is_none() {
+            self.cascade.keep_lists(false);
+        }
         if let Some(m) = std::mem::replace(&mut self.matched, held)
             && std::env::var_os("LF_TRACE_MATCHED").is_some()
         {
@@ -1666,12 +1987,14 @@ impl Compilation {
             .map(|lang| lang.trim().into()).or_else(|| parent.lang.clone());
         self.uses_viewport = false;
         self.reads_attributes = false;
-        self.current_element = Some(element);
+        if !self.sibling_readers.is_empty() {
+            self.sibling_readers.remove(&element);
+        }
+        (self.current_element, self.of_pseudo) = (Some(element), false);
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
         let (declarations, pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
-        check_pseudo_elements(&pseudo, sink);
-        let webkit_scrollbar = webkit_scrollbar_width(&pseudo, sink);
+        let webkit_scrollbar = pseudo.read_by_element.then(|| webkit_scrollbar_width(&pseudo, sink)).flatten();
         // HTML's presentational attributes: after the browser's style, under the page's.
         let hints = self.hints(element);
         let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
@@ -1717,8 +2040,10 @@ impl Compilation {
         let (sink, not_drawn) = (&mut own_sink, &mut own_not_drawn);
         let warnings_before = self.warnings.len();
         let substituted_before = super::apply::substituted();
-        let webkit_parts = self.webkit_scrollbar_parts(&pseudo, &c.custom.clone());
-        self.selection(&pseudo, &mut c);
+        let webkit_parts = pseudo.read_by_element.then(|| self.webkit_scrollbar_parts(&pseudo, &c.custom.clone())).flatten();
+        if pseudo.read_by_element {
+            self.selection(&pseudo, &mut c);
+        }
         self.pseudo_of.insert(element, pseudo);
         let author = declarations.iter().position(|d| !d.source.starts_with("the browser's defaults"));
         // (The rules' declarations shared, not copied: an element of VS Code's page took some 60 of them, each a property
@@ -1732,7 +2057,7 @@ impl Compilation {
             let at = ordered.iter().position(|d| d.important).unwrap_or(ordered.len());
             ordered.splice(at..at, animated.iter().cloned().map(Rc::new));
         }
-        let list = expand(ordered, sink, &mut self.warnings);
+        let list = self.expand_shared(ordered, sink);
         self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
         if let Some(declared) = self.content_declared.take() {
             c.content_image = self.element_image(&declared, &list, &c);
@@ -1779,6 +2104,12 @@ impl Compilation {
         if is_root_element || self.dom[element].tag == "html" {
             // (Out of the root's zoom: rem is the root's font size in each element's own, `resolve_units`.)
             self.root_font_size = c.font_size / c.zoom as f64;
+            self.root_text = Some(Rc::new(c.clone()));
+        }
+        if self.quirks && self.dom[element].tag == "body" {
+            let color = Some((c.color, c.color_canvas_text));
+            self.body_recoloured |= self.body_color_taken && self.body_color != color;
+            self.body_color = color;
         }
         // A query container: its size as far as its style gives it (`query_box`), for the container queries and units
         // of what it holds. Read from the viewport: compiled again as it changes, never kept in the cache. So is what a
@@ -1789,14 +2120,20 @@ impl Compilation {
         if c.container_type != 0 || (self.cascade.has_container_queries() && self.under_container(element)) {
             self.uses_viewport = true;
         }
+        let was_container = self.cascade.containers.contains_key(&element);
         if c.container_type != 0 {
             let (width, height) = self.query_box(element, &c);
-            self.cascade.containers.insert(
-                element,
-                crate::cascade::ContainerBox { kind: c.container_type, names: c.container_names.clone(), width, height, font_size: c.font_size },
-            );
-        } else {
-            self.cascade.containers.remove(&element);
+            let now = crate::cascade::ContainerBox { kind: c.container_type, names: c.container_names.clone(), width, height, font_size: c.font_size };
+            self.container_computed(element, Some(now));
+        } else if !self.cascade.containers.is_empty() {
+            self.container_computed(element, None);
+        }
+        // (Its pseudo-elements' rules were matched before its size was known.)
+        if (was_container || c.container_type != 0) && self.cascade.asks_own_container() {
+            self.cascade.forget_matched(element);
+            let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
+            let (_, pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
+            self.pseudo_of.insert(element, pseudo);
         }
         if self.uses_viewport && self.options.states {
             self.viewport_elements.insert(element);
@@ -1853,7 +2190,8 @@ impl Compilation {
     /// layout: a width in pixels, or a percentage of its containing block's (its parent's content box, from the
     /// viewport down, including grid tracks when their sizes are known), or auto
     /// (the width less margins, borders and padding), within min-width and max-width. Its height: a size
-    /// container's auto height is 0 (size containment); otherwise as its style gives it, NaN where unknown.
+    /// container's auto height is 0 (size containment); otherwise as its style gives it, NaN where unknown. A container
+    /// a layout found of another size has that one (`container_size`), and what it holds is sized from there.
     pub(crate) fn query_box(&self, element: ElementId, c: &Computed) -> (f64, f64) {
         let mut chain = Vec::new();
         let mut e = self.dom[element].parent;
@@ -1862,25 +2200,25 @@ impl Compilation {
                 break;
             }
             if let Some(pc) = self.computed.get(&p) {
-                chain.push(Rc::clone(pc));
+                chain.push((p, Rc::clone(pc)));
             }
             e = self.dom[p].parent;
         }
         let (mut w, mut h) = (self.viewport_width, self.viewport_height);
-        for (i, pc) in chain.iter().enumerate().rev() {
-            (w, h) = content_box(pc, w, h, pc.container_type == 2);
-            let child = if i == 0 { c } else { &chain[i - 1] };
+        for (i, (p, pc)) in chain.iter().enumerate().rev() {
+            (w, h) = self.container_size(*p, content_box(pc, w, h, pc.container_type == 2));
+            let child = if i == 0 { c } else { &chain[i - 1].1 };
             if let Some(area) = super::grid::query_area_width(pc, child, w) {
                 w = area;
             }
         }
-        content_box(c, w, h, c.container_type == 2)
+        self.container_size(element, content_box(c, w, h, c.container_type == 2))
     }
 
     /// The size the container query units of the element being computed are of (CSS Conditional 5 §3): its nearest
-    /// container's (a size one where `height` is asked), else the small viewport's.
+    /// container's (a size one where `height` is asked), the element for a pseudo-element of it, else the small viewport's.
     pub(crate) fn query_size(&self, height: bool) -> (f64, f64) {
-        let mut e = self.current_element.and_then(|e| self.dom[e].parent);
+        let mut e = self.current_element.and_then(|e| if self.of_pseudo { Some(e) } else { self.dom[e].parent });
         while let Some(p) = e {
             if let Some(b) = self.cascade.containers.get(&p)
                 && (!height || b.kind == 2)
@@ -1894,7 +2232,7 @@ impl Compilation {
 
     /// The colours `::selection` gives the element's selected text. An element with such a rule has no background of the
     /// system's: none given, or `transparent`, is none (white with no alpha here, 0 being the system's).
-    fn selection(&self, pseudo: &[(String, Cascaded)], c: &mut Computed) {
+    fn selection(&self, pseudo: &[(Atom, Cascaded)], c: &mut Computed) {
         for (name, cascaded) in pseudo {
             if name != "selection" {
                 continue;
@@ -1920,7 +2258,7 @@ impl Compilation {
     }
 
     /// The look `::-webkit-scrollbar-thumb` and `::-webkit-scrollbar-track` give the element's scrollbars.
-    fn webkit_scrollbar_parts(&self, pseudo: &[(String, Cascaded)], custom: &Rc<CustomProperties>) -> Option<CompiledScrollbar> {
+    fn webkit_scrollbar_parts(&self, pseudo: &[(Atom, Cascaded)], custom: &Rc<CustomProperties>) -> Option<CompiledScrollbar> {
         let (mut thumb, mut hover, mut active, mut track) = (None, None, None, None);
         let (mut radius, mut border, mut padding) = (0.0, 0.0, 0.0);
         let mut clip = "border-box".to_string();
@@ -1982,8 +2320,63 @@ impl Compilation {
     }
 }
 
+/// A face of a text's font group after its own (`Compilation::listed_runs`): its font, or its unicode-range subsets.
+struct ListedFont {
+    face: String,
+    /// From an @font-face rule.
+    of_page: bool,
+    font: Option<std::sync::Arc<crate::truetype::TrueType>>,
+    subsets: Option<std::sync::Arc<Vec<crate::site::FaceSegment>>>,
+}
+
+impl ListedFont {
+    /// None for a face without a font.
+    fn of(face: String) -> Option<ListedFont> {
+        let subsets = crate::site::face_segments(&face);
+        let font = if subsets.is_some() { None } else { Some(crate::site::face_font(&face)?) };
+        Some(ListedFont { of_page: subsets.is_some() || crate::site::site_face_file(&face).is_some(), face, font, subsets })
+    }
+
+    /// The face that draws the whole of a cluster.
+    fn face_for(&self, cluster: &str) -> Option<&str> {
+        let draws = |font: &crate::truetype::TrueType| shown(cluster).all(|ch| font.has(ch));
+        if let Some(font) = &self.font {
+            return draws(font).then_some(self.face.as_str());
+        }
+        let holds = |s: &crate::site::FaceSegment| shown(cluster).all(|ch| crate::cascade::range_covers(&s.ranges, ch));
+        self.subsets.iter().flat_map(|all| all.iter()).find(|s| holds(s) && s.font().is_some_and(|font| draws(font))).map(|s| s.face.as_str())
+    }
+}
+
+/// The characters of a cluster a font has to have.
+fn shown(cluster: &str) -> impl Iterator<Item = u32> + '_ {
+    cluster.chars().map(|ch| ch as u32).filter(|&ch| !crate::truetype::default_ignorable(ch))
+}
+
+/// How many bytes the first character of a text takes with the marks, the joiners and the variation selectors on it: one
+/// font draws them all.
+fn cluster_length(text: &str) -> usize {
+    const JOINER: char = '\u{200D}';
+    let mut before = JOINER;
+    for (at, ch) in text.char_indices() {
+        let joined = crate::unicode_classes::is_combining_mark(ch)
+            || matches!(ch, JOINER | '\u{200C}' | '\u{FE00}'..='\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0100}'..='\u{E01EF}');
+        if before != JOINER && !joined {
+            return at;
+        }
+        before = ch;
+    }
+    text.len()
+}
+
+/// Whether the fallback judges a character by itself, whatever is beside it: a Latin letter or sign, a quote, a dash, a
+/// currency. (No mark, joiner or variation selector, nor a script's letters: what they join goes to one font.)
+fn asked_alone(ch: char) -> bool {
+    matches!(ch, '\u{A0}'..='\u{24F}' | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205E}' | '\u{20A0}'..='\u{20BF}' | '\u{2100}'..='\u{214F}')
+}
+
 /// The width `::-webkit-scrollbar` gives the element's scrollbars, 0 for `display: none`; None when no rule sets it.
-fn webkit_scrollbar_width(pseudo: &[(String, Cascaded)], sink: &mut HashSet<String>) -> Option<f64> {
+fn webkit_scrollbar_width(pseudo: &[(Atom, Cascaded)], sink: &mut HashSet<String>) -> Option<f64> {
     let (mut width, mut height) = (None, None);
     let mut hidden = false;
     for (name, cascaded) in pseudo {
@@ -2029,16 +2422,6 @@ pub(crate) fn layered_position(c: &mut Computed) {
     }
     if c.display == "contents" {
         c.display = "block".into();
-    }
-}
-
-/// What of the pseudo-elements' styles is not compiled.
-fn check_pseudo_elements(pseudo: &[(String, Cascaded)], sink: &mut HashSet<String>) {
-    for (name, cascaded) in pseudo {
-        let d = &cascaded.declaration;
-        if name == "first-line" && !super::IGNORED.contains(&d.property.as_str()) {
-            sink.insert(format!("::{name} styles"));
-        }
     }
 }
 
@@ -2088,14 +2471,16 @@ pub(crate) fn font_longhands(d: &Declaration, text: &str, sink: &mut HashSet<Str
     let family = m.family.trim();
     let family = text.trim_end().get(text.trim_end().len().saturating_sub(family.len())..).filter(|t| super::lower_invariant(t) == family).unwrap_or(family);
     let (mut style, mut weight) = ("normal".to_string(), "normal".to_string());
+    let mut small_caps = false;
     for word in m.pre.split(' ').filter(|w| !w.is_empty()) {
         if word == "italic" || word == "oblique" {
             style = word.to_string();
         } else if matches!(word, "bold" | "bolder" | "lighter") || crate::number::parse_int(word).is_some() {
             weight = word.to_string();
         }
+        small_caps |= word == "small-caps";
     }
-    Some(vec![
+    let mut longhands = vec![
         with("font-style", &style),
         with("font-weight", &weight),
         with("font-size", m.size),
@@ -2103,19 +2488,25 @@ pub(crate) fn font_longhands(d: &Declaration, text: &str, sink: &mut HashSet<Str
         with("font-family", family),
         with("font-kerning", "auto"),
         with(FONT_RESET, "initial"),
-    ])
+    ];
+    if small_caps {
+        longhands.push(with("font-variant-caps", "small-caps"));
+    }
+    Some(longhands)
 }
 
 /// What the font shorthand puts back to its initial value besides (CSS Fonts 4 §2.8), in one declaration of no page's:
 /// which of the font's glyphs and axes a text asks for.
 pub(crate) const FONT_RESET: &str = "-lily-font-reset";
-pub(crate) const FONT_RESET_PROPERTIES: [&str; 6] = [
+pub(crate) const FONT_RESET_PROPERTIES: [&str; 8] = [
+    "font-size-adjust",
     "font-feature-settings",
     "font-variation-settings",
     "font-optical-sizing",
     "font-variant-numeric",
     "font-variant-ligatures",
     "font-variant-alternates",
+    "font-variant-caps",
 ];
 
 /// border-inline is border-left and border-right; border-block-width: 1px 3px the top's 1px and the bottom's 3px.
@@ -2160,23 +2551,131 @@ impl Compilation {
         (alone.is_empty() || alone.starts_with('/')).then(|| super::paint::url(&value[..end], &mut HashSet::new()))?
     }
 
+    /// The orientation the page leaves out of the picture at an address (`image-orientation: none`); 1 for none. (Only a
+    /// file's or a data: URL's: one the host fetched is shown turned.)
+    fn orientation_left_out(&self, address: &str, c: &Computed) -> u8 {
+        let none = self.options.site.is_some() && c.text_other.get("image-orientation").is_some_and(|o| o == "none");
+        if none { crate::site::image_orientation(address) } else { 1 }
+    }
+
+    /// Whether the picture at `source` has the sides its file gives them, the other way round from what `image_size` tells.
+    fn unturned(&self, source: &str, c: &Computed) -> bool {
+        // (Asked for every picture: the address is found only where the page has the property.)
+        c.text_other.contains_key("image-orientation")
+            && self.options.resolve_image.as_ref().and_then(|r| r(source)).is_some_and(|a| (5..=8).contains(&self.orientation_left_out(&a, c)))
+    }
+
+    /// The address an element's picture is drawn from: marked where its orientation is left out.
+    pub(super) fn drawn_from(&self, address: String, c: &Computed) -> String {
+        if self.orientation_left_out(&address, c) == 1 { address } else { address + crate::site::AS_IN_FILE }
+    }
+
+    /// The size of an SVG image that says one of its sides or none (`image_size` has none for it): the default object size's
+    /// for what it does not say (CSS Images 3 §5.3). None for another kind of file.
+    fn unsized_svg(&self, source: &str) -> Option<(f64, f64)> {
+        let address = self.options.site.as_ref().and(self.options.resolve_image.as_ref()).and_then(|r| r(source))?;
+        let sides = crate::site::svg_sides(&address)?;
+        if sides.stretched {
+            return Some(DEFAULT_OBJECT_SIZE);
+        }
+        Some((sides.width.unwrap_or(DEFAULT_OBJECT_SIZE.0), sides.height.unwrap_or(DEFAULT_OBJECT_SIZE.1)))
+    }
+
+    /// The view box's ratio of an SVG image that gives neither of its sides; None for any other file.
+    fn view_box_alone(&self, source: &str) -> Option<f64> {
+        let address = self.options.site.as_ref().and(self.options.resolve_image.as_ref()).and_then(|r| r(source))?;
+        let sides = crate::site::svg_sides(&address)?;
+        sides.ratio.filter(|_| sides.width.is_none() && sides.height.is_none() && !sides.stretched)
+    }
+
     /// The size `content` shows the picture at `source` at: its file's at its density, in the zoom of `c`; none where it
     /// does not load.
     pub(super) fn content_image_size(&self, source: &str, c: &Computed) -> (f64, f64) {
         let size = self.options.image_size.as_ref().and_then(|f| f(source)).filter(|&(w, h)| w > 0.0 && h > 0.0);
-        let scale = c.zoom as f64 / self.densities.get(source).copied().unwrap_or(1.0);
+        let scale = c.zoom as f64 / self.density_of(source);
+        let size = size.or_else(|| self.unsized_svg(source));
+        let size = size.map(|(w, h)| if self.unturned(source, c) { (h, w) } else { (w, h) });
         size.map_or((0.0, 0.0), |(w, h)| (w * scale, h * scale))
     }
 
     /// A replaced box of natural size `width` by `height` (the C# `Natural`): the core measures it by that size where
     /// the page leaves a side auto, and its natural ratio is its ratio unless the page gives one (below zero: of its
     /// content box, whatever its box-sizing); with a zero side, no ratio.
-    fn natural(&mut self, s: &mut UiStyle, width: f64, height: f64) {
+    pub(super) fn natural(&mut self, s: &mut UiStyle, width: f64, height: f64) {
         self.natural = Some((width, height));
-        if width > 0.0 && height > 0.0 && s.aspect_ratio <= 0.0 {
+        // (Size containment leaves it no natural ratio, CSS Containment 3 §3.1.)
+        if width > 0.0 && height > 0.0 && s.aspect_ratio <= 0.0 && !s.contain.has(UiContain::Size) {
             s.aspect_ratio = -(width / height);
         }
     }
+
+    /// The ratio an image's, a canvas's or a video's width and height attributes give it where it has no natural one: without
+    /// its file yet, or size-contained (`aspect-ratio: auto width / height`, HTML §15.4.3).
+    pub(super) fn hinted_ratio(&self, s: &mut UiStyle, element: ElementId, c: &Computed) {
+        let side = |name| self.pixels(self.dom[element].attr(name).map(str::trim).filter(|v| !v.ends_with('%')));
+        if s.aspect_ratio == 0.0
+            && !c.has(crate::computed::RATIO_GIVEN)
+            && let (Some(w), Some(h)) = (side("width"), side("height"))
+            && w > 0
+            && h > 0
+        {
+            s.aspect_ratio = -(w as f64 / h as f64);
+        }
+    }
+
+    /// An svg's natural size, its element's or its document's: the sides and the ratio (0 for none) it gives, each on its
+    /// own.
+    fn svg_natural(&mut self, s: &mut UiStyle, width: Option<f64>, height: Option<f64>, ratio: f64) {
+        let ratio = if s.contain.has(UiContain::Size) { 0.0 } else { ratio };
+        // (A size its content gives is as none: Chromium 152, WPT css-sizing `svg-intrinsic-size-003`, `-006`, where a ratio
+        // of `aspect-ratio` counts as a view box's too.)
+        let content = |side: UiLength| [UiLength::Auto, UiLength::MaxContent, UiLength::MinContent, UiLength::FitContent].iter().any(|kind| kind.unit == side.unit);
+        if ratio.max(s.aspect_ratio) > 0.0 && width.is_none() && height.is_none() && content(s.width) && content(s.height) {
+            // A ratio and no size at all (a view box alone): Chromium stretches it across its containing block (CSS 2
+            // §10.3.2's suggestion), its height by the ratio, and its min- and max-content contributions are nothing
+            // (0 by 0 in an inline-block, a float or a table cell; flex items share the line). The C# host's d3979b61.
+            if s.aspect_ratio <= 0.0 {
+                s.aspect_ratio = -ratio;
+            }
+            s.width = UiLength::Stretch;
+            self.natural = Some((0.0, 0.0));
+        } else if ratio > 0.0 {
+            if s.aspect_ratio <= 0.0 {
+                s.aspect_ratio = -ratio;
+            }
+            let across = width.unwrap_or_else(|| height.map_or(DEFAULT_OBJECT_SIZE.0, |h| h * ratio));
+            self.natural = Some((across, height.unwrap_or(across / ratio)));
+        } else {
+            self.natural = Some((width.unwrap_or(DEFAULT_OBJECT_SIZE.0), height.unwrap_or(DEFAULT_OBJECT_SIZE.1)));
+        }
+    }
+}
+
+/// The default object size (CSS Images 3 §5.1): what a replaced element without a natural side takes for it.
+pub(super) const DEFAULT_OBJECT_SIZE: (f64, f64) = (300.0, 150.0);
+
+/// An image's natural size, and whether its two sides are its ratio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Natural {
+    pub width: f64,
+    pub height: f64,
+    pub ratio: bool,
+    /// An SVG image of a view box alone, neither side given: that box's ratio (0 for any other), by which it is as wide
+    /// as its container lets it (`svg_natural`), not of the default object size.
+    pub stretched: f64,
+}
+
+/// The part of a picture of that size its `object-view-box` shows, [x, y, width, height] (CSS Images 4 §4.3): all of it
+/// where there is none, or an empty one.
+pub(super) fn shown_part(c: &Computed, width: f64, height: f64) -> [f64; 4] {
+    if let Some(v) = c.object_view_box.as_deref() {
+        let (top, right, bottom, left) = (v.values[0].of(height), v.values[1].of(width), v.values[2].of(height), v.values[3].of(width));
+        let (w, h) = (width - left - right, height - top - bottom);
+        if w > 0.0 && h > 0.0 {
+            return [left, top, w, h];
+        }
+    }
+    [0.0, 0.0, width, height]
 }
 
 /// A view box's width over its height; 0 when there is none or it is degenerate.
@@ -2441,50 +2940,38 @@ fn srcset_candidates(srcset: &str) -> Vec<(String, char, f64)> {
     result
 }
 
-/// A declaration as the matched-properties cache knows it: a rule's by its identity (the sheet's own, kept alive by the
-/// key, so no other can take its place while the key lives), a style attribute's (parsed again at each cascade) by
-/// what it says.
+/// A style attribute's declaration as the matched-properties cache knows it: by what it says (it is parsed again at each
+/// cascade, unless the attribute was met before).
 #[derive(Debug)]
 enum KeyDeclaration {
-    Rule(Rc<Declaration>),
-    Own(Declaration),
+    Own(Rc<Declaration>),
     PixelTop,
 }
 
 impl PartialEq for KeyDeclaration {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (KeyDeclaration::Rule(a), KeyDeclaration::Rule(b)) => Rc::ptr_eq(a, b),
-            (KeyDeclaration::Own(a), KeyDeclaration::Own(b)) => a == b,
+            (KeyDeclaration::Own(a), KeyDeclaration::Own(b)) => Rc::ptr_eq(a, b) || a == b,
             (KeyDeclaration::PixelTop, KeyDeclaration::PixelTop) => true,
             _ => false,
         }
     }
 }
 
-/// What an element's values are computed from besides its parent's (`Compilation::compute`): the cascade's
-/// declarations in order, its pseudo-elements' (`::selection`, the scrollbars'), HTML's presentational hints, its
-/// `lang`, and the root's font size and the viewport (rem and viewport units).
+/// What an element's values are computed from besides its parent's (`Compilation::compute`): the style sheets'
+/// declarations in order (each by its identity: the sheet's own, kept alive by the key, so no other can take its place
+/// while the key lives) and its style attribute's, whose places follow from both; its pseudo-elements' (`::selection`,
+/// the scrollbars'), HTML's presentational hints, its `lang`, and the root's font size and the viewport (rem and
+/// viewport units).
 #[derive(Debug, PartialEq)]
 pub(crate) struct MatchedKey {
     hash: u64,
-    declarations: Vec<KeyDeclaration>,
-    pseudo: PseudoKey,
+    sheets: Rc<Sheets>,
+    inline: Vec<KeyDeclaration>,
+    pseudo: OfPseudo,
     hints: Vec<Declaration>,
     lang: Option<crate::atom::Atom>,
     globals: [u64; 3],
-}
-
-/// The declarations of an element's pseudo-elements, as a key's: the same names and the same rules' declarations.
-#[derive(Debug)]
-struct PseudoKey(crate::cascade::OfPseudo);
-
-impl PartialEq for PseudoKey {
-    fn eq(&self, other: &PseudoKey) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-            || self.0.len() == other.0.len()
-                && self.0.iter().zip(other.0.iter()).all(|(a, b)| Rc::ptr_eq(&a.1.declaration, &b.1.declaration) && a.0 == b.0)
-    }
 }
 
 /// FxHash's step (rustc's hasher): a cheap hash of words.
@@ -2510,51 +2997,41 @@ impl std::hash::Hasher for Fx {
     }
 }
 
-fn key_declaration(c: &Cascaded, h: &mut Fx) -> KeyDeclaration {
-    use std::hash::Hash;
-    if &*c.source == "style attribute" {
-        c.declaration.property.hash(h);
-        c.declaration.value.hash(h);
-        c.declaration.important.hash(h);
-        KeyDeclaration::Own((*c.declaration).clone())
-    } else {
-        (Rc::as_ptr(&c.declaration) as usize).hash(h);
-        KeyDeclaration::Rule(c.declaration.clone())
-    }
-}
-
 impl MatchedKey {
-    pub(crate) fn new(declarations: &[Cascaded], pseudo: &crate::cascade::OfPseudo, hints: &[Declaration], lang: &Option<crate::atom::Atom>, globals: [u64; 3]) -> (MatchedKey, Option<f64>) {
+    pub(crate) fn new(own: &Own, pseudo: &OfPseudo, hints: &[Declaration], lang: &Option<Atom>, globals: [u64; 3]) -> (MatchedKey, Option<f64>) {
         use std::hash::{Hash, Hasher};
         let mut h = Fx::default();
+        h.write_u64(own.sheets.hash);
         // Virtual lists position otherwise identical rows with a final inline
         // top. A literal pixel offset can be restored after the cache lookup.
         // Other units, logical insets and later overrides keep their full key.
         let mut top = None;
-        let last = declarations.len();
-        let declarations: Vec<KeyDeclaration> = declarations.iter().enumerate().map(|(i, d)| {
-            if i + 1 == last && &*d.source == "style attribute" && d.declaration.property == "top"
-                && let Some(pixels) = d.declaration.value.trim().strip_suffix("px")
+        let last = own.last().map(|d| Rc::as_ptr(&d.declaration));
+        let mut inline = Vec::with_capacity(own.inline.as_ref().map_or(0, |list| list.len()));
+        for d in own.inline.iter().flat_map(|list| list.iter()) {
+            if last == Some(Rc::as_ptr(d)) && d.property == "top"
+                && let Some(pixels) = d.value.trim().strip_suffix("px")
                 && let Ok(value) = pixels.parse::<i32>()
             {
                 top = Some(f64::from(value));
                 0xFEu8.hash(&mut h);
-                KeyDeclaration::PixelTop
-            } else {
-                key_declaration(d, &mut h)
+                inline.push(KeyDeclaration::PixelTop);
+                continue;
             }
-        }).collect();
-        0xFFu8.hash(&mut h);
-        for (_, d) in pseudo.iter() {
-            (Rc::as_ptr(&d.declaration) as usize).hash(&mut h);
+            d.property.hash(&mut h);
+            d.value.hash(&mut h);
+            d.important.hash(&mut h);
+            inline.push(KeyDeclaration::Own(d.clone()));
         }
+        0xFFu8.hash(&mut h);
+        h.write_u64(pseudo.hash);
         for d in hints {
             d.property.hash(&mut h);
             d.value.hash(&mut h);
         }
         lang.hash(&mut h);
         globals.hash(&mut h);
-        (MatchedKey { hash: h.finish(), declarations, pseudo: PseudoKey(pseudo.clone()), hints: hints.to_vec(), lang: lang.clone(), globals }, top)
+        (MatchedKey { hash: h.finish(), sheets: own.sheets.clone(), inline, pseudo: pseudo.clone(), hints: hints.to_vec(), lang: lang.clone(), globals }, top)
     }
 
     fn same_parent(&self, a: &mut Computed, b: &Computed) -> bool {
@@ -2564,11 +3041,10 @@ impl MatchedKey {
         // A child can request its parent's position explicitly, including
         // through a shorthand or a custom property resolving to inherit.
         let inset = |d: &Declaration| matches!(d.property.as_str(), "top" | "all") || d.property.starts_with("inset");
-        if !self.pseudo.0.is_empty() || self.hints.iter().any(inset) || self.declarations.iter().any(|d| match d {
-            KeyDeclaration::Rule(d) => inset(d),
+        if !self.pseudo.is_empty() || self.hints.iter().any(inset) || self.inline.iter().any(|d| match d {
             KeyDeclaration::Own(d) => inset(d),
             KeyDeclaration::PixelTop => false,
-        }) {
+        }) || *self.sheets.insets.get_or_init(|| self.sheets.iter().any(|d| inset(&d.declaration))) {
             return false;
         }
         // The cache owns this parent snapshot. Compare with the row offset
@@ -2583,12 +3059,7 @@ impl MatchedKey {
     /// untouched and to compute without reading them. In particular no font
     /// shorthand, generic family change, substitution, relative unit or calc().
     fn inherits_metrics(&self) -> bool {
-        self.pseudo.0.is_empty() && self.hints.is_empty() && self.declarations.iter().all(|entry| {
-            let d = match entry {
-                KeyDeclaration::Rule(d) => d.as_ref(),
-                KeyDeclaration::Own(d) => d,
-                KeyDeclaration::PixelTop => return true,
-            };
+        let plain = |d: &Declaration| {
             let v = d.value.trim();
             match d.property.as_str() {
                 "font-size" | "line-height" => v == "inherit",
@@ -2603,7 +3074,13 @@ impl MatchedKey {
                     .all(|n| n == "0" || n.strip_suffix("px").is_some_and(|px| px.parse::<i32>().is_ok())),
                 _ => false,
             }
-        })
+        };
+        self.pseudo.is_empty() && self.hints.is_empty()
+            && *self.sheets.plain.get_or_init(|| self.sheets.iter().all(|d| plain(&d.declaration)))
+            && self.inline.iter().all(|entry| match entry {
+                KeyDeclaration::Own(d) => plain(d),
+                KeyDeclaration::PixelTop => true,
+            })
     }
 
     /// Reuse a run of identical boxes under a new font size. Update the
@@ -2638,6 +3115,10 @@ impl MatchedKey {
 pub(crate) struct MatchedCache {
     /// By the key's hash: the key, the parent's values, the values computed, the bytes their computation substituted.
     entries: HashMap<u64, Vec<(MatchedKey, Computed, Rc<Computed>, usize)>>,
+    /// What each declaration applied says, by its address (`Compilation::facts_of`).
+    pub(super) facts: crate::fast::HashMap<usize, (Rc<Declaration>, Rc<super::facts::Facts>)>,
+    /// What each shorthand `expand` splits is split in, by its address (`Compilation::expand_shared`).
+    pub(super) split: crate::fast::HashMap<usize, (Rc<Declaration>, Rc<[Rc<Declaration>]>)>,
     pub(crate) hits: u32,
     pub(crate) misses: u32,
 }

@@ -34,6 +34,17 @@ fn text(page: &CompiledPage) -> String {
     page.tree.descendants_and_self(page.root.unwrap()).iter().filter_map(|&n| page.tree[n].text.clone()).collect()
 }
 
+/// WPT CSS2 `quotes-036`: the core takes no line break with children, and refused the page.
+#[test]
+fn a_line_break_generates_nothing() {
+    let p = page(
+        "* { quotes: '<' '>' '(' ')' } br::before, wbr::after, i::before { content: open-quote; counter-increment: n } i::after { content: counter(n) }",
+        "<p>a<br id=b>b<wbr>c<i>d</i></p>",
+    );
+    assert!(p.tree[node(&p, "b")].children.is_empty());
+    assert_eq!(text(&p).replace(['\n', '\u{200b}'], ""), "abc<d1");
+}
+
 #[test]
 fn an_attribute_is_substituted_in_any_property() {
     let of = |css: &str, attributes: &str| {
@@ -92,6 +103,41 @@ fn an_element_is_replaced_by_the_image_of_its_content() {
 fn an_invalid_content_leaves_the_one_before() {
     for wrong in ["counter()", "counters(a)", "counter(a b)", "'x' 5px", "foo"] {
         assert_eq!(text(&page(&format!("#a::before {{ content: 'k'; content: {wrong} }}"), "<div id=\"a\"></div>")), "k", "{wrong}");
+    }
+}
+
+/// A counter goes on after the element that made it only where their parent has none of its name (CSS Lists 3 §4.4.1;
+/// each as Chromium 152 shows it).
+#[test]
+fn a_counter_goes_on_where_the_parent_has_none() {
+    let css = ".r1 { counter-reset: c 1 } .r4 { counter-reset: c 4 } .r8 { counter-reset: c 8 } .i2 { counter-increment: c 2 } .cs { contain: style }
+        .b4::before { counter-reset: c 4; content: '' } .b4i::before { counter-reset: c 4; counter-increment: c 16; content: '' }
+        .a4::after { counter-reset: c 4; content: '' } .bi::before { counter-increment: c 4; content: '' } u::before { content: counters(c, '.') ' ' }";
+    for (body, shown) in [
+        ("<div class=r1><div><b class=r4></b><u></u></div></div>", "1 "),
+        ("<div class=r1></div><div><b class=r4></b><u></u></div>", "1 "),
+        ("<div class=r1></div><div class=b4><u></u></div>", "1 "),
+        ("<div class=r1></div><div><b class=r4><u></u></b></div>", "1.4 "),
+        ("<div class=r1></div><div><b class=r4></b><div><u></u></div></div>", "1 "),
+        ("<div class=i2></div><div><b class=r4></b><u></u></div>", "2 "),
+        ("<div class=b4><u></u></div>", "4 "),
+        ("<div class=r1><div class=b4><u></u></div></div>", "1 "),
+        ("<div class=r1><div class=b4i><u></u><u></u></div><u></u></div>", "1 1 1 "),
+        ("<div class=r1><div class=a4></div><u></u></div>", "1 "),
+        ("<div class=r1><div><b class='r4 i2'></b><u></u></div><u></u></div>", "1 1 "),
+        ("<div class=r1></div><div><b class=r4></b><b><b class=r8></b><u></u></b><u></u></div><u></u>", "1 1 1 "),
+        ("<div class=r1><div class='r4 b4i'><u></u></div></div>", "1.4 "),
+        ("<div class=r1><div class=r4><b class=r8></b><u></u></div><u></u></div>", "1.4 1 "),
+        ("<div class=r1><div class=r1></div><div class=r4></div><u></u></div>", "1 "),
+        ("<div class=r1></div><div class=cs><b class=r4></b><u></u></div><u></u>", "1.4 1 "),
+        ("<div class=r1><div class=cs><div class=i2></div><b class=r4></b><u></u></div><u></u></div>", "1.4 1 "),
+        ("<div class=bi><u></u></div><u></u>", "4 0 "),
+        ("<div class=r1><div class='b4 i2'><u></u></div><u></u></div>", "3 3 "),
+        ("<div><b class=r1></b></div><div><b class=r4></b></div><u></u>", "0 "),
+        ("<b class=r1></b><b class=r4></b><u></u>", "4 "),
+        ("<div class=r1><div class=r4><div class=r8><u></u></div><u></u></div><u></u></div>", "1.4.8 1.4 1 "),
+    ] {
+        assert_eq!(text(&page(css, &format!("<div>{body}</div>"))), shown, "{body}");
     }
 }
 

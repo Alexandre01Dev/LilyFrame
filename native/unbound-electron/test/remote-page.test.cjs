@@ -24,6 +24,7 @@ const INTERNAL = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'protocol.cjs
 const COOKIES = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'cookies.cjs'));
 const NETWORK = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'network.cjs'));
 const WINDOWS = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'windows.cjs'));
+const LOOPBACKS = JSON.stringify(path.join(__dirname, 'fixtures', 'loopbacks.cjs'));
 
 /**
  * `body` run in a main process of its own (no window is loaded, so no FrogLight starts), with `serve(handler)`. Its
@@ -328,7 +329,9 @@ test("a page's fetch of another origin is CORS's: refused without Access-Control
     });
     const page = 'http://localhost:1/app';
     const ses = session.defaultSession;
-    await ses.cookies.set({ url: api + '/', name: 'c', value: '1' });
+    await ses.cookies.set({ url: api + '/', name: 'c', value: '1', sameSite: 'no_restriction', secure: true });
+    // (One that says no SameSite is Lax: it does not go with another site's fetch, credentials or not.)
+    await ses.cookies.set({ url: api + '/', name: 'lax', value: '1' });
     const wc = { id: 4, session: ses, mainFrame: {}, getUserAgent: () => 'UA', _prefs: {} };
     const ctx = { webContents: wc, resourceType: 'xhr', initiator: page, fromPage: true };
     const closed = await internal.respond(api + '/closed', { context: ctx });
@@ -376,9 +379,10 @@ test("an img's no-cors request of another origin keeps its bytes for the decoder
     const { session } = require('electron');
     const internal = require(${INTERNAL});
     const { protocolFetch } = require(${WINDOWS});
-    const img = await serve((req, res) => { res.writeHead(200, { 'content-type': 'image/png' }); res.end('PNGBYTES'); });
+    const img = await serve((req, res) => { res.writeHead(200, { 'content-type': 'image/png', ...(req.url === '/secret.png' ? { 'cache-control': 'private, no-store' } : {}) }); res.end('PNGBYTES'); });
     const wc = { id: 5, session: session.defaultSession, mainFrame: {}, getUserAgent: () => 'UA', _prefs: {} };
     const ctx = { webContents: wc, resourceType: 'xhr', initiator: 'http://localhost:1/frame', fromPage: true };
+    const noStore = async (name, more) => JSON.parse(await protocolFetch({ url: img + name, mode: 'no-cors', ...more }, ctx)).noStore;
     const forImg = await internal.respond(img + '/a.png', { context: ctx, mode: 'no-cors', credentials: 'include', destination: 'image' });
     const forFetch = await internal.respond(img + '/a.png', { context: ctx, mode: 'no-cors' });
     const answer = (s) => { const j = JSON.parse(s); return j && [j.status, j.type, j.body64 === undefined ? null : Buffer.from(j.body64, 'base64').toString(), j.failed === true]; };
@@ -387,6 +391,7 @@ test("an img's no-cors request of another origin keeps its bytes for the decoder
       forFetch: [forFetch.status, forFetch.opaque, forFetch.bytes.length],
       imgAnswer: answer(await protocolFetch({ url: img + '/a.png', mode: 'no-cors', credentials: 'include', destination: 'image' }, ctx)),
       fetchAnswer: answer(await protocolFetch({ url: img + '/a.png', mode: 'no-cors' }, ctx)),
+      noStore: [await noStore('/a.png', { destination: 'image' }), await noStore('/secret.png', { destination: 'image' }), await noStore('/secret.png')].map(String),
       refusedImg: answer(await protocolFetch({ url: img + '/a.png', mode: 'cors', credentials: 'same-origin', destination: 'image' }, ctx)),
       refusedFetch: answer(await protocolFetch({ url: img + '/a.png', mode: 'cors' }, ctx)),
     };`);
@@ -395,6 +400,7 @@ test("an img's no-cors request of another origin keeps its bytes for the decoder
   assert.deepEqual(out.forFetch, [0, true, 0], "a page's no-cors fetch reads nothing of it");
   assert.deepEqual(out.imgAnswer, [0, 'opaque', 'PNGBYTES', false]);
   assert.deepEqual(out.fetchAnswer, [0, 'opaque', '', false]);
+  assert.deepEqual(out.noStore, ['undefined', 'true', 'undefined'], "an img's says no-store, its headers kept from the page; a page's fetch is told nothing");
   assert.deepEqual(out.refusedImg, [0, null, null, true], "CORS's refusal of an img: an answer that says so");
   assert.equal(out.refusedFetch, null, "CORS's refusal of a fetch: none (a TypeError)");
 });
@@ -433,7 +439,7 @@ test("a page from the web is kept where the spool mirrors its address, at the ad
     wc.on('did-redirect-navigation', (e, url) => redirects.push(url.replace(base, '')));
     const loaded = await internal.loadPage(base + '/', { webContents: wc }, { onRedirect: (to) => { redirects.push('hop ' + to.replace(base, '')); } });
     const missing = await internal.loadPage(base + '/missing', { webContents: wc });
-    const site = internal.spoolSite(loaded.url);
+    const site = internal.spoolSite(loaded.url, loaded.folder);
     wc._url = loaded.url;
     const answers = [];
     win._request({ t: 'cookie-set', url: loaded.url, cookie: 'fromPage=3; Path=/' }, (a) => answers.push(a));
@@ -458,20 +464,48 @@ test("a page from the web is kept where the spool mirrors its address, at the ad
   assert.deepEqual(out.prevented, ['/app/other'], "will-navigate is told the address, read against the page's");
 });
 
+test('two documents of one path, opened together, are each their own; one that is gone is kept no more', () => {
+  const out = probe(`
+    const fs = require('node:fs');
+    const { BrowserWindow } = require('electron');
+    const internal = require(${INTERNAL});
+    const base = await serve((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<p>' + req.url + '</p>'); });
+    const wc = new BrowserWindow({ show: false }).webContents;
+    const pages = await Promise.all(['one', 'two'].map((q) => internal.loadPage(base + '/search?q=' + q, { webContents: wc })));
+    const read = () => pages.map((p) => { try { return fs.readFileSync(p.file, 'utf8'); } catch { return null; } });
+    const both = read();
+    // (Each at its address: where it is in its own mirror.)
+    const places = pages.map((p) => p.file.slice(internal.spoolSite(p.url, p.folder).root.length));
+    wc._keepDocument(pages[0].folder);
+    wc._keepDocument(pages[1].folder);
+    await new Promise((ok) => setTimeout(ok, 200));
+    const second = read();
+    const other = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'unbound-not-a-document-'));
+    internal.dropDocument(other);
+    wc._keepDocument();
+    await new Promise((ok) => setTimeout(ok, 200));
+    const kept = fs.existsSync(other);
+    fs.rmdirSync(other);
+    return { both, places, second, none: read(), kept };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.both, ['<p>/search?q=one</p>', '<p>/search?q=two</p>']);
+  assert.deepEqual(out.places, ['/search', '/search']);
+  assert.deepEqual(out.second, [null, '<p>/search?q=two</p>']);
+  assert.deepEqual([out.none, out.kept], [[null, null], true], 'and no other folder is ever removed');
+});
+
 test("an iframe of a page from the web is a subframe as Electron has it: its events, mainFrame.frames, webRequest's subFrame, its own cookies", () => {
   const out = probe(`
     const fs = require('node:fs');
     const { BrowserWindow, session, webFrameMain, webContents } = require('electron');
     const page = await serve((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<p>page</p>'); });
     // (The frame's site another host, localhost: cookies are a host's whatever its port, RFC 6265 §8.5 and Chromium's
-    // cookie store, so a server on another port of 127.0.0.1 would share the page's.)
-    const other = await new Promise((resolve) => {
-      const server = http.createServer((req, res) => {
-        if (req.url === '/start') { res.writeHead(302, { location: '/frame' }); res.end(); return; }
-        res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'frameSide=2; Path=/' });
-        res.end('<p>frame</p>');
-      });
-      server.listen(0, '::', () => { server.unref(); resolve('http://localhost:' + server.address().port); });
+    // cookie store, so a server on another port of 127.0.0.1 would share the page's. Another site too: only its cookies
+    // that say SameSite=None are set and read in the page, as in Chromium.)
+    const other = 'http://localhost:' + await require(${LOOPBACKS}).onLoopbacks((req, res) => {
+      if (req.url === '/start') { res.writeHead(302, { location: '/frame' }); res.end(); return; }
+      res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': ['frameSide=2; SameSite=None; Secure; Path=/', 'frameLax=2; Path=/'] });
+      res.end('<p>frame</p>');
     });
     const strip = (u) => String(u).split(page).join('PAGE').split(other).join('OTHER');
     const win = new BrowserWindow({ show: false });
@@ -540,22 +574,19 @@ test("a sandboxed iframe of a page from the web (an opaque origin) reads and set
     const page = await serve((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<p>page</p>'); });
     // (The frame's site: its document, and /data, which says the Cookie and Origin it was asked with, allowing the
     // origin null as a server that serves sandboxed frames does.)
-    const other = await new Promise((resolve) => {
-      const server = http.createServer((req, res) => {
-        if (req.url === '/data') {
-          res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': req.headers.origin || '*' });
-          res.end(JSON.stringify({ cookie: req.headers.cookie || '', origin: req.headers.origin || '' }));
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'text/html' });
-        res.end('<p>frame</p>');
-      });
-      server.listen(0, '::', () => { server.unref(); resolve('http://localhost:' + server.address().port); });
+    const other = 'http://localhost:' + await require(${LOOPBACKS}).onLoopbacks((req, res) => {
+      if (req.url === '/data') {
+        res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': req.headers.origin || '*' });
+        res.end(JSON.stringify({ cookie: req.headers.cookie || '', origin: req.headers.origin || '' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<p>frame</p>');
     });
     const win = new BrowserWindow({ show: false });
     const wc = win.webContents;
     wc._url = page + '/index.html';
-    await session.defaultSession.cookies.set({ url: other + '/', name: 'session', value: 'secret' });
+    await session.defaultSession.cookies.set({ url: other + '/', name: 'session', value: 'secret', sameSite: 'no_restriction', secure: true });
     const ask = (msg) => new Promise((resolve) => win._request(msg, (a) => resolve(a)));
     const seen = async (frame) => {
       const a = JSON.parse(await ask({ t: 'protocol-fetch', frame, request: { url: other + '/data', method: 'GET', headers: {}, credentials: 'same-origin', mode: 'cors' } }));
@@ -567,7 +598,7 @@ test("a sandboxed iframe of a page from the web (an opaque origin) reads and set
       const out = {
         origin: frame.origin === other ? 'OTHER' : frame.origin,
         get: JSON.parse(await ask({ t: 'cookie-get', url: loaded.url, frame: loaded.frame })),
-        set: await ask({ t: 'cookie-set', url: loaded.url, cookie: 'forged=1; Path=/', frame: loaded.frame }),
+        set: await ask({ t: 'cookie-set', url: loaded.url, cookie: 'forged=1; SameSite=None; Secure; Path=/', frame: loaded.frame }),
         fetch: await seen(loaded.frame),
       };
       win._windowEvent({ ev: 'frame-gone', frame: loaded.frame });

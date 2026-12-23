@@ -154,9 +154,7 @@ impl HeldPicture {
             for item in list.items[m.items..to.items].iter_mut().filter(|i| i.matrix == 0 && (i.rect.w, i.rect.h) != (0.0, 0.0)) {
                 item.rect.y += d;
             }
-            for matrix in &mut list.matrices[m.matrices..to.matrices] {
-                matrix[5] += d;
-            }
+            crate::draw::move_matrices(&mut list.matrices, &mut list.tilts, m.matrices..to.matrices, (0.0, d));
             for (shape, _) in list.shapes[m.shapes..to.shapes].iter_mut().zip(&self.in_matrix[m.shapes..to.shapes]).filter(|(_, in_matrix)| !**in_matrix) {
                 if shape.cut != [0.0; 4] {
                     shape.cut[1] += d;
@@ -195,7 +193,7 @@ impl View {
     /// What moves `n` when the page scrolls (`shift`).
     pub(crate) fn part_of(&self, n: Option<usize>) -> Part {
         match n {
-            Some(n) if self.scrolls() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => self
+            Some(n) if self.holds_scroll() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => self
                 .sticky_of
                 .get(&n)
                 .and_then(|of| self.sticky_boxes.iter().position(|b| b.node == *of))

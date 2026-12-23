@@ -23,7 +23,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use lilyframe_host::draw::{ColorMatrix, DrawList, Item, ItemKind, NodeFilter, Rect, Shape};
+use lilyframe_host::draw::{ColorMatrix, DrawList, Item, ItemKind, NodeFilter, Rect, Shape, Tilt};
 use lilyframe_host::images::ImageStore;
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::session::Input;
@@ -335,6 +335,27 @@ fn blend(dst: &mut u32, c: [f32; 3], a: f32) {
     *dst = ch(16, c[0]) | ch(8, c[1]) | ch(0, c[2]);
 }
 
+/// What makes local device pixels (`s` to a unit) of the screen's on a plane seen in depth, to be divided by its last row (1
+/// over the plane's own w there); none for one seen from its edge.
+fn undone(map: &Tilt, s: f64) -> Option<Tilt> {
+    let [x, y, w] = *map;
+    lilyframe_host::draw::undone(&[[x[0], x[1], x[2] * s], [y[0], y[1], y[2] * s], [w[0] / s, w[1] / s, w[2]]])
+}
+
+/// The point of a plane drawn at the middle of a pixel, in local device pixels, and how many of them a pixel across goes by;
+/// none behind the eye.
+fn seen_at(back: &Tilt, sx: f32, sy: f32) -> Option<((f32, f32), f32)> {
+    let at = |row: [f64; 3]| row[0] * f64::from(sx) + row[1] * f64::from(sy) + row[2];
+    let [x, y, w] = *back;
+    let near = at(w);
+    if !(near > 0.0) {
+        return None;
+    }
+    let (lx, ly) = (at(x) / near, at(y) / near);
+    let across = ((x[0] - lx * w[0]) / near).hypot((y[0] - ly * w[0]) / near);
+    Some(((lx as f32, ly as f32), (across as f32).max(1e-6)))
+}
+
 struct Raster<'a> {
     list: &'a DrawList,
     host: &'a CpuHost,
@@ -350,6 +371,9 @@ struct Cover<'b> {
     tex: Option<&'b Tex>,
     /// The matrix's inverse (local device pixels from screen ones), its translation in device pixels, the matrix.
     inverse: Option<([f32; 4], (f32, f32), [f32; 6])>,
+    /// Of a plane seen in depth: what makes local device pixels of screen ones, divided by its last row (`inverse` then says
+    /// only that there is a matrix).
+    back: Option<Tilt>,
     /// The quad drawn, local device pixels.
     quad: (f32, f32, f32, f32),
     /// The item's rectangle, device pixels.
@@ -382,6 +406,10 @@ impl<'a> Raster<'a> {
         // The quad drawn (local device pixels): the item's, a shape's part of it, grown under a matrix for its edges.
         let (mut qx0, mut qy0, mut qx1, mut qy1) = (rx0, ry0, rx1, ry1);
         let matrix = if item.matrix > 0 { self.list.matrices.get(item.matrix as usize - 1).copied() } else { None };
+        let back = match self.list.tilt(item.matrix) {
+            Some(map) => Some(undone(map, f64::from(s))?),
+            None => None,
+        };
         if let Some(sh) = shape
             && !sh.part.is_empty()
             && matrix.is_none()
@@ -396,6 +424,7 @@ impl<'a> Raster<'a> {
         }
         // Local device pixels from screen ones: the matrix's inverse (in device pixels, its translation times the scale).
         let inverse = match matrix {
+            Some(m) if back.is_some() => Some(([1.0, 0.0, 0.0, 1.0], (0.0, 0.0), m)),
             Some(m) => {
                 let det = m[0] * m[3] - m[1] * m[2];
                 if det.abs() < 1e-12 {
@@ -411,6 +440,10 @@ impl<'a> Raster<'a> {
         // The pixels the quad may cover: its box on screen, within the clip's scissor and the frame.
         let (mut bx0, mut by0, mut bx1, mut by1) = match inverse {
             None => ((qx0 - 0.5).ceil(), (qy0 - 0.5).ceil(), (qx1 - 0.5).ceil(), (qy1 - 0.5).ceil()),
+            Some(_) if back.is_some() => {
+                let b = self.list.drawn_bounds(item.matrix, Rect::new(qx0 / s, qy0 / s, (qx1 - qx0) / s, (qy1 - qy0) / s));
+                ((b.x * s).floor(), (b.y * s).floor(), (b.right() * s).ceil(), (b.bottom() * s).ceil())
+            }
             Some((_, t, m)) => {
                 let corners = [(qx0, qy0), (qx1, qy0), (qx0, qy1), (qx1, qy1)].map(|(x, y)| (m[0] * x + m[2] * y + t.0, m[1] * x + m[3] * y + t.1));
                 let (mut lx, mut ly, mut hx, mut hy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -432,7 +465,7 @@ impl<'a> Raster<'a> {
             bx1 = bx1.min(right.min(1e7) as f32);
             by1 = by1.min(bottom.min(1e7) as f32);
             if let Some(round) = self.list.clip_rounds.get(item.clip as usize).filter(|r| r.is_round()) {
-                let plain = matrix.is_none_or(|m| lilyframe_host::draw::translation_of(&m).is_some());
+                let plain = matrix.is_none() || self.list.translation(item.matrix).is_some();
                 if plain {
                     let cr = round.rect;
                     let (chw, chh) = (cr.w * 0.5 * s, cr.h * 0.5 * s);
@@ -445,7 +478,7 @@ impl<'a> Raster<'a> {
         if bx1 <= bx0 || by1 <= by0 {
             return None;
         }
-        Some(Cover { shape, tex, inverse, quad: (qx0, qy0, qx1, qy1), rect: (rx0, ry0, rx1, ry1), round_clip, area: [bx0, by0, bx1, by1] })
+        Some(Cover { shape, tex, inverse, back, quad: (qx0, qy0, qx1, qy1), rect: (rx0, ry0, rx1, ry1), round_clip, area: [bx0, by0, bx1, by1] })
     }
 
     /// What the item paints, as a number: its bytes, with its clip's rounded corners, its matrix and its shape in place
@@ -472,6 +505,9 @@ impl<'a> Raster<'a> {
         {
             k.eat_plain(m);
         }
+        if let Some(map) = self.list.tilt(item.matrix) {
+            k.eat_plain(map);
+        }
         if let Some(sh) = shape {
             k.eat_plain(sh);
         }
@@ -490,13 +526,13 @@ impl<'a> Raster<'a> {
         if bx1 <= bx0 || by1 <= by0 {
             return;
         }
-        let Cover { shape, tex, inverse, quad: (qx0, qy0, qx1, qy1), rect: (rx0, ry0, rx1, ry1), round_clip, area: _ } = cover;
+        let Cover { shape, tex, inverse, back, quad: (qx0, qy0, qx1, qy1), rect: (rx0, ry0, rx1, ry1), round_clip, area: _ } = cover;
         let s = self.scale;
         let kind = item.kind;
         let (cx, cy) = ((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5);
         let (hw, hh) = ((rx1 - rx0) * 0.5, (ry1 - ry0) * 0.5);
         let color = unpack(item.rgba);
-        let upp = match inverse {
+        let mut upp = match inverse {
             Some((inv, _, _)) => (inv[0] * inv[0] + inv[1] * inv[1]).sqrt().max(1e-6),
             None => 1.0,
         };
@@ -555,6 +591,14 @@ impl<'a> Raster<'a> {
                 let (sx, sy) = (px as f32 + 0.5, py as f32 + 0.5);
                 let (lx, ly) = match inverse {
                     None => (sx, sy),
+                    Some(_) if back.is_some() => {
+                        let Some((at, units)) = back.as_ref().and_then(|back| seen_at(back, sx, sy)) else { continue };
+                        if at.0 < qx0 || at.0 >= qx1 || at.1 < qy0 || at.1 >= qy1 {
+                            continue;
+                        }
+                        upp = units;
+                        at
+                    }
                     Some((inv, t, _)) => {
                         let (dx, dy) = (sx - t.0, sy - t.1);
                         let (lx, ly) = (inv[0] * dx + inv[2] * dy, inv[1] * dx + inv[3] * dy);
@@ -736,11 +780,8 @@ impl<'a> Raster<'a> {
         let (mut lx, mut ly, mut hx, mut hy) = (r.x, r.y, r.right(), r.bottom());
         let mut stretch = 1.0;
         if let Some(m) = matrix {
-            let c = [(r.x, r.y), (r.right(), r.y), (r.right(), r.bottom()), (r.x, r.bottom())].map(|(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
-            (lx, ly, hx, hy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-            for (x, y) in c {
-                (lx, ly, hx, hy) = (lx.min(x), ly.min(y), hx.max(x), hy.max(y));
-            }
+            let drawn = self.list.drawn_bounds(item.matrix, r);
+            (lx, ly, hx, hy) = (drawn.x, drawn.y, drawn.right(), drawn.bottom());
             stretch = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
         }
         // Its box on whole pixels within the frame (renderer.rs's plan_backdrop).
@@ -2000,6 +2041,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
             dirty = true;
         }
+        dirty |= theme.motion_changed();
         if CURRENT_CURSOR.with(|c| c.get()) != view.cursor {
             CURRENT_CURSOR.with(|c| c.set(view.cursor));
             crate::win_polish::apply_cursor_shape(view.cursor);
@@ -2130,13 +2172,13 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 Some(s) => {
                     let events = view.take_css_events();
                     s.css_events(w, &mut view, &events);
-                    for (n, value) in view.take_form_inputs() {
-                        s.form_input(w, &mut view, n, &value);
-                    }
                     for (n, value) in view.take_field_inputs() {
                         if !lilyframe_host::scripts::JsWorld::runs_host_scripts(&*w) {
                             s.text_field_input(w, &mut view, n, &value);
                         }
+                    }
+                    for (n, value) in view.take_form_inputs() {
+                        s.form_input(w, &mut view, n, &value);
                     }
                     let size = (bounds.w as f64, bounds.h as f64);
                     if script_viewport != Some(size) {
@@ -2146,7 +2188,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                         script_viewport = Some(size);
                     }
                     s.frame(w, &mut view);
-                    if electron_start.is_some() && !loaded_sent && !s.reads_page() {
+                    if electron_start.is_some() && !loaded_sent && !s.reads_page() && !view.frames_coming() {
                         loaded_sent = true;
                         lilyframe_host::electron::send_event("{\"ev\":\"did-finish-load\"}");
                     }
@@ -2166,7 +2208,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                         grants.clone(),
                         preload.as_deref().map(|p| ("unbound-electron-preload.js", p)),
                     );
-                    if electron_start.is_some() && !loaded_sent && !s.reads_page() {
+                    if electron_start.is_some() && !loaded_sent && !s.reads_page() && !view.frames_coming() {
                         loaded_sent = true;
                         lilyframe_host::electron::send_event("{\"ev\":\"did-finish-load\"}");
                     }
@@ -2310,11 +2352,11 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         // (Animating: no present paces this renderer, as a swap chain's paces the GPU ones, and it went round again at
         // once: about 240 frames a second laid out while Scalpel v3 sat still, 13 of 14 thousand for `animating`, 700 of
         // them drawn, 14 s of CPU in 56 against 3 on Direct3D 11. A frame that animates takes a display refresh at least,
-        // main.rs's UNCHANGED_FRAME_PACE, waiting for input or what is due meanwhile.)
+        // main.rs's FRAME_STEP, waiting for input or what is due meanwhile.)
         if view.animating() && capture.is_none() {
             let now = Instant::now();
             let wake = [view.wake_at(), script_wake, step_wake, inspector.wake_at()].into_iter().flatten().min();
-            let until = crate::UNCHANGED_FRAME_PACE.saturating_sub(now.duration_since(frame_started));
+            let until = crate::FRAME_STEP.saturating_sub(now.duration_since(frame_started));
             let until = wake.map_or(until, |t| until.min(t.saturating_duration_since(now)));
             if until >= Duration::from_millis(1) {
                 sys::wait_for_input(until.as_millis() as u32);
@@ -2577,6 +2619,45 @@ mod tests {
     }
 
     #[test]
+    fn a_plane_seen_in_depth_is_drawn_where_its_map_puts_it() {
+        // Its right going away from the eye: a point (x, y) of it at x, y over 1 + x / 16.
+        let mut list = DrawList::new();
+        list.push_plane(&[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0 / 16.0, 0.0, 1.0]], 0, (8.0, 8.0));
+        list.rect(Rect::new(8.0, 0.0, 8.0, 16.0), 0x0000_00FF, 0.0, None);
+        list.pop_matrix();
+        let f = drawn(&list);
+        // From 8 / 1.5 to 16 / 2 across, down to 16 / 1.5 on its left and 16 / 2 on its right.
+        assert_eq!([4, 6, 7, 9].map(|x| at(&f, x, 2)), [0x00FF_FFFF, 0, 0, 0x00FF_FFFF]);
+        assert_eq!((at(&f, 6, 8), at(&f, 7, 11)), (0, 0x00FF_FFFF));
+        // Coming to the eye: what is behind it is nowhere, what is before it goes past the frame.
+        let mut list = DrawList::new();
+        list.push_plane(&[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0 / 8.0, 0.0, 1.0]], 0, (4.0, 8.0));
+        list.rect(Rect::new(4.0, 2.0, 60.0, 2.0), 0x0000_00FF, 0.0, None);
+        list.pop_matrix();
+        let f = drawn(&list);
+        // (At 8 across and 16: 4 and 5.33 of it, twice and three times as large.)
+        assert_eq!([(6, 5), (9, 3), (9, 6), (15, 7), (15, 10)].map(|(x, y)| at(&f, x, y)), [0x00FF_FFFF, 0x00FF_FFFF, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_picture_on_a_plane_seen_in_depth_goes_with_its_slant() {
+        // Two halves, black then white, on a plane whose right goes away: they meet at 8 / 1.5, not half way across it.
+        let mut host = host();
+        let texture = host.texture("halves", 2, 1, &mut || vec![0, 0, 0, 255, 255, 255, 255, 255]);
+        let mut list = DrawList::new();
+        list.rect(Rect::new(0.0, 0.0, 16.0, 16.0), 0xFF00_00FF, 0.0, None);
+        list.push_plane(&[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0 / 16.0, 0.0, 1.0]], 0, (8.0, 8.0));
+        list.image(texture, Rect::new(0.0, 0.0, 16.0, 16.0), Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);
+        list.pop_matrix();
+        let mut frame = Frame { w: 16, h: 16, px: vec![0; 256] };
+        Raster { list: &list, host: &host, scale: 1.0, rows: lilyframe_svg::coverage_rows(), runs: true }.draw(&mut frame);
+        let red = |x: i32| at(&frame, x, 2) >> 16;
+        assert_eq!((red(1), red(7), at(&frame, 9, 2)), (0, 0xFF, 0x00FF_0000));
+        // Half of each where they meet.
+        assert!((0x40..0xC0).contains(&red(5)), "{:x}", red(5));
+    }
+
+    #[test]
     fn a_windows_key_is_named_as_glfw_names_it() {
         // Letters and digits keep their code; the rest by GLFW's table (glfw3.h).
         assert_eq!(glfw_key(0x4E), Some(78), "N");
@@ -2636,7 +2717,7 @@ fn filter_backdrop(px: &mut [[f32; 3]], w: usize, h: usize, filter: &NodeFilter,
                     blur_mirrored(px, w, h, sigma);
                 }
             }
-            FilterOpKind::DropShadow | FilterOpKind::TextShadow => {}
+            FilterOpKind::DropShadow | FilterOpKind::TextShadow | FilterOpKind::Depth | FilterOpKind::Apart => {}
         }
     }
 }

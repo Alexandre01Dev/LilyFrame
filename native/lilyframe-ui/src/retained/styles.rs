@@ -30,7 +30,7 @@ pub(crate) struct StyleTable {
     /// The next distinct style of the same key, or `NONE`.
     next: Vec<u32>,
     /// The first distinct style of each key (a fingerprint; equal keys are told apart by `==`).
-    heads: HashMap<u64, u32>,
+    heads: Keys,
     /// Styles no slot uses, out of their chains, to be made again.
     free: Vec<u32>,
     /// Styles whose last slot left during this batch: still findable until `settle`. Each id once, however often it is
@@ -79,14 +79,37 @@ fn key(style: &Style) -> u64 {
     print.finish()
 }
 
-/// A style's fields as words, hashed in one piece once gathered: the hasher takes one long buffer much faster than as
-/// many short writes (every field this way costs about 590 ns a style, where the few fields written one by one cost
-/// 400).
+/// A style's fields as words, two of them mixed at a time by one multiplication, its two halves folded together (as
+/// wyhash does): a page is built with a style for each of its nodes, and the standard library's hasher took a tenth of a
+/// long article's first layout. Not a hasher that resists a page that looks for equal keys: such a page makes its own
+/// styles slow to find, and `find` compares them whole.
 struct Fingerprint {
-    hasher: std::collections::hash_map::DefaultHasher,
-    words: [u8; Fingerprint::ROOM],
-    used: usize,
+    state: u64,
+    /// The first word of a pair whose second has not come.
+    half: Option<u64>,
 }
+
+/// A key is spread already: the table of keys takes it as it is.
+#[derive(Clone, Copy, Default)]
+struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(byte);
+        }
+    }
+
+    fn write_u64(&mut self, key: u64) {
+        self.0 = key;
+    }
+}
+
+type Keys = HashMap<u64, u32, std::hash::BuildHasherDefault<KeyHasher>>;
 
 /// The number a discriminant hashes as.
 struct Tag(u64);
@@ -104,26 +127,28 @@ impl Hasher for Tag {
 }
 
 impl Fingerprint {
-    /// 64 words gathered at a time, then hashed and the room taken again: a style gives about 100 (230 with everything
-    /// it may have), so every style goes through both.
-    const ROOM: usize = 8 * 64;
-
     fn new() -> Self {
-        Fingerprint { hasher: std::collections::hash_map::DefaultHasher::new(), words: [0; Self::ROOM], used: 0 }
+        Fingerprint { state: 0x9e37_79b9_7f4a_7c15, half: None }
+    }
+
+    /// Two words mixed in: each moved off zero by an odd constant, which a product would keep.
+    fn mix(&mut self, first: u64, second: u64) {
+        let product = u128::from(self.state ^ first ^ 0xa076_1d64_78bd_642f)
+            * u128::from(self.state.rotate_left(32) ^ second ^ 0xe703_7ed1_a0b4_28db);
+        self.state = (product as u64) ^ (product >> 64) as u64;
     }
 
     fn finish(mut self) -> u64 {
-        self.hasher.write(&self.words[..self.used]);
-        self.hasher.finish()
+        let last = self.half.take();
+        self.mix(last.unwrap_or(0), u64::from(last.is_some()));
+        self.state
     }
 
     fn word(&mut self, value: u64) {
-        if self.used == Self::ROOM {
-            self.hasher.write(&self.words);
-            self.used = 0;
+        match self.half.take() {
+            Some(first) => self.mix(first, value),
+            None => self.half = Some(value),
         }
-        self.words[self.used..self.used + 8].copy_from_slice(&value.to_ne_bytes());
-        self.used += 8;
     }
 
     /// A number as `==` takes it: the two zeros are one.
@@ -146,7 +171,7 @@ impl Fingerprint {
     }
 
     fn length(&mut self, length: &flex::Length) {
-        use flex::Length::{Auto, Bounded, Calc, FitContent, MaxContent, MinContent, Percent, Points, Stretch};
+        use flex::Length::{Auto, Bounded, Calc, CalcSize, FitContent, MaxContent, MinContent, Percent, Points, Stretch};
         self.variant(length);
         match *length {
             Points(value) | Percent(value) => self.number(value),
@@ -161,6 +186,12 @@ impl Fingerprint {
                 self.number(percent.into());
                 self.number(limit.into());
                 self.word(nonnegative.into());
+            }
+            CalcSize { basis, bound, times, px, percent } => {
+                self.word(basis as u64 | (bound as u64) << 8);
+                self.number(times.into());
+                self.number(px.into());
+                self.number(percent.into());
             }
             Auto | MinContent | MaxContent | FitContent | Stretch => {}
         }
@@ -189,7 +220,7 @@ impl Fingerprint {
     }
 
     fn text(&mut self, style: &TextStyle) {
-        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, indent, kerning, wrap, bidi, orientation, combine_upright } = style;
+        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, justify, indent, kerning, wrap, bidi, orientation, combine_upright, autospace, hollow } = style;
         self.number(*font_size);
         self.variant(line_height);
         match *line_height {
@@ -201,6 +232,7 @@ impl Fingerprint {
         self.variant(white_space);
         self.variant(align);
         self.variant(align_last);
+        self.variant(justify);
         let TextIndent { value, percent } = *indent;
         self.number(value);
         self.word(percent.into());
@@ -216,7 +248,7 @@ impl Fingerprint {
         self.word((*line_break as u64) << 9 | pixels << 8 | u64::from(tab));
         self.variant(bidi);
         self.variant(orientation);
-        self.word(u64::from(*combine_upright));
+        self.word(u64::from(*combine_upright) | u64::from(*autospace) << 1 | u64::from(*hollow) << 2);
     }
 
     fn layout(&mut self, layout: &flex::Style) {
@@ -259,6 +291,7 @@ impl Fingerprint {
             table,
             grid,
             margin_trim,
+            text_box,
             writing_mode,
             text_direction,
             contain,
@@ -273,6 +306,8 @@ impl Fingerprint {
             inline_baseline,
             align_items_safe,
             align_self_safe,
+            align_self_unsafe,
+            justify_self_unsafe,
             align_content_safe,
             justify_content_safe,
             flex_line_count,
@@ -320,7 +355,8 @@ impl Fingerprint {
                 | u64::from(*compressible) << 2
                 | u64::from(*anonymous) << 3
                 | u64::from(*margin_trim) << 8
-                | u64::from(*contain) << 16,
+                | u64::from(*contain) << 16
+                | u64::from(*text_box) << 56,
         );
         self.variant(vertical_align);
         match *vertical_align {
@@ -356,8 +392,8 @@ impl Fingerprint {
         self.length(contain_intrinsic_height);
         self.word((*line_clamp).into());
         self.word(u64::from(*orphans) | u64::from(*widows) << 16);
-        let flex::InlineBaseline { ignores_overflow, edge } = inline_baseline;
-        self.word(u64::from(*ignores_overflow));
+        let flex::InlineBaseline { ignores_overflow, edge, source } = inline_baseline;
+        self.word(u64::from(*ignores_overflow) | (*source as u64) << 1);
         self.variant(edge);
         // Lot 48 (document ABI 48).
         self.word(
@@ -365,6 +401,8 @@ impl Fingerprint {
                 | u64::from(*align_self_safe) << 1
                 | u64::from(*align_content_safe) << 2
                 | u64::from(*justify_content_safe) << 3
+                | u64::from(*align_self_unsafe) << 4
+                | u64::from(*justify_self_unsafe) << 5
                 | u64::from(*flex_line_count) << 16,
         );
         self.optional(initial_letter, |print, letter| {
@@ -594,7 +632,7 @@ impl StyleTable {
         }
         let kept = unique.len();
         let mut next = vec![NONE; kept];
-        let mut heads: HashMap<u64, u32> = HashMap::with_capacity(kept);
+        let mut heads = Keys::with_capacity_and_hasher(kept, Default::default());
         for id in 0..kept {
             let k = key(&unique[id]);
             next[id] = heads.get(&k).copied().unwrap_or(NONE);

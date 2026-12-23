@@ -44,7 +44,7 @@ fn hash(parts: &[&[u8]]) -> u64 {
 
 /// What a file held; 0 for one there is not.
 fn held(file: Option<&str>) -> u64 {
-    file.and_then(|f| std::fs::read(f).ok()).map_or(0, |bytes| hash(&[&bytes]))
+    file.and_then(|f| lilyframe_host::held_files::read(f).ok()).map_or(0, |bytes| hash(&[&bytes]))
 }
 
 /// The page being opened: what its first picture depends on besides its files.
@@ -71,14 +71,14 @@ struct Of {
 impl Opening {
     /// `html`: the page's file. None when it cannot be read.
     pub fn new(page: Page, html: &Path, options: &ViewOptions) -> Option<Opening> {
-        let html = hash(&[&std::fs::read(html).ok()?]);
+        let html = hash(&[&lilyframe_host::held_files::read(html.to_str()?).ok()?]);
         Some(Opening { page, html, options: format!("{options:?}"), files: Vec::new(), same: false })
     }
 
     fn look(&self, layout: &Layout, zoom: f32) -> u64 {
         let numbers = [layout.width.to_bits(), layout.height.to_bits(), layout.scale.to_bits(), zoom.to_bits(), layout.background];
         let numbers: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
-        let dark = [u8::from(lilyframe_host::platform_dark())];
+        let dark = [u8::from(lilyframe_host::platform_dark()) | u8::from(lilyframe_host::reduced_motion()) << 1];
         hash(&[&self.html.to_le_bytes(), &numbers, self.options.as_bytes(), &dark, electron::page_language().as_bytes()])
     }
 
@@ -314,7 +314,11 @@ mod tests {
         assert_eq!(was, held(file.to_str()));
         std::fs::write(&file, "b{}").unwrap();
         assert_ne!(was, held(file.to_str()));
+        // (One whose name went once the page had it, a sheet sent no-store: known by its bytes still.)
+        let is = held(file.to_str());
+        lilyframe_host::held_files::hold(file.to_str().unwrap(), std::sync::Arc::new(std::fs::read(&file).unwrap()), std::time::SystemTime::now());
         std::fs::remove_file(&file).unwrap();
-        assert_eq!((held(file.to_str()), held(None)), (0, 0));
+        assert_eq!(is, held(file.to_str()));
+        assert_eq!((held(Some("/nowhere/froglight")), held(None)), (0, 0));
     }
 }

@@ -78,7 +78,7 @@ pub enum Taint {
 /// A custom property's value.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CustomValue {
-    pub text: Box<str>,
+    pub text: Rc<str>,
     pub taint: Taint,
 }
 
@@ -90,7 +90,10 @@ impl CustomValue {
 
 /// What an element declares of them: a value, or None where it made the property invalid (`initial`, or `inherit` of a
 /// property its parent does not have).
-pub type CustomValues = BTreeMap<String, Option<CustomValue>>;
+pub type CustomValues = BTreeMap<Rc<str>, Option<CustomValue>>;
+
+/// The registered custom properties, by name (CSS Properties and Values API 1).
+pub type RegisteredNames = Rc<[(Rc<str>, Rc<crate::registered::Registered>)]>;
 
 /// An element's custom properties (`--name: value`): what it declares itself over what it inherits, the inherited ones
 /// shared rather than copied. VS Code's workbench declares some 700 `--vscode-*` colours on one element; copied into
@@ -103,8 +106,11 @@ pub struct CustomProperties {
     inherited: Option<Rc<CustomProperties>>,
     /// How many layers there are under this one.
     depth: u16,
-    /// Every layer's declarations in one, once a layer was asked for over this one, the deepest a chain goes (`base`).
+    /// The same declarations in fewer layers, once a layer was asked for over this one, the deepest a chain goes
+    /// (`base`).
     flat: std::cell::OnceCell<Rc<CustomProperties>>,
+    /// Of the registered properties, those an element over this layer writes when it does not declare them (`away`).
+    away: std::cell::RefCell<Option<(RegisteredNames, Rc<[u32]>)>>,
 }
 
 impl CustomProperties {
@@ -131,7 +137,7 @@ impl CustomProperties {
         }
     }
 
-    /// The properties `own` declares over `inherited` (a chain deeper than 16 is flattened into one layer: `base`).
+    /// The properties `own` declares over `inherited` (a chain deeper than 16 is folded: `base`).
     pub fn over(inherited: &Rc<CustomProperties>, own: CustomValues) -> CustomProperties {
         if inherited.is_empty() {
             return CustomProperties { own, ..CustomProperties::default() };
@@ -140,25 +146,53 @@ impl CustomProperties {
         CustomProperties { own, inherited: Some(base.clone()), depth: base.depth + 1, ..CustomProperties::default() }
     }
 
-    /// The layer one over `inherited` is put on: itself, or past 16 layers its declarations in one, made once and shared
+    /// The layer one over `inherited` is put on: itself, or past 16 layers its declarations in fewer, made once and shared
     /// by all that are over it. (Before, each took a copy of its own, which no later restyle knew again: at every frame
     /// that changed speedtest.net's number, a new copy of its hundreds of properties, kept in the table.)
     pub fn base(inherited: &Rc<CustomProperties>) -> &Rc<CustomProperties> {
         if inherited.depth < 16 {
             return inherited;
         }
-        inherited.flat.get_or_init(|| Rc::new(CustomProperties { own: inherited.flattened(), ..CustomProperties::default() }))
+        inherited.flat.get_or_init(|| Rc::new(inherited.folded()))
     }
 
     pub fn is_empty(&self) -> bool {
         self.own.is_empty() && self.inherited.is_none()
     }
 
-    /// Every layer's declarations in one, the nearest winning; each value computed where it is declared (`find`).
-    fn flattened(&self) -> CustomValues {
-        let mut out = self.inherited.as_ref().map(|i| i.flattened()).unwrap_or_default();
-        out.extend(self.own.iter().map(|(k, v)| (k.clone(), v.as_ref().and_then(|v| crate::compiler::computed_where_declared(v, self)))));
-        out
+    /// The layers above its largest one made one, the nearest winning, each value computed where it is declared
+    /// (`find`), over that one as it is: a theme's hundreds of properties, on the root, were copied at each chain's fold
+    /// for the few that are declared above them.
+    fn folded(&self) -> CustomProperties {
+        let under: Vec<&Rc<CustomProperties>> = std::iter::successors(self.inherited.as_ref(), |l| l.inherited.as_ref()).collect();
+        // (One of the eight lowest: a chain is folded at most every eighth layer.)
+        let kept = under.iter().enumerate().rev().take(8).max_by_key(|(_, l)| l.own.len()).map(|(i, l)| (i, Rc::clone(l)));
+        let mut own = CustomValues::new();
+        let above = kept.as_ref().map_or(under.len(), |(i, _)| *i);
+        for layer in under[..above].iter().rev().map(|l| &***l).chain([self]) {
+            own.extend(layer.own.iter().map(|(k, v)| (k.clone(), v.as_ref().and_then(|v| crate::compiler::computed_where_declared(v, layer)))));
+        }
+        let depth = kept.as_ref().map_or(0, |(_, l)| l.depth + 1);
+        CustomProperties { own, inherited: kept.map(|(_, l)| l), depth, ..CustomProperties::default() }
+    }
+
+    /// Of the registered properties, by their place in `all`, those an element that inherits this layer writes when it
+    /// does not declare them: one that does not inherit where this layer does not have its initial value, one that does
+    /// where nothing says it. Kept with the layer: a page of Tailwind's registers a hundred, and each element looked for
+    /// each of them in every layer above it.
+    pub fn away(&self, all: &RegisteredNames) -> Rc<[u32]> {
+        if let Some((of, away)) = &*self.away.borrow()
+            && Rc::ptr_eq(of, all)
+        {
+            return away.clone();
+        }
+        let needed = |(name, r): &(Rc<str>, Rc<crate::registered::Registered>)| {
+            let value = self.value(name);
+            if r.inherits { value.is_none() } else { value.map(|v| (&*v.text, v.taint)) != r.initial.as_deref().map(|i| (i, Taint::Clean)) }
+        };
+        let away: Rc<[u32]> = all.iter().enumerate().filter(|(_, r)| needed(r)).map(|(i, _)| i as u32).collect();
+        *self.away.borrow_mut() = Some((all.clone(), away.clone()));
+        away
     }
 
     /// The layer's own declarations and the layer it is over (for interning: `Compilation::custom_layer`).
@@ -189,6 +223,12 @@ impl Eq for CustomProperties {}
 /// `Computed::self_sides`' bits.
 pub const ALIGN_SELF_SIDE: u8 = 1;
 pub const JUSTIFY_SELF_SIDE: u8 = 2;
+pub const ALIGN_ITEMS_SIDE: u8 = 4;
+pub const JUSTIFY_ITEMS_SIDE: u8 = 8;
+/// `align-self` or `justify-self` is `anchor-center` (CSS Anchor Positioning 1 §4.1), kept as `center` in the style:
+/// centered on the box's default anchor where it has one (`finish::anchor_center`).
+pub const ALIGN_ANCHOR_CENTER: u8 = 16;
+pub const JUSTIFY_ANCHOR_CENTER: u8 = 32;
 
 /// transform, translate, rotate, scale, transform-origin as computed (folded in finish), the animation-* lists (None:
 /// none) and the transition-* lists (None: initial), apart: most elements have none of them.
@@ -199,11 +239,37 @@ pub struct ComputedMotion {
     pub rotate: Option<String>,
     pub scale: Option<String>,
     pub transform_origin: Option<String>,
+    /// transform-box: content-box or fill-box, its content box.
+    pub transform_box_content: bool,
+    /// The offset-* properties, once one of them is declared.
+    pub offset: Option<Box<crate::compiler::motion_path::ComputedOffset>>,
+    /// What the box is to the depth of those it holds, and its back, once one of them is not initial.
+    pub depth: Option<Box<ComputedDepth>>,
+    /// The scroll-snap-*, scroll-margin and scroll-padding properties, once one of them is not initial.
+    pub snap: Option<Box<crate::node::ScrollSnap>>,
     pub animations: Option<crate::motion::AnimationLists>,
     pub transition_properties: Option<Vec<String>>,
     pub transition_durations: Option<Vec<String>>,
     pub transition_easings: Option<Vec<String>>,
     pub transition_delays: Option<Vec<String>>,
+}
+
+/// perspective, perspective-origin and backface-visibility (CSS Transforms 2).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComputedDepth {
+    /// The eye's distance in pixels, None: none.
+    pub perspective: Option<f64>,
+    pub origin: Option<String>,
+    pub back_hidden: bool,
+}
+
+impl ComputedMotion {
+    /// Changes its depth, kept only where it says something.
+    pub fn with_depth(&mut self, f: impl FnOnce(&mut ComputedDepth)) {
+        let mut d = self.depth.take().unwrap_or_default();
+        f(&mut d);
+        self.depth = (*d != ComputedDepth::default()).then_some(d);
+    }
 }
 
 /// `Computed::context_reasons`: what makes a box a stacking context that the core does not see (document ABI 45,
@@ -212,25 +278,39 @@ pub struct ComputedMotion {
 /// (computed_style.cc, layout_object.h @158.0.8127.100; read, not copied).
 pub mod context {
     /// isolation: isolate.
-    pub const ISOLATION: u16 = 1;
+    pub const ISOLATION: u32 = 1;
     /// clip-path other than none, whether it is drawn or reported (url(), shape()).
-    pub const CLIP_PATH: u16 = 1 << 1;
+    pub const CLIP_PATH: u32 = 1 << 1;
     /// perspective other than none.
-    pub const PERSPECTIVE: u16 = 1 << 2;
+    pub const PERSPECTIVE: u32 = 1 << 2;
     /// transform-style: preserve-3d (Blink forces a context for it even where it flattens).
-    pub const PRESERVE_3D: u16 = 1 << 3;
+    pub const PRESERVE_3D: u32 = 1 << 3;
     /// view-transition-name other than none.
-    pub const VIEW_TRANSITION: u16 = 1 << 4;
+    pub const VIEW_TRANSITION: u32 = 1 << 4;
     /// will-change naming a property that makes one (opacity, transform, filter, isolation...).
-    pub const WILL_CHANGE: u16 = 1 << 5;
+    pub const WILL_CHANGE: u32 = 1 << 5;
     /// will-change naming z-index: a context where z-index applies (a positioned box, a flex or grid item).
-    pub const WILL_CHANGE_Z_INDEX: u16 = 1 << 6;
+    pub const WILL_CHANGE_Z_INDEX: u32 = 1 << 6;
     /// contain: layout (content, strict), or paint (paint_contained): on a box eligible for it.
-    pub const CONTAIN_LAYOUT: u16 = 1 << 7;
+    pub const CONTAIN_LAYOUT: u32 = 1 << 7;
     /// content-visibility other than visible (layout and paint containment): on a box eligible for it.
-    pub const CONTENT_VISIBILITY: u16 = 1 << 8;
+    pub const CONTENT_VISIBILITY: u32 = 1 << 8;
     /// contain: style (content, strict): no stacking context, a scope of counters and quotations (`contains_style`).
-    pub const CONTAIN_STYLE: u16 = 1 << 9;
+    pub const CONTAIN_STYLE: u32 = 1 << 9;
+    /// contain: layout (content, strict) itself: beside the rest of CONTAIN_LAYOUT, no baseline.
+    pub const NO_BASELINE: u32 = 1 << 10;
+    /// will-change naming a transformation or a filter, contain, or position: the containing block each makes.
+    pub const WILL_CHANGE_TRANSFORM: u32 = 1 << 11;
+    pub const WILL_CHANGE_FILTER: u32 = 1 << 12;
+    pub const WILL_CHANGE_CONTAIN: u32 = 1 << 13;
+    pub const WILL_CHANGE_POSITION: u32 = 1 << 14;
+    /// content-visibility: hidden, beside CONTENT_VISIBILITY: on a box eligible for it (`finish` takes it off any other),
+    /// its contents are skipped: laid out, neither painted nor reached, and it is sized as if it had none.
+    pub const CONTENT_HIDDEN: u32 = 1 << 15;
+    /// will-change naming a property that has a box's 3D contents flattened (CSS Transforms 2 §4.1's grouping ones).
+    pub const WILL_CHANGE_GROUP: u32 = 1 << 16;
+    pub const WILL_CHANGE_ALL: u32 =
+        WILL_CHANGE | WILL_CHANGE_Z_INDEX | WILL_CHANGE_TRANSFORM | WILL_CHANGE_FILTER | WILL_CHANGE_CONTAIN | WILL_CHANGE_POSITION | WILL_CHANGE_GROUP;
 }
 
 /// The computed values few elements have, apart (`Computed::rare`): 1.1 KB that each of a page's thousands of styles held
@@ -255,6 +335,10 @@ pub struct RareComputed {
     pub decoration_style: Option<String>,
     /// `app-region` (not inherited): `node::APP_REGION_DRAG`, `APP_REGION_NO_DRAG` or 0 (none).
     pub app_region: u8,
+    /// `scroll-marker-group` (not inherited): 0 none, else `scroll_parts::GROUP_BEFORE` or `GROUP_AFTER`.
+    pub scroll_marker_group: u8,
+    /// `field-sizing: content` (not inherited): a control as large as what it shows (`compiler::build`, `size_field`).
+    pub field_sizing: bool,
     /// Transforms, animations and transitions (none for most elements).
     pub motion: Option<Box<ComputedMotion>>,
     pub scrollbar: Option<CompiledScrollbar>,
@@ -263,7 +347,7 @@ pub struct RareComputed {
     /// The reasons for a stacking context the core does not see that nothing else here keeps (document ABI 45,
     /// `CONTEXT_*`; not inherited): isolation, a clip-path of any value, perspective, transform-style: preserve-3d,
     /// view-transition-name, will-change, contain: layout, content-visibility.
-    pub context_reasons: u16,
+    pub context_reasons: u32,
     /// CSS `safe` on `align-items`, `align-self`, `align-content`, `justify-content` (not inherited; `SAFE_*`, document
     /// ABI 48 `LF_UI_ALIGN_SAFE`).
     pub safe: u8,
@@ -271,11 +355,8 @@ pub struct RareComputed {
     pub flex_line_count: u16,
     /// `initial-letter` (not inherited): its size in 64ths of a line and its sink, None for `normal` (document ABI 48).
     pub initial_letter: Option<(u16, u8)>,
-    /// display: -webkit-box or -webkit-inline-box, -webkit-box-orient: vertical, -webkit-line-clamp: N (not inherited):
-    /// with all three, Edge 158 lays the box out as a block flow root whose lines stop after the Nth (document ABI 32).
-    pub webkit_box: Option<String>,
-    pub box_vertical: bool,
-    pub line_clamp: u32,
+    /// The flexible boxes of 2009 (not inherited), None where nothing of them is set.
+    pub legacy_box: Option<Box<LegacyBox>>,
     pub background_url: Option<String>,
     /// Every background layer's image (url(), a gradient, none; as written), size, position and repeat, the first on
     /// top (the C# `BackgroundLayers`…).
@@ -298,6 +379,13 @@ pub struct RareComputed {
     pub backdrop_filter: Option<std::rc::Rc<crate::filter::Filter>>,
     /// Its mix-blend-mode (not inherited): 0 normal, else the bundle's BLEND byte (1 multiply … 15 luminosity).
     pub mix_blend: u8,
+    /// What `display` makes of the box in ruby layout: 0, or `compiler::ruby`'s CONTAINER or TEXT.
+    pub ruby: u8,
+    /// Whether its children are in a ruby's lines, where a box is an inline one (`compiler::finish`).
+    pub ruby_inside: bool,
+    /// Whether an override sets its letters left to right whatever they are (`compiler::finish`): the right-to-left ones
+    /// join the other way round.
+    pub left_to_right_over: bool,
     /// unicode-bidi (not inherited): its `text_flags` bits 4 to 6, sent on an inline box (document ABI 41).
     pub unicode_bidi: UiTextFlags,
     /// Multi-column layout (document ABI 44), none of it inherited: `column-count` (0 auto, at most 65535),
@@ -313,6 +401,12 @@ pub struct RareComputed {
     pub column_rule_color: Option<u32>,
     /// Another clip-path shape than one that leaves nothing (not inherited): drawn as a layer through its coverage.
     pub clip_path: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
+    /// `object-view-box` (not inherited): its rectangle as an inset; None for none.
+    pub object_view_box: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
+    /// `shape-outside` (None: none), `shape-margin` and `shape-image-threshold`.
+    pub shape_outside: Option<std::rc::Rc<crate::clip_path::ShapeOutside>>,
+    pub shape_margin: crate::clip_path::ClipLength,
+    pub shape_threshold: f32,
     /// A border-shape of one shape (not inherited): its background, border and content drawn through it (CSS Borders 4 §7).
     pub border_shape: Option<std::rc::Rc<crate::clip_path::BorderShape>>,
     /// corner-shape (not inherited): each corner's superellipse parameter K, top-left first, clockwise (CSS Borders 4
@@ -341,7 +435,9 @@ pub struct RareComputed {
     pub justify_items_side: Option<&'static str>,
     pub justify_self_side: Option<&'static str>,
     /// `align-self` (`ALIGN_SELF_SIDE`) or `justify-self` (`JUSTIFY_SELF_SIDE`) is self-start or self-end: the box's own
-    /// side, not its container's.
+    /// side, not its container's. The same of its `align-items` and `justify-items` (`ALIGN_ITEMS_SIDE`,
+    /// `JUSTIFY_ITEMS_SIDE`): each item's own side. Or `align-self` or `justify-self` is `anchor-center`
+    /// (`ALIGN_ANCHOR_CENTER`, `JUSTIFY_ANCHOR_CENTER`).
     pub self_sides: u8,
     pub clip_empty: bool,
     /// clip: rect() of some area, as the clip-path rect() of its edges (not inherited): drawn on an absolutely
@@ -360,6 +456,43 @@ pub struct RareComputed {
     pub mask_composite: Option<String>,
     /// border-image's five values (not inherited; None: all initial).
     pub border_image: Option<Rc<BorderImageValues>>,
+}
+
+/// The flexible boxes of CSS's draft of 2009, as Chromium still lays them out (`Computed::legacy_box`): `-webkit-box-*`
+/// and `-webkit-line-clamp`, read by a `display: -webkit-box` and its children alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LegacyBox {
+    /// `display: -webkit-box` (false) or `-webkit-inline-box` (true).
+    pub display: Option<bool>,
+    pub vertical: bool,
+    pub reverse: bool,
+    pub pack: crate::ui::UiJustifyContent,
+    pub align: crate::ui::UiAlign,
+    pub flex: f64,
+    pub group: i32,
+    pub line_clamp: u32,
+}
+
+impl Default for LegacyBox {
+    fn default() -> LegacyBox {
+        LegacyBox {
+            display: None,
+            vertical: false,
+            reverse: false,
+            pack: crate::ui::UiJustifyContent::FlexStart,
+            align: crate::ui::UiAlign::Stretch,
+            flex: 0.0,
+            group: 1,
+            line_clamp: 0,
+        }
+    }
+}
+
+impl LegacyBox {
+    /// Whether it is not a flexible box but a block whose lines stop after the `line_clamp`th (document ABI 32).
+    pub fn clamps(&self) -> bool {
+        self.display.is_some() && self.vertical && self.line_clamp > 0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -440,6 +573,8 @@ pub struct Computed {
     pub pointer_none: bool,
     /// Under the `inert` attribute (inherited, but by a modal dialog): out of the pointer's, the selection's and Tab's reach.
     pub inert: bool,
+    /// Under a box whose contents are skipped (`content-visibility: hidden`; inherited): never visible.
+    pub skipped: bool,
     /// In a box cut to nothing (`cut_away`; inherited): the pointer finds nothing of it either.
     pub in_cut_away: bool,
     pub list_markers: bool,
@@ -459,6 +594,8 @@ pub struct Computed {
     /// and after it (document ABI 45).
     pub orphans: u16,
     pub widows: u16,
+    /// text-box-trim (its two bits) and text-box-edge (the others, inherited): `LF_UI_TEXT_BOX_*`, a byte lower.
+    pub text_box: u8,
     /// `visibility: collapse` (inherited, with `visible` false): a table track takes no room (document ABI 48,
     /// `LF_UI_TABLE_TRACK_COLLAPSED`); on any other box it is `hidden`.
     pub collapsed: bool,
@@ -501,6 +638,8 @@ pub struct Computed {
     /// Inside an element whose background is clipped to its text (background-clip: text, its own or an ancestor's): its
     /// transparent text still goes to the core, which paints no transparent text, as the mask.
     pub in_text_clip: bool,
+    /// It takes values of its parent's by name that are not inherited (`padding: inherit`, `Compilation::taken`).
+    pub takes: bool,
     /// What few elements have (`RareComputed`; read as the style's own members).
     pub rare: Apart<RareComputed>,
 }
@@ -509,12 +648,16 @@ pub const LOGICAL_JUSTIFY: i32 = 1;
 pub const LOGICAL_ITEMS: i32 = 2;
 pub const LOGICAL_SELF: i32 = 4;
 pub const LOGICAL_CONTENT: i32 = 8;
+/// The page gives `aspect-ratio`, `auto` even: not its attributes' (`hinted_ratio`).
+pub const RATIO_GIVEN: i32 = 16;
 
 /// `Computed::safe` bits: which alignment has CSS `safe`.
 pub const SAFE_ITEMS: u8 = 1;
 pub const SAFE_SELF: u8 = 2;
 pub const SAFE_CONTENT: u8 = 4;
 pub const SAFE_JUSTIFY: u8 = 8;
+/// `align-self` has CSS `unsafe`, written.
+pub const UNSAFE_SELF: u8 = 16;
 
 impl RareComputed {
     /// CSS's initial values.
@@ -533,6 +676,8 @@ impl RareComputed {
             radii_y_percent: NO_CORNERS,
             decoration_style: None,
             app_region: 0,
+            scroll_marker_group: 0,
+            field_sizing: false,
             motion: None,
             scrollbar: None,
             paint_contained: false,
@@ -540,9 +685,7 @@ impl RareComputed {
             safe: 0,
             flex_line_count: 0,
             initial_letter: None,
-            webkit_box: None,
-            box_vertical: false,
-            line_clamp: 0,
+            legacy_box: None,
             background_url: None,
             background_layers: None,
             background_sizes: None,
@@ -557,6 +700,9 @@ impl RareComputed {
             filter: None,
             backdrop_filter: None,
             mix_blend: 0,
+            ruby: 0,
+            ruby_inside: false,
+            left_to_right_over: false,
             unicode_bidi: UiTextFlags::None,
             column_count: 0,
             column_width: 0.0,
@@ -566,6 +712,10 @@ impl RareComputed {
             column_rule_style: 0,
             column_rule_color: None,
             clip_path: None,
+            shape_outside: None,
+            shape_margin: crate::clip_path::ClipLength::new(0.0, 0.0),
+            shape_threshold: 0.0,
+            object_view_box: None,
             border_shape: None,
             corner_shape: [1.0; 4],
             container_type: 0,
@@ -625,6 +775,13 @@ impl std::ops::DerefMut for Computed {
 const ZOOMED_TEXT: [&str; 4] = ["word-spacing", "text-indent", "text-underline-offset", "text-decoration-thickness"];
 
 impl Computed {
+    /// Its letter spacing in pixels, the part given in percent of its own font size (CSS Text 4 §8.2: a percentage is
+    /// inherited as one).
+    pub fn letter_spacing(&self) -> f64 {
+        let share = self.text_other.get("letter-spacing").and_then(|share| share.parse::<f64>().ok());
+        self.letter_spacing + share.map_or(0.0, |share| share / 100.0 * self.font_size)
+    }
+
     /// Its inherited lengths times `r`: what an element inherits from a parent of another zoom, in its own (CSS
     /// Viewport 1 §5; Chromium scales them so: a 12px line height inherited under zoom: 2 is 24px).
     pub fn rezoom_inherited(&mut self, r: f64) {
@@ -671,7 +828,8 @@ impl Computed {
     }
 
     /// All its lengths in a box's geometry times `r`: what `inherit` copies to a child of another zoom (the column gap
-    /// too, not the row gap, which Chromium 152 copies as it is: WPT css-viewport `zoom/column-gap`, `zoom/row-gap`).
+    /// too, not the row gap nor `shape-outside`, which Chromium 152 copies as they are: WPT css-viewport `zoom/column-gap`,
+    /// `zoom/row-gap`, `zoom/shape-outside-inset`).
     pub fn rezoomed(&self, r: f64) -> Computed {
         use crate::ui::{UiLength, UiLengthUnit};
         let mut c = self.clone();
@@ -698,6 +856,23 @@ impl Computed {
         if c.column_height > 0.0 {
             c.column_height *= r;
         }
+        c.shape_margin.px *= r;
+        if c.motion.as_ref().is_some_and(|m| m.snap.is_some()) {
+            c.with_motion(|m| {
+                if let Some(snap) = m.snap.as_deref_mut() {
+                    snap.margin = snap.margin.map(|v| v * r);
+                    snap.padding.iter_mut().for_each(|p| p[0] *= r);
+                }
+            });
+        }
+        if let Some(outside) = &c.shape_outside
+            && let Some(shape) = &outside.shape
+        {
+            c.shape_outside = Some(Rc::new(crate::clip_path::ShapeOutside { within: outside.within, shape: Some(shape.scaled(r)), image: None }));
+        }
+        if let Some(clip) = &c.clip_path {
+            c.clip_path = Some(Rc::new(clip.scaled(r)));
+        }
         c
     }
 
@@ -718,6 +893,16 @@ impl Computed {
         self.pointer_none || self.inert || !self.visible || self.cut_away()
     }
 
+    /// Whether what it holds, its own text and its picture too, is skipped (`content-visibility: hidden`).
+    pub fn skips_contents(&self) -> bool {
+        self.context_reasons & context::CONTENT_HIDDEN != 0
+    }
+
+    /// Whether what it holds itself is seen: its text, its picture.
+    pub fn shows_contents(&self) -> bool {
+        self.visible && !self.skips_contents()
+    }
+
     /// clip: rect() of no area on an absolutely positioned box (CSS 2 §11.1.2; Bootstrap's visually hidden text).
     pub fn clipped_away(&self) -> bool {
         self.clip_empty && (self.position == "absolute" || self.position == "fixed")
@@ -735,6 +920,11 @@ impl Computed {
 
     pub fn set_logical(&mut self, flag: i32, on: bool) {
         self.logical = if on { self.logical | flag } else { self.logical & !flag };
+    }
+
+    /// One of `self_sides`' bits.
+    pub fn set_side(&mut self, side: u8, on: bool) {
+        self.self_sides = if on { self.self_sides | side } else { self.self_sides & !side };
     }
 
     /// CSS's initial values (the browser's defaults: Times New Roman at 16 px).
@@ -805,6 +995,7 @@ impl Computed {
             visible: true,
             pointer_none: false,
             inert: false,
+            skipped: false,
             in_cut_away: false,
             list_markers: true,
             list_style_type: "disc".into(),
@@ -819,6 +1010,7 @@ impl Computed {
             selection_text: None,
             is_fixed: false,
             orphans: 0,
+            text_box: 0,
             widows: 0,
             collapsed: false,
             background_size: "auto".into(),
@@ -847,6 +1039,7 @@ impl Computed {
             list_style_image: None,
             text_fill_color: None,
             in_text_clip: false,
+            takes: false,
             rare: Apart::default(),
         }
     }
@@ -894,6 +1087,8 @@ impl Computed {
         c.collapsed = parent.collapsed;
         c.pointer_none = parent.pointer_none;
         c.inert = parent.inert;
+        c.skipped = parent.skipped || parent.skips_contents();
+        c.visible &= !c.skipped;
         c.in_cut_away = parent.cut_away();
         c.list_markers = parent.list_markers;
         c.list_style_type = parent.list_style_type.clone();
@@ -929,6 +1124,7 @@ impl Computed {
         c.border_spacing_y = parent.border_spacing_y;
         c.caption_bottom = parent.caption_bottom;
         (c.orphans, c.widows) = (parent.orphans, parent.widows);
+        c.text_box = parent.text_box & !text_box::TRIM;
         c
     }
 }
@@ -961,12 +1157,12 @@ mod custom_tests {
 
     fn own(n: usize) -> CustomValues {
         let value = CustomValue::new(&n.to_string());
-        BTreeMap::from([(format!("--n{n}"), Some(value.clone())), ("--last".to_owned(), Some(value))])
+        BTreeMap::from([(format!("--n{n}").into(), Some(value.clone())), ("--last".into(), Some(value))])
     }
 
-    /// Past 16 layers, those over one layer share its declarations in one, and every property is still found.
+    /// Past 16 layers, those over one layer share its declarations in fewer, and every property is still found.
     #[test]
-    fn a_deep_chain_is_flattened_once() {
+    fn a_deep_chain_is_folded_once() {
         let mut top = Rc::new(CustomProperties::default());
         for n in 0..40 {
             top = Rc::new(CustomProperties::over(&top, own(n)));
@@ -979,7 +1175,58 @@ mod custom_tests {
         }
         let (a, b) = (CustomProperties::over(&top, own(51)), CustomProperties::over(&top, own(52)));
         assert!(Rc::ptr_eq(a.inherited().unwrap(), b.inherited().unwrap()));
-        assert!(a.inherited().unwrap().inherited().is_none() && a.get("--n0") == Some("0") && a.get("--last") == Some("51"));
+        assert!(a.depth <= 9 && a.get("--n0") == Some("0") && a.get("--last") == Some("51"));
         assert!(CustomProperties::over(&top, own(51)) == a && a != b);
     }
+
+    /// The largest layer, a theme's, is not copied: the chain is folded over it, each value read where it is declared.
+    #[test]
+    fn a_deep_chain_is_folded_over_its_largest_layer() {
+        let theme: CustomValues = (0..300).map(|n| (format!("--t{n}").into(), Some(CustomValue::new("theme")))).collect();
+        let root = Rc::new(CustomProperties::over(&Rc::new(CustomProperties::over(&Rc::default(), own(0))), theme));
+        let reads = CustomValues::from([("--t1".into(), Some(CustomValue::new("mine"))), ("--reads".into(), Some(CustomValue::new("var(--t1) var(--t2)")))]);
+        let mut top = Rc::new(CustomProperties::over(&root, reads));
+        for n in 1..40 {
+            let mut layer = own(n);
+            layer.insert("--t1".into(), Some(CustomValue::new("later")));
+            layer.insert("--gone".into(), None);
+            top = Rc::new(CustomProperties::over(&top, layer));
+        }
+        assert!(std::iter::successors(Some(&top), |l| l.inherited()).any(|l| Rc::ptr_eq(l, &root)));
+        let read = |name| top.find(name).map(|(v, layer)| crate::compiler::computed_where_declared(v, layer).unwrap().text.to_string());
+        assert_eq!(read("--reads").as_deref(), Some("mine theme"));
+        assert_eq!((top.get("--t1"), top.get("--t299"), top.get("--n0"), top.get("--n39"), top.get("--gone")), (Some("later"), Some("theme"), Some("0"), Some("39"), None));
+    }
+
+    /// The registered properties an element writes over a layer: those of another value than their first that do not
+    /// inherit, those that do and have none.
+    #[test]
+    fn a_layer_knows_the_registered_properties_it_is_away_from() {
+        let registered = |name: &str, inherits: bool, initial: &str| {
+            let pairs = [("syntax", "\"*\""), ("inherits", if inherits { "true" } else { "false" }), ("initial-value", initial)];
+            let pairs: Vec<(String, String)> = pairs.iter().map(|(p, v)| (p.to_string(), v.to_string())).collect();
+            let (name, r) = crate::registered::register(name, &pairs).unwrap();
+            (Rc::<str>::from(name), Rc::new(r))
+        };
+        let all: RegisteredNames = [registered("--a", false, "0"), registered("--b", false, "0"), registered("--c", true, "0")].into();
+        let root = Rc::new(CustomProperties::default());
+        assert_eq!(*root.away(&all), [0, 1, 2]);
+        let layer = |a: &str| CustomValues::from([("--a".into(), Some(CustomValue::new(a))), ("--b".into(), Some(CustomValue::new("0"))), ("--c".into(), Some(CustomValue::new("7")))]);
+        let (away, at_first) = (CustomProperties::over(&root, layer("1")), CustomProperties::over(&root, layer("0")));
+        assert_eq!((&*away.away(&all), &*at_first.away(&all)), (&[0][..], &[][..]));
+        assert!(Rc::ptr_eq(&away.away(&all), &away.away(&all)));
+        let fewer: RegisteredNames = [registered("--c", true, "0")].into();
+        assert!(away.away(&fewer).is_empty(), "asked again for other properties");
+    }
+}
+
+/// [`Computed::text_box`]'s bits.
+pub mod text_box {
+    pub const TRIM: u8 = 3;
+    pub const TRIM_START: u8 = 1;
+    pub const TRIM_END: u8 = 2;
+    pub const EDGE: u8 = 28;
+    pub const CAP: u8 = 4;
+    pub const EX: u8 = 8;
+    pub const ALPHABETIC: u8 = 16;
 }

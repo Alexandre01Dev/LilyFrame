@@ -5,7 +5,7 @@ use crate::casing::InvariantCase;
 
 /// The platform's interface language (two letters) and its short date and short time patterns, as .NET's current cultures
 /// read them on Windows (the user's settings: `HKCU\Control Panel\International` sShortDate and sShortTime, through
-/// `GetLocaleInfoEx`), and its invariant culture's elsewhere ("MM/dd/yyyy", "HH:mm").
+/// `GetLocaleInfoEx`), and Chromium's en-US ones elsewhere.
 pub fn platform_formats() -> &'static (String, String, String) {
     static FORMATS: std::sync::OnceLock<(String, String, String)> = std::sync::OnceLock::new();
     FORMATS.get_or_init(|| {
@@ -44,7 +44,7 @@ pub fn platform_formats() -> &'static (String, String, String) {
             )
         }
         #[cfg(not(windows))]
-        ("en".into(), "MM/dd/yyyy".into(), "HH:mm".into())
+        ("en".into(), "MM/dd/yyyy".into(), "hh:mm tt".into())
     })
 }
 
@@ -323,7 +323,9 @@ pub fn date_input_parts(ty: &str, value: &str, step: Option<&str>, language: &st
         "datetime-local" => {
             let (d, t) = parse_date_time(value);
             date_fields(&mut parts, d);
-            text(&mut parts, " ");
+            // (As the platform sets a date beside a time: with a comma in English on macOS, Chromium 152, WPT css-transforms
+            // `transform-input-013`; with a space alone in Edge 158 on Windows, in French.)
+            text(&mut parts, if language == "en" && !cfg!(windows) { ", " } else { " " });
             time_fields(&mut parts, t, seconds(t));
         }
         "month" => {

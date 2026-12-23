@@ -1,19 +1,40 @@
 //! `hyphens: auto` (CSS Text 3 §6.1): the places a word may be hyphenated, written in the text as soft hyphens, which the
 //! core breaks at. They are the platform's, as Chromium's: CoreFoundation's on macOS (`hyphenation_mac`), none elsewhere.
 
+/// The least characters of a word that is hyphenated, and of its parts before and after a hyphen (`hyphenate-limit-chars`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Limits {
+    word: usize,
+    before: usize,
+    after: usize,
+}
+
+/// `hyphenate-limit-chars` (CSS Text 4 §6.3.3): one to three numbers or `auto`, which is what Blink takes: five letters,
+/// two before and two after. A third not given is the second's. None for anything else.
+pub(crate) fn limits(value: &str) -> Option<Limits> {
+    let mut given = [None; 3];
+    let mut count = 0;
+    for token in value.split_ascii_whitespace() {
+        *given.get_mut(count)? = if token == "auto" { None } else { Some(token.parse::<usize>().ok().filter(|&n| n > 0)?) };
+        count += 1;
+    }
+    let [word, before, after] = given;
+    let after = if count == 2 { before } else { after };
+    (count > 0).then(|| Limits { word: word.unwrap_or(5), before: before.unwrap_or(2), after: after.unwrap_or(2) })
+}
+
 /// `text` with a soft hyphen at each place its words may be hyphenated in `language`; None when it has none.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn soft_hyphens(_text: &str, _language: &str) -> Option<String> {
+pub(crate) fn soft_hyphens(_text: &str, _language: &str, _limits: Limits) -> Option<String> {
     None
 }
 
 /// `text` with a soft hyphen at each place its words may be hyphenated in `language`; None when it has none. A word is
-/// as Blink takes it (`platform/text/hyphenation.cc`): five letters at least, two before and after each hyphen, none
+/// as Blink takes it (`platform/text/hyphenation.cc`): as long as `limits` says, as are its parts around each hyphen, none
 /// with a soft hyphen of its own, and in English none that starts with a capital.
 #[cfg(target_os = "macos")]
-pub(crate) fn soft_hyphens(text: &str, language: &str) -> Option<String> {
-    const LEAST: usize = 5;
-    if language.is_empty() || text.len() < LEAST {
+pub(crate) fn soft_hyphens(text: &str, language: &str, limits: Limits) -> Option<String> {
+    if language.is_empty() || text.len() < limits.word {
         return None;
     }
     let english = language.get(..2).is_some_and(|l| l.eq_ignore_ascii_case("en")) && matches!(language.as_bytes().get(2), None | Some(b'-'));
@@ -28,10 +49,17 @@ pub(crate) fn soft_hyphens(text: &str, language: &str) -> Option<String> {
             (false, Some(from)) => {
                 start = None;
                 let word = &text[from..at];
-                if word.len() < LEAST || word.contains('\u{AD}') || english && word.starts_with(|c: char| c.is_uppercase()) {
+                if word.len() < limits.word || word.contains('\u{AD}') || english && word.starts_with(|c: char| c.is_uppercase()) {
                     continue;
                 }
-                for place in mac::places(word, language).iter() {
+                let long = |part: &str, least: usize| part.len() >= least && (part.is_ascii() || part.encode_utf16().count() >= least);
+                if !long(word, limits.word) {
+                    continue;
+                }
+                for &place in mac::places(word, language).iter() {
+                    if !long(&word[..place], limits.before) || !long(&word[place..], limits.after) {
+                        continue;
+                    }
                     let out = out.get_or_insert_with(|| String::with_capacity(text.len() + 16));
                     out.push_str(&text[written..from + place]);
                     out.push('\u{AD}');
@@ -129,8 +157,8 @@ mod mac {
     }
 
     fn ask(word: &str, locale: Ref) -> Vec<usize> {
-        const BEFORE: isize = 2;
-        const AFTER: isize = 2;
+        const BEFORE: isize = 1;
+        const AFTER: isize = 1;
         let text = string(word);
         if text.is_null() {
             return Vec::new();
@@ -138,7 +166,7 @@ mod mac {
         let length = word.encode_utf16().count() as isize;
         let mut found = Vec::new();
         let mut before = length - AFTER + 1;
-        while length >= 5 && before > BEFORE {
+        while before > BEFORE {
             let range = Range { location: 0, length };
             let place = unsafe { CFStringGetHyphenationLocationBeforeIndex(text, before, range, 0, locale, std::ptr::null_mut()) };
             if place < BEFORE || place >= before {

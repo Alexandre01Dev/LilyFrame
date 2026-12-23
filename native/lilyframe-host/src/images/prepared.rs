@@ -130,7 +130,7 @@ impl Writer {
         if let Some((w, h)) = decode::size(bytes)
             && self.fits(name, w, h)
             && still(bytes)
-            && let Some((width, height, rgba)) = decode::decode(bytes)
+            && let Some((width, height, rgba)) = decode::decode(bytes).map(|picture| decode::as_shown(picture, decode::orientation(bytes)))
         {
             self.add(name, width, height, (0.0, 0.0), &rgba);
         }

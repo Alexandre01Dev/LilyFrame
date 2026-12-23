@@ -113,6 +113,24 @@ fn a_childs_span_and_breaks_are_sent_on_it() {
     assert_eq!(multicol(&p, "s").column_count, 0);
 }
 
+/// `box-decoration-break: clone` (and its `-webkit-` name) is sent on the box (CSS Fragmentation 3 §5.4), `slice` and
+/// what the browser drops are not, nor does a child inherit it.
+#[test]
+fn a_boxs_clone_decoration_is_sent_on_it() {
+    let p = page(
+        "#c { box-decoration-break: clone } #k { -webkit-box-decoration-break: clone } #s { box-decoration-break: clone; box-decoration-break: slice }
+         #x { box-decoration-break: repeat } #a { box-decoration-break: clone; break-inside: avoid }",
+        "<div id=c><p id=i>i</p></div><div id=k>k</div><div id=s>s</div><div id=x>x</div><div id=a>a</div>",
+    );
+    use multicol_flags as f;
+    assert_eq!(multicol(&p, "c").flags, f::DECORATION_CLONE);
+    assert_eq!(multicol(&p, "k").flags, f::DECORATION_CLONE);
+    assert_eq!(multicol(&p, "a").flags, f::DECORATION_CLONE | f::AVOID_BREAK_INSIDE);
+    assert!(node(&p, "s").multicol.is_none());
+    assert!(node(&p, "x").multicol.is_none());
+    assert!(node(&p, "i").multicol.is_none());
+}
+
 #[test]
 fn values_the_browser_drops_are_dropped_and_huge_ones_bounded() {
     let p = page(
@@ -251,6 +269,7 @@ fn the_record_is_laid_out_as_the_c_header_says() {
         ("LF_UI_MULTICOL_WRAP_WRAP (1u << 6)", multicol_flags::WRAP_WRAP),
         ("LF_UI_MULTICOL_AVOID_BREAK_BEFORE (1u << 7)", multicol_flags::AVOID_BREAK_BEFORE),
         ("LF_UI_MULTICOL_AVOID_BREAK_AFTER (1u << 8)", multicol_flags::AVOID_BREAK_AFTER),
+        ("LF_UI_MULTICOL_DECORATION_CLONE (1u << 9)", multicol_flags::DECORATION_CLONE),
     ] {
         assert!(header.contains(&format!("#define {define}")), "{define} {value}");
     }

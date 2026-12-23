@@ -17,6 +17,7 @@ mod memory_grant;
 
 /// Web Animations (0867-animations.js).
 mod web_animations;
+mod where_from;
 
 /// The console's text as V8 writes it, and LFJS_CONSOLE_DETAIL (07-window.js, 01-core.js's textOf).
 mod console;
@@ -33,12 +34,17 @@ mod fullscreen;
 /// The CSS Font Loading API (dom/js/0899-fonts.js).
 mod fonts;
 
+/// The DOM's sources read for what would hand a bitmap's pixels to the page (dom/js/0864-canvas.js, Pixels).
+mod pixel_sources;
+
 /// getElementById and `#id` queries answered by the native DOM's id index, through every change a script makes.
 mod id_index;
 
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;
+#[cfg(test)]
+mod until_found;
 
 /// The DOM's files share one function scope, where a second function of a name takes the first one's place without a word:
 /// document.fonts' parseFont was the canvas's too, whose text was lost.
@@ -81,6 +87,9 @@ struct HostState {
     laid_out: std::collections::HashMap<&'static str, Laid>,
     /// Where the window (`null`) and each box are scrolled, as the host has them.
     scrolled: std::collections::HashMap<String, (f64, f64)>,
+    /// A slider of 129 px along its lines and 16 across, 50 px from both edges of the viewport, as `slider` answers for it:
+    /// whether its values go down (2 on lines turned to the left), and start at the right or the bottom.
+    slider: Option<(u8, bool)>,
     /// `layout` answers given as they are, by host id, before the model's.
     raw_layout: std::collections::HashMap<&'static str, String>,
     /// The host has no `layouts` answer.
@@ -104,6 +113,8 @@ struct HostState {
     /// What the host answers `css.supports` (lilyframe-host's `css_supports`, the compiler's); None: nothing, as a host
     /// without it.
     supports_answer: Option<&'static str>,
+    /// The declarations the host refuses (`css.refused`, `property\nvalue`); None: it does not answer.
+    refused_values: Option<&'static [&'static str]>,
     /// A page from the web's session's cookies, as lilyframe-host answers `cookie.get` for one (an Electron app's main
     /// process keeps them); `cookie.set` adds the cookie's pair. None: the host answers neither, as for any other page.
     web_cookies: Option<String>,
@@ -128,6 +139,8 @@ struct HostState {
     /// The host gives a body beside its answer when the request asks so (`raw`): its length after the answer, then
     /// `fetch.body` once, as lilyframe-host does.
     bodies_apart: bool,
+    /// The host keeps the image of a request that asks so (`keep`) and tells its size, as lilyframe-host does.
+    keeps_pictures: bool,
     /// Those bodies, by ticket, until they are taken.
     bodies: std::collections::HashMap<u64, Vec<u8>>,
     /// The items the host answers `storage.load` with (JSON), as an Electron app's window does; none: it keeps no storage.
@@ -200,6 +213,12 @@ impl HostState {
     }
 }
 
+/// The name a script of `web_scripts` is asked by: as said, or without the word before a module's or a worker's (`module`, `own`) where the test
+/// names it by its address alone.
+fn web_name(state: &HostState, arg: &str) -> String {
+    if state.web_scripts.contains_key(arg) { arg } else { arg.trim_start_matches("module+\n").trim_start_matches("module\n").trim_start_matches("own\n") }.to_owned()
+}
+
 /// The `layouts` answer for one element: what `layout` (or, without it, `box`) would say of it.
 fn shown_in_layouts(state: &HostState, id: &str, around: bool) -> String {
     let (laid, drawn, flags) = match state.shown(id) {
@@ -256,6 +275,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "frame.find" if arg == "other" => Some("8\nother\n".to_string()),
         "frame.find" => Some(String::new()),
         "css.supports" => state.supports_answer.map(str::to_owned),
+        "css.refused" => state.refused_values.map(|refused| refused.contains(&arg).to_string()),
         // An animation's values at its time (commitStyles), as lilyframe-host interpolates them.
         "anim.values" => Some(r#"{"opacity":"0.3"}"#.to_string()),
         "anim.list" => state.anim_list.clone(),
@@ -307,7 +327,13 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.kept_images.insert(url.to_string(), b64.to_string());
             Some(info.map_or("0".to_string(), |i| format!("[{},{}]", i.width, i.height)))
         }
-        "image.bytes" => state.kept_images.get(arg).cloned(),
+        // (An answer's: its address, and on the next line whether CORS let it through.)
+        "image.bytes" => state.kept_images.get(arg.split('\n').next().unwrap()).cloned(),
+        "slider" => state.slider.map(|(down, back)| {
+            let at: Vec<f64> = arg.split(',').skip(1).map(|v| v.parse::<f64>().unwrap() - 50.0).collect();
+            let (along, across) = if down > 0 { (at[1], at[0]) } else { (at[0], at[1]) };
+            format!("[{down},{},{},{},129]", back as u8, if back { 129.0 - along } else { along }, across - 8.0)
+        }),
         // A page from the web's request of a picture of the web, sent to its network and answered at the next
         // `fetch.answers` (lilyframe-host's `fetch.later`, scripts.rs); None for an address it does not have.
         "fetch.later" if !state.web_pictures.is_empty() => {
@@ -326,6 +352,11 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             let answers: Vec<String> = come
                 .iter()
                 .map(|(t, url)| {
+                    let sized = state.keeps_pictures.then(|| crate::image::decode::info(&state.web_pictures[url])).flatten();
+                    if let Some(size) = sized {
+                        state.kept_images.insert(url.clone(), crate::image::base64(&state.web_pictures[url]));
+                        return format!(r#"[{t},{{"status":200,"headers":{{}},"type":"opaque"}},null,[{},{}]]"#, size.width, size.height);
+                    }
                     if state.bodies_apart {
                         if !url.ends_with("/lost") {
                             state.bodies.insert(*t, state.web_pictures[url].clone());
@@ -457,14 +488,16 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         // The style sheets of /sheets/ and the images of /img/ the host has: all but the missing ones.
         "resource.exists" if arg.starts_with("/sheets/") || arg.starts_with("/img/") => Some(if arg.contains("missing") { "0" } else { "1" }.to_string()),
         "script.coming" if !state.web_scripts.is_empty() => {
-            let names: Vec<&str> = arg.trim_matches(['[', ']']).split(',').map(|n| n.trim_matches('"')).collect();
-            Some(format!("[{}]", names.iter().map(|n| if state.web_scripts.get(*n).is_some_and(|s| s.1) { "1" } else { "0" }).collect::<Vec<_>>().join(",")))
+            let names: Vec<String> = arg.trim_matches(['[', ']']).split(',').map(|n| web_name(state, &n.trim_matches('"').replace("\\n", "\n"))).collect();
+            Some(format!("[{}]", names.iter().map(|n| if state.web_scripts.get(n).is_some_and(|s| s.1) { "1" } else { "0" }).collect::<Vec<_>>().join(",")))
         }
-        "script.load" if state.web_scripts.contains_key(arg) => {
+        "script.load" if state.web_scripts.contains_key(&web_name(state, arg)) => {
+            let arg = &web_name(state, arg);
             assert!(!state.web_scripts[arg].1, "{arg} asked for while it is on its way: the page would stand still");
             Some(state.web_scripts[arg].0.clone())
         }
-        "script.load" => match arg {
+        // (A page from the web's module says it is one.)
+        "script.load" => match arg.trim_start_matches("module\n") {
             // (By its whole address: as a worker made from a blob names a script of its page's site.)
             "lib.js" | "file:///site/lib.js" => Some("var fromFile = 'loaded';".to_string()),
             "countUp.umd.js" => Some(include_str!("../tests/npm/countup.js-2.10.1/countUp.umd.js").to_string()),
@@ -635,6 +668,120 @@ const PAGE: &str = r##"{"href":"file:///site/page.html","name":"frame","viewport
    {"i":13,"t":"script","a":{},"r":"var late = document.getElementById('label'); var log = []; late.textContent = 'Clicks zero';\ndocument.getElementById('go').addEventListener('click', e => log.push('go ' + e.eventPhase));\ndocument.body.addEventListener('click', () => log.push('body'), true);\nwindow.addEventListener('click', () => log.push('window'));\nlet shared = 1;"},
    {"i":14,"t":"script","a":{},"r":"shared++; console.log('ready', document.readyState, shared, fromFile);"}
   ]}]}]}}"##;
+
+/// What a script of `src/tests/` answers on an ordinary page, held to what Chromium 152 answered.
+fn as_chromium(script: &str, chromium: &str) {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let said = w.eval(script);
+    let (said, chromium): (Vec<&str>, Vec<&str>) = (said.lines().collect(), chromium.lines().collect());
+    let differing: Vec<_> = chromium.iter().enumerate().filter(|(i, line)| said.get(*i) != Some(*line)).map(|(i, line)| format!("Chromium {line}\n    here {}", said.get(i).unwrap_or(&""))).collect();
+    assert!(differing.is_empty() && said.len() == chromium.len(), "{}", differing.join("\n"));
+}
+
+/// A template's contents belong to a document without a window; nodes are adopted as they come and go.
+#[test]
+fn security_a_templates_contents_have_a_document_of_their_own() {
+    as_chromium(include_str!("tests/template_document.js"), include_str!("tests/template_document.txt"));
+}
+
+/// A handler attribute (`onclick`) is a text until its element is in a document with a window.
+#[test]
+fn security_the_handler_attributes_of_inert_nodes_are_not_compiled() {
+    as_chromium(include_str!("tests/inert_handlers.js"), include_str!("tests/inert_handlers.txt"));
+}
+
+/// A template the page's own markup has: its contents, made from what the host gives, are as inert.
+#[test]
+fn security_the_contents_of_a_template_in_the_page_are_inert() {
+    let w = World::new();
+    w.call("__lily_load", r##"{"href":"file:///site/t.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+        {"i":3,"t":"template","a":{"id":"t"},"c":[{"i":4,"t":"p","a":{"id":"named","onclick":"globalThis.clicks = (globalThis.clicks ?? 0) + 1"},"c":[{"i":5,"x":"x"}]},{"i":6,"t":"x-made","a":{},"c":[]}]}
+    ]}]}]}}"##);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.made = [];
+         customElements.define('x-made', class extends HTMLElement { constructor() { super(); made.push('made'); } connectedCallback() { made.push('connected'); } });
+         globalThis.t = document.getElementById('t'); globalThis.p = t.content.firstChild; globalThis.copy = t.content.cloneNode(true).firstChild;
+         globalThis.facts = [t.content.ownerDocument !== document, typeof named, made.length];
+         p.click(); facts.push(typeof clicks);
+         document.body.append(copy); copy.click(); facts.push(clicks);
+         document.body.append(t.content); p.click(); facts.push(clicks, typeof p.onclick, made.join('+'), typeof named);",
+    );
+    // (Chromium 152's answers for the page `<template id=t>…` with the same script.)
+    assert_eq!(w.eval("facts.join(' ')"), "true undefined 0 undefined 1 1 object made+connected object");
+}
+
+/// What a page reaches in a template of an iframe's document is of the iframe's realm, whoever reads it first.
+#[test]
+fn a_frames_template_contents_are_of_the_frames_realm() {
+    as_chromium(include_str!("tests/frame_template.js"), include_str!("tests/frame_template.txt"));
+}
+
+/// And they keep that realm no longer than the iframe's document does.
+#[test]
+fn a_removed_iframe_whose_template_was_read_is_freed() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let (contexts, bytes) = realms_and_bytes(&w);
+    w.eval(
+        "globalThis.one = document.createElement('iframe'); document.body.appendChild(one); void one.contentWindow.Function;
+         one.contentDocument.body.innerHTML = '<template><p></p></template>';
+         { const t = one.contentDocument.body.firstChild; void [t.content.firstChild, t.content.ownerDocument.body]; }",
+    );
+    let (contexts_with, bytes_with) = realms_and_bytes(&w);
+    w.eval("one.remove(); one = null;");
+    let (contexts_after, bytes_after) = realms_and_bytes(&w);
+    // (V8 says how many realms it has. Its bytes do not: with the realm freed each time, its heap rested at 3.1 or 4.8 MB,
+    // as it kept or not a second copy of the bridge's own source, a mapped file of 1.5 MB. QuickJS counts no realm.)
+    if cfg!(feature = "v8") {
+        assert_eq!((contexts_with, contexts_after), (contexts + 1.0, contexts), "its realm made, then freed");
+    } else {
+        assert!(bytes_after < bytes + (bytes_with - bytes) / 2, "its realm freed: {bytes} bytes, {bytes_with} with it, {bytes_after} after");
+    }
+}
+
+/// A noscript's content is text where scripts run and elements where they do not: in what is parsed into a template or its
+/// contents and in a document without a window, but not in a template that the page's own markup has. Chromium 152 gives the
+/// same kinds (1 an element, 3 a text): where they differ, a sanitizer reads one tree and the page has another.
+#[test]
+fn security_a_noscripts_content_is_read_as_chromium_reads_it_in_each_document() {
+    as_chromium(
+        include_str!("tests/noscript_kinds.js"),
+        "template 1, element 3, template in markup 3, in contents 1, other document 1, outer 1, adjacent 1, around the template 3, range 1, unsafe 1, shadow in contents 1, moved out 3",
+    );
+}
+
+/// A measure, not a test: 1,000 rows of ten elements cloned from a template and appended, ROWS_ROUNDS times (30), with an
+/// img in each when ROWS_IMG is set. In a release build, `--ignored --nocapture`; the instructions of a round are those of
+/// the process (`/usr/bin/time -l`) with rounds less those with none, over the rounds.
+#[test]
+#[ignore = "a measure"]
+fn cost_of_rows_cloned_from_a_template() {
+    let w = World::with_memory(512 << 20);
+    unsafe { lfjs_set_budget(w.js, 60000) };
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let img = if std::env::var_os("ROWS_IMG").is_some() { "<img src='/x.png'>" } else { "<i>i</i>" };
+    w.eval(&format!(
+        "globalThis.t = document.createElement('template'); globalThis.list = document.createElement('div'); document.body.append(list);
+         t.innerHTML = `<div class=\"row\"><span class=\"a\">1</span><span class=\"b\"><a href=\"#\">label</a></span><span class=\"c\"><b>x</b><em>y</em></span><p>text {img} <u>z</u></p></div>`;
+         globalThis.round = () => {{ list.replaceChildren(); const start = performance.now(); for (let i = 0; i < 1000; i++) list.append(t.content.cloneNode(true)); return performance.now() - start; }}; 0"
+    ));
+    let rounds = std::env::var("ROWS_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(30);
+    let mut times = Vec::new();
+    for at in 0..rounds {
+        times.push(w.eval("round()").parse::<f64>().unwrap());
+        w.call("__lily_mutations", "");
+        w.call("__lily_pump", &format!("{}", 100 + at * 20));
+    }
+    times.sort_by(f64::total_cmp);
+    if let (Some(best), Some(middle)) = (times.first(), times.get(times.len() / 2)) {
+        println!("ROWS best {best:.3} median {middle:.3} ms, elements {}", w.eval("list.querySelectorAll('*').length"));
+    }
+}
 
 /// What the engine's version starts with, and what its envelopes' engine field does.
 #[cfg(not(any(feature = "bellard", feature = "v8")))]
@@ -1590,6 +1737,114 @@ fn a_page_s_inline_scripts_and_timers_strings_get_no_cache_file() {
     assert_eq!(status, LFJS_OK, "{}", w.error());
     drop(w);
     assert!(cache_files_of(&source, false).is_empty(), "an inline script was written to the cache");
+}
+
+/// A script the host's rule does not have kept (`lfjs_keep_rule`: its answer said `no-store`, its page is private) leaves
+/// neither its code nor its text in the cache's folder, and runs all the same; the one asked by another address than its
+/// name is judged by that address; another is kept, and read back.
+#[test]
+fn what_the_host_does_not_have_kept_leaves_nothing_in_the_cache() {
+    // (Its worker's thread asks too: it has no site of its own there.)
+    unsafe extern "C" fn rule(name: *const u8, length: usize) -> c_int {
+        // SAFETY: the bridge gives the name's bytes.
+        let name = unsafe { std::slice::from_raw_parts(name, length) };
+        c_int::from(!name.starts_with(b"https://unkept.test/") && name != b"/app/asked.js")
+    }
+    unsafe extern "C" fn site(site: *mut u8) -> c_int {
+        // SAFETY: the bridge gives 16 bytes.
+        unsafe { std::ptr::write_bytes(site, SITE.get(), 16) };
+        1
+    }
+    // (One rule a process: the other tests' names are all kept, as every page's.)
+    unsafe { lfjs_keep_rule(rule, site) };
+    let source = |what: &str| {
+        let mut source = format!("var {what} = 0;\n");
+        for i in 0..20000 {
+            source.push_str(&format!("{what} += {i};\n"));
+        }
+        source + &format!("String({what})")
+    };
+    let texts = |source: &str| {
+        let end = format!("-{}-t.bin", source.len());
+        let hash = format!("latin1-{:016x}", crate::code_cache::fnv1a(source.as_bytes()));
+        std::fs::read_dir(test_code_cache()).map_or(0, |all| all.flatten().filter(|e| e.file_name().to_string_lossy() == format!("{hash}{end}")).count())
+    };
+    let run = |source: &str, name: &std::ffi::CStr| {
+        let w = World::new();
+        assert_eq!(unsafe { lfjs_eval(w.js, source.as_ptr().cast(), source.len(), name.as_ptr(), 0) }, LFJS_OK, "{}", w.error());
+        assert_eq!(w.text(), "199990000");
+    };
+    let (unkept, kept) = (source("unkept"), source("kept"));
+    for _ in 0..2 {
+        run(&unkept, c"https://unkept.test/a.js");
+        assert_eq!((cache_files_of(&unkept, false).len(), texts(&unkept)), (0, 0));
+    }
+    run(&kept, c"https://kept.test/a.js");
+    assert_eq!(cache_files_of(&kept, false).len(), 1);
+    #[cfg(all(unix, feature = "v8"))]
+    assert_eq!(texts(&kept), 1);
+    run(&kept, c"https://kept.test/a.js");
+    #[cfg(feature = "v8")]
+    {
+        // A page's script is named as its `src` is written, and asked by another name.
+        let asked = source("asked");
+        let mut w = World::new();
+        w.host.web_scripts.insert("/app/asked.js".into(), (asked.clone(), false));
+        w.call("__lily_load", &PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1));
+        w.call("__lily_run", "");
+        w.eval("const s = document.createElement('script'); s.src = 'asked.js'; document.body.appendChild(s)");
+        w.call("__lily_pump", "1000");
+        assert_eq!(w.eval("String(asked)"), "199990000");
+        drop(w);
+        assert_eq!((cache_files_of(&asked, false).len(), texts(&asked)), (0, 0));
+    }
+    for file in cache_files_of(&kept, false) {
+        let _ = std::fs::remove_file(file);
+    }
+    #[cfg(feature = "v8")]
+    {
+        // Each site its own, its code and its text; a worker's its page's, on its own thread.
+        let of = |source: &str, end: &str| {
+            let hash = format!("{:016x}-{}-", crate::code_cache::fnv1a(source.as_bytes()), source.len());
+            let all = std::fs::read_dir(test_code_cache()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+            all.filter(|name| name.split_once(&hash).is_some_and(|(_, rest)| rest == end)).count()
+        };
+        let sites = source("sites");
+        for (site, already) in [(1, 0), (2, 1), (2, 2)] {
+            SITE.set(site);
+            run(&sites, c"https://kept.test/sites.js");
+            let files = [of(&sites, &format!("s.{}.bin", "01".repeat(16))), of(&sites, &format!("s.{}.bin", "02".repeat(16))), of(&sites, "s.bin")];
+            assert_eq!(files, [1, usize::from(site == 2), 0], "after {already}");
+            #[cfg(unix)]
+            assert_eq!([of(&sites, &format!("t.{}.bin", "01".repeat(16))), of(&sites, &format!("t.{}.bin", "02".repeat(16))), of(&sites, "t.bin")], files);
+        }
+        SITE.set(3);
+        let worker = source("worker") + "; postMessage(worker)";
+        let mut w = World::new();
+        w.host.web_scripts.insert("/app/worker.js".into(), (worker.clone(), false));
+        w.call("__lily_load", &PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1));
+        w.call("__lily_run", "");
+        w.eval("globalThis.out = null; const wk = new Worker('worker.js'); wk.onmessage = (e) => { out = e.data; }; wk.onerror = (e) => { out = e.message; }");
+        for _ in 0..400 {
+            w.call("__lily_pump", "1000");
+            if w.eval("String(out)") != "null" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(w.eval("String(out)"), "199990000");
+        drop(w);
+        SITE.set(0);
+        let ends: Vec<_> = std::fs::read_dir(test_code_cache()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(&"03".repeat(16))).collect();
+        #[cfg(unix)]
+        assert!(ends.iter().any(|name| name.starts_with("latin1-")), "{ends:?}");
+        assert!(!ends.is_empty());
+    }
+}
+
+thread_local! {
+    /// What the rule of the test above says this thread's page is: the site of 16 such bytes, every page's for 0.
+    static SITE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 #[test]
@@ -2663,6 +2918,16 @@ fn an_apps_window_controls_overlay_display_mode_and_colour_scheme_are_the_hosts(
     assert_eq!(w.eval(touch), "true,true,true");
     assert_eq!(w.eval(pointer), "false,true,true,false,false,true");
     assert!(w.eval("heard.join('; ')").ends_with("coarse true"));
+    // A user who asked the system for less motion, and who no longer does.
+    let motion = "['(prefers-reduced-motion: reduce)', '(prefers-reduced-motion)', '(prefers-reduced-motion: no-preference)', '(prefers-reduced-motion: other)'].map((q) => matchMedia(q).matches).join()";
+    assert_eq!(w.eval(motion), "false,false,true,false");
+    w.eval("heard.length = 0; matchMedia('(prefers-reduced-motion: reduce)').onchange = (e) => heard.push('less ' + e.matches);");
+    for (less, answers) in [("true", "true,true,false,false"), ("true", "true,true,false,false"), ("false", "false,false,true,false")] {
+        w.call("__lily_window", &format!("{{\"reducedMotion\":{less}}}"));
+        w.call("__lily_pump", "0");
+        assert_eq!(w.eval(motion), answers);
+    }
+    assert_eq!(w.eval("heard.join('; ')"), "less true; less false");
     // Only what a browser says of the screen: its size and work area; not where the window or the screen is on the desktop.
     assert_eq!(w.eval("[screenX, screenY, screenLeft, screenTop, outerWidth === innerWidth, outerHeight === innerHeight, Object.keys(Object.getPrototypeOf(screen)).length >= 0].join()"), "0,0,0,0,true,true,true");
     // A page loaded with nothing said of its window: a browser's tab, light, no overlay.
@@ -3516,6 +3781,51 @@ fn a_classic_script_in_a_folder_imports_from_its_folder() {
     assert!(w.host.asked.iter().any(|(op, arg)| op == "script.load" && arg == "/site/lib/counter.js"), "{:?}", w.host.asked);
 }
 
+/// A page from the web, and a document of no address within one, says to its host which script is a module (its page reads
+/// what it exports, another origin's only as CORS lets it): the page's own, one inserted, what they import and import(),
+/// each asked ahead in the same words; with the user's cookies (`module+`) one whose element says
+/// crossorigin="use-credentials", and what it imports. A classic script, and any script of a page that is not from the
+/// web, by its name.
+#[test]
+fn a_module_of_the_web_is_asked_as_one() {
+    const PAGE: &str = r##"{"href":"HREF"FLAG,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[
+      {"i":3,"t":"base","a":{"href":"https://net.test/app/"}},{"i":4,"t":"script","a":{"src":"https://cdn.test/classic.js"},"c":[]},
+      {"i":5,"t":"script","a":{"type":"module","src":"https://cdn.test/page.js"},"c":[]},
+      {"i":7,"t":"script","a":{"type":"module","crossorigin":"use-credentials","src":"https://cdn.test/mine.js"},"c":[]}]},{"i":6,"t":"body","a":{},"c":[]}]}]}}"##;
+    for (href, flag, marked) in [
+        ("https://net.test/app/page", r#","network":true"#, true),
+        ("about:srcdoc", r#","ofNetwork":true"#, true),
+        ("file:///site/page.html", "", false),
+    ] {
+        let mut w = World::new();
+        let as_module = |name: &str| match (marked, name.contains("mine")) {
+            (false, _) => name.to_owned(),
+            (_, true) => format!("module+\n{name}"),
+            _ => format!("module\n{name}"),
+        };
+        for (name, text) in [("page.js", "import 'https://cdn.test/dep.js'; globalThis.page = 1"), ("dep.js", ""), ("later.js", "export const mail = 'read'"), ("added.js", ""), ("mine.js", "import './mine-too.js'; globalThis.mine = 1"), ("mine-too.js", "")] {
+            w.host.web_scripts.insert(as_module(&format!("https://cdn.test/{name}")), (text.into(), false));
+        }
+        w.host.web_scripts.insert("https://cdn.test/classic.js".into(), ("globalThis.classic = 1".into(), false));
+        w.call("__lily_load", &PAGE.replace("HREF", href).replace("FLAG", flag));
+        w.call("__lily_run", "");
+        w.eval("const s = document.createElement('script'); s.type = 'module'; s.src = 'https://cdn.test/added.js'; document.body.append(s)");
+        assert_eq!(settle(&w, "return (await import('https://cdn.test/later.js')).mail;"), "\"read\"", "{href}: {:?}", w.host.console);
+        let named = |op: &str| w.host.asked.iter().filter(|(o, _)| o == op).map(|(_, arg)| arg.as_str()).collect::<Vec<_>>();
+        let mut loaded = named("script.load");
+        loaded.sort_unstable();
+        loaded.dedup();
+        let mut wanted: Vec<String> = ["page.js", "dep.js", "later.js", "added.js", "mine.js", "mine-too.js"].iter().map(|n| as_module(&format!("https://cdn.test/{n}"))).collect();
+        wanted.push("https://cdn.test/classic.js".into());
+        wanted.sort_unstable();
+        assert_eq!(loaded, wanted, "{href}");
+        for asked in named("script.ahead").into_iter().chain(named("script.coming")) {
+            assert!(asked.contains("classic") || asked.contains(if asked.contains("mine") { "module+\\n" } else { "module\\n" }) == marked, "{href}: {asked}");
+        }
+        assert_eq!(w.eval("[globalThis.classic, globalThis.page, globalThis.mine].join()"), "1,1,1", "{href}");
+    }
+}
+
 /// import() loads and runs its module in a later task of the page, never inside the call nor in the microtasks after
 /// it, as a browser's fetch ends in a task: dreamnetwork.cloud's planet.js put its canvas in the page before Next.js
 /// hydrated it, and React's client render took it away. A module already in the map waits for a task too and does not
@@ -3719,6 +4029,40 @@ fn the_host_is_told_which_realm_asks() {
     assert!(asked(0) >= 1 && asked(1) >= 1 && asked(2) >= 1, "{:?}", w.host.realms);
     assert!(w.host.realms.iter().all(|(_, k)| (0..=2).contains(k)), "{:?}", w.host.realms);
     assert_eq!(unsafe { lfjs_calling_realm(w.js) }, 0, "outside a call: the host's own");
+}
+
+/// The host is told which workers are of an opaque origin whatever their page's (`trust::REALM_WORKER_APART`): a data:
+/// URL's, one made by it, and one such made by a worker of the page's own origin; not the page's blob: workers.
+#[test]
+fn the_host_is_told_which_workers_have_no_origin() {
+    let w = World::new();
+    w.eval(
+        r#"const blob = (text) => `URL.createObjectURL(new Blob([${JSON.stringify(text)}]))`;
+        const data = (text) => JSON.stringify('data:text/javascript,' + encodeURIComponent(text));
+        const says = (what) => `fetch('https://net.test/${what}').catch(() => {}); console.log('${what}');`;
+        const made = (at) => `new Worker(${at});`;
+        (0, eval)(made(data(says('data') + made(blob(says('blob-of-data') + made(blob(says('blob-of-blob-of-data'))))))));
+        (0, eval)(made(blob(says('blob') + made(data(says('data-of-blob'))) + made(blob(says('blob-of-blob'))))));"#,
+    );
+    const SAID: [(&str, i32); 6] = [("blob", 2), ("blob-of-blob", 2), ("blob-of-blob-of-data", 3), ("blob-of-data", 3), ("data", 3), ("data-of-blob", 3)];
+    let told = |op: &str| {
+        let both = w.host.asked.iter().zip(&w.host.realms).filter(|((o, _), _)| o == op);
+        let mut told: Vec<(String, i32)> = both.map(|((_, arg), (_, kind))| (SAID.iter().map(|s| s.0).filter(|s| arg.contains(&format!("{s}\""))).max_by_key(|s| s.len()).unwrap_or("?").to_owned(), *kind)).collect();
+        told.sort();
+        told
+    };
+    let all: Vec<(String, i32)> = SAID.iter().map(|&(s, k)| (s.to_owned(), k)).collect();
+    for t in 1..3000 {
+        w.call("__lily_pump", &(t * 10).to_string());
+        if told("console").len() >= SAID.len() && told("fetch").len() >= SAID.len() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(w.host.asked.len(), w.host.realms.len());
+    assert_eq!(told("console"), all);
+    assert_eq!(told("fetch"), all);
+    assert_eq!(unsafe { lfjs_calling_realm(w.js) }, 0, "after them: the host's own");
 }
 
 /// R5-bis (the counter-check 2 of 2026-11-25, its probe r5.html): a script of the page that does not hold `lilyframe`
@@ -4885,6 +5229,49 @@ fn a_style_sheet_link_fires_load_or_error() {
     assert_eq!(r, r#"["load","error","none","none","error load"]"#, "{:?}", w.host.console);
 }
 
+/// A style sheet a script adds to a page from the web, its file still on its way: asked for at once, its event sent when
+/// it came (an error's when there is none), the page going on meanwhile and its `load` waiting; one there already, or
+/// changed for another before it came, as ever.
+#[test]
+fn an_inserted_sheets_load_waits_for_its_file() {
+    let mut w = World::new();
+    for (name, coming) in [("a", true), ("missing", true), ("there", false), ("old", true), ("new", false)] {
+        w.host.web_scripts.insert(format!("https://net.test/sheets/{name}.css"), (String::new(), coming));
+    }
+    w.host.web_scripts.insert("https://cdn.test/far.css".into(), (String::new(), true));
+    w.call(
+        "__lily_load",
+        r##"{"href":"https://net.test/app/page","network":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[
+         {"i":2,"t":"head","a":{},"c":[
+          {"i":3,"t":"script","a":{},"r":"globalThis.said = []; const add = (href) => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; l.onload = () => said.push(href + ':load'); l.onerror = () => said.push(href + ':error'); document.head.append(l); return l; }; addEventListener('load', () => said.push('window')); setTimeout(() => said.push('timer'), 1); add('/sheets/a.css'); add('../sheets/missing.css'); add('/sheets/there.css'); add('https://cdn.test/far.css'); add('/sheets/old.css').href = '/sheets/new.css'"}]},
+         {"i":8,"t":"body","a":{},"c":[]}]}]}}"##,
+    );
+    let said = |w: &World| w.eval("said.splice(0).join(' ')");
+    w.call("__lily_run", "");
+    assert_eq!(said(&w), "");
+    w.call("__lily_pump", "1000");
+    w.call("__lily_pump", "1010");
+    assert_eq!(said(&w), "/sheets/there.css:load /sheets/old.css:load timer");
+    assert_eq!(w.eval("document.readyState"), "interactive");
+    w.host.web_scripts.get_mut("https://net.test/sheets/missing.css").unwrap().1 = false;
+    w.host.web_scripts.get_mut("https://cdn.test/far.css").unwrap().1 = false;
+    w.call("__lily_pump", "1020");
+    assert_eq!(said(&w), "../sheets/missing.css:error https://cdn.test/far.css:load");
+    // (The one another took the place of still holds the window's: its file is on its way all the same.)
+    w.host.web_scripts.get_mut("https://net.test/sheets/a.css").unwrap().1 = false;
+    w.host.web_scripts.get_mut("https://net.test/sheets/old.css").unwrap().1 = false;
+    w.call("__lily_pump", "1030");
+    assert_eq!(said(&w), "/sheets/a.css:load window");
+    // One added once the page has loaded.
+    w.host.web_scripts.get_mut("https://net.test/sheets/a.css").unwrap().1 = true;
+    w.eval("add('/sheets/a.css')");
+    w.call("__lily_pump", "1040");
+    assert_eq!(said(&w), "");
+    w.host.web_scripts.get_mut("https://net.test/sheets/a.css").unwrap().1 = false;
+    w.call("__lily_pump", "1050");
+    assert_eq!(said(&w), "/sheets/a.css:load");
+}
+
 /// The links written in the page have their events as those a script adds, before the window's: the `media="print"` whose
 /// onload puts it to every medium (which asks the host nothing of a sheet it has not read), the preload whose onload makes
 /// it a style sheet (then loaded as one), a missing sheet's error. A sheet says its address and its link's medium as it is.
@@ -5529,6 +5916,8 @@ mod composition;
 mod editing;
 #[path = "tests_fields.rs"]
 mod fields;
+#[path = "tests_slider.rs"]
+mod slider;
 #[path = "tests_top_layer.rs"]
 mod top_layer;
 
@@ -5965,6 +6354,44 @@ fn a_page_without_capabilities_gets_the_desktop_alone() {
     assert_eq!(w.eval("[keys, String(globalThis.framed)].join()"), "dialog,menu,undefined");
 }
 
+/// A value a browser throws away changes nothing when a script sets it, nor is it read in a style attribute: the host
+/// says which (`css.refused`), asked once for the values of one shape. A host that says nothing: they are kept.
+#[test]
+fn a_value_css_refuses_leaves_what_the_style_had() {
+    let page = r#"window.e = document.createElement('div'); e.style.left = '10px'; e.style.left = 'NaNpx'; e.style.left = 'NaNpx';
+        const kept = e.style.left + '|' + e.getAttribute('style');
+        e.setAttribute('style', 'top: 5px; top: nonsense; left: 12.5px'); const read = e.style.cssText;
+        e.style.cssText = 'left: 7px; left: NaNpx; --x: NaNpx'; const text = e.style.cssText;
+        for (let i = 1; i < 40; i++) e.style.transform = `translate(${i}px, ${-i}px)`;
+        [kept, read, text, e.style.transform].join(' / ')"#;
+    let mut w = World::new();
+    w.host.refused_values = Some(&["left\nNaNpx", "top\nnonsense"]);
+    assert_eq!(
+        w.eval(page),
+        "10px|left: 10px; / top: 5px; left: 12.5px; / left: 7px; --x: NaNpx; / translate(39px, -39px)"
+    );
+    let asked: Vec<&str> = w.host.asked.iter().filter(|(op, _)| op == "css.refused").map(|(_, a)| a.as_str()).collect();
+    assert_eq!(
+        asked,
+        ["left\n1px", "left\nNaNpx", "top\n1px", "top\nnonsense", "left\n1.5px", "transform\ntranslate(1px, -1px)"]
+    );
+    let mut w = World::new();
+    assert_eq!(w.eval("window.e = document.createElement('div'); e.style.left = 'NaNpx'; e.style.left"), "NaNpx");
+}
+
+/// A value that leaves a bracket or a string open has it closed: what is set after it stays its own (Chromium 152).
+#[test]
+fn a_value_left_open_is_closed() {
+    let mut w = World::new();
+    let page = r#"window.e = document.createElement('div'); e.style.transform = 'rotate(calc(1deg * 2'; e.style.left = '4px';
+        e.style.setProperty('--x', '[a (b'); e.style.backgroundImage = 'url("a).png'; const set = e.getAttribute('style');
+        e.style.cssText = 'left: 7px; width: calc(1px + 2px'; [set, e.getAttribute('style'), e.style.length].join(' / ')"#;
+    assert_eq!(
+        w.eval(page),
+        r#"transform: rotate(calc(1deg * 2)); left: 4px; --x: [a (b)]; background-image: url("a).png"); / left: 7px; width: calc(1px + 2px); / 2"#
+    );
+}
+
 /// CSS.supports asks the host (`css.supports`: lilyframe-host answers with the compiler that answers the page's
 /// `@supports`), a condition as a JSON string and two arguments as {property, value}, whatever the second is, and says
 /// what it answers. A host that does not answer: the property's name alone, as the bridge said before (`top:
@@ -6129,6 +6556,54 @@ fn the_bridges_functions_read_as_native_code_and_the_pages_as_their_source() {
         "TypeError,TypeError,TypeError,TypeError,TypeError"
     );
     assert_eq!(w.eval("[Function.prototype.toString.name, Function.prototype.toString.length, Object.prototype.propertyIsEnumerable.call(Function.prototype, 'toString')].join()"), "toString,0,false");
+}
+
+/// A trim in steps gives back what a script let go of, and other scripts run between two; a small heap's is whole at once,
+/// and none comes while there is little to collect.
+#[cfg(feature = "v8")]
+#[test]
+fn a_trim_in_steps_gives_back_the_garbage() {
+    let w = World::new();
+    assert_eq!(unsafe { lfjs_trim_step(w.js, 3) }, 0, "a new world's");
+    let numbers = |name: &str, count: usize| w.eval(&format!("var {name} = []; for (let i = 0; i < {count}; i++) {name}.push(new Array(12500).fill(i + 0.5)); String({name}.length)"));
+    assert_eq!((numbers("kept", 100), numbers("thrown", 400)), ("100".into(), "400".into()));
+    let used = || unsafe { lfjs_heap_used(w.js) } >> 20;
+    let before = used();
+    assert_eq!(w.eval("thrown = null; 'let go'"), "let go");
+    let mut steps = 0;
+    loop {
+        let wait = unsafe { lfjs_trim_step(w.js, 3) };
+        if wait == 0 {
+            break;
+        }
+        steps += 1;
+        assert_eq!(w.eval("String(kept[99][7])"), "99.5");
+        assert!(steps < 5000, "no end");
+        std::thread::sleep(std::time::Duration::from_millis(wait as u64));
+    }
+    assert!(steps > 1);
+    assert!(before - used() >= 35, "{before} MB, then {} MB in {steps} steps", used());
+    assert_eq!(unsafe { lfjs_trim_step(w.js, 3) }, 0, "nothing let go of since");
+}
+
+/// A world at rest is trimmed again once it let go of enough, not at each rest.
+#[cfg(feature = "v8")]
+#[test]
+fn a_world_is_trimmed_again_when_it_is_worth_it() {
+    let w = World::new();
+    let trimmed = || unsafe { lfjs_trim_if_worth(w.js) };
+    let numbers = |name: &str, count: usize| w.eval(&format!("var {name} = []; for (let i = 0; i < {count}; i++) {name}.push(new Array(12500).fill(i + 0.5)); String({name}.length)"));
+    assert_eq!((trimmed(), trimmed()), (1, 0), "the first rest, then nothing new");
+    assert_eq!(numbers("kept", 300), "300");
+    assert_eq!((trimmed(), trimmed()), (1, 0));
+    let used = || unsafe { lfjs_heap_used(w.js) } >> 20;
+    let kept = used();
+    assert_eq!(numbers("few", 10), "10");
+    assert_eq!(trimmed(), 0, "a megabyte in thirty");
+    assert_eq!(numbers("thrown", 100), "100");
+    assert_eq!(w.eval("few = thrown = null; 'let go'"), "let go");
+    assert_eq!(trimmed(), 1);
+    assert!(used() <= kept + 1, "{kept} MB, then {} MB", used());
 }
 
 /// What the world's heap holds once it is at rest: V8's native contexts (none under QuickJS), and the bytes the world

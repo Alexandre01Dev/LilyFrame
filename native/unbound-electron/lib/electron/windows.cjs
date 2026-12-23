@@ -20,6 +20,8 @@ const { buildPreload } = require('../preload.cjs');
 const { NodePreload, nodePreloads } = require('../node-preload.cjs');
 const { mayKeep } = require('./compile-cache.cjs');
 const { Early } = require('./early.cjs');
+// (Loaded with the first page from the web: a local app's window needs none of Node's HTTP.)
+const network = () => require('./network.cjs');
 const { DomStorage } = require('./dom-storage.cjs');
 const { IpcMain, ipcMain } = require('./ipc.cjs');
 const ports = require('./ports.cjs');
@@ -198,7 +200,7 @@ class WebContents extends EventEmitter {
     this._audioMuted = false;
     this._userAgent = null; // (its session's until it is set)
     this.ipc = new IpcMain();
-    this.session = lazy.protocol.session.defaultSession;
+    this.session = lazy.protocol.sessionNamed(this._prefs);
     this.hostWebContents = null;
     this.devToolsWebContents = null;
     this.debugger = {
@@ -254,6 +256,8 @@ class WebContents extends EventEmitter {
     };
     // The page's iframes the window loaded through this process (`frame-load`), in the order they were made.
     this._subframes = [];
+    // (Where its documents from the web are kept, the page's then its iframes': protocol.cjs's loadPage.)
+    this._documents = [];
     contents.set(this.id, this);
   }
 
@@ -265,6 +269,11 @@ class WebContents extends EventEmitter {
   _dropSubframes() {
     for (const f of this._subframes) f._detach();
     this._subframes = [];
+  }
+  /** The page shown is the one kept in `folder` (none: it is gone): the documents before it are read no more. */
+  _keepDocument(folder = null) {
+    for (const one of this._documents) if (one !== folder) lazy.protocol.dropDocument(one);
+    this._documents = folder ? [folder] : [];
   }
 
   // ---- Messages to the page ----
@@ -649,7 +658,7 @@ class WebContents extends EventEmitter {
    */
   _storageOf(msg) {
     const frame = msg.frame ? this._subframe(msg.frame) : null;
-    if ((msg.frame && !frame) || (frame && frame._opaque)) return null;
+    if (msg.opaque || (msg.frame && !frame) || (frame && frame._opaque)) return null;
     const origin = frameOrigin(frame ? frame.url : this._url);
     if (origin === 'null' || frameOrigin(msg.url) !== origin) return null;
     return { origin, store: msg.kind === 'session' ? this._sessionStorage : this.session._localStorage };
@@ -659,7 +668,7 @@ class WebContents extends EventEmitter {
   _storageChange(msg) {
     const change = msg.change || {};
     const text = (v) => v === null || typeof v === 'string';
-    const of = text(change.key) && text(change.value) ? this._storageOf({ ...change, frame: msg.frame }) : null;
+    const of = text(change.key) && text(change.value) ? this._storageOf({ ...change, frame: msg.frame, opaque: msg.opaque }) : null;
     const done = of && of.store.change(of.origin, change.key, change.value);
     if (!done) return;
     const kind = change.kind === 'session' ? 'session' : 'local';
@@ -793,6 +802,7 @@ class WebContents extends EventEmitter {
     for (const p of this._execs.values()) p.reject(new Error('unbound-electron: the window closed'));
     this._execs.clear();
     this._dropSubframes();
+    this._keepDocument();
     contents.delete(this.id);
     this.emit('destroyed');
   }
@@ -990,16 +1000,23 @@ class BrowserWindow extends EventEmitter {
     // (A navigation that posts validates the cache too (navigation_request.cc, CalculateCacheLoadFlags).)
     const cache = how.cache || (posted ? 'validate' : null);
     // (What the page names is asked for as it comes, its window to take each answer: early.cjs.)
-    this._early = new Early((address, _kind, page) => resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page, coming: page }));
+    const folder = lazy.protocol.documentFolder();
+    // (Asked by that page, whose answer's policy is the one that holds: the window still has the one's before it.)
+    const early = new Early((address, _kind, page) =>
+      resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page, coming: page, referrerPolicy: network().referrerPolicyOf(early.headers), document: folder }),
+    );
+    this._early = early;
     const loaded = await lazy.protocol.loadPage(
       url,
       { webContents: wc, ...(how.initiator ? { initiator: how.initiator } : {}) },
       {
         heard: this._early,
+        folder,
         method: posted ? 'POST' : 'GET',
         body: posted,
         headers,
         referrer: httpReferrer || '',
+        referrerPolicy: how.referrerPolicy || '',
         cache,
         signal: leaving.signal,
         onRedirect: (to) => {
@@ -1015,6 +1032,7 @@ class BrowserWindow extends EventEmitter {
     if (this._leaving === leaving) this._leaving = null;
     const aborted = navigation !== this._navigation || this._destroyed;
     if (aborted || loaded.failed) {
+      lazy.protocol.dropDocument(folder);
       const { errno, code } = aborted ? { errno: -3, code: 'ERR_ABORTED' } : loaded.failed;
       const e = new Error(`${code} (${errno}) loading '${url}'`);
       e.code = code;
@@ -1030,14 +1048,19 @@ class BrowserWindow extends EventEmitter {
     }
     if (how.take && how.take({ url: loaded.url, status: loaded.status, headers: loaded.headers, file: loaded.file })) {
       this._endAhead(ahead);
+      lazy.protocol.dropDocument(folder);
       return;
     }
     const resolved = remoteSite(loaded);
     // (What this page's last compilation left, taken up by this one: compile-cache.cjs.)
-    if (!posted && mayKeep(loaded.headers)) resolved.kept = wc.session._compiled.args(loaded.url, how.cache === 'bypass');
+    resolved.noStore = !mayKeep(loaded.headers);
+    if (!posted && !resolved.noStore) resolved.kept = wc.session._compiled.args(loaded.url, how.cache === 'bypass');
     wc._url = loaded.url;
     // (What a reload asks again: the navigation's initiator and referrer, as Chromium's NavigationEntry keeps them.)
     wc._entry = { initiator: how.initiator, referrer: httpReferrer || '' };
+    // (Its `document.referrer`, and what its answer lets its own requests say of it.)
+    wc._referrer = loaded.referrer || '';
+    wc._referrerPolicy = network().referrerPolicyOf(loaded.headers);
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
     emitNative(wc, 'did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
@@ -1048,6 +1071,7 @@ class BrowserWindow extends EventEmitter {
       this._respawning = true;
       this._kill();
     }
+    wc._keepDocument(folder);
     await this._spawn(resolved);
     return done;
   }
@@ -1145,6 +1169,7 @@ class BrowserWindow extends EventEmitter {
       return;
     }
     this._site = resolved;
+    lazy.protocol.nameAgain(resolved.file);
     this._link = null;
     this._closeSent = false;
     this._viewsOnly = !!resolved.blank;
@@ -1176,6 +1201,7 @@ class BrowserWindow extends EventEmitter {
     if (this.id === 1) takePrepared = null;
     this._prepared = !!prepared;
     this._named = started ? { site: resolved.site, page: resolved.page, keepCompiled: (resolved.kept && resolved.kept[1]) || '' } : { page: resolved.page };
+    this._restFiles = this.webContents.session._restFiles && !resolved.noStore ? 'on' : 'off';
     this._watchRenderer(prepared || spawnWindow(options), prepared && (() => spawnWindow(options)));
     if (remote && into) into._hostView(this, resolved);
   }
@@ -1285,6 +1311,10 @@ class BrowserWindow extends EventEmitter {
     this._prepared = false;
     link.sendJson(TO_WINDOW.INIT, {
       ...(prepared ? this._named : {}),
+      // (Whether the pictures of a page at rest may be put away in a file: nothing of a session in memory, nor of a page
+      // its server sends `no-store`.)
+      restFiles: this._restFiles,
+      disk: this._disk(),
       preload: text,
       show: this._visible,
       title: this._title,
@@ -1305,8 +1335,11 @@ class BrowserWindow extends EventEmitter {
       url: wc._url,
       // (A page of the app's scheme served from its spool: the folder, and the address it stands for.)
       schemeSite: (this._site && this._site.schemeSite) || null,
+      ...(this._site && lazy.protocol.isNameless(this._site.file) ? { hold: this._site.file } : {}),
       // (A page from the web: its other files, fetches and cookies are this process's to answer, as its network.)
       network: !!(this._site && this._site.network),
+      // (Where that page's request said it came from.)
+      ...(this._site && this._site.network && wc._referrer ? { referrer: wc._referrer } : {}),
       // (webPreferences.webSecurity: false, which the app alone sets: its page reads other origins' answers without CORS.)
       ...(this._prefs.webSecurity === false ? { noWebSecurity: true } : {}),
       // (The schemes registered as privileged: a standard one's addresses have an origin of their own in the page, as
@@ -1429,9 +1462,10 @@ class BrowserWindow extends EventEmitter {
   /**
    * Where each view's page is drawn, bottom to top as the view tree paints (a view's children over it, later
    * siblings over earlier ones): its bounds in the window (each view's bounds are its parent's coordinates), what its
-   * parents leave of it (clip), whether it and its parents are visible, its background. A loaded view's page that this
-   * window does not draw yet is opened here. Sent to the window's FrogLight (`viewLayout`); a page it holds that is not
-   * listed (its view taken out of the window) stays there, hidden, running.
+   * parents leave of it (clip), its corners' radius, turn and opacity where it has them, whether it and its
+   * parents are visible, its background. A loaded view's page that this window does not draw yet is opened here. Sent to
+   * the window's FrogLight (`viewLayout`); a page it holds that is not listed (its view taken out of the window) stays
+   * there, hidden, running.
    */
   _layoutViews() {
     if (this._destroyed) return;
@@ -1446,6 +1480,11 @@ class BrowserWindow extends EventEmitter {
         const y = Math.max(a.y, b.y);
         return { x, y, width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x), height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y) };
       };
+      const looks = (view) => ({
+        ...(view._radius > 0 ? { radius: view._radius } : {}),
+        ...(view._transform ? { transform: view._transform } : {}),
+        ...(view._opacity < 1 ? { opacity: view._opacity } : {}),
+      });
       const walk = (view, ox, oy, clip, visible) => {
         for (const child of view.children) {
           const b = child._bounds;
@@ -1457,15 +1496,17 @@ class BrowserWindow extends EventEmitter {
           if (host) {
             if (host._hostWindow !== this && host._site) this._hostView(host, host._site);
             if (host._hostWindow === this) {
-              views.push({ id: host.id, ...box, clip: inner, visible: shown, background: child._background || null });
+              views.push({ id: host.id, ...box, ...looks(child), clip: inner, visible: shown, background: child._background || null });
               if (shown && !wc.getBackgroundThrottling()) awake = true;
               if (traced) traced.push(child._visible === false ? 'hidden' : shown ? 'shown' : 'hidden by a parent');
             }
           }
           // (A plain View's colour, as Electron draws it, in the paint order: so is a WebContentsView's before its page
           // is shown.)
-          if ((!wc || (host && host._hostWindow !== this)) && child._background) {
-            views.push({ id: 0, plain: true, ...box, clip: inner, visible: shown, background: child._background });
+          const seen = !wc && child._mirror && child._mirror.view.webContents;
+          const mirror = seen && seen._win && seen._win._hostWindow === this ? { id: seen._win.id, light: child._mirror.light, ...(child._mirror.part ? { part: child._mirror.part } : {}) } : null;
+          if ((!wc || (host && host._hostWindow !== this)) && (child._background || mirror)) {
+            views.push({ id: 0, plain: true, ...box, ...looks(child), clip: mirror && mirror.part ? clip : inner, visible: shown, background: child._background || null, ...(mirror ? { mirror } : {}) });
             if (traced) traced.push(child._visible === false ? 'hidden' : shown ? 'shown' : 'hidden by a parent');
           }
           walk(child, box.x, box.y, inner, shown);
@@ -1473,7 +1514,8 @@ class BrowserWindow extends EventEmitter {
       };
       walk(root, 0, 0, { x: 0, y: 0, width, height }, root._visible !== false);
     }
-    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewLayout', views, awake });
+    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewLayout', views, awake, ...(this._layoutOver > 0 ? { over: this._layoutOver } : {}) });
+    this._layoutOver = 0;
     if (traced) traceViews(this, views, traced);
   }
   _frame(kind, body, link) {
@@ -1515,16 +1557,31 @@ class BrowserWindow extends EventEmitter {
         break;
     }
   }
+  /** What the page shown may leave on the disk: whether the caches all pages share are its too (`keeps`), and the folder
+   *  removed with it, for what may not be in them (a page of the web's has one; made for another of a session that keeps
+   *  nothing). `file`: its document, when its answer may be kept; `site`: whose entries of them a page of the web's has. */
+  _disk() {
+    const { session, _documents: documents } = this.webContents;
+    if (!documents.length && !session._keeps) documents.push(lazy.protocol.documentFolder());
+    const { site: root, file, noStore, network } = this._site || {};
+    const site = network ? { site: lazy.protocol.cacheSite(this.webContents._url) } : {};
+    return { root, folder: documents[0] || null, keeps: session._keeps, ...site, ...(session._keeps && !noStore ? { file } : {}) };
+  }
   _request(msg, answer) {
     const wc = this.webContents;
     // (Asked by an iframe the window loaded through this process (`frame-load`): as that frame's, its address the
     // initiator, its origin its cookies', as each frame asks Chromium's network as itself. A frame of an opaque origin,
     // a sandbox's without allow-same-origin (`frame-load`'s opaque): its requests made from the origin `null`, as
-    // Chromium's, so that no same-origin credentials go with them; its script reads and sets no cookie.)
+    // Chromium's, so that no same-origin credentials go with them; its script reads and sets no cookie. So is a page of an
+    // opaque origin that has no frame here, a sandboxed srcdoc's or a data: URL's: `msg.opaque`, the window's host's word.)
     const frame = msg && msg.frame ? wc._subframe(msg.frame) : null;
     const initiator = frame ? frame.url : wc._url;
-    const opaque = !!(frame && frame._opaque);
-    const by = frame ? (opaque ? { frame, opaque } : { frame }) : {};
+    // (A frame that is gone asks from no origin either: its page's script, still running, was answered as the window's.)
+    const opaque = !!(frame && frame._opaque) || !!(msg && (msg.opaque || (msg.frame && !frame)));
+    const by = { ...(frame ? { frame } : {}), ...(opaque ? { opaque } : {}) };
+    // (The address whose cookies a script of its page has, and how it stands to it.)
+    const cookiesOf = msg && pageCookieURL(wc, msg.url, frame);
+    const script = () => ({ http: false, site: lazy.protocol.sameSiteOf(cookiesOf, { webContents: wc, initiator, ...by }) });
     switch (msg && msg.t) {
       case 'sendSync':
         wc._sendSync(msg, answer);
@@ -1534,11 +1591,19 @@ class BrowserWindow extends EventEmitter {
         answer(wc._nodePreload ? wc._nodePreload.callFromPage(msg) : JSON.stringify({ error: 'no preload exposed it' }));
         break;
       case 'protocol':
-        // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type.)
-        ((!frame && this._early && this._early.take(String(msg.url), initiator)) ||
-          resolvePage(String(msg.url), { webContents: wc, resourceType: resourceTypeOf(String(msg.url)), initiator, ...by })
+        // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type. `module`: a
+        // module's credentials. What was asked before the page came is the page's alone.)
+        ((!frame && !opaque && !msg.module && this._early && this._early.take(String(msg.url), initiator)) ||
+          resolvePage(String(msg.url), {
+            webContents: wc,
+            resourceType: msg.module ? 'script' : resourceTypeOf(String(msg.url)),
+            initiator,
+            document: (frame && frame._document) || (this._site && this._site.network && wc._documents[0]),
+            ...by,
+            ...(msg.module ? { module: msg.module === 'include' ? 'include' : 'same-origin' } : {}),
+          })
         ).then(
-          (r) => answer(JSON.stringify(r ? { path: r.file } : { error: 'not found' })),
+          (r) => answer(JSON.stringify(r ? { path: r.file, keep: !!r.keep, ...(lazy.protocol.isNameless(r.file) ? { hold: true } : {}) } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),
         );
         break;
@@ -1549,15 +1614,16 @@ class BrowserWindow extends EventEmitter {
       case 'cookie-get':
         // (A page from the web reading document.cookie: its session's cookies for its address, HttpOnly ones left out.
         // None for a frame of an opaque origin: its address's cookies are not its, as Chromium's document.cookie is a
-        // SecurityError there; the window's bridge refuses it first, this is the main process's own check.)
-        answer(JSON.stringify(opaque ? '' : wc.session.cookies.header(pageCookieURL(wc, msg.url, frame), { http: false })));
+        // SecurityError there; the window's bridge refuses it first, this is the main process's own check.
+        // An iframe in another site's page reads and sets only those that say SameSite=None.)
+        answer(JSON.stringify(opaque ? '' : wc.session.cookies.header(cookiesOf, script())));
         break;
       case 'cookie-set':
         if (opaque) {
           answer('0');
           break;
         }
-        wc.session.cookies.setFromHeader(pageCookieURL(wc, msg.url, frame), String(msg.cookie || ''), { http: false });
+        wc.session.cookies.setFromHeader(cookiesOf, String(msg.cookie || ''), script());
         answer('1');
         break;
       case 'storage-get': {
@@ -1604,6 +1670,8 @@ class BrowserWindow extends EventEmitter {
     const frame = subframe(wc, parent, String(msg.name || ''), url);
     // (Its sandbox, without allow-same-origin: an opaque origin, `null`, for its cookies and its requests, `_request`.)
     if (msg.opaque === true) frame._opaque = true;
+    // (Its iframe is in a page of an opaque origin that has no frame here: another site's to its address.)
+    if (msg.apart === true) frame._apart = true;
     wc._subframes.push(frame);
     emitNative(wc, 'frame-created', cancelable(), { frame });
     const details = (to) => ({ url: to, isSameDocument: false, isMainFrame: false, frame, initiator: parent });
@@ -1614,6 +1682,10 @@ class BrowserWindow extends EventEmitter {
       { webContents: wc, frame, initiator: parent.url },
       {
         resourceType: 'subFrame',
+        // (It says whose page shows it, as every browser's does: a game's or a player's server that is told nothing takes its
+        // page for stolen and answers another. A page of an opaque origin says nothing of itself.)
+        referrer: parent._opaque || msg.apart === true ? '' : parent.url,
+        referrerPolicy: network().REFERRER_POLICIES.has(msg.policy) ? msg.policy : (parent === wc.mainFrame ? wc : parent)._referrerPolicy || '',
         onRedirect: (to) => {
           if (gone()) return false;
           const e = Object.assign(cancelable(), details(to));
@@ -1626,6 +1698,7 @@ class BrowserWindow extends EventEmitter {
       },
     );
     if (gone() || loaded.failed) {
+      lazy.protocol.dropDocument(loaded.folder);
       const { errno, code } = gone() ? { errno: -3, code: 'ERR_ABORTED' } : loaded.failed;
       if (!wc._destroyed) emitNative(wc, 'did-fail-load', cancelable(), errno, code, url, false, frame.processId, frame.routingId);
       wc._subframes = wc._subframes.filter((f) => f !== frame);
@@ -1634,17 +1707,21 @@ class BrowserWindow extends EventEmitter {
       return;
     }
     frame._url = loaded.url;
+    frame._referrerPolicy = network().referrerPolicyOf(loaded.headers);
     // (The folder that stands for its origin in the spool, as a page from the web's: its relative addresses its own.)
-    const mirror = lazy.protocol.spoolSite(loaded.url);
-    let root, base;
+    const mirror = lazy.protocol.spoolSite(loaded.url, loaded.folder);
+    let root, base, files;
+    if (loaded.folder) wc._documents.push((frame._document = loaded.folder));
     if (mirror && isInside(loaded.file, mirror.root)) {
       ({ root, base } = mirror);
+      files = lazy.protocol.spoolSite(loaded.url, lazy.protocol.filesOf(loaded.folder)).root;
     } else {
       root = path.dirname(loaded.file);
       base = new URL('.', loaded.url).href.replace(/\/$/, '');
     }
     emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, false, frame.processId, frame.routingId);
-    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, status: loaded.status });
+    const keeps = wc.session._keeps;
+    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, referrer: loaded.referrer || '', disk: { root, folder: loaded.folder, keeps, site: lazy.protocol.cacheSite(wc._url, loaded.url), ...(keeps && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
   }
   /**
    * The page of the web asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
@@ -1674,7 +1751,7 @@ class BrowserWindow extends EventEmitter {
     const e = Object.assign(cancelable(), details);
     emitNative(wc, 'will-navigate', e, url, false, true, frame.processId, frame.routingId);
     if (frameEvent.defaultPrevented || e.defaultPrevented) return;
-    this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url }).catch((err) => {
+    this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url, referrerPolicy: wc._referrerPolicy }).catch((err) => {
       if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
     });
   }
@@ -1708,6 +1785,9 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'ready-to-show':
         emitNative(this, 'ready-to-show');
+        break;
+      case 'held':
+        lazy.protocol.dropName(String(msg.file));
         break;
       case 'frame-loaded': {
         // (An iframe the window loaded through this process has its document up: Electron's did-frame-finish-load.)
@@ -2426,16 +2506,21 @@ function viewWebContents({ webContents, webPreferences } = {}) {
 function viewPageCommand(host) {
   const view = host.webContents._view;
   const b = view ? view._bounds : host._bounds;
+  lazy.protocol.nameAgain(host._site.file);
   return { op: 'viewPage', id: host.id, site: host._site.site, page: host._site.page, width: b.width, height: b.height };
 }
 
-/** The view tree of `views` changed (a child added or removed, bounds, visibility, colour): their windows lay it out. */
-function viewsChanged(...views) {
+/**
+ * The view tree of `views` changed (a child added or removed, bounds, visibility, colour): their windows lay it out.
+ * `over`: the seconds the change is reached in (View.animate; 0: at once).
+ */
+function viewsChanged(over, ...views) {
   const seen = new Set();
   for (const v of views) {
     const win = viewWindow(v);
     if (win && !seen.has(win)) {
       seen.add(win);
+      if (over > 0) win._layoutOver = over;
       win._scheduleLayout();
     }
   }
@@ -2494,11 +2579,13 @@ async function resolvePage(url, context = null) {
     return null;
   }
   let file = null;
+  const told = { keep: true };
   if (parsed.protocol === 'file:') {
     file = fileURLToPath(parsed);
   } else {
-    file = await lazy.protocol.resolveToFile(url, context);
+    file = await lazy.protocol.resolveToFile(url, context, told);
   }
+  const { keep } = told;
   if (!file || !fs.existsSync(file)) return null;
   const query = parsed.search || '';
   const hash = parsed.hash || '';
@@ -2508,7 +2595,7 @@ async function resolvePage(url, context = null) {
     const mirror = lazy.protocol.spoolSite(url);
     if (mirror && isInside(file, mirror.root)) {
       const page = path.relative(mirror.root, file).split(path.sep).join('/') + query + hash;
-      return { site: mirror.root, page, file, schemeSite: { root: mirror.root, base: mirror.base } };
+      return { site: mirror.root, page, file, keep, schemeSite: { root: mirror.root, base: mirror.base } };
     }
   }
   // The folder served: UNBOUND_ELECTRON_SITE, else the app's folder when the page is in it (an Electron page reads the
@@ -2517,12 +2604,12 @@ async function resolvePage(url, context = null) {
   let site = process.env.UNBOUND_ELECTRON_SITE ? path.resolve(process.env.UNBOUND_ELECTRON_SITE) : null;
   if (!site || !isInside(file, site)) site = isInside(file, appPath) ? appPath : path.dirname(file);
   const page = path.relative(site, file).split(path.sep).join('/') + query + hash;
-  return { site, page, file };
+  return { site, page, file, keep };
 }
 
 /** The page of the web a window loaded (protocol.loadPage's answer) as resolvePage gives a page: the spool's mirror of its site. */
 function remoteSite(loaded) {
-  const mirror = lazy.protocol.spoolSite(loaded.url);
+  const mirror = lazy.protocol.spoolSite(loaded.url, loaded.folder);
   let rest = '';
   try {
     const u = new URL(loaded.url);
@@ -2530,7 +2617,8 @@ function remoteSite(loaded) {
   } catch {}
   if (mirror && isInside(loaded.file, mirror.root)) {
     const page = path.relative(mirror.root, loaded.file).split(path.sep).join('/') + rest;
-    return { site: mirror.root, page, file: loaded.file, schemeSite: { root: mirror.root, base: mirror.base }, network: true };
+    // (`files`: where its scripts, sheets and images are kept, beside it: the same site.)
+    return { site: mirror.root, page, file: loaded.file, schemeSite: { root: mirror.root, base: mirror.base, files: lazy.protocol.spoolSite(loaded.url, lazy.protocol.filesOf(loaded.folder)).root }, network: true };
   }
   // (A body the mirror could not hold at its place: its own folder, its relative addresses still asked by address.)
   return { site: path.dirname(loaded.file), page: path.basename(loaded.file) + rest, file: loaded.file, network: true };
@@ -2688,7 +2776,8 @@ const FETCH_CACHE = new Set(['no-store', 'reload', 'no-cache', 'force-cache', 'o
  * the web, answered as the window's fetch reads it ({ status, statusText, headers, body64, url, redirected, type });
  * `null` (the fetch fails: a TypeError) when a webRequest listener cancelled it, the network failed it or CORS refused
  * it. With `destination` `image`, the JS bridge's img of another origin (never a page's fetch, whose destination is
- * `empty`), an opaque answer keeps its bytes for the bridge's decoder, and a refusal is `{ status: 0, failed: true }`.
+ * `empty`), an opaque answer keeps its bytes for the bridge's decoder, `noStore` says what its headers,
+ * not told, did, and a refusal is `{ status: 0, failed: true }`.
  * `context` as resolvePage's. `raw` (a RawAnswer): given the answer without its body and the body, as bytes or as it
  * comes (a page's fetch and a media element's request, which take them as they are), `null` returned then.
  */
@@ -2743,7 +2832,7 @@ async function fetchForPage({ url, method, headers, body, body64, credentials, m
   }
   const where = r.url && r.url !== String(url) ? { url: r.url } : {};
   const type = r.opaque ? 'opaque' : context && context.initiator && /^https?:/i.test(String(url)) && lazy.protocol.originOf(String(url)) !== lazy.protocol.originOf(context.initiator) ? 'cors' : 'basic';
-  const answer = { status: r.status, statusText: r.statusText, headers: r.headers, ...where, ...(r.redirected ? { redirected: true } : {}), type, ...(r.behind ? { behind: r.behind } : {}) };
+  const answer = { status: r.status, statusText: r.statusText, headers: r.headers, ...where, ...(r.redirected ? { redirected: true } : {}), type, ...(r.behind ? { behind: r.behind } : {}), ...(r.noStore && destination === 'image' ? { noStore: true } : {}) };
   if (!r.stream) return said(answer, r.bytes || Buffer.alloc(0));
   try {
     await raw.body(JSON.stringify(answer), r);

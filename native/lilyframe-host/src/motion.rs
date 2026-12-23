@@ -14,7 +14,7 @@ use lilyframe_compiler::motion::{
     mix_length, mix_tracks, Animation, Direction, Discrete, Easing, Fill, Keyframe, ScriptEffect, ScriptKeyframe, ScriptTiming,
     TransitionSpec,
 };
-use lilyframe_compiler::compiler::transform::TransformSource;
+use lilyframe_compiler::compiler::transform::{Factors, TransformSource};
 use lilyframe_compiler::ui::{UiLength, UiLengthUnit, UiTransform};
 
 use crate::page::{Page, TextStyle};
@@ -493,6 +493,15 @@ impl Running {
         Some(mix_tracks(&lists[0], &lists[1], p).unwrap_or_else(|| lists[(p >= 0.5) as usize].clone()))
     }
 
+    /// Its transformation's maps now, for a box that leaves its plane (`Node::factors`); None: it is not one of a
+    /// transformation, or one that says nothing of depth at either end.
+    fn factors_at(&self, now: f64) -> Option<Option<Box<Factors>>> {
+        let (from, to) = self.sources.as_deref().filter(|s| !s.0.is_flat() || !s.1.is_flat())?;
+        let progress = self.progress(now);
+        let shown = if progress >= 1.0 || self.cancelled { to.factors() } else { from.blend(to, self.easing.at(progress)).factors() };
+        Some(shown.map(Box::new))
+    }
+
     /// Its transformation's functions now (what a transition replacing it starts from), when it has them.
     fn source_at(&self, now: f64) -> Option<TransformSource> {
         self.sources.as_ref().map(|s| s.0.blend(&s.1, self.easing.at(self.progress(now))))
@@ -750,6 +759,17 @@ impl Transitions {
             with(&mut shown, kind, from);
         }
         shown
+    }
+
+    /// Gives an element the maps its transformation's transition has at this moment, in depth (`Node::factors`); whether
+    /// they are others than those it had.
+    pub fn draw_depth(&self, now: f64, node: usize, page: &mut Page) -> bool {
+        let Some(factors) = self.find(node, TRANSFORM).and_then(|i| self.running[i].factors_at(now)) else { return false };
+        if self.is_masked(node, TRANSFORM) || page.nodes[node].factors == factors {
+            return false;
+        }
+        page.nodes[node].factors = factors;
+        true
     }
 
     // A new transition's duration and delay, shortened when it goes back towards where the running one started (§3.1:
@@ -1027,6 +1047,7 @@ impl Transitions {
             let progress = if r.cancelled { 1.0 } else { r.progress(now) };
             let value = if progress >= 1.0 { r.to } else { r.at(now) };
             let (node, kind) = (r.node, r.kind);
+            let depth = r.factors_at(now);
             // One an animation drives runs on, not drawn (`masked`); at its end its value is the element's, under the
             // animation (written, and the animations written over it again: `ended_under_animation`).
             let masked = self.is_masked(node, kind);
@@ -1079,6 +1100,12 @@ impl Transitions {
                     }
                 } else {
                     let n = &mut page.nodes[node];
+                    if let Some(factors) = depth
+                        && n.factors != factors
+                    {
+                        n.factors = factors;
+                        fields.entry(node).or_default().0 |= field::POSITION;
+                    }
                     let before = Values::of(&n.style, 0);
                     let mut v = before;
                     with(&mut v, kind, value);
@@ -1305,6 +1332,10 @@ struct Held {
     own_shadows: Option<Box<Shadows>>,
     written_shadows: Option<Box<Shadows>>,
     now_shadows: Option<Box<Shadows>>,
+    // Its transformation's maps, for a box that leaves its plane (`Node::factors`), the same way.
+    own_factors: Option<Box<Factors>>,
+    written_factors: Option<Box<Factors>>,
+    now_factors: Option<Box<Factors>>,
 }
 
 /// What an advance gathers: the nodes written to this frame (in order), the opacity of each element whose opacity an
@@ -1401,6 +1432,34 @@ struct Scripted {
     dirty: bool,
 }
 
+/// An element's children, each with the one before it.
+fn children_after(page: &Page, n: usize) -> impl Iterator<Item = (Option<usize>, usize)> + '_ {
+    let children = &page.nodes[n].children;
+    std::iter::once(None).chain(children.iter().copied().map(Some)).zip(children.iter().copied())
+}
+
+/// Whether an animation of an element's colour, or of its font, gives its values to the element's child `n`: a text, or
+/// what stands on the first line for the one `before` it (`Page::stands_for`), unless `::first-line` gives it another.
+fn takes_look(held: &HashMap<usize, Held>, page: &Page, (before, n): (Option<usize>, usize), font: bool) -> bool {
+    let node = &page.nodes[n];
+    node.text.is_some()
+        && (!node.style.first_line() || before.is_some_and(|text| page.nodes[text].text.is_some() && same_at_rest(held, page, text, n, font)))
+}
+
+/// Whether two texts have the same colour, or font, but for what an animation wrote to them (as `hold` finds their own).
+fn same_at_rest(held: &HashMap<usize, Held>, page: &Page, a: usize, b: usize, font: bool) -> bool {
+    let own = |n: usize| {
+        let style = &page.nodes[n].text_style;
+        let (rgba, fonts) = (style.rgba, font_of(style));
+        match held.get(&n).filter(|h| h.has_written) {
+            Some(h) => (if rgba == h.written.text_rgba { h.own.text_rgba } else { rgba }, if fonts == h.written.font { h.own.font } else { fonts }),
+            None => (rgba, fonts),
+        }
+    };
+    let (a, b) = (own(a), own(b));
+    if font { a.1 == b.1 } else { a.0 == b.0 }
+}
+
 /// The node's held values, from its own at the first write of the frame.
 fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, n: usize) -> &'a mut Held {
     let h = held.entry(n).or_default();
@@ -1418,9 +1477,11 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
         if !h.has_written || current.text_rgba != h.written.text_rgba {
             h.own.text_rgba = current.text_rgba;
         }
-        if !h.has_written || current.transform != h.written.transform {
+        if !h.has_written || current.transform != h.written.transform || node.factors != h.written_factors {
             h.own.transform = current.transform;
+            h.own_factors = node.factors.clone();
         }
+        h.now_factors = h.own_factors.clone();
         if node.text.is_some() {
             let font = font_of(&node.text_style);
             if !h.has_written || font != h.written.font {
@@ -1452,6 +1513,17 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
     h
 }
 
+/// The declarations an animation's discrete properties give its node at a progress, over those before them.
+fn declare(declared: &mut HashMap<usize, Vec<(String, String)>>, node: usize, discrete: &[Discrete], progress: f64) {
+    for d in discrete {
+        if let Some(value) = d.at(progress) {
+            let list = declared.entry(node).or_default();
+            list.retain(|(p, _)| p != &d.property);
+            list.push((d.property.clone(), value.to_string()));
+        }
+    }
+}
+
 /// An animation's values at a keyframe written to its node's held values (None: none, its node's own).
 fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: &Playing, at: Option<&Keyframe>) {
     let a = &p.animation;
@@ -1467,16 +1539,14 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
             bits |= mask_bit(k);
         }
         *frame.driven.entry(p.node).or_default() |= bits;
-        let mut leaf = 0;
-        if a.fields & afield::TEXT_RGBA != 0 {
-            leaf |= mask_bit(TEXT);
-        }
-        if a.fields & afield::TEXT != 0 {
-            leaf |= mask_bit(FONT_SIZE) | mask_bit(LETTER_SPACING) | mask_bit(LINE_HEIGHT);
-        }
-        if leaf != 0 {
-            for &c in page.nodes[p.node].children.iter().filter(|&&c| page.nodes[c].text.is_some()) {
-                *frame.driven.entry(c).or_default() |= leaf;
+        for (field, font, leaf) in [
+            (afield::TEXT_RGBA, false, mask_bit(TEXT)),
+            (afield::TEXT, true, mask_bit(FONT_SIZE) | mask_bit(LETTER_SPACING) | mask_bit(LINE_HEIGHT)),
+        ] {
+            if a.fields & field != 0 {
+                for (_, c) in children_after(page, p.node).filter(|&at| takes_look(held, page, at, font)) {
+                    *frame.driven.entry(c).or_default() |= leaf;
+                }
             }
         }
     }
@@ -1501,6 +1571,7 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
         }
         if a.fields & afield::TRANSFORM != 0 {
             h.now.transform = canonical(raw(&k.transform));
+            h.now_factors = k.transform_source.as_ref().and_then(|s| s.factors()).map(Box::new);
         }
     }
     // Its box-shadow: none drawn where the animation draws the element not visible.
@@ -1530,9 +1601,11 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
             }
         }
     }
-    let leaves = move || page.nodes[p.node].children.iter().copied().filter(move |&c| page.nodes[c].text.is_some());
     if a.fields & afield::TEXT_RGBA != 0 {
-        for c in leaves() {
+        for (before, c) in children_after(page, p.node) {
+            if !takes_look(held, page, (before, c), false) {
+                continue;
+            }
             let t = hold(held, frame, page, c);
             if let Some(k) = at {
                 t.now.text_rgba = shown(k.text_rgba, k);
@@ -1542,7 +1615,10 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
     // Its text's size, spacing and line height (the keyframe's font), and its box's own font with them.
     if a.fields & afield::TEXT != 0 {
         let font = at.and_then(|k| k.font).map(|f| [f.size, f.line_height, f.letter_spacing]);
-        for c in leaves() {
+        for (before, c) in children_after(page, p.node) {
+            if !takes_look(held, page, (before, c), true) {
+                continue;
+            }
             let t = hold(held, frame, page, c);
             if let Some(f) = font {
                 t.now.font = f;
@@ -2104,19 +2180,20 @@ impl Animations {
                 write_at(&mut self.held, &mut frame, page, part, at.as_ref());
             }
         }
-        // Their discrete properties: the declarations each gives its element at this moment (a later animation's over an
-        // earlier one's), told to the page's compilation where they changed.
+        // The discrete properties of both: the declarations each gives its element at this moment (a later animation's
+        // over an earlier one's), told to the page's compilation where they changed.
         let mut declared: HashMap<usize, Vec<(String, String)>> = HashMap::new();
+        let ended = self.filled.iter().map(|p| (p, p.animation.progress(p.time(now))));
+        let running = self.playing.iter().map(|p| (p, p.animation.sample(p.time(now), p.rate >= 0.0).progress));
+        for (p, progress) in ended.chain(running) {
+            if let Some(progress) = progress.filter(|_| p.node < page.nodes.len()) {
+                declare(&mut declared, p.node, &p.animation.discrete, progress);
+            }
+        }
         for s in self.scripted.iter().filter(|s| !s.discrete.is_empty() && s.node != NO_NODE && s.node < page.nodes.len()) {
             let Some(local) = s.clock.local(now) else { continue };
             let Some(progress) = s.sampler.sample(local, s.clock.rate >= 0.0).progress else { continue };
-            for d in &s.discrete {
-                if let Some(value) = d.at(progress) {
-                    let list = declared.entry(s.node).or_default();
-                    list.retain(|(p, _)| p != &d.property);
-                    list.push((d.property.clone(), value.to_string()));
-                }
-            }
+            declare(&mut declared, s.node, &s.discrete, progress);
         }
         for (&n, list) in &declared {
             if self.declared.get(&n) != Some(list) {
@@ -2190,6 +2267,11 @@ impl Animations {
                 f |= changed_fields(&current, &next);
                 write(&mut node.style, &next);
             }
+            if node.factors != h.now_factors {
+                node.factors = h.now_factors.clone();
+                f |= field::POSITION;
+            }
+            h.written_factors = h.now_factors.take();
             if h.lengths {
                 h.written.lengths = h.now.lengths;
             }
@@ -2277,6 +2359,7 @@ mod tests {
             iteration_start: 0.0,
             end_delay: 0.0,
             easing: Easing::linear(),
+            discrete: Vec::new(),
         }
     }
 
@@ -2339,6 +2422,48 @@ mod tests {
         t.intercept(0.0, 0, specs, &at_rest, &turned_once, (Some(&still), Some(&round)));
         t.advance(100.0, &mut page);
         assert!(close(drawn(&page), matrix(&source("rotate(90deg)"))), "{:?}", drawn(&page));
+    }
+
+    #[test]
+    fn a_transition_out_of_the_page_keeps_its_depth() {
+        use lilyframe_compiler::compiler::transform::compiled_length;
+        let source = |list: &str| TransformSource::of(Some(list), None, None, None, None, &compiled_length).unwrap();
+        let deep = |list: &str| source(list).factors().unwrap();
+        let near = |page: &Page, list: &str| {
+            let (a, b) = (page.nodes[0].factors.as_ref().unwrap().at(100.0, 50.0), deep(list).at(100.0, 50.0));
+            assert!(a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-9), "{a:?} {b:?}");
+        };
+        let matrix = |s: &TransformSource| canonical(raw(&s.matrix().unwrap().to_ui()));
+        let specs = [TransitionSpec { property: "transform".into(), duration: 400.0, delay: 0.0, easing: Easing::linear() }];
+        let specs = Some(&specs[..]);
+        let mut page = page(None);
+        let mut t = Transitions::default();
+        // A card turned round: half way it is seen from its edge, as its matrix alone says too; at a quarter its depth shows.
+        let (still, turned) = (source("rotateY(0deg)"), source("rotateY(180deg)"));
+        let at_rest = Values::of(&page.nodes[0].style, 0);
+        let (mut before, mut after) = (at_rest, at_rest);
+        (before.transform, after.transform) = (matrix(&still), matrix(&turned));
+        page.nodes[0].factors = turned.factors().map(Box::new);
+        let shown = t.intercept(0.0, 0, specs, &before, &after, (Some(&still), Some(&turned)));
+        write(&mut page.nodes[0].style, &shown);
+        t.draw_depth(0.0, 0, &mut page);
+        assert!(page.nodes[0].factors.as_ref().is_none_or(|f| f.at(100.0, 50.0) == Factors::default().at(100.0, 50.0)));
+        assert_eq!(t.advance(100.0, &mut page), [(0, field::POSITION, false)]);
+        near(&page, "rotateY(45deg)");
+        t.advance(400.0, &mut page);
+        near(&page, "rotateY(180deg)");
+        // What only comes nearer moves too, though its matrix is the same all along.
+        let (far, close) = (source("translateZ(0px)"), source("translateZ(100px)"));
+        let mut at = at_rest;
+        at.transform = matrix(&far);
+        page.nodes[0].factors = close.factors().map(Box::new);
+        t.intercept(1000.0, 0, specs, &at, &at, (Some(&far), Some(&close)));
+        t.draw_depth(1000.0, 0, &mut page);
+        t.advance(1000.0, &mut page);
+        assert_eq!(t.advance(1200.0, &mut page), [(0, field::POSITION, false)]);
+        near(&page, "translateZ(50px)");
+        t.advance(1400.0, &mut page);
+        near(&page, "translateZ(100px)");
     }
 
     #[test]

@@ -8,9 +8,46 @@ export struct Source {
 
 const MOST = 8
 
+/// What a sun sees: how deep each point is, from 0 to 1, in the three colors of 8 bits. `deep` gives that depth from a
+/// place of the world: a x + b y + c z + d.
+export shader Cast(deep: Vec4) {
+    pixel {
+        const far = clamp(dot(deep.xyz, world) + deep.w, 0.0, 0.99999)
+        const parts = fract(vec3(far, far * 255.0, far * 65025.0))
+        color = rgb(parts.x - parts.y / 255.0, parts.y - parts.z / 255.0, parts.z)
+    }
+}
+
+/// How much of the sun reaches a place, from 0 to 1. `map` is what Cast drew, a square of `side` points; `sides` gives
+/// the x, the y and the depth of a place of the world there, and `grain` is how large one of its points is.
+export fun reaches(map: Texture, sides: Vec4[3], side: Float, grain: Float, place: Vec3, facing: Vec3): Float {
+    // A little above the thing, so that it does not stand in its own shadow.
+    const at = place + facing * grain * 1.5
+    const x = dot(sides[0].xyz, at) + sides[0].w
+    const y = dot(sides[1].xyz, at) + sides[1].w
+    const deep = dot(sides[2].xyz, at) + sides[2].w - 0.0005
+    const middle = vec2(x, y) * side
+    const part = fract(middle)
+    const first = floor(middle) - 0.5
+    // A square of two points by two around the place, that covers parts of nine.
+    var open = 0.0
+    for j in 0..3 {
+        const high = if (j == 0) 1.0 - part.y else if (j == 1) 1.0 else part.y
+        for i in 0..3 {
+            const wide = if (i == 0) 1.0 - part.x else if (i == 1) 1.0 else part.x
+            const seen = textureLod(map, (first + vec2(Float(i), Float(j))) / side, 0.0)
+            open += wide * high * step(deep, dot(seen.rgb, vec3(1.0, 1.0 / 255.0, 1.0 / 65025.0)))
+        }
+    }
+    // The map ends: its shadows fade before.
+    const edge = min(min(x, 1.0 - x), min(y, 1.0 - y))
+    return mix(1.0, open * 0.25, smoothstep(0.0, 0.05, edge))
+}
+
 /// The lights of a scene on what is already drawn: `color`, `normal`, `roughness` and `metalness` are read. Colors are
-/// those of a screen; the light is computed on what they really are, then put back.
-export shader Lit(sources: Source[8], count: Int = 0, ambient: Vec3 = vec3(0.1)) {
+/// those of a screen; the light is computed on what they really are, then put back. `open` is how much of the first
+/// light reaches the place, as `reaches` says it.
+export shader Lit(sources: Source[8], count: Int = 0, ambient: Vec3 = vec3(0.1), open: Float = 1.0) {
     pixel {
         const paint = pow(max(color.rgb, vec3(0.0)), vec3(2.2))
         const facing = if (front) normal else -normal
@@ -34,7 +71,7 @@ export shader Lit(sources: Source[8], count: Int = 0, ambient: Vec3 = vec3(0.1))
             const mirror = (gloss + (vec3(1.0) - gloss) * edge) * facets / hidden * 0.25
             const near = clamp(1.0 - length(gap) / max(sources[i].reach, 0.0001), 0.0, 1.0)
             const fade = mix(1.0, near * near, sources[i].from.w)
-            light += (matte + mirror) * sources[i].tint * lit * fade
+            light += (matte + mirror) * sources[i].tint * lit * fade * (if (i == 0) open else 1.0)
         }
         color.rgb = pow(clamp(light, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2))
     }
@@ -49,6 +86,17 @@ export shader Painted(tone: Color = white, picture: Texture, rough: Float = 0.6,
         glow = shine
     }
     Lit(sources: sources, count: count, ambient: ambient)
+}
+
+/// The same, where the first light is a sun whose shadows are known.
+export shader Shaded(tone: Color = white, picture: Texture, rough: Float = 0.6, metal: Float = 0.0, shine: Color = black, sources: Source[8], count: Int = 0, ambient: Vec3 = vec3(0.1), map: Texture, sides: Vec4[3], side: Float = 1024.0, grain: Float = 0.0) {
+    pixel {
+        color = tone * texture(picture, uv)
+        roughness = rough
+        metalness = metal
+        glow = shine
+    }
+    Lit(sources: sources, count: count, ambient: ambient, open: reaches(map, sides, side, grain, world, normal))
 }
 
 /// Points of one color, `width` pixels wide.

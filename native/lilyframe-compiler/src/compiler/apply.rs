@@ -1,8 +1,9 @@
 //! A declaration applied to the computed values (the C# `Apply`, `ApplyOne`, `Copy`, `Substitute`,
 //! `ResolveUnits`, `FontSizeKind`, `GenericFamilyChange`, and `ApplyDeclarations` from the pseudo-elements file).
 
-use super::{lower_invariant, Compilation, IGNORED, INHERITED, INVALID_PREFIX};
-use crate::computed::{Computed, CustomProperties, CustomValue, CustomValues, Taint, LineHeightKind, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY, SAFE_SELF};
+use super::facts::{kept_as_written, Facts, Says, Traits, Turn};
+use super::{lower_invariant, Compilation, INHERITED, INVALID_PREFIX};
+use crate::computed::{Computed, CustomProperties, CustomValue, CustomValues, Taint, LineHeightKind, LOGICAL_CONTENT, RATIO_GIVEN, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY, SAFE_SELF};
 use crate::css_parser::Declaration;
 use crate::node::GridLine;
 use crate::number::parse_double;
@@ -19,6 +20,25 @@ fn signed_int(value: &str) -> Option<i32> {
         return None;
     }
     value.parse::<i32>().ok()
+}
+
+/// Whether ideographs stand upright on an element's lines: a vertical writing mode, unless its text is set sideways.
+pub(super) fn vertical_text(c: &Computed) -> bool {
+    c.writing_mode.starts_with("vertical-") && c.text_other.get("text-orientation").map(String::as_str) != Some("sideways")
+}
+
+/// Whether every character stands upright on its lines (`text-orientation: upright` in a vertical writing mode).
+pub(super) fn upright_text(c: &Computed) -> bool {
+    c.writing_mode.starts_with("vertical-") && c.text_other.get("text-orientation").map(String::as_str) == Some("upright")
+}
+
+/// The mark, among an element's inherited text values, of a font set upright by a writing mode the element lost
+/// (`finish`: a table's row or column), which its descendants' `ch` reads until one gives its own.
+pub(super) const UPRIGHT_FONT: &str = "upright font";
+
+/// Whether an element's `ch` is an upright character's advance.
+fn upright_font(c: &Computed) -> bool {
+    upright_text(c) || c.text_other.contains_key(UPRIGHT_FONT)
 }
 
 /// Whether `(?<![a-z])(em|ex|ch|cap|ic|lh)\b` matches: a relative font size.
@@ -123,15 +143,20 @@ impl Compilation {
         // declarations are a layer over what it inherits (shared, not copied).
         let mut own: Option<CustomValues> = None;
         let initial = |r: &crate::registered::Registered| r.initial.as_deref().map(CustomValue::new);
-        for d in list.iter().filter(|d| d.property.starts_with("--")) {
-            let value = d.value.trim();
+        let mut facts: Vec<Rc<Facts>> = list.iter().map(|d| self.facts_of(d)).collect();
+        for (d, facts) in list.iter().zip(&facts).filter(|(_, f)| f.turn == Turn::Custom) {
             let own = own.get_or_insert_default();
+            if let Some((name, value)) = &facts.custom {
+                own.insert(name.clone(), Some(value.clone()));
+                continue;
+            }
+            let value = d.value.trim();
             let registered = self.cascade.registered.get(&d.property).cloned();
             let now = match (lower_invariant(value).as_str(), &registered) {
                 ("initial", None) => None,
                 // (What it inherits, read through the layer: its value keeps the place it was declared at.)
                 ("inherit" | "unset", None) => {
-                    own.remove(&d.property);
+                    own.remove(d.property.as_str());
                     continue;
                 }
                 // A registered property (CSS Properties and Values API 1 §2): its initial value, or its parent's when it
@@ -143,7 +168,7 @@ impl Compilation {
                 _ if reads_attribute(value) => self.substitute_attributes(value),
                 _ => Some(CustomValue::new(value)),
             };
-            own.insert(d.property.clone(), now);
+            own.insert(d.property.as_str().into(), now);
         }
         // The registered properties the element does not declare: their initial value where they do not inherit, and at
         // the root (what every element then inherits). One that does not inherit is written only where the parent's
@@ -151,15 +176,11 @@ impl Compilation {
         // parent's layer, as without registrations (VS Code's 4 such properties written on every element made each
         // element's values cost half again as much).
         if !self.cascade.registered.is_empty() {
-            let registered: Vec<(String, Rc<crate::registered::Registered>)> =
-                self.cascade.registered.iter().map(|(n, r)| (n.clone(), Rc::clone(r))).collect();
-            for (name, r) in registered {
-                let needed = is_root_element
-                    || if r.inherits { parent.custom.get(&name).is_none() } else {
-                        parent.custom.value(&name).map(|v| (&*v.text, v.taint)) != r.initial.as_deref().map(|i| (i, Taint::Clean))
-                    };
-                if needed && !list.iter().any(|d| d.property == name) {
-                    own.get_or_insert_default().insert(name, initial(&r));
+            let all = self.cascade.registered_names();
+            let away = if is_root_element { (0..all.len() as u32).collect() } else { parent.custom.away(all) };
+            for (name, r) in away.iter().map(|&i| &all[i as usize]) {
+                if !list.iter().any(|d| *d.property == **name) {
+                    own.get_or_insert_default().insert(name.clone(), initial(r));
                 }
             }
         }
@@ -172,7 +193,8 @@ impl Compilation {
         // zoom before any length (CSS Viewport 1 §5): they are computed in the multiples of the element's, and what it
         // inherits, or copies with `inherit`, is its parent's computed in it.
         let rezoomed;
-        let parent = match self.apply_zoom(c, parent, list, sink) {
+        let zooms = facts.iter().any(|f| f.turn == Turn::Zoom);
+        let parent = match self.apply_zoom(c, parent, if zooms { list } else { &[] }, sink) {
             Some(scaled) => {
                 rezoomed = scaled;
                 &rezoomed
@@ -183,16 +205,20 @@ impl Compilation {
         // place, so that a longhand after it still wins (font: var(--body); font-size: 10px). Invalid at computed-value
         // time: unset (CSS Variables 1 §3).
         let split: Vec<Rc<Declaration>>;
-        let list: &[Rc<Declaration>] = if list.iter().any(|d| d.property == "font") {
-            let mut out = Vec::with_capacity(list.len() + 8);
-            for d in list {
-                if d.property != "font" {
+        let list: &[Rc<Declaration>] = if facts.iter().any(|f| f.turn == Turn::Font) {
+            let (mut out, mut read) = (Vec::with_capacity(list.len() + 8), Vec::with_capacity(list.len() + 8));
+            for (d, f) in list.iter().zip(&facts) {
+                if f.turn != Turn::Font {
                     out.push(d.clone());
+                    read.push(f.clone());
                     continue;
                 }
-                out.extend(self.font_longhands_now(c, d, sink).into_iter().map(Rc::new));
+                for longhand in self.font_longhands_now(c, d, sink) {
+                    read.push(Rc::new(Facts::of(&longhand)));
+                    out.push(Rc::new(longhand));
+                }
             }
-            split = out;
+            (split, facts) = (out, read);
             &split
         } else {
             list
@@ -200,11 +226,23 @@ impl Compilation {
         // The writing mode before anything (the logical properties map in it), MathML's math-style, math-shift and
         // math-depth (font-size: math reads the depth), the family before the size, the size's change with the generic
         // family, then the line height.
-        for d in list.iter().filter(|d| d.property == "writing-mode" || d.property == "direction") {
-            self.apply(c, parent, d, sink, not_drawn, is_root_element);
+        let present = facts.iter().fold(0, |all, f| all | f.bits);
+        if present & super::facts::TAKES != 0 {
+            c.takes = true;
+            self.note_taken(list, &facts);
         }
+        macro_rules! apply_turn {
+            ($turn:expr) => {
+                if present & $turn.bit() != 0 {
+                    for (d, f) in list.iter().zip(&facts).filter(|(_, f)| f.turn == $turn) {
+                        self.apply_known(c, parent, d, f, sink, not_drawn, is_root_element);
+                    }
+                }
+            };
+        }
+        apply_turn!(Turn::Mode);
         // color-scheme before any colour: light-dark() reads it (CSS Color 5 §6.1).
-        for d in list.iter().filter(|d| d.property == "color-scheme") {
+        for (d, _) in list.iter().zip(&facts).filter(|(_, f)| f.turn == Turn::ColorScheme) {
             let value = if has_substitution(&d.value) { self.substitute(&d.value, &c.custom, 0) } else { Some(d.value.clone()) };
             if let Some(scheme) = value.and_then(|v| color_scheme_of(&lower_invariant(v.trim()), parent, self.page_scheme)) {
                 c.color_scheme = scheme;
@@ -219,29 +257,21 @@ impl Compilation {
             self.root_dark = self.used_dark(c);
         }
         // (`color` with them: what the others say of currentcolor is the element's own, wherever its rule stands.)
-        for first in ["color", "math-style", "math-shift", "math-depth", "font-family", "font-size"] {
-            for d in list.iter().filter(|d| d.property == first) {
-                self.apply(c, parent, d, sink, not_drawn, is_root_element);
-            }
+        for first in Turn::FIRST {
+            apply_turn!(first);
         }
         generic_family_change(c, parent);
-        for d in list.iter().filter(|d| d.property == "line-height") {
-            self.apply(c, parent, d, sink, not_drawn, is_root_element);
-        }
+        apply_turn!(Turn::LineHeight);
         self.registered_values(c, parent, list, is_root_element);
         self.content_declared = None;
-        for d in list.iter().filter(|d| {
-            !d.property.starts_with("--")
-                && !matches!(
-                    d.property.as_str(),
-                    "color" | "font-family" | "font-size" | "line-height" | "writing-mode" | "math-style" | "math-shift" | "math-depth" | "zoom"
-                )
-        }) {
-            if d.property == "content" {
-                self.content_declared = Some(Rc::clone(d));
-                continue;
+        for (d, f) in list.iter().zip(&facts) {
+            match f.turn {
+                Turn::Content => self.content_declared = Some(Rc::clone(d)),
+                // (The direction, whose turn is with the writing mode's.)
+                Turn::Rest | Turn::ColorScheme | Turn::Font => self.apply_known(c, parent, d, f, sink, not_drawn, is_root_element),
+                Turn::Mode if d.property == "direction" => self.apply_known(c, parent, d, f, sink, not_drawn, is_root_element),
+                _ => {}
             }
-            self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
     }
 
@@ -290,171 +320,60 @@ impl Compilation {
     }
 
     pub(crate) fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
-        let mut property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
+        let quirky = super::facts::quirky(self.quirks, d);
+        self.apply_known(c, parent, d, &Facts::of(quirky.as_ref().unwrap_or(d)), sink, not_drawn, is_root_element);
+    }
+
+    /// `apply`, what the declaration says already read.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_known(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, facts: &Facts, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
+        match &facts.says {
+            Says::Nothing => {}
+            Says::Paint(value, cased) => self.apply_paint(c, parent, &d.property, value, cased.as_deref().unwrap_or(value), not_drawn),
+            Says::Value(value, cased, resolved) => {
+                if let Some(cased) = cased
+                    && facts.turn == Turn::FontFamily
+                    && !self.family_names.contains_key(&**value)
+                {
+                    self.family_names.insert(value.clone(), cased.to_string());
+                }
+                drop_anchor(c, &d.property);
+                self.apply_valid(c, parent, &d.property, value, *resolved, sink, not_drawn, is_root_element);
+            }
+            Says::Unsure => self.apply_unsure(c, parent, d, facts.traits, sink, not_drawn, is_root_element),
+        }
+    }
+
+    /// `apply` of a declaration that depends on the element, or that is dropped.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_unsure(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, traits: Option<Traits>, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
+        let mut property = match traits {
+            Some(_) => d.property.clone(),
+            None => crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction),
+        };
         // word-wrap is overflow-wrap's legacy name (CSS Text 3 §5.5): one property, the later declaration wins.
         if property == "word-wrap" {
             property = "overflow-wrap".to_string();
         }
-        // pointer-events (inherited): none keeps the box from the pointer (its children still may be its targets); the
-        // SVG keywords other than none are auto for a box.
-        // app-region (-webkit-app-region; not inherited): the boxes a press drags the window by, and those inside them it
-        // does not (Chromium's draggable regions, for an app drawing its own title bar).
-        if property == "app-region" || property == "-webkit-app-region" {
-            c.app_region = match lower_invariant(d.value.trim()).as_str() {
-                "drag" => crate::node::APP_REGION_DRAG,
-                "no-drag" => crate::node::APP_REGION_NO_DRAG,
-                "inherit" => parent.app_region,
-                _ => 0,
-            };
+        let traits = traits.unwrap_or_else(|| Traits::of(&property));
+        if traits.apart && self.apply_apart(c, parent, d, &property, sink, not_drawn, is_root_element) {
             return;
         }
-        // (The user agent sheet's own.)
-        if property == "-lilyframe-inert" {
-            c.inert = d.value.trim() == "inert";
-            return;
-        }
-        if property == "pointer-events" {
-            c.pointer_none = match lower_invariant(d.value.trim()).as_str() {
-                "none" => true,
-                "inherit" | "unset" | "revert" | "revert-layer" => parent.pointer_none,
-                _ => false,
-            };
-            return;
-        }
-        // A font shorthand with a var() (expand kept it whole): its values substituted, then its longhands applied in its
-        // place (CSS Variables 1 §3: a shorthand's pending substitution). Invalid at computed-value time: unset.
-        if property == "font" {
-            for longhand in self.font_longhands_now(c, d, sink) {
-                self.apply(c, parent, &longhand, sink, not_drawn, is_root_element);
-            }
-            return;
-        }
-
-        // Inherited: the marks of open-quote and close-quote as written (`pseudo::quote_mark`), auto not recorded.
-        if property == "quotes" {
-            let mut quotes = d.value.trim().to_string();
-            if has_substitution(&quotes) {
-                quotes = self.substitute(&quotes, &c.custom, 0).unwrap_or_else(|| "unset".into());
-            }
-            let kept = match lower_invariant(quotes.trim()).as_str() {
-                "auto" | "initial" => None,
-                "none" => Some("none".to_string()),
-                "inherit" | "unset" | "revert" | "revert-layer" | "match-parent" => parent.text_other.get("quotes").cloned(),
-                _ if quotes.trim_start().starts_with(['"', '\'']) => Some(quotes),
-                _ => return,
-            };
-            if c.text_other.get("quotes") != kept.as_ref() {
-                let map = Rc::make_mut(&mut c.text_other);
-                match kept {
-                    Some(kept) => map.insert("quotes".into(), kept),
-                    None => map.remove("quotes"),
-                };
-            }
-            return;
-        }
-        if property == super::compute::FONT_RESET {
-            let inherits = d.value != "initial";
-            for name in super::compute::FONT_RESET_PROPERTIES {
-                let kept = if inherits { parent.text_other.get(name) } else { None };
-                if c.text_other.get(name) != kept {
-                    let kept = kept.cloned();
-                    let map = Rc::make_mut(&mut c.text_other);
-                    match kept {
-                        Some(kept) => map.insert(name.to_string(), kept),
-                        None => map.remove(name),
-                    };
-                }
-            }
-            return;
-        }
-        // Inherited, kept as written: what an inline svg's pictures take from the boxes around them (`inline_svg`: an
-        // icon's `fill: currentColor` is often on the span that holds it), and which of the font's glyphs are drawn
-        // (`compute::face_of`).
-        if super::compute::SVG_INHERITED.contains(&property.as_str()) || matches!(property.as_str(), "font-feature-settings" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-alternates" | "font-variant") {
-            let mut value = d.value.trim().to_string();
-            if has_substitution(&value) {
-                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into()).trim().to_string();
-            }
-            // (Of font-variant's other words, those of its ligatures are read too: `build::unligated`.)
-            let name = if property == "font-variant" { "font-variant-numeric" } else { property.as_str() };
-            let kept = match lower_invariant(&value).as_str() {
-                "inherit" | "unset" | "revert" | "revert-layer" => parent.text_other.get(name).cloned(),
-                "" | "initial" | "normal" => None,
-                _ => Some(value),
-            };
-            if c.text_other.get(name) != kept.as_ref() {
-                let map = Rc::make_mut(&mut c.text_other);
-                match kept {
-                    Some(kept) => map.insert(name.to_string(), kept),
-                    None => map.remove(name),
-                };
-            }
-            return;
-        }
-        if matches!(property.as_str(), "counter-reset" | "counter-increment" | "counter-set") {
-            let mut counter = d.value.trim().to_string();
-            if has_substitution(&counter) {
-                counter = self.substitute(&counter, &c.custom, 0).unwrap_or_else(|| "none".into());
-            }
-            let kept = match lower_invariant(&counter).as_str() {
-                "none" | "initial" | "unset" | "revert" | "revert-layer" => None,
-                "inherit" => match property.as_str() {
-                    "counter-reset" => parent.counter_reset.clone(),
-                    "counter-increment" => parent.counter_increment.clone(),
-                    _ => parent.counter_set.clone(),
-                },
-                _ => Some(counter),
-            };
-            match property.as_str() {
-                "counter-reset" => c.counter_reset = kept,
-                "counter-increment" => c.counter_increment = kept,
-                _ => c.counter_set = kept,
-            }
-            return;
-        }
-        // The root's overscroll-behavior on the y axis is the viewport's (its elastic band past an end); it moves no box.
-        if is_root_element && matches!(property.as_str(), "overscroll-behavior" | "overscroll-behavior-y" | "overscroll-behavior-block") {
-            let mut value = d.value.trim().to_string();
-            if has_substitution(&value) {
-                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
-            }
-            if let Some(y) = super::Overscroll::parse_y(&value, property == "overscroll-behavior") {
-                self.root_overscroll_y = y;
-            }
-            return;
-        }
-        if is_root_element && matches!(property.as_str(), "window-border" | "window-border-inactive" | "window-radius") {
-            let mut value = d.value.trim().to_string();
-            if has_substitution(&value) {
-                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
-            }
-            let lower = lower_invariant(&value);
-            match property.as_str() {
-                "window-border" => {
-                    if let Some(rgba) = super::paint::parse_color(&lower) {
-                        self.root_window_border.active = Some(rgba);
-                    }
-                }
-                "window-border-inactive" => {
-                    if let Some(rgba) = super::paint::parse_color(&lower) {
-                        self.root_window_border.inactive = Some(rgba);
-                    }
-                }
-                _ => {
-                    if let Some(r) = parse_window_radius(&lower) {
-                        self.root_window_border.radius = Some(r);
-                    }
-                }
-            }
-            return;
-        }
-        let paint = super::paint::PAINT.contains(&property.as_str());
-        if IGNORED.contains(&property.as_str()) && !paint {
+        if traits.ignored && !traits.paint {
             return;
         }
         let mut value = d.value.trim().to_string();
+        if let Some(quirky) = super::facts::quirky(self.quirks, d) {
+            value = quirky.value;
+        }
         let mut substituted = false;
         if has_substitution(&value) {
+            // (A place among siblings is a number, not text to put there: where none is valid, the declaration is dropped, as
+            // `@supports` says of it.)
+            if siblings_counted(&lower_invariant(&value)).is_some_and(|counted| !crate::supported::declaration(&d.property, &counted)) {
+                self.invalid(&property, &value);
+                return;
+            }
             match self.substitute(&value, &c.custom, 0) {
                 // Invalid at computed-value time: the property is unset.
                 None => value = "unset".into(),
@@ -469,18 +388,19 @@ impl Compilation {
             }
         }
         // light-dark(<light>, <dark>): the one the element's used colour scheme picks.
-        if value.to_ascii_lowercase().contains("light-dark(") {
+        let functions = value.contains('(').then(|| value.to_ascii_lowercase());
+        if functions.as_ref().is_some_and(|v| v.contains("light-dark(")) {
             let dark = self.used_dark(c);
             if let Some(picked) = pick_light_dark(&value, dark) {
                 value = picked;
             }
         }
         // image-set(): the picture of the screen's density, in its place.
-        if value.to_ascii_lowercase().contains("image-set(") {
+        if functions.is_some_and(|v| v.contains("image-set(")) {
             value = self.pick_image_sets(&value);
         }
         // The system colours of a dark element (`color: canvastext` is `color_canvas_text`'s).
-        if takes_colors(&property)
+        if traits.colors
             && self.used_dark(c)
             && !(property == "color" && value.eq_ignore_ascii_case("canvastext"))
             && let Some(dark) = dark_system_colors(&value)
@@ -491,8 +411,8 @@ impl Compilation {
         if let Some(filled) = with_current_color(&value, if property == "color" { parent.color } else { c.color }) {
             value = filled;
         }
-        let mut cased = value.clone();
-        value = lower_invariant(&value);
+        let mut cased = value;
+        value = lower_invariant(&cased);
         // A gradient CSS refuses: the declaration dropped, or unset when a variable was put in it.
         if value.contains("gradient(") && crate::gradient_grammar::refused(&value) {
             if !substituted {
@@ -505,15 +425,23 @@ impl Compilation {
         if property == "font-family" && value != cased && !self.family_names.contains_key(value.as_str()) {
             self.family_names.insert(value.as_str().into(), cased.clone());
         }
-        if paint {
+        if traits.paint {
             self.apply_paint(c, parent, &property, &value, &cased, not_drawn);
+            return;
+        }
+        if property.starts_with("text-emphasis") {
+            self.apply_emphasis(c, parent, &property, &value, &cased);
+            return;
+        }
+        if property.starts_with("offset") {
+            self.apply_offset(c, parent, &property, &value, &cased);
             return;
         }
         if property == "display" && (value == "-webkit-flex" || value == "-webkit-inline-flex") {
             value = value[8..].to_string();
         }
         // Anchor positioning: kept as the element's spec; an inset or size read from an anchor compiles its fallback.
-        let anchored = if matches!(property.as_str(), "anchor-name" | "position-anchor" | "position-area" | "position-try-fallbacks" | "position-try")
+        let anchored = if crate::anchor::names_one(&property)
             || (value.contains("anchor") && crate::anchor::anchored_property(&property).is_some())
         {
             crate::anchor::declaration(&property, &value)
@@ -543,14 +471,7 @@ impl Compilation {
                 spec.rules.push(rule);
                 value = fallback;
             }
-            None => {
-                // A later value of the property: the rule of an earlier one gone.
-                if let (Some(p), Some(spec)) = (crate::anchor::anchored_property(&property), c.anchor.as_mut())
-                    && spec.rules.iter().any(|r| r.property == p)
-                {
-                    Rc::make_mut(spec).rules.retain(|r| r.property != p);
-                }
-            }
+            None => drop_anchor(c, &property),
         }
         if !is_valid(&property, &value) {
             if substituted {
@@ -560,35 +481,52 @@ impl Compilation {
                 return;
             }
         }
-        if matches!(property.as_str(), "border" | "border-left" | "border-top" | "border-right" | "border-bottom") {
-            self.border_shorthand_paint(c, parent, &property, &value, not_drawn);
-            self.border_styles(c, parent, &property, &value);
-        } else if matches!(property.as_str(), "border-style" | "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style") {
-            self.border_styles(c, parent, &property, &value);
+        self.apply_valid(c, parent, &property, &value, false, sink, not_drawn, is_root_element);
+    }
+
+    /// A valid value applied; `resolved`: it has no length but in px and %, and no function.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_valid(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str, resolved: bool, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
+        if matches!(property, "border" | "border-left" | "border-top" | "border-right" | "border-bottom") {
+            self.border_shorthand_paint(c, parent, property, value, not_drawn);
+            self.border_styles(c, parent, property, value);
+        } else if matches!(property, "border-style" | "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style") {
+            self.border_styles(c, parent, property, value);
         }
-        if WIDE_KEYWORDS.contains(&value.as_str()) {
+        let as_it_is = resolved && (c.zoom == 1.0 || self.units_resolved);
+        if !as_it_is && WIDE_KEYWORDS.contains(&value) {
             if value == "revert" || value == "revert-layer" {
                 sink.insert(format!("{property}: {value}"));
                 return;
             }
-            let inherit = value == "inherit" || (value == "unset" && INHERITED.contains(&property.as_str()));
-            let source = if inherit { parent.clone() } else { Computed::initial_in(c.zoom) };
-            if !copy(c, &source, &property) {
+            let inherit = value == "inherit" || (value == "unset" && INHERITED.contains(&property));
+            let initial;
+            let source = if inherit { parent } else {
+                initial = Computed::initial_in(c.zoom);
+                &initial
+            };
+            if !copy(c, source, property) {
                 sink.insert(format!("{property}: {value}"));
             }
             return;
         }
-        let reference = if property == "font-size" { parent.font_size } else { c.font_size };
-        let rem = if is_root_element { 16.0 } else { self.root_font_size };
-        let lined = if matches!(property.as_str(), "font-size" | "line-height") { parent } else { &*c };
-        let resolved = self.resolve_units_lh(&value, reference, rem, c, lined);
-        let math = resolve_math(&resolved);
-        // (Only what a math function gave: a negative length written as such is no valid declaration.)
-        let resolved = if math != resolved { crate::validity::clamp_resolved_math(&property, &math).unwrap_or(math) } else { math };
+        let units;
+        let resolved: &str = if as_it_is {
+            value
+        } else {
+            let reference = if property == "font-size" { parent.font_size } else { c.font_size };
+            let rem = if is_root_element { 16.0 } else { self.root_font_size };
+            let lined = if matches!(property, "font-size" | "line-height") { parent } else { &*c };
+            let lengths = self.resolve_units_lh(value, reference, rem, c, lined);
+            let math = if lengths.contains('%') && is_box_length(property) { resolve_box_math(&lengths) } else { resolve_math(&lengths) };
+            // (Only what a math function gave: a negative length written as such is no valid declaration.)
+            units = if math != lengths { crate::validity::clamp_resolved_math(property, &math).unwrap_or(math) } else { math };
+            &units
+        };
         if self.apply_in_place {
-            if self.apply_one_resolved(c, parent, &property, &resolved) {
+            if self.apply_one_resolved(c, parent, property, resolved) {
                 if property == "font-size" {
-                    font_size_kind(c, &value);
+                    font_size_kind(c, value);
                 }
             } else {
                 self.apply_refused = true;
@@ -596,17 +534,197 @@ impl Compilation {
             return;
         }
         let mut attempt = c.clone();
-        if self.apply_one_resolved(&mut attempt, parent, &property, &resolved) {
+        if self.apply_one_resolved(&mut attempt, parent, property, resolved) {
             if property == "font-size" {
-                font_size_kind(&mut attempt, &value);
+                font_size_kind(&mut attempt, value);
             }
             *c = attempt;
         } else {
             sink.insert(format!("{property}: {value}"));
             if self.options.best_effort {
-                approximate(c, &property, &resolved);
+                approximate(c, property, resolved);
             }
         }
+    }
+
+    /// The properties that take none of the path of the others; false when this one does all the same.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_apart(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, property: &str, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) -> bool {
+        // pointer-events (inherited): none keeps the box from the pointer (its children still may be its targets); the
+        // SVG keywords other than none are auto for a box.
+        // app-region (-webkit-app-region; not inherited): the boxes a press drags the window by, and those inside them it
+        // does not (Chromium's draggable regions, for an app drawing its own title bar).
+        if property == "app-region" || property == "-webkit-app-region" {
+            c.app_region = match lower_invariant(d.value.trim()).as_str() {
+                "drag" => crate::node::APP_REGION_DRAG,
+                "no-drag" => crate::node::APP_REGION_NO_DRAG,
+                "inherit" => parent.app_region,
+                _ => 0,
+            };
+            return true;
+        }
+        // [ before | after ] || [ links | tabs ] (CSS Overflow 5 §3.1); what its markers are to a reader is not kept.
+        if property == "scroll-marker-group" {
+            use super::scroll_parts::{GROUP_AFTER, GROUP_BEFORE};
+            c.scroll_marker_group = match lower_invariant(d.value.trim()).split_ascii_whitespace().find(|word| !matches!(*word, "links" | "tabs")) {
+                Some("before") => GROUP_BEFORE,
+                Some("after") => GROUP_AFTER,
+                Some("inherit") => parent.scroll_marker_group,
+                _ => 0,
+            };
+            return true;
+        }
+        // (The user agent sheet's own.)
+        if property == "-lilyframe-inert" {
+            c.inert = d.value.trim() == "inert";
+            return true;
+        }
+        if property == "pointer-events" {
+            c.pointer_none = match lower_invariant(d.value.trim()).as_str() {
+                "none" => true,
+                "inherit" | "unset" | "revert" | "revert-layer" => parent.pointer_none,
+                _ => false,
+            };
+            return true;
+        }
+        // A font shorthand with a var() (expand kept it whole): its values substituted, then its longhands applied in its
+        // place (CSS Variables 1 §3: a shorthand's pending substitution). Invalid at computed-value time: unset.
+        if property == "font" {
+            for longhand in self.font_longhands_now(c, d, sink) {
+                self.apply(c, parent, &longhand, sink, not_drawn, is_root_element);
+            }
+            return true;
+        }
+
+        // Inherited: the marks of open-quote and close-quote as written (`pseudo::quote_mark`), auto not recorded.
+        if property == "quotes" {
+            let mut quotes = d.value.trim().to_string();
+            if has_substitution(&quotes) {
+                quotes = self.substitute(&quotes, &c.custom, 0).unwrap_or_else(|| "unset".into());
+            }
+            let kept = match lower_invariant(quotes.trim()).as_str() {
+                "auto" | "initial" => None,
+                "none" => Some("none".to_string()),
+                "inherit" | "unset" | "revert" | "revert-layer" | "match-parent" => parent.text_other.get("quotes").cloned(),
+                _ if quotes.trim_start().starts_with(['"', '\'']) => Some(quotes),
+                _ => return true,
+            };
+            if c.text_other.get("quotes") != kept.as_ref() {
+                let map = Rc::make_mut(&mut c.text_other);
+                match kept {
+                    Some(kept) => map.insert("quotes".into(), kept),
+                    None => map.remove("quotes"),
+                };
+            }
+            return true;
+        }
+        if property == super::compute::FONT_RESET {
+            let inherits = d.value != "initial";
+            for name in super::compute::FONT_RESET_PROPERTIES {
+                let kept = if inherits { parent.text_other.get(name) } else { None };
+                if c.text_other.get(name) != kept {
+                    let kept = kept.cloned();
+                    let map = Rc::make_mut(&mut c.text_other);
+                    match kept {
+                        Some(kept) => map.insert(name.to_string(), kept),
+                        None => map.remove(name),
+                    };
+                }
+            }
+            return true;
+        }
+        if kept_as_written(property) {
+            let mut value = d.value.trim().to_string();
+            if has_substitution(&value) {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into()).trim().to_string();
+            }
+            // (Of font-variant's other words, those of its ligatures are read too: `build::unligated`.)
+            let name = if property == "font-variant" { "font-variant-numeric" } else { property };
+            if property == "font-variant" {
+                let caps = match lower_invariant(&value).as_str() {
+                    "inherit" | "unset" | "revert" | "revert-layer" => parent.text_other.get("font-variant-caps").cloned(),
+                    v => v.split_ascii_whitespace().find(|w| w.ends_with("-caps") || *w == "unicase").map(str::to_string),
+                };
+                if c.text_other.get("font-variant-caps") != caps.as_ref() {
+                    let map = Rc::make_mut(&mut c.text_other);
+                    match caps {
+                        Some(caps) => map.insert("font-variant-caps".into(), caps),
+                        None => map.remove("font-variant-caps"),
+                    };
+                }
+            }
+            let kept = match lower_invariant(&value).as_str() {
+                "inherit" | "unset" | "revert" | "revert-layer" => parent.text_other.get(name).cloned(),
+                "" | "initial" | "normal" => None,
+                _ => Some(value),
+            };
+            if c.text_other.get(name) != kept.as_ref() {
+                let map = Rc::make_mut(&mut c.text_other);
+                match kept {
+                    Some(kept) => map.insert(name.to_string(), kept),
+                    None => map.remove(name),
+                };
+            }
+            return true;
+        }
+        if matches!(property, "counter-reset" | "counter-increment" | "counter-set") {
+            let mut counter = d.value.trim().to_string();
+            if has_substitution(&counter) {
+                counter = self.substitute(&counter, &c.custom, 0).unwrap_or_else(|| "none".into());
+            }
+            let kept = match lower_invariant(&counter).as_str() {
+                "none" | "initial" | "unset" | "revert" | "revert-layer" => None,
+                "inherit" => match property {
+                    "counter-reset" => parent.counter_reset.clone(),
+                    "counter-increment" => parent.counter_increment.clone(),
+                    _ => parent.counter_set.clone(),
+                },
+                _ => Some(counter),
+            };
+            match property {
+                "counter-reset" => c.counter_reset = kept,
+                "counter-increment" => c.counter_increment = kept,
+                _ => c.counter_set = kept,
+            }
+            return true;
+        }
+        // The root's overscroll-behavior on the y axis is the viewport's (its elastic band past an end); it moves no box.
+        if is_root_element && matches!(property, "overscroll-behavior" | "overscroll-behavior-y" | "overscroll-behavior-block") {
+            let mut value = d.value.trim().to_string();
+            if has_substitution(&value) {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
+            }
+            if let Some(y) = super::Overscroll::parse_y(&value, property == "overscroll-behavior") {
+                self.root_overscroll_y = y;
+            }
+            return true;
+        }
+        if is_root_element && matches!(property, "window-border" | "window-border-inactive" | "window-radius") {
+            let mut value = d.value.trim().to_string();
+            if has_substitution(&value) {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
+            }
+            let lower = lower_invariant(&value);
+            match property {
+                "window-border" => {
+                    if let Some(rgba) = super::paint::parse_color(&lower) {
+                        self.root_window_border.active = Some(rgba);
+                    }
+                }
+                "window-border-inactive" => {
+                    if let Some(rgba) = super::paint::parse_color(&lower) {
+                        self.root_window_border.inactive = Some(rgba);
+                    }
+                }
+                _ => {
+                    if let Some(r) = parse_window_radius(&lower) {
+                        self.root_window_border.radius = Some(r);
+                    }
+                }
+            }
+            return true;
+        }
+        false
     }
 
     /// Replaces every `var(--name, fallback)`, `env(name, fallback)` and `attr(name, fallback)`; None when one cannot be
@@ -626,7 +744,7 @@ impl Compilation {
     /// `substitute`, with what the value holds of the attributes.
     fn substitute_any(&mut self, value: &str, custom: &CustomProperties, depth: i32, x: &mut Expansion) -> Option<(String, Taint)> {
         let (area, width) = (self.options.titlebar_area, self.viewport_width);
-        let (mut sized, mut attributes) = (false, false);
+        let (mut sized, mut attributes, mut siblings) = (false, false, false);
         let (dom, element, xhtml) = (&self.dom, self.current_element, self.options.xhtml);
         let result = substitute_in(value, custom, depth, x, &mut |from| match from {
             Outside::Environment(name) => {
@@ -638,8 +756,15 @@ impl Compilation {
                 attributes = true;
                 attribute_value(dom, element?, reference, xhtml)
             }
+            Outside::Siblings(what) => {
+                siblings = true;
+                Some((crate::selector::among_siblings(dom, element?)?[what].to_string(), Taint::Clean))
+            }
         });
-        self.reads_attributes |= attributes;
+        self.reads_attributes |= attributes || siblings;
+        if siblings {
+            self.sibling_readers.extend(self.current_element);
+        }
         // The title bar area's width follows the viewport's, and the safe area turns with the screen: the element is
         // restyled with the viewport.
         if sized {
@@ -659,6 +784,7 @@ impl Compilation {
         substitute_in(value, custom, depth, &mut Expansion::default(), &mut |from| match from {
             Outside::Environment(name) => environment(name, area, width).map(|v| (v, Taint::Clean)),
             Outside::Attribute(_) => None,
+            Outside::Siblings(what) => as_written(what),
         })
     }
 
@@ -666,7 +792,7 @@ impl Compilation {
     /// are the same over the same layer (an element restyled keeps it: what inherits from it compares equal at once).
     pub(crate) fn custom_layer(&mut self, inherited: &Rc<CustomProperties>, own: CustomValues) -> Rc<CustomProperties> {
         use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = std::hash::BuildHasher::build_hasher(&crate::fast::Seeded::default());
         (Rc::as_ptr(inherited) as usize).hash(&mut h);
         own.hash(&mut h);
         let key = h.finish();
@@ -713,12 +839,17 @@ impl Compilation {
         if value.strip_suffix("px").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.'))) {
             return value.to_owned();
         }
-        let ahem = first_family(&c.font_family) == "ahem";
+        if !value.bytes().any(|b| b.is_ascii_digit()) {
+            return value.to_owned();
+        }
+        let ahem = first_family(&c.font_family) == "ahem" && !c.text_other.contains_key("font-size-adjust");
         let (vw, vh) = (self.viewport_width, self.viewport_height);
         let face = std::cell::OnceCell::new();
         let metrics = self.options.font_metrics.clone();
         let math_font = self.options.math_font.clone();
+        let root = self.root_text.clone();
         let mut uses = false;
+        let mut by_container = false;
         let out = replace_unit_numbers(value, &mut |n, unit| {
             let n = parse_double(n)?;
             let face_of = || face.get_or_init(|| self.face_of(c)).clone();
@@ -738,6 +869,7 @@ impl Compilation {
                     .or(Some(0.5))
                     .map(|x| n * font_size * x),
                 "ch" if ahem => Some(n * font_size),
+                "ch" if upright_font(c) => crate::site::upright(&face_of(), font_size).map(|(advance, _)| n * advance),
                 "ch" => metrics.as_ref().and_then(|m| m(&face_of(), font_size)).map(|f| n * f.0),
                 "lh" if lined.line_height_kind == LineHeightKind::Normal => {
                     // (The parent's, out of the element's zoom: its font's line spacing at its own size, rounded, then zoomed.)
@@ -747,6 +879,32 @@ impl Compilation {
                 }
                 "lh" if lined.line_height_kind == LineHeightKind::Number => Some(n * lined.line_height * lined.font_size),
                 "lh" if lined.line_height_kind == LineHeightKind::Length => Some(n * lined.line_height),
+                "cap" if ahem => Some(n * font_size * 0.8),
+                "cap" => Some(n * font_size * crate::site::cap_height(&face_of()).unwrap_or(0.8)),
+                // Down a vertical line, where 水 stands upright, its advance is an em.
+                "ic" if vertical_text(c) => Some(n * font_size),
+                "ic" => Some(n * font_size * crate::site::water_advance(&face_of()).unwrap_or(1.0)),
+                "rlh" | "rex" | "rch" | "rcap" | "ric" => {
+                    let root = root.as_deref().unwrap_or(c);
+                    let (face, size) = (self.face_of(root), root.font_size / root.zoom as f64);
+                    let ahem = first_family(&root.font_family) == "ahem" && !root.text_other.contains_key("font-size-adjust");
+                    let one = match unit {
+                        "rlh" => match root.line_height_kind {
+                            LineHeightKind::Normal => metrics.as_ref().and_then(|m| m(&face, size))?.1,
+                            LineHeightKind::Number => root.line_height * size,
+                            _ => root.line_height / root.zoom as f64,
+                        },
+                        "rch" if ahem => size,
+                        "rch" if upright_text(root) => crate::site::upright(&face, size)?.0,
+                        "rch" => metrics.as_ref().and_then(|m| m(&face, size))?.0,
+                        "ric" if vertical_text(root) => size,
+                        "ric" => size * crate::site::water_advance(&face).unwrap_or(1.0),
+                        _ if ahem => size * 0.8,
+                        "rcap" => size * crate::site::cap_height(&face).unwrap_or(0.8),
+                        _ => size * crate::site::x_height(&face).unwrap_or(0.5),
+                    };
+                    Some(n * one * zoom)
+                }
                 "vw" | "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" | "vb" | "svb" | "lvb" | "dvb" | "vh" | "svh"
                 | "lvh" | "dvh" | "svmin" | "lvmin" | "dvmin" | "svmax" | "lvmax" | "dvmax" => {
                     // CSS Values 4 §6.1.2: the small, large or dynamic viewport (`CompileOptions::small_viewport`), the
@@ -769,6 +927,7 @@ impl Compilation {
                     // CSS Conditional 5 §3: a percentage of its nearest container's size (an inline-size one answers
                     // the width only), else of the small viewport's.
                     uses = true;
+                    by_container = true;
                     let (w, h) = self.query_size(matches!(unit, "cqh" | "cqb" | "cqmin" | "cqmax"));
                     Some(n / 100.0 * match unit {
                         "cqw" | "cqi" => w,
@@ -794,6 +953,9 @@ impl Compilation {
         });
         if uses {
             self.viewport_px(0.0);
+        }
+        if by_container {
+            self.container_units.extend(self.current_element);
         }
         out
     }
@@ -822,30 +984,14 @@ impl Compilation {
         }
         match property {
             "display" if value == "-webkit-box" || value == "-webkit-inline-box" => {
-                // Laid out only clamped (see finish); otherwise the display it had stays (a legacy flexbox is not compiled).
-                c.webkit_box = Some(value.to_string());
+                c.legacy_box.get_or_insert_default().display = Some(value == "-webkit-inline-box");
+                if c.list_item {
+                    c.list_item = false;
+                }
                 true
             }
-            "-webkit-box-orient" => {
-                if !matches!(value, "horizontal" | "vertical" | "inline-axis" | "block-axis") {
-                    return false;
-                }
-                c.box_vertical = matches!(value, "vertical" | "block-axis");
-                true
-            }
-            "-webkit-line-clamp" => {
-                if value == "none" {
-                    c.line_clamp = 0;
-                    return true;
-                }
-                match value.parse::<u32>() {
-                    Ok(clamp) if clamp != 0 && value.bytes().all(|b| b.is_ascii_digit()) => {
-                        c.line_clamp = clamp;
-                        true
-                    }
-                    _ => false,
-                }
-            }
+            "-webkit-box-orient" | "-webkit-box-direction" | "-webkit-box-pack" | "-webkit-box-align" | "-webkit-box-flex"
+            | "-webkit-box-ordinal-group" | "-webkit-line-clamp" => legacy_box(c, property, value),
             "display" => {
                 // list-item beside an outer or an inner type (CSS Display 3 §2.3), in any order.
                 let list_item = parts.len() > 1 && parts.contains(&"list-item");
@@ -865,6 +1011,15 @@ impl Compilation {
                 } else {
                     value
                 };
+                // The outer type first, whichever way it is written (`grid inline`).
+                let turned;
+                let value = match parts[..] {
+                    [inner, outer @ ("block" | "inline")] if !list_item => {
+                        turned = format!("{outer} {inner}");
+                        &turned
+                    }
+                    _ => value,
+                };
                 let ok = matches!(
                     value,
                     "block" | "flex" | "none" | "inline" | "inline-block" | "inline-flex" | "list-item" | "flow-root" | "block flex"
@@ -875,10 +1030,20 @@ impl Compilation {
                         // MathML Core §3.1 (document ABI 42).
                         | "math" | "inline math" | "block math"
                 );
-                if !ok {
+                let ruby = match value {
+                    "ruby" | "block ruby" | "inline ruby" => super::ruby::CONTAINER,
+                    "ruby-text" => super::ruby::TEXT,
+                    _ => 0,
+                };
+                if !ok && ruby == 0 {
                     return false;
                 }
+                if c.ruby != ruby {
+                    c.ruby = ruby;
+                }
                 c.display = match value {
+                    "ruby" | "inline ruby" | "ruby-text" => "inline",
+                    "block ruby" => "block",
                     "block grid" => "grid",
                     "inline grid" => "inline-grid",
                     "block table" => "table",
@@ -896,6 +1061,9 @@ impl Compilation {
                 .into();
                 if c.list_item != (list_item && value != "list-item") {
                     c.list_item = !c.list_item;
+                }
+                if let Some(legacy) = &mut c.legacy_box {
+                    legacy.display = None;
                 }
                 true
             }
@@ -939,36 +1107,11 @@ impl Compilation {
                 c.style.box_sizing = if value == "border-box" { UiBoxSizing::BorderBox } else { UiBoxSizing::ContentBox };
                 value == "border-box" || value == "content-box"
             }
-            "flex-direction" => set!(
-                c.style.direction,
-                match value {
-                    "row" => Some(UiFlexDirection::Row),
-                    "row-reverse" => Some(UiFlexDirection::RowReverse),
-                    "column" => Some(UiFlexDirection::Column),
-                    "column-reverse" => Some(UiFlexDirection::ColumnReverse),
-                    _ => None,
-                }
-            ),
-            "flex-wrap" => set!(
-                c.style.wrap,
-                match value {
-                    "nowrap" => Some(UiFlexWrap::NoWrap),
-                    "wrap" => Some(UiFlexWrap::Wrap),
-                    "wrap-reverse" => Some(UiFlexWrap::WrapReverse),
-                    // Lines of balanced lengths (document ABI 33).
-                    "balance" => Some(UiFlexWrap::Balance),
-                    _ => None,
-                }
-            ),
+            "flex-direction" => set!(c.style.direction, crate::values::flex_direction(value)),
+            "flex-wrap" => set!(c.style.wrap, crate::values::flex_wrap(value)),
             "flex-flow" => {
-                c.style.direction = UiFlexDirection::Row;
-                c.style.wrap = UiFlexWrap::NoWrap;
-                for part in &parts {
-                    let p = if part.contains("wrap") || *part == "balance" { "flex-wrap" } else { "flex-direction" };
-                    if !self.apply_one(c, parent, p, part) {
-                        return false;
-                    }
-                }
+                let Some(flow) = crate::values::flex_flow(value) else { return false };
+                (c.style.direction, c.style.wrap) = flow;
                 true
             }
             "justify-content" => {
@@ -976,8 +1119,8 @@ impl Compilation {
                 let (safe, value) = overflow_position(value);
                 c.safe = if safe { c.safe | SAFE_JUSTIFY } else { c.safe & !SAFE_JUSTIFY };
                 let r = match value {
-                    "flex-start" | "start" | "normal" | "left" | "stretch" => Some(UiJustifyContent::FlexStart),
-                    "flex-end" | "end" | "right" => Some(UiJustifyContent::FlexEnd),
+                    "flex-start" | "flow-start" | "start" | "normal" | "left" | "stretch" => Some(UiJustifyContent::FlexStart),
+                    "flex-end" | "flow-end" | "end" | "right" => Some(UiJustifyContent::FlexEnd),
                     "center" => Some(UiJustifyContent::Center),
                     "space-between" => Some(UiJustifyContent::SpaceBetween),
                     "space-around" => Some(UiJustifyContent::SpaceAround),
@@ -992,21 +1135,29 @@ impl Compilation {
                 let (safe, value) = overflow_position(value);
                 c.safe = if safe { c.safe | SAFE_ITEMS } else { c.safe & !SAFE_ITEMS };
                 c.set_logical(LOGICAL_ITEMS, matches!(value, "start" | "end" | "self-start" | "self-end"));
+                c.set_side(crate::computed::ALIGN_ITEMS_SIDE, matches!(value, "self-start" | "self-end"));
                 set!(c.style.align_items, align(value, false))
             }
             "align-self" => {
+                let given = value;
                 let (safe, value) = overflow_position(value);
-                c.safe = if safe { c.safe | SAFE_SELF } else { c.safe & !SAFE_SELF };
+                let stays = given.starts_with("unsafe ");
+                c.safe = c.safe & !(SAFE_SELF | crate::computed::UNSAFE_SELF)
+                    | if safe { SAFE_SELF } else { 0 }
+                    | if stays { crate::computed::UNSAFE_SELF } else { 0 };
                 c.set_logical(LOGICAL_SELF, matches!(value, "start" | "end" | "self-start" | "self-end"));
-                c.self_sides = c.self_sides & !crate::computed::ALIGN_SELF_SIDE | if matches!(value, "self-start" | "self-end") { crate::computed::ALIGN_SELF_SIDE } else { 0 };
-                set!(c.style.align_self, align(value, true))
+                c.set_side(crate::computed::ALIGN_SELF_SIDE, matches!(value, "self-start" | "self-end"));
+                c.set_side(crate::computed::ALIGN_ANCHOR_CENTER, value == "anchor-center");
+                // (`anchor-center` is `center` without a default anchor: Chromium 152, WPT css-align
+                // `abspos/align-self-static-position-008`.)
+                set!(c.style.align_self, align(if value == "anchor-center" { "center" } else { value }, true))
             }
             "align-content" => {
                 let (safe, value) = overflow_position(value);
                 c.safe = if safe { c.safe | SAFE_CONTENT } else { c.safe & !SAFE_CONTENT };
                 let r = match value {
-                    "flex-start" | "start" => Some(UiAlignContent::FlexStart),
-                    "flex-end" | "end" => Some(UiAlignContent::FlexEnd),
+                    "flex-start" | "flow-start" | "start" => Some(UiAlignContent::FlexStart),
+                    "flex-end" | "flow-end" | "end" => Some(UiAlignContent::FlexEnd),
                     "center" => Some(UiAlignContent::Center),
                     "stretch" | "normal" => Some(UiAlignContent::Stretch),
                     "space-between" => Some(UiAlignContent::SpaceBetween),
@@ -1043,28 +1194,42 @@ impl Compilation {
             }
             "justify-items" => {
                 c.justify_items_side = side_of(value);
+                c.set_side(crate::computed::JUSTIFY_ITEMS_SIDE, value.ends_with("self-start") || value.ends_with("self-end"));
                 set!(c.style.justify_items, justify(value, false))
             }
             "justify-self" => {
                 c.justify_self_side = side_of(value);
-                c.self_sides = c.self_sides & !crate::computed::JUSTIFY_SELF_SIDE | if value.ends_with("self-start") || value.ends_with("self-end") { crate::computed::JUSTIFY_SELF_SIDE } else { 0 };
+                let anchor_center = value.ends_with("anchor-center");
+                c.set_side(crate::computed::JUSTIFY_SELF_SIDE, value.ends_with("self-start") || value.ends_with("self-end"));
+                c.set_side(crate::computed::JUSTIFY_ANCHOR_CENTER, anchor_center);
+                // (As `align-self`'s: WPT css-align `abspos/justify-self-static-position-001`.)
+                let centered;
+                let value = if anchor_center {
+                    centered = format!("{}center", &value[..value.len() - "anchor-center".len()]);
+                    centered.as_str()
+                } else {
+                    value
+                };
                 set!(c.style.justify_self, justify(value, true))
             }
             "order" => set!(c.style.order, signed_int(value)),
-            "flex-grow" => set!(c.style.grow, number(value).filter(|&g| g >= 0.0)),
-            "flex-shrink" => set!(c.style.shrink, number(value).filter(|&g| g >= 0.0)),
+            "flex-grow" => set!(c.style.grow, flex_factor(value).filter(|&g| g >= 0.0)),
+            "flex-shrink" => set!(c.style.shrink, flex_factor(value).filter(|&g| g >= 0.0)),
             // content is auto's; the size keywords pass (document ABI 23).
             // content: the item's max-content size (CSS Flexbox §7.2.3 as Chromium sizes it).
-            "flex-basis" => set!(c.style.basis, if value == "content" { Some(UiLength::MaxContent) } else { size(value, true) }),
+            "flex-basis" => set!(c.style.basis, basis(value)),
             // calc() keeps its spaces: a shorthand of lengths is split outside parentheses (document ABI 41).
-            "flex" => flex(&length_parts(value), &mut c.style),
+            "flex" => flex(&length_parts(value), &mut c.style, basis),
             "width" => set!(c.style.width, size(value, true)),
             "height" => set!(c.style.height, size(value, true)),
             "min-width" => set!(c.style.min_width, size(value, true)),
             "min-height" => set!(c.style.min_height, size(value, true)),
             "max-width" => set!(c.style.max_width, if value == "none" { Some(UiLength::Auto) } else { size(value, false) }),
             "max-height" => set!(c.style.max_height, if value == "none" { Some(UiLength::Auto) } else { size(value, false) }),
-            "aspect-ratio" => set!(c.style.aspect_ratio, ratio(value)),
+            "aspect-ratio" => {
+                c.set_logical(RATIO_GIVEN, true);
+                set!(c.style.aspect_ratio, ratio(value))
+            }
             "gap" | "grid-gap" => {
                 let parts = length_parts(value);
                 if parts.is_empty() || parts.len() > 2 {
@@ -1118,9 +1283,10 @@ impl Compilation {
             }
             "border" | "border-left" | "border-top" | "border-right" | "border-bottom" => {
                 // A width, a style and a colour in any order; the ones left out are reset (medium, none).
+                // (Not the numbers of a colour, `rgb(0 0 0 / 10%)`.)
                 let mut width = 3.0 * c.zoom as f64;
                 let mut styled = false;
-                for part in &parts {
+                for part in length_parts(value) {
                     if let Some(visible) = border_style(part) {
                         styled = visible;
                     } else if let Some(w) = zoomed_border_width(part, c.zoom as f64) {
@@ -1262,9 +1428,13 @@ impl Compilation {
             "letter-spacing" => {
                 if value == "normal" {
                     c.letter_spacing = 0.0;
-                    return true;
+                    return text(c, property, "0", &["0"]);
                 }
-                set!(c.letter_spacing, px(value))
+                let share = value.strip_suffix('%').filter(|_| !value.contains('(')).and_then(|share| share.parse::<f64>().ok());
+                let parts = share.map(|share| (0.0, share)).or_else(|| px(value).map(|px| (px, 0.0))).or_else(|| crate::values::pixels_and_percent(value));
+                let Some((px, share)) = parts else { return false };
+                c.letter_spacing = px;
+                text(c, property, &share.to_string(), &["0", "-0"])
             }
             "text-align" => {
                 // -webkit-match-parent (Bootstrap's th): the parent's alignment, its start and end taken in the parent's
@@ -1293,16 +1463,37 @@ impl Compilation {
             }
             "writing-mode" => {
                 // Laid out by the core (document ABI 25); the SVG 1.1 names as Chromium reads them.
-                c.writing_mode = value.into();
-                matches!(
-                    value,
-                    "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb" | "vertical-rl" | "tb-rl" | "tb" | "vertical-lr" | "sideways-rl" | "sideways-lr"
-                )
+                if c.text_other.contains_key(UPRIGHT_FONT) {
+                    std::rc::Rc::make_mut(&mut c.text_other).remove(UPRIGHT_FONT);
+                }
+                c.writing_mode = match value {
+                    "lr" | "lr-tb" | "rl" | "rl-tb" => "horizontal-tb".into(),
+                    "tb-rl" | "tb" => "vertical-rl".into(),
+                    _ => value.into(),
+                };
+                matches!(&*c.writing_mode, "horizontal-tb" | "vertical-rl" | "vertical-lr" | "sideways-rl" | "sideways-lr")
             }
             "white-space" => {
                 let Some(read) = crate::validity::white_space(value) else { return false };
                 c.white_space = read.into();
                 true
+            }
+            // The longhands of `white-space`, which holds both (CSS Text 4 §3), and the shorthand of one of them and of
+            // text-wrap-style (§6.1), which a wrapped line keeps.
+            "white-space-collapse" => {
+                let (_, unwrapped) = crate::validity::white_space_parts(&c.white_space);
+                c.white_space = crate::validity::white_space_of(value, unwrapped).into();
+                matches!(value, "collapse" | "preserve" | "preserve-breaks" | "break-spaces")
+            }
+            "text-wrap" | "text-wrap-mode" => {
+                let (collapse, _) = crate::validity::white_space_parts(&c.white_space);
+                let words = value.split_whitespace();
+                c.white_space = crate::validity::white_space_of(collapse, words.clone().any(|word| word == "nowrap")).into();
+                if property == "text-wrap" {
+                    let style = words.clone().find(|word| matches!(*word, "balance" | "pretty" | "stable")).unwrap_or("auto");
+                    text(c, "text-wrap-style", style, &["auto"]);
+                }
+                words.clone().all(|word| matches!(word, "wrap" | "nowrap" | "balance" | "pretty" | "stable" | "auto"))
             }
             "grid-template-columns" | "grid-template-rows" => {
                 let tracks = if value == "none" { None } else { super::grid::tracks(value, false) };
@@ -1454,6 +1645,16 @@ impl Compilation {
                     c.style.set_vertical_align(UiVerticalAlign::Length, shift);
                     return true;
                 }
+                // (Its percentage is of the element's own line height, which is applied before.)
+                if let Some((shift, percent)) = crate::values::pixels_and_percent(value) {
+                    let line = match c.line_height_kind {
+                        LineHeightKind::Number => c.line_height * c.font_size,
+                        LineHeightKind::Length => c.line_height,
+                        LineHeightKind::Normal => self.list_line_height(c),
+                    };
+                    c.style.set_vertical_align(UiVerticalAlign::Length, shift + percent / 100.0 * line);
+                    return true;
+                }
                 false
             }
             // Inherited; auto and normal both kern (Edge 158), so only none is recorded (document ABI 39).
@@ -1461,10 +1662,16 @@ impl Compilation {
             // Inherited: a variable font's opsz at the size (auto) or not, and its axes as given (`compute::face_of`).
             "font-optical-sizing" => text(c, property, value, &["auto"]),
             "font-variation-settings" => text(c, property, value, &["normal"]),
-            // Inherited: whether a bold or an italic the family lacks is made (`compute::weighted_face_of`).
-            "font-synthesis-weight" | "font-synthesis-style" => text(c, property, value, &["auto"]),
+            // Inherited: how large its glyphs are for the font size, by one of the font's measures (`compute::face_of`).
+            "font-size-adjust" => {
+                let value = value.strip_prefix("ex-height").map_or(value, str::trim_start);
+                (value == "none" || crate::var_instance::size_adjust(value).is_some()) && text(c, property, value, &["none"])
+            }
+            // Inherited: whether a bold or an italic the family lacks is made (`compute::weighted_face_of`), or a small
+            // capital (`small_caps`).
+            "font-synthesis-weight" | "font-synthesis-style" | "font-synthesis-small-caps" => text(c, property, value, &["auto"]),
             "font-synthesis" => {
-                for (longhand, word) in [("font-synthesis-weight", "weight"), ("font-synthesis-style", "style")] {
+                for (longhand, word) in [("font-synthesis-weight", "weight"), ("font-synthesis-style", "style"), ("font-synthesis-small-caps", "small-caps")] {
                     let kept = value.split_ascii_whitespace().any(|w| w == word);
                     text(c, longhand, if kept { "auto" } else { "none" }, &["auto"]);
                 }
@@ -1473,24 +1680,43 @@ impl Compilation {
             // Inherited (document ABI 48, text_align's bits 8 to 11): the keyword as written, auto not recorded; left and
             // right are resolved with the direction where it is written (`build::text_align_of`).
             "text-align-last" => text(c, property, value, &["auto"]),
+            "text-autospace" if matches!(value, "normal" | "no-autospace") => text(c, property, value, &["no-autospace"]),
+            "text-justify" if matches!(value, "auto" | "none" | "inter-word" | "inter-character" | "distribute") => text(c, property, value, &["auto"]),
             // Inherited: whether the system's font smoothing makes its strokes heavier (macOS), which auto and
             // subpixel-antialiased leave on (`build::unsmoothed`).
             "-webkit-font-smoothing" => text(c, property, value, &["auto", "subpixel-antialiased"]),
+            // Inherited: how vertical lines set their characters (text_flags bits 16 and 17), mixed not recorded.
+            "text-orientation" => text(c, property, value, &["mixed"]),
             // Inherited: the tab stops of a text that keeps its tabs (`build::tab_size_of`), 8 not recorded.
             "tab-size" => text(c, property, value, &["8"]),
+            // Inherited: a text set across its vertical line (`combine.rs`), none not recorded.
+            "text-combine-upright" => text(c, property, value, &["none"]),
+            "-webkit-text-combine" => text(c, "text-combine-upright", if value == "horizontal" { "all" } else { "none" }, &["none"]),
+            // Read for its natural size (`natural_size`).
+            "image-orientation" => {
+                if value == "none" || c.text_other.contains_key(property) {
+                    text(c, property, value, &["from-image", "initial"]);
+                }
+                true
+            }
             // Inherited: where words are hyphenated (`build`), manual (at the soft hyphens) not recorded.
             "hyphens" => text(c, property, value, &["manual"]),
+            "hyphenate-limit-chars" if crate::hyphenate::limits(value).is_some() => text(c, property, value, &["auto"]),
+            // Inherited: how a ruby's annotations stand by their bases (`ruby.rs`), the initial values not recorded.
+            "ruby-align" if matches!(value, "start" | "center" | "space-between" | "space-around") => text(c, property, value, &["space-around"]),
+            "ruby-position" if matches!(value, "over" | "under") => text(c, property, value, &["over"]),
+            "ruby-overhang" if matches!(value, "auto" | "none" | "spaces") => text(c, property, value, &["auto"]),
             // Inherited: how far under the baseline an underline is drawn (`build::underline_offset_of`), auto not recorded.
             "text-underline-offset" => text(c, property, value, &["auto"]),
             // Its lines' thickness (`build::decoration_thickness_of`), auto and from-font not recorded: kept beside the
-            // offset (not inherited in CSS, but the lines are the decorating box's, which its text reads).
-            "text-decoration-thickness" => text(c, property, value, &["auto", "from-font"]),
+            // offset (not inherited in CSS, but the lines are the decorating box's, which its text reads: a percentage is
+            // of that box's font size).
+            "text-decoration-thickness" => match super::build::font_length(value, c).filter(|_| value.contains('%')) {
+                Some(px) => text(c, property, &format!("{px}px"), &[]),
+                None => text(c, property, value, &["auto", "from-font"]),
+            },
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break"
-            | "text-wrap" | "text-wrap-mode" | "text-wrap-style" | "white-space-collapse" => {
-                if property == "text-wrap" {
-                    // The shorthand sets text-wrap-style too (CSS Text 4 §6.1).
-                    Rc::make_mut(&mut c.text_other).remove("text-wrap-style");
-                }
+            | "text-wrap-style" => {
                 text(c, property, value, &["normal", "none", "0", "0px", "manual", "wrap", "collapse", "auto"])
             }
             "float" => {
@@ -1547,25 +1773,51 @@ impl Compilation {
                 c.with_motion(|m| m.transform_origin = Some(value.to_string()));
                 true
             }
-            // Nothing a flat box shows changes with it: its children are flattened as without it. Other than none, it makes a
-            // stacking context (document ABI 45).
+            name if super::snap::is_snap(name) => super::snap::apply(c, name, value),
+            "transform-box" => {
+                let content = matches!(value, "content-box" | "fill-box");
+                c.with_motion(|m| m.transform_box_content = content);
+                matches!(value, "border-box" | "content-box" | "fill-box" | "stroke-box" | "view-box")
+            }
+            // The eye its children are seen from. Other than none, it makes a stacking context (document ABI 45).
             "perspective" => {
-                let valid = value == "none" || length(value, false).is_some();
-                if valid {
-                    use crate::computed::context::PERSPECTIVE;
-                    c.context_reasons = (c.context_reasons & !PERSPECTIVE) | if value != "none" { PERSPECTIVE } else { 0 };
+                use crate::computed::context::PERSPECTIVE;
+                let eye = match super::transform::compiled_length(value) {
+                    _ if value == "none" => None,
+                    Some(d) if d.fraction == 0.0 && d.points >= 0.0 => Some(d.points),
+                    _ => return false,
+                };
+                c.context_reasons = (c.context_reasons & !PERSPECTIVE) | if eye.is_some() { PERSPECTIVE } else { 0 };
+                c.with_motion(|m| m.with_depth(|d| d.perspective = eye));
+                true
+            }
+            "perspective-origin" => {
+                // (A position: no z.)
+                if value.split_ascii_whitespace().count() > 2 && !value.contains('(')
+                    || super::transform::transform_origin(Some(value), &super::transform::compiled_length).is_none()
+                {
+                    return false;
                 }
-                valid
+                c.with_motion(|m| m.with_depth(|d| d.origin = Some(value.to_string())));
+                true
+            }
+            "backface-visibility" => {
+                c.with_motion(|m| m.with_depth(|d| d.back_hidden = value == "hidden"));
+                matches!(value, "visible" | "hidden")
             }
             // content-visibility: auto applies layout and paint containment, a stacking context on a box eligible for it
-            // (document ABI 45; Blink's EffectiveContainment); hidden is reported.
+            // (document ABI 45; Blink's EffectiveContainment); hidden size containment too, and nothing it holds is shown.
+            // (What an `auto` one holds is always laid out and drawn, as where it is near the viewport.)
             "content-visibility" => {
-                let valid = matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice");
-                if valid {
-                    use crate::computed::context::CONTENT_VISIBILITY;
-                    c.context_reasons = (c.context_reasons & !CONTENT_VISIBILITY) | if value == "auto" { CONTENT_VISIBILITY } else { 0 };
-                }
-                valid
+                use crate::computed::context::{CONTENT_HIDDEN, CONTENT_VISIBILITY};
+                let reasons = match value {
+                    "visible" => 0,
+                    "auto" => CONTENT_VISIBILITY,
+                    "hidden" => CONTENT_VISIBILITY | CONTENT_HIDDEN,
+                    _ => return false,
+                };
+                c.context_reasons = (c.context_reasons & !(CONTENT_VISIBILITY | CONTENT_HIDDEN)) | reasons;
+                true
             }
             "animation" => {
                 // Run by the host's animation runner from the element's keyframes (see animations_of).
@@ -1618,39 +1870,62 @@ impl Compilation {
                 }
                 c.style.contain = contain;
                 c.paint_contained = paint_contained;
-                use crate::computed::context::{CONTAIN_LAYOUT, CONTAIN_STYLE};
-                let reasons = if layout || paint_contained { CONTAIN_LAYOUT } else { 0 } | if style { CONTAIN_STYLE } else { 0 };
-                c.context_reasons = (c.context_reasons & !(CONTAIN_LAYOUT | CONTAIN_STYLE)) | reasons;
+                use crate::computed::context::{CONTAIN_LAYOUT, CONTAIN_STYLE, NO_BASELINE};
+                let reasons = if layout || paint_contained { CONTAIN_LAYOUT } else { 0 }
+                    | if layout { NO_BASELINE } else { 0 }
+                    | if style { CONTAIN_STYLE } else { 0 };
+                c.context_reasons = (c.context_reasons & !(CONTAIN_LAYOUT | CONTAIN_STYLE | NO_BASELINE)) | reasons;
+                true
+            }
+            "field-sizing" => {
+                let content = value == "content";
+                if c.field_sizing != content {
+                    c.field_sizing = content;
+                }
+                content || value == "fixed"
+            }
+            // Which of an inline-level box's baselines is on its line (CSS Inline 3 §4.2.1; not inherited).
+            "baseline-source" => {
+                c.style.baseline_flags = match value {
+                    "auto" => UiBaselineFlags::SourceAuto,
+                    "first" => UiBaselineFlags::SourceFirst,
+                    "last" => UiBaselineFlags::SourceLast,
+                    _ => return false,
+                };
                 true
             }
             "contain-intrinsic-size" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
-                // Points, or none (the core's auto); "auto <length>" is the length (no size is remembered here). Values
-                // Edge 158 does not take (from-element, the responsive iframes' proposal) leave the sizes alone.
+                // Points, or none (the core's auto) in each axis; "auto <length>" is the length (no size is remembered here).
+                // Values Edge 158 does not take (from-element, the responsive iframes' proposal) leave the sizes alone.
                 if parts.contains(&"from-element") {
                     return true;
                 }
-                let mut lengths: Vec<&str> = parts.iter().copied().filter(|p| *p != "auto").collect();
-                let (mut width, mut height) = (UiLength::Auto, UiLength::Auto);
-                if lengths == ["none"] {
-                    lengths.clear();
-                } else if lengths.is_empty()
-                    || lengths.len() > 2
-                    || lengths.iter().any(|l| !crate::values::length(l, false).is_some_and(|one| one.unit == UiLengthUnit::Points))
-                {
-                    return false;
+                let mut sizes = Vec::with_capacity(2);
+                let mut rest = parts.as_slice();
+                while let Some((&first, after)) = rest.split_first() {
+                    let (size, after) = if first == "auto" {
+                        let Some((&size, after)) = after.split_first() else { return false };
+                        (size, after)
+                    } else {
+                        (first, after)
+                    };
+                    sizes.push(match crate::values::length(size, false) {
+                        _ if size == "none" => UiLength::Auto,
+                        Some(length) if length.unit == UiLengthUnit::Points && length.value >= 0.0 => length,
+                        _ => return false,
+                    });
+                    rest = after;
                 }
-                if let Some(first) = lengths.first() {
-                    width = crate::values::length(first, false).unwrap();
-                    height = width;
-                    if let Some(second) = lengths.get(1) {
-                        height = crate::values::length(second, false).unwrap();
-                    }
-                }
+                let (width, height) = match sizes[..] {
+                    [one] => (one, one),
+                    [width, height] if property == "contain-intrinsic-size" => (width, height),
+                    _ => return false,
+                };
                 if property != "contain-intrinsic-height" {
                     c.style.contain_intrinsic_width = width;
                 }
                 if property != "contain-intrinsic-width" {
-                    c.style.contain_intrinsic_height = if property == "contain-intrinsic-height" { width } else { height };
+                    c.style.contain_intrinsic_height = height;
                 }
                 true
             }
@@ -1696,7 +1971,7 @@ impl Compilation {
                 }
                 true
             }
-            "zoom" | "box-decoration-break" | "shape-outside" => {
+            "zoom" | "box-decoration-break" => {
                 matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice")
             }
             _ => false,
@@ -1724,7 +1999,25 @@ fn text(c: &mut Computed, property: &str, value: &str, initial: &[&str]) -> bool
     true
 }
 
+/// The properties of a box's lengths, whose percentages are of its container.
+fn is_box_length(property: &str) -> bool {
+    matches!(property, "width" | "height" | "left" | "top" | "right" | "bottom" | "inset" | "flex" | "flex-basis" | "gap" | "row-gap" | "column-gap")
+        || ["min-", "max-"].iter().any(|p| property.strip_prefix(p).is_some_and(|side| matches!(side, "width" | "height")))
+        || property.starts_with("scroll-padding")
+        || ["margin", "padding"].iter().any(|p| property.strip_prefix(p).is_some_and(|side| matches!(side, "" | "-left" | "-top" | "-right" | "-bottom")))
+}
+
 /// A font size's kind, from the value as written; a keyword's size in its family.
+/// A later value of a property: the anchor an earlier one of it read is gone.
+fn drop_anchor(c: &mut Computed, property: &str) {
+    if let Some(spec) = c.anchor.as_mut()
+        && let Some(p) = crate::anchor::anchored_property(property)
+        && spec.rules.iter().any(|r| r.property == p)
+    {
+        Rc::make_mut(spec).rules.retain(|r| r.property != p);
+    }
+}
+
 fn font_size_kind(c: &mut Computed, value: &str) {
     if let Some(k) = FONT_SIZE_KEYWORDS.iter().position(|w| *w == value) {
         let keyword = k as i32 + 1;
@@ -1768,17 +2061,53 @@ pub fn first_family(families: &str) -> String {
     lower_invariant(families.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']))
 }
 
-/// Whether a value has a `var()`, an `env()` or an `attr()` to substitute.
+/// Whether a value has a `var()`, an `env()`, an `attr()`, a `sibling-index()` or a `sibling-count()` to substitute.
 pub fn has_substitution(value: &str) -> bool {
     if !value.contains('(') {
         return false;
     }
     let lower = value.to_ascii_lowercase();
-    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(")
+    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(") || SIBLINGS.iter().any(|name| lower.contains(name))
+}
+
+/// The functions of an element's place among its siblings (CSS Values 5 §9), as `selector::among_siblings` answers them.
+/// A custom property holds them as they are written: they are of the element that uses it.
+const SIBLINGS: [&str; 2] = ["sibling-index(", "sibling-count("];
+
+fn as_written(sibling: usize) -> Option<(String, Taint)> {
+    Some((format!("{})", SIBLINGS[sibling]), Taint::Clean))
+}
+
+/// `value`, a number in place of each of the `SIBLINGS`: what it is valid as. None without one, or with another function
+/// to substitute.
+pub(crate) fn siblings_counted(value: &str) -> Option<String> {
+    if !SIBLINGS.iter().any(|name| value.contains(name)) || ["var(", "env(", "attr("].iter().any(|name| value.contains(name)) {
+        return None;
+    }
+    let mut rest = value;
+    let mut out = String::with_capacity(value.len());
+    // (One search for both: the one that is not there would be looked for to the end of the value each time.)
+    while let Some(at) = rest.find("sibling-") {
+        let (before, name) = rest.split_at(at);
+        out.push_str(before);
+        let Some(after) = SIBLINGS.iter().find_map(|function| name.strip_prefix(function)) else {
+            let (start, after) = name.split_at("sibling-".len());
+            out.push_str(start);
+            rest = after;
+            continue;
+        };
+        let after = after.trim_start();
+        // (An argument is no use of them: the name stays, which no property takes.)
+        let Some(after) = after.strip_prefix(')') else { return Some(String::new()) };
+        out.push('1');
+        rest = after;
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// Whether a value has an `attr()` outside its strings.
-fn reads_attribute(value: &str) -> bool {
+pub(super) fn reads_attribute(value: &str) -> bool {
     value.contains('(') && function_at(&value.to_ascii_lowercase(), "attr(", 0).is_some()
 }
 
@@ -1789,6 +2118,8 @@ enum Outside<'a> {
     Environment(&'a str),
     /// An `attr()`'s first argument: the attribute's name and its type.
     Attribute(&'a str),
+    /// One of the `SIBLINGS`.
+    Siblings(usize),
 }
 
 /// The value an `attr()` (CSS Values 5 §7.7) gives of its first argument: a string without a type, or with
@@ -2046,7 +2377,7 @@ pub(crate) fn spend(bytes: usize) -> bool {
 pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
     substitute_in(value, custom, depth, &mut Expansion::default(), &mut |from| match from {
         Outside::Environment(name) => environment(name, None, 0.0).map(|v| (v, Taint::Clean)),
-        Outside::Attribute(_) => None,
+        Outside::Attribute(_) | Outside::Siblings(_) => None,
     })
     .and_then(for_property)
 }
@@ -2160,7 +2491,7 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut Reader, 
     let mut i = 0;
     // The next var(, env( and attr( ahead, each searched again only once passed: searched from each var() to the end of
     // the value for an env( that is not there, a value of 50 000 var() took 4.7 s instead of 20 ms (quadratic).
-    const NAMES: [&str; 3] = ["var(", "env(", "attr("];
+    const NAMES: [&str; 5] = ["var(", "env(", "attr(", SIBLINGS[0], SIBLINGS[1]];
     let mut next = NAMES.map(|name| if x.attributes_only && name != "attr(" { None } else { function_at(&lower, name, 0) });
     let (mut taint, mut enclosing) = (Taint::Clean, Enclosing::default());
     let shared = |(text, taint): (String, Taint)| (Rc::<str>::from(text), taint);
@@ -2213,6 +2544,8 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut Reader, 
                 (None, None) if !name.contains(|c: char| c.is_ascii_whitespace()) => (Rc::from("\"\""), Taint::Attribute),
                 (None, None) => return None,
             }
+        } else if let Some(sibling) = SIBLINGS.iter().position(|name| *name == function) {
+            shared(env(Outside::Siblings(sibling)).filter(|_| inside.trim().is_empty())?)
         } else if let Some((own, layer)) = custom.find(name) {
             let declared: Declared = (std::ptr::from_ref(layer), name.to_string());
             if x.stack.contains(&declared) {
@@ -2273,20 +2606,125 @@ fn side_of(value: &str) -> Option<&'static str> {
     }
 }
 
+/// A property of the flexible boxes of 2009 (`LegacyBox`); false for a value Chromium drops.
+#[inline(never)]
+fn legacy_box(c: &mut Computed, property: &str, value: &str) -> bool {
+    let mut legacy = c.legacy_box.take().unwrap_or_default();
+    let whole = || value.parse::<i32>().ok().filter(|&n| n > 0 && value.bytes().all(|b| b.is_ascii_digit()));
+    let ok = match (property, value) {
+        ("-webkit-box-orient", "horizontal" | "vertical" | "inline-axis" | "block-axis") => {
+            legacy.vertical = matches!(value, "vertical" | "block-axis");
+            true
+        }
+        ("-webkit-box-direction", "normal" | "reverse") => {
+            legacy.reverse = value == "reverse";
+            true
+        }
+        ("-webkit-box-pack" | "-webkit-box-align", "start" | "center" | "end") => {
+            if property == "-webkit-box-pack" {
+                legacy.pack = match value {
+                    "start" => UiJustifyContent::FlexStart,
+                    "center" => UiJustifyContent::Center,
+                    _ => UiJustifyContent::FlexEnd,
+                };
+            } else {
+                legacy.align = match value {
+                    "start" => UiAlign::FlexStart,
+                    "center" => UiAlign::Center,
+                    _ => UiAlign::FlexEnd,
+                };
+            }
+            true
+        }
+        ("-webkit-box-pack", "justify") => {
+            legacy.pack = UiJustifyContent::SpaceBetween;
+            true
+        }
+        ("-webkit-box-align", "stretch" | "baseline") => {
+            legacy.align = if value == "stretch" { UiAlign::Stretch } else { UiAlign::Baseline };
+            true
+        }
+        ("-webkit-box-flex", _) => flex_factor(value).map(|flex| legacy.flex = flex).is_some(),
+        ("-webkit-box-ordinal-group", _) => whole().map(|group| legacy.group = group).is_some(),
+        ("-webkit-line-clamp", "none") => {
+            legacy.line_clamp = 0;
+            true
+        }
+        ("-webkit-line-clamp", _) => whole().map(|lines| legacy.line_clamp = lines as u32).is_some(),
+        _ => false,
+    };
+    c.legacy_box = (*legacy != crate::computed::LegacyBox::default()).then_some(legacy);
+    ok
+}
+
+/// `copy` of a property `legacy_box` reads.
+#[inline(never)]
+fn copy_legacy_box(c: &mut Computed, source: &Computed, property: &str) {
+    let from = source.legacy_box.as_deref().copied().unwrap_or_default();
+    let mut legacy = c.legacy_box.take().unwrap_or_default();
+    match property {
+        "-webkit-box-orient" => legacy.vertical = from.vertical,
+        "-webkit-box-direction" => legacy.reverse = from.reverse,
+        "-webkit-box-pack" => legacy.pack = from.pack,
+        "-webkit-box-align" => legacy.align = from.align,
+        "-webkit-box-flex" => legacy.flex = from.flex,
+        "-webkit-box-ordinal-group" => legacy.group = from.group,
+        _ => legacy.line_clamp = from.line_clamp,
+    }
+    c.legacy_box = (*legacy != crate::computed::LegacyBox::default()).then_some(legacy);
+}
+
 /// A CSS-wide keyword's value copied from `source` (the parent's or the initial values); false when it cannot be.
 pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
+    // Start then end, as their longhands map in the element's writing mode.
+    if matches!(property, "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block") {
+        let side = |end: &str| crate::values::logical_to_physical_in(&format!("{property}-{end}"), &c.writing_mode, &c.direction);
+        let (start, end) = (side("start"), side("end"));
+        return copy(c, source, &start) && copy(c, source, &end);
+    }
+    let longhands: &[&str] = match property {
+        "place-content" => &["align-content", "justify-content"],
+        "place-items" => &["align-items", "justify-items"],
+        "place-self" => &["align-self", "justify-self"],
+        "grid-row" => &["grid-row-start", "grid-row-end"],
+        "grid-column" => &["grid-column-start", "grid-column-end"],
+        "grid-area" => &["grid-row-start", "grid-row-end", "grid-column-start", "grid-column-end"],
+        "grid-template" => &["grid-template-rows", "grid-template-columns", "grid-template-areas"],
+        "grid" => &["grid-template", "grid-auto-rows", "grid-auto-columns", "grid-auto-flow"],
+        "grid-gap" => &["gap"],
+        "grid-row-gap" => &["row-gap"],
+        "grid-column-gap" => &["column-gap"],
+        "contain-intrinsic-size" => &["contain-intrinsic-width", "contain-intrinsic-height"],
+        _ => &[],
+    };
+    if !longhands.is_empty() {
+        return longhands.iter().all(|longhand| copy(c, source, longhand));
+    }
     let from = *source.style;
     let s = &mut c.style;
     match property {
         "display" => {
             c.display = source.display.clone();
+            if c.ruby != source.ruby {
+                c.ruby = source.ruby;
+            }
             if c.list_item != source.list_item {
                 c.list_item = source.list_item;
+            }
+            let boxed = source.legacy_box.as_ref().and_then(|l| l.display);
+            if boxed.is_some() || c.legacy_box.is_some() {
+                c.legacy_box.get_or_insert_default().display = boxed;
             }
         }
         "position" => c.position = source.position.clone(),
         "box-sizing" => s.box_sizing = from.box_sizing,
         "margin-trim" => s.margin_trim = from.margin_trim,
+        "baseline-source" => s.baseline_flags = from.baseline_flags,
+        "field-sizing" => {
+            if c.field_sizing != source.field_sizing {
+                c.field_sizing = source.field_sizing;
+            }
+        }
         "vertical-align" => s.set_vertical_align(from.vertical_align, from.vertical_align_value),
         "flex-direction" => s.direction = from.direction,
         "flex-wrap" => s.wrap = from.wrap,
@@ -2299,12 +2737,16 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "align-items" => {
             s.align_items = from.align_items;
             c.set_logical(LOGICAL_ITEMS, source.has(LOGICAL_ITEMS));
+            c.set_side(crate::computed::ALIGN_ITEMS_SIDE, source.self_sides & crate::computed::ALIGN_ITEMS_SIDE != 0);
             c.safe = (c.safe & !SAFE_ITEMS) | (source.safe & SAFE_ITEMS);
         }
         "align-self" => {
             s.align_self = from.align_self;
             c.set_logical(LOGICAL_SELF, source.has(LOGICAL_SELF));
-            c.safe = (c.safe & !SAFE_SELF) | (source.safe & SAFE_SELF);
+            c.set_side(crate::computed::ALIGN_SELF_SIDE, source.self_sides & crate::computed::ALIGN_SELF_SIDE != 0);
+            c.set_side(crate::computed::ALIGN_ANCHOR_CENTER, source.self_sides & crate::computed::ALIGN_ANCHOR_CENTER != 0);
+            let of_self = SAFE_SELF | crate::computed::UNSAFE_SELF;
+            c.safe = (c.safe & !of_self) | (source.safe & of_self);
         }
         "align-content" => {
             s.align_content = from.align_content;
@@ -2314,11 +2756,18 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "justify-items" => {
             s.justify_items = from.justify_items;
             c.justify_items_side = source.justify_items_side;
+            c.set_side(crate::computed::JUSTIFY_ITEMS_SIDE, source.self_sides & crate::computed::JUSTIFY_ITEMS_SIDE != 0);
         }
         "justify-self" => {
             s.justify_self = from.justify_self;
             c.justify_self_side = source.justify_self_side;
+            c.set_side(crate::computed::JUSTIFY_SELF_SIDE, source.self_sides & crate::computed::JUSTIFY_SELF_SIDE != 0);
+            c.set_side(crate::computed::JUSTIFY_ANCHOR_CENTER, source.self_sides & crate::computed::JUSTIFY_ANCHOR_CENTER != 0);
         }
+        "contain-intrinsic-width" => s.contain_intrinsic_width = from.contain_intrinsic_width,
+        "contain-intrinsic-height" => s.contain_intrinsic_height = from.contain_intrinsic_height,
+        "-webkit-box-orient" | "-webkit-box-direction" | "-webkit-box-pack" | "-webkit-box-align" | "-webkit-box-flex"
+        | "-webkit-box-ordinal-group" | "-webkit-line-clamp" => copy_legacy_box(c, source, property),
         "order" => s.order = from.order,
         "flex-grow" => s.grow = from.grow,
         "flex-shrink" => s.shrink = from.shrink,
@@ -2330,7 +2779,10 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "min-height" => s.min_height = from.min_height,
         "max-width" => s.max_width = from.max_width,
         "max-height" => s.max_height = from.max_height,
-        "aspect-ratio" => s.aspect_ratio = from.aspect_ratio,
+        "aspect-ratio" => {
+            s.aspect_ratio = from.aspect_ratio;
+            c.set_logical(RATIO_GIVEN, true);
+        }
         "gap" => {
             (s.row_gap, s.column_gap) = (from.row_gap, from.column_gap);
             c.column_gap_normal = source.column_gap_normal;
@@ -2398,16 +2850,31 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "overflow-x" => c.overflow_x = source.overflow_x.clone(),
         "scrollbar-width" => c.scrollbar_keyword = source.scrollbar_keyword.clone(),
         "overflow-y" => c.overflow_y = source.overflow_y.clone(),
+        "math-depth" => c.math_depth = source.math_depth,
+        "math-style" => c.math_compact = source.math_compact,
+        "math-shift" => c.math_shift_compact = source.math_shift_compact,
         "font-size" => (c.font_size, c.font_size_keyword, c.font_size_absolute) = (source.font_size, source.font_size_keyword, source.font_size_absolute),
         "line-height" => (c.line_height_kind, c.line_height) = (source.line_height_kind, source.line_height),
         "font-family" => c.font_family = source.font_family.clone(),
         "font-weight" => c.font_weight = source.font_weight,
         "font-style" => c.font_style = source.font_style.clone(),
-        "letter-spacing" => c.letter_spacing = source.letter_spacing,
+        "letter-spacing" => {
+            c.letter_spacing = source.letter_spacing;
+            text(c, property, source.text_other.get(property).map_or("0", String::as_str), &["0"]);
+        }
         "text-align" => c.text_align = source.text_align.clone(),
         "direction" => c.direction = source.direction.clone(),
         "writing-mode" => c.writing_mode = source.writing_mode.clone(),
         "white-space" => c.white_space = source.white_space.clone(),
+        "white-space-collapse" | "text-wrap-mode" | "text-wrap" => {
+            let (own, from) = (crate::validity::white_space_parts(&c.white_space), crate::validity::white_space_parts(&source.white_space));
+            let (collapse, unwrapped) = if property == "white-space-collapse" { (from.0, own.1) } else { (own.0, from.1) };
+            c.white_space = crate::validity::white_space_of(collapse, unwrapped).into();
+            if property == "text-wrap" {
+                let style = source.text_other.get("text-wrap-style").map_or("auto", String::as_str).to_string();
+                text(c, "text-wrap-style", &style, &["auto"]);
+            }
+        }
         "table-layout" => s.table_layout = from.table_layout,
         "grid-template-columns" => c.grid_columns = source.grid_columns.clone(),
         "grid-template-rows" => c.grid_rows = source.grid_rows.clone(),
@@ -2440,6 +2907,20 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
                 _ => m.transform_origin = v,
             });
         }
+        "perspective-origin" | "backface-visibility" => {
+            let from = source.motion.as_ref().and_then(|m| m.depth.as_deref()).cloned().unwrap_or_default();
+            c.with_motion(|m| {
+                m.with_depth(|d| match property {
+                    "perspective-origin" => d.origin = from.origin,
+                    _ => d.back_hidden = from.back_hidden,
+                })
+            });
+        }
+        name if super::snap::is_snap(name) => return super::snap::copy(c, source, name),
+        "transform-box" => {
+            let content = source.motion.as_ref().is_some_and(|m| m.transform_box_content);
+            c.with_motion(|m| m.transform_box_content = content);
+        }
         "animation" | "animation-name" | "animation-duration" | "animation-timing-function" | "animation-delay" | "animation-iteration-count"
         | "animation-direction" | "animation-fill-mode" | "animation-play-state" => {
             let v = source.motion.as_ref().and_then(|m| m.animations.clone());
@@ -2448,22 +2929,28 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         // Containment and perspective with their stacking contexts (document ABI 45; contain's wide keywords changed
         // nothing before).
         "contain" => {
-            use crate::computed::context::{CONTAIN_LAYOUT, CONTAIN_STYLE};
-            const BITS: u16 = CONTAIN_LAYOUT | CONTAIN_STYLE;
+            use crate::computed::context::{CONTAIN_LAYOUT, CONTAIN_STYLE, NO_BASELINE};
+            const BITS: u32 = CONTAIN_LAYOUT | CONTAIN_STYLE | NO_BASELINE;
             s.contain = from.contain;
             c.paint_contained = source.paint_contained;
             c.context_reasons = (c.context_reasons & !BITS) | (source.context_reasons & BITS);
         }
         "perspective" | "content-visibility" => {
-            use crate::computed::context::{CONTENT_VISIBILITY, PERSPECTIVE};
-            let bit = if property == "perspective" { PERSPECTIVE } else { CONTENT_VISIBILITY };
+            use crate::computed::context::{CONTENT_HIDDEN, CONTENT_VISIBILITY, PERSPECTIVE};
+            let bit = if property == "perspective" { PERSPECTIVE } else { CONTENT_VISIBILITY | CONTENT_HIDDEN };
             c.context_reasons = (c.context_reasons & !bit) | (source.context_reasons & bit);
+            if property == "perspective" {
+                let eye = source.motion.as_ref().and_then(|m| m.depth.as_ref()).and_then(|d| d.perspective);
+                c.with_motion(|m| m.with_depth(|d| d.perspective = eye));
+            }
         }
         "zoom" => {}
         "user-select" | "-webkit-user-select" => c.selectable = source.selectable,
-        "font-synthesis" => return copy(c, source, "font-synthesis-weight") && copy(c, source, "font-synthesis-style"),
+        "font-synthesis" => {
+            return ["font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps"].iter().all(|p| copy(c, source, p));
+        }
         _ => {
-            if INHERITED.contains(&property) {
+            if INHERITED.contains(&property) || property == "text-decoration-thickness" {
                 let v = source.text_other.get(property).cloned();
                 let map = Rc::make_mut(&mut c.text_other);
                 match v {
@@ -2482,6 +2969,12 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
     true
 }
 
+/// `flex-basis`, alone or in `flex`.
+fn basis(value: &str) -> Option<UiLength> {
+    // (The core sizes no flex basis by a calc-size().)
+    if value == "content" { Some(UiLength::MaxContent) } else { size(value, true).filter(|l| l.unit.0 <= UiLengthUnit::Clamp.0) }
+}
+
 /// A size (width, height, their minimum and maximum, flex-basis): a length or a percentage, calc() of both (document
 /// ABI 41), or a size keyword (document ABI 23) and Chromium's prefixed aliases.
 fn size(value: &str, allow_auto: bool) -> Option<UiLength> {
@@ -2490,6 +2983,7 @@ fn size(value: &str, allow_auto: bool) -> Option<UiLength> {
         "max-content" | "-webkit-max-content" => Some(UiLength::MaxContent),
         "fit-content" | "-webkit-fit-content" => Some(UiLength::FitContent),
         "stretch" | "-webkit-fill-available" => Some(UiLength::Stretch),
+        _ if value.starts_with("calc-size(") => crate::values::calc_size(value, allow_auto),
         _ => box_length(value, allow_auto),
     }
 }
@@ -2527,7 +3021,7 @@ pub(crate) fn color_scheme_of(value: &str, parent: &Computed, page: u8) -> Optio
 
 /// Whether a property's value may hold a colour: elsewhere a system colour's word is a name (a transition's property, a
 /// font's or a counter's).
-fn takes_colors(property: &str) -> bool {
+pub(super) fn takes_colors(property: &str) -> bool {
     property.contains("color")
         || property.starts_with("border")
         || matches!(
@@ -2559,7 +3053,7 @@ fn dark_system_color(word: &str) -> Option<&'static str> {
 
 /// `value` with its system colours as a dark element has them, those in a url() or a string left alone; None when it
 /// has none.
-fn dark_system_colors(value: &str) -> Option<String> {
+pub(super) fn dark_system_colors(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'#' | b'\\') || b >= 0x80;
     let (mut out, mut kept, mut i) = (String::new(), 0, 0);
@@ -2656,7 +3150,7 @@ impl Compilation {
                     None => (None, Taint::Clean),
                 }
             } else {
-                (Some(value.text.into_string()), value.taint)
+                (Some(value.text.to_string()), value.taint)
             };
             let value = value.and_then(|value| for_property((value, taint)));
             let rem = if is_root_element { 16.0 } else { self.root_font_size };
@@ -2673,7 +3167,7 @@ impl Compilation {
                 Some(v) => Some(CustomValue { text: v.into(), taint }),
                 None => parent.custom.value(&d.property).filter(|_| r.inherits).cloned().or_else(|| r.initial.as_deref().map(CustomValue::new)),
             };
-            computed.insert(d.property.clone(), now);
+            computed.insert(d.property.as_str().into(), now);
         }
         if !computed.is_empty() {
             c.custom = self.custom_layer_with(&c.custom, computed);
@@ -2698,7 +3192,10 @@ pub fn computed_where_declared(value: &CustomValue, layer: &CustomProperties) ->
         return Some(value.clone());
     }
     let mut environment = false;
-    let computed = substitute_in(&value.text, layer, 0, &mut Expansion::default(), &mut |_| {
+    let computed = substitute_in(&value.text, layer, 0, &mut Expansion::default(), &mut |from| {
+        if let Outside::Siblings(what) = from {
+            return as_written(what);
+        }
         environment = true;
         None
     });
@@ -2716,8 +3213,11 @@ pub fn computed_where_declared(value: &CustomValue, layer: &CustomProperties) ->
 /// One outside them (a border's, a gradient's stop) stays the keyword, which follows the element's colour by itself.
 fn with_current_color(value: &str, color: u32) -> Option<String> {
     const WORD: &str = "currentcolor";
+    if !value.contains('(') {
+        return None;
+    }
     let lower = value.to_ascii_lowercase();
-    if !lower.contains(WORD) || !lower.contains('(') {
+    if !lower.contains(WORD) {
         return None;
     }
     let name = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');

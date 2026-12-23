@@ -1,0 +1,16 @@
+// The tests of lilyframe.webgl: sh ../build-native.sh, sh ../../graphic.angle/build-native.sh "$PWD",
+// frog install --allow-capability ffi, frog test.
+project webgltests {
+    version = "0.1.0"
+    include std
+    dependencies {
+        graphic.angle { path = "../../graphic.angle" }
+        lilyframe.webgl { path = ".." }
+    }
+    native graphic_angle {
+        osx-arm64 = "native/libgraphic_angle.dylib"
+    }
+    native lilyframe_webgl {
+        osx-arm64 = "native/liblilyframe_webgl.dylib"
+    }
+}

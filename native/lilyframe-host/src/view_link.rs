@@ -192,10 +192,29 @@ impl Input {
     }
 }
 
+/// A thing of the page given apart (`filter: -unbound-layer(<number>)`), in a frame's surface: its number, where it is on
+/// the page (`x`, `y`, `w`, `h`), and where its picture is, in the sheet under the page (`u`, `v`, from the surface's top
+/// left, as large). In pixels, in the order they are painted. Its picture is premultiplied, with nothing behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Apart {
+    pub number: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub u: i32,
+    pub v: i32,
+}
+
+/// The most of them in a frame.
+pub const MOST_APART: usize = 1024;
+
 /// A complete frame the page host drew: the surface it is in (its id, which the window received through its
 /// rendezvous before this message), its size in pixels, its number, when the last input it shows was sent (0: none
-/// since the last frame), and the surfaces the page host let go of since its last frame (resized away).
-#[derive(Clone, Debug, PartialEq)]
+/// since the last frame), and the surfaces the page host let go of since its last frame (resized away). `page`: how many of
+/// its rows, from the top, are the page's (0: all of them); under them, the pictures given apart (`apart`), at `scale`
+/// pixels a point.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frame {
     pub surface: u32,
     pub width: i32,
@@ -203,13 +222,23 @@ pub struct Frame {
     pub seq: u64,
     pub input: u64,
     pub dropped: Vec<u32>,
+    pub page: i32,
+    pub scale: f32,
+    pub apart: Vec<Apart>,
 }
 
 impl Frame {
     pub fn to_json(&self) -> String {
         let dropped: Vec<String> = self.dropped.iter().map(u32::to_string).collect();
+        // (Said only by a frame that has some.)
+        let apart = if self.apart.is_empty() {
+            String::new()
+        } else {
+            let all: Vec<String> = self.apart.iter().map(|a| format!("[{},{},{},{},{},{},{}]", a.number, a.x, a.y, a.w, a.h, a.u, a.v)).collect();
+            format!(",\"page\":{},\"scale\":{},\"apart\":[{}]", self.page, self.scale, all.join(","))
+        };
         format!(
-            "{{\"surface\":{},\"width\":{},\"height\":{},\"seq\":{},\"input\":{},\"dropped\":[{}]}}",
+            "{{\"surface\":{},\"width\":{},\"height\":{},\"seq\":{},\"input\":{},\"dropped\":[{}]{apart}}}",
             self.surface,
             self.width,
             self.height,
@@ -222,13 +251,31 @@ impl Frame {
     pub fn parse(text: &str) -> Option<Frame> {
         let j = json::parse(text)?;
         let n = |k: &str| j.get(k).and_then(Json::num).filter(|v| v.is_finite() && *v >= 0.0);
+        let (width, height) = (n("width")? as i32, n("height")? as i32);
+        // (Said by a page's process: one that is not within its surface is left out.)
+        let apart = j
+            .get("apart")
+            .map_or(&[][..], Json::array)
+            .iter()
+            .take(MOST_APART)
+            .filter_map(|a| {
+                let v: Vec<i32> = a.array().iter().filter_map(Json::num).filter(|v| v.is_finite()).map(|v| v as i32).collect();
+                let &[number, x, y, w, h, u, v] = v.as_slice() else { return None };
+                let within = |at: i32, long: i32, most: i32| at >= 0 && long > 0 && at.checked_add(long).is_some_and(|end| end <= most);
+                (number > 0 && within(u, w, width) && within(v, h, height) && within(x, w, width) && within(y, h, height))
+                    .then_some(Apart { number: number as u32, x, y, w, h, u, v })
+            })
+            .collect();
         Some(Frame {
             surface: n("surface")? as u32,
-            width: n("width")? as i32,
-            height: n("height")? as i32,
+            width,
+            height,
             seq: n("seq").unwrap_or(0.0) as u64,
             input: n("input").unwrap_or(0.0) as u64,
             dropped: j.get("dropped").map_or(&[][..], Json::array).iter().filter_map(Json::num).map(|v| v as u32).collect(),
+            page: n("page").unwrap_or(0.0) as i32,
+            scale: n("scale").unwrap_or(0.0) as f32,
+            apart,
         })
     }
 }
@@ -285,7 +332,8 @@ pub fn now_us() -> u64 {
     #[cfg(unix)]
     {
         let mut ts = libc_timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: an out-parameter; CLOCK_MONOTONIC is system-wide (on macOS too: mach_absolute_time).
+        // SAFETY: an out-parameter; CLOCK_MONOTONIC is system-wide (on macOS too, where it is
+        // not mach_absolute_time: the two are seconds apart once the machine has slept).
         unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) };
         ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000
     }
@@ -648,8 +696,13 @@ mod tests {
         assert_eq!(layout.pixels(), (800, 601));
         let empty = Layout { width: 0.0, height: 0.0, ..layout };
         assert_eq!(empty.pixels(), (1, 1), "a surface is never empty");
-        let frame = Frame { surface: 77, width: 800, height: 601, seq: 9, input: 123, dropped: vec![70, 71] };
-        assert_eq!(Frame::parse(&frame.to_json()), Some(frame));
+        let frame = Frame { surface: 77, width: 800, height: 601, seq: 9, input: 123, dropped: vec![70, 71], ..Frame::default() };
+        assert!(!frame.to_json().contains("apart"));
+        assert_eq!(Frame::parse(&frame.to_json()), Some(frame.clone()));
+        // With things given apart: those that are within the surface, whatever its page host says.
+        let one = Apart { number: 3, x: 10, y: 20, w: 30, h: 40, u: 0, v: 500 };
+        let given = Frame { page: 500, scale: 2.0, apart: vec![one, Apart { number: 4, u: 780, ..one }, Apart { v: 600, ..one }, Apart { x: i32::MAX, ..one }], ..frame };
+        assert_eq!(Frame::parse(&given.to_json()), Some(Frame { apart: vec![one], ..given }));
         let regions = [Region { x: 0.0, y: 0.0, w: 400.0, h: 30.0, kind: 1 }, Region { x: 350.0, y: 0.0, w: 50.0, h: 30.0, kind: 0 }];
         assert_eq!(parse_regions(&regions_to_json(&regions)), regions.to_vec());
     }

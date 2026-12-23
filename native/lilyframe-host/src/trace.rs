@@ -23,6 +23,21 @@ pub fn live() -> bool {
     *ON.get_or_init(|| std::env::var_os("LF_TRACE_LIVE").is_some())
 }
 
+static MARK: OnceLock<fn(&str)> = OnceLock::new();
+
+/// What `mark` calls: a host that traces its start (FrogLight's `FROGLIGHT_TRACE_START`).
+pub fn set_mark(says: fn(&str)) {
+    let _ = MARK.set(says);
+    lilyframe_compiler::site::set_mark(says);
+}
+
+/// A step of a page's first frame done, said to the host that traces its start.
+pub fn mark(step: &str) {
+    if let Some(says) = MARK.get() {
+        says(step);
+    }
+}
+
 /// The process's private bytes (committed), in MB; 0 where not reported.
 pub fn private_mb() -> f64 {
     #[cfg(windows)]

@@ -11,10 +11,11 @@ thread_local! {
     static INSIDE: RefCell<Option<HashMap<PathBuf, HashSet<PathBuf>>>> = const { RefCell::new(None) };
 }
 
-/// Held for the time of a page's compilation, its frames' included.
-pub(crate) struct Checking(bool);
+/// Held for the time of a page's compilation, its frames' included, or of one drawing of it.
+pub struct Checking(bool);
 
-pub(crate) fn checking() -> Checking {
+/// From now until what it gives is dropped, a path of this thread found inside its site is not asked for again.
+pub fn checking() -> Checking {
     INSIDE.with_borrow_mut(|inside| {
         let first = inside.is_none();
         inside.get_or_insert_default();
@@ -28,6 +29,11 @@ impl Drop for Checking {
             INSIDE.set(None);
         }
     }
+}
+
+/// Whether what is found is remembered now.
+pub(super) fn remembers() -> bool {
+    INSIDE.with_borrow(Option::is_some)
 }
 
 /// What `check` says of `full` inside `root`, or what it said: only of a path that is in it, one that is out is asked for

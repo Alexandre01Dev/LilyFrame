@@ -26,6 +26,8 @@ The map of the repository is in the [README](../README.md). This page lists the 
 - [vscompiled-web-memory.md](vscompiled-web-memory.md): VsCompiled web's memory on FrogLight.
 - [app-size-vs-electron.md](app-size-vs-electron.md): a minimal app on FrogLight and on Electron: size, memory, start.
 - [mobile.md](mobile.md): pages on phones and tablets.
+- Unbound Browser on macOS: [what was measured, and how](browser-benchmarks.md) (memory, first picture, scrolling, against
+  Brave, Chromium and WebKit) and [what is tested](browser-tests.md) (the suites, WPT, fidelity to Chromium, safety).
 - [scalpel-cli.md](scalpel-cli.md): Scalpel's command line.
 - [scalpel-reports.md](scalpel-reports.md): Scalpel reading what a process left behind (reports, traces, logs).
 

@@ -10,7 +10,7 @@
   'use strict';
   const { G, N, ID, wrap, isHtml, getA, fail, hostCall, hostCallBytes, hostRequest, hostFetch,
     netRoute, netRequest, netAbort, queueTask, fireEvent, Event, EventTarget, defineHandlers, addTimer, dropTimer, requestFrame, urlOf, blobOf,
-    newObjectURL, isConnected, indexed, childIds, parse, stringify } = d;
+    newObjectURL, isConnected, windowed, indexed, childIds, parse, stringify } = d;
   const EMPTY = 0, IDLE = 1, LOADING = 2, NO_SOURCE = 3;
   const PIECE = 1 << 20;
   const tell = (op, ...fields) => hostCall('media.' + op, fields.join('\t'));
@@ -168,7 +168,8 @@
       event(st, 'loadstart');
       if (children) { st.pointer = 0; nextSource(st, token); return; }
       st.pointer = -1;
-      const url = src.trim() === '' ? null : urlOf(st.id, src);
+      // (In a document without a window every address is refused, a blob's too, and nothing is asked: Chromium 152.)
+      const url = src.trim() === '' || !windowed(st.id) ? null : urlOf(st.id, src);
       if (!url) { refused(st, src.trim() === '' ? 'MEDIA_ELEMENT_ERROR: Empty src attribute' : 'MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check'); return; }
       st.currentSrc = url;
       resource(st, url);
@@ -181,7 +182,7 @@
     for (const id of list.slice(at)) {
       st.pointer = id;
       const src = getA(id, 'src'), type = getA(id, 'type'), query = getA(id, 'media');
-      const url = src === null || src.trim() === '' ? null : urlOf(id, src);
+      const url = src === null || src.trim() === '' || !windowed(id) ? null : urlOf(id, src);
       if (url && !(type !== null && type.trim() !== '' && can(type) === '') && (query === null || d.matches(query))) {
         st.currentSrc = url;
         st.network = LOADING;
@@ -215,6 +216,7 @@
   };
   function resource(st, url) {
     st.url = url;
+    st.clean = true;
     const cors = getA(st.id, 'crossorigin');
     st.cors = cors === null ? null : cors.trim().toLowerCase() === 'use-credentials' ? 'include' : 'same-origin';
     const at = /#(?:.*&)?t=(?:npt:)?(\d+(?:\.\d*)?)/.exec(url);
@@ -323,23 +325,36 @@
   const header = (h, name) => { for (const k in h) if (k.toLowerCase() === name) return String(h[k]); return ''; };
   const originOf = (url) => { try { return new G.URL(url).origin; } catch { return 'null'; } };
   function arrived(st, at, r) {
-    // (An opaque answer's status and range, which only this element is told: `behind`.)
-    const status = r ? r.behind ? r.behind.status : r.status : 0;
+    // (Another origin's answer, asked without CORS: the host read it and gave its bytes to the player; this realm, whose
+    // built-ins the page may have replaced, has one word of what became of them.)
+    const opaque = r && r.type === 'opaque';
+    if (opaque) st.clean = false;
+    const status = !r ? 0 : opaque ? r.did === 'failed' ? 400 : r.did === 'lost' || !r.did ? 0 : 200 : r.behind ? r.behind.status : r.status;
     if (!r || r.failed || !(status >= 200 && status < 300 || status === 416)) {
       // (A film under way asks again before it gives up.)
       if (st.ready > 0 && status < 400 && ++st.tries <= 3) {
         const asked = st.asked = { at, host: false, net: 0, timer: addTimer(() => { if (st.asked === asked) { st.asked = null; feed(st); } }, 500 * st.tries) };
         return;
       }
-      broken(st, st.ready > 0 ? 2 : 4, status ? `MEDIA_ELEMENT_ERROR: Format error (HTTP ${status})` : 'MEDIA_ELEMENT_ERROR: Network error');
+      broken(st, st.ready > 0 ? 2 : 4, opaque ? '' : status ? `MEDIA_ELEMENT_ERROR: Format error (HTTP ${status})` : 'MEDIA_ELEMENT_ERROR: Network error');
       return;
     }
     st.tries = 0;
+    if (opaque) {
+      if (r.did === 'moved') { broken(st, 2, ''); return; }
+      st.need = null;
+      if (r.did === 'whole') {
+        st.whole = true;
+        st.need = [at, true];
+        feed(st);
+      }
+      progress(st);
+      return;
+    }
     // (HTML: every piece is of the origin the first came from: one site's bytes are not finished by another's.)
     const from = originOf(r.url || st.url);
     if (st.origin !== null && st.origin !== from && st.cors === null) { broken(st, 2, 'MEDIA_ELEMENT_ERROR: Origin changed'); return; }
     st.origin = from;
-    if (r.type === 'opaque') st.clean = false;
     const range = r.behind ? r.behind.range || '' : header(r.headers || {}, 'content-range');
     st.need = null;
     if (status === 416) {
@@ -363,6 +378,9 @@
       st.need = [at, true];
       feed(st);
     }
+    progress(st);
+  }
+  function progress(st) {
     const now = Date.now();
     if (now - st.told > 350) { st.told = now; event(st, 'progress'); }
   }
@@ -405,7 +423,9 @@
     st.need = s.need;
     if (s.error && !st.error) {
       for (const a of s.answers) answered(st, a);
-      broken(st, s.error[0], (s.error[0] === 4 ? 'DEMUXER_ERROR_COULD_NOT_OPEN: ' : 'PIPELINE_ERROR_DECODE: ') + s.error[1]);
+      // (Why another origin's does not play is not the page's to know: Chromium says no more of it.)
+      if (!st.clean) broken(st, s.error[0], s.error[0] === 4 || st.ready === 0 ? 'MEDIA_ELEMENT_ERROR: Format error' : '');
+      else broken(st, s.error[0], (s.error[0] === 4 ? 'DEMUXER_ERROR_COULD_NOT_OPEN: ' : 'PIPELINE_ERROR_DECODE: ') + s.error[1]);
       return;
     }
     const duration = s.duration === null ? Number.NaN : s.duration < 0 ? Infinity : s.duration;
@@ -745,6 +765,15 @@
     const st = ofId(id);
     if (st.network === EMPTY) select(st);
     else if (st.network === NO_SOURCE && st.pointer > 0 && !st.error) nextSource(st);
+  }
+  // It is another document's now. What it was loading was the other's: its load starts again, which in a document without
+  // a window (it went into a template's contents) is its end. One refused there stays so until its src is set or it is
+  // told to load(); one whose sources were tries them again (Chromium 152).
+  function adopted(id) {
+    const st = states.get(wrap(id));
+    if (!st) return;
+    if (st.network === IDLE || st.network === LOADING) load(st);
+    else if (st.network === NO_SOURCE && !st.error && st.pointer !== -1 && windowed(id)) select(st);
   }
   function removed(id) {
     const st = states.get(wrap(id));
@@ -1093,7 +1122,7 @@
   // Whether one of them is heard.
   const audible = () => { for (const st of players.values()) if (!st.paused && !st.muted && st.volume > 0) return true; return false; };
   return {
-    element, poll, place, audible, inserted, removed, attribute, picture,
+    element, poll, place, audible, inserted, adopted, removed, attribute, picture,
     capabilities: make(MediaCapabilities),
     // URL.createObjectURL of a MediaSource; undefined for anything else.
     objectURL(o) {

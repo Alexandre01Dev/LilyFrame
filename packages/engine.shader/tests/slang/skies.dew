@@ -1,0 +1,46 @@
+// One sky written twice: SlangSky calls the functions of fx/cloud.slang, DewSky the same ones written in DEW.
+import fx.cloud.slang.{density, turned, lit}
+
+fun ridge(x: Float): Float { return 1.0 - abs(sin(x)) }
+
+fun rows(a: Vec3, b: Vec3, c: Vec3, v: Vec3): Vec3 { return vec3(dot(a, v), dot(b, v), dot(c, v)) }
+
+fun turnedHere(angle: Float, v: Vec3): Vec3 {
+    return rows(vec3(cos(angle), -sin(angle), 0.0), vec3(sin(angle), cos(angle), 0.0), vec3(0.2, 0.1, 1.0), v)
+}
+
+fun densityHere(start: Vec3, time: Float): Float {
+    var at = start
+    var total = 0.0
+    var strength = 0.5
+    for i in 0..4 {
+        total += ridge(at.x * 3.0 + Float(i) * 1.7 + time) * ridge(at.y * 4.0 - time) * strength
+        at = turnedHere(0.6, at) * 1.6
+        strength *= 0.5
+    }
+    return clamp(total, 0.0, 1.0)
+}
+
+export shader SlangSky(time: Float, tint: Color = #3a7fd0) {
+    vary high: Float
+    vertex {
+        high = density(vec3(uv, 0.5), time)
+        position.y += high * 0.3
+    }
+    pixel {
+        const at = turned(time) * vec3(uv, 1.0)
+        color = lit(tint, density(at, time), high > 0.3)
+    }
+}
+
+export shader DewSky(time: Float, tint: Color = #3a7fd0) {
+    vary high: Float
+    vertex {
+        high = densityHere(vec3(uv, 0.5), time)
+        position.y += high * 0.3
+    }
+    pixel {
+        const at = turnedHere(time, vec3(uv, 1.0))
+        color = vec4(mix(tint.rgb, if (high > 0.3) vec3(1.0, 0.9, 0.7) else vec3(0.7, 0.9, 1.0), densityHere(at, time)), tint.a)
+    }
+}

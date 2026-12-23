@@ -24,6 +24,7 @@ use lilyframe_host::ffi::*;
 const HELLO: u8 = 0;
 const REQUEST: u8 = 3;
 const REPLY: u8 = 3;
+const REPLY_BYTES: u8 = 5;
 const INIT: u8 = 4;
 
 /// A 1 by 1 PNG.
@@ -33,7 +34,7 @@ const PAGE: &str = r#"<!doctype html><html><head><title>start</title></head><bod
 const heard = [];
 const say = (w) => {
   heard.push(w);
-  if (heard.length < 5) return;
+  if (heard.length < 8) return;
   // All come: a synchronous request still waits for its answer.
   const s = new XMLHttpRequest();
   s.open('GET', 'https://api.test/sync', false);
@@ -50,6 +51,23 @@ const img = new Image();
 img.onload = () => say('image:' + img.naturalWidth);
 img.onerror = () => say('image-failed');
 img.src = 'https://img.test/a.png';
+// (Answered as bytes: an image the host keeps, and draws into a canvas, tainting it; one that is none; one refused.)
+const kept = new Image();
+kept.onload = () => {
+  const c = document.createElement('canvas');
+  c.getContext('2d').drawImage(kept, 0, 0);
+  let read = 'read';
+  try { c.getContext('2d').getImageData(0, 0, 1, 1); } catch (e) { read = e.name; }
+  say('kept:' + kept.naturalWidth + 'x' + kept.naturalHeight + ':' + read);
+};
+kept.onerror = () => say('kept-failed');
+kept.src = 'https://img.test/kept.png';
+for (const name of ['none', 'refused']) {
+  const i = new Image();
+  i.onload = () => say(name + '-loaded');
+  i.onerror = () => say(name + ':error');
+  i.src = 'https://img.test/' + name;
+}
 const ac = new AbortController();
 fetch('https://api.test/aborted', { signal: ac.signal }).then(() => say('not-aborted'), (e) => say('aborted:' + e.name));
 setTimeout(() => { say('timer'); ac.abort(); }, 10);
@@ -72,6 +90,7 @@ fn main_process(mut main: UnixStream) -> Arc<AtomicUsize> {
                 continue;
             }
             let id = body[..8].to_vec();
+            let number = id.clone();
             let text = String::from_utf8_lossy(&body[8..]).into_owned();
             let answer = |delay: u64, answer: String| {
                 let (writer, under_way, seen) = (writer.clone(), under_way.clone(), seen.clone());
@@ -102,6 +121,12 @@ fn main_process(mut main: UnixStream) -> Arc<AtomicUsize> {
                 answer(600, text_body("late"));
             } else if text.contains("https://img.test/a.png") {
                 answer(600, format!(r#"{{"status":200,"statusText":"OK","headers":{{"content-type":"image/png"}},"body64":"{PNG}","type":"opaque"}}"#));
+            } else if let Some(name) = ["kept.png", "none", "refused"].into_iter().find(|n| text.contains(&format!("https://img.test/{n}"))) {
+                assert!(text.contains(r#""raw":true"#), "asked as bytes: {text}");
+                let said = format!(r#"{{"status":{},"statusText":"","headers":{{}},"type":"opaque"}}"#, if name == "refused" { 403 } else { 200 });
+                let body = if name == "none" { b"no picture".to_vec() } else { lilyframe_host::files::base64_decode(PNG).unwrap() };
+                let reply = [&number[..], &(said.len() as u32).to_le_bytes(), said.as_bytes(), &body].concat();
+                write_frame(&mut *writer.lock().unwrap(), REPLY_BYTES, &reply).unwrap();
             } else {
                 answer(0, r#"{"status":404,"statusText":"Not Found","headers":{}}"#.into());
             }
@@ -126,7 +151,7 @@ fn a_page_runs_while_its_requests_of_the_web_are_under_way() {
     let dir = site("later-fetch", &[("index.html", PAGE)]);
     let host = LfhHost::new();
     let view = open(&dir, "index.html", Some(&bridge), "");
-    let want = "first=timer second=aborted:AbortError rest=fetch:fetched,image:1,xhr:sent sync=now";
+    let want = "first=timer second=aborted:AbortError rest=fetch:fetched,image:1,kept:1x1:SecurityError,none:error,refused:error,xhr:sent sync=now";
     let got = until_title(view, &host, want, 2000);
     let most = most.load(Ordering::SeqCst);
     destroy(view);

@@ -1,0 +1,35 @@
+import graphic.willow.lit.{Lit, Source, reaches}
+
+/// Two soft waves of small rings that cross each other, and how steep they are.
+fun slope(p: Vec2, time: Float): Vec2 {
+    var steep = vec2(0.0)
+    var way = vec2(0.8, 0.6)
+    var wide = 2.2
+    for i in 0..5 {
+        const at = dot(p, way) * wide + time * (1.1 + Float(i) * 0.23)
+        steep += way * cos(at) * 0.035
+        way = vec2(way.x * -0.35 - way.y * 0.94, way.x * 0.94 - way.y * 0.35)
+        wide *= 1.7
+    }
+    return steep
+}
+
+/// The water of the pond: it mirrors the sky, takes the lights of the scene, and shows the shadow of what floats on it.
+export shader Water(time: Float, deep: Color = #0b3a3c, sky: Color = #9fc4d6, sources: Source[8], count: Int = 0, ambient: Vec3 = vec3(0.1), map: Texture, sides: Vec4[3], side: Float = 1024.0, grain: Float = 0.0) {
+    pixel {
+        const far = length(world.xz)
+        // Around the leaf the rings go outwards.
+        const ring = cos(far * 9.0 - time * 1.6) * 0.05 * smoothstep(3.2, 1.1, far)
+        const steep = slope(world.xz, time) + world.xz / max(far, 0.001) * ring
+        normal = normalize(vec3(-steep.x, 1.0, -steep.y))
+        const mirror = pow(1.0 - max(dot(normal, view), 0.0), 4.0)
+        color = mix(deep, sky, 0.06 + 0.8 * mirror)
+        roughness = 0.22
+        metalness = 0.0
+    }
+    Lit(sources: sources, count: count, ambient: ambient, open: reaches(map, sides, side, grain, world, vec3(0.0, 1.0, 0.0)))
+    pixel {
+        // The pond fades into the page.
+        alpha = smoothstep(6.0, 3.0, length(world.xz))
+    }
+}

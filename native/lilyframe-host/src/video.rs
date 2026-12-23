@@ -613,6 +613,11 @@ impl Video {
         self.player.as_ref().is_some_and(|p| !p.failed() && self.texture == 0 && (!self.audio || self.waiting(p.as_ref())) && self.opened_at.elapsed() < loading_wait())
     }
 
+    /// Whether it plays, its picture or its sound.
+    pub(crate) fn playing(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| !p.paused())
+    }
+
     /// Whether it keeps the window drawing: playing, or loading.
     pub(crate) fn animating(&self) -> bool {
         match &self.player {
@@ -986,25 +991,19 @@ fn text(host: &mut dyn Host, list: &mut DrawList, file: &str, face: &crate::true
 /// The face the controls write their time in (Segoe UI Semibold, else the page's), when its metrics can be read.
 pub(crate) const TIME_FACE_NAME: &str = TIME_FACE;
 
-/// A video's box sized by its metadata where the page left its width or height to it (the C# `SizeByMetadata`): both
-/// left, its natural size; one, the other auto with its ratio. Returns the core style fields changed.
-pub(crate) fn size_by_metadata(style: &mut crate::style::Style, media: &MediaSpec, (w, h): (u32, u32)) -> u32 {
-    use crate::style::{Length, field};
-    if !media.auto_width && !media.auto_height {
+/// A video's box sized by its metadata where the page left its width or height to it: its pictures' size is its natural
+/// size, and their ratio its own unless the page gives one or contains its size. Returns the core style fields changed.
+pub(crate) fn size_by_metadata(node: &mut crate::page::Node, media: &MediaSpec, (w, h): (u32, u32)) -> u32 {
+    use crate::style::field;
+    if !media.auto_width && !media.auto_height || w == 0 || h == 0 {
         return 0;
     }
-    if media.auto_width && media.auto_height {
-        style.set_width(Length::Points(f64::from(w)));
-        style.set_height(Length::Points(f64::from(h)));
-        style.set_f64(64, 0.0);
-    } else if media.auto_height {
-        style.set_height(Length::Auto);
-        style.set_f64(64, f64::from(w) / f64::from(h));
-    } else {
-        style.set_width(Length::Auto);
-        style.set_f64(64, f64::from(w) / f64::from(h));
+    let (w, h) = (f64::from(w), f64::from(h));
+    node.natural = Some(Box::new((w, h)));
+    if node.style.aspect_ratio() <= 0.0 && !node.style.size_contained() {
+        node.style.set_f64(64, -(w / h));
     }
-    field::WIDTH | field::HEIGHT | field::ASPECT_RATIO
+    field::CONTENT | field::ASPECT_RATIO
 }
 
 /// Where a picture of this size goes in its box (`object-fit`, `object-position`), and what of it shows there: what is

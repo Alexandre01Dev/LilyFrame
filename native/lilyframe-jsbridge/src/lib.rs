@@ -177,14 +177,17 @@ pub(crate) fn calling_realm(js: *mut Lfjs) -> (i32, i32) {
 }
 
 /// For the host, during its callback: the kind of the realm whose script asks (0 the page's, 1 an iframe's realm, 2 a
-/// worker's; 0 outside a call). A host serves another realm nothing the page was granted (the counter-check of
-/// 2026-11-25, R1: a worker read the page's granted folders through `fetch('file:…')`).
+/// worker's, 3 that of a worker of an opaque origin, `trust::REALM_WORKER_APART`; 0 outside a call). A host serves another
+/// realm nothing the page was granted (the counter-check of 2026-11-25, R1: a worker read the page's granted folders
+/// through `fetch('file:…')`).
 ///
 /// # Safety
 /// `js` is a live world.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_calling_realm(js: *mut Lfjs) -> c_int {
-    calling_realm(js).1
+    let kind = calling_realm(js).1;
+    let apart = kind == trust::REALM_WORKER && world::World::of(js).is_some_and(|w| w.serving_apart.get());
+    if apart { trust::REALM_WORKER_APART } else { kind }
 }
 
 /// Starts a Node program on an isolate and a thread of its own (src/node): `options` is JSON (UTF-8, `length` bytes):
@@ -266,6 +269,38 @@ pub unsafe extern "C" fn lfjs_trim(js: *mut Lfjs) {
     }
 }
 
+/// `lfjs_trim`, when the world let go of enough since the last one: a page that works a little at each of its rests is not
+/// stopped each time by two full collections. 1 if it was trimmed (always, under the other engines than V8).
+///
+/// # Safety
+/// `js` is a live world (or null), called on its owning thread outside a nested host callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_trim_if_worth(js: *mut Lfjs) -> c_int {
+    #[cfg(feature = "v8")]
+    if !js.is_null() && !unsafe { v8world::lilyjs_worth_trimming(js) } {
+        return 0;
+    }
+    unsafe { lfjs_trim(js) };
+    1
+}
+
+/// `lfjs_trim_if_worth` in small steps, for a page somebody may touch meanwhile: about `milliseconds` of work a call, then
+/// how long to wait for the next one, in milliseconds; 0 when none is left. (V8 ends a collection in one go: 20 ms for a
+/// heap of 200 MB.) A heap of a few megabytes, and those of the other engines, are trimmed whole by the first call.
+///
+/// # Safety
+/// `js` is a live world (or null), called on its owning thread outside a nested host callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_trim_step(js: *mut Lfjs, milliseconds: u32) -> c_int {
+    #[cfg(feature = "v8")]
+    if !js.is_null() {
+        return unsafe { v8world::lilyjs_trim_step(js, milliseconds) }.map_or(0, |wait| wait.as_millis().clamp(1, 60_000) as c_int);
+    }
+    let _ = milliseconds;
+    unsafe { lfjs_trim(js) };
+    0
+}
+
 /// Asks for a collection of the world's heap that does not stop its page (a page always moving, which `lfjs_trim` waits
 /// for in vain): done in the next calls, under V8; nothing under the other engines, whose collections stop it.
 ///
@@ -279,6 +314,19 @@ pub unsafe extern "C" fn lfjs_collect_soon(js: *mut Lfjs) {
     }
     #[cfg(not(feature = "v8"))]
     let _ = js;
+}
+
+/// Gives the bridge the host's rule for what a page's scripts may leave on the disk (code_cache.rs): `kept` is asked with
+/// the address a script is loaded by, or the name an inline one has, on the thread that compiles it; 0 has neither its
+/// compiled code nor its text kept, nor read there. `site` writes the 16 bytes that name whose entries the page running on
+/// the thread has (another's are never read for it; zeros: every page's) and returns 1, or 0 for none. For every world of
+/// the process, the first ones given.
+///
+/// # Safety
+/// Both may be called from any thread until the process ends.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_keep_rule(kept: code_cache::KeptRule, site: code_cache::SiteRule) {
+    code_cache::set_keep_rule(kept, site);
 }
 
 /// What the world's JS engine holds, and its workers' (each on its thread, a JS engine of its own), as one JSON object
@@ -878,6 +926,24 @@ pub unsafe extern "C" fn lfjs_ask_turn(js: *mut Lfjs) {
     if !js.is_null() {
         // SAFETY: as the caller promises.
         unsafe { lilyjs_ask_turn(js) };
+    }
+}
+
+/// The host draws with ANGLE too (std.webgl of a page written in Froglet): its ANGLE is this bridge's from now on
+/// (`owner`: graphic_angle::owner's table), asked before the first WebGL context. 1, or 0 when it cannot be, or
+/// without the feature `webgl`.
+///
+/// # Safety
+/// `owner` is NULL or that table, of a library that is never unloaded.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_use_angle(owner: *const c_void) -> c_int {
+    #[cfg(feature = "webgl")]
+    // SAFETY: as the caller says.
+    return unsafe { lilyframe_webgl::graphic::adopt(owner) } as c_int;
+    #[cfg(not(feature = "webgl"))]
+    {
+        let _ = owner;
+        0
     }
 }
 

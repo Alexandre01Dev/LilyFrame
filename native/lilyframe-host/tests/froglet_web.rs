@@ -46,7 +46,7 @@ fn library() -> Option<PathBuf> {
         frog(&["build", "--lib", &example().join("site/logic.flet").to_string_lossy(), "-o", &out.to_string_lossy(), "--cc", &cc]);
         *built = true;
     }
-    Some(out.join(format!("logic.{ext}")))
+    Some(out.join(format!("{}logic.{ext}", if cfg!(windows) { "" } else { "lib" })))
 }
 
 /// The web build of the site: LFH_FROGLET_WEB, else built with FROG_CLI (once).

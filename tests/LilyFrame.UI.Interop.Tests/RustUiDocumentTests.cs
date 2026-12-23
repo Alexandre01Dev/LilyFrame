@@ -34,7 +34,7 @@ public sealed class RustUiDocumentTests
         Assert.Equal(32, Unsafe.SizeOf<UiEdges>());
         Assert.Equal(32, Unsafe.SizeOf<UiCorners>());
         Assert.Equal(976, Unsafe.SizeOf<UiStyle>());
-        Assert.Equal(1168, Unsafe.SizeOf<UiOperation>());
+        Assert.Equal(1184, Unsafe.SizeOf<UiOperation>());
         Assert.Equal(40, Unsafe.SizeOf<UiMulticol>());
         Assert.Equal(8, (int)Marshal.OffsetOf<UiMulticol>(nameof(UiMulticol.ColumnWidth)));
         Assert.Equal(28, (int)Marshal.OffsetOf<UiMulticol>(nameof(UiMulticol.RuleStyle)));
@@ -355,7 +355,7 @@ public sealed class RustUiDocumentTests
             // Unknown tags, one per enumeration.
             UiOperation.Insert(parent, box with { Display = (UiDisplay)22 }),
             UiOperation.Insert(parent, box with { Direction = (UiFlexDirection)4 }),
-            UiOperation.Insert(parent, box with { Wrap = (UiFlexWrap)4 }),
+            UiOperation.Insert(parent, box with { Wrap = (UiFlexWrap)5 }),
             // (7 and 8, Baseline and LastBaseline, are known since document ABI 48.)
             UiOperation.Insert(parent, box with { JustifyContent = (UiJustifyContent)9 }),
             UiOperation.Insert(parent, box with { AlignItems = (UiAlign)8 }),
@@ -495,14 +495,14 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         byte[] shared = new byte[1200];
-        Span<UiOperation> operations = MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 1168));
+        Span<UiOperation> operations = MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 1184));
         operations[0] = Insert(UiNodeRef.None, 4, 4);
         byte[] before = (byte[])shared.Clone();
         Assert.Throws<ArgumentException>(() => document.Apply(0,
-            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 1168)), new UiNodeId[1],
+            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 1184)), new UiNodeId[1],
             MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(864, 176)), out _));
         Assert.Throws<ArgumentException>(() => document.Apply(0,
-            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 1168)),
+            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 1184)),
             MemoryMarshal.Cast<byte, UiNodeId>(shared.AsSpan(1040, 16)),
             MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(872, 176)), out _));
         Assert.Equal(before, shared);

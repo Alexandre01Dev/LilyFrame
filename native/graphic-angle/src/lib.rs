@@ -16,19 +16,19 @@
 mod dl;
 #[cfg(feature = "ffi")]
 pub mod ffi;
+mod owner;
 #[cfg(target_os = "macos")]
 mod shared;
 mod tables;
 
+pub use owner::{adopt, owner};
 #[cfg(target_os = "macos")]
 pub use shared::SharedSurface;
 pub use tables::{Egl, Gl};
 
-use std::cell::Cell;
 use std::ffi::{CStr, c_void};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 /// An EGL handle (display, config, context, surface, client buffer).
 pub type Handle = *mut c_void;
@@ -54,6 +54,8 @@ pub enum Error {
     Context(i32),
     /// A surface could not be made.
     Surface(&'static str),
+    /// The process's owner (`adopt`) has no display: its reason.
+    Owner(String),
 }
 
 impl fmt::Display for Error {
@@ -69,6 +71,7 @@ impl fmt::Display for Error {
             Error::NoConfig => write!(f, "ANGLE has no RGBA8 OpenGL ES 3 configuration"),
             Error::Context(e) => write!(f, "ANGLE made no context (EGL error 0x{e:x})"),
             Error::Surface(why) => write!(f, "ANGLE made no surface: {why}"),
+            Error::Owner(why) => write!(f, "{why}"),
         }
     }
 }
@@ -142,6 +145,11 @@ impl Backend {
     pub const SWIFTSHADER: Backend = Backend { name: "SwiftShader", platform: 0x3450, device: 0x3487 };
     pub const OPENGL: Backend = Backend { name: "OpenGL", platform: 0x320D, device: 0 };
     pub const OPENGLES: Backend = Backend { name: "OpenGL ES", platform: 0x320E, device: 0 };
+
+    /// The one of this system's that asks for `platform` and `device`.
+    fn of(platform: i32, device: i32) -> Backend {
+        backends().iter().copied().find(|b| (b.platform, b.device) == (platform, device)).unwrap_or(Backend { name: "another", platform, device })
+    }
 }
 
 /// The graphics APIs ANGLE is asked for on this system, in order: the first that gives a display with an OpenGL ES
@@ -181,11 +189,10 @@ unsafe impl Send for Display {}
 unsafe impl Sync for Display {}
 
 impl Display {
-    /// The process's display, opened at the first call (with `given` as `places` says); later calls give the same
-    /// answer, the error included, whatever their `given`.
+    /// The process's display (its owner's: `owner.rs`), opened at the first call (with `given` as `places` says); later
+    /// calls give the same answer, the error included, whatever their `given`.
     pub fn shared(given: Option<&Path>) -> Result<&'static Display, &'static Error> {
-        static SHARED: OnceLock<Result<Display, Error>> = OnceLock::new();
-        SHARED.get_or_init(|| Display::open(given)).as_ref()
+        owner::shared(given)
     }
 
     /// A display of the first place that gives one.
@@ -213,21 +220,13 @@ impl Display {
 
     /// A display of the library at `place` on the first of `order` that gives one (`open_at` with the system's order).
     pub fn open_on(place: &Place, order: &[Backend]) -> Result<Display, Error> {
-        if !place.egl.is_absolute() || !place.gles.is_absolute() {
-            return Err(Error::NotFound(vec![place.egl.clone()]));
-        }
-        let egl_lib = dl::Lib::open(&place.egl).ok_or_else(|| Error::NotFound(vec![place.egl.clone()]))?;
-        let gles_lib = if place.gles == place.egl { None } else { Some(dl::Lib::open(&place.gles).ok_or_else(|| Error::NotFound(vec![place.gles.clone()]))?) };
-        let egl = Egl::load(&egl_lib).map_err(Error::Missing)?;
-        let gl = Gl::load(gles_lib.as_ref().unwrap_or(&egl_lib)).map_err(Error::Missing)?;
+        let (egl, gl, libs) = Display::library(place)?;
         let mut failed = Vec::new();
         for &backend in order {
             // SAFETY: every entry point was found; the attribute lists end with EGL_NONE; strings copied at once; a
             // display that is not kept is terminated before the next is asked for.
             match unsafe { Display::display_on(&egl, backend) } {
                 Ok((display, config, version, max_major)) => {
-                    let mut libs = vec![egl_lib];
-                    libs.extend(gles_lib);
                     return Ok(Display { egl, gl, display, config, version, place: place.clone(), backend, max_major, _libs: libs });
                 }
                 // Not ANGLE at all: no other API will change that.
@@ -236,6 +235,26 @@ impl Display {
             }
         }
         Err(Error::NoBackend(failed))
+    }
+
+    /// The entry points of the library at `place` (both paths absolute), and the library itself.
+    fn library(place: &Place) -> Result<(Egl, Gl, Vec<dl::Lib>), Error> {
+        if !place.egl.is_absolute() || !place.gles.is_absolute() {
+            return Err(Error::NotFound(vec![place.egl.clone()]));
+        }
+        let mut libs = vec![dl::Lib::open(&place.egl).ok_or_else(|| Error::NotFound(vec![place.egl.clone()]))?];
+        if place.gles != place.egl {
+            libs.push(dl::Lib::open(&place.gles).ok_or_else(|| Error::NotFound(vec![place.gles.clone()]))?);
+        }
+        let egl = Egl::load(&libs[0]).map_err(Error::Missing)?;
+        let gl = Gl::load(&libs[libs.len() - 1]).map_err(Error::Missing)?;
+        Ok((egl, gl, libs))
+    }
+
+    /// A display another copy of this crate opened, of the library at `place`: its handles (display, configuration).
+    fn of(place: &Place, (display, config): (Handle, Handle), version: String, backend: Backend, max_major: u8) -> Result<Display, Error> {
+        let (egl, gl, libs) = Display::library(place)?;
+        Ok(Display { egl, gl, display, config, version, place: place.clone(), backend, max_major, _libs: libs })
     }
 
     /// An initialized EGL display of ANGLE on `backend`, its RGBA8 configuration (OpenGL ES 3, else 2), its version
@@ -330,81 +349,22 @@ impl Default for Options {
     }
 }
 
-/// ANGLE is used by one thread at a time in this process: Apple's build takes no lock of its own across threads, and its
-/// Metal queue runs the command buffers of every context in the order they were begun, so a context's work left
-/// unflushed on one thread holds back another thread's readback (two worlds drawing at once on two threads read back
-/// zeros, or wait for ever: the jsbridge's page tests, run in parallel). A thread keeps its turn across calls (no lock
-/// per call) and hands it over, its current context's work flushed, when another thread waits (`end_call`) or when it
-/// lets ANGLE go (`release_turn`). One page thread per process, the usual case, never waits.
-static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// This thread's turn, taken when it has none, waiting up to `patience` for another thread to hand it over; false when
-/// it did not come (the caller answers as when ANGLE is missing). Call it before any use of a context: making it
-/// current, its GL calls, dropping it.
+/// This thread's turn at ANGLE (one thread at a time in a process: owner.rs), taken when it has none, waiting up to
+/// `patience` for another thread to hand it over; false when it did not come (the caller answers as when ANGLE is
+/// missing). Call it before any use of a context: making it current, its GL calls, dropping it.
 pub fn take_turn(patience: std::time::Duration) -> bool {
-    use std::sync::TryLockError;
-    HELD.with(|h| {
-        let mut h = h.borrow_mut();
-        if h.is_some() {
-            return true;
-        }
-        let first = match TURN.try_lock() {
-            Ok(g) => Some(g),
-            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
-            Err(TryLockError::WouldBlock) => None,
-        };
-        if first.is_some() {
-            *h = first;
-            return true;
-        }
-        WAITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let start = std::time::Instant::now();
-        let got = loop {
-            match TURN.try_lock() {
-                Ok(g) => break Some(g),
-                Err(TryLockError::Poisoned(e)) => break Some(e.into_inner()),
-                Err(TryLockError::WouldBlock) if start.elapsed() < patience => std::thread::sleep(std::time::Duration::from_micros(250)),
-                Err(TryLockError::WouldBlock) => break None,
-            }
-        };
-        WAITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        let ok = got.is_some();
-        *h = got;
-        ok
-    })
+    owner::take_turn(patience)
 }
 
 /// After a call: the turn handed over when another thread waits for it (this thread's current context's work flushed
-/// first). One relaxed load when no one waits.
+/// first).
 pub fn end_call() {
-    if WAITING.load(std::sync::atomic::Ordering::Relaxed) > 0 {
-        release_turn();
-    }
+    owner::end_call();
 }
 
 /// This thread's turn let go, its current context's work flushed first (sent to the GPU, not waited for).
 pub fn release_turn() {
-    HELD.with(|h| {
-        let mut h = h.borrow_mut();
-        if h.is_some() {
-            let d = CURRENT_DISPLAY.with(|c| c.get());
-            if CURRENT.with(|c| c.get()) != 0 && !d.is_null() {
-                // SAFETY: a context is current on this thread, so its display (which outlives it) is alive.
-                unsafe { ((*d).gl.Flush)() };
-            }
-            *h = None;
-        }
-    })
-}
-
-thread_local! {
-    /// The context current on this thread (ANGLE's: another API's, CGL's for one, is never touched).
-    static CURRENT: Cell<usize> = const { Cell::new(0) };
-    /// Its display (set with it).
-    static CURRENT_DISPLAY: Cell<*const Display> = const { Cell::new(std::ptr::null()) };
-    /// This thread's turn at ANGLE (`take_turn`).
-    static HELD: std::cell::RefCell<Option<std::sync::MutexGuard<'static, ()>>> = const { std::cell::RefCell::new(None) };
+    owner::release_turn();
 }
 
 /// An OpenGL ES context of a display, without a surface of its own (it draws into framebuffers it makes).
@@ -439,27 +399,13 @@ impl<'d> Context<'d> {
 
     /// Made current on this thread (a no-op when it is); false when it cannot be (its device gone).
     pub fn make_current(&self) -> bool {
-        let key = self.ctx as usize;
-        if CURRENT.with(|c| c.get()) == key {
-            return true;
-        }
-        // The context current before (another canvas's) flushed first: ANGLE's Metal queue runs the command buffers of
-        // every context in the order they were begun, so work it left begun would hold back this one's readback for ever.
-        let before = CURRENT_DISPLAY.with(|c| c.get());
-        if CURRENT.with(|c| c.get()) != 0 && !before.is_null() {
-            // SAFETY: a context is current on this thread, so its display (which outlives it) is alive.
-            unsafe { ((*before).gl.Flush)() };
-        }
-        // SAFETY: this context, surfaceless (EGL_KHR_surfaceless_context).
-        let ok = unsafe { (self.d.egl.MakeCurrent)(self.d.display, std::ptr::null_mut(), std::ptr::null_mut(), self.ctx) } != 0;
-        CURRENT.with(|c| c.set(if ok { key } else { 0 }));
-        CURRENT_DISPLAY.with(|c| c.set(if ok { self.d as *const Display } else { std::ptr::null() }));
-        ok
+        let (egl, gl) = (&self.d.egl, &self.d.gl);
+        owner::make_current(&owner::Target { context: self.ctx, display: self.d.display, make: egl.MakeCurrent, flush: gl.Flush })
     }
 
     /// Whether it is current on this thread.
     pub fn is_current(&self) -> bool {
-        CURRENT.with(|c| c.get()) == self.ctx as usize
+        owner::current() == self.ctx
     }
 
     /// Its entry points (call them only while it is current).
@@ -486,13 +432,8 @@ impl<'d> Context<'d> {
 
 impl Drop for Context<'_> {
     fn drop(&mut self) {
-        // SAFETY: the context is let go on this thread before it is destroyed.
-        unsafe {
-            if self.is_current() {
-                (self.d.egl.MakeCurrent)(self.d.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-                CURRENT.with(|c| c.set(0));
-            }
-            (self.d.egl.DestroyContext)(self.d.display, self.ctx);
-        }
+        owner::let_go(self.ctx);
+        // SAFETY: a context of this display, current no more on this thread, destroyed once.
+        unsafe { (self.d.egl.DestroyContext)(self.d.display, self.ctx) };
     }
 }

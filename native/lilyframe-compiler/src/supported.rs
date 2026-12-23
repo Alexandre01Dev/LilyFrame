@@ -10,7 +10,7 @@
 //! - `alone`, `beside`: the kinds (`kind`) of a value's only part, and those it takes among others only;
 //! - `words`, `words beside`: its keywords, the same way; `functions`: those at its top level.
 //!
-//! The properties Chromium has and this engine draws nothing of (scroll-driven animations, `text-box`, `corner-shape`,
+//! The properties Chromium has and this engine draws nothing of (scroll-driven animations, `corner-shape`,
 //! gap decorations...) are left out of it: a page that asks is told no, and keeps what it has for a browser without them.
 
 use crate::validity;
@@ -53,6 +53,11 @@ fn table() -> &'static (Vec<Row>, HashMap<&'static str, usize>) {
     })
 }
 
+/// Whether this engine does something with a property, its name in lower case.
+pub(crate) fn known(property: &str) -> bool {
+    table().1.contains_key(property)
+}
+
 /// Whether `property: value` is a declaration this engine supports, both in lower case.
 pub fn declaration(property: &str, value: &str) -> bool {
     let value = value.trim();
@@ -64,13 +69,27 @@ pub fn declaration(property: &str, value: &str) -> bool {
     if value.is_empty() {
         return false;
     }
+    if let Some(counted) = crate::compiler::siblings_counted(value) {
+        return declaration(property, &counted);
+    }
     // (Kept until it is computed, whatever it holds.)
     if value.contains("var(") || validity::WIDE_KEYWORDS.contains(&value) {
         return true;
     }
+    // (This engine's own functions, which Chromium's table has not: as the filter's reader takes them, any length for one.)
+    if property == "filter" && value.contains("-unbound-") {
+        let length = &mut |token: &str| matches!(kind(token), b'p' | b'P' | b'z').then_some(1.0);
+        return crate::filter::Filter::parse_with(value, length, &mut |token| colour(token).then_some(None)).is_some();
+    }
     // What the layout judges itself is as it judges it, but for colours (`colour`).
     let judged = crate::values::logical_to_physical(property);
     if validity::judges(judged) && property != "contain" && !validity::is_valid(judged, value) {
+        return false;
+    }
+    // (An edge named alone but `text`, which the row cannot tell from a pair.)
+    if matches!(property, "text-box" | "text-box-trim" | "text-box-edge")
+        && crate::compiler::paint::text_box_of(value, property != "text-box-edge", property != "text-box-trim").is_none()
+    {
         return false;
     }
     // (A gradient's own arguments: the row knows its name only.)
@@ -108,9 +127,10 @@ impl Row {
                 b'(' => {
                     let name = &part[..part.find('(').unwrap_or(0)];
                     if COLOUR_FUNCTIONS.contains(&name) {
-                        of_kind(b"k") && colour(part)
+                        of_kind(b"k") && colour(part) && crate::accepted::arguments(part, name)
                     } else {
-                        self.functions.contains(&name) || MATH_FUNCTIONS.contains(&name) && of_kind(b"pPciuhtdf")
+                        self.functions.contains(&name) && crate::accepted::arguments(part, name)
+                            || MATH_FUNCTIONS.contains(&name) && of_kind(b"pPciuhtdf") && crate::accepted::sums(part, name)
                     }
                 }
                 b'a' => {
@@ -205,7 +225,7 @@ pub(crate) fn parts(value: &str) -> Option<Vec<&str>> {
 /// negative), an integer `i` (`I`), a number up to one `h` and past it `u`, zero `z`, an angle `d`, a fraction `f`, a
 /// resolution `x`, a colour by its digits `k`, a string `s`, a name of the page's own (`--name`) `v`, a grid's lines `b`;
 /// `(` for a function and `a` for a word, by their names. Zero for what is none.
-fn kind(part: &str) -> u8 {
+pub(crate) fn kind(part: &str) -> u8 {
     let b = part.as_bytes();
     match b[0] {
         b'"' | b'\'' => return b's',
@@ -248,6 +268,9 @@ mod tests {
     #[test]
     fn what_chromium_keeps_and_this_engine_draws_is_supported() {
         for (property, value) in [
+            ("filter", "-unbound-depth(1px 1px)"),
+            ("filter", "blur(1px) -unbound-depth(-0.3em 0 0.5 1) drop-shadow(0 1px 2px red)"),
+            ("filter", "-unbound-layer(12)"),
             ("border-radius", "50%"),
             ("border-radius", "10px 20%/5px"),
             ("backdrop-filter", "blur(1px)"),
@@ -285,6 +308,10 @@ mod tests {
     #[test]
     fn what_chromium_drops_or_this_engine_draws_nothing_of_is_not() {
         for (property, value) in [
+            ("filter", "-unbound-depth(1px)"),
+            ("filter", "-unbound-other(1px 1px)"),
+            ("backdrop-filter", "-unbound-depth(1px 1px)"),
+            ("filter", "-unbound-layer(0)"),
             ("border-radius", "solid"),
             ("border-radius", "-1px"),
             ("mask-composite", "xor"),
@@ -302,9 +329,12 @@ mod tests {
             ("background", "red linear-gradient(left, red, blue)"),
             ("font", "99%"),
             ("animation-timeline", "scroll()"),
-            ("text-box", "trim-both cap alphabetic"),
+            ("text-box", "trim-both cap"),
+            ("text-box-edge", "ideographic"),
             ("interpolate-size", "allow-keywords"),
             ("hanging-punctuation", "first"),
+            ("bottom", "calc(100% + )"),
+            ("bottom", "calc(100% +4px)"),
             ("margin-trim", "inline"),
             ("nothing-known", "inherit"),
             // Chromium knows these two by no prefix, whatever they hold.

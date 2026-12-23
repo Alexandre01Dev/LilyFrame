@@ -33,6 +33,8 @@ pub struct EngineHost<'a> {
     pub offset_glyphs: IdMap<(i32, u32, i32), Option<Glyph>>,
     /// Grayscale glyphs (a filtered layer's text), by face, character and quarter-pixel offset.
     pub gray_glyphs: IdMap<(i32, u32, i32), Option<Glyph>>,
+    /// The glyphs `text_ahead` was told of and that were never drawn: their fonts, codepoints, quarters and flags.
+    ahead: (Vec<i32>, Vec<u32>, Vec<i32>, Vec<i32>),
     pub corrected: IdMap<i32, bool>,
     // Per-channel LCD coverage cannot be represented by one surface alpha.
     grayscale_surface: bool,
@@ -242,6 +244,7 @@ impl<'a> EngineHost<'a> {
             glyphs: IdMap::default(),
             offset_glyphs: IdMap::default(),
             gray_glyphs: IdMap::default(),
+            ahead: Default::default(),
             corrected: IdMap::default(),
             grayscale_surface: crate::win_polish::glass_requested() || crate::app::window_effect().is_some(),
             unsmoothed: false,
@@ -403,11 +406,11 @@ impl<'a> EngineHost<'a> {
             return *g;
         }
         let f = self.e.optional.font_get_glyph_info_subpixel?;
-        let (mut tex, mut w, mut h, mut bx, mut by, mut adv) = (0u32, 0, 0, 0, 0, 0);
+        let (mut tex, mut w, mut h, mut bx, mut by) = (0u32, 0, 0, 0, 0);
         let (mut u0, mut v0, mut u1, mut v1) = (0f32, 0f32, 0f32, 0f32);
         // SAFETY: the out pointers are valid.
         let status = unsafe {
-            f(font, codepoint, quarter, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1)
+            f(font, codepoint, quarter, &mut tex, &mut w, &mut h, &mut bx, &mut by, std::ptr::null_mut(), &mut u0, &mut v0, &mut u1, &mut v1)
         };
         let s = self.scale;
         let g = (status >= 0).then(|| Glyph {
@@ -431,11 +434,11 @@ impl<'a> EngineHost<'a> {
             return *g;
         }
         let f = self.e.optional.font_get_glyph_info_variant?;
-        let (mut tex, mut w, mut h, mut bx, mut by, mut adv) = (0u32, 0, 0, 0, 0, 0);
+        let (mut tex, mut w, mut h, mut bx, mut by) = (0u32, 0, 0, 0, 0);
         let (mut u0, mut v0, mut u1, mut v1) = (0f32, 0f32, 0f32, 0f32);
         // SAFETY: the out pointers are valid.
         let status = unsafe {
-            f(font, codepoint, quarter, flags, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1)
+            f(font, codepoint, quarter, flags, &mut tex, &mut w, &mut h, &mut bx, &mut by, std::ptr::null_mut(), &mut u0, &mut v0, &mut u1, &mut v1)
         };
         let s = self.scale;
         let g = (status >= 0).then(|| Glyph {
@@ -457,12 +460,12 @@ impl<'a> EngineHost<'a> {
         if let Some(g) = self.glyphs.get(&(font, codepoint)) {
             return *g;
         }
-        let (mut tex, mut w, mut h, mut bx, mut by, mut adv) = (0u32, 0, 0, 0, 0, 0);
+        let (mut tex, mut w, mut h, mut bx, mut by) = (0u32, 0, 0, 0, 0);
         let (mut u0, mut v0, mut u1, mut v1) = (0f32, 0f32, 0f32, 0f32);
         // SAFETY: the out pointers are valid.
         let status = unsafe {
             (self.e.font_get_glyph_info_uv)(
-                font, codepoint, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1,
+                font, codepoint, &mut tex, &mut w, &mut h, &mut bx, &mut by, std::ptr::null_mut(), &mut u0, &mut v0, &mut u1, &mut v1,
             )
         };
         let s = self.scale;
@@ -886,6 +889,49 @@ impl Host for EngineHost<'_> {
         let (whole, quarter) = self.quarter_pen(pen_x);
         let g = self.variant_glyph(font, codepoint, quarter, crate::engine::FONT_GLYPH_GRAYSCALE | unsmoothed)?;
         Some((g, whole + g.bearing_x))
+    }
+
+    fn text_ahead(&mut self, font_file: &str, size: f32, glyphs: &[lilyframe_host::core::PaintGlyph], dx: f32, smooth: bool) {
+        if self.e.optional.font_draw_glyphs_ahead.is_none() {
+            return;
+        }
+        let font = self.font(font_file, size);
+        if font < 0 || !self.is_corrected(font) {
+            return;
+        }
+        // (As `place_glyph_variant` and `glyph_at` ask for them.)
+        let unsmoothed = cfg!(target_os = "macos") && !smooth;
+        let flags = if unsmoothed { crate::engine::FONT_GLYPH_UNSMOOTHED } else { 0 }
+            | if self.grayscale_surface { crate::engine::FONT_GLYPH_GRAYSCALE } else { 0 };
+        // (An upright character of a vertical line is drawn at another place: when it comes.)
+        for g in glyphs.iter().filter(|g| !g.upright()) {
+            let (_, quarter) = self.quarter_pen(g.x + dx);
+            let drawn = if flags != 0 {
+                self.gray_glyphs.contains_key(&(font, g.codepoint, quarter | flags << 2))
+            } else if quarter == 0 {
+                self.glyphs.contains_key(&(font, g.codepoint))
+            } else {
+                self.offset_glyphs.contains_key(&(font, g.codepoint, quarter))
+            };
+            if !drawn {
+                self.ahead.0.push(font);
+                self.ahead.1.push(g.codepoint);
+                self.ahead.2.push(quarter);
+                self.ahead.3.push(flags);
+            }
+        }
+    }
+
+    fn draw_texts_ahead(&mut self) {
+        // (A few: drawn as fast one after the other.)
+        const WORTH_IT: usize = 24;
+        let (fonts, codepoints, quarters, flags) = std::mem::take(&mut self.ahead);
+        if let Some(draw) = self.e.optional.font_draw_glyphs_ahead
+            && fonts.len() >= WORTH_IT
+        {
+            // SAFETY: four lists of that many numbers, read during the call.
+            unsafe { draw(fonts.as_ptr(), codepoints.as_ptr(), quarters.as_ptr(), flags.as_ptr(), fonts.len() as i32) };
+        }
     }
 
     fn smooth_text(&mut self, smooth: bool) {

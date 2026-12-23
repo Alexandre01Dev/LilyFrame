@@ -4,6 +4,7 @@
 //! case was measured in Edge (the C# host's TableAnonymousObjectsTests).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::NodeId;
+use lilyframe_compiler::ui::*;
 
 fn compiled(html: &str, width: f64) -> CompiledPage {
     compile(html, CompileOptions { viewport_width: width, viewport_height: 800.0, states: true, best_effort: true, ..CompileOptions::default() })
@@ -153,4 +154,112 @@ fn white_space_after_a_block_level_box_in_an_inline_box_makes_no_box() {
     assert_eq!(kids(&p, named(&p, "t")), r#"a " " #anonymous-table d " ""#);
     assert_eq!(kids(&p, named(&p, "e")), r#""e " #anonymous-table"#);
     assert_eq!(kids(&p, named(&p, "f")), r#"fl " " g"#);
+}
+
+/// Every proper table child outside a table (a row, a row group, a caption, a column or a column group) goes into the
+/// anonymous table of those beside it, with the white space between them; a column in a column group stays there. In an
+/// inline box the anonymous table is an inline table (Chromium 152 measured with `getBoundingClientRect`: a column
+/// group 50 wide before a row in a block, the row 50 wide under it; a caption above its row; in a span, "a", the cell's
+/// "b" and "c" on one line; WPT CSS2 `table-layout-applies-to-001` and `-002`).
+#[test]
+fn columns_and_captions_outside_a_table_share_the_anonymous_table_of_its_rows() {
+    let p = page(
+        r#"<style>.cg { display: table-column-group } .col { display: table-column }</style>
+           <div id="b"><span id="g" class="cg"><span id="k" class="col"></span></span> <span id="r" class="r"><span class="c">b</span></span></div>
+           <div id="cap"><span id="cp" class="cap">c</span> <span id="r2" class="r"><span class="c">b</span></span> <span id="k2" class="col"></span></div>
+           <div id="alone"><span id="g3" class="cg"></span><span id="g4" class="cg"></span></div>
+           <span id="s">a<span id="c" class="c">b</span>c</span>
+           <span id="s2"><span id="g5" class="cg"></span> <span id="r5" class="r"><span class="c">b</span></span></span>"#,
+    );
+    let table = |id: &str| {
+        let parent = named(&p, id);
+        let tables: Vec<NodeId> = p.tree[parent].children.iter().copied().filter(|&c| p.tree[c].name.as_deref() == Some("#anonymous-table")).collect();
+        assert_eq!(tables.len(), 1, "#{id}: {}", kids(&p, parent));
+        (p.tree[tables[0]].style.display, kids(&p, tables[0]))
+    };
+    assert_eq!(table("b"), (UiDisplay::Table, "g r".to_string()));
+    assert_eq!(kids(&p, named(&p, "g")), "k");
+    assert_eq!(table("cap"), (UiDisplay::Table, "cp r2 k2".to_string()));
+    assert_eq!(table("alone"), (UiDisplay::Table, "g3 g4".to_string()));
+    assert_eq!(kids(&p, named(&p, "s")), r#""a" #anonymous-table "c""#);
+    assert_eq!(table("s").0, UiDisplay::InlineTable);
+    assert_eq!(table("s2"), (UiDisplay::InlineTable, "g5 r5".to_string()));
+}
+
+/// A node's children, every anonymous box with its own in brackets.
+fn nested(p: &CompiledPage, n: NodeId) -> String {
+    let one = |&c: &NodeId| match (&p.tree[c].text, p.tree[c].name.as_deref()) {
+        (Some(t), _) => format!("{t:?}"),
+        (None, Some(name)) if name.starts_with('#') => format!("{}[{}]", &name[1..], nested(p, c)),
+        (None, name) => name.unwrap_or("?").to_string(),
+    };
+    p.tree[n].children.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_part_out_of_place_in_a_row_group_is_a_table_of_its_own_in_a_row() {
+    // CSS2 table-anonymous-objects-105 to -114 (Chromium 152): a caption, a column or a row group in a row group.
+    let p = page(
+        r#"<div class="t"><div id="g" class="g"><i id="c" class="cap">x</i><i id="r" class="r"></i><i id="h" class="g"></i></div></div>"#,
+    );
+    assert_eq!(nested(&p, named(&p, "g")), "anonymous-row[anonymous-table[c]] r anonymous-row[anonymous-table[h]]");
+    // Beside a text or a cell, in the same row.
+    let p = page(r#"<div class="t"><div id="g" class="g"><i id="a" class="c">a</i><i id="h" class="g"></i>x</div></div>"#);
+    assert_eq!(nested(&p, named(&p, "g")), r#"anonymous-row[a anonymous-table[h] "x"]"#);
+}
+
+#[test]
+fn nothing_in_a_column_has_a_box() {
+    // Chromium 152 (`LayoutTableCol::IsChildAllowed`): a text there made the core refuse the page.
+    let p = page(
+        r#"<div class="t"><i id="g" style="display:table-column-group">x<b id="c" style="display:table-column">y<u id="u">z</u></b><b id="b">w</b></i></div>"#,
+    );
+    let display = |id: &str| p.tree[named(&p, id)].style.display;
+    assert_eq!((nested(&p, named(&p, "g")), nested(&p, named(&p, "c"))), ("c b".to_string(), "u".to_string()));
+    assert_eq!((display("c"), display("u"), display("b")), (UiDisplay::TableColumn, UiDisplay::None, UiDisplay::None));
+}
+
+#[test]
+fn a_space_between_hidden_elements_stays_on_its_line() {
+    // CSS2 table-anonymous-objects-205: what makes no box is not beside the space.
+    let p = page(r#"<div id="d">a<script>x</script> <script>y</script>b</div>"#);
+    assert_eq!(nested(&p, named(&p, "d")), r#""a" script " " script "b""#);
+}
+
+/// The parts of a table in `display: contents` boxes: the anonymous boxes go around those of several such boxes together,
+/// as the boxes have none themselves (Chromium 152, WPT css-display `display-contents-tr-001`: the cells of two such
+/// rows are in one anonymous row).
+#[test]
+fn table_parts_in_boxes_that_are_not_there_are_their_parents() {
+    let p = page(
+        r#"<div id="t" class="t"><div id="u" style="display: contents"><span id="a" class="c">a</span></div><div id="v" style="display: contents"><div style="display: contents"><span id="b" class="c">b</span></div></div></div>"#,
+    );
+    assert_eq!(kids(&p, named(&p, "t")), "u row[a v div b]");
+    for id in ["a", "b"] {
+        let cell = named(&p, id);
+        let row = p.tree[cell].parent.unwrap();
+        assert_eq!(p.tree[row].name.as_deref(), Some("#anonymous-row"));
+        assert!(p.tree[row].children.contains(&cell));
+    }
+    // Without a part of a table in it, such a box keeps its children.
+    let p = page(r#"<div id="t"><div id="u" style="display: contents"><b id="a">a</b></div></div>"#);
+    assert_eq!((kids(&p, named(&p, "t")).as_str(), kids(&p, named(&p, "u")).as_str()), ("u", "a"));
+}
+
+/// What tables inherit reaches the anonymous ones: a cell in a `<table>` made a block keeps the 2 px of the browser's sheet
+/// around it, and one in a right-to-left vertical box lies that way.
+#[test]
+fn an_anonymous_part_inherits_what_tables_do() {
+    let p = page("<table id=\"t\" style=\"display: block; border-collapse: collapse; caption-side: bottom\"><tr><td></td></tr></table>");
+    let table = p.tree[named(&p, "t")].children[0];
+    let style = &p.tree[table].style;
+    assert_eq!((style.display, style.border_spacing_x, style.border_spacing_y), (UiDisplay::Table, 2.0, 2.0));
+    assert_eq!((style.border_collapse, style.caption_side), (UiBorderCollapse::Collapse, UiCaptionSide::Bottom));
+    let p = page("<div id=\"t\" style=\"direction: rtl; writing-mode: vertical-rl; text-align: center\"><b class=\"c\">a</b></div>");
+    let table = p.tree[named(&p, "t")].children[0];
+    for n in [table, p.tree[table].children[0]] {
+        let node = &p.tree[n];
+        assert_eq!((node.style.writing_mode, node.style.text_direction, node.style.text_align), (UiWritingMode::VerticalRl, UiTextDirection::Rtl, UiTextAlign::Center));
+        assert!(node.strut.is_some());
+    }
 }

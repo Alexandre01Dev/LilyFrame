@@ -3,7 +3,7 @@
 //! their compiled boxes (Times New Roman 16px: ascent 14, the disc 5 by 5 at 16 px before the content edge).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::NodeId;
-use lilyframe_compiler::ui::{UiDisplay, UiEdges, UiLength, UiPosition, UiTextFlags, UiWhiteSpace};
+use lilyframe_compiler::ui::{UiContain, UiDisplay, UiEdges, UiLength, UiPosition, UiTextFlags, UiWhiteSpace};
 use std::rc::Rc;
 
 fn page(body: &str) -> CompiledPage {
@@ -96,29 +96,36 @@ fn the_marker_goes_in_the_first_line_even_in_a_block_and_at_the_top_over_a_flex_
     assert_eq!(p.tree[f[0]].parent, Some(node(&p, "f")));
     assert_eq!(p.tree[f[0]].style.position, UiPosition::Absolute);
     assert!(markers(&p, node(&p, "n")).is_empty());
-    // Inside: the first box of the line, taking two thirds of the ascent and 13 px.
+    // Inside: the first box of the line, a pixel and the font size before the text.
     let inside = markers(&p, node(&p, "in"));
     assert_eq!(inside.len(), 1);
     assert_eq!(p.tree[inside[0]].style.margin.left, UiLength::Points(0.0));
-    assert_eq!(p.tree[inside[0]].style.margin.right, UiLength::Points((9 + 13 - 5) as f64));
+    assert_eq!(p.tree[inside[0]].style.margin.right, UiLength::Points(17.0));
+    let small = page(r#"<ul><li id="in" style="font-size: 12.5px; list-style-position: inside">inside</li></ul>"#);
+    assert_eq!(small.tree[markers(&small, node(&small, "in"))[0]].style.margin.right, UiLength::Points(13.5));
     assert!(!p.elements.iter().any(|e| e.not_drawn.iter().any(|r| r.starts_with("list-item markers"))));
 }
 
 /// An outside marker passes over the blocks without a line (Blink's `UnpositionedListMarker`: WPT css-pseudo
-/// `marker-content-010`); an item without any is as high as its marker's line at least.
+/// `marker-content-010`); an item without any is as high as its marker's line at least, its border and padding
+/// included when it holds a block.
 #[test]
 fn an_outside_marker_goes_to_the_first_block_that_has_a_line() {
     let p = page(
         r#"<ul style="font: 20px/30px serif"><li id="a"><div id="empty"> </div><div id="full">text</div></li>
         <li id="b"><div></div></li><li id="c" style="height: 5px"><div></div></li>
-        <li id="d" style="box-sizing: border-box; padding: 3px 0 4px"><div></div></li></ul>"#,
+        <li id="d" style="box-sizing: border-box; padding: 3px 0 4px"><div></div></li>
+        <li id="e" style="padding: 3px 0 4px"><div></div></li><li id="f" style="padding: 3px 0 4px"></li></ul>"#,
     );
     let a = markers(&p, node(&p, "a"));
     assert_eq!(a.len(), 1);
     assert_eq!(p.tree[a[0]].parent, Some(node(&p, "full")));
     let least = |id: &str| p.tree[node(&p, id)].style.min_height;
     assert_eq!((least("a"), least("b")), (UiLength::Auto, UiLength::Points(30.0)));
-    assert_eq!((least("c"), least("d")), (UiLength::Auto, UiLength::Points(37.0)));
+    // (Its border box: Chromium 152.)
+    assert_eq!((least("c"), least("d"), least("e")), (UiLength::Points(30.0), UiLength::Points(30.0), UiLength::Points(23.0)));
+    // (Nothing in it: its marker makes its line.)
+    assert_eq!(least("f"), UiLength::Auto);
 }
 
 /// A text marker outside adds to its line what it has above the baseline only: it has no height of its own there.
@@ -234,6 +241,19 @@ fn a_marker_takes_its_items_colour_or_its_marker_rule() {
     assert_eq!(marker_text(&p, "c"), "✓ ");
 }
 
+/// An item of `list-style-type: none` shows the content its `::marker` is given (WPT css-pseudo `marker-content-012`).
+#[test]
+fn an_item_without_a_type_shows_its_markers_content() {
+    let p = page(
+        r#"<style>ul { list-style: none } .tick::marker { content: "✓ "; } .red::marker { color: red; } .empty::marker { content: none; } .odd::marker { content: normal; }
+        #g::before { content: "g"; display: list-item; list-style-type: none } #g::before::marker { content: "+" }</style>
+        <ul><li id="a">a</li><li id="b" class="red">b</li><li id="c" class="tick">c</li><li id="d" class="empty">d</li><li id="e" class="odd">e</li></ul><p id="g"></p>"#,
+    );
+    let counts: Vec<usize> = ["a", "b", "c", "d", "e"].iter().map(|id| markers(&p, node(&p, id)).len()).collect();
+    assert_eq!(counts, [0, 0, 1, 0, 0]);
+    assert_eq!((marker_text(&p, "c"), marker_text(&p, "g")), ("✓ ".into(), "+".into()));
+}
+
 #[test]
 fn a_summary_has_its_triangle_on_the_baseline() {
     let p = page(
@@ -278,4 +298,28 @@ fn a_summary_has_its_triangle_on_the_baseline() {
     }
     // It counts for no item of a list.
     assert_eq!((marker_text(&p, "one"), marker_text(&p, "two")), ("1. ".into(), "2. ".into()));
+}
+
+/// White space after an outside marker, or a symbol inside, collapses in the core as at the line's start, in the inline boxes
+/// that begin the line too; an inside number ends with its own space.
+#[test]
+fn white_space_after_a_marker_is_told_to_the_core() {
+    let told = |css: &str| {
+        let html = format!("<!DOCTYPE html><style>li {{ {css} }}</style><ol><li>\n <a>\n x</a></li></ol>");
+        let p = compile(&html, CompileOptions { viewport_width: 400.0, viewport_height: 300.0, best_effort: true, ..CompileOptions::default() });
+        let marker = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("::marker")).expect("a marker");
+        marker.style.contain.has(UiContain::Spaced)
+    };
+    assert!(told("") && told("list-style-type: disc") && told("list-style: square inside") && told("list-style-type: '- '"));
+    assert!(!told("list-style-position: inside"));
+}
+
+/// A marker's text has a value the text is not drawn with yet, or one it is: the marker is there all the same, and its line.
+#[test]
+fn a_value_the_text_is_not_drawn_with_leaves_the_marker_in_its_line() {
+    let html = r#"<!DOCTYPE html><style>li { list-style-position: inside }</style>
+        <ol><li id="a" style="hyphens: none"></li><li id="b" style="word-break: auto-phrase"></li></ol>"#;
+    let p = compile(html, CompileOptions { viewport_width: 400.0, viewport_height: 300.0, best_effort: true, ..CompileOptions::default() });
+    assert_eq!((marker_text(&p, "a"), marker_text(&p, "b")), ("1. ".into(), "2. ".into()));
+    assert!(!p.unsupported.iter().any(|u| u.contains("hyphens")), "{:?}", p.unsupported);
 }

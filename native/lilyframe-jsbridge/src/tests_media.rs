@@ -42,6 +42,11 @@ const PAGE_WITH_CANVAS: &str = r##"{"href":"file:///site/page.html","viewport":[
  {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[
   {"i":20,"t":"canvas","a":{"id":"cv","width":"4","height":"2"},"c":[]}]}]}]}}"##;
 
+/// The same page at `href`, its iframes' scripts run (each iframe of its origin in a realm of its own).
+fn page_with_frames(href: &str) -> String {
+    PAGE_WITH_CANVAS.replace("file:///site/page.html", href).replace(r#""viewport":[400,300,1]"#, r#""viewport":[400,300,1],"frameScripts":true"#)
+}
+
 #[test]
 fn a_canvas_serializes_its_bitmap_as_png_and_jpeg() {
     let w = World::new();
@@ -294,6 +299,266 @@ fn an_image_of_another_origin_taints_the_canvas_it_is_drawn_into() {
             r#""hidden":"0,,,0"}"#
         )
     );
+}
+
+/// A page with an iframe of its own (a realm with its own DOM). krunker.io's loader puts one in for its functions: its
+/// getContext called on the page's canvas gives the page's own context, as in Chromium 152 (this script's answers are
+/// its), and the page's bitmaps draw there, shown by the host. It gave the iframe's, which refused every bitmap and
+/// showed nothing.
+#[test]
+fn a_canvas_is_drawn_through_the_functions_of_an_iframe() {
+    let mut w = World::new();
+    w.call("__lily_load", &page_with_frames("file:///site/page.html"));
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const f = document.createElement('iframe'); document.body.appendChild(f);
+         const child = f.contentWindow, cv = document.getElementById('cv'), { getContext } = child.HTMLCanvasElement.prototype;
+         const { drawImage } = child.CanvasRenderingContext2D.prototype, color = (...rgb) => new ImageData(new Uint8ClampedArray([...rgb, 255]), 1, 1);
+         const red = await createImageBitmap(color(255, 0, 0)), x = getContext.call(cv, '2d');
+         drawImage.call(x, red, 1, 0);
+         Object.assign(globalThis, { f, child, cv, drawImage, color, red, x });
+         return [x instanceof CanvasRenderingContext2D, x === cv.getContext('2d'), x.canvas === cv].join();",
+    );
+    assert_eq!(r, r#""true,true,true""#);
+    w.call("__lily_mutations", "");
+    let mut shown = [0; 32];
+    shown[4..8].copy_from_slice(&[255, 0, 0, 255]);
+    assert_eq!(w.host.canvases.last(), Some(&ShownCanvas { op: "canvas.rgba", id: 20, w: 4, h: 2, rgba: shown.to_vec() }));
+    // An iframe's canvas takes all that the page made, and the page's still draws once the iframe is gone (whose
+    // canvas is blank from then on, not its bitmaps).
+    let r = settle(
+        &w,
+        "const at = (from, ...columns) => columns.map((i) => Array.from(from.getImageData(i, 0, 1, 1).data).join()).join(' '), r = {};
+         const c = child.document.createElement('canvas'); c.width = 8; c.height = 1; const y = c.getContext('2d');
+         r.whose = [y instanceof child.CanvasRenderingContext2D, y instanceof CanvasRenderingContext2D].join();
+         y.drawImage(red, 0, 0); y.putImageData(color(0, 255, 0), 1, 0); y.drawImage(cv, 1, 0, 1, 1, 2, 0, 1, 1);
+         y.fillStyle = x.createPattern(red, 'repeat'); y.fillRect(3, 0, 1, 1);
+         const g = x.createLinearGradient(0, 0, 8, 0); g.addColorStop(0, '#00f'); g.addColorStop(1, '#00f'); y.fillStyle = g; y.fillRect(4, 0, 1, 1);
+         const p = new Path2D(); p.rect(5, 0, 1, 1); y.fillStyle = '#ff0'; y.fill(p);
+         const i = new Image(); i.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='; await new Promise((ok) => { i.onload = ok; });
+         y.drawImage(i, 6, 0);
+         r.drawn = at(y, 0, 1, 2, 3, 4, 5, 6, 7);
+         y.fillStyle = Object.create(CanvasPattern.prototype); r.style = y.fillStyle;
+         try { y.drawImage(Object.create(ImageBitmap.prototype), 0, 0); } catch (e) { r.shaped = e.name; }
+         const green = await child.createImageBitmap(c, 1, 0, 1, 1);
+         f.remove();
+         drawImage.call(x, red, 2, 0); x.drawImage(green, 3, 0); x.drawImage(c, 1, 0, 1, 1, 0, 0, 1, 1);
+         r.after = at(x, 0, 1, 2, 3);
+         return r;",
+    );
+    assert_eq!(
+        r,
+        concat!(
+            r#"{"whose":"true,false","drawn":"255,0,0,255 0,255,0,255 255,0,0,255 255,0,0,255 0,0,255,255 255,255,0,255 255,0,0,255 0,0,0,0","#,
+            r##""style":"#ffff00","shaped":"TypeError","after":"0,0,0,0 255,0,0,255 255,0,0,255 0,255,0,255"}"##
+        )
+    );
+    w.host.canvases.clear();
+    w.call("__lily_mutations", "");
+    shown[8..16].copy_from_slice(&[255, 0, 0, 255, 0, 255, 0, 255]);
+    assert_eq!(w.host.canvases.last().map(|c| c.rgba.clone()), Some(shown.to_vec()));
+}
+
+/// The taint of another origin's image goes with it from the page to an iframe's canvas and from the iframe to the
+/// page's, by whichever realm's functions it is drawn and read back, as in Chromium 152.
+#[test]
+fn a_taint_passes_from_realm_to_realm() {
+    let w = World::new();
+    w.call("__lily_load", &page_with_frames("file:///site/page.html"));
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const other = new Image(); other.src = 'https://elsewhere.example/a.png'; await new Promise((ok) => { other.onload = other.onerror = ok; });
+         const f = document.createElement('iframe'); document.body.appendChild(f); const child = f.contentWindow, out = {};
+         const threw = (g) => { try { g(); return 'read'; } catch (e) { return e.name; } };
+         const make = (w) => { const c = w.document.createElement('canvas'); return [c, c.getContext('2d')]; };
+         // Read back by its own realm's functions and by the other's.
+         const back = (c, x) => [...new Set([window, child].flatMap((w) => { const C = w.HTMLCanvasElement.prototype, X = w.CanvasRenderingContext2D.prototype;
+           return [() => C.toDataURL.call(c), () => C.toBlob.call(c, () => {}), () => X.getImageData.call(x, 0, 0, 1, 1)].map(threw); }))].join();
+         for (const [name, from, to] of [['given', window, child], ['taken', child, window]]) {
+           const [t, tx] = make(from); tx.drawImage(other, 0, 0);
+           const bitmap = await from.createImageBitmap(t), pattern = tx.createPattern(t, 'repeat');
+           const ways = { itself: () => {}, image: (x) => x.drawImage(other, 0, 0), canvas: (x) => x.drawImage(t, 0, 0), bitmap: (x) => x.drawImage(bitmap, 0, 0),
+             pattern: (x) => { x.fillStyle = pattern; }, borrowed: (x) => from.CanvasRenderingContext2D.prototype.drawImage.call(x, bitmap, 0, 0) };
+           out[name] = [back(t, tx)];
+           for (const way in ways) { const [c, x] = make(to); ways[way](x); out[name].push(way + ' ' + back(c, x)); }
+           // On from there, into the realm it came from.
+           const [c, x] = make(to), [d, y] = make(from); x.drawImage(bitmap, 0, 0); y.drawImage(c, 0, 0); out[name].push('and back ' + back(d, y));
+         }
+         return out;",
+    );
+    let each = r#"["SecurityError","itself read","image SecurityError","canvas SecurityError","bitmap SecurityError","pattern SecurityError","borrowed SecurityError","and back SecurityError"]"#;
+    assert_eq!(r, format!(r#"{{"given":{each},"taken":{each}}}"#));
+}
+
+/// The canvases of an iframe of another origin (another site, a sandbox without allow-same-origin, a data: page) stay
+/// out of reach: this world makes no realm for it, so no slot of its is ever asked for, runs none of its scripts, and
+/// gives the page none of its interfaces; the canvas functions of the page, and those of an iframe of its own origin, take
+/// nothing of its. The page around another origin's iframe is as closed to it.
+#[test]
+fn another_origins_iframe_shares_no_canvas() {
+    const NAMES: &str = "['HTMLCanvasElement', 'CanvasRenderingContext2D', 'OffscreenCanvasRenderingContext2D', 'OffscreenCanvas', 'Path2D', 'CanvasGradient', 'CanvasPattern', 'ImageBitmap', 'createImageBitmap', 'document']";
+    // What the canvas functions of `g` answer when they are called on, or given, another origin's window: each is refused
+    // (getContext and drawImage, which look for a DOM node first, by the window itself; Web IDL has a TypeError there too).
+    const REFUSED: &str = "TypeError,SecurityError,TypeError,TypeError,TypeError,SecurityError";
+    const CALLS: &str = "((g, other) => [() => g.CanvasRenderingContext2D.prototype.fillRect.call(other, 0, 0, 1, 1), () => g.HTMLCanvasElement.prototype.getContext.call(other, '2d'),
+          () => g.OffscreenCanvas.prototype.getContext.call(other, '2d'), () => g.Path2D.prototype.lineTo.call(other, 1, 1), () => g.CanvasGradient.prototype.addColorStop.call(other, 0, 'red'),
+          () => new g.OffscreenCanvas(1, 1).getContext('2d').drawImage(other, 0, 0)].map((f) => { try { return 'ran: ' + f(); } catch (e) { return e.name; } }))";
+    let mut w = World::new();
+    w.host.web_scripts.insert("https://other.example/frame.html".into(), ("<script>parent.leaked = document.createElement('canvas');</script>".into(), false));
+    w.call("__lily_load", &page_with_frames("https://page.example/top.html"));
+    w.call("__lily_run", "");
+    let (realms, _) = realms_and_bytes(&w);
+    let r = settle(
+        &w,
+        &format!(
+            "const leak = \"<script>parent.leaked = document.createElement('canvas');</\" + 'script>', out = [];
+             for (const [name, value] of [['src', 'https://other.example/frame.html'], ['sandboxed', leak], ['src', 'data:text/html,' + leak]]) {{
+               const f = document.createElement('iframe'); if (name === 'sandboxed') {{ f.setAttribute('sandbox', 'allow-scripts'); f.srcdoc = value; }} else f.src = value;
+               document.body.appendChild(f); await new Promise((ok) => setTimeout(ok, 20));
+               const read = {NAMES}.map((k) => {{ try {{ return typeof f.contentWindow[k]; }} catch (e) {{ return e.name; }} }});
+               const own = document.createElement('iframe'); document.body.appendChild(own);
+               const calls = [{CALLS}(globalThis, f.contentWindow), {CALLS}(own.contentWindow, f.contentWindow)]; own.remove();
+               out.push([f.contentDocument, ...new Set(read), ...new Set(calls.map(String))].join(' '));
+             }}
+             return [...out, typeof leaked].join('|');"
+        ),
+    );
+    assert_eq!(r, format!("\" SecurityError {REFUSED}| SecurityError {REFUSED}| SecurityError {REFUSED}|undefined\""));
+    assert!(gone_or_same(&w, realms), "no realm for any of them, the page's own three iframes' let go");
+    // The iframe's world, the page around it of another origin.
+    let w = World::new();
+    w.call("__lily_load", &page_with_frames("https://other.example/frame.html").replacen('{', r#"{"frame":true,"crossOrigin":true,"#, 1));
+    w.call("__lily_run", "");
+    assert_eq!(w.eval(&format!("[...new Set({NAMES}.map((k) => {{ try {{ return typeof parent[k]; }} catch (e) {{ return e.name; }} }}))].join()")), "SecurityError");
+    assert_eq!(w.eval(&format!("{CALLS}(globalThis, parent).join()")), REFUSED);
+}
+
+/// Whether the world is back to `realms` realms within a few collections.
+fn gone_or_same(w: &World, realms: f64) -> bool {
+    (0..12).any(|_| {
+        unsafe {
+            lfjs_trim(w.js);
+            lfjs_run_jobs(w.js);
+        }
+        w.call("__lily_mutations", "");
+        realms_and_bytes(w).0 == realms
+    })
+}
+
+/// How many passes (a collection, the jobs it queued, the host's end of a call: `reclaim.rs`) until the page's WeakRef
+/// `gone` answers nothing; none within `most`.
+fn gone_within(w: &World, most: usize) -> Option<usize> {
+    (1..=most).find(|_| {
+        unsafe {
+            lfjs_trim(w.js);
+            lfjs_run_jobs(w.js);
+        }
+        w.call("__lily_mutations", "");
+        w.eval("String(gone.deref() === undefined)") == "true"
+    })
+}
+
+/// An iframe whose canvas functions the page used, and whose canvases and bitmaps it drew, is freed with its realm once it
+/// is removed and the page let go of it, under both engines and within a few collections (the page's WeakRef to one of
+/// its built-ins says so): what its functions make for an object of the page's is of the page's realm. Each way on a page
+/// of its own; `x` is the page's context.
+#[test]
+fn a_removed_iframe_that_shared_canvases_is_freed() {
+    let ways = [
+        ("nothing", ""),
+        ("its getContext, on the page's canvas", "child.HTMLCanvasElement.prototype.getContext.call(cv, '2d');"),
+        ("its drawing", "its.fillRect.call(x, 0, 0, 1, 1); its.clearRect.call(x, 0, 0, 1, 1);"),
+        ("its transforms", "its.scale.call(x, 2, 2); its.rotate.call(x, 1); its.setTransform.call(x, 1, 0, 0, 1, 0, 0);"),
+        ("its state", "its.save.call(x); its.setLineDash.call(x, [1, 2]); set(its, 'font').call(x, '12px serif'); set(its, 'fillStyle').call(x, 'red');"),
+        ("its paths", "its.beginPath.call(x); its.moveTo.call(x, 0, 0); its.lineTo.call(x, 3, 3); its.fill.call(x);"),
+        ("its reset", "its.reset.call(x);"),
+        ("its bitmaps", "its.drawImage.call(x, await child.createImageBitmap(new child.ImageData(1, 1)), 0, 0); x.drawImage(await createImageBitmap(new child.ImageData(1, 1)), 0, 0);"),
+        ("its patterns and gradients", "globalThis.kept = [its.createPattern.call(x, await child.createImageBitmap(new child.ImageData(1, 1)), 'repeat'), its.createLinearGradient.call(x, 0, 0, 1, 1)];
+           child.CanvasGradient.prototype.addColorStop.call(kept[1], 0, 'red');"),
+        ("its Path2D", "globalThis.kept = new Path2D(); child.Path2D.prototype.lineTo.call(kept, 1, 1); child.Path2D.prototype.addPath.call(kept, new child.Path2D('M0 0L1 1'));"),
+        ("its OffscreenCanvas", "globalThis.kept = new OffscreenCanvas(2, 2); const o = child.OffscreenCanvas.prototype; o.getContext.call(kept, '2d').fillRect(0, 0, 1, 1);
+           set(o, 'width').call(kept, 3); o.transferToImageBitmap.call(kept);"),
+        ("its reading", "const c = child.HTMLCanvasElement.prototype; set(c, 'width').call(cv, 5); c.toDataURL.call(cv); its.getImageData.call(x, 0, 0, 1, 1);"),
+        ("its canvas", "const c = child.document.createElement('canvas'), y = c.getContext('2d'); y.fillRect(0, 0, 4, 4); x.drawImage(c, 0, 0); y.drawImage(cv, 0, 0);
+           y.fillStyle = x.createPattern(cv, 'repeat'); await createImageBitmap(c);"),
+        ("the page's functions, on its canvas", "const y = HTMLCanvasElement.prototype.getContext.call(child.document.createElement('canvas'), '2d'), mine = CanvasRenderingContext2D.prototype;
+           mine.save.call(y); mine.scale.call(y, 2, 2); mine.moveTo.call(y, 0, 0); mine.lineTo.call(y, 1, 1); mine.fillRect.call(y, 0, 0, 1, 1); mine.getImageData.call(y, 0, 0, 1, 1);
+           set(mine, 'fillStyle').call(y, mine.createLinearGradient.call(y, 0, 0, 1, 1)); mine.drawImage.call(x, y.canvas, 0, 0);"),
+        ("its Path2D, given as a style (it is none)", "x.fillStyle = new child.Path2D('M0 0L1 1'); x.fill(new child.Path2D('M0 0L1 1'));"),
+    ];
+    let mut kept = Vec::new();
+    for (way, step) in ways {
+        let w = World::new();
+        w.call("__lily_load", &page_with_frames("file:///site/page.html"));
+        w.call("__lily_run", "");
+        let r = settle(
+            &w,
+            &format!(
+                "const f = document.createElement('iframe'); document.body.appendChild(f); const child = f.contentWindow;
+                 const cv = document.getElementById('cv'), x = cv.getContext('2d'), its = child.CanvasRenderingContext2D.prototype;
+                 const set = (o, k) => Object.getOwnPropertyDescriptor(o, k).set; {step}
+                 globalThis.gone = new WeakRef(child.Array); f.remove(); return gone.deref() !== undefined;"
+            ),
+        );
+        assert_eq!(r, "true", "{way}");
+        if gone_within(&w, 12).is_none() {
+            kept.push(way);
+        }
+    }
+    assert!(kept.is_empty(), "the iframe's realm is still kept by {kept:?}");
+}
+
+/// A gradient or a pattern of a removed iframe's is still the page's style, and `fillStyle` gives it back as it was set:
+/// it keeps its realm, as the page can reach it, until another style takes its place. Then both go.
+#[test]
+fn a_style_of_a_removed_iframe_keeps_it_only_while_it_is_set() {
+    for made in ["y.createLinearGradient(0, 0, 0, 2)", "y.createPattern(y.canvas, 'repeat')"] {
+        let w = World::new();
+        w.call("__lily_load", &page_with_frames("file:///site/page.html"));
+        w.call("__lily_run", "");
+        let r = settle(
+            &w,
+            &format!(
+                "const f = document.createElement('iframe'); document.body.appendChild(f); const child = f.contentWindow;
+                 const x = document.getElementById('cv').getContext('2d'), y = child.document.createElement('canvas').getContext('2d');
+                 y.fillStyle = '#00ff00'; y.fillRect(0, 0, 300, 150); const style = {made};
+                 if (style.addColorStop) {{ style.addColorStop(0, '#00ff00'); style.addColorStop(1, '#00ff00'); }}
+                 x.fillStyle = style; globalThis.gone = new WeakRef(child.Array); f.remove(); return x.fillStyle === style;"
+            ),
+        );
+        assert_eq!(r, "true", "{made}");
+        assert_eq!(gone_within(&w, 4), None, "{made}: the page can still reach it");
+        assert_eq!(w.eval("{ const x = document.getElementById('cv').getContext('2d'); x.fillRect(0, 0, 1, 1); x.getImageData(0, 0, 1, 1).data.join() }"), "0,255,0,255", "{made}");
+        w.eval("document.getElementById('cv').getContext('2d').fillStyle = 'red'; 0");
+        assert!(gone_within(&w, 12).is_some(), "{made}: kept once another style took its place");
+    }
+}
+
+/// What an iframe's functions do to the page's objects is what the page's own do: the results are the page's (its
+/// ImageData, its pattern, whose pixels outlive the iframe), and the functions keep their names and lengths.
+#[test]
+fn an_iframes_functions_change_the_pages_canvas_as_its_own() {
+    let w = World::new();
+    w.call("__lily_load", &page_with_frames("file:///site/page.html"));
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const f = document.createElement('iframe'); document.body.appendChild(f); const child = f.contentWindow;
+         const its = child.CanvasRenderingContext2D.prototype, x = document.getElementById('cv').getContext('2d');
+         const set = (o, k) => Object.getOwnPropertyDescriptor(o, k).set;
+         set(its, 'fillStyle').call(x, '#0000ff'); its.translate.call(x, 1, 0); its.fillRect.call(x, 0, 0, 1, 1); its.resetTransform.call(x);
+         const read = its.getImageData.call(x, 0, 0, 2, 1);
+         const src = new child.OffscreenCanvas(1, 1), s = src.getContext('2d'); s.fillStyle = '#00ff00'; s.fillRect(0, 0, 1, 1);
+         globalThis.kept = its.createPattern.call(x, src, 'repeat');
+         f.remove(); x.fillStyle = kept; x.fillRect(0, 0, 1, 1);
+         const o = new OffscreenCanvas(1, 1), p = new Path2D(); child.Path2D.prototype.rect.call(p, 0, 0, 1, 1);
+         return [read instanceof ImageData, read.data.join(' '), x.fillStyle === kept, kept instanceof CanvasPattern, x.getImageData(0, 0, 1, 1).data.join(' '),
+           child.OffscreenCanvas.prototype.getContext.call(o, '2d') === o.getContext('2d'), o.getContext('2d') instanceof OffscreenCanvasRenderingContext2D,
+           its.fillRect.name, its.fillRect.length, its.arc.length === CanvasRenderingContext2D.prototype.arc.length, set(its, 'fillStyle').length].join();",
+    );
+    assert_eq!(r, r#""true,0 0 0 0 0 0 255 255,true,true,0 255 0 255,true,true,fillRect,4,true,1""#);
 }
 
 #[test]
@@ -1772,6 +2037,41 @@ fn a_page_from_the_webs_picture_of_another_origin_is_asked_of_its_network_first(
     assert_eq!(r, "\"load 3 2 load 3\"", "asked: {:?}", w.host.ops.iter().filter(|o| o.starts_with("fetch") || o.starts_with("net")).collect::<Vec<_>>());
     let later: Vec<&String> = w.host.asked.iter().filter(|(op, _)| op == "fetch.later").map(|(_, a)| a).collect();
     assert!(!later.is_empty() && later.iter().all(|a| a.contains("\"url\":\"https://pictures.test/a.png\"") && a.contains("\"destination\":\"image\"")), "{later:?}");
+}
+
+/// The host keeps such a picture as it comes and tells its size: its bytes never come through the realm, unless a canvas
+/// asks for them. One it does not keep comes as bytes, which the bridge reads itself; one that is no picture is an error.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_picture_the_host_keeps_never_comes_through_the_realm() {
+    let png = crate::image::png::encode(&[255u8, 0, 0, 255].repeat(6), 3, 2);
+    for keeps in [true, false] {
+        let mut w = World::granted("capability net https://elsewhere.test");
+        w.host.bodies_apart = true;
+        w.host.keeps_pictures = keeps;
+        w.host.web_pictures.insert("https://pictures.test/a.png".into(), png.clone());
+        w.host.web_pictures.insert("https://pictures.test/none".into(), b"no picture".to_vec());
+        w.call("__lily_load", r##"{"href":"https://app.test/index.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[]}]}]}}"##);
+        w.call("__lily_run", "");
+        let shown = settle(
+            &w,
+            &format!(
+                "{IMAGES_JS} const [e, i] = await load('https://pictures.test/a.png'); globalThis.shownPicture = i;
+                 const [other] = await load('https://pictures.test/none');
+                 return [e, i.naturalWidth, i.naturalHeight, i.complete, other].join(' ');"
+            ),
+        );
+        assert_eq!(shown, "\"load 3 2 true error\"", "kept by the host: {keeps}");
+        let asked: Vec<&String> = w.host.asked.iter().filter(|(op, _)| op == "fetch.later").map(|(_, a)| a).collect();
+        assert!(asked.iter().any(|a| a.contains(r#""raw":true"#) && a.contains(r#""keep":"https://pictures.test/a.png""#)), "{asked:?}");
+        // (What is no picture comes back as bytes, and is offered to the host as an SVG may be.)
+        let given = w.host.asked.iter().any(|(op, arg)| op == "image.put" && arg.starts_with("https://pictures.test/a.png"));
+        assert_eq!(given, !keeps, "given back to be kept");
+        assert!(!w.host.ops.iter().any(|o| o.starts_with("image.bytes")), "asked for by nothing yet");
+        let drawn = settle(&w, &format!("{IMAGES_JS} return errors(() => pixels(globalThis.shownPicture, 3, 2));"));
+        assert_eq!(drawn, "\"SecurityError\"", "drawn, and the canvas tainted");
+        assert!(w.host.ops.iter().any(|o| o.starts_with("image.bytes")), "its bytes come when a canvas draws it");
+    }
 }
 
 /// A picture of the web that an element's style attribute names (React's `style={{ backgroundImage }}`: Lunar Client's

@@ -349,6 +349,7 @@ impl Player {
             steady: Arc::new(Steady::new()),
             at: [None; 2],
             pulled: [Pulled::default(); 2],
+            given: VecDeque::new(),
             decoded: Ticks::MIN,
             settled: true,
             sought: true,
@@ -583,6 +584,8 @@ struct Engine {
     /// Where each kind was read to in a Media Source.
     at: [Option<Cursor>; 2],
     pulled: [Pulled; 2],
+    /// What its output was given of a file's sound and has not played yet: the output that takes its place has it again.
+    given: VecDeque<Sample>,
     /// The decode time of the last picture given to the decoder.
     decoded: Ticks,
     /// The picture of the time asked for was found (or there is none).
@@ -1134,6 +1137,7 @@ impl Engine {
             for q in queues.iter_mut() {
                 q.clear();
             }
+            self.given.clear();
             passed.fill(Ticks::MIN);
             *ended = false;
             if let Err(why) = demux.seek(to, bytes) {
@@ -1149,10 +1153,15 @@ impl Engine {
         self.sought
     }
 
-    /// The sound again from now on (it was not read while muted; `trim` kept what a file had of it).
+    /// The sound again from now on, for another output (it was not read while muted; `trim` kept what a file had of it).
     fn rewind_sound(&mut self) {
         self.at[SOUND] = None;
         self.pulled[SOUND] = Pulled::default();
+        if let (Some(which), Feed::File { queues, .. }) = (self.sound, &mut self.feed) {
+            for sample in self.given.drain(..).rev() {
+                queues[which.lane].push_front(sample);
+            }
+        }
     }
 
     // ---- Playing ----
@@ -1312,7 +1321,14 @@ impl Engine {
                         }
                     }
                 }
-                Pull::End => self.pulled[VIDEO].done = true,
+                Pull::End => {
+                    self.pulled[VIDEO].done = true;
+                    // (A decoder that keeps some, to give them in the order they are shown in, has no reason to now: a film's
+                    // last pictures were never shown.)
+                    if let Some((_, _, d)) = &mut self.decoder {
+                        d.flush();
+                    }
+                }
                 Pull::Wait => return false,
             }
         }
@@ -1383,6 +1399,10 @@ impl Engine {
                 }
             }
         }
+        let kept = matches!(self.feed, Feed::File { .. });
+        while self.given.front().is_some_and(|s| s.pts + s.duration <= now - WARM) {
+            self.given.pop_front();
+        }
         let ahead = (SOUND_AHEAD as f64 * rate.clamp(1.0, 4.0)) as Ticks;
         while !self.pulled[SOUND].done && self.pulled[SOUND].end < now + ahead && self.output.as_ref().is_some_and(|o| o.wants()) {
             match self.pull(SOUND) {
@@ -1400,6 +1420,9 @@ impl Engine {
                             self.stop_clock();
                         }
                         return true;
+                    }
+                    if kept && end > now - WARM {
+                        self.given.push_back(sample);
                     }
                 }
                 Pull::End => self.pulled[SOUND].done = true,

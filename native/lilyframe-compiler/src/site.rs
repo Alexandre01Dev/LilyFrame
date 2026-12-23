@@ -5,13 +5,13 @@
 use crate::casing::InvariantCase;
 use crate::compiler::{compile, CompileOptions, CompiledPage, Platform};
 use crate::truetype::TrueType;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
 #[path = "site_checked.rs"]
 mod checked;
-pub(crate) use checked::checking;
+pub use checked::checking;
 
 /// `Path.GetFullPath` on Windows for an absolute path: separators as `\`, `.` and `..` resolved, repeats collapsed.
 pub fn full_path(path: &str) -> String {
@@ -82,6 +82,11 @@ fn has_scheme(s: &str) -> bool {
 
 /// `Uri.UnescapeDataString`: `%XX` sequences decoded as UTF-8; what does not decode is kept.
 pub fn unescape(s: &str) -> String {
+    String::from_utf8(unescaped(s)).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// The bytes a percent-encoded text says.
+fn unescaped(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -94,7 +99,7 @@ pub fn unescape(s: &str) -> String {
             i += 1;
         }
     }
-    String::from_utf8(out.clone()).unwrap_or_else(|_| String::from_utf8_lossy(&out).into_owned())
+    out
 }
 
 // ---- Confinement: the one rule every reader of the site's files and of the folders a host grants follows (the
@@ -283,7 +288,23 @@ pub fn native_within_root(root: &std::path::Path, path: &std::path::Path) -> boo
 /// The part of `within_root` that asks the system, on native paths: no link on `full` leading off the drive's files,
 /// the root resolved, `full` (or its nearest folder that is there, when it is not) resolved below it by component.
 fn resolved_within(root: &std::path::Path, full: &std::path::Path) -> bool {
-    checked::once(root, full, || resolved_within_now(root, full))
+    checked::once(root, full, || beside_another(root, full) || resolved_within_now(root, full))
+}
+
+/// While a page is compiled or drawn, whether `full` is an entry of a folder already found inside `root`: one that is no
+/// link is in that folder, one that is not there is judged by it (`resolved_within_now`'s rule). The folders on the way
+/// are then asked of the system once, not for each of a page's icons (react.dev's: 12 names of a path read and two paths
+/// resolved for each). False: not told, the whole check says.
+fn beside_another(root: &std::path::Path, full: &std::path::Path) -> bool {
+    // (By its name in its folder: a path ending with `/` would be read through the link it names.)
+    let (Some(folder), Some(name)) = (full.parent(), full.file_name()) else { return false };
+    if !checked::remembers() || full == root || !checked::once(root, folder, || resolved_within_now(root, folder)) {
+        return false;
+    }
+    match std::fs::symlink_metadata(folder.join(name)) {
+        Ok(meta) => !meta.file_type().is_symlink(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 fn resolved_within_now(root: &std::path::Path, full: &std::path::Path) -> bool {
@@ -543,12 +564,19 @@ pub fn asks_ahead() -> bool {
 /// before it: Claude's sign-in page read its 38 fonts one at a time, its window white meanwhile. Nothing for a file of
 /// this disk, and without such an authority.
 pub fn resolve_ahead(root: &str, directory: &str, href: &str) {
+    script_ahead(root, directory, href, "");
+}
+
+/// `resolve_ahead` for a script: `mark` goes before its address, the words its page's world asks for a module with
+/// (09-host.js's `asModule`); empty for a classic one. Asked for otherwise than it is taken, a module was fetched twice, once
+/// as a classic script, with the user's cookies for another site.
+pub fn script_ahead(root: &str, directory: &str, href: &str, mark: &str) {
     let Some(ahead) = SCHEME_AHEAD.get() else { return };
     if is_data(href) || file_url_path(href).is_some() {
         return;
     }
     if let Some(Resolved::Address(address)) = resolve_to(root, directory, href) {
-        ahead(address.trim());
+        ahead(&format!("{mark}{}", address.trim()));
     }
 }
 
@@ -618,16 +646,144 @@ fn scheme_picture(address: &str) -> Option<String> {
         PictureAnswer::Known(file) => file.map(|f| answered(&f)),
         PictureAnswer::Coming => {
             LAST_COMING.with(|l| l.set(true));
-            COMING.with(|c| {
-                if let Some(list) = c.borrow_mut().as_mut()
-                    && list.last().is_none_or(|last| last != address)
-                {
-                    list.push(address.to_string());
-                }
-            });
+            note_coming(address);
             None
         }
     }
+}
+
+/// The fonts a page was built without that are to come (`font_there`), and since when the first was awaited.
+static LATE_FONTS: Mutex<(Vec<String>, Option<std::time::Instant>)> = Mutex::new((Vec::new(), None));
+/// Whether texts are shown in another font while theirs is to come (`show_late_texts`).
+static LATE_TEXTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How long a page being opened still waits for its fonts, all together, in microseconds: those kept from a visit before
+/// are there in less, and its first picture has its texts.
+/// What a step of a page's opening done is said to: a host that traces its start (`lilyframe_host::trace::set_mark`).
+static MARK: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+pub fn set_mark(says: fn(&str)) {
+    let _ = MARK.set(says);
+}
+
+pub(crate) fn mark(step: impl FnOnce() -> String) {
+    if let Some(says) = MARK.get() {
+        says(&step());
+    }
+}
+
+/// How long the page being opened has waited for its fonts, in microseconds.
+pub(crate) fn fonts_waited() -> u32 {
+    PATIENCE - FONT_PATIENCE.load(std::sync::atomic::Ordering::Relaxed).min(PATIENCE)
+}
+
+static FONT_PATIENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const PATIENCE: u32 = 40_000;
+
+thread_local! {
+    /// Of the fonts asked on this thread since `with_lateness` began: whether one is to come, and whether the texts set in
+    /// it are not to be seen meanwhile.
+    static LATENESS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+}
+
+/// Runs `ask`, and says whether a font it asked for is to come, and hides its texts meanwhile.
+pub(crate) fn with_lateness<T>(ask: impl FnOnce() -> T) -> (T, bool, bool) {
+    let before = LATENESS.replace((false, false));
+    let out = ask();
+    let (late, hides) = LATENESS.get();
+    LATENESS.set((before.0 | late, before.1 | hides));
+    (out, late, hides)
+}
+
+/// Whether a font asked since `with_lateness` began is to come: what comes after it in a list is not to be taken for it.
+pub(crate) fn font_is_late() -> bool {
+    LATENESS.get().0
+}
+
+/// A page is opened: its fonts are waited for a little (`FONT_PATIENCE`).
+pub(crate) fn wait_for_fonts_a_little() {
+    FONT_PATIENCE.store(PATIENCE, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a font's source is there (or is not waited for by this thread's build); None for one that is not, the next of
+/// its rule to be looked at. One to come is false: noted for the elements that ask for it to be built again
+/// (`take_coming`), as a browser lays out a page before its fonts. Before, the first picture waited for the last of them:
+/// apple.com's eight, two thirds of the time its page took to open.
+pub(crate) fn font_there(root: &str, directory: &str, address: &str, hides: bool) -> Option<bool> {
+    if COMING.with(|c| c.borrow().is_none()) || is_data(address) {
+        return Some(true);
+    }
+    if let Some(name) = address.strip_prefix("local(").and_then(|n| n.strip_suffix(')')) {
+        return local_face(name).map(|_| true);
+    }
+    let (Some(pictures), Some(Resolved::Address(address))) = (SCHEME_PICTURES.get(), resolve_to(root, directory, address)) else { return Some(true) };
+    let address = address.trim();
+    loop {
+        match pictures(address) {
+            PictureAnswer::Known(file) => return file.map(|_| true),
+            PictureAnswer::Coming => {}
+        }
+        const LOOK: u32 = 1000;
+        let left = FONT_PATIENCE.load(std::sync::atomic::Ordering::Relaxed);
+        if left < LOOK {
+            break;
+        }
+        let looked = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_micros(LOOK.into()));
+        let took = (looked.elapsed().as_micros() as u32).min(left);
+        let _ = FONT_PATIENCE.fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |l| Some(l.saturating_sub(took)));
+    }
+    note_coming(address);
+    {
+        let mut late = LATE_FONTS.lock().unwrap_or_else(|e| e.into_inner());
+        if !late.0.iter().any(|a| a == address) {
+            late.0.push(address.to_string());
+        }
+        late.1.get_or_insert_with(std::time::Instant::now);
+    }
+    LATENESS.set((true, LATENESS.get().1 | (hides && !LATE_TEXTS.load(std::sync::atomic::Ordering::Relaxed))));
+    Some(false)
+}
+
+/// The address of a style sheet a script added, asked for and still to come: the page goes on without it meanwhile
+/// (`CompiledPage::sheet_come`), as a browser's does. None for one that is there. (Before, the page stood still, its
+/// timers and its input with it, until the sheet's server had answered.)
+pub(crate) fn sheet_coming(site: Option<&(String, String)>, href: &str) -> Option<String> {
+    let (root, directory) = site?;
+    let pictures = SCHEME_PICTURES.get()?;
+    let Some(Resolved::Address(address)) = resolve_to(root, directory, href) else { return None };
+    let address = address.trim();
+    (pictures(address) == PictureAnswer::Coming).then(|| address.to_string())
+}
+
+/// Notes an address the element being built is to be built again for (`take_coming`).
+fn note_coming(address: &str) {
+    COMING.with(|c| {
+        if let Some(list) = c.borrow_mut().as_mut()
+            && list.last().is_none_or(|last| last != address)
+        {
+            list.push(address.to_string());
+        }
+    });
+}
+
+/// The fonts the page is shown without, and since when; None when it has them all.
+pub fn late_fonts() -> Option<(Vec<String>, std::time::Instant)> {
+    let late = LATE_FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    late.1.filter(|_| !late.0.is_empty()).map(|since| (late.0.clone(), since))
+}
+
+/// The late fonts `come` holds of are no longer (the elements set in them are about to be built again).
+pub fn fonts_came(come: &dyn Fn(&str) -> bool) {
+    let mut late = LATE_FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    late.0.retain(|a| !come(a));
+    if late.0.is_empty() {
+        late.1 = None;
+    }
+}
+
+/// Shows from now on the texts whose font is late, in the next of their list. False when they were already.
+pub fn show_late_texts() -> bool {
+    !LATE_TEXTS.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The file an address of an application's own scheme names, as `full_path` (its authority's answer: it may be outside
@@ -716,6 +872,31 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     }
 }
 
+/// What an iframe's `src` names in the site: its file, or its address when the web's answer is kept at another site's place
+/// (its server sent the request on there). That page is the other site's, and its host loads it from its address as it does
+/// one written so (taken for a file of the page's, it was outside its site and the iframe stayed empty).
+pub fn frame_page(root: &str, directory: &str, href: &str) -> (Option<String>, Option<String>) {
+    let there = |path: &String| crate::held::is_file(path);
+    let web = |a: &str| ["http:", "https:"].iter().any(|s| a.get(..s.len()).is_some_and(|start| start.eq_ignore_ascii_case(s)));
+    let origin = |a: &str| a.split('/').take(3).collect::<Vec<_>>().join("/");
+    match resolve_to(root, directory, href) {
+        // (A page from the web: its iframe's document is asked for as one, by its address as written, by who shows it. Asked
+        // here for its file, it was fetched twice, the first time as a file of the page around it, the second at the name
+        // that file had been given, `/embed~5f3a…?v=1`; and an address answered 404 showed nothing.)
+        Some(Resolved::Address(address)) if asks_ahead() && web(&address) => {
+            let fragment = href.trim().find('#').map_or("", |i| &href.trim()[i..]);
+            let whole = if address.contains('#') { address } else { format!("{address}{fragment}") };
+            (None, Some(whole))
+        }
+        Some(Resolved::Address(address)) => match scheme_file(&address).filter(there) {
+            Some(file) if web(&address) && scheme_site_address(&full_path(&file)).map(|at| origin(&at)) != Some(origin(&address)) => (None, Some(address)),
+            file => (file, None),
+        },
+        Some(Resolved::File(file)) => (Some(file).filter(there), None),
+        None => (None, None),
+    }
+}
+
 /// What `href` names for `resolve`: an address its authority answers, or a file of the site.
 enum Resolved {
     Address(String),
@@ -782,11 +963,11 @@ pub fn file_url_path(address: &str) -> Option<String> {
 
 /// The font file an `@font-face` source names in the site (a path from its root or the page's folder, or a `file:`
 /// URL into it), as the host reads it (`woff::font_file`: a WOFF 1.0 decoded to its sfnt in the cache); a data: URL's
-/// font, written in that cache (`woff::font_bytes`); None for a source outside the site, missing, or that the host cannot
+/// font, written in that cache (`woff::font_in`); None for a source outside the site, missing, or that the host cannot
 /// read.
 pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String> {
     if is_data(address) {
-        return data_font(address);
+        return data_font(root, address);
     }
     if let Some(name) = address.strip_prefix("local(").and_then(|n| n.strip_suffix(')')) {
         return local_face(name);
@@ -798,10 +979,10 @@ pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String>
     // Opened in the platform's form: on macOS `\Users\…\codicon.ttf` names no file, `/Users/…/codicon.ttf` does (the
     // face's file is then that path, as the engine and the host open it).
     let file = os_path(&file);
-    if !std::path::Path::new(&*file).is_file() {
+    if !crate::held::is_file(&file) {
         return None;
     }
-    crate::woff::font_file(&file)
+    crate::woff::font_file(root, &file)
 }
 
 /// The file of a face of the machine by its full or its PostScript name ("Arial Bold", "Arial-BoldMT", "Roboto-Regular"),
@@ -818,16 +999,23 @@ fn local_face(name: &str) -> Option<String> {
 
 /// Whether an address is a data: URL.
 fn is_data(address: &str) -> bool {
-    address.trim_start().get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+    is_data_url(address.trim_start())
 }
 
-/// The font a data: URL holds, as a file (`woff::font_bytes`), decoded once an address (kept by its length and hash: an
-/// address is the whole font).
-fn data_font(address: &str) -> Option<String> {
-    type Seen = std::collections::HashMap<(usize, u64), Option<String>>;
+/// The same with nothing before it. (A name may be of any script: its fifth byte may be inside a character.)
+fn is_data_url(address: &str) -> bool {
+    address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+}
+
+/// The font a data: URL of the page at `root` holds, as a file (`woff::font_in`), decoded once an address (kept by its
+/// length and hash: an address is the whole font) and a place.
+fn data_font(root: &str, address: &str) -> Option<String> {
+    type Seen = std::collections::HashMap<(crate::keep::Place, crate::keep::AddressId), Option<String>>;
     static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
     let address = address.trim();
-    let id = (address.len(), crate::woff::fnv1a(address.as_bytes()));
+    let address_id = crate::keep::address_id(address);
+    let place = crate::keep::font_place(root, crate::keep::font_said(address_id))?;
+    let id = (place.clone(), address_id);
     let seen = SEEN.get_or_init(Default::default);
     let known = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
     if let Some(file) = known
@@ -835,7 +1023,7 @@ fn data_font(address: &str) -> Option<String> {
     {
         return file;
     }
-    let file = read_image(address).and_then(|bytes| crate::woff::font_bytes(&bytes));
+    let file = read_image(address).and_then(|bytes| crate::woff::font_in(&bytes, &place));
     seen.lock().unwrap_or_else(|e| e.into_inner()).insert(id, file.clone());
     file
 }
@@ -847,7 +1035,7 @@ fn data_font(address: &str) -> Option<String> {
 pub fn image_address(root: &str, directory: &str, src: &str) -> Option<String> {
     LAST_COMING.with(|l| l.set(false));
     let mut address = src.trim().to_string();
-    if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
+    if is_data_url(&address) {
         return Some(address);
     }
     if let Some(path) = file_url_path(&address) {
@@ -978,7 +1166,7 @@ pub fn rebase_urls(css: &str, sheet_directory: &str, root: &str) -> String {
 
 /// A style sheet with each address of its `url()`s and `@import`s replaced by what `rebase` makes of it.
 fn rewrite_urls(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
-    rewrite_imports(&rewrite_url_functions(css, rebase), rebase)
+    rewrite_imports(rewrite_url_functions(css, rebase), rebase)
 }
 
 /// The index of the first character from `j` that is not white space.
@@ -989,27 +1177,38 @@ fn skip_css_white(css: &str, mut j: usize) -> usize {
     j
 }
 
+/// The `data:` addresses of a text's `url()`s, as they are written.
+pub fn data_addresses(css: &str) -> Vec<String> {
+    let found = std::cell::RefCell::new(Vec::new());
+    rewrite_url_functions(css, &|address: &str| {
+        if is_data(address) {
+            found.borrow_mut().push(address.to_string());
+        }
+        String::new()
+    });
+    found.into_inner()
+}
+
 /// `url\(\s*(['"]?)([^'")]*)\1\s*\)`: each address rebased.
 fn rewrite_url_functions(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
     let b = css.as_bytes();
     let mut out = String::with_capacity(css.len());
     let mut copied = 0;
-    let mut i = 0;
-    while i + 4 <= b.len() {
-        if !b[i..i + 4].eq_ignore_ascii_case(b"url(") {
-            i += 1;
+    let mut from = 0;
+    // (From one `(` to the next: a sheet has few, the search for one byte passes over the rest quickly.)
+    while let Some(at) = css[from..].find('(').map(|p| p + from) {
+        let i = at.wrapping_sub(3);
+        from = at + 1;
+        if at < copied + 3 || !b[i..at].eq_ignore_ascii_case(b"url") {
             continue;
         }
-        let start = skip_css_white(css, i + 4);
+        let start = skip_css_white(css, at + 1);
         let found = url_argument(css, start, Some(b'\'')).or_else(|| url_argument(css, start, Some(b'"'))).or_else(|| url_argument(css, start, None));
-        match found {
-            Some((address, end, q)) => {
-                out.push_str(&css[copied..i]);
-                out.push_str(&format!("url({q}{}{q})", rebase(&address)));
-                copied = end;
-                i = end;
-            }
-            None => i += 1,
+        if let Some((address, end, q)) = found {
+            out.push_str(&css[copied..i]);
+            out.push_str(&format!("url({q}{}{q})", rebase(&address)));
+            copied = end;
+            from = end;
         }
     }
     out.push_str(&css[copied..]);
@@ -1054,24 +1253,25 @@ fn url_argument(css: &str, start: usize, quote: Option<u8>) -> Option<(String, u
 }
 
 /// `@import\s+(['"])([^'"]+)\1`: each address rebased.
-fn rewrite_imports(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
+fn rewrite_imports(sheet: String, rebase: &dyn Fn(&str) -> String) -> String {
+    let css = sheet.as_str();
     let b = css.as_bytes();
-    let mut out = String::with_capacity(css.len());
+    let mut out = String::new();
     let mut copied = 0;
-    let mut i = 0;
-    while i + 7 <= b.len() {
-        if !b[i..i + 7].eq_ignore_ascii_case(b"@import") {
-            i += 1;
+    let mut next = 0;
+    while let Some(i) = css[next..].find('@').map(|p| p + next) {
+        next = i + 1;
+        if !b[next..].get(..6).is_some_and(|name| name.eq_ignore_ascii_case(b"import")) {
             continue;
         }
-        let Some((q, from, k)) = import_address(css, i + 7) else {
-            i += 1;
-            continue;
-        };
+        let Some((q, from, k)) = import_address(css, i + 7) else { continue };
         out.push_str(&css[copied..i]);
         out.push_str(&format!("@import {}{}{}", q as char, rebase(&css[from..k]), q as char));
         copied = k + 1;
-        i = k + 1;
+        next = copied;
+    }
+    if copied == 0 {
+        return sheet;
     }
     out.push_str(&css[copied..]);
     out
@@ -1139,21 +1339,21 @@ fn base64(text: &str) -> Option<Vec<u8>> {
 
 /// A data: URL's bytes (base64, or percent-encoded text), or a file's.
 pub fn read_image(address: &str) -> Option<Vec<u8>> {
-    if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
+    if is_data_url(address) {
         let comma = address.find(',')?;
         let header = &address[5..comma];
         let data = &address[comma + 1..];
         return if header.to_ascii_lowercase().ends_with(";base64") {
             base64(&unescape(data).replace([' ', '\n', '\r'], ""))
         } else {
-            Some(unescape(data).into_bytes())
+            Some(unescaped(data))
         };
     }
     // 32 MB at most, and no more than that read (M3 of site-images' audit: the whole file was read before its length
     // was looked at; one larger than memory ended the process).
     use std::io::Read;
-    let file = std::fs::File::open(&*os_path(address)).ok()?;
-    if file.metadata().ok()?.len() > MAX_IMAGE_BYTES {
+    let file = crate::held::open(address).ok()?;
+    if file.length().ok()? > MAX_IMAGE_BYTES {
         return None;
     }
     let mut bytes = Vec::new();
@@ -1167,14 +1367,14 @@ pub const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 /// The first `count` bytes of an image and its whole length: enough to read its header without reading the file (a
 /// data: URL is its bytes already: all of them). None for a file that is not there or past `MAX_IMAGE_BYTES`.
 pub fn read_image_head(address: &str, count: usize) -> Option<(Vec<u8>, u64)> {
-    if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
+    if is_data_url(address) {
         let bytes = read_image(address)?;
         let length = bytes.len() as u64;
         return Some((bytes, length));
     }
     use std::io::Read;
-    let file = std::fs::File::open(&*os_path(address)).ok()?;
-    let length = file.metadata().ok()?.len();
+    let file = crate::held::open(address).ok()?;
+    let length = file.length().ok()?;
     if length > MAX_IMAGE_BYTES {
         return None;
     }
@@ -1187,14 +1387,14 @@ pub fn read_image_head(address: &str, count: usize) -> Option<(Vec<u8>, u64)> {
 /// not give.
 pub fn read_image_part(address: &str, at: u64, count: usize) -> Option<Vec<u8>> {
     let count = count.min(MAX_IMAGE_BYTES as usize);
-    if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
+    if is_data_url(address) {
         let bytes = read_image(address)?;
         let from = usize::try_from(at).ok().filter(|&f| f <= bytes.len())?;
         return Some(bytes[from..bytes.len().min(from.saturating_add(count))].to_vec());
     }
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(&*os_path(address)).ok()?;
-    if file.metadata().ok()?.len() > MAX_IMAGE_BYTES {
+    let mut file = crate::held::open(address).ok()?;
+    if file.length().ok()? > MAX_IMAGE_BYTES {
         return None;
     }
     file.seek(SeekFrom::Start(at)).ok()?;
@@ -1206,8 +1406,31 @@ pub fn read_image_part(address: &str, at: u64, count: usize) -> Option<Vec<u8>> 
 /// An image's natural size: a PNG's, GIF's, JPEG's, WebP's, AVIF's or SVG's.
 ///
 /// Read from the file's first bytes, the whole of it only when they do not tell (a JPEG with a long profile before its
-/// frame, an SVG with a long comment before its root): a page asks each of its pictures' sizes, some of megabytes.
+/// frame, an SVG with a long comment before its root): a page asks each of its pictures' sizes, some of megabytes. A
+/// file's is kept while the file is the same (its length and its date): a page changed by its scripts asks its pictures'
+/// again each time, and opening the files took a tenth of what lemonde.fr's changes did.
 pub fn image_size(address: &str) -> Option<(f64, f64)> {
+    type Stamp = (u64, std::time::SystemTime);
+    static SIZES: Mutex<BTreeMap<String, (Stamp, Option<(f64, f64)>)>> = Mutex::new(BTreeMap::new());
+    if is_data_url(address) {
+        return image_size_read(address);
+    }
+    let (length, modified) = crate::held::stamp(address)?;
+    let Some(modified) = modified else { return image_size_read(address) };
+    let stamp = (length, modified);
+    if let Some((_, size)) = SIZES.lock().unwrap_or_else(|e| e.into_inner()).get(address).filter(|(was, _)| *was == stamp) {
+        return *size;
+    }
+    let size = image_size_read(address);
+    let mut sizes = SIZES.lock().unwrap_or_else(|e| e.into_inner());
+    if sizes.len() >= 4096 {
+        sizes.clear();
+    }
+    sizes.insert(address.to_string(), (stamp, size));
+    size
+}
+
+fn image_size_read(address: &str) -> Option<(f64, f64)> {
     const HEAD: usize = 32 * 1024;
     let (head, length) = read_image_head(address, HEAD)?;
     let size = image_size_of(&head);
@@ -1224,8 +1447,77 @@ fn image_size_of(data: &[u8]) -> Option<(f64, f64)> {
     let head = head.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_string();
     let lower = head.lower_invariant();
     let svg = lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg"));
-    if svg { svg_size(&String::from_utf8_lossy(data)) } else { raster_size(data) }
+    if svg || is_svg(data) {
+        return svg_size(&String::from_utf8_lossy(data));
+    }
+    raster_size(data).map(|(w, h)| if (5..=8).contains(&crate::exif::orientation(data)) { (h, w) } else { (w, h) })
 }
+
+/// Whether an image's bytes (its beginning) are an SVG's: markup whose first element is an svg.
+fn is_svg(data: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(&data[..data.len().min(32 * 1024)]);
+    let mut rest = text.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']);
+    loop {
+        // A comment, the XML declaration, a processing instruction, a document type (its internal subset with it).
+        let end = if rest.starts_with("<!--") {
+            rest.find("-->").map(|e| e + 3)
+        } else if rest.starts_with("<?") {
+            rest.find("?>").map(|e| e + 2)
+        } else if rest.starts_with("<!") {
+            let close = rest.find('>');
+            match rest.find('[') {
+                Some(open) if close.is_some_and(|c| open < c) => rest.find("]>").map(|e| e + 2),
+                _ => close.map(|c| c + 1),
+            }
+        } else {
+            let name = rest.strip_prefix('<').unwrap_or("").split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("");
+            return name.eq_ignore_ascii_case("svg") || name.ends_with(":svg");
+        };
+        let Some(end) = end else { return false };
+        rest = rest[end..].trim_start();
+    }
+}
+
+/// What an image is whose natural size is not known (`image_size`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsized {
+    /// Not there, empty, or not an image: a browser shows it broken.
+    Broken,
+    /// An SVG that gives no size (CSS Images 3 §5.1): it takes the default object size.
+    Svg,
+    /// An image whose header is not read here, or one that is not a file of this machine.
+    Unread,
+}
+
+/// What the image at an address is when `image_size` does not tell its size.
+pub fn unsized_image(address: &str) -> Unsized {
+    let data = is_data_url(address);
+    // (A drive's letter is no scheme.)
+    if !data && address.find(':').is_some_and(|c| c > 1) && has_scheme(address) {
+        return Unsized::Unread;
+    }
+    let Some((head, _)) = read_image_head(address, 32 * 1024) else { return Unsized::Broken };
+    if is_svg(&head) {
+        return Unsized::Svg;
+    }
+    let known = head.starts_with(b"\x89PNG")
+        || head.starts_with(b"GIF8")
+        || head.starts_with(&[0xFF, 0xD8])
+        || head.starts_with(b"RIFF")
+        || head.starts_with(b"BM")
+        || head.starts_with(&[0, 0, 1, 0])
+        || head.starts_with(&[0, 0, 2, 0])
+        || crate::avif::named(&head);
+    if known { Unsized::Unread } else { Unsized::Broken }
+}
+
+/// The EXIF orientation of the image at an address (`exif::orientation`); of 5 to 8, `image_size` swapped its sides.
+pub fn image_orientation(address: &str) -> u8 {
+    read_image_head(address, 32 * 1024).map_or(1, |(head, _)| crate::exif::orientation(&head))
+}
+
+/// The end of the address of a picture drawn as its file has it, its orientation left out (`image-orientation: none`).
+pub const AS_IN_FILE: &str = "|unturned";
 
 fn be32(d: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]])
@@ -1282,6 +1574,24 @@ fn raster_size(d: &[u8]) -> Option<(f64, f64)> {
             )),
             _ => None,
         };
+    }
+    if d.len() >= 26 && &d[0..2] == b"BM" {
+        // (Windows' header: a negative height is an image from its top down. OS/2's: two 16-bit numbers.)
+        return Some(if le32(d, 14) == 12 {
+            (le16(d, 18) as f64, le16(d, 20) as f64)
+        } else {
+            (le32(d, 18) as i32 as f64, (le32(d, 22) as i32).unsigned_abs() as f64)
+        })
+        .filter(|&(w, h)| w > 0.0 && h > 0.0);
+    }
+    if d.len() >= 22 && (d.starts_with(&[0, 0, 1, 0]) || d.starts_with(&[0, 0, 2, 0])) {
+        // An icon: its largest picture (0 is 256).
+        let count = le16(d, 4) as usize;
+        let side = |v: u8| if v == 0 { 256.0 } else { f64::from(v) };
+        return (0..count)
+            .map_while(|i| d.get(6 + 16 * i..8 + 16 * i))
+            .map(|e| (side(e[0]), side(e[1])))
+            .max_by(|a, b| (a.0 * a.1).total_cmp(&(b.0 * b.1)));
     }
     if crate::avif::named(d) {
         return crate::avif::size(d).filter(|&(w, h)| w > 0 && h > 0).map(|(w, h)| (f64::from(w), f64::from(h)));
@@ -1342,23 +1652,68 @@ fn view_box_ratio(view_box: &str) -> Option<f64> {
     (v.len() == 4 && v[2] > 0.0 && v[3] > 0.0).then(|| v[2] / v[3])
 }
 
-fn svg_size(svg: &str) -> Option<(f64, f64)> {
+/// The natural sides and the natural ratio an SVG gives, each where it does.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SvgSides {
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    /// Its sides', or its view box's.
+    pub ratio: Option<f64>,
+    /// `preserveAspectRatio="none"`: a picture of it that does not say both its sides has the default object size and no
+    /// ratio (Chromium 152, WPT CSS2 `replaced-elements-all-auto`); an object that shows it keeps what it says.
+    pub stretched: bool,
+}
+
+/// The natural sides of the SVG at an address (an object's or an embed's document); None for another kind of file.
+pub fn svg_sides(address: &str) -> Option<SvgSides> {
+    let (head, length) = read_image_head(address, 32 * 1024)?;
+    if !is_svg(&head) {
+        return None;
+    }
+    let data = if length > head.len() as u64 && svg_root_attributes(&String::from_utf8_lossy(&head)).is_none() { read_image(address)? } else { head };
+    sides_of(&String::from_utf8_lossy(&data))
+}
+
+/// What an SVG's root says of its size: its width and height when they are lengths (a percentage is none), and its view
+/// box's ratio (Blink's SVGSVGElement, `IntrinsicSizingInfo`).
+fn sides_of(svg: &str) -> Option<SvgSides> {
     // <svg\b([^>]*)>, ignoring case.
     let attributes = svg_root_attributes(svg)?;
     let length = |name: &str| -> Option<f64> {
         let v = svg_attribute(attributes, name)?.trim();
-        let v = v.strip_suffix("px").map(str::trim_end).unwrap_or(v);
-        if v.is_empty() || !v.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+        let end = v.bytes().take_while(|&c| c.is_ascii_digit() || c == b'.').count();
+        if end == 0 {
             return None;
         }
-        crate::number::parse_double(v)
+        // (Its fonts are its own document's: em and rem are the initial 16 px.)
+        let unit = match v[end..].trim().to_ascii_lowercase().as_str() {
+            "" | "px" => 1.0,
+            "pt" => 96.0 / 72.0,
+            "pc" | "em" | "rem" => 16.0,
+            "in" => 96.0,
+            "cm" => 96.0 / 2.54,
+            "mm" => 96.0 / 25.4,
+            "q" => 96.0 / 101.6,
+            _ => return None,
+        };
+        crate::number::parse_double(&v[..end]).map(|n| n * unit)
     };
+    let stretched = svg_attribute(attributes, "preserveAspectRatio").is_some_and(|p| p.trim().starts_with("none"));
     let (width, height) = (length("width"), length("height"));
-    let ratio = svg_attribute(attributes, "viewBox").and_then(view_box_ratio);
+    let ratio = match (width, height) {
+        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+        _ => svg_attribute(attributes, "viewBox").and_then(view_box_ratio),
+    };
+    Some(SvgSides { width, height, ratio, stretched })
+}
+
+/// An SVG image's natural size; None for one that gives neither both its sides nor a ratio (`Unsized::Svg`).
+fn svg_size(svg: &str) -> Option<(f64, f64)> {
+    let SvgSides { width, height, ratio, stretched } = sides_of(svg)?;
     if let (Some(w), Some(h)) = (width, height) {
         return Some((w, h));
     }
-    let r = ratio?;
+    let r = ratio.filter(|_| !stretched)?;
     if let Some(w) = width {
         return Some((w, w / r));
     }
@@ -1392,9 +1747,17 @@ pub struct FaceFile {
 }
 
 impl FaceFile {
-    /// The file: None for a font no source gives. (Not under the table's lock: the web's may be waited for.)
+    /// The file: None for a font no source gives, or whose is to come (asked again then: `font_there`). (Not under the
+    /// table's lock: the web's may be waited for.)
     fn get(&self) -> Option<&String> {
-        self.found.get_or_init(|| (self.find)()).as_ref()
+        if let Some(found) = self.found.get() {
+            return found.as_ref();
+        }
+        let (file, late, _) = with_lateness(|| (self.find)());
+        if file.is_none() && late {
+            return None;
+        }
+        self.found.get_or_init(|| file).as_ref()
     }
 }
 
@@ -1485,7 +1848,15 @@ pub struct FaceSegment {
 impl FaceSegment {
     /// The segment's font, read once.
     pub fn font(&self) -> Option<&std::sync::Arc<TrueType>> {
-        self.font.get_or_init(|| site_face_font(&self.face)).as_ref()
+        if let Some(font) = self.font.get() {
+            return font.as_ref();
+        }
+        // (One to come is looked for again.)
+        let (font, late, _) = with_lateness(|| site_face_font(&self.face));
+        if font.is_none() && late {
+            return None;
+        }
+        self.font.get_or_init(|| font).as_ref()
     }
 }
 
@@ -1524,6 +1895,11 @@ pub fn site_faces() -> Vec<String> {
     site_face_table().lock().unwrap().keys().cloned().collect()
 }
 
+/// Whether a site has faces of its own.
+pub fn has_site_faces() -> bool {
+    !site_face_table().lock().unwrap().is_empty()
+}
+
 /// The file of a site's own face.
 pub fn site_face_file(face: &str) -> Option<String> {
     site_face_entry(face)?.get().cloned()
@@ -1558,11 +1934,16 @@ pub fn web_page() {
     WEB_PAGE.store(true, std::sync::atomic::Ordering::Release);
 }
 
+/// Whether it does (`web_page`).
+pub fn is_web_page() -> bool {
+    WEB_PAGE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Whether Windows' faces that macOS lacks are stood in for: not for a page of the web, nor with
 /// `LILYFRAME_STAND_IN_FONTS=0` (a copy of one, packaged as an application).
 fn stand_ins_wanted() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
-    !WEB_PAGE.load(std::sync::atomic::Ordering::Acquire)
+    !is_web_page()
         && !*OFF.get_or_init(|| std::env::var("LILYFRAME_STAND_IN_FONTS").is_ok_and(|v| v == "0"))
 }
 
@@ -1574,12 +1955,12 @@ fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
 }
 
 /// A face's font, with the line metrics of the font it stands in for (`fallback::stand_in_lines`).
-fn face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
+pub(crate) fn face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
     let file = face_file(face)?;
-    let Some((ascent, descent, gap)) = crate::fallback::stand_in_lines(face) else { return loaded_font(&file) };
+    let Some((ascent, descent, gap, em)) = crate::fallback::stand_in_lines(face) else { return loaded_font(&file) };
     static STAND_INS: OnceLock<Mutex<HashMap<String, Option<std::sync::Arc<TrueType>>>>> = OnceLock::new();
     let mut fonts = STAND_INS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    fonts.entry(file).or_insert_with_key(|file| TrueType::load(file).map(|f| std::sync::Arc::new(f.with_lines(ascent, descent, gap)))).clone()
+    fonts.entry(file).or_insert_with_key(|file| TrueType::load(file).map(|f| std::sync::Arc::new(f.with_lines(ascent, descent, gap, em)))).clone()
 }
 
 /// The width of `0` and the normal line height of a face at a size.
@@ -1589,10 +1970,50 @@ pub fn font_metrics(face: &str, size: f64) -> Option<(f64, f64)> {
     Some((font.advance('0' as u32, size).unwrap_or(size / 2.0), ascent + descent + gap))
 }
 
+/// The ascent and the descent (positive) of a face at a size, as its lines have them.
+pub fn content_area(face: &str, size: f64) -> Option<(f64, f64)> {
+    let (ascent, descent, _) = face_font(face)?.line_metrics(size);
+    Some((ascent, descent))
+}
+
+/// How far the outlines of a text in a face at a size are from its start, on the left and on the right (None: not known).
+pub fn ink(face: &str, text: &str, size: f64) -> Option<(f64, f64)> {
+    face_font(face)?.ink(&face_file(face)?, text, size)
+}
+
 /// The x-height of a face, in ems: None for a face the host does not have or whose file does not say it.
 pub fn x_height(face: &str) -> Option<f64> {
     let font = face_font(face)?;
     (font.x_height > 0).then(|| f64::from(font.x_height) / f64::from(font.units_per_em))
+}
+
+/// The height of a face's capitals, in ems: its ascent where its file does not say it (CSS Values 4 §6.1.1). None for a
+/// face the host does not have.
+pub fn cap_height(face: &str) -> Option<f64> {
+    let font = face_font(face)?;
+    let em = f64::from(font.units_per_em);
+    Some(if font.cap_height > 0 { f64::from(font.cap_height) / em } else { font.line_metrics(em).0 / em })
+}
+
+/// The advance of 水 (U+6C34) in a face, in ems (the `ic` unit, CSS Values 4 §6.1.1); None for a face without the
+/// glyph, whose `ic` is an em.
+pub fn water_advance(face: &str) -> Option<f64> {
+    let font = face_font(face)?;
+    let em = f64::from(font.units_per_em);
+    font.has('水' as u32).then(|| font.advance('水' as u32, em)).flatten().map(|advance| advance / em)
+}
+
+/// A face's ascent and descent at a size, and how much of its em is above the baseline.
+pub fn em_box(face: &str, size: f64) -> Option<(f64, f64, f64)> {
+    let font = face_font(face)?;
+    let (ascent, descent, _) = font.line_metrics(size);
+    Some((ascent, descent, font.em_ascent(size)))
+}
+
+/// On a vertical line, how far a character of a face that stands upright takes it on at a size, and how far down its baseline
+/// is there.
+pub fn upright(face: &str, size: f64) -> Option<(f64, f64)> {
+    Some(face_font(face)?.upright(size))
 }
 
 /// A menu caption's intrinsic block size excludes the font's external leading.
@@ -1662,7 +2083,7 @@ pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
     // By code point: an emoji, a Han character of plane 2 or a mathematical italic letter is one glyph, and a glyph
     // code point (U+100000 + n, a MathML glyph variant) names its glyph.
     for c in text.chars() {
-        width += font.advance(c as u32, size).unwrap_or(0.0);
+        width += font.advance(c as u32, size).or_else(|| font.box_advance(c as u32, size)).unwrap_or(0.0);
     }
     if units.len() > 1 {
         let kerning: HashMap<(u32, u32), f64> = font.kerning_pairs(&units, size).into_iter().map(|(l, r, a)| ((l, r), a)).collect();
@@ -1677,12 +2098,12 @@ pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
 /// English record, else the Macintosh one) in lower case, a closing " regular" dropped, with its index in the file (what
 /// "path#index" names: msgothic.ttc holds MS Gothic, MS UI Gothic and MS PGothic). Empty for a file that is not one.
 pub fn collection_faces(path: &str) -> Vec<(String, usize)> {
-    sfnt_faces(path).into_iter().filter_map(|(name, index)| Some((name, index?))).collect()
+    sfnt_faces(path).into_iter().filter_map(|(name, index, _)| Some((name, index?))).collect()
 }
 
 /// The full name of the face whose table directory starts at `start` in a font file of `length` bytes (`read` gives
 /// its bytes); None for another format, no name table, or one past the file.
-fn sfnt_face_name(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>, start: u64, length: u64) -> Option<String> {
+fn sfnt_face_name(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>, start: u64, length: u64) -> Option<(String, Vec<String>)> {
     let be32 = |b: &[u8], i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
     let be16 = |b: &[u8], i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as usize;
     let head = read(start, 12)?;
@@ -1701,14 +2122,18 @@ fn sfnt_face_name(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>, start: u6
         if size < 6 || offset + size as u64 > length {
             return None;
         }
-        return full_name(&read(offset, size)?);
+        let table = read(offset, size)?;
+        let (name, windows) = full_name(&table)?;
+        let mut others = if cfg!(target_os = "macos") { local_names(&table, &name) } else { Vec::new() };
+        others.extend(windows.filter(|windows| *windows != name));
+        return Some((name, others));
     }
     None
 }
 
 /// The faces of a font file, each named as [`collection_faces`] names them: a collection's with their index in it, a
 /// single TrueType or OpenType face's with None. Empty for a file that is neither.
-fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>)> {
+fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>, Vec<String>)> {
     use std::io::{Read, Seek, SeekFrom};
     let mut faces = Vec::new();
     let Ok(mut file) = std::fs::File::open(&*os_path(path)) else { return faces };
@@ -1730,19 +2155,20 @@ fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>)> {
         vec![(0, None)]
     };
     for (start, index) in starts {
-        if let Some(name) = sfnt_face_name(&mut read, start, length) {
-            faces.push((name, index));
+        if let Some((name, others)) = sfnt_face_name(&mut read, start, length) {
+            faces.push((name, index, others));
         }
     }
     faces
 }
 
 /// A name table's full name (name 4) as a face's name: the Windows English record, else the Macintosh one; lower case,
-/// a closing " regular" dropped; None when empty or hidden (a leading dot).
-fn full_name(table: &[u8]) -> Option<String> {
+/// a closing " regular" dropped; None when empty or hidden (a leading dot). And the Windows record's when it is not the one.
+fn full_name(table: &[u8]) -> Option<(String, Option<String>)> {
     let be16 = |i: usize| u16::from_be_bytes([table[i], table[i + 1]]) as usize;
     let (count, storage) = (be16(2), be16(4));
     let mut macintosh: Option<String> = None;
+    let (mut full, mut postscript): (Option<String>, Option<String>) = (None, None);
     for i in 0..count {
         let record = 6 + i * 12;
         if record + 12 > table.len() {
@@ -1750,19 +2176,63 @@ fn full_name(table: &[u8]) -> Option<String> {
         }
         let (platform, encoding, language, id) = (be16(record), be16(record + 2), be16(record + 4), be16(record + 6));
         let (size, start) = (be16(record + 8), storage + be16(record + 10));
-        if id != 4 || start + size > table.len() {
+        if !matches!(id, 4 | 6) || start + size > table.len() {
             continue;
         }
         let text = &table[start..start + size];
         if platform == 3 && (encoding == 0 || encoding == 1) && language == 0x409 {
             let wide: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-            return face_key(&String::from_utf16_lossy(&wide));
+            let of = if id == 4 { &mut full } else { &mut postscript };
+            of.get_or_insert_with(|| String::from_utf16_lossy(&wide));
+            continue;
+        }
+        if id != 4 {
+            continue;
         }
         if platform == 1 && encoding == 0 && language == 0 && macintosh.is_none() {
             macintosh = Some(text.iter().map(|&b| b as char).collect());
         }
     }
-    macintosh.and_then(|m| face_key(&m))
+    let full_key = full.as_deref().and_then(face_key);
+    match macintosh.as_deref().and_then(face_key) {
+        // (A full name that is the PostScript one, "HiraMinProN-W3", says no family: the Macintosh one does. The engine
+        // names the font it finds for a letter by the first.)
+        Some(macintosh) if full.is_none() || full == postscript => Some((macintosh, full_key)),
+        _ => full_key.map(|name| (name, None)),
+    }
+}
+
+/// What else macOS lets a page call the face named `face`: its family's names in other languages ("ヒラギノ角ゴ ProN"), each
+/// followed by the style the face's own name ends with.
+fn local_names(table: &[u8], face: &str) -> Vec<String> {
+    let be16 = |i: usize| u16::from_be_bytes([table[i], table[i + 1]]) as usize;
+    let (count, storage) = (be16(2), be16(4));
+    // Each language's family: its typographic one (name 16), else the plain one (name 1).
+    let mut families: Vec<(usize, usize, String)> = Vec::new();
+    for record in (0..count).map(|i| 6 + i * 12).take_while(|record| record + 12 <= table.len()) {
+        let (platform, encoding, language, id) = (be16(record), be16(record + 2), be16(record + 4), be16(record + 6));
+        let (size, start) = (be16(record + 8), storage + be16(record + 10));
+        if platform != 3 || encoding != 1 || !matches!(id, 1 | 16) || start + size > table.len() {
+            continue;
+        }
+        let wide: Vec<u16> = table[start..start + size].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let family = crate::compiler::lower_invariant(String::from_utf16_lossy(&wide).trim());
+        match families.iter_mut().find(|f| f.0 == language) {
+            Some(known) if known.1 < id => (known.1, known.2) = (id, family),
+            Some(_) => {}
+            None => families.push((language, id, family)),
+        }
+    }
+    let Some(own) = families.iter().find(|f| f.0 == 0x409).map(|f| f.2.clone()) else { return Vec::new() };
+    let Some(style) = face.strip_prefix(&own).filter(|style| style.is_empty() || style.starts_with(' ')) else { return Vec::new() };
+    let mut names: Vec<String> = families
+        .into_iter()
+        .filter(|(language, _, family)| *language != 0x409 && !family.is_empty() && !family.starts_with('.') && *family != own)
+        .map(|(_, _, family)| format!("{family}{style}"))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// A face's full name as the faces are looked up: lower case, without " regular"; None when empty or hidden (a name
@@ -2035,12 +2505,13 @@ pub fn add_font_file(path: &str, faces: &mut HashMap<String, String>) {
         }
         return;
     }
-    for (face, index) in sfnt_faces(path) {
+    for (face, index, others) in sfnt_faces(path) {
         let file = match index {
             Some(i) => format!("{path}#{i}"),
             None => path.to_string(),
         };
-        let mut names = vec![face.clone()];
+        let mut names = others;
+        names.push(face.clone());
         if face.contains(" oblique") {
             names.push(face.replace(" oblique", " italic"));
         }
@@ -2094,13 +2565,14 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
             crate::prepared::linked(d1.strip_prefix(&r1).unwrap_or(&d1), href, || Some(match resolve(&r1, &d1, href) {
-                Some(css) => match std::fs::read(&*os_path(&css)).map(|b| decode_text(&b)) {
-                    // (A sheet of another origin, named by its address and kept outside the site (a page from the web's
-                    // CDN): its relative names are its own address's, made whole.)
-                    Ok(text) if !lexically_within(&r1, &css) && sheet_address(&d1, href).is_some() => {
-                        rebase_urls_to_address(&text, &sheet_address(&d1, href).unwrap_or_default())
-                    }
-                    Ok(text) => rebase_urls(&text, &directory_of(&css), &r1),
+                Some(css) => match crate::held::read(&css).map(|b| decode_text(&b)).inspect(|text| crate::keep::fonts_of(&css, text)) {
+                    // (A sheet kept outside the page's folder: one of another origin (a page from the web's CDN), and every
+                    // sheet of a document that has a folder of its own, its other files being in the mirror all share. Its
+                    // relative names are its own address's, made whole.)
+                    Ok(text) => match (!lexically_within(&r1, &css)).then(|| sheet_address(&r1, &d1, href, &css)).flatten() {
+                        Some(address) => rebase_urls_to_address(&text, &address),
+                        None => rebase_urls(&text, &directory_of(&css), &r1),
+                    },
                     Err(_) => String::new(),
                 },
                 None => String::new(),
@@ -2118,18 +2590,15 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     }
 }
 
-/// The address of a style sheet named `href` with a scheme of its own (`https://cdn/x.css`) or scheme-relative
-/// (`//cdn/x.css`, the scheme of the folder `directory` stands for); None for a path.
-fn sheet_address(directory: &str, href: &str) -> Option<String> {
-    let href = href.trim();
-    if has_scheme(href) {
-        return Some(href.to_string());
-    }
-    if href.starts_with("//") {
-        let scheme = scheme_site_address(&full_path(directory))?.split_once(':')?.0.to_string();
-        return Some(format!("{scheme}:{href}"));
-    }
-    None
+/// The address of the style sheet a page names `href`, whose answer is kept in `file`: the one the file stands for (where
+/// a redirect inside its site ended), else the one it was asked by. None for a file no address names.
+///
+/// Only an address written whole was read here before, when a page's own sheets were in its folder. Since each document has
+/// a folder of its own (`06c43213`), `/static/a.css` was in neither: its `url()`s and `@import`s were left as written, and
+/// read from the page's address (archlinux.org without its logo nor its navigation's border).
+fn sheet_address(root: &str, directory: &str, href: &str, file: &str) -> Option<String> {
+    let Resolved::Address(asked) = resolve_to(root, directory, href)? else { return None };
+    Some(scheme_site_address(&full_path(file)).filter(|kept| !kept.contains("/.other/")).unwrap_or(asked))
 }
 
 /// Compiles the page `page` of the site in `folder` with `options` (as `StaticSite.Compile`, offline).
@@ -2338,6 +2807,18 @@ mod tests {
         if let Some(rest) = address.strip_prefix("https://cdn.test/") {
             return Some(format!("/web/{}", rest.split(['?', '#']).next().unwrap_or("")));
         }
+        // (And `https://app.test/…`'s, an address its server sends on kept at the other site's place.)
+        if let Some(rest) = address.strip_prefix("https://app.test/") {
+            // (The mirror every page shares; what `moved/` names is sent on to `now/`.)
+            if rest.starts_with("shared/") {
+                let rest = rest.replace("moved/", "now/deep/");
+                let file = std::env::temp_dir().join(format!("lf-site-shared-{}", std::process::id())).join("https").join("app.test");
+                return Some(file.join(rest.split('?').next().unwrap_or("")).to_string_lossy().into_owned());
+            }
+            let site = if rest.starts_with("sent-on") { "other.test" } else { "app.test" };
+            let file = std::env::temp_dir().join(format!("lf-site-frames-{}", std::process::id())).join("https").join(site).join(rest);
+            return Some(file.to_string_lossy().into_owned());
+        }
         let rest = address.strip_prefix("app-y://h/")?;
         Some(format!("/srv/{}", rest.split(['?', '#']).next().unwrap_or("")))
     }
@@ -2396,10 +2877,58 @@ mod tests {
         assert_eq!(image_address(&root, &docs, "//cdn.test/img/b.png"), Some(full_path("/web/img/b.png")));
         assert_eq!(image_address(&root, &docs, "https://elsewhere.test/a.png"), None, "what the authority does not answer");
         assert_eq!(resolve(&root, &docs, "//cdn.test/a.css?v=1"), Some(full_path("/web/a.css")));
-        assert_eq!(sheet_address(&docs, "//cdn.test/a.css").as_deref(), Some("https://cdn.test/a.css"));
-        assert_eq!(sheet_address(&docs, "/a.css"), None);
+        assert_eq!(sheet_address(&root, &docs, "//cdn.test/a.css", "/web/a.css").as_deref(), Some("https://cdn.test/a.css"));
         let plain = full_path(&dir.to_string_lossy());
         assert_eq!(resolve(&plain, &plain, "//cdn.test/a.css"), None, "a folder that stands for no scheme: no scheme to take");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A document that has a folder of its own, its site's other files in the mirror every page shares: its style sheets'
+    /// relative names are their own addresses', whatever way the page names the sheet. (They were read from the page's
+    /// address: a sheet in another folder than its page lost its pictures, its fonts and the sheets it imports.)
+    #[test]
+    fn a_sheet_kept_outside_its_documents_folder_keeps_its_own_address() {
+        set_scheme_files(test_authority);
+        let dir = std::env::temp_dir().join(format!("lf-site-shared-{}", std::process::id()));
+        let shared = dir.join("https").join("app.test");
+        let own = dir.join("document").join("https").join("app.test");
+        for folder in ["shared/css", "shared/now/deep"] {
+            std::fs::create_dir_all(shared.join(folder)).unwrap();
+            std::fs::write(shared.join(folder).join("a.css"), "@import \"b.css\";a{b:url(../c.png) url(/d.png) url(#e)}").unwrap();
+        }
+        std::fs::create_dir_all(own.join("docs")).unwrap();
+        let root = full_path(&own.to_string_lossy());
+        set_scheme_site(&root, "https://app.test");
+        set_scheme_site(&full_path(&shared.to_string_lossy()), "https://app.test");
+        let options = page_options(&root, &format!("{root}\\docs"), CompileOptions::default());
+        let load = options.load_stylesheet.as_ref().unwrap();
+        let read = "@import \"https://app.test/shared/css/b.css\";a{b:url(https://app.test/shared/c.png) url(https://app.test/d.png) url(#e)}";
+        for href in ["/shared/css/a.css", "../shared/css/a.css?v=2", "https://app.test/shared/css/a.css", "//app.test/shared/css/a.css"] {
+            assert_eq!(load(href).as_deref(), Some(read), "{href}");
+        }
+        let moved = "@import \"https://app.test/shared/now/deep/b.css\";a{b:url(https://app.test/shared/now/c.png) url(https://app.test/d.png) url(#e)}";
+        assert_eq!(load("/shared/moved/a.css").as_deref(), Some(moved), "where its server sent it on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An iframe's own address its server sent on to another site is asked for as a frame's, whatever the page has of that
+    /// site; one of its site is its file.
+    #[test]
+    fn an_iframe_sent_on_to_another_site_is_that_sites() {
+        set_scheme_files(test_authority);
+        let dir = std::env::temp_dir().join(format!("lf-site-frames-{}", std::process::id()));
+        let (spool, other) = (dir.join("https").join("app.test"), dir.join("https").join("other.test"));
+        for (folder, name) in [(&spool, "own.html"), (&other, "sent-on.html")] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join(name), "<p>").unwrap();
+        }
+        let root = full_path(&spool.to_string_lossy());
+        set_scheme_site(&root, "https://app.test");
+        assert_eq!(frame_page(&root, &root, "/own.html"), (Some(format!("{root}\\own.html")), None));
+        assert_eq!(frame_page(&root, &root, "sent-on.html"), (None, Some("https://app.test/sent-on.html".into())));
+        set_scheme_site(&full_path(&other.to_string_lossy()), "https://other.test");
+        assert_eq!(frame_page(&root, &root, "sent-on.html"), (None, Some("https://app.test/sent-on.html".into())));
+        assert_eq!(frame_page(&root, &root, "missing.html"), (None, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2467,6 +2996,11 @@ mod tests {
         let plain = format!("<svg{}width='12' height='7'></svg>", " ".repeat(40_000));
         assert_eq!(size("far.svg", plain.as_bytes()), Some((12.0, 7.0)));
         assert_eq!(size("empty.png", b""), None);
+        // Asked again, then of a file changed or gone.
+        assert_eq!(size("far.svg", plain.as_bytes()), Some((12.0, 7.0)));
+        assert_eq!(size("far.svg", plain.replace("'7'", "'77'").as_bytes()), Some((12.0, 77.0)));
+        std::fs::remove_file(dir.join("far.svg")).unwrap();
+        assert_eq!(image_size(&dir.join("far.svg").to_string_lossy()), None);
         assert_eq!(image_size("data:image/svg+xml,<svg width='3' height='4'/>"), Some((3.0, 4.0)));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2488,6 +3022,32 @@ mod tests {
         std::fs::write(&file, b"small").unwrap();
         assert_eq!(read_image(&file.to_string_lossy()).as_deref(), Some(&b"small"[..]));
         assert!(read_image(&dir.join("none.png").to_string_lossy()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A picture's bytes percent-encoded, which are no text (the GIFs of one pixel pages wrote so).
+    #[test]
+    fn a_data_url_may_percent_encode_any_byte() {
+        let gif = "data:image/gif,GIF89a%C8%00%02%00%80%FF%00%ff";
+        assert_eq!(read_image(gif).as_deref(), Some(&b"GIF89a\xc8\x00\x02\x00\x80\xff\x00\xff"[..]));
+        assert_eq!(image_size(gif), Some((200.0, 2.0)));
+        assert_eq!((unescape("a%20%C3%A9%zz%4"), unescape("%FF")), ("a é%zz%4".to_string(), "\u{fffd}".to_string()));
+    }
+
+    /// Pictures whose names are of any script, whose first characters end at any byte.
+    #[test]
+    fn a_picture_s_name_may_be_of_any_script() {
+        let dir = std::env::temp_dir().join(format!("lf-site-any-script-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = full_path(&dir.to_string_lossy());
+        // (The head of a GIF, 7 by 2.)
+        for name in ["é", "ééé.gif", "画像.gif", "a画像.gif", "ab画.gif", "abc画.gif", "abcd画.gif", "data画.gif", "😀.gif"] {
+            std::fs::write(dir.join(name), b"GIF89a\x07\x00\x02\x00\x00\x00\x00").unwrap();
+            let address = image_address(&root, &root, name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(image_size(&address), Some((7.0, 2.0)), "{name}");
+            assert!(matches!(unsized_image(name), Unsized::Broken), "{name}");
+            assert!(read_image(name).is_none() && read_image_head(name, 9).is_none() && read_image_part(name, 0, 9).is_none(), "{name}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2831,7 +3391,7 @@ pub fn viewport_root_in(page: &mut CompiledPage, canvas: u32, no_scrolling: bool
     use crate::ui::{UiDisplay, UiOverflow, UiStyle};
     let root = page.root?;
     if let Some(v) = page.viewport.as_mut() {
-        v.host_canvas = canvas;
+        (v.host_canvas, v.no_scrolling) = (canvas, no_scrolling);
     }
     let viewport = page.viewport.clone().unwrap_or_else(|| crate::compiler::CompiledViewport { host_canvas: canvas, ..Default::default() });
     let mut node = crate::node::Node::new(UiStyle {
@@ -2945,6 +3505,13 @@ mod native_within_tests {
     /// missing root are not.
     #[test]
     fn a_native_path_is_inside_its_root_by_component_on_every_system() {
+        inside_by_component();
+        // The same while a page is compiled or drawn, its folders asked for once.
+        let _drawn = super::checking();
+        inside_by_component();
+    }
+
+    fn inside_by_component() {
         let base = base("every");
         let site = base.join("site");
         assert!(native_within_root(&site, &site.join("img").join("a.png")));
@@ -2965,6 +3532,17 @@ mod native_within_tests {
         if folder_link(&site.join("dangling"), &base.join("no-such-folder")) {
             assert!(!native_within_root(&site, &site.join("dangling").join("a.png")), "below a link to nothing");
         }
+        #[cfg(unix)]
+        {
+            let (out, slash) = (site.join("img").join("key.png"), site.join("img").join("key.png/"));
+            std::os::unix::fs::symlink(base.join("secret").join("key.txt"), &out).unwrap();
+            assert!(!native_within_root(&site, &out) && !native_within_root(&site, &slash), "a file that is a link leading out");
+            std::os::unix::fs::symlink(site.join("img").join("a.png"), site.join("img").join("b.png")).unwrap();
+            assert!(native_within_root(&site, &site.join("img").join("b.png")), "one that is a link to a file of the site");
+            let folder = site.join("img").join("folder.png");
+            std::os::unix::fs::symlink(base.join("secret"), &folder).unwrap();
+            assert!(!native_within_root(&site, &site.join("img").join("folder.png/")), "a folder's link leading out, named with a /");
+        }
         // A link inside the site to the site's own folder: still the site's.
         if folder_link(&site.join("again"), &site.join("img")) {
             assert!(native_within_root(&site, &site.join("again").join("a.png")), "a link that stays inside");
@@ -2977,6 +3555,13 @@ mod native_within_tests {
     #[cfg(unix)]
     #[test]
     fn off_windows_a_native_path_is_read_as_the_system_reads_it() {
+        read_as_the_system_reads_it();
+        let _drawn = super::checking();
+        read_as_the_system_reads_it();
+    }
+
+    #[cfg(unix)]
+    fn read_as_the_system_reads_it() {
         let base = base("unix");
         let site = base.join("site");
         // `base/x\..\site/a.png` is a folder of `base` named `x\..\site`: read with `\` as a separator, it was the site's.

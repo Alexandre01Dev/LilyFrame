@@ -8,9 +8,9 @@ use super::{CompiledPage, Compilation};
 use crate::cascade::Media;
 use crate::computed::Computed;
 use crate::html::ElementId;
-use crate::node::{Node, NodeId};
+use crate::node::{Node, NodeId, TableParts};
 use crate::selector::{self, MatchState};
-use crate::ui::{UiDisplay, UiPosition, UiStyle};
+use crate::ui::{UiAlign, UiDisplay, UiJustify, UiPosition, UiStyle};
 use std::collections::{HashMap, HashSet};
 
 /// One change of state being applied: what it restyles, and what it found on the way.
@@ -19,7 +19,19 @@ pub struct RestylePass {
     pub(super) restyled: HashSet<ElementId>,
     pub(super) visited: HashSet<ElementId>,
     pub(super) inherit_changed: HashSet<ElementId>,
+    /// The containers whose size is another to what they hold (`Compilation::container_computed`), and what they hold as
+    /// it is met: built again, however deep.
+    pub(super) contained: HashSet<ElementId>,
+    /// Whether each element sized in container query units is among `restyled`.
+    pub(super) units_restyled: bool,
+    /// What the @container queries asked of their new sizes took to read (`Cascade::container_flips`).
+    pub(super) queries_read: usize,
     pub(super) before: HashMap<ElementId, Computed>,
+    /// Whether an element computed again gives its children other values of what they take by name
+    /// (`Compilation::takes_otherwise`).
+    pub(super) gives_otherwise: HashMap<ElementId, bool>,
+    /// The last two compared and what came of it: the items of a list change alike.
+    pub(super) last_given: Option<(Computed, std::rc::Rc<Computed>, bool)>,
     /// The element each fresh node was built for (a structural change adopts some: `structure.rs`).
     pub(super) fresh: HashMap<NodeId, ElementId>,
     /// Each stand-in and the node it stands for.
@@ -52,13 +64,14 @@ pub struct RestylePass {
 }
 
 /// What an element's build is to find where its first line starts, in the children built for it: nothing, a place for a
-/// list item's marker (through blocks), or a first letter (through inline boxes too).
+/// list item's marker (through blocks), a first letter (through inline boxes too), or all that may be on that line.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum FirstLine {
     #[default]
     No,
     Marker,
     Letter,
+    Line,
 }
 
 impl FirstLine {
@@ -67,7 +80,7 @@ impl FirstLine {
         match self {
             FirstLine::No => false,
             FirstLine::Marker => super::pseudo::plain_block(n) || super::pseudo::no_box(n),
-            FirstLine::Letter => super::pseudo::plain_block(n) || super::pseudo::plain_inline(n) || super::pseudo::no_box(n),
+            FirstLine::Letter | FirstLine::Line => super::pseudo::plain_block(n) || super::pseudo::plain_inline(n) || super::pseudo::no_box(n),
         }
     }
 }
@@ -140,7 +153,12 @@ impl Compilation {
         // (Built already by this change, and met again as an element around it is built for it, `rebuild_top`, or as the
         // numbers after it are counted, `count_on`: its node holds what was built, when the tree still has it.)
         let built = pass.at_once && pass.visited.contains(&element);
-        let again = !built && pass.restyled.contains(&element) || !built && parent.is_some_and(|p| pass.inherit_changed.contains(&p)) || old.is_none();
+        let contained = !built && !pass.contained.is_empty() && parent.is_some_and(|p| pass.contained.contains(&p));
+        let again = !built && pass.restyled.contains(&element) || !built && parent.is_some_and(|p| pass.inherit_changed.contains(&p)) || old.is_none() || contained;
+        if contained {
+            self.pass.as_mut().unwrap().contained.insert(element);
+            self.cascade.forget_matched(element);
+        }
         if built && !old.is_some_and(|n| self.tree[n].parent.is_some_and(|p| self.tree[p].children.contains(&n))) {
             self.pass.as_mut().unwrap().lost = true;
         }
@@ -148,7 +166,9 @@ impl Compilation {
         // is in it going with its old nodes, or that may come in it.)
         let in_line = |c: &Self| old.is_some_and(|n| c.pass.as_ref().unwrap().first_line.goes_in(&c.tree[n]) || c.line_owner(n).is_some());
         // (`counts_otherwise` last: an element it keeps is counted.)
-        if again || in_line(self) || self.pass.as_ref().unwrap().counting && self.counts_otherwise(element) {
+        // (A stand-in has no children: the table's parts a `display: contents` box holds are its parent's to place.)
+        let parts = old.is_some_and(|n| self.tree[n].table_parts != TableParts::None);
+        if again || !built && self.takes_otherwise(element, parent) || parts || in_line(self) || self.makes_scroll_parts(element) || self.pass.as_ref().unwrap().counting && self.counts_otherwise(element) {
             let pass = self.pass.as_mut().unwrap();
             pass.visited.insert(element);
             if let Some(before) = self.computed.remove(&element) {
@@ -408,6 +428,16 @@ impl Compilation {
         if all.is_empty() { 0 } else { self.rebuild(all, patched) }
     }
 
+    /// The page for a user who asked for less motion, or no longer does (`prefers-reduced-motion`): all of it styled
+    /// again when a rule asked; returns how many nodes changed.
+    fn set_less_motion(&mut self, less: bool, patched: &mut HashSet<NodeId>) -> usize {
+        if !self.cascade.set_less_motion(less) {
+            return 0;
+        }
+        let all: HashSet<ElementId> = self.node_of.keys().collect();
+        if all.is_empty() { 0 } else { self.rebuild(all, patched) }
+    }
+
     /// The page for another colour scheme (`prefers-color-scheme`): the rules whose media condition now answers otherwise,
     /// restyled; returns how many nodes changed.
     fn set_dark(&mut self, dark: bool, patched: &mut HashSet<NodeId>) -> usize {
@@ -554,15 +584,30 @@ impl Compilation {
         }
     }
 
+    /// Each element built again in the current state and viewport (`rebuild_once`); then, in quirks mode, the tables
+    /// when that changed the body's colour: they take it whatever is between (`quirks::BODY_COLOR`).
+    pub(super) fn rebuild(&mut self, restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
+        let count = self.rebuild_once(restyled, patched);
+        if !std::mem::take(&mut self.body_recoloured) {
+            return count;
+        }
+        let tables = self.node_of.keys().filter(|&e| self.dom[e].tag == "table").collect();
+        count + self.rebuild_once(tables, patched)
+    }
+
     /// Each element built again in the current state and viewport, from the outermost, its node patched with what changed.
-    fn rebuild(&mut self, mut restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
+    fn rebuild_once(&mut self, mut restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
         self.include_legend_groups(&mut restyled);
         let owners: Vec<ElementId> = restyled.iter().filter_map(|e| self.line_owner(self.node_of.get(e)?)).collect();
         restyled.extend(owners);
+        let owners: Vec<ElementId> = restyled.iter().filter_map(|&e| self.beside_owner(e)).collect();
+        restyled.extend(owners);
+        self.beside.clear();
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         let _late = crate::site::LatePictures::during(true);
-        self.pass = Some(RestylePass { restyled, ..Default::default() });
+        let units_restyled = self.container_units.is_subset(&restyled);
+        self.pass = Some(RestylePass { restyled, units_restyled, ..Default::default() });
         self.start_math_pass(!self.restructures);
         super::apply::start_substitutions();
         // The nodes built for the pass go after the page's, and are dropped once it is patched.
@@ -627,6 +672,7 @@ impl Compilation {
         if let Some(pass) = self.pass.as_mut() {
             pass.first_line = FirstLine::No;
         }
+        self.said = self.node_of.get(&element).map_or(super::Said::Nothing, super::Said::Before);
         Some(self.build(element, &parent, is_root, hidden, &mut Vec::new()))
     }
 
@@ -640,7 +686,7 @@ impl Compilation {
             for &(element, fresh) in tops.iter() {
                 if Some(element) != self.root_element
                     && self.tree[fresh].name.as_deref() != Some(KEPT_NAME)
-                    && outer_kind(&self.tree[self.node_of.of(element)]) != outer_kind(&self.tree[fresh])
+                    && (self.kind_in(self.node_of.of(element), self.node_of.of(element)) != self.kind_in(fresh, self.node_of.of(element)) || self.beside.contains_key(&fresh))
                     && let Some(p) = self.dom[element].parent
                     && let Some(parent) = self.with_node(p)
                     && !parents.contains(&parent)
@@ -713,6 +759,7 @@ impl Compilation {
     pub(super) fn let_go(&mut self, e: ElementId) {
         self.node_of.remove(&e);
         self.computed.remove(&e);
+        self.own_fonts.remove(&e);
         self.hidden_elements.remove(&e);
         self.viewport_elements.remove(&e);
         self.visibility_held.remove(&e);
@@ -720,6 +767,7 @@ impl Compilation {
         self.conditions_of.remove(&e);
         self.has_asked.remove(&e);
         self.pseudo_of.remove(&e);
+        self.beside_of.remove(&e);
         self.cascade.forget(e);
     }
 
@@ -795,8 +843,17 @@ impl Compilation {
         self.pseudo_of.clear();
         // (Of those the change computed: the others were looked at by the change that did.)
         for e in self.computed.take_given() {
-            if !self.dom[e].children.iter().any(|&c| !self.dom[c].is_text()) {
-                self.computed.remove(&e);
+            if self.dom[e].children.iter().any(|&c| !self.dom[c].is_text()) {
+                continue;
+            }
+            // (Its parent's are kept: it has a child that is an element.)
+            let Some(c) = self.computed.remove(&e) else { continue };
+            self.taken.keep(e, c.takes);
+            let parent = self.dom[e].parent.and_then(|p| self.computed.get(&p));
+            if parent.is_some_and(|p| p.font_family == c.font_family && p.lang == c.lang) {
+                self.own_fonts.remove(&e);
+            } else {
+                self.own_fonts.insert(e, (c.font_family.clone(), c.lang.clone()));
             }
         }
     }
@@ -946,6 +1003,11 @@ impl Compilation {
                 self.tree[old].multicol = self.tree[fresh].multicol.clone();
                 fields |= FIELD_DISPLAY;
             }
+            // The shape of a float, sent with the display too (document ABI 52).
+            if self.tree[old].shape != self.tree[fresh].shape {
+                self.tree[old].shape = self.tree[fresh].shape.clone();
+                fields |= FIELD_DISPLAY;
+            }
             // A replaced element's natural size (a srcset candidate chosen again at another width, at its density; the C#
             // host's 84973f1a).
             if self.tree[old].natural != self.tree[fresh].natural {
@@ -1010,6 +1072,14 @@ impl Compilation {
             }
             if self.tree[old].transform_source != self.tree[fresh].transform_source {
                 self.tree[old].transform_source = self.tree[fresh].transform_source.clone();
+                changed = true;
+            }
+            if self.tree[old].snap != self.tree[fresh].snap {
+                self.tree[old].snap = self.tree[fresh].snap.clone();
+                changed = true;
+            }
+            if self.tree[old].depth != self.tree[fresh].depth {
+                self.tree[old].depth = self.tree[fresh].depth.clone();
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
@@ -1159,7 +1229,11 @@ pub(super) fn outer_kind(n: &Node) -> u32 {
         return 3;
     }
     if s.display == UiDisplay::Contents {
-        return 4;
+        return match n.table_parts {
+            TableParts::None => 4,
+            TableParts::Held => 7,
+            TableParts::Moved => 8,
+        };
     }
     if s.position == UiPosition::Absolute || s.position == UiPosition::Fixed {
         return 1;
@@ -1203,6 +1277,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.custom == b.custom
         && a.color == b.color
         && a.visible == b.visible
+        && (a.skipped, a.skips_contents()) == (b.skipped, b.skips_contents())
         && a.pointer_none == b.pointer_none
         && a.inert == b.inert
         && a.in_cut_away == b.in_cut_away
@@ -1225,6 +1300,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && (a.border_spacing_x, a.border_spacing_y) == (b.border_spacing_x, b.border_spacing_y)
         && a.caption_bottom == b.caption_bottom
         && (a.orphans, a.widows) == (b.orphans, b.widows)
+        && (a.text_box ^ b.text_box) & crate::computed::text_box::EDGE == 0
         && decoration(a) == decoration(b)
         && a.scrollbar_thumb == b.scrollbar_thumb
         && a.scrollbar_track == b.scrollbar_track
@@ -1242,6 +1318,18 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.display == b.display
         && a.style.display == b.style.display
         && a.style.wrap == b.style.wrap
+        && a.style.direction == b.style.direction
+        && of_items(a) == of_items(b)
+        // (the blocks a `<center>` places, unless its `justify-items` does)
+        && a.style.justify_items == b.style.justify_items
+}
+
+/// What an item's own alignment takes from its container's `align-items` and `justify-items`: their self-start and
+/// self-end, which are the item's sides.
+fn of_items(c: &Computed) -> Option<(u8, UiAlign, UiJustify)> {
+    use crate::computed::{ALIGN_ITEMS_SIDE, JUSTIFY_ITEMS_SIDE};
+    let sides = c.self_sides & (ALIGN_ITEMS_SIDE | JUSTIFY_ITEMS_SIDE);
+    (sides != 0).then_some((sides, c.style.align_items, c.style.justify_items))
 }
 
 const FIELD_DISPLAY: u32 = 1 << 0;
@@ -1344,7 +1432,7 @@ impl CompiledPage {
 
     /// `f` on the page's compilation, in a pass of the matching's budget (`kind` naming it); None without one, or when
     /// the page is refused (`refused`: it restyles no more).
-    fn with_compilation<T>(&mut self, kind: &'static str, f: impl FnOnce(&mut Compilation) -> T) -> Option<T> {
+    pub(super) fn with_compilation<T>(&mut self, kind: &'static str, f: impl FnOnce(&mut Compilation) -> T) -> Option<T> {
         let c = self.compilation.as_mut()?;
         if c.refused().is_some() {
             return None;
@@ -1478,6 +1566,13 @@ impl CompiledPage {
     /// The density of the screen the page is styled for; None when nothing of it depends on one.
     pub fn pixel_ratio_asked(&self) -> Option<f64> {
         self.compilation.as_ref().and_then(|c| c.cascade.ratio_asked())
+    }
+
+    /// The page for a user who asked for less motion, or no longer does: how many nodes changed, and which.
+    pub fn set_less_motion(&mut self, less: bool) -> (usize, HashSet<NodeId>) {
+        let mut patched = HashSet::new();
+        let count = self.with_compilation("less motion", |c| c.set_less_motion(less, &mut patched)).unwrap_or(0);
+        (count, patched)
     }
 
     /// The page for another colour scheme (the system's theme changed): how many nodes changed, and which.

@@ -1,26 +1,27 @@
 # Shaders and 3D in Froglet
 
-**Status, 22 December 2026.** Nothing is released: DEW is on the branch `feat/shader-fun` of the Froglet repository, and
-the packages are files of this tree that are not committed.
+**Status, 23 December 2026.** DEW is in Froglet's main branch, and the packages are in this one. Nothing is published
+on a registry. What each part can and cannot do, with its proof: [shaders-today.md](shaders-today.md).
 
 | Part | State |
 |---|---|
 | DEW, `graphic.shader`, `frog dew` | written and tested |
-| `lilyframe.graphic` | written; its 25 checks pass in Brave and in our browser |
-| `graphic.willow`, `lilyframe.willow` | written; the core's 29 and 38 checks pass; the gallery is drawn the same in both browsers |
-| `.flet` pages in our browser | written here (commit `3717a4c` of `next`) and in the browser's repository; seen in a build of both |
-| `engine.shader` | written and type-checked, **never run**: the `frog` written in Froglet cannot build `extern` yet |
-| Slang | out: written, never read by Slang's own compiler. In: not started |
+| `lilyframe.graphic` | written and tested in a web build and in our browser |
+| `graphic.willow`, `lilyframe.willow` | written and tested in a web build; the frog scene also as a `.flet` page of our browser |
+| `.flet` pages in our browser | written here and in the browser's repository |
+| `graphic.angle`, `lilyframe.webgl`, `engine.shader` | written and tested on macOS; `engine.shader` on OpenGL, Metal and Vulkan |
+| Slang | out: written, and compiled by Slang's own compiler. In: a function of a Slang file is called like one of DEW, pictures compared with the engine |
+| Direct3D 12 | the HLSL is compiled by Direct3D's own compiler, never drawn: there is no Windows here |
 | Native windows, Direct3D 11, `compute` stages, WebAssembly | not started |
 
-Two limits of that `frog` matter here. It does not find a package by its name yet, so the pages above were built beside
-copies of the packages. And a **native** program built by the branch can read memory already freed: pages are not
-touched by it, and nothing native is handed over.
+Each package has its own guide, in its `README.md`: what it is for, how to add it, and one complete example, which
+`scripts/check-packages.mjs` builds and runs.
 
 You write shaders in **DEW** (Declarative Effects Weaver), in `.dew` files. A shader is made of smaller shaders, as a
 component is made of components, as many levels deep as you like. The compiler merges them into one program.
 
-One `.dew` file gives the same picture on WebGL2, OpenGL, Vulkan, Metal and Direct3D. You write nothing per backend.
+One `.dew` file gives the same picture on WebGL2, OpenGL, Vulkan and Metal, and is made to do so on Direct3D 12, where
+it was never drawn. You write nothing per backend.
 DEW knows no page, no tag and no engine: a site, an app and a game use the same files.
 
 ## The parts, from the easiest to the freest
@@ -119,8 +120,8 @@ export shader World(time: Float, level: Float = 0.45, haze: Color = #c8d4e0) {
 }
 ```
 
-This is the first complete example: World > Terrain, Ocean > Waves, Foam > Noise, then Light and Fog. Its program will
-be measured against the same picture written by hand in GLSL.
+This is the first complete example: World > Terrain, Ocean > Waves, Foam > Noise, then Light and Fog. Its program is
+measured against the same picture written by hand in GLSL (see Tests).
 
 A use of a piece may also say `opacity: 0.5`, `blend: multiply` (`normal`, `add`, `multiply`, `screen`) and
 `mask: Noise(uv)`: how much of what the piece does to the pixel is kept, and how.
@@ -197,18 +198,18 @@ use them as names, so a `compute { }` stage can be added for the native targets 
 
 | Target | What it is given | How | Today |
 |---|---|---|---|
-| WebGL2 | GLSL ES 3.00 | written by DEW | step 1 |
-| OpenGL | GLSL 330 | written by DEW | step 1 |
-| Vulkan | SPIR-V | `glslc` in step 1, written by DEW in step 2 | step 1 |
-| Metal | MSL | the same SPIR-V through the engine's `shader_cross` | step 1 |
+| WebGL2 | GLSL ES 3.00 | written by DEW | yes |
+| OpenGL | GLSL 330 | written by DEW | yes |
+| Vulkan | SPIR-V | written by DEW | yes |
+| Metal | MSL | the same SPIR-V through the engine's `shader_cross` | yes |
 | Direct3D 12 | HLSL | the same SPIR-V through the engine's `shader_cross` | text only: no Windows here |
 | Direct3D 11 | HLSL, shader model 5.0 | needs a change in the engine | **not possible today** |
 
 The compiler first merges the pieces into one typed program. The GLSL writer, the SPIR-V writer and the Froglet
 version used by tests all start from that one program, so they cannot drift apart.
 
-**SPIR-V.** Step 1 uses `glslc`, run by the project's own script, never started by `frog`. Step 2 is our own SPIR-V
-writer, so that in the end there is nothing to install. `glslc` then stays in the tests, as the reference.
+**SPIR-V.** `frog` writes it itself, so there is nothing to install. `glslc` is used in the tests only, as the
+reference.
 
 ### What differs between targets, and who takes care of it
 
@@ -280,9 +281,8 @@ shader Grain(strength: Float) {
 ```
 
 `glsl(color)` says what the block changes, so the piece still merges with others. Its parameters are read by their own
-names. On WebGL2 and OpenGL the text is used as it is. Vulkan, Metal and Direct3D need SPIR-V, and only `glslc` can make
-it from GLSL. Without `glslc` it is an error that names the block, its file and line, and the DEW word to use instead
-when there is one. An ordinary shader should never need it: that is why DEW has its own word for the list below.
+names. On WebGL2 and OpenGL the text is used as it is. Vulkan, Metal and Direct3D need SPIR-V, which DEW cannot make from
+GLSL: there it is an error that names the block, its file and line, and the DEW word to use instead when there is one. An ordinary shader should never need it: that is why DEW has its own word for the list below.
 
 ## Can DEW do everything GLSL does?
 
@@ -448,7 +448,7 @@ fun metal(isHot: Bool): Paint {
 export fun Product(): Node {
     state angle = 0.0;
     state hovered = false;
-    return <Scene className={className(b.showcase)} onFrame={fun(dt: Float) { angle += dt; }}>
+    return <Scene className="showcase" onFrame={fun(dt: Float) { angle += dt; }}>
         <Camera at={[0.0, 1.5, 4.0]} look={[0.0, 0.0, 0.0]}/>
         <Light kind="sun" at={[3.0, 5.0, 2.0]}/>
         <Box size={1.0} turn={[0.0, angle, 0.0]} material={metal(hovered)} onHover={fun(over: Bool) { hovered = over; }}/>
@@ -499,6 +499,22 @@ nothing else from the scene. `lilyframe.willow` is one host. A game can be anoth
 | `camera` | matrix | from the world to the picture, with depth from -1 to 1 |
 | `eye` | `Vec3` | where the camera is, in the world |
 | `draws` | `List<Draw>` | in the order they must be drawn |
+| `shade` | `Shade` | what to draw first, for the shadows of a sun |
+
+**`Shade`**, for the first sun whose `shadow` is more than 0
+
+| Field | Type | Meaning |
+|---|---|---|
+| `isOn` | `Bool` | false: nothing to draw, and nothing below means anything |
+| `side` | `Int` | how many pixels wide and high its picture is |
+| `camera` | matrix | from the world to that picture |
+| `draws` | `List<Draw>` | what makes a shadow |
+| `sides` | `List<Vec4>` | three: a place of the world gives its x, its y and its depth in the picture, from 0 to 1 |
+| `grain` | `Float` | how large one of its pixels is in the world |
+
+The host makes a square picture of 8-bit colors with a depth, gives it to the scene once (`scene.map`), and draws
+`shade.draws` into it before the rest, over white, when `isOn`. Without a `map` the scene has no shadow and `isOn` stays
+false. The depth is written in the three colors, so every target can read it.
 
 **`Draw`**
 
@@ -537,10 +553,11 @@ them before it asks for the next frame, and keeps none.
 
 | File of `graphic.willow` | Public names |
 |---|---|
-| `willow.flet` | `Scene` (`root`, `camera`, `ambient`, `frame`, `under`), `Thing`, `Mesh`, `Light`, `Camera`, `Hit` |
-| `willow/draws.flet` | `Frame`, `Draw`, `Mix` |
+| `willow.flet` | `Scene` (`root`, `camera`, `ambient`, `map`, `frame`, `under`), `Thing`, `Mesh`, `Light`, `Camera`, `Hit` |
+| `willow/orbit.flet` | `Orbit`: a camera that turns around what it looks at |
+| `willow/draws.flet` | `Frame`, `Draw`, `Mix`, `Shade` |
 | `willow/form.flet` | `Form`, `Channel`, `box`, `ball`, `plane`, `points` |
-| `willow/paint.flet`, `willow/lit.dew` | `Material`, `Paint`, `Lights`; the lit shader `Painted`, and `Dots` for points |
+| `willow/paint.flet`, `willow/lit.dew` | `Material`, `Paint`, `Lights`; the lit shaders `Painted` and `Shaded`, `Dots` for points, `Cast` and `reaches` for shadows |
 | `willow/maths.flet` | `Maths` |
 | `willow/glb.flet` | `readGlb`, `Model`, `Image` |
 | `willow/bytes.flet`, `willow/json.flet` | `Bytes`; `Json`, `readJson`: 64 levels, a million values and 32 MiB at most |
@@ -555,6 +572,10 @@ draw of the engine, and `close()`. An effect of several passes is refused for no
 no tag and no page. Games written in Froglet today run inside the engine's C# host, whose `core` module has sprites
 and keys but no shader: `core` is not touched here, so this package calls the engine's library directly.
 
+The same scenes drawn by a page's WebGL2 and by the engine, 65,536 pixels each: with Vulkan no pixel differs, with Metal 1
+pixel in one scene, with OpenGL 4 pixels in the same scene, each by one step of 255. The table, the method and what it
+does not say are in [the guide](../packages/engine.shader/README.md#what-is-checked).
+
 **Direct3D 11 is an engine step of its own**: `create_shader_spirv` there, through `shader_cross`'s HLSL at shader
 model 5.0, as Direct3D 12 does. It cannot be compiled or tested on this Mac. It waits for a decision.
 
@@ -568,16 +589,20 @@ types seen from Froglet.
 **Out: `frog dew world.dew World --slang`** writes one readable `.slang` module, for a studio already on Slang, with
 `vertexMain` and `fragmentMain`. It is the merged program: each piece stands in a scope with its name, and there is no
 slot left to fill. `on metal` becomes `__target_switch`. A `glsl` block cannot cross: it is an error that names the
-block. Written on 22 December 2026. Its text is read by a compiler of HLSL in our tests, because it keeps to the forms
-the two share. It has **not** been read by Slang's own compiler, which is not on this machine.
+block. Written on 22 December 2026. Slang's own compiler takes it for Vulkan, Metal and Direct3D in our tests, and a compiler
+of HLSL reads the text too, because it keeps to the forms the two share.
 
-**In: `import cloud.slang.{Cloud}`** in a `.dew` file. The route is Slang, then SPIR-V, then GLSL ES 3.00 through
-SPIRV-Cross. On the native targets the SPIR-V is used as it is.
-- It needs the user's own `slangc` and `spirv-cross`, at build time only. Neither is on this machine. The project's file
-  must ask for them. We never ship them, never download them, and never run them for a page from the network.
-- A Slang function that takes and gives values merges as a piece. A whole Slang entry point is a whole program.
-- These are compile errors, never a silent loss: automatic derivatives left in the result, CUDA, ray tracing, bindless,
-  mesh and compute stages on the web, 64-bit and 16-bit numbers, and any capability SPIRV-Cross cannot write in GLSL ES.
+**In: `import fx.cloud.slang.{density}`** in a `.dew` file calls a function of `fx/cloud.slang`. Written on 23 December
+2026; the guide is the section "Slang inside DEW" of `Docs/froglet/shader.md`, in Froglet's repository.
+- DEW writes the whole program in Slang, with its own pieces already merged. `slangc` makes SPIR-V 1.0 of it, used as it
+  is by Vulkan, Metal and Direct3D, and `spirv-cross` makes the GLSL for WebGL2 and OpenGL from that SPIR-V.
+- It needs the user's own `slangc` and `spirv-cross`, at build time only (a Vulkan SDK holds both). The project's own file
+  must name itself, and each package it allows: `dew { slang = [game, acme.water] }`. We never ship them, never download
+  them, and never run them for a bytecode file, which is what a page from the network is.
+- Only functions that take and give numbers, vectors and matrices. A whole entry point of Slang is not read: give its
+  SPIR-V to `shaderFromSpirv`.
+- What comes back is compared with the program before it is used: the stage, the bindings, the place of each number, and
+  no capability of the card that a target may lack. Anything else is a compile error, never a silent loss.
 
 ## What runs where
 
@@ -603,27 +628,97 @@ answered in two places:
   object of another canvas, of another page or of before a loss names nothing. Without the graphics library `webgl2()`
   gives null, as in a browser that has no WebGL2.
 
+The frog that compiles the page and the runner that runs it have to be of the same time. Each line is one page opened by
+our browser's own path on 23 December 2026, until its last line of output:
+
+| frog | page runner | no WebGL | a screen imported | a `.dew` file | WebGL, wrong calls among it |
+|---|---|---|---|---|---|
+| 21 December | 21 December | yes | no, a blank page (FLET6001) | no, FLET1302 | no, FLET1302 |
+| 21 December | 23 December | yes | no | no | no |
+| 23 December (7d362419) | 21 December | yes | yes | yes | no, FLETVM02; the page stays alive |
+| 23 December (7d362419) | 23 December (Froglet 67f947a3) | yes | yes | yes | yes, 47 lines of 47 |
+
 A page from the network gets nothing more than that: no native code, no `extern`, no process, and `loadBytes` reads
 the files of its own site only, those its sources name.
 
-*Not started: native windows.* `packages/lilyframe.webgl` already draws off screen through the same checks. It uses
-`extern`, which the `frog` written in Froglet cannot build yet, and it still has to give its picture to a `<canvas>`.
+*Not started: native windows.* `packages/lilyframe.webgl` already draws off screen through the same checks, in a program
+`frog` builds. It still has to give its picture to a `<canvas>` of a native window.
 
 `lilyframe.graphic` and Willow do not change in either case: both only know `std.webgl`.
 
 ## Tests
 
-- Every example is written for every target on each run, and the text compared.
-- SPIR-V is validated. MSL is compiled by Metal at run time on this Mac. HLSL is written but **not compiled**: there is
-  no Windows here.
+Checked on 23 December 2026, on one Mac (Apple M1 Pro, 16 GB, macOS 27.0). `<work>` is an empty folder.
+
+| What | Command | Result |
+|---|---|---|
+| DEW: every example for every target, its text compared, its SPIR-V validated, each error message | in Froglet's repository, `Tools/FletSelfHost/tests/dew.sh <frog> <work>` | 302 of 302 |
+| The guides: each example built, started, its picture or its text read back | `BROWSER=<program> node scripts/check-packages.mjs <frog> <work>` | 39 of 39, those of the next three lines among them |
+| `graphic.willow`: the scene, its lights and shadows, its order, the `.glb` reader and its refusals | the same script, `graphic.willow/tests` | 45 and 39 checks, all good |
+| `lilyframe.graphic`: 15 canvases read back, before and after the context is lost | the same script, `lilyframe.graphic/tests` | 31 checks, all good |
+| `lilyframe.willow`: matrices computed two ways; a pointer over a thing, and a click | the same script, `lilyframe.willow/tests/maths` and `/turning` | all good |
+| `engine.shader`: the engine's picture against WebGL2's, and a small game | `node packages/engine.shader/tests/check.mjs <frog> <engine> <work> opengl,metal,vulkan` | all good; 5 pixels of 589,824 differ, by one step of 255 |
+| `native/graphic-angle`: one ANGLE for the whole process | `cargo test` there | 8 of 8 |
+| `native/lilyframe-webgl`: each WebGL call and its checks | `cargo test` there | 27 of 27 |
+
+- SPIR-V is validated by `spirv-val`. MSL is compiled by Metal at run time on this Mac. For Direct3D 12 the SPIR-V is
+  turned into HLSL as the engine does it (`spirv-cross`) and compiled by `dxc`, but **never drawn**: there is no Windows
+  here. What `--slang` writes is compiled by `slangc` for Vulkan, Metal and Direct3D; no picture is made from it.
+- These tools are the ones of a Vulkan SDK (1.4.363.1 here). The suite finds them on `PATH` or in `$VULKAN_SDK/bin`, and
+  says which checks it skips without them.
 - World is drawn on WebGL2, OpenGL, Metal and Vulkan (through MoltenVK), and the pictures compared.
-- World against hand-written GLSL: compile and link time, card time per frame, number of instructions when a driver
-  gives it, and the same picture within 1/255. If DEW is slower, this page will say so.
-  Measured on 22 December 2026, in five alternated runs in one browser on one Mac: the two pictures are identical, and
-  DEW is a little slower. Compiling and linking takes 2.3% longer, the first picture 4.2%, and the graphics card 4.0%
-  (0.0808 ms against 0.0777 ms for each picture). The card's part comes from a normalize that is safe when a length is
-  zero, and from colors that carry their alpha. Both are kept. Counted after the optimizer of `glslc`, instructions
-  that compute: 173 against 163 in the pixel stage, 63 against 58 in the vertex stage.
+
+### Speed
+
+**DEW against GLSL written by hand.** The first picture comes 3.8 ms later (+4.6 %). A frame takes 2.5 % longer on the
+card, which is no more than the measure itself moves. DEW does three things that the version by hand does not: without
+them there is no difference, so the merge itself costs nothing we can measure. Every pixel is the same. The figures, the
+method and the harness are in Froglet's repository, `Docs/benchmarks/dew-2026-12-23.md`.
+
+**The frog scene** (`packages/lilyframe.willow/examples/frog`: a `.glb` model, a sun and its shadow, two materials, a
+camera turned by the mouse), as a site:
+
+| | Median [smallest to largest] |
+|---|---|
+| Pictures a second, no frame limit | 475 [470 to 479] |
+| Work of the page for one picture, ms | 2.01 [1.99 to 2.02] |
+| Script memory, MiB | 4.8 [4.8 to 6.4] |
+| The page's process, MiB | 233 [231 to 235] |
+| The process that draws, MiB | 162 [162 to 165] |
+
+Measured on 23 December 2026 at 03:33 with `examples/frog/measure.mjs`, 5 runs, a canvas of 2560 by 1326 pixels, a
+browser of Chromium 158 with its frame limit off, on power. The machine had other work (load 6 of 8 cores), so the
+figure is a low one. After 20 seconds of turning the page took 218 MiB and the drawing process 149: it does not grow.
+What the page draws in a frame fits four times in the 8.3 ms that 120 pictures a second leave.
+
+**The same scene as a `.flet` page** of our browser (`rate.flet`, opened by its address): the page's program is read as
+bytecode and never becomes native code, and each WebGL call is checked by the browser.
+
+| | Median [smallest to largest] |
+|---|---|
+| Pictures a second, on a screen of 120 | 64.5 [61.6 to 64.8] |
+| Processor time of the whole browser for one picture, ms | 7.53 [7.41 to 8.06] |
+| Longest wait between two pictures, ms | 27.8 [25.5 to 143.4] |
+| Memory of the whole browser, MiB | 157 [150 to 168] |
+
+Measured on 23 December 2026 at 09:57: 5 runs of 25 seconds, the same Mac, a window of 1280 by 776 (2560 by 1552
+pixels) that is not shown, the machine's load going from 21 to 6 of 8 cores. The runner is that of Froglet 1ae6b747.
+
+It does **not** reach 120 pictures a second. The work fits in the 8.3 ms, but the thread also waits for the card to finish
+the picture (about 3 ms) and copies it twice on its way to the window, so it misses every second refresh.
+
+One picture took 462 million instructions before that day's changes and takes 48 now (counted by the system over ten
+seconds, so the load of the machine does not change them):
+
+| Change | Million instructions a picture, 1280 by 776 | 320 by 200 |
+|---|---|---|
+| Before | 462 | 445 |
+| The page's garbage is looked for when enough of it waits, not after each call | 69.2 | 51.7 |
+| Willow does nothing twice for a picture | 48.4 | 31.2 |
+
+A page that draws nothing takes 0.7 million a picture, and a call as a click makes, in a page that keeps 20,000 rows, 1.4
+(37.1 before). At 08:13 the same day, on a loaded machine (from 60 down to 19), five runs had given 26.3 pictures a second
+[19.9 to 26.8] and 35.3 ms of processor each.
 
 ## A limit of `frog` today that matters here
 
@@ -637,9 +732,9 @@ decided. Until then, move them in the vertex stage.
 
 ## Left out at first
 
-Shadows, bone animation in models, reflections of the scene, whole pieces run on the processor, colours in the editors,
-and what the GLSL table marks "later". Joining pieces from Froglet (`a + b`, or tags inside a mesh) may come last, or
-not at all.
+Shadows of lamps, of what is transparent and of instances, bone animation in models, reflections of the scene, whole
+pieces run on the processor, colours in the editors, and what the GLSL table marks "later". Joining pieces from Froglet
+(`a + b`, or tags inside a mesh) may come last, or not at all.
 
 ## Order of work
 

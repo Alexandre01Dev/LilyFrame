@@ -273,6 +273,13 @@ class Reader {
         }
         if (names.has("TEXCOORD_0")) {
             channels.add(Channel("uv", this.read(this.sized(whole(names, "TEXCOORD_0", -1), "VEC2", place.count)), size: 2));
+        } else {
+            // The material reads a uv, even without a picture to look up.
+            List<Float> corner = [];
+            for (each in 0..(place.count * 2)) {
+                corner.add(0.0);
+            }
+            channels.add(Channel("uv", corner, size: 2));
         }
         // The ball is measured here: a host's array is not read point after point.
         const low = floatsOf(this.part("accessors", whole(names, "POSITION", -1)), "min");

@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+use lilyframe_compiler::keep;
 use lilyframe_compiler::site::PictureAnswer;
 
 /// Frame kinds, main process to window.
@@ -87,8 +88,12 @@ pub struct Init {
     /// The page's user agent (its webContents' as the main process says it: the one set on it, its session's, or
     /// `app.userAgentFallback`), navigator's in the page; none from an older main process.
     pub user_agent: Option<String>,
+    /// What the request of a page from the web said it came from (its Referer): its `document.referrer`.
+    pub referrer: String,
     /// The app's locale (`app.getLocale()`), navigator's language in the page; none from an older main process.
     pub locale: Option<String>,
+    /// The page's site's folder, as the compiler names it: what it may leave on the disk is known by it (keep.rs).
+    pub root: String,
 }
 
 #[derive(Default)]
@@ -107,6 +112,8 @@ struct State {
     /// Requests answered later whose asker went before their answer (`Later` dropped): their answers are dropped as
     /// they come, never kept.
     abandoned: HashSet<u64>,
+    /// Those of them that asked for an iframe's document (`ComingFrame`): the frame each answer names is told gone.
+    abandoned_frames: HashSet<u64>,
     /// The requests for pictures a page was built without (`picture_file`), by id, until their answers come.
     pictures: HashSet<u64>,
     /// The connection ended (the main process went): the window closes.
@@ -124,8 +131,9 @@ struct Link {
     /// The requests for such files sent before the page asked for them (`scheme_file_ahead`), by address: their ids.
     ahead: Mutex<HashMap<String, u64>>,
     /// The addresses a thread waits for the file of (`scheme_file`): another one, reading the same page beside it, takes
-    /// its answer rather than ask again.
-    asking: Mutex<HashSet<String>>,
+    /// its answer rather than ask again. Whether a view waits for one as a picture (`picture_file`). Held, before `files`
+    /// and `ahead`, by whoever looks whether an address was asked and asks it: two that look at once are not both first.
+    asking: Mutex<HashMap<String, bool>>,
     asked: Condvar,
     /// Ends the connection (a page's, when the window drops the page); None for streams that cannot say.
     closer: Option<Closer>,
@@ -181,7 +189,7 @@ pub fn current_page() -> u64 {
     CURRENT.with(Cell::get)
 }
 
-/// An iframe of a page from the web whose document the main process loaded (`load_frame`), as Chromium's network
+/// An iframe of a page from the web whose document the main process loaded (`ask_frame`), as Chromium's network
 /// service loads a subframe's: its id there (its `WebFrameMain`'s routing id) and its address, the one it ended at.
 /// Its page's requests, files and cookies are asked of the main process as that frame's (`in_frame`): the frame's
 /// address is their initiator and what their root-relative names are read against, its origin their cookies'.
@@ -189,28 +197,59 @@ pub fn current_page() -> u64 {
 pub struct WebFrame {
     pub id: u64,
     pub url: String,
+    /// The folder that stands for its origin, as the compiler names it (`Init::root`).
+    pub root: String,
+}
+
+/// Who a page asks the main process as: the iframe it is the document of (`frame`; None: the window's page, its main
+/// frame), and whether its origin is opaque although that frame's is not (`apart`). Such a page has no frame of its own
+/// there: a sandboxed srcdoc's, a data: URL's, a srcdoc within one. It asks as the frame around it, which is where it
+/// is, but from no origin: before, what a site put in a sandboxed srcdoc to keep it apart (another's mail, an
+/// advertisement) read that site with its user's cookies, as the page around it does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asker {
+    pub frame: Option<WebFrame>,
+    pub apart: bool,
 }
 
 thread_local! {
     /// The iframe the calls of this thread are for (`in_frame`); None for the page's own (its main frame).
     static FRAME: std::cell::RefCell<Option<WebFrame>> = const { std::cell::RefCell::new(None) };
+    /// Whether they are for a page of an opaque origin within it (`Asker::apart`).
+    static APART: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `f` with this thread's calls for the iframe `frame` of the page (None: as they were, the main frame's outside
-/// any), as each of a page's frames asks its network as itself in Chromium (a request's initiator, its
-/// `details.frame`); a frame of no address of its own (a srcdoc's) asks as the frame around it. Nested calls restore
-/// the frame before them.
-pub fn in_frame<R>(frame: Option<&WebFrame>, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<WebFrame>);
+/// Runs `f` with this thread's calls for the page `asker` says, whatever they were for. Nested calls restore the one
+/// before them.
+pub fn asked_by<R>(asker: &Asker, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<WebFrame>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             let before = self.0.take();
             FRAME.with(|c| *c.borrow_mut() = before);
+            APART.with(|c| c.set(self.1));
         }
     }
-    let Some(frame) = frame else { return f() };
-    let _restore = Restore(FRAME.with(|c| c.replace(Some(frame.clone()))));
+    let _restore = Restore(FRAME.with(|c| c.replace(asker.frame.clone())), APART.with(|c| c.replace(asker.apart)));
     f()
+}
+
+/// Runs `f` with this thread's calls for the iframe `frame` of the page (None: as they were, the main frame's outside
+/// any), as each of a page's frames asks its network as itself in Chromium (a request's initiator, its
+/// `details.frame`). A page's own calls are made by `asked_by`: this is for a document that has no view yet.
+pub fn in_frame<R>(frame: Option<&WebFrame>, f: impl FnOnce() -> R) -> R {
+    let Some(frame) = frame else { return f() };
+    asked_by(&Asker { frame: Some(frame.clone()), apart: false }, f)
+}
+
+/// Runs `f` with this thread's calls for the same page, but from no origin: a data: URL's worker's, whatever its page's.
+pub fn from_no_origin<R>(f: impl FnOnce() -> R) -> R {
+    asked_by(&Asker { frame: current_frame(), apart: true }, f)
+}
+
+/// Whether this thread's calls are from no origin (`Asker::apart`).
+pub fn apart() -> bool {
+    APART.with(Cell::get)
 }
 
 /// The iframe this thread's calls are for (`in_frame`), None for the page's main frame.
@@ -218,12 +257,22 @@ pub fn current_frame() -> Option<WebFrame> {
     FRAME.with(|c| c.borrow().clone())
 }
 
-/// `,"frame":<id>` for a request made for an iframe (`in_frame`), empty for the main frame's.
+/// `,"frame":<id>` for a request made for an iframe (`in_frame`), empty for the main frame's; `,"opaque":true` after it for
+/// a page of an opaque origin there (`Asker::apart`).
 fn frame_member() -> String {
-    current_frame().map(|f| format!(",\"frame\":{}", f.id)).unwrap_or_default()
+    let frame = current_frame().map(|f| format!(",\"frame\":{}", f.id)).unwrap_or_default();
+    if apart() { frame + ",\"opaque\":true" } else { frame }
 }
 
-/// An iframe's document as the main process loaded it (`load_frame`).
+/// What the main process's answer for `name` is kept under (`Link`'s `files`, `ahead`, `asking`): the name alone for the
+/// window's page, with who asks after it for a page in an iframe. The same address is not the same answer for each: CORS
+/// lets one read what it keeps from another, whose script took the text of a module the page around it had asked for.
+fn kept_as(name: &str) -> std::borrow::Cow<'_, str> {
+    let who = frame_member();
+    if who.is_empty() { name.into() } else { format!("{name}\n{who}").into() }
+}
+
+/// An iframe's document as the main process loaded it (`ask_frame`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadedFrame {
     /// The frame, at the address its document ended at (after redirects), its query and fragment kept.
@@ -234,6 +283,8 @@ pub struct LoadedFrame {
     pub base: String,
     /// The answer's HTTP status.
     pub status: u16,
+    /// What its request said of the page it is in (its Referer), its `document.referrer`.
+    pub referrer: String,
 }
 
 /// The document of an iframe at `url` (an address of the web) of a page from the web, named `name`, loaded by the main
@@ -244,26 +295,99 @@ pub struct LoadedFrame {
 /// which the main process keeps for the frame: no cookie of its address read or set by its script, and its requests
 /// made from the origin `null`, as Chromium makes a sandboxed frame's. Err with why it shows nothing (the network's
 /// error, or no main process).
-pub fn load_frame(url: &str, name: &str, opaque: bool) -> Result<LoadedFrame, String> {
+///
+/// It is asked for, and comes later (`ComingFrame::take`), the page around it shown and running meanwhile, as Chromium's
+/// is: waited for, an advertisement's server kept the whole of Le Monde's front page from the screen for 230 ms.
+pub fn ask_frame(url: &str, name: &str, opaque: bool, policy: u8) -> Result<ComingFrame, String> {
     if !network_page() {
         return Err("not a page from the web".into());
     }
     let parent = current_frame().map_or(0, |f| f.id);
-    let answer = request(&frame_load_request(url, name, parent, opaque)).ok_or("the main process did not answer")?;
-    loaded_frame(&answer)
+    let link = link().ok_or("no main process")?;
+    let id = send_request(&link, &frame_load_request(url, name, parent, opaque, apart(), policy), false).ok_or("the main process is gone")?;
+    Ok(ComingFrame { link, id, taken: false })
 }
 
-/// What `load_frame` asks of the main process.
-fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool) -> String {
+/// An iframe's document asked of the main process (`ask_frame`), its answer not taken yet. The answer wakes the host's
+/// loop. Dropped before (its iframe gone), the frame made for it in the main process is told gone as its answer comes.
+pub struct ComingFrame {
+    link: Arc<Link>,
+    id: u64,
+    taken: bool,
+}
+
+impl ComingFrame {
+    /// Whether its answer came, or never will.
+    pub fn came(&self) -> bool {
+        let state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.taken || state.closed || state.replies.contains_key(&self.id)
+    }
+
+    /// Its answer once it came (taken: once), None while it has not come.
+    pub fn take(&mut self) -> Option<Result<LoadedFrame, String>> {
+        if self.taken {
+            return Some(Err("its answer was taken".into()));
+        }
+        let mut state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
+        let answer = match state.replies.remove(&self.id) {
+            Some(answer) => {
+                drop(state);
+                file_of(&self.link, "file", &answer);
+                loaded_frame(&answer)
+            }
+            None if state.closed => Err("the main process did not answer".into()),
+            None => return None,
+        };
+        self.taken = true;
+        Some(answer)
+    }
+}
+
+impl Drop for ComingFrame {
+    fn drop(&mut self) {
+        if self.taken {
+            return;
+        }
+        let mut state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(answer) = state.replies.remove(&self.id) {
+            drop(state);
+            unwanted_frame(&self.link, &answer);
+        } else if !state.closed {
+            state.abandoned.insert(self.id);
+            state.abandoned_frames.insert(self.id);
+        }
+    }
+}
+
+/// The answer to an iframe's document nobody waits for any more: the frame the main process made for it told gone.
+fn unwanted_frame(link: &Link, answer: &str) {
+    if let Ok(loaded) = loaded_frame(answer) {
+        send_on(link, EVENT, frame_gone_event(loaded.frame.id).as_bytes());
+    }
+}
+
+fn frame_gone_event(id: u64) -> String {
+    format!("{{\"ev\":\"frame-gone\",\"frame\":{id}}}")
+}
+
+/// What `ask_frame` asks of the main process.
+/// `apart`: the page it is in is of an opaque origin its frame does not say (`Asker::apart`), so another site's to it.
+/// `policy`: what its iframe or its page's markup lets the request say of that page (`REFERRER_POLICIES`, from 1; 0: what
+/// the page's answer said, which the main process has).
+fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool, apart: bool, policy: u8) -> String {
+    let policy = lilyframe_compiler::node::REFERRER_POLICIES.get(usize::from(policy).wrapping_sub(1));
     format!(
-        "{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}{}}}",
+        "{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}{}{}{}}}",
         crate::json::quote(url),
         crate::json::quote(name),
-        if opaque { ",\"opaque\":true" } else { "" }
+        if opaque { ",\"opaque\":true" } else { "" },
+        if apart { ",\"apart\":true" } else { "" },
+        policy.map(|p| format!(",\"policy\":\"{p}\"")).unwrap_or_default()
     )
 }
 
-/// The main process's answer to `frame-load` read: `{frame, url, file, root, base, status}`, or `{error}`.
+/// The main process's answer to `frame-load` read: `{frame, url, file, root, base, files, status}` (`files`: the folder of
+/// its other files, its origin's as `root` is), or `{error}`.
 fn loaded_frame(answer: &str) -> Result<LoadedFrame, String> {
     let json = crate::json::parse(answer).ok_or("the main process's answer is not JSON")?;
     if let Some(error) = json.get("error").and_then(|e| e.str()) {
@@ -272,10 +396,14 @@ fn loaded_frame(answer: &str) -> Result<LoadedFrame, String> {
     let text = |key: &str| json.get(key).and_then(|v| v.str()).filter(|v| !v.is_empty()).map(str::to_owned).ok_or(format!("no {key} in the answer"));
     let id = json.get("frame").and_then(|v| v.num()).filter(|n| *n >= 1.0).ok_or("no frame in the answer")? as u64;
     let status = json.get("status").and_then(|v| v.num()).unwrap_or(200.0) as u16;
-    Ok(LoadedFrame { frame: WebFrame { id, url: text("url")? }, file: text("file")?, root: text("root")?, base: text("base")?, status })
+    if let Some(files) = json.get("files").and_then(|v| v.str()) {
+        lilyframe_compiler::site::set_scheme_site(files, &text("base")?);
+    }
+    let frame = WebFrame { id, url: text("url")?, root: page_on_disk(json.get("disk"), true) };
+    Ok(LoadedFrame { frame, file: text("file")?, root: text("root")?, base: text("base")?, status, referrer: json.get("referrer").and_then(|v| v.str()).unwrap_or_default().to_owned() })
 }
 
-/// An iframe the main process loaded (`load_frame`) has its document up, its scripts run: Electron's
+/// An iframe the main process loaded (`ask_frame`) has its document up, its scripts run: Electron's
 /// `did-frame-finish-load` for it.
 pub fn frame_loaded(id: u64) {
     send_event(&format!("{{\"ev\":\"frame-loaded\",\"frame\":{id}}}"));
@@ -283,7 +411,7 @@ pub fn frame_loaded(id: u64) {
 
 /// An iframe the main process loaded is gone (taken out of its page, or its page with it): its `WebFrameMain` detached.
 pub fn frame_gone(id: u64) {
-    send_event(&format!("{{\"ev\":\"frame-gone\",\"frame\":{id}}}"));
+    send_event(&frame_gone_event(id));
 }
 
 /// Whether this window belongs to an Electron app's main process.
@@ -294,6 +422,11 @@ pub fn active() -> bool {
 /// What the main process said when the window (or the page `with_page` names) connected.
 pub fn init() -> Option<Init> {
     link().map(|l| l.init.clone())
+}
+
+/// `document.referrer` of this window's page (or the page `with_page` names), as the main process said it.
+pub fn page_referrer() -> String {
+    link().map(|l| l.init.referrer.clone()).unwrap_or_default()
 }
 
 /// The preload the main process gave this window (or the page `with_page` names), if any.
@@ -467,7 +600,18 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                         lilyframe_compiler::site::set_scheme_site(root, base);
                         // (Bytes of a server or a handler: never a site a page's native logic runs from.)
                         crate::froglet::mark_mirror(std::path::Path::new(root));
+                        // (A document of the web has a folder of its own: its other files are in the mirror all share.)
+                        if let Some(files) = site.get("files").and_then(|f| f.str()) {
+                            lilyframe_compiler::site::set_scheme_site(files, base);
+                            crate::froglet::mark_mirror(std::path::Path::new(files));
+                        }
                     }
+                }
+                // (Its document, of a private page or sent `no-store`: as `file_of`'s.)
+                if let Some(file) = json.get("hold").and_then(|h| h.str())
+                    && crate::cold::hold(file)
+                {
+                    write_frame(&mut *writer, EVENT, held_event(file).as_bytes()).map_err(|e| format!("electron: {e}"))?;
                 }
                 let schemes = |key: &str| -> Vec<String> {
                     json.get(key).map_or(&[][..], |a| a.array()).iter().filter_map(|s| s.str()).map(str::to_ascii_lowercase).collect()
@@ -479,14 +623,16 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                     crate::froglet::mark_network_page();
                     lilyframe_compiler::site::web_page();
                 }
+                let root = page_on_disk(json.get("disk"), network);
                 let no_web_security = json.get("noWebSecurity").and_then(|n| n.boolean()).unwrap_or(false);
+                let referrer = json.get("referrer").and_then(|r| r.str()).unwrap_or_default().to_owned();
                 let user_agent = json.get("userAgent").and_then(|u| u.str()).filter(|u| !u.trim().is_empty()).map(str::to_owned);
                 let locale = json.get("locale").and_then(|l| l.str()).and_then(crate::language::tag);
                 // (The app's `nativeTheme.themeSource`, when it is not the system's.)
                 if let Some(dark) = json.get("colorScheme").and_then(|s| s.str()).and_then(color_scheme) {
                     crate::set_color_scheme(dark);
                 }
-                break Init { text, preload, url, standard_schemes, secure_schemes, network, no_web_security, user_agent, locale };
+                break Init { text, preload, url, standard_schemes, secure_schemes, network, no_web_security, user_agent, referrer, locale, root };
             }
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
             None => return Err("electron: the main process closed the connection before INIT".into()),
@@ -555,7 +701,7 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
         out.push_str(&format!(",\"standardSchemes\":[{}]", list.join(",")));
     }
     let scheme = href.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
-    if scheme.is_some_and(|s| own_scheme(href) && init.secure_schemes.contains(&s)) {
+    if scheme.as_ref().is_some_and(|s| own_scheme(href) && init.secure_schemes.contains(s)) {
         out.push_str(",\"secureContext\":true");
     }
     // (A page from the web: its navigations and its document.cookie are the main process's, as its network.)
@@ -564,6 +710,9 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
         if init.no_web_security {
             out.push_str(",\"noWebSecurity\":true");
         }
+    } else if init.network && scheme.is_some_and(|s| matches!(s.as_str(), "about" | "data")) {
+        // (A srcdoc's or a data: URL's document in it: what it names is asked of the main process too, in the same words.)
+        out.push_str(",\"ofNetwork\":true");
     }
     // (Its webContents' user agent, navigator's: a Chromium renderer takes its frame's at commit, an iframe's included.)
     if let Some(agent) = &init.user_agent {
@@ -582,9 +731,22 @@ pub fn network_page() -> bool {
     link().is_some_and(|l| l.init.network)
 }
 
+/// Before the address of a file asked as a module (`scheme_file`, and what is asked ahead): the main process asks it as
+/// Chromium does, another origin's CORS's to let through, without its cookies; with them after `MODULE_COOKIES`, for a
+/// script whose element says crossorigin="use-credentials".
+pub const MODULE: &str = "module\n";
+pub const MODULE_COOKIES: &str = "module+\n";
+
+/// The mark a module's name has (`MODULE`, `MODULE_COOKIES`; None: not a module's), and the name without it.
+pub fn module_of(name: &str) -> (Option<&'static str>, &str) {
+    let marked = [MODULE, MODULE_COOKIES].into_iter().find_map(|mark| Some((Some(mark), name.strip_prefix(mark)?)));
+    marked.unwrap_or((None, name))
+}
+
 /// Whether the main process answers `url` for this window: an address of the app's own scheme, and, for a page from
 /// the web, an address of the web.
 pub fn answers(url: &str) -> bool {
+    let (_, url) = module_of(url);
     link().is_some_and(|l| own_scheme(url) || (l.init.network && web_address(url)))
 }
 
@@ -685,25 +847,27 @@ pub fn scheme_file(url: &str) -> Option<String> {
     // (Its query and fragment are the handler's to read; the cache keeps the address as asked. Each page's own: a
     // view's page may be of another session, its handlers other.)
     let link = link()?;
-    let _asking = match link.ask(url) {
+    let kept = kept_as(url);
+    let _asking = match link.ask(&kept) {
         Ok(asking) => asking,
         Err(known) => return known,
     };
     // (Asked ahead: its answer, come or under way. Else asked now.)
-    let ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).remove(url);
+    let ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).remove(&*kept);
     let answer = match ahead {
         Some(id) => wait_reply(&link, id)?,
         None => wait_reply(&link, send_request(&link, &protocol_request(url), false)?)?,
     };
-    let file = file_of(&answer);
-    remember_file(&link, url, file.clone());
+    let file = file_for(&link, url, &answer);
+    remember_file(&link, &kept, file.clone());
     file
 }
 
-/// The addresses this thread's page read the files of so far (`scheme_file`), and those files.
+/// The addresses this thread's page read the files of so far (`scheme_file`), and those files (not its iframes',
+/// `kept_as`, nor its modules).
 pub fn files_read() -> Vec<(String, Option<String>)> {
     let Some(link) = link() else { return Vec::new() };
-    let mut files: Vec<_> = link.files.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(url, file)| (url.clone(), file.clone())).collect();
+    let mut files: Vec<_> = link.files.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(url, _)| !url.contains('\n')).map(|(url, file)| (url.clone(), file.clone())).collect();
     files.sort_unstable();
     files
 }
@@ -716,8 +880,12 @@ struct Asking<'a> {
 
 impl Drop for Asking<'_> {
     fn drop(&mut self) {
-        self.link.asking.lock().unwrap_or_else(|e| e.into_inner()).remove(self.url);
+        let awaited = self.link.asking.lock().unwrap_or_else(|e| e.into_inner()).remove(self.url);
         self.link.asked.notify_all();
+        if awaited == Some(true) {
+            PICTURES_COME.fetch_add(1, Ordering::Relaxed);
+            crate::plugins::wake();
+        }
     }
 }
 
@@ -729,8 +897,8 @@ impl Link {
             if let Some(known) = self.files.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
                 return Err(known.clone());
             }
-            if !asking.contains(url) {
-                asking.insert(url.to_owned());
+            if !asking.contains_key(url) {
+                asking.insert(url.to_owned(), false);
                 return Ok(Asking { link: self, url });
             }
             asking = self.asked.wait(asking).unwrap_or_else(|e| e.into_inner());
@@ -740,15 +908,79 @@ impl Link {
 
 /// The request for the file an address of the app's own scheme is (`scheme_file`), as the page's (or its frame's).
 fn protocol_request(url: &str) -> String {
-    format!("{{\"t\":\"protocol\",\"url\":{}{}}}", crate::json::quote(url), frame_member())
+    let (mark, url) = module_of(url);
+    let module = match mark {
+        None => "",
+        Some(MODULE_COOKIES) => ",\"module\":\"include\"",
+        Some(_) => ",\"module\":\"same-origin\"",
+    };
+    format!("{{\"t\":\"protocol\",\"url\":{}{}{module}}}", crate::json::quote(url), frame_member())
 }
 
-/// The file the main process's answer to `protocol_request` names; None for none.
-fn file_of(answer: &str) -> Option<String> {
-    crate::json::parse(answer).and_then(|j| j.get("path").and_then(|p| p.str()).map(str::to_owned))
+/// What a page may leave on the disk as the main process says it, INIT's or an iframe's answer's `disk`: `{root, folder,
+/// keeps, site, file}` (its site's folder; the one removed with it; whether its session keeps anything; whose entries of the
+/// caches are its own; its document's file, when that one's answer may be kept). `web`: a page of the web, which has none
+/// when its site is not said. Its root is given back.
+fn page_on_disk(disk: Option<&crate::json::Json>, web: bool) -> String {
+    let text = |key: &str| disk.and_then(|d| d.get(key)).and_then(|v| v.str()).filter(|v| !v.is_empty());
+    let root = text("root").map(lilyframe_compiler::site::full_path).unwrap_or_default();
+    let private = disk.and_then(|d| d.get("keeps")).and_then(|k| k.boolean()) == Some(false);
+    let site = text("site").map_or((!web).then_some(keep::EVERY), keep::site_named);
+    keep::set_page(&root, keep::Page { private, folder: text("folder").map(str::to_owned), site });
+    if let Some(file) = text("file") {
+        keep::answered(file, file, true);
+    }
+    root
 }
 
-fn remember_file(link: &Link, url: &str, file: Option<String>) {
+/// The file the main process's answer to `protocol_request` of `url` names; None for none. Whether what it holds may be
+/// kept is the answer's to say (`keep`, a boolean): not when it does not.
+fn file_for(link: &Link, url: &str, answer: &str) -> Option<String> {
+    let file = file_of(link, "path", answer)?;
+    let may = crate::json::parse(answer).and_then(|a| a.get("keep").and_then(|k| k.boolean())).unwrap_or(false);
+    keep::answered(module_of(url).1, &file, may);
+    Some(file)
+}
+
+/// Whose entries of the shared caches the scripts of the page, or of the iframe, this thread's calls are for have (the JS
+/// bridge's `lfjs_keep_rule`); None when they have none.
+pub fn scripts_site() -> Option<keep::Site> {
+    let root = current_frame().map(|frame| frame.root).or_else(|| Some(link()?.init.root.clone())).unwrap_or_default();
+    let page = keep::page(&root);
+    page.site.filter(|_| !page.private)
+}
+
+/// Whether what the script of this name holds may be kept there: `name` is the address it was asked by, or what an inline
+/// one is called. As the answer to it said; when nothing was said, for a page of this disk or of an app's scheme alone.
+pub fn keeps_script(name: &str) -> bool {
+    let name = module_of(name.trim()).1;
+    let said = match network_address(name) {
+        // (Named by the page's own address, an inline module is no answer's.)
+        Some(_) if name.contains("#inline-module-") => None,
+        Some(address) => keep::said(&address),
+        None => keep::said(name),
+    };
+    said.unwrap_or(!network_page() && !lilyframe_compiler::site::is_web_page())
+}
+
+/// The file the main process's answer names, by its member `key` (`path`: `protocol_request`'s); None for none. One it
+/// says to `hold` is held, and the main process told, which takes its name away.
+fn file_of(link: &Link, key: &str, answer: &str) -> Option<String> {
+    let answer = crate::json::parse(answer)?;
+    let file = answer.get(key)?.str()?;
+    if answer.get("hold").and_then(|h| h.boolean()) == Some(true) && crate::cold::hold(file) {
+        send_on(link, EVENT, held_event(file).as_bytes());
+    }
+    Some(file.to_owned())
+}
+
+fn held_event(file: &str) -> String {
+    format!("{{\"ev\":\"held\",\"file\":{}}}", crate::json::quote(file))
+}
+
+/// The answer for what is kept as `kept` (`kept_as`), kept.
+fn remember_file(link: &Link, kept: &str, file: Option<String>) {
+    let url = kept.split("\n,").next().unwrap_or(kept);
     if crate::images::trace_images() && !not_a_picture(url) {
         let frame = current_frame().map_or_else(|| "the page".to_owned(), |f| format!("frame {}", f.id));
         match &file {
@@ -760,7 +992,7 @@ fn remember_file(link: &Link, url: &str, file: Option<String>) {
     if cache.len() >= 65536 {
         cache.clear();
     }
-    cache.insert(url.to_owned(), file);
+    cache.insert(kept.to_owned(), file);
 }
 
 /// Whether an address names a script, a style sheet, a font or data (by its path's extension): what the image trace
@@ -787,16 +1019,19 @@ pub fn scheme_file_ahead(url: &str) {
     if !answers(url) {
         return;
     }
+    // (A page of an application's own scheme asks for a module by its address alone.)
+    let url = if network_page() { url } else { module_of(url).1 };
     let Some(link) = link() else { return };
-    if link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(url) {
-        return;
-    }
-    // (Another thread waits for it.)
-    if link.asking.lock().unwrap_or_else(|e| e.into_inner()).contains(url) {
+    let kept = kept_as(url);
+    let kept = kept.as_ref();
+    // (Kept until it is asked: another thread, its own request sent between, would take that one from `ahead`, and this
+    // one would find none and ask again.)
+    let asking = link.asking.lock().unwrap_or_else(|e| e.into_inner());
+    if asking.contains_key(kept) || link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(kept) {
         return;
     }
     let mut ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner());
-    if ahead.contains_key(url) {
+    if ahead.contains_key(kept) {
         return;
     }
     if ahead.len() >= AHEAD_MOST {
@@ -806,7 +1041,7 @@ pub fn scheme_file_ahead(url: &str) {
         }
     }
     if let Some(id) = send_request(&link, &protocol_request(url), false) {
-        ahead.insert(url.to_owned(), id);
+        ahead.insert(kept.to_owned(), id);
     }
 }
 
@@ -834,15 +1069,28 @@ pub fn picture_file(url: &str) -> PictureAnswer {
         return PictureAnswer::Known(scheme_file(url));
     }
     let Some(link) = link() else { return PictureAnswer::Known(None) };
-    if let Some(known) = link.files.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
+    picture_of(&link, url)
+}
+
+/// `picture_file` of an address the main process answers, on `link`.
+fn picture_of(link: &Link, url: &str) -> PictureAnswer {
+    let kept = kept_as(url);
+    let kept = kept.as_ref();
+    // (Kept to the end, as in `scheme_file_ahead`: an answer taken is known before another thread looks for it.)
+    let mut asking = link.asking.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = link.files.lock().unwrap_or_else(|e| e.into_inner()).get(kept) {
         return PictureAnswer::Known(known.clone());
     }
+    if let Some(awaited) = asking.get_mut(kept) {
+        *awaited = true;
+        return PictureAnswer::Coming;
+    }
     let mut ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner());
-    let id = match ahead.get(url) {
+    let id = match ahead.get(kept) {
         Some(&id) => id,
         None => {
-            let Some(id) = send_request(&link, &protocol_request(url), false) else { return PictureAnswer::Known(None) };
-            ahead.insert(url.to_owned(), id);
+            let Some(id) = send_request(link, &protocol_request(url), false) else { return PictureAnswer::Known(None) };
+            ahead.insert(kept.to_owned(), id);
             id
         }
     };
@@ -855,10 +1103,10 @@ pub fn picture_file(url: &str) -> PictureAnswer {
         return PictureAnswer::Coming;
     };
     drop(state);
-    ahead.remove(url);
+    ahead.remove(kept);
     drop(ahead);
-    let file = file_of(&answer);
-    remember_file(&link, url, file.clone());
+    let file = file_for(link, url, &answer);
+    remember_file(link, kept, file.clone());
     PictureAnswer::Known(file)
 }
 
@@ -866,10 +1114,16 @@ pub fn picture_file(url: &str) -> PictureAnswer {
 /// (`scheme_file_ahead`), or will not any more.
 pub fn picture_come(url: &str) -> bool {
     let Some(link) = link() else { return true };
-    if link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(url) {
+    let kept = kept_as(url);
+    let kept = kept.as_ref();
+    let asking = link.asking.lock().unwrap_or_else(|e| e.into_inner());
+    if asking.contains_key(kept) {
+        return false;
+    }
+    if link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(kept) {
         return true;
     }
-    let Some(id) = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).get(url).copied() else { return true };
+    let Some(id) = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).get(kept).copied() else { return true };
     let state = link.state.lock().unwrap_or_else(|e| e.into_inner());
     state.closed || state.replies.contains_key(&id)
 }
@@ -882,14 +1136,14 @@ fn settle_ahead(link: &Link, ahead: &mut HashMap<String, u64>) {
         let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
         ahead.retain(|url, id| match state.replies.remove(id) {
             Some(answer) => {
-                come.push((url.clone(), file_of(&answer)));
+                come.push((url.clone(), answer));
                 false
             }
             None => !state.closed,
         });
     }
-    for (url, file) in come {
-        remember_file(link, &url, file);
+    for (url, answer) in come {
+        remember_file(link, &url, file_for(link, &url, &answer));
     }
 }
 
@@ -991,7 +1245,10 @@ fn answered(link: &Link, id: u64, text: String, body: Option<Vec<u8>>) {
         PICTURES_COME.fetch_add(1, Ordering::Relaxed);
     }
     // (A request answered later whose asker went: its answer is nobody's.)
-    if !state.abandoned.remove(&id) {
+    let mut unwanted = None;
+    if state.abandoned.remove(&id) {
+        unwanted = state.abandoned_frames.remove(&id).then_some(text);
+    } else {
         state.replies.insert(id, text);
         if let Some(body) = body {
             state.bodies.insert(id, body);
@@ -999,6 +1256,9 @@ fn answered(link: &Link, id: u64, text: String, body: Option<Vec<u8>>) {
     }
     link.answered.notify_all();
     drop(state);
+    if let Some(answer) = unwanted {
+        unwanted_frame(link, &answer);
+    }
     crate::plugins::wake();
 }
 
@@ -1137,6 +1397,11 @@ pub struct Later {
     raw: bool,
     /// The address asked, kept when tracing images (`images::trace_images`) for the answer's line.
     pub traced: Option<String>,
+    /// The address an image's bytes are kept under for the page (`images::keep_answered_image`), its script told its size
+    /// alone.
+    pub keep: Option<String>,
+    /// The address asked, of an image's request (`destination`): what comes is an image or nothing.
+    pub image: Option<String>,
 }
 
 impl Later {
@@ -1199,7 +1464,7 @@ fn later(request_json: &str, raw: bool) -> Option<Later> {
     let link = link()?;
     let how = if raw { "\"raw\":true," } else { "" };
     let id = send_request(&link, &format!("{{\"t\":\"protocol-fetch\",{how}\"request\":{request_json}{}}}", frame_member()), raw)?;
-    Some(Later { link, id, taken: false, raw, traced: None })
+    Some(Later { link, id, taken: false, raw, traced: None, keep: None, image: None })
 }
 
 /// The main process's commands for the window (or the page `with_page` names) since the last call, in order.
@@ -1365,12 +1630,42 @@ mod tests {
     #[test]
     fn a_frame_load_says_when_the_frames_origin_is_opaque() {
         assert_eq!(
-            frame_load_request("https://other.example/f?a=\"b\"", "challenge", 7, true),
+            frame_load_request("https://other.example/f?a=\"b\"", "challenge", 7, true, false, 0),
             r#"{"t":"frame-load","url":"https://other.example/f?a=\"b\"","name":"challenge","parent":7,"opaque":true}"#
         );
-        assert_eq!(frame_load_request("https://other.example/", "", 0, false), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0}"#);
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, false, 0), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0}"#);
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, true, 0), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0,"apart":true}"#);
+        let policy = lilyframe_compiler::node::referrer_policy(" Same-Origin");
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, false, policy), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0,"policy":"same-origin"}"#);
         assert!(crate::frames::is_opaque(Some(true)) && crate::frames::is_opaque(None), "a record that does not say: opaque");
         assert!(!crate::frames::is_opaque(Some(false)));
+    }
+
+    /// Each page asks as itself, whatever page's turn it is asked in: a sandboxed srcdoc's within another site's iframe as
+    /// that iframe, from no origin; what the main process answered it is kept for it alone.
+    #[test]
+    fn a_page_asks_as_itself_and_its_answers_are_its_own() {
+        let frame = |id| Some(WebFrame { id, url: "https://other.example/".into(), root: String::new() });
+        let told = || (frame_member(), kept_as("https://a.example/x.js").into_owned());
+        let plain = (String::new(), "https://a.example/x.js".to_owned());
+        assert_eq!(told(), plain);
+        asked_by(&Asker { frame: frame(7), apart: true }, || {
+            assert_eq!(told(), (r#","frame":7,"opaque":true"#.into(), "https://a.example/x.js\n,\"frame\":7,\"opaque\":true".into()));
+            asked_by(&Asker::default(), || assert_eq!(told(), plain, "the window's page, in the turn of a page in it"));
+            in_frame(frame(9).as_ref(), || assert_eq!(frame_member(), r#","frame":9"#, "a frame of its own says its origin itself"));
+            in_frame(None, || assert_eq!(frame_member(), r#","frame":7,"opaque":true"#));
+        });
+        // (A data: URL's worker, whatever its page's origin; a worker of another kind as its page.)
+        use crate::scripts::{REALM_WORKER, REALM_WORKER_APART, with_calling_realm};
+        with_calling_realm(REALM_WORKER_APART, || assert_eq!(told(), (r#","opaque":true"#.into(), "https://a.example/x.js\n,\"opaque\":true".into())));
+        in_frame(frame(9).as_ref(), || {
+            with_calling_realm(REALM_WORKER_APART, || assert_eq!(frame_member(), r#","frame":9,"opaque":true"#));
+            with_calling_realm(REALM_WORKER, || assert_eq!(frame_member(), r#","frame":9"#));
+        });
+        assert_eq!(told(), plain);
+        assert_eq!(protocol_request("https://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js"}"#);
+        assert_eq!(protocol_request("module\nhttps://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js","module":"same-origin"}"#);
+        assert_eq!(protocol_request("module+\nhttps://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js","module":"include"}"#);
     }
 
     #[test]
@@ -1477,7 +1772,7 @@ mod tests {
             assert_eq!(hello.get("token").and_then(|t| t.str()), Some("s3cret"));
             assert_eq!(hello.get("window").and_then(|t| t.num()), Some(7.0));
             // (Its page is of the app's scheme, answered with bytes the main process keeps in a folder of its own.)
-            let init = r#"{"preload":"globalThis.x = 1","show":false,"url":"app-s://site/?v=2#top","schemeSite":{"root":"/tmp/lfh-scheme-site/app-s/site","base":"app-s://site"}}"#;
+            let init = r#"{"preload":"globalThis.x = 1","show":false,"url":"app-s://site/?v=2#top","schemeSite":{"root":"/tmp/lfh-scheme-site/app-s/site","base":"app-s://site","files":"/tmp/lfh-scheme-files/app-s/site"}}"#;
             write_frame(&mut main_side, INIT, init.as_bytes()).unwrap();
             write_frame(&mut main_side, TO_PAGE, br#"{"channel":"ping","args":[1]}"#).unwrap();
             write_frame(&mut main_side, COMMAND, br#"{"op":"setTitle","title":"Hi"}"#).unwrap();
@@ -1549,8 +1844,12 @@ mod tests {
         let page = lilyframe_compiler::site::full_path("/tmp/lfh-scheme-site/app-s/site/index.html");
         assert_eq!(init.url.as_deref(), Some("app-s://site/?v=2#top"));
         assert_eq!(lilyframe_compiler::site::scheme_site_address(&page).as_deref(), Some("app-s://site/index.html"));
-        // (And no page's native logic runs from it: froglet.rs's locate refuses it.)
+        // (So does the folder of its other files, when it is another one.)
+        let script = lilyframe_compiler::site::full_path("/tmp/lfh-scheme-files/app-s/site/js/a.js");
+        assert_eq!(lilyframe_compiler::site::scheme_site_address(&script).as_deref(), Some("app-s://site/js/a.js"));
+        // (And no page's native logic runs from them: froglet.rs's locate refuses it.)
         assert!(crate::froglet::is_marked_mirror(std::path::Path::new("/tmp/lfh-scheme-site/app-s/site")));
+        assert!(crate::froglet::is_marked_mirror(std::path::Path::new("/tmp/lfh-scheme-files/app-s/site")));
         assert_eq!(crate::live::page_href(&page, ""), "app-s://site/?v=2#top");
         let other = lilyframe_compiler::site::full_path("/tmp/lfh-scheme-site/app-s/site/sub/a b.html");
         assert_eq!(crate::live::page_href(&other, "?q"), "app-s://site/sub/a%20b.html?q");
@@ -1671,6 +1970,61 @@ mod tests {
         assert_eq!(with_page(9101, || PAGE_PLUGIN.call("send", "{}")), "0");
         assert!(with_page(9101, closed));
         assert_eq!(with_page(9101, || request("{}")), None);
+    }
+
+    /// An iframe's document is asked for and nobody waits: its page is shown before it. One whose iframe went before its
+    /// answer has the frame made for it in the main process told gone, whether the answer came after or before.
+    #[cfg(unix)]
+    #[test]
+    fn an_iframes_document_comes_later_and_one_nobody_wants_is_told_gone() {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let main = std::thread::spawn(move || {
+            let (kind, _) = read_frame(&mut main).unwrap().unwrap();
+            assert_eq!(kind, HELLO);
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            let mut asked = Vec::new();
+            for n in 1..=3 {
+                let (kind, body) = read_frame(&mut main).unwrap().unwrap();
+                assert_eq!(kind, REQUEST);
+                let text = String::from_utf8(body[8..].to_vec()).unwrap();
+                assert!(text.starts_with(&format!(r#"{{"t":"frame-load","url":"https://other.test/f{n}""#)), "{text}");
+                asked.push(body[..8].to_vec());
+            }
+            gone.recv().unwrap();
+            for (n, id) in asked.iter().enumerate() {
+                let mut reply = id.clone();
+                let n = n + 1;
+                let answer = format!(
+                    r#"{{"frame":{n},"url":"https://other.test/f{n}","file":"/s/f","root":"/s","base":"https://other.test","status":200}}"#
+                );
+                reply.extend_from_slice(answer.as_bytes());
+                write_frame(&mut main, REPLY, &reply).unwrap();
+            }
+            // The second's, dropped before its answer; then the third's, dropped after.
+            let gone: Vec<(u8, Vec<u8>)> = (0..2).map(|_| read_frame(&mut main).unwrap().unwrap()).collect();
+            assert_eq!(gone[0], (EVENT, br#"{"ev":"frame-gone","frame":2}"#.to_vec()));
+            assert_eq!(gone[1], (EVENT, br#"{"ev":"frame-gone","frame":3}"#.to_vec()));
+        });
+        connect_page_streams(9311, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let ask = |n: u32| with_page(9311, || ask_frame(&format!("https://other.test/f{n}"), "", false, 0)).expect("sent");
+        let (mut first, second, third) = (ask(1), ask(2), ask(3));
+        assert!(!first.came() && first.take().is_none(), "not come yet, and nobody waited");
+        drop(second);
+        go.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !(first.came() && third.came()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let loaded = first.take().expect("come").expect("loaded");
+        assert_eq!((loaded.frame.id, loaded.frame.url.as_str(), loaded.status), (1, "https://other.test/f1", 200));
+        drop(first);
+        drop(third);
+        main.join().unwrap();
+        let link = with_page(9311, link).unwrap();
+        let state = link.state.lock().unwrap();
+        assert!(state.replies.is_empty() && state.abandoned.is_empty() && state.abandoned_frames.is_empty(), "nothing kept");
     }
 
     /// Requests answered later (`protocol_fetch_later`): three sent at once, the window waiting for none of them (each
@@ -1941,7 +2295,8 @@ mod tests {
     }
 
     /// Two threads that read one page (its top and the whole of it) ask once for a file both want, and both have it,
-    /// whichever waits for it; a file refused is asked again by neither.
+    /// whichever waits for it; a file refused is asked again by neither. Forty more they ask at the same moment, one of
+    /// them ahead while another takes the answer.
     #[cfg(unix)]
     #[test]
     fn two_threads_ask_once_for_the_same_file() {
@@ -1951,13 +2306,15 @@ mod tests {
             assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
             write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
             let mut asked = 0;
-            main.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+            main.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
             while let Ok(Some((kind, body))) = read_frame(&mut main) {
                 assert_eq!(kind, REQUEST);
                 asked += 1;
-                // (Time for the other thread to want it too.)
-                std::thread::sleep(std::time::Duration::from_millis(50));
                 let text = String::from_utf8(body[8..].to_vec()).unwrap();
+                // (Time for the other threads to want it too, on a machine that is busy with something else.)
+                if !text.contains("/m") {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                }
                 let mut reply = body[..8].to_vec();
                 reply.extend_from_slice(if text.contains("a.css") { br#"{"path":"/spool/a.css"}"# } else { b"{}" });
                 write_frame(&mut main, REPLY, &reply).unwrap();
@@ -1965,8 +2322,15 @@ mod tests {
             asked
         });
         connect_page_streams(9305, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let together = std::sync::Barrier::new(4);
         let read = || {
             with_page(9305, || {
+                for n in 0..40 {
+                    together.wait();
+                    let url = format!("https://page.test/m{n}.js");
+                    scheme_file_ahead(&url);
+                    assert_eq!(scheme_file(&url), None);
+                }
                 scheme_file_ahead("https://page.test/a.css");
                 (scheme_file("https://page.test/a.css"), scheme_file("https://page.test/none.css"))
             })
@@ -1978,7 +2342,149 @@ mod tests {
         for (sheet, none) in files {
             assert_eq!((sheet.as_deref(), none), (Some("/spool/a.css"), None));
         }
-        assert_eq!(main.join().unwrap(), 2, "each file asked once");
+        assert_eq!(main.join().unwrap(), 42, "each file asked once");
         drop_page(9305);
+    }
+
+    /// A picture another thread asks the file of is not asked again for the view that shows its page before its pictures:
+    /// it is to come, and the view is told once it has.
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_another_thread_asks_for_is_awaited() {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let (seen, answer) = (std::sync::Barrier::new(2), std::sync::Barrier::new(2));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
+                write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            });
+            connect_page_streams(9306, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        });
+        std::thread::scope(|scope| {
+            let main = scope.spawn(|| {
+                let (kind, body) = read_frame(&mut main).unwrap().unwrap();
+                assert_eq!(kind, REQUEST);
+                seen.wait();
+                answer.wait();
+                write_frame(&mut main, REPLY, &[&body[..8], br#"{"path":"/spool/p.png"}"#].concat()).unwrap();
+                main.set_read_timeout(Some(std::time::Duration::from_millis(500))).unwrap();
+                read_frame(&mut main).ok().flatten().is_none()
+            });
+            let url = "https://page.test/p.png";
+            let other = scope.spawn(|| with_page(9306, || scheme_file(url)));
+            with_page(9306, || {
+                seen.wait();
+                let link = link().unwrap();
+                assert!(picture_of(&link, url) == PictureAnswer::Coming && !picture_come(url));
+                let told = pictures_come();
+                answer.wait();
+                assert_eq!(other.join().unwrap().as_deref(), Some("/spool/p.png"));
+                assert!(picture_come(url) && pictures_come() > told);
+                assert!(picture_of(&link, url) == PictureAnswer::Known(Some("/spool/p.png".into())));
+            });
+            assert!(main.join().unwrap(), "asked once");
+        });
+        drop_page(9306);
+    }
+
+    /// A file the main process says to hold loses its name (the main process takes it away once told), and is read as
+    /// before at its path: a picture's size and bytes, a sheet; one that is not there is not
+    /// said to be held.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_held_is_read_without_its_name() {
+        use lilyframe_compiler::site;
+        use std::os::unix::net::UnixStream;
+        let folder = std::env::temp_dir().join(format!("lilyframe-host-held-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("p.gif"), b"GIF89a\x07\x00\x05\x00\x00\x00\x00").unwrap();
+        std::fs::write(folder.join("a.css"), b"p { color: red }").unwrap();
+        std::fs::write(folder.join("empty.css"), b"").unwrap();
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let of = folder.clone();
+        let main = std::thread::spawn(move || {
+            assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            main.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            let mut held = Vec::new();
+            while let Ok(Some((kind, body))) = read_frame(&mut main) {
+                if kind == EVENT {
+                    let event = crate::json::parse(std::str::from_utf8(&body).unwrap()).unwrap();
+                    assert_eq!(event.get("ev").and_then(|e| e.str()), Some("held"));
+                    let file = std::path::PathBuf::from(event.get("file").and_then(|f| f.str()).unwrap());
+                    std::fs::remove_file(&file).unwrap();
+                    held.push(file.file_name().unwrap().to_string_lossy().into_owned());
+                    continue;
+                }
+                let asked = crate::json::parse(std::str::from_utf8(&body[8..]).unwrap()).unwrap();
+                let name = asked.get("url").and_then(|u| u.str()).unwrap().rsplit('/').next().unwrap().to_owned();
+                let answer = format!("{{\"path\":{},\"hold\":true}}", crate::json::quote(&of.join(name).to_string_lossy()));
+                write_frame(&mut main, REPLY, &[&body[..8], answer.as_bytes()].concat()).unwrap();
+            }
+            held
+        });
+        connect_page_streams(9307, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let ask = |name: &str| with_page(9307, || scheme_file(&format!("https://page.test/{name}"))).unwrap();
+        let files = ["p.gif", "a.css", "empty.css", "none.gif"].map(ask);
+        let held = main.join().unwrap();
+        drop_page(9307);
+        assert_eq!(held, ["p.gif", "a.css", "empty.css"]);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "no name is left");
+        assert_eq!(site::image_size(&files[0]), Some((7.0, 5.0)));
+        assert_eq!(crate::images::file_image_size(std::path::Path::new(&files[0])).as_deref(), Some("[7,5]"));
+        assert_eq!(site::read_image(&files[0]).map(|b| b.len()), Some(13));
+        assert!(crate::files::fetch_path(&files[1]).contains("text/css"), "{}", crate::files::fetch_path(&files[1]));
+        assert_eq!(lilyframe_compiler::held::read(&files[2]).unwrap(), b"");
+        assert_eq!(site::image_size(&files[3]), None);
+        std::fs::remove_dir(&folder).unwrap();
+    }
+
+    /// What a script leaves on the disk is its own answer's to say: kept when it may be, not when it may not nor when
+    /// nothing is said, whatever way the page names it.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_is_kept_by_its_own_answer() {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let main = std::thread::spawn(move || {
+            assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://kept.test/page","disk":{"root":"/spool/kept","folder":"/spool","keeps":true,"site":"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"}}"#).unwrap();
+            main.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            while let Ok(Some((_, body))) = read_frame(&mut main) {
+                let text = String::from_utf8(body[8..].to_vec()).unwrap();
+                let answer: &[u8] = match () {
+                    _ if text.contains("may.js") => br#"{"path":"/spool/may.js","keep":true}"#,
+                    _ if text.contains("secret.js") => br#"{"path":"/spool/secret.js","keep":false}"#,
+                    _ => br#"{"path":"/spool/unsaid.js"}"#,
+                };
+                write_frame(&mut main, REPLY, &[&body[..8], answer].concat()).unwrap();
+            }
+        });
+        connect_page_streams(9308, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        with_page(9308, || {
+            for name in ["may.js", "secret.js", "unsaid.js"] {
+                assert!(!keeps_script(&format!("https://kept.test/{name}")), "not asked yet");
+                assert!(scheme_file(&format!("https://kept.test/{name}")).is_some());
+            }
+            for name in ["https://kept.test/may.js", "/may.js", "https://kept.test/may.js#top"] {
+                assert!(keeps_script(name), "{name}");
+            }
+            for name in ["https://kept.test/secret.js", "/secret.js", "/unsaid.js", "may.js", "<script>", "https://kept.test/page (inline script)", "https://kept.test/may.js#inline-module-1", "blob:https://kept.test/1"] {
+                assert!(!keeps_script(name), "{name}");
+            }
+            // Whose entries: its site's, an iframe's its own; none for one whose session keeps nothing, or not said.
+            assert_eq!(scripts_site(), Some([0x5a; 16]));
+            let frame = |disk: &str| {
+                let answer = format!(r#"{{"frame":3,"url":"https://in.test/","file":"/spool/in/a.html","root":"/spool/in","base":"https://in.test","disk":{disk}}}"#);
+                in_frame(Some(&loaded_frame(&answer).unwrap().frame), scripts_site)
+            };
+            assert_eq!(frame(r#"{"root":"/spool/in","keeps":true,"site":"5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"}"#), Some([0x5b; 16]));
+            assert_eq!(frame(r#"{"root":"/spool/in","keeps":false,"site":"5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"}"#), None);
+            assert_eq!((frame(r#"{"root":"/spool/in"}"#), frame("null")), (None, None));
+            assert_eq!(scripts_site(), Some([0x5a; 16]));
+        });
+        drop_page(9308);
+        main.join().unwrap();
     }
 }

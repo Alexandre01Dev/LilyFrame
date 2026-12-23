@@ -41,6 +41,17 @@ pub fn rest_again_at(last_frame: Instant, last_drawn: Option<Instant>) -> Instan
     last_drawn.unwrap_or(last_frame).min(last_frame) + REST_AGAIN
 }
 
+/// Without a frame for this long, a page at rest has its scripts' garbage given back: a script's animation frames, which
+/// the at-rest trim does not see, come sooner.
+const STILL: Duration = Duration::from_millis(50);
+
+/// When the next step of what stops a page may come, due at `step`: not in the moments after a frame (`last_frame`), nor
+/// while a film or a sound plays.
+pub fn step_at(step: Instant, last_frame: Instant, playing: bool, now: Instant) -> Instant {
+    let step = step.max(last_frame + STILL);
+    if playing { step.max(now + Duration::from_secs(1)) } else { step }
+}
+
 pub struct MovingRest {
     /// The last input, and the last frame that worked.
     touched: Instant,
@@ -104,6 +115,18 @@ mod tests {
         // Woken every 60 ms from then on, nothing drawn: 1.5 s after the frame that was.
         let given_back = (100..5000).step_by(60).find(|&ms| at(ms) >= rest_again_at(at(ms), Some(at(100))));
         assert_eq!(given_back, Some(1600));
+    }
+
+    #[test]
+    fn what_stops_a_page_waits_for_its_animation_frames_and_its_film() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        // An animation frame every 16 ms: looked at right after each and just before the next.
+        for ms in (0..5000).step_by(16) {
+            assert!(step_at(at(0), at(ms), false, at(ms)) > at(ms) && step_at(at(0), at(ms), false, at(ms + 15)) > at(ms + 15), "{ms}");
+        }
+        assert_eq!(step_at(at(0), at(100), false, at(200)), at(150), "a caret's blink, then nothing");
+        assert_eq!(step_at(at(0), at(100), true, at(9000)), at(10_000), "a film: asked again a second later");
     }
 
     /// A page animated for two minutes, a frame every 8 ms: what it gave back, and when.

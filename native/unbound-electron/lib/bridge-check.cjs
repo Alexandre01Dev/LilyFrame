@@ -28,6 +28,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { lilyframe } = require('./lilyframe.cjs');
 
 /** What the windows need of the bridge: what it is, the LilyFrame commit that brought it, a line of its source. */
 const BRIDGE_FEATURES = [
@@ -55,7 +56,8 @@ const BRIDGE_FEATURES = [
   { what: 'a missing image not fetched when the host says it has no such file', since: '1d8d0951', file: '03-html.js', text: 'image is not asked of the handler a second time; then its bytes, read natively and let go.' },
   { what: "a canvas's pixels given to the host as they are, not in base64", since: '99e73ace', file: '09-host.js', text: "if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}" },
   { what: "a page from the web's fetch and XMLHttpRequest answered later, the window running meanwhile", since: '6806ad57', file: '07-window.js', text: "const r = hostJson('fetch.later', request);" },
-  { what: "an iframe's img of another origin answered later", since: '6806ad57', file: '03-html.js', text: 'return hostRequestLater(request, (r) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r)))) > 0;' },
+  { what: "an img of another origin answered later, its picture kept by the host as it came", since: '644d9c49', file: '03-html.js', text: 'return hostRequestLater(request, (r, body, kept) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r, body), kept))) > 0;' },
+  { what: "a style sheet a script adds not waited for, its load event sent once it came", since: '644d9c49', file: '09-host.js', text: 'const name = sheetComing(id, href);' },
   { what: "a page from the web's module imports asked of the host at once, as soon as a module is compiled", since: '2503aebc', file: '09-host.js', text: 'hostFunctions.__lily_module_ahead = (specifiers, base) => {' },
   { what: "a page from the web's modulepreload links and later scripts asked of the host at once", since: '2503aebc', file: '09-host.js', text: "if (isHtml(id, 'link')) elementAhead(id);" },
   { what: "a blob: URL's image given to the host as the URL is made, for a style that names it", since: '9f5d9691', file: '07-window.js', text: 'putBlobImage(id, blobData.get(blob));' },
@@ -282,7 +284,7 @@ function commitsSince(repo, commit, git) {
  * lacks none, when there is no bridge, or when `repo` is no checkout (a package). It never refuses: refusing is
  * bridgeProblem's, for the features the windows need.
  */
-function bridgeStampCheck(bridge, { repo = path.resolve(__dirname, '..', '..', '..'), git = 'git' } = {}) {
+function bridgeStampCheck(bridge, { repo = lilyframe(), git = 'git' } = {}) {
   if (!bridge || !fs.existsSync(bridge)) return null;
   if (!fs.existsSync(path.join(repo, '.git')) || !fs.existsSync(path.join(repo, ...FOLDER.split('/')))) return null;
   const note = (why) => ({ level: 'note', text: `whether the JS bridge ${bridge} lacks commits of this checkout is not known: ${why}` });

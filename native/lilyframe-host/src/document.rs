@@ -197,7 +197,7 @@ impl FontFiles {
             .entry(if lines.is_some() { format!("{file}\u{1}") } else { file.clone() })
             .or_insert_with(|| {
                 let font = match (archive, lines) {
-                    (_, Some((ascent, descent, gap))) => TrueType::load(&file).map(|f| f.with_lines(ascent, descent, gap)),
+                    (_, Some((ascent, descent, gap, em))) => TrueType::load(&file).map(|f| f.with_lines(ascent, descent, gap, em)),
                     (Some(archive), None) => archive.read_font(&file),
                     (None, None) => TrueType::load(&file),
                 };
@@ -259,6 +259,17 @@ pub fn platform_font_file(path: &str) -> String {
     }
     folders.into_iter().map(|f| f.join(mac)).find(|p| p.exists()).map_or_else(|| path.to_string(), |p| p.to_string_lossy().into_owned())
 }
+
+/// On which side of its lines a text's emphasis marks take room, those of a ruby on none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Marks {
+    None,
+    Over,
+    Under,
+}
+
+/// What tells the core's fonts apart: a face, a size's bits and the marks of the texts set in it.
+type FontKey = (String, u64, Marks);
 
 struct FontEntry {
     font: *mut core::TextFont,
@@ -418,7 +429,7 @@ pub struct Document {
     doc: *mut core::Document,
     pub fonts: FontFiles,
     /// Fonts by face and size (the size's bits: one core font per fractional CSS size, as the C# host registers them).
-    by_size: HashMap<(String, u64), FontEntry>,
+    by_size: HashMap<FontKey, FontEntry>,
     /// Metadata `(face, size, ascent)` for every registered core font number, including superseded subsets still used by unchanged nodes.
     font_info: HashMap<u32, (String, f64, f64)>,
     pub ids: Vec<NodeId>,
@@ -427,6 +438,8 @@ pub struct Document {
     pending_index: HashMap<usize, usize>,
     /// The core was given batches it did not lay out (`hold_layout`): the next `layout` sends one, empty if need be.
     layout_owed: bool,
+    /// Some box of the page leaves its plane (`Node::leaves_plane`): the core is told what each is to depth.
+    deep: bool,
     text: Vec<u8>,
     revision: u64,
     built: bool,
@@ -462,7 +475,7 @@ pub struct Document {
     order_revision: u64,
     /// What decides where a box is painted, as last sent under Position (by node): that field's members but the
     /// transformation's numbers (its position scheme, z-index, float), whether it is transformed, its z-index.
-    sent_position: HashMap<NodeId, (([u8; 20], bool), Option<i32>)>,
+    sent_position: HashMap<NodeId, (([u8; 20], bool), Option<i32>, bool)>,
     /// The colours given since the display list was read (a fill's, a text's, by node), while every batch since was
     /// colours only and the list current before them: the list stands, drawn with them (`fill_rgba`, `text_rgba`).
     recoloured: HashMap<NodeId, (Option<u32>, Option<u32>)>,
@@ -496,6 +509,15 @@ pub struct Document {
     /// What a document made afresh puts back once built: the scroll containers' offsets (by node) and the band it
     /// paints.
     restore: Option<(Vec<(usize, f64, f64)>, Option<(f64, f64)>)>,
+    /// The anchor records the core holds (`sync_anchors`), by node; the numbers anchor names are sent as; and what they
+    /// were made for (the view's subtrees' version, `frames_sent`).
+    anchor_records: HashMap<NodeId, Vec<u8>>,
+    anchor_names: HashMap<String, u32>,
+    anchors_for: Option<(u64, bool)>,
+    /// A style the core was given had a writing mode or a direction of its own: from then on the core leaves anchored
+    /// boxes to their styles (`flex::pass::anchor`, as it reads styles in frames for good), and the view resolves
+    /// them (`View::resolve_anchors`).
+    frames_sent: bool,
 }
 
 /// A document holding this many times fewer nodes than it once held, past `AFRESH_MIN` nodes, is made again from
@@ -583,6 +605,7 @@ impl Document {
             pending: Vec::new(),
             pending_index: HashMap::new(),
             layout_owed: false,
+            deep: false,
             text: Vec::new(),
             revision: 0,
             built: false,
@@ -619,6 +642,10 @@ impl Document {
             revision_base: 0,
             high_water: 0,
             restore: None,
+            anchor_records: HashMap::new(),
+            anchor_names: HashMap::new(),
+            anchors_for: None,
+            frames_sent: false,
         })
     }
 
@@ -675,14 +702,11 @@ impl Document {
         self.font_info.get(&number).map(|e| e.0.as_str()).unwrap_or("")
     }
 
-    fn create_font(&mut self, face: &str, size: f64, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
-        // A font's pixel size stays positive: a text or strut of size 0 (document ABI 40) is set in the face's 1 px font,
-        // which the core scales by 0 (as key_of keys it).
-        let size = size.max(1.0);
+    fn create_font(&mut self, key: &FontKey, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
+        let (face, size, marks) = (key.0.as_str(), f64::from_bits(key.1), key.2);
         // Measured at the font the browser makes for the size (platform_size), set at the size itself: the core scales
         // nothing.
         let measured = platform_size(size);
-        let key = (face.to_owned(), size.to_bits());
         // A fallback run's font of an explicit line height (text_key: "face\u{1}element face"): its face's glyphs and
         // kerning, its element's line metrics (the C# MixedFontSource).
         let (glyph_face, metrics_face) = face.split_once('\u{1}').unwrap_or((face, face));
@@ -712,7 +736,7 @@ impl Document {
         if characters.contains(&0xAD) {
             characters.insert(0x2D);
         }
-        if let Some(old) = self.by_size.get(&key) {
+        if let Some(old) = self.by_size.get(key) {
             characters.extend(old.characters.iter().copied());
         }
         // (The archive knows a font by its file's tables, which are not where a stand-in's lines come from.)
@@ -726,13 +750,13 @@ impl Document {
             let (ascent, descent, gap) = line_source.line_metrics(measured);
             // (A few fonts say a negative gap, macOS's Tamil Sangam MN: the core takes none, and refused the whole page.)
             let metrics =
-                core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap.max(0.0), missing_advance: 0.0, x_height: line_source.x_height(measured) };
+                core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap.max(0.0), missing_advance: 0.0, x_height: line_source.x_height(measured), cap_height: line_source.cap_height(measured) };
             // A stand-in of an emoji sequence takes its cluster's advance, a continuation none (clusters).
             let cluster_file = self.fonts.face_file(glyph_face).unwrap_or_default();
             let glyphs: Vec<core::GlyphAdvance> = characters
                 .iter()
                 .filter_map(|&c| {
-                    let advance = crate::clusters::advance(cluster_file, c, measured).or_else(|| source.advance(c, measured))?;
+                    let advance = crate::clusters::advance(cluster_file, c, measured).or_else(|| source.advance(c, measured)).or_else(|| source.box_advance(c, measured))?;
                     (advance.is_finite() && advance >= 0.0).then_some(core::GlyphAdvance { codepoint: c, reserved: 0, advance })
                 })
                 .collect();
@@ -745,16 +769,27 @@ impl Document {
         }
         let pairs = FontFiles::scale_pairs(&units, &source, measured);
         drop(units);
+        let room = if marks == Marks::None { 0.0 } else { lilyframe_compiler::compiler::emphasis::height(size) };
+        let traits = core::FontTraits {
+            over: if marks == Marks::Over { room } else { 0.0 },
+            under: if marks == Marks::Under { room } else { 0.0 },
+            em_ascent: source.em_ascent(size).clamp(0.0, size),
+            // (HarfBuzz gives each glyph of a pair half of a `kern` or `kerx` table's kerning, GPOS says which moves.)
+            flags: if source.kerns() && source.kerning_table() == 0 { core::FONT_SPLIT_KERNING } else { 0 },
+            reserved: 0,
+            upright: source.upright(measured).0,
+        };
         let mut font = ptr::null_mut();
         // SAFETY: the arrays live through the call.
         let status = unsafe {
-            core::lf_ui_text_font_create_kerned(
+            core::lf_ui_text_font_create_with(
                 core::TEXT_ABI,
                 &metrics,
                 glyphs.as_ptr(),
                 glyphs.len() as u32,
                 pairs.as_ptr(),
                 pairs.len() as u32,
+                &traits,
                 &mut font,
             )
         };
@@ -768,35 +803,39 @@ impl Document {
             unsafe { core::lf_ui_text_font_destroy(font) };
             return Err(CoreError(format!("registering the font '{face}' at {size} px: status {status}")));
         }
-        if let Some(old) = self.by_size.remove(&key) {
+        if let Some(old) = self.by_size.remove(key) {
             // SAFETY: the document keeps its own reference; this one is ours.
             unsafe { core::lf_ui_text_font_destroy(old.font) };
         }
         self.font_info.insert(number, (key.0.clone(), size, metrics.ascent.abs()));
-        self.by_size.insert(key, FontEntry { font, number, characters });
+        self.by_size.insert(key.clone(), FontEntry { font, number, characters });
         Ok(())
     }
 
     // A text's or strut's font: its face at its size, a size of 0 (CSS font-size: 0, document ABI 40) the face's 1 px
-    // font (the C# LilyDocument.KeyOf and StrutKey).
-    fn key_of(t: &TextStyle) -> (String, u64) {
-        (t.face.clone(), t.font_size.max(1.0).to_bits())
+    // font (the C# LilyDocument.KeyOf and StrutKey), its pixel size staying positive.
+    fn key_of(t: &TextStyle) -> FontKey {
+        let marks = match t.emphasis.as_deref() {
+            Some(e) if e.clear.is_none() => if e.under { Marks::Under } else { Marks::Over },
+            _ => Marks::None,
+        };
+        (t.face.clone(), t.font_size.max(1.0).to_bits(), marks)
     }
 
     // A text leaf's font: key_of its text style; a run of a text in a fallback face (a leaf of an anonymous "#text-runs"
     // box) of an explicit line height takes its element's metrics, as Blink lets a fallback font lift a line only when
     // line-height is normal: "face\u{1}element face" (the C# LilyDocument.KeyOf).
-    fn text_key(page: &Page, n: usize) -> (String, u64) {
+    fn text_key(page: &Page, n: usize) -> FontKey {
         let node = &page.nodes[n];
-        let (face, size) = Self::key_of(&node.text_style);
+        let (face, size, marks) = Self::key_of(&node.text_style);
         if node.text_style.line_height > 0.0
             && node.parent.is_some_and(|p| page.nodes[p].name.as_deref() == Some("#text-runs"))
             && let Some(element) = Self::element_face(page, n)
             && element != face
         {
-            return (format!("{face}\u{1}{element}"), size);
+            return (format!("{face}\u{1}{element}"), size, marks);
         }
-        (face, size)
+        (face, size, marks)
     }
 
     // A text leaf's text as the core is given it: its emoji sequences as its face shapes them, each a stand-in the engine
@@ -805,7 +844,7 @@ impl Document {
     // letters are set apart, as Blink does (CSS Text 3 §8.2), or that asks for none.
     pub(crate) fn core_text(&mut self, page: &Page, n: usize) -> Option<String> {
         let text = page.nodes[n].text.as_deref()?;
-        let (face, _) = Self::text_key(page, n);
+        let (face, ..) = Self::text_key(page, n);
         let glyph_face = face.split_once('\u{1}').map_or(face.as_str(), |(glyph, _)| glyph);
         self.fonts.learn(glyph_face);
         let Some(file) = self.fonts.face_file(glyph_face).map(str::to_owned) else { return Some(text.to_owned()) };
@@ -822,11 +861,16 @@ impl Document {
     // The face of the element a text is in: its nearest box with a font of its own (a strut).
     fn element_face(page: &Page, n: usize) -> Option<String> {
         let mut at = page.nodes[n].parent;
+        let mut first_line = page.nodes[n].style.first_line();
         while let Some(p) = at {
-            if let Some(strut) = &page.nodes[p].strut {
+            let node = &page.nodes[p];
+            // (On the first line, the one the element has there: the first node in its box.)
+            let there = node.children.first().filter(|_| first_line).map(|&c| &page.nodes[c]).filter(|c| c.style.first_line());
+            if let Some(strut) = there.and_then(|c| c.strut.as_ref()).or(node.strut.as_ref()) {
                 return Some(strut.face.clone());
             }
-            at = page.nodes[p].parent;
+            first_line |= node.style.first_line();
+            at = node.parent;
         }
         None
     }
@@ -838,6 +882,35 @@ impl Document {
         let offset = self.text.len() as u32;
         self.text.extend_from_slice(s.as_bytes());
         (offset, s.len() as u32)
+    }
+
+    /// What node `n` is to depth, in the batch's text as the core reads it (`LF_UI_EXTRA_DEPTH`): empty for a flat box, None
+    /// while no box of the page leaves its plane.
+    fn append_depth(&mut self, page: &Page, n: usize) -> Option<(u32, u32)> {
+        self.deep.then(|| {
+            let text = page.nodes[n].depth_text();
+            self.append_text(&text)
+        })
+    }
+
+    /// Whether some box of the page has left its plane since the document was built.
+    pub fn is_deep(&self) -> bool {
+        self.deep
+    }
+
+    /// A box of the page leaves its plane from now on: what each box is to depth sent at the next layout.
+    fn look_deep(&mut self, page: &Page) {
+        self.deep = true;
+        self.tell_depths(page);
+    }
+
+    /// What each box is to depth sent again at the next layout, on a page where some box left its plane.
+    pub fn tell_depths(&mut self, page: &Page) {
+        for n in 0..page.nodes.len() {
+            if self.deep && !page.nodes[n].depth_text().is_empty() {
+                self.pending_for(n).fields |= field::POSITION;
+            }
+        }
     }
 
     fn cursor_image_id(&mut self, cursor: &crate::page::Cursor) -> u32 {
@@ -861,6 +934,7 @@ impl Document {
     fn style_of(&mut self, page: &Page, n: usize) -> Style {
         let node: &Node = &page.nodes[n];
         let mut style: Style = (*node.style).clone();
+        self.note_frame(&style);
         style.set_u32(752, node.cursor.keyword as u32 + 1);
         let image = if node.cursor.images.is_empty() { 0 } else { self.cursor_image_id(&node.cursor.clone()) };
         let node = &page.nodes[n];
@@ -904,12 +978,14 @@ impl Document {
         };
         // A line height the page gave as a length sent as a length (document ABI 11's LF_UI_LINE_HEIGHT_LENGTH), not as its
         // ratio to the font size: the core rounds a length to 1/64 px and a number as Chromium's float percent, as Edge does
-        // (the ratio the text style carries multiplied back; the C# host's 529e75d5, `LineHeightAsLength`).
+        // (the ratio the text style carries multiplied back; the C# host's 529e75d5, `LineHeightAsLength`). A text of size 0
+        // carries the length itself.
         let as_length = |style: &mut Style, unit: u32| -> bool {
             if unit != LINE_HEIGHT_LENGTH {
                 return false;
             }
-            let length = style.f64_at(520) * style.f64_at(512);
+            let size = style.f64_at(512);
+            let length = style.f64_at(520) * if size == 0.0 { 1.0 } else { size };
             style.set_f64(520, length);
             style.set_u32(576, LINE_HEIGHT_LENGTH);
             true
@@ -921,11 +997,16 @@ impl Document {
             match (number, strut.as_ref()) {
                 (Some(number), Some(s)) => {
                     set_strut(&mut style, number, Some(s));
-                    as_length(&mut style, unit);
+                    // (A line height of 0 is one, as a strut's below.)
+                    if !as_length(&mut style, unit) && s.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
+                        style.set_u32(576, unit);
+                    }
                 }
                 _ => set_strut(&mut style, 0, None),
             }
-            style.set_u32(0, DISPLAY_INLINE);
+            if !node.style.first_line() {
+                style.set_u32(0, DISPLAY_INLINE);
+            }
             style.set_u32(440, CONTENT_BREAK);
         } else if node.text.is_none()
             && let Some(&(width, height)) = node.natural.as_deref()
@@ -1045,8 +1126,11 @@ impl Document {
         self.layout_owed
     }
 
+    /// Whether its boxes are those of the page as it is, in a window of this size. (What a script changed is applied at the
+    /// end of its turn, and laid out by the next frame, which another script may come before: a timer, an animation frame, a
+    /// message. It read a box added before it as 0 high, one changed as it was.)
     pub(crate) fn has_viewport(&self, width: f64, height: f64) -> bool {
-        self.built && !self.layout_owed && self.width == width && self.height == height && !self.for_another_screen()
+        self.built && self.pending.is_empty() && !self.layout_owed && self.width == width && self.height == height && !self.for_another_screen()
     }
 
     /// Whether its fonts were measured for a screen of another scale than the window's now (`set_screen_scale`): their
@@ -1060,7 +1144,7 @@ impl Document {
             self.fonts.archive = metrics::Archive::capture();
         }
         self.screen_scale = lilyframe_truetype::screen_scale();
-        let mut groups: HashMap<(String, u64), Vec<usize>> = HashMap::new();
+        let mut groups: HashMap<FontKey, Vec<usize>> = HashMap::new();
         for n in 0..page.nodes.len() {
             if page.nodes[n].text.is_some() {
                 groups.entry(Self::text_key(page, n)).or_default().push(n);
@@ -1074,20 +1158,21 @@ impl Document {
             for &n in &nodes {
                 used.extend(self.core_text(page, n).unwrap_or_default().chars().map(|c| c as u32));
             }
-            self.create_font(&key.0, f64::from_bits(key.1), used.into_iter())?;
+            self.create_font(&key, used.into_iter())?;
         }
-        let mut struts: Vec<(String, u64)> =
+        let mut struts: Vec<FontKey> =
             page.nodes.iter().filter(|n| n.text.is_none()).filter_map(|n| n.strut.as_deref().map(Self::key_of)).collect();
         struts.sort();
         struts.dedup();
         for key in struts {
             if !self.by_size.contains_key(&key) {
-                self.create_font(&key.0, f64::from_bits(key.1), std::iter::empty())?;
+                self.create_font(&key, std::iter::empty())?;
             }
         }
         // The first layout may happen after the opening scope. Release the
         // archive here and never look up new text or zoom sizes on disk.
         self.fonts.archive = None;
+        self.deep = page.nodes.iter().any(|n| n.leaves_plane());
         // The tree in preorder, in batches of at most the core's LF_UI_MAX_OPERATIONS (a page of more nodes, up to the
         // document's 2^20, is built in several applies): a parent in an earlier batch is named by its id.
         self.text.clear();
@@ -1096,7 +1181,7 @@ impl Document {
         let mut batch: Vec<usize> = Vec::new();
         let mut in_batch: HashMap<usize, u32> = HashMap::new();
         for n in page.preorder() {
-            if ops.len() == core::MAX_OPERATIONS {
+            if self.batch_is_full(&ops) {
                 // (Laid out once, with the last batch: a long article of 20 000 nodes was laid out three times.)
                 self.hold_layout(true);
                 let built = self.flush_build(page, &mut ops, &mut batch, &mut all_ids);
@@ -1105,6 +1190,9 @@ impl Document {
                 in_batch.clear();
             }
             let mut style = self.style_of(page, n);
+            // (A float's shape, document ABI 52: in the batch's text, as the grid's strings.)
+            let shape = self.append_text(page.nodes[n].shape.as_deref().unwrap_or_default());
+            let depth = self.append_depth(page, n).filter(|depth| depth.1 > 0);
             if n == page.root() {
                 style.set_width(Length::Points(width));
                 style.set_height(Length::Points(height));
@@ -1131,7 +1219,11 @@ impl Document {
                 math: page.nodes[n].math.as_deref().copied().unwrap_or_default(),
                 // Its columns (document ABI 44).
                 multicol: page.nodes[n].multicol.as_deref().copied().unwrap_or_default(),
-            });
+                shape_offset: 0,
+                shape_length: 0,
+                depth_offset: 0,
+                depth_length: 0,
+            }.shaped(shape).seen(depth));
         }
         self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
         self.layout_owed = false;
@@ -1154,6 +1246,11 @@ impl Document {
             }
         }
         Ok(())
+    }
+
+    /// Whether what follows `ops` goes in another batch: the core refuses one of more operations, or of more text.
+    fn batch_is_full(&self, ops: &[Op]) -> bool {
+        ops.len() >= core::MAX_OPERATIONS || self.text.len() >= core::FULL_TEXT
     }
 
     /// One batch of the build applied: its nodes' ids into `all_ids`.
@@ -1262,7 +1359,7 @@ impl Document {
             && let Some(strut) = page.nodes[n].strut.clone()
             && !self.by_size.contains_key(&Self::key_of(&strut))
         {
-            let _ = self.create_font(&strut.face, strut.font_size, std::iter::empty());
+            let _ = self.create_font(&Self::key_of(&strut), std::iter::empty());
         }
         let p = self.pending_for(n);
         p.fields |= fields;
@@ -1339,11 +1436,11 @@ impl Document {
         self.order_revision
     }
 
-    // Whether a node sent again under Position keeps the position scheme, z-index and transformed-or-not it was last sent
-    // with (only its transformation's numbers changed); notes what it is sent with now.
+    // Whether a node sent again under Position keeps the position scheme, z-index, transformed-or-not and plane-or-not it
+    // was last sent with (only its transformation's numbers changed); notes what it is sent with now.
     fn same_paint_position(&mut self, page: &Page, n: usize) -> bool {
         let node = &page.nodes[n];
-        let now = (node.style.paint_position(), node.z_index);
+        let now = (node.style.paint_position(), node.z_index, self.deep && page.is_own_side(n));
         self.sent_position.insert(self.ids[n], now) == Some(now)
     }
 
@@ -1364,7 +1461,7 @@ impl Document {
             None => true,
         };
         if missing {
-            let _ = self.create_font(&key.0, f64::from_bits(key.1), text.chars().map(|c| c as u32));
+            let _ = self.create_font(&key, text.chars().map(|c| c as u32));
         }
         self.pending_for(n).fields |= field::CONTENT | field::TEXT_RGBA;
     }
@@ -1412,6 +1509,10 @@ impl Document {
                 extras: 0,
                 math: core::Math::default(),
                 multicol: core::Multicol::default(),
+                shape_offset: 0,
+                shape_length: 0,
+                depth_offset: 0,
+                depth_length: 0,
             });
         }
         // The ids by place, spliced (the new ones given by the core as they are inserted), and the places by id numbered
@@ -1427,7 +1528,7 @@ impl Document {
         }
         // The fonts the new and changed texts, struts and line breaks need (a face the page did not use yet, a character
         // a font lacks: the font made again).
-        let mut wanted: HashMap<(String, u64), BTreeSet<u32>> = HashMap::new();
+        let mut wanted: HashMap<FontKey, BTreeSet<u32>> = HashMap::new();
         for &(p, _) in &change.records {
             let n = &page.nodes[p];
             match (&n.text, &n.strut) {
@@ -1450,7 +1551,10 @@ impl Document {
         missing.sort_unstable_by_key(|(_, chars)| std::cmp::Reverse(chars.len()));
         for (key, chars) in missing {
             // (A face the page did not use yet gets its file in `create_font`.)
-            let _ = self.create_font(&key.0, f64::from_bits(key.1), chars.into_iter());
+            let _ = self.create_font(&key, chars.into_iter());
+        }
+        if !self.deep && change.inserted().any(|p| page.nodes[p].leaves_plane()) {
+            self.look_deep(page);
         }
         // The new nodes in pre-order, a batch at most LF_UI_MAX_OPERATIONS long (a parent in an earlier batch is named by
         // its id).
@@ -1458,7 +1562,7 @@ impl Document {
         let mut batch: Vec<usize> = Vec::new();
         let mut in_batch: HashMap<usize, u32> = HashMap::new();
         for p in change.inserted() {
-            if ops.len() >= core::MAX_OPERATIONS {
+            if self.batch_is_full(&ops) {
                 self.flush_inserts(page, &mut ops, &mut batch)?;
                 in_batch.clear();
             }
@@ -1478,12 +1582,14 @@ impl Document {
                 siblings[at..].iter().find(|&&s| !change.is_new(s)).map_or(core::NodeRef::default(), |&s| core::NodeRef::existing(self.ids[s]))
             };
             let style = self.style_of(page, p);
+            let shape = self.append_text(page.nodes[p].shape.as_deref().unwrap_or_default());
+            let depth = self.append_depth(page, p).filter(|depth| depth.1 > 0);
             in_batch.insert(p, ops.len() as u32);
             batch.push(p);
             let math = page.nodes[p].math.as_deref().copied().unwrap_or_default();
             let multicol = page.nodes[p].multicol.as_deref().copied();
             let extras = Op::extras_of(&math) | core::Multicol::extras_of(multicol.as_ref());
-            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras, math, multicol: multicol.unwrap_or_default() });
+            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras, math, multicol: multicol.unwrap_or_default(), shape_offset: 0, shape_length: 0, depth_offset: 0, depth_length: 0 }.shaped(shape).seen(depth));
         }
         self.flush_inserts(page, &mut ops, &mut batch)?;
         self.text.clear();
@@ -1498,6 +1604,124 @@ impl Document {
             }
         }
         Ok(())
+    }
+
+    /// A style sent to the core (all of it or some of its fields): `frames_sent` once it has a direction (the word at
+    /// 636) or a writing mode (at 772) of its own.
+    fn note_frame(&mut self, style: &Style) {
+        self.frames_sent |= style.u32_at(636) != 0 || style.u32_at(772) != 0;
+    }
+
+    /// Whether the core reads styles in frames (a style it was given had a writing mode or a direction of its own): it
+    /// then leaves anchored boxes to their styles (`frames_sent`).
+    pub(crate) fn frames_sent(&self) -> bool {
+        self.frames_sent
+    }
+
+    /// Whether the anchor records were made for this version of the view's subtrees and this `frames_sent`.
+    pub(crate) fn anchors_current(&self, version: u64) -> bool {
+        self.anchors_for == Some((version, self.frames_sent))
+    }
+
+    /// Gives the core the anchor records of `nodes` (each a page node with an anchor spec, and whether the core places
+    /// it: its rules and fallbacks sent, else only its names), made for `version` of the view's subtrees; those it held
+    /// for other nodes are taken away. What changed is sent, and laid out by the next `layout`. Returns whether a
+    /// record changed.
+    pub(crate) fn sync_anchors(&mut self, page: &Page, nodes: &[(usize, bool)], version: u64) -> bool {
+        self.anchors_for = Some((version, self.frames_sent));
+        let (mut records, used) = self.anchor_records_of(page, nodes);
+        // The names no record uses forgotten once they are many (a script naming its anchors anew each frame): all
+        // numbered again, every record made again with them (those whose bytes stay the same mean the same).
+        if self.anchor_names.len() > 2 * used + 64 {
+            self.anchor_names.clear();
+            records = self.anchor_records_of(page, nodes).0;
+        }
+        let held = std::mem::take(&mut self.anchor_records);
+        let mut changed = false;
+        for id in held.keys().filter(|id| !records.contains_key(id)) {
+            changed |= self.set_anchors(*id, &[]);
+        }
+        // (One the core refused, which a record made here never is, is not kept: sent again next time.)
+        records.retain(|id, record| {
+            if held.get(id).is_some_and(|old| old == record) {
+                return true;
+            }
+            let taken = self.set_anchors(*id, record);
+            changed |= taken;
+            taken
+        });
+        self.anchor_records = records;
+        self.layout_owed |= changed;
+        changed
+    }
+
+    /// The records of `nodes` (`sync_anchors`) by their core identifiers, and how many names they use.
+    fn anchor_records_of(&mut self, page: &Page, nodes: &[(usize, bool)]) -> (HashMap<NodeId, Vec<u8>>, usize) {
+        let mut records = HashMap::with_capacity(nodes.len());
+        let mut used = std::collections::HashSet::new();
+        for &(n, places) in nodes {
+            let (Some(spec), Some(&id)) = (page.nodes[n].anchor.as_deref(), self.ids.get(n)) else { continue };
+            let record = self.anchor_record(spec, places, &mut used);
+            if !record.is_empty() && id != NodeId::default() {
+                records.insert(id, record);
+            }
+        }
+        (records, used.len())
+    }
+
+    /// The core's record of an anchor spec (`lf_ui_document_set_anchors`): its names and, when `places`, its default
+    /// anchor, its rules (the first of each property, its numbers finite) and its fallbacks, within the core's bounds.
+    /// The numbers of the names it uses are noted in `used`.
+    fn anchor_record(&mut self, spec: &lilyframe_compiler::anchor::AnchorSpec, places: bool, used: &mut std::collections::HashSet<u32>) -> Vec<u8> {
+        let names = &mut self.anchor_names;
+        let mut intern = |name: &str| {
+            let next = names.len() as u32 + 1;
+            let number = *names.entry(name.to_owned()).or_insert(next);
+            used.insert(number);
+            number
+        };
+        let mut bytes = Vec::new();
+        let count = spec.names.len().min(core::MAX_ANCHOR_NAMES);
+        if count > 0 {
+            bytes.extend([1, count as u8]);
+            for name in &spec.names[..count] {
+                bytes.extend(intern(name).to_le_bytes());
+            }
+        }
+        if !places {
+            return bytes;
+        }
+        if let Some(target) = spec.target.as_deref() {
+            bytes.push(2);
+            bytes.extend(intern(target).to_le_bytes());
+        }
+        let mut seen = 0u8;
+        for rule in &spec.rules {
+            let valid = rule.property <= 7 && rule.along.is_finite() && rule.along.abs() <= 1000.0 && rule.offset.is_finite();
+            if !valid || seen & (1 << rule.property) != 0 {
+                continue;
+            }
+            seen |= 1 << rule.property;
+            bytes.extend([3, rule.property]);
+            bytes.extend(rule.name.as_deref().map_or(0, &mut intern).to_le_bytes());
+            bytes.extend(rule.along.to_le_bytes());
+            // (The core's coordinate range, `LAYOUT_UNIT_MAX`.)
+            bytes.extend(rule.offset.clamp(-33_554_431.0, 33_554_431.0).to_le_bytes());
+        }
+        for &flips in spec.fallbacks.iter().filter(|&&flips| flips & !3 == 0).take(core::MAX_ANCHOR_FALLBACKS) {
+            bytes.extend([4, flips]);
+        }
+        bytes
+    }
+
+    /// Sends one node's anchor record; whether the core took it.
+    fn set_anchors(&mut self, id: NodeId, record: &[u8]) -> bool {
+        if record.len() > core::MAX_ANCHOR_RECORD {
+            return false;
+        }
+        // SAFETY: the document is live; the record is `record.len()` readable bytes apart from it.
+        let status = unsafe { core::lf_ui_document_set_anchors(self.doc, id, record.as_ptr(), record.len() as u32) };
+        status == core::OK
     }
 
     /// Whether the core leaves the layout of the next batches to a later one (`rebase`'s, to the next `layout`).
@@ -1539,6 +1763,7 @@ impl Document {
         } else {
             (*page.nodes[n].style).clone()
         };
+        self.note_frame(&style);
         if let Some(rgba) = p.rgba {
             style.set_rgba(rgba);
         }
@@ -1551,6 +1776,10 @@ impl Document {
 
     fn apply_pending(&mut self, page: &Page) -> Result<(), CoreError> {
         self.text.clear();
+        // Its first box to leave its plane: what the others are to depth was not told.
+        if !self.deep && self.pending.iter().any(|(n, _)| page.nodes[*n].leaves_plane()) {
+            self.look_deep(page);
+        }
         let mut pending = std::mem::take(&mut self.pending);
         self.pending_index.clear();
         const COLOURS: u32 = field::RGBA | field::TEXT_RGBA | field::BORDER_RGBA;
@@ -1617,9 +1846,20 @@ impl Document {
                 None => pending.push((n, d)),
             }
         }
-        let mut ops = Vec::with_capacity(pending.len());
+        let mut ops: Vec<Op> = Vec::with_capacity(pending.len().min(core::MAX_OPERATIONS));
         for (n, p) in pending {
+            if self.batch_is_full(&ops) {
+                // (Laid out once, with the last batch.)
+                self.hold_layout(true);
+                let sent = self.flush_patches(&mut ops, reorders, moves);
+                self.hold_layout(false);
+                sent?;
+            }
             let style = self.pending_style(page, n, &p);
+            // (And its float's shape, document ABI 52: in the batch's text, as the grid's strings.)
+            let shape = if p.fields & field::DISPLAY != 0 { self.append_text(page.nodes[n].shape.as_deref().unwrap_or_default()) } else { (0, 0) };
+            // What it is to depth goes with its position and transformation.
+            let depth = if p.fields & field::POSITION != 0 { self.append_depth(page, n) } else { None };
             ops.push(Op {
                 kind: core::OP_PATCH,
                 fields: p.fields,
@@ -1632,14 +1872,26 @@ impl Document {
                 extras: if p.fields & field::DISPLAY != 0 { core::EXTRA_MULTICOL } else { 0 },
                 math: core::Math::default(),
                 multicol: if p.fields & field::DISPLAY != 0 { page.nodes[n].multicol.as_deref().copied().unwrap_or_default() } else { core::Multicol::default() },
-            });
+                shape_offset: 0,
+                shape_length: 0,
+                depth_offset: 0,
+                depth_length: 0,
+            }.shaped(shape).seen(depth));
         }
-        let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).unwrap_or(usize::MAX)).collect();
-        self.apply_batch_moving(&ops, &mut [], reorders, moves).map_err(|e| {
-            self.layout_owed = owed;
-            let which = e.1.and_then(|i| places.get(i as usize)).map(|p| format!(" (node {p})")).unwrap_or_default();
-            CoreError(format!("{}{which}", e.0))
+        let sent = self.flush_patches(&mut ops, reorders, moves);
+        // (Refused, what was sent before is left to the next `layout`.)
+        self.layout_owed = sent.is_err() && (owed || self.layout_owed);
+        sent
+    }
+
+    /// One batch of the changes applied.
+    fn flush_patches(&mut self, ops: &mut Vec<Op>, reorders: bool, moves: bool) -> Result<(), CoreError> {
+        self.apply_batch_moving(ops, &mut [], reorders, moves).map_err(|e| {
+            let place = e.1.and_then(|i| ops.get(i as usize)).map(|op| self.nodes_by_id.get(&op.target.id).unwrap_or(usize::MAX));
+            CoreError(format!("{}{}", e.0, place.map(|p| format!(" (node {p})")).unwrap_or_default()))
         })?;
+        ops.clear();
+        self.text.clear();
         Ok(())
     }
 
@@ -1830,6 +2082,11 @@ impl Document {
         self.offsets_serial
     }
 
+    /// Counts the readings of the scene (`refresh_scene`): the document's revision at the last one.
+    pub fn scene_serial(&self) -> u64 {
+        self.scene_revision
+    }
+
     /// When a scroll container's offset last changed.
     pub fn scrolled_when(&self) -> Option<std::time::Instant> {
         self.offsets_when
@@ -1885,7 +2142,7 @@ impl Document {
     /// A node's border box as last laid out (refresh the scene first).
     /// A node's boxes as the CSSOM View reads them (document ABI 26), and its offset parent: None when it has no box
     /// (display none on it or an ancestor, display contents, not laid out yet).
-    pub fn read_box(&mut self, n: usize) -> Option<(core::LayoutBox, Option<usize>)> {
+    pub fn read_box(&self, n: usize) -> Option<(core::LayoutBox, Option<usize>)> {
         let id = *self.ids.get(n)?;
         let mut boxes = [core::LayoutBox::default()];
         let mut result = core::PointerResult::default();
@@ -2068,14 +2325,15 @@ impl Document {
     /// (after every character, spaces included) and, after a space or a no-break space, its word spacing (document ABI
     /// 38).
     pub fn advance(&mut self, t: &TextStyle, word_spacing: f64, c: char) -> f64 {
-        let own = if t.font_size > 0.0 {
-            let size = platform_size(t.font_size);
-            let stands = self.fonts.face_file(&t.face).and_then(|file| crate::clusters::advance(file, c as u32, size));
-            stands.or_else(|| self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, size))).unwrap_or(0.0)
-        } else {
-            0.0
-        };
+        let own = if t.font_size > 0.0 { self.glyph_width(&t.face, t.font_size, c as u32) } else { 0.0 };
         own + t.letter_spacing + if c == ' ' || c == '\u{A0}' { word_spacing } else { 0.0 }
+    }
+
+    /// How wide a glyph of the core's text (`core_text`) is in a face at a size.
+    pub(crate) fn glyph_width(&mut self, face: &str, size: f64, code: u32) -> f64 {
+        let size = platform_size(size);
+        let stands = self.fonts.face_file(face).and_then(|file| crate::clusters::advance(file, code, size));
+        stands.or_else(|| self.fonts.metrics(face).and_then(|f| f.advance(code, size).or_else(|| f.box_advance(code, size)))).unwrap_or(0.0)
     }
 
     /// Whether a character of the core's text (`core_text`) only goes on with the one before it, in a text's face.
@@ -2193,6 +2451,37 @@ fn kerning_is_reused_at_every_zoom_size_for_the_same_face_and_characters() {
 mod recolour_tests {
     use super::*;
 
+    /// The anchor names no record uses are forgotten once they are many (`Document::sync_anchors`): a page whose anchor
+    /// takes a new name each frame keeps a bounded table (twice the names in use and 64), its box still placed by it.
+    #[test]
+    fn anchor_names_no_record_uses_are_forgotten() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 }\
+            #b { position: absolute; left: 40px; top: 30px; width: 100px; height: 20px; anchor-name: --btn }\
+            #t { position: absolute; position-anchor: --btn; top: anchor(bottom); left: anchor(right); width: 10px; height: 10px }\
+            </style></head><body><div id=b></div><div id=t></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-anchor-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        let named = |page: &Page, id: &str| page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let (b, t) = (named(&view.page, "b"), named(&view.page, "t"));
+        let mut most = 0;
+        for frame in 0..500u64 {
+            let name = format!("--n{frame}");
+            view.page.nodes[b].anchor.as_mut().unwrap().names = vec![name.clone()];
+            view.page.nodes[t].anchor.as_mut().unwrap().target = Some(name);
+            view.doc.sync_anchors(&view.page, &[(b, true), (t, true)], u64::MAX - frame);
+            most = most.max(view.doc.anchor_names.len());
+        }
+        assert_eq!(most, 2 + 64);
+        view.doc.layout(&view.page, 400.0, 300.0).unwrap();
+        let (laid, _) = view.doc.read_box(t).unwrap();
+        assert_eq!((laid.x, laid.y), (140.0, 50.0));
+    }
+
     /// Two boxes, `#a` with a background, as a site's page: its view's document laid out and its list read.
     fn opened(tag: &str) -> Option<crate::Opened> {
         let arial = ["C:/Windows/Fonts/arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"];
@@ -2214,6 +2503,23 @@ mod recolour_tests {
 
     fn fill_of(doc: &Document, n: usize) -> Option<u32> {
         doc.paint.iter().find(|c| c.kind == core::PAINT_FILL && c.node == doc.ids[n]).map(|c| doc.fill_rgba(c))
+    }
+
+    /// A page changed in one script's turn, a box of it asked in the next, no frame between them: the box is the new one.
+    #[test]
+    fn a_box_asked_before_the_frame_that_lays_out_a_change_is_the_new_one() {
+        let Some(mut opened) = opened("asked") else { return };
+        let view = &mut opened.view;
+        view.bounds = crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0);
+        let a = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("a")).expect("#a");
+        assert!(view.doc.has_viewport(400.0, 300.0));
+        assert_eq!(view.doc.read_box(a).unwrap().0.height, 20.0);
+        view.page.nodes[a].style.set_height(Length::Points(50.0));
+        view.doc.restyle(&view.page, a, field::HEIGHT, 0);
+        assert!(!view.doc.has_viewport(400.0, 300.0));
+        view.ensure_viewport_layout();
+        assert_eq!(view.doc.read_box(a).unwrap().0.height, 50.0);
+        assert!(view.doc.has_viewport(400.0, 300.0));
     }
 
     /// A hover's colour drawn over the list read (not sent to the core), then the scripts insert a node (a rebase,
@@ -2338,6 +2644,56 @@ mod recolour_tests {
         let y = |n: usize| doc.box_of(n).map(|b| b.y).expect("placed");
         assert_eq!((y(last) - y(first)) as f64, 2.0 * (last - first) as f64);
         assert_eq!(doc.box_of(first).map(|b| b.height), Some(2.0));
+    }
+
+    /// More changes than one batch carries, and more text (what boxes are to depth: 200 of the most maps there may be),
+    /// go in several, laid out with the last.
+    #[test]
+    fn changes_past_what_a_batch_carries_are_sent_in_several() {
+        let Some(mut opened) = opened("several-patches") else { return };
+        let (doc, page) = (&mut opened.view.doc, &mut opened.view.page);
+        let a = page.nodes.iter().position(|n| n.name.as_deref() == Some("a")).expect("#a");
+        let body = page.nodes[a].parent.unwrap();
+        let first = page.nodes.len();
+        for _ in 0..core::MAX_OPERATIONS + 5 {
+            let mut node = page.nodes[a].clone();
+            node.children.clear();
+            node.style.set_height(Length::Points(2.0));
+            page.nodes.push(node);
+            let at = page.nodes.len() - 1;
+            page.nodes[body].children.push(at);
+        }
+        let last = page.nodes.len() - 1;
+        doc.start_afresh().unwrap();
+        doc.layout(page, 400.0, 300.0).unwrap();
+        let y = |doc: &Document, n: usize| doc.box_of(n).map(|b| b.y as f64).expect("placed");
+        for n in first..=last {
+            page.nodes[n].style.set_height(Length::Points(3.0));
+            doc.restyle(page, n, field::HEIGHT, 0);
+        }
+        let batches = doc.batches;
+        doc.layout(page, 400.0, 300.0).unwrap();
+        assert_eq!(doc.batches, batches + 2);
+        assert!(!doc.owes_layout());
+        doc.refresh_scene().unwrap();
+        assert_eq!(y(doc, last) - y(doc, first), 3.0 * (last - first) as f64);
+        // Each box's maps: fifteen kilobytes.
+        let far = "perspective(123.45678901234px) translateX(12.345678901234%) ".repeat(127);
+        let source = lilyframe_compiler::compiler::transform::TransformSource::of(Some(far.trim()), None, None, None, None, &lilyframe_compiler::compiler::transform::compiled_length).unwrap();
+        let maps = source.factors().unwrap();
+        assert!(maps.0.len() > 250, "{}", maps.0.len());
+        for n in first..first + 1200 {
+            page.nodes[n].factors = Some(Box::new(maps.clone()));
+            doc.restyle(page, n, field::POSITION, 0);
+        }
+        let said: usize = (first..first + 1200).map(|n| page.nodes[n].depth_text().len()).sum();
+        assert!(said > 1 << 24, "{said}");
+        doc.layout(page, 400.0, 300.0).unwrap();
+        doc.start_afresh().unwrap();
+        doc.layout(page, 400.0, 300.0).unwrap();
+        assert!(!doc.owes_layout());
+        doc.refresh_scene().unwrap();
+        assert_eq!(y(doc, last) - y(doc, first), 3.0 * (last - first) as f64);
     }
 
     /// A document made afresh (`start_afresh`) is built whole at its next layout: the same boxes, the same list, its

@@ -71,6 +71,10 @@ impl FrameScripts {
 /// serial); the origin of the page that sent it, a newline, the bridge's message.
 pub(crate) struct Posted {
     pub from: Option<u64>,
+    /// The target origin it was posted with, and the origin of the page that posted it: looked at again as it is given,
+    /// for a frame's document that ended at another address than the one its iframe names (HTML's postMessage).
+    pub target: String,
+    pub origin: String,
     pub text: String,
 }
 
@@ -115,13 +119,18 @@ pub(crate) struct Frame {
     /// taken when it is first seen and kept while it shows that page, as a browser keeps a frame's sandbox until it
     /// navigates; None when the record does not say (an older bundle): told nothing of the page around, as an opaque one.
     pub opaque: Option<bool>,
+    /// The sandbox its page is in, taken with it.
+    sandboxed: Sandboxed,
     scripts: Option<FrameScripts>,
     /// Its page's share of the MathML assembly glyphs of the page around (security audit R1): its key, given back
     /// when the frame goes.
     budget: Option<(std::rc::Rc<lilyframe_compiler::compiler::MathBudget>, u64)>,
-    /// Its document as the main process loaded it, an iframe of a page from the web (`electron::load_frame`): the
+    /// Its document as the main process loaded it, an iframe of a page from the web (`electron::ask_frame`): the
     /// frame there, kept while it shows that page (compiled again for a new size, it is the same frame).
     web: Option<crate::electron::LoadedFrame>,
+    /// That document asked for and not come yet: the page around is shown and runs without it, and the frame starts at
+    /// the turn its answer wakes.
+    coming: Option<crate::electron::ComingFrame>,
     /// Whether the main process was told its document is up (`electron::frame_loaded`).
     web_loaded: bool,
 }
@@ -139,8 +148,9 @@ impl Drop for Frame {
 }
 
 impl Frame {
-    pub(crate) fn new(iframe: Iframe) -> Frame {
-        let opaque = opaque_of(&iframe);
+    pub(crate) fn new(iframe: Iframe, around: Sandboxed) -> Frame {
+        let sandboxed = around.with(&iframe);
+        let opaque = if sandboxed.opaque { Some(true) } else { opaque_of(&iframe) };
         Frame {
             iframe,
             painted_in: u64::MAX,
@@ -151,11 +161,18 @@ impl Frame {
             content: Rect::default(),
             place: None,
             opaque,
+            sandboxed,
             scripts: None,
             budget: None,
             web: None,
+            coming: None,
             web_loaded: false,
         }
+    }
+
+    /// Whether its page is to be started now: never yet, or its document came since it was asked for.
+    fn to_start(&self) -> bool {
+        !self.started || self.coming.as_ref().is_some_and(crate::electron::ComingFrame::came)
     }
 
     /// Its scripts' animation frames on the beats of the screen the page around it is on.
@@ -170,13 +187,16 @@ impl Frame {
     fn pump(&mut self) {
         let (width, height) = (self.content.w as f64, self.content.h as f64);
         if let (Some(s), Some(view)) = (self.scripts.as_mut(), self.view.as_mut()) {
-            s.flush_move(view);
-            // Its element given another size by the page around it: its viewport (innerWidth, its media queries) and its
-            // resize event, as the window's (reCAPTCHA's challenge, opened from 0 by 0, laid itself out for the old size).
-            if s.scripts.viewport_size() != (width, height) {
-                s.scripts.viewport(s.world.as_mut(), view, width, height);
-            }
-            s.scripts.frame(s.world.as_mut(), view);
+            let asker = view.asker.clone();
+            crate::electron::asked_by(&asker, || {
+                s.flush_move(view);
+                // Its element given another size by the page around it: its viewport (innerWidth, its media queries) and its
+                // resize event, as the window's (reCAPTCHA's challenge, opened from 0 by 0, laid itself out for the old size).
+                if s.scripts.viewport_size() != (width, height) {
+                    s.scripts.viewport(s.world.as_mut(), view, width, height);
+                }
+                s.scripts.frame(s.world.as_mut(), view);
+            });
         }
     }
 }
@@ -226,7 +246,7 @@ fn opaque_of(iframe: &Iframe) -> Option<bool> {
 }
 
 /// The address of the web an iframe of a page from the web shows (`electron::network_page`), which the main process
-/// loads as a frame of its own (`electron::load_frame`), as Chromium's network service loads a subframe's document:
+/// loads as a frame of its own (`electron::ask_frame`), as Chromium's network service loads a subframe's document:
 /// its `src` when that is an address of the web (another origin's page, Turnstile's challenge frame), or the address
 /// the site's file it names stands for (a path of the page's origin, kept in the spool that mirrors it). None for a
 /// srcdoc, a web view's, and in any other page.
@@ -285,8 +305,8 @@ impl View {
 
     /// A message for the page of iframe `n` (its scripts' `message` event, at the frame's next turn): false when it is
     /// dropped (too many wait: a frame that never starts keeps no unbounded queue).
-    pub(crate) fn post_to_frame(&mut self, n: usize, message: String) -> bool {
-        self.queue_for_frame(n, Posted { from: None, text: message })
+    pub(crate) fn post_to_frame(&mut self, n: usize, target: &str, message: String) -> bool {
+        self.queue_for_frame(n, Posted { from: None, target: target.to_owned(), origin: self.origin.clone(), text: message })
     }
 
     fn queue_for_frame(&mut self, n: usize, message: Posted) -> bool {
@@ -300,8 +320,9 @@ impl View {
     }
 
     /// The origin of iframe `n`'s page (`View::origin`): its page's once it started; else what it will be, an opaque
-    /// one for a sandbox without allow-same-origin (or a record that does not say), this page's for the others (a
-    /// srcdoc's, a file of this page's site).
+    /// one for a sandbox without allow-same-origin (or a record that does not say), its address's for one of the web
+    /// (its document may still end at another: a message is looked at again as it is given, `Posted::target`), this
+    /// page's for the others (a srcdoc's, a file of this page's site).
     pub(crate) fn frame_origin(&self, n: usize) -> String {
         if let Some(v) = self.iframes.get(&n).and_then(|f| f.view.as_ref()) {
             return v.origin.clone();
@@ -310,7 +331,11 @@ impl View {
             Some(f) => f.opaque,
             None => self.page.nodes.get(n).and_then(|x| x.iframe.as_deref()).and_then(opaque_of),
         };
-        if opaque == Some(false) { self.origin.clone() } else { String::new() }
+        if opaque != Some(false) || self.sandboxed.opaque {
+            return String::new();
+        }
+        let address = self.page.nodes.get(n).and_then(|x| x.iframe.as_deref()).and_then(web_address);
+        address.map_or_else(|| self.origin.clone(), |a| origin_of(&a))
     }
 
     /// The page's iframes listed for their pages, in document order, when they are not since the page last changed: each
@@ -384,7 +409,10 @@ impl View {
         let Some(s) = f.scripts.as_mut() else { return };
         let Some(view) = f.view.as_mut() else { return };
         if let Some(posts) = self.frame_posts.remove(&n) {
-            for Posted { from, text } in posts {
+            for Posted { from, target, origin, text } in posts {
+                if !target_matches(&target, &origin, &view.origin) {
+                    continue;
+                }
                 match from {
                     None => s.scripts.post_message(s.world.as_mut(), view, &text),
                     Some(serial) => s.scripts.post_side_message(s.world.as_mut(), view, serial, &text),
@@ -396,7 +424,7 @@ impl View {
             let Some(node) = self.frame_serials.iter().find(|(_, serial)| **serial == to).map(|(node, _)| *node) else { continue };
             if target_matches(&target, &view.origin, &self.frame_origin(node)) {
                 let text = format!("{}\n{text}", serialized(&view.origin));
-                self.queue_for_frame(node, Posted { from: self.frame_serials.get(&n).copied(), text });
+                self.queue_for_frame(node, Posted { from: self.frame_serials.get(&n).copied(), target, origin: view.origin.clone(), text });
                 self.wake_now();
             }
         }
@@ -446,7 +474,7 @@ impl View {
         let mut f = match self.iframes.remove(&n) {
             Some(f) => f,
             None => match self.page.nodes[n].iframe.as_deref() {
-                Some(iframe) => Frame::new(iframe.clone()),
+                Some(iframe) => Frame::new(iframe.clone(), self.sandboxed),
                 None => return,
             },
         };
@@ -481,9 +509,8 @@ impl View {
         let seen = content.intersect(&self.bounds);
         f.drawn = content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0;
         if f.drawn {
-            if !f.started {
-                self.list_frames();
-                self.start_frame(n, &mut f);
+            if f.to_start() {
+                self.start_or_wait(n, &mut f);
             }
             self.exchange_messages(n, &mut f);
             self.draw_frame(host, list, n, &mut f, scale);
@@ -492,9 +519,8 @@ impl View {
             // Just out of the view (within the paint's margin, so not undrawn either): its scripts go on as an undrawn
             // frame's do (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them). Of no size
             // (0 by 0: a frame that only does work), it loads and runs as an undrawn one does, nothing of it shown.
-            if !f.started {
-                self.list_frames();
-                self.start_frame(n, &mut f);
+            if f.to_start() {
+                self.start_or_wait(n, &mut f);
             }
             self.exchange_messages(n, &mut f);
             f.beat_as(self.frame_step);
@@ -538,9 +564,9 @@ impl View {
         // And what it may measure of dashed corners.
         let corners_left = list.corner_budget;
         list.corner_budget = corners_left / 2;
-        // (The iframes inside it are its own: loaded as its subframes, `electron::in_frame`.)
-        let web = f.web.as_ref().map(|w| &w.frame);
-        let drawn = crate::electron::in_frame(web, || view.frame(host, list, content, scale));
+        // (The iframes inside it are its own: loaded as its subframes, `Asker`.)
+        let asker = view.asker.clone();
+        let drawn = crate::electron::asked_by(&asker, || view.frame(host, list, content, scale));
         list.dash_budget = left - (lent - list.dash_budget.min(lent));
         list.mask_budget = masks_left - (masks_lent - list.mask_budget.min(masks_lent));
         list.corner_budget = corners_left - (corners_left / 2 - list.corner_budget.min(corners_left / 2));
@@ -572,6 +598,17 @@ impl View {
         withholds(self.frame_withheld, f.opaque)
     }
 
+    /// `start_frame`, the page's other iframes listed first. One whose document came (or never will) gives this page
+    /// another turn: it may be loaded now (`frames_coming`).
+    fn start_or_wait(&mut self, n: usize, f: &mut Frame) {
+        self.list_frames();
+        let waited = f.coming.is_some();
+        self.start_frame(n, f);
+        if waited && f.coming.is_none() {
+            self.wake_now();
+        }
+    }
+
     /// The frame's page compiled for its content box and a view made for it (laid out when it is drawn), its scripts
     /// run when it has any and may run them.
     pub(crate) fn start_frame(&self, n: usize, f: &mut Frame) {
@@ -596,7 +633,16 @@ impl View {
         if f.web.is_none()
             && let Some(address) = web_address(iframe)
         {
-            match crate::electron::load_frame(&address, iframe.name.as_deref().unwrap_or(""), is_opaque(f.opaque)) {
+            if f.coming.is_none() {
+                match crate::electron::ask_frame(&address, iframe.name.as_deref().unwrap_or(""), is_opaque(f.opaque), iframe.referrer_policy) {
+                    Ok(coming) => f.coming = Some(coming),
+                    Err(e) => f.error = Some(format!("{address}: {e}")),
+                }
+            }
+            // (Not there yet: its answer wakes this page, which starts it then, `to_start`.)
+            let Some(loaded) = f.coming.as_mut().and_then(crate::electron::ComingFrame::take) else { return };
+            f.coming = None;
+            match loaded {
                 Ok(loaded) => f.web = Some(loaded),
                 Err(e) => {
                     f.error = Some(format!("{address}: {e}"));
@@ -605,7 +651,13 @@ impl View {
             }
         }
         let iframe = &f.iframe;
-        let live = match &f.web {
+        // Who its page asks as: the frame made for its document; without one (a srcdoc's, a data: URL's), as the page
+        // around it does, but from no origin when its own is opaque.
+        let asker = match &f.web {
+            Some(web) => crate::electron::Asker { frame: Some(web.frame.clone()), apart: false },
+            None => crate::electron::Asker { frame: self.asker.frame.clone(), apart: is_opaque(f.opaque) || self.asker.apart },
+        };
+        let live = crate::electron::asked_by(&asker, || match &f.web {
             Some(web) => {
                 // (Its folder stands for its origin: its relative addresses are its origin's, asked of the main process.)
                 lilyframe_compiler::site::set_scheme_site(&web.root, &web.base);
@@ -639,7 +691,7 @@ impl View {
                 h,
                 Some(budget.clone()),
             ),
-        };
+        });
         let mut live = match live {
             Ok(Some(live)) => live,
             Ok(None) => return,
@@ -652,8 +704,7 @@ impl View {
         // (An iframe from the web's files, the pictures its HTML and style sheets name, asked as its frame's: its address
         // their initiator, as Chromium's subframe asks them. Before, they went as its page's: a server checking the
         // Referer refused the backgrounds the frame's own script had fetched.)
-        let web = f.web.as_ref().map(|w| w.frame.clone());
-        let opened = crate::electron::in_frame(web.as_ref(), || live.compile().and_then(|bundle| crate::open_bundle(bundle, Some(options))));
+        let opened = crate::electron::asked_by(&asker, || live.compile().and_then(|bundle| crate::open_bundle(bundle, Some(options))));
         match opened {
             Ok(opened) => {
                 let mut view = opened.view;
@@ -668,6 +719,16 @@ impl View {
                     view.origin = self.origin.clone();
                 }
                 view.parent_origin = Some(self.origin.clone());
+                // (What it is told of the pages around it: `document.referrer`, `location.ancestorOrigins`. Told nothing, a
+                // game asked for by its own site's page took itself for stolen and did not start.)
+                view.ancestors = std::iter::once(serialized(&self.origin).to_owned()).chain(self.ancestors.iter().cloned()).collect();
+                view.referrer = match &f.web {
+                    Some(web) => web.referrer.clone(),
+                    // (A srcdoc's, a data: URL's: the page around it, as another origin's page is told of it.)
+                    None if crate::electron::network_page() && self.origin.contains("://") => format!("{}/", self.origin),
+                    None => String::new(),
+                };
+                (view.asker, view.sandboxed) = (asker, f.sandboxed);
                 // (Its scripts, started below, find the page's other iframes from their first line.)
                 view.siblings = self.frame_serials.get(&n).map(|&serial| (serial, self.frame_list.clone()));
                 view.frame_place = f.place;
@@ -683,18 +744,20 @@ impl View {
                 // (A page whose logic is Froglet runs it, natively, in a world of its own when the host gives one, and
                 // never in a JS world: as the window's page.)
                 let froglet = opened.dom.as_ref().is_some_and(|d| d.document.contains(crate::froglet::SCRIPT_TYPE));
+                let runs = f.iframe.scripts && !f.sandboxed.scriptless;
                 let world = match (&opened.dom, &self.worlds, &self.froglet_worlds) {
-                    (Some(dom), _, Some(make)) if f.iframe.scripts && froglet && f.web.is_none() => make(dom, live.root()),
-                    (Some(dom), Some(worlds), _) if f.iframe.scripts && !froglet && dom.has_scripts() => worlds(),
+                    (Some(dom), _, Some(make)) if runs && froglet && f.web.is_none() => make(dom, live.root()),
+                    (Some(dom), Some(worlds), _) if runs && !froglet && dom.has_scripts() => worlds(),
                     _ => None,
                 };
                 if let (Some(mut world), Some(dom)) = (world, opened.dom.as_ref()) {
                     let name = f.iframe.name.clone().unwrap_or_default();
-                    let scripts = match &f.web {
+                    let asker = view.asker.clone();
+                    let scripts = crate::electron::asked_by(&asker, || match &f.web {
                         // (Its world asks the main process for its files, fetches and cookies as its frame's.)
                         Some(web) => Scripts::start_web_frame(world.as_mut(), &mut view, dom, (w, h), Some(live), &name, web.frame.clone()),
                         None => Scripts::start_named(world.as_mut(), &mut view, dom, &[], (w, h), Some(live), &name),
-                    };
+                    });
                     f.scripts = Some(FrameScripts { world, scripts, pending_move: None, at: (0.0, 0.0), swallow_char: false });
                 }
                 f.view = Some(Box::new(view));
@@ -744,7 +807,7 @@ impl View {
                     if iframe.lazy && (boxed.is_none() || distance > LAZY_DISTANCE) {
                         continue;
                     }
-                    Frame::new(iframe.clone())
+                    Frame::new(iframe.clone(), self.sandboxed)
                 }
             };
             f.content = content;
@@ -757,9 +820,8 @@ impl View {
                 v.frame_place = place;
             }
             f.place = place;
-            if !f.started {
-                self.list_frames();
-                self.start_frame(n, &mut f);
+            if f.to_start() {
+                self.start_or_wait(n, &mut f);
             }
             // Its scripts go on while it is not drawn (their timers, what they change compiled), its messages with them.
             self.exchange_messages(n, &mut f);
@@ -1033,15 +1095,26 @@ impl View {
     pub(crate) fn frames_wake_at(&self) -> Option<Instant> {
         let views = self.iframes.values().filter(|f| f.drawn).filter_map(|f| f.view.as_ref().and_then(|v| v.wake_at()));
         let timers = self.iframes.values().filter_map(|f| f.scripts.as_ref().and_then(|s| s.scripts.next_wake()));
-        let news = self.iframes.values().any(|f| f.scripts.as_ref().is_some_and(|s| s.world.pending())).then(Instant::now);
+        let news = self
+            .iframes
+            .values()
+            .any(|f| f.scripts.as_ref().is_some_and(|s| s.world.pending()) || f.started && f.coming.is_some() && f.to_start())
+            .then(Instant::now);
         views.chain(timers).chain(news).min()
+    }
+
+    /// Whether an iframe of this page (or of one inside it) still waits for its document: a page is loaded once its
+    /// frames are, as Chromium's `did-finish-load` has it.
+    pub fn frames_coming(&self) -> bool {
+        self.iframes.values().any(|f| f.coming.is_some() || f.view.as_ref().is_some_and(|v| v.frames_coming()))
     }
 
     /// Whether the scripts of an iframe's page (or of one inside it) have a timer due within `within` (a capture waits
     /// for those, `Scripts::wakes_within`).
     pub fn frame_timers_due_within(&self, within: std::time::Duration) -> bool {
         self.iframes.values().any(|f| {
-            f.scripts.as_ref().is_some_and(|s| s.scripts.wakes_within(within))
+            f.coming.is_some()
+                || f.scripts.as_ref().is_some_and(|s| s.scripts.wakes_within(within))
                 || f.view.as_ref().is_some_and(|v| v.frame_timers_due_within(within))
         })
     }
@@ -1192,6 +1265,22 @@ pub fn serialized(origin: &str) -> &str {
     if origin.is_empty() { "null" } else { origin }
 }
 
+/// What the sandboxes a page is in take from it: its origin (none without allow-same-origin) and its scripts (none without
+/// allow-scripts). A sandbox holds for all that is within its page (HTML §7.1.5): a page of the site put there by what the
+/// site had kept apart was the site's again, and read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Sandboxed {
+    pub opaque: bool,
+    pub scriptless: bool,
+}
+
+impl Sandboxed {
+    /// Those of `iframe`'s page, in a page they hold for already.
+    fn with(self, iframe: &Iframe) -> Sandboxed {
+        Sandboxed { opaque: self.opaque || iframe.opaque == Some(true), scriptless: self.scriptless || !iframe.scripts }
+    }
+}
+
 /// Whether a frame's origin is opaque: its record says so (a `sandbox` without `allow-same-origin`, a data: URL's
 /// document), or does not say (an older bundle), as `Frame::opaque`.
 pub(crate) fn is_opaque(opaque: Option<bool>) -> bool {
@@ -1230,7 +1319,7 @@ mod withholds_tests {
 
 #[cfg(test)]
 mod data_tests {
-    use super::{data_document, data_kind, is_native, opaque_of};
+    use super::{Frame, Sandboxed, data_document, data_kind, is_native, opaque_of};
     use crate::page::Iframe;
 
     fn of(src: &str) -> Iframe {
@@ -1258,6 +1347,29 @@ mod data_tests {
         // A srcdoc, a file or an address wins over the data: src; a web view's is the host's.
         assert_eq!(data_kind(&Iframe { srcdoc: Some("x".into()), ..of("data:text/html,y") }), None);
         assert_eq!(data_kind(&Iframe { webview: true, ..of("data:text/html,y") }), None);
+    }
+
+    /// A sandbox holds for the pages within its page, however deep: their origin is opaque and they run nothing where it
+    /// says so, whatever their own iframe allows. A data: URL's page is of an opaque origin by itself: one within it with
+    /// an address has that address's.
+    #[test]
+    fn a_sandbox_holds_for_the_pages_within_its_page() {
+        let sandboxed = |opaque, scripts| Iframe { opaque: Some(opaque), scripts, ..of("https://a.example/") };
+        let within = |around: Sandboxed, iframe: Iframe| {
+            let f = Frame::new(iframe, around);
+            (f.opaque, f.sandboxed)
+        };
+        let none = Sandboxed::default();
+        assert_eq!(within(none, sandboxed(false, true)), (Some(false), none));
+        let (opaque, scripts_only) = within(none, sandboxed(true, true));
+        assert_eq!((opaque, scripts_only), (Some(true), Sandboxed { opaque: true, scriptless: false }));
+        assert_eq!(within(scripts_only, sandboxed(false, true)), (Some(true), scripts_only), "a page of a site in a sandboxed one");
+        let (opaque, origin_only) = within(none, sandboxed(false, false));
+        assert_eq!((opaque, origin_only), (Some(false), Sandboxed { opaque: false, scriptless: true }));
+        assert!(within(origin_only, sandboxed(false, true)).1.scriptless);
+        assert_eq!(within(origin_only, sandboxed(true, true)).1, Sandboxed { opaque: true, scriptless: true });
+        let data = Iframe { scripts: true, ..of("data:text/html,x") };
+        assert_eq!(within(none, data), (Some(true), none));
     }
 
     #[test]

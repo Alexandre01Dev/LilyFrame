@@ -1,15 +1,16 @@
 // The core of Willow without a card: every number is known by hand or by another way.
 import graphic.shader.{Color, Shader, Vec3};
 import flat.{Flat};
-import graphic.willow.draws.{Draw, Frame, Mix};
+import graphic.willow.draws.{Draw, Frame, Mix, Shade};
 import graphic.willow.form.{Channel, Form, ball, box, plane, points};
 import graphic.willow.maths.{Maths};
 import graphic.willow.paint.{Material, Paint};
-import graphic.shader.{Vec4};
-import graphic.willow.lit.{Painted, Source};
+import graphic.shader.{Texture, Vec4};
+import graphic.willow.lit.{Painted, Shaded, Source};
+import graphic.willow.orbit.{Orbit};
 include graphic.willow as core;
 import graphic.willow.{Camera, Hit, Light, Mesh, Scene, Thing};
-import std.math.{abs, sqrt};
+import std.math.{abs, floor, sqrt};
 
 var passed = 0;
 var total = 0;
@@ -154,6 +155,60 @@ check("points are in the list", frame.draws.contains(frame.draws[frame.draws.len
 const behind: Hit? = scene.under(400.0, 200.0);
 check("and never under the pointer", behind == null || (behind as Hit).mesh != cloud);
 
+// The shadows of a sun: what it sees, and where a place of the world stands in it.
+fun along(side: Vec4, at: Vec3): Float {
+    return side.x * at.x + side.y * at.y + side.z * at.z + side.w;
+}
+
+const yard = Scene();
+yard.camera.look = Vec3(1.0, 0.0, 0.0);
+const wall = Mesh(box(), Paint(color: Color(1.0, 0.0, 0.0)), at: Vec3(1.0, 1.0, 0.0));
+const pane = Mesh(box(), Paint(mix: Mix.Over));
+const away = Mesh(box(), Paint(), at: Vec3(20.0, 0.0, 0.0));
+const light = Mesh(box(), Paint(), at: Vec3(1.0, 0.0, 1.0));
+light.material.casts = false;
+for (each in [wall, pane, away, light]) {
+    yard.root.add(each);
+}
+yard.root.add(Light(at: Vec3(1.0, 0.0, 0.0)));
+const noon = Light(at: Vec3(0.0, 8.0, 0.0), shadow: 4.0);
+yard.root.add(noon);
+check("no picture for the shadows, no shadow", !yard.frame(800, 400).shade.isOn && (wall.draw as Draw).shader is Painted);
+yard.map = Texture();
+const shade = yard.frame(800, 400).shade;
+check("the sun sees what is solid and near", shade.isOn && shade.draws.length == 1 && shade.draws[0] == wall.cast, shade.draws.length);
+check("what the camera looks at is in the middle", abs(along(shade.sides[0], Vec3(1.0, 0.0, 0.0)) - 0.5) < 0.002 && abs(along(shade.sides[1], Vec3(1.0, 0.0, 0.0)) - 0.5) < 0.002 && close(along(shade.sides[2], Vec3(1.0, 0.0, 0.0)), 0.5));
+check("nearer the sun is less deep", close(along(shade.sides[2], Vec3(1.0, 4.0, 0.0)), 0.375), along(shade.sides[2], Vec3(1.0, 4.0, 0.0)));
+check("its picture is 8 wide", close(abs(along(shade.sides[0], Vec3(2.0, 0.0, 0.0)) - along(shade.sides[0], Vec3(1.0, 0.0, 0.0))), 0.125) && close(shade.grain, 0.0078125));
+var strange = 0;
+for (row in 0..3) {
+    const at = Vec3(1.3, 0.7, -0.4);
+    const seen = m.get(shade.camera, row) * at.x + m.get(shade.camera, 4 + row) * at.y + m.get(shade.camera, 8 + row) * at.z + m.get(shade.camera, 12 + row);
+    if (!close(seen, along(shade.sides[row], at) * 2.0 - 1.0)) { strange += 1; }
+}
+check("its camera and its readers agree", strange == 0 && close(m.get(shade.camera, 15), 1.0), strange);
+const among = (wall.draw as Draw).shader as Shaded;
+check("the first light is the sun that makes shadows", among.count == 2 && among.sources[0].from.y == 8.0 && among.map == yard.map && among.tone.r == 1.0);
+yard.camera.look = Vec3(1.003, 0.0, 0.0);
+const slid = yard.frame(800, 400).shade;
+check("its picture slides by whole points", close(along(slid.sides[0], Vec3(1.0, 0.0, 0.0)) * 1024.0, floor(along(slid.sides[0], Vec3(1.0, 0.0, 0.0)) * 1024.0 + 0.5)));
+noon.shadow = 0.0;
+check("without it the paint is as before", !yard.frame(800, 400).shade.isOn && (wall.draw as Draw).shader is Painted);
+
+// A camera that turns around what it looks at.
+const eye = Camera(at: Vec3(0.0, 0.0, 4.0));
+const orbit = Orbit(eye, lowest: 0.0);
+orbit.turn(1.5707963267948966, 0.0);
+check("a quarter turn around", close(eye.at.x, 4.0) && close(eye.at.y, 0.0) && close(eye.at.z, 0.0), "${eye.at.x} ${eye.at.y} ${eye.at.z}");
+orbit.turn(0.0, -1.0);
+check("never under the ground", close(eye.at.y, 0.0));
+orbit.turn(0.0, 100.0);
+check("nor over the top", eye.at.y < 4.0 && eye.at.y > 3.9, eye.at.y);
+orbit.nearer(1000.0);
+check("nor through what it looks at", close(orbit.far, 1.0), orbit.far);
+orbit.nearer(-1.0);
+check("a wrong step changes nothing", close(orbit.far, 1.0));
+
 // A crowd: solid by program then nearest first, transparent farthest first, up to the fineness of the sort.
 fun misplaced(a: Draw, b: Draw): Bool {
     if (a.writesDepth != b.writesDepth) { return b.writesDepth; }
@@ -177,6 +232,85 @@ for (i in 1..sorted.length) {
 check("a crowd is in order", sorted.length > 200 && badly == 0 && crowd.programs.length == 2, "${sorted.length} drawn, ${badly} badly placed, ${crowd.programs.length} programs");
 crowd.root.at = Vec3(sqrt(-1.0), 0.0, 0.0);
 check("a place that is not a number is not drawn", crowd.frame(800, 800).draws.length == 0);
+
+// What did not change since the last frame is not worked out again, and what did is: after each change, a scene gives
+// what a new one gives.
+class Counted extends Maths {
+    var calls: Int = 0;
+
+    init() { super(); }
+
+    override fun get(numbers: Any, index: Int): Float {
+        this.calls += 1;
+        return super.get(numbers, index);
+    }
+}
+
+class Place {
+    var scene: Scene;
+    var maths: Counted;
+    var stone: Mesh;
+    var sun: Light;
+
+    init() {
+        this.maths = Counted();
+        this.scene = Scene(this.maths);
+        this.scene.map = Texture();
+        this.stone = Mesh(box(), Paint(), at: Vec3(0.5, 0.0, 0.0));
+        this.sun = Light(at: Vec3(1.0, 4.0, 2.0), shadow: 5.0);
+        this.scene.root.add(this.stone);
+        this.scene.root.add(Mesh(ball(), Paint(), at: Vec3(-1.0, 0.0, 1.0)));
+        this.scene.root.add(this.sun);
+        this.scene.root.add(Light(isSun: false, at: Vec3(0.0, 3.0, 0.0)));
+    }
+
+    /// The first `count` changes, one after the other.
+    fun change(count: Int) {
+        const camera = this.scene.camera;
+        if (count > 0) { camera.at = Vec3(3.0, 1.0, 4.0); }
+        if (count > 1) { camera.at.y = 2.0; }
+        if (count > 2) { camera.look.x = 0.4; }
+        if (count > 3) { camera.angle = 1.1; }
+        if (count > 4) { camera.near = 0.2; }
+        if (count > 5) { camera.far = 50.0; }
+        if (count > 6) { camera.up = Vec3(0.1, 1.0, 0.0); }
+        if (count > 7) { this.sun.at.x = -2.0; }
+        if (count > 8) { this.sun.shadow = 3.0; }
+        if (count > 9) { this.stone.at.z = -1.5; }
+        if (count > 10) { this.scene.camera = Camera(at: Vec3(0.0, 5.0, 0.1)); }
+        if (count > 11) { this.sun.shadow = 0.0; }
+        if (count > 12) { this.sun.shadow = 3.0; }
+    }
+
+    fun said(width: Int): String {
+        const frame = this.scene.frame(width, 400);
+        const shade = frame.shade;
+        List<String> out = ["${frame.camera} ${frame.eye.x} ${frame.eye.y} ${shade.isOn} ${this.scene.canSee}"];
+        for (draw in frame.draws) { out.add("${draw.writesDepth} ${draw.far} ${draw.model}"); }
+        if (shade.isOn) {
+            out.add("${shade.camera} ${shade.grain} ${shade.draws.length}");
+            for (side in shade.sides) { out.add("${side.x} ${side.y} ${side.z} ${side.w}"); }
+        }
+        return out.join(" | ");
+    }
+}
+
+const kept = Place();
+kept.said(800);
+var apart = 0;
+for (count in 0..14) {
+    for (width in [800, 600]) {
+        const other = Place();
+        kept.change(count);
+        other.change(count);
+        if (kept.said(width) != other.said(width)) { apart += 1; }
+    }
+}
+check("a scene used again gives what a new one gives", apart == 0, apart);
+kept.scene.frame(600, 400);
+kept.maths.calls = 0;
+kept.scene.frame(600, 400);
+check("nothing that stands still is worked out again", kept.maths.calls < 16, kept.maths.calls);
 
 // A class named through its module is that class, on a page too: lilyframe.willow copies the things of a model by it.
 fun isMesh(thing: core.Thing): Bool {

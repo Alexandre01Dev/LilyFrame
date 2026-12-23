@@ -182,12 +182,12 @@ fn rule_of(entry: &super::Entry, order: i32, table: Option<&EditTable>) -> (Matc
     let key = Found {
         rank: if entry.origin == Origin::UserAgent { 0 } else { 1 },
         context: entry.context(),
+        up: super::scope::UNSCOPED,
         layer: entry.layer.clone(),
         reverse: false,
         specificity: s,
         order,
         index: 0,
-        entry: u32::MAX,
         value: super::Cascaded { declaration: Rc::new(Declaration { property: String::new(), value: String::new(), important: false }), source: entry.sheet.clone() },
     };
     (rule, key)
@@ -238,12 +238,12 @@ fn inline_rule(inline: &str) -> (MatchedRule, Found) {
     let key = Found {
         rank: 2,
         context: 0,
+        up: super::scope::UNSCOPED,
         layer: unlayered(),
         reverse: false,
         specificity: Default::default(),
         order: i32::MAX,
         index: 0,
-        entry: u32::MAX,
         value: super::Cascaded { declaration: Rc::new(Declaration { property: String::new(), value: String::new(), important: false }), source: Rc::from("style attribute") },
     };
     (rule, key)
@@ -295,10 +295,7 @@ impl Cascade {
     pub fn matched_rules(&mut self, dom: &Dom, element: ElementId, inline_style: Option<&str>) -> Vec<MatchedRule> {
         let edits = edits();
         selector::with_state(MatchState::default(), || {
-            if self.index.is_none() {
-                self.index = Some(Rc::new(super::RuleIndex::new(&self.entries, (0..self.entries.len()).collect())));
-            }
-            let candidates = self.index.as_ref().unwrap().candidates(dom, element);
+            let candidates = self.index().candidates(dom, element);
             let within = self.trees.around(dom, element);
             let mut rules: Vec<(MatchedRule, Found)> = Vec::new();
             for candidate in candidates {
@@ -310,10 +307,12 @@ impl Cascade {
                     continue;
                 }
                 let mut why = None;
-                if entry.matches(dom, element, &within, &mut why) != Match::Yes || entry.unknown.is_some() {
+                let (m, up) = entry.matches_from(dom, element, &within, &mut why);
+                if m != Match::Yes || entry.unknown.is_some() {
                     continue;
                 }
                 let (rule, key) = rule_of(&entry, self.orders[candidate], edits.as_deref());
+                let key = Found { up, ..key };
                 // A selector list matched by several of its selectors: once, with the highest specificity.
                 match rules.iter_mut().find(|(r, _)| r.order == rule.order && r.selectors == rule.selectors && r.pseudo == rule.pseudo) {
                     Some(known) if precedence(&known.1, &key) == std::cmp::Ordering::Less => *known = (rule, key),

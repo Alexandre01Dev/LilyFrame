@@ -33,6 +33,8 @@ pub struct TextStyle {
     pub underline_offset: Option<f32>,
     /// Its lines' thickness (bundle prop DECORATION_THICKNESS, CSS pixels), None for auto.
     pub decoration_thickness: Option<f32>,
+    /// Its emphasis marks (bundle prop EMPHASIS), drawn by the host; None for none.
+    pub emphasis: Option<Box<lilyframe_compiler::node::Emphasis>>,
     /// The face, as the page's face resolver names it; empty for the page's own font.
     pub face: String,
 }
@@ -57,6 +59,7 @@ impl TextStyle {
         decoration_style: 0,
         underline_offset: None,
         decoration_thickness: None,
+        emphasis: None,
         face: String::new(),
     };
 }
@@ -82,6 +85,9 @@ impl Look for TextStyle {
         add(self.letter_spacing.to_bits());
         add(u64::from(self.rgba) << 32 | u64::from(self.decoration_rgba));
         add(u64::from(self.underline) | u64::from(self.overline) << 1 | u64::from(self.line_through) << 2 | u64::from(self.unsmoothed) << 3 | u64::from(self.unligated) << 4);
+        if let Some(marks) = &self.emphasis {
+            add(marks.mark as u64 | u64::from(marks.under) << 32);
+        }
         for chunk in self.face.as_bytes().chunks(8) {
             let mut w = [0u8; 8];
             w[..chunk.len()].copy_from_slice(chunk);
@@ -227,10 +233,12 @@ pub struct Iframe {
     /// say: its frame is then told nothing of the page around it, as an opaque one is (an opaque origin learns nothing
     /// of the page that embeds it).
     pub opaque: Option<bool>,
+    /// What its document's request says of the page it is in, when the page says (`REFERRER_POLICIES`, from 1; else 0).
+    pub referrer_policy: u8,
 }
 
 /// A slider's, progress bar's or meter's value, its range and a meter's regions; a colour well's colour in `rgba`
-/// (the C# `LilyGauge`).
+/// (the C# `LilyGauge`). A slider's `low` and `high` are its step (0 for any value) and where its steps start from.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Gauge {
     pub value: f64,
@@ -241,9 +249,19 @@ pub struct Gauge {
     pub optimum: f64,
     pub indeterminate: bool,
     pub rgba: u32,
+    /// The user moved it: `value` is no more the page's.
+    pub moved: bool,
 }
 
 impl Gauge {
+    /// A slider's record given again: where the user moved it, in the range it now has.
+    fn kept(&mut self, before: &Gauge) {
+        if before.moved {
+            let slider = lilyframe_compiler::slider::Slider { min: self.min, max: self.max, step: self.low, base: self.high };
+            (self.value, self.moved) = (slider.clamp(before.value), true);
+        }
+    }
+
     /// Where the value is in the range, 0 to 1.
     pub fn fraction(&self) -> f64 {
         if self.max > self.min { ((self.value - self.min) / (self.max - self.min)).clamp(0.0, 1.0) } else { 0.0 }
@@ -409,6 +427,13 @@ pub struct Rare {
     pub motion: Option<Box<lilyframe_compiler::node::NodeMotion>>,
     /// Its transformation's functions (TRANSFORM_SOURCE), when it draws one: what a transition of it interpolates.
     pub transform_source: Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>,
+    /// Its transformation as it is drawn now, when it leaves the box's plane: its functions' map, or a moment's of its
+    /// animation.
+    pub factors: Option<Box<lilyframe_compiler::compiler::transform::Factors>>,
+    /// What it is to the depth of those it holds, and its back (DEPTH).
+    pub depth: Option<Box<lilyframe_compiler::node::Depth>>,
+    /// How it snaps what it scrolls, or is snapped to (SCROLL_SNAP).
+    pub snap: Option<Box<lilyframe_compiler::node::ScrollSnap>>,
     /// An element drawn as one picture faded as a whole (its opacity under 1, or moved): its opacity, everything inside
     /// it compiled unfaded (bundle format 12, the C# `LilyNode.GroupOpacity`); a stacking context drawn as a layer.
     pub group_opacity: Option<f64>,
@@ -452,6 +477,8 @@ pub struct Rare {
     /// Its columns (MULTICOL, document ABI 44): a multi-column container's count, width, fill and rule, or a child's
     /// breaks, sent with `LF_UI_EXTRA_MULTICOL`; None for a box without (or a record out of the core's domain).
     pub multicol: Option<Box<crate::core::Multicol>>,
+    /// The shape the lines beside a float keep to (SHAPE_OUTSIDE, document ABI 52), as the core reads it.
+    pub shape: Option<Box<str>>,
     /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44), their boxes found when the page
     /// is put together (the edit area's fields, in order).
     pub date_input: Option<Box<lilyframe_compiler::dates::DateInput>>,
@@ -497,6 +524,9 @@ impl Rare {
         form: None,
         motion: None,
         transform_source: None,
+        factors: None,
+        depth: None,
+        snap: None,
         group_opacity: None,
         filter: None,
         mask: None,
@@ -512,6 +542,7 @@ impl Rare {
         background_boxes: Vec::new(),
         math: None,
         multicol: None,
+        shape: None,
         date_input: None,
         shadows: None,
     };
@@ -588,6 +619,11 @@ fn filter_steps(r: &mut Reader) -> Option<lilyframe_compiler::filter::NodeFilter
                 let (dx, dy, sigma) = (r.f32()?, r.f32()?, r.f32()?);
                 FilterOp::drop_shadow(dx, dy, sigma, r.u32()?)
             }
+            5 => {
+                let (dx, dy) = (r.f32()?, r.f32()?);
+                FilterOp { rgba: r.u32()?, ..FilterOp::depth(dx, dy, 1.0, 1.0) }
+            }
+            6 => FilterOp::apart(r.u32()?),
             _ => return None,
         });
     }
@@ -600,6 +636,27 @@ fn shadow(r: &mut Reader) -> Option<lilyframe_compiler::node::Shadow> {
     let (x, y, blur, spread) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?);
     let (rgba, inset) = (r.u32()?, r.u8()? != 0);
     Some(lilyframe_compiler::node::Shadow { x, y, blur, spread, rgba: Some(rgba), inset })
+}
+
+/// ANIMATION_CUSTOM's body: each animation's custom properties and their keys (None: a record that does not read whole).
+fn animation_custom(r: &mut Reader) -> Option<Vec<Vec<lilyframe_compiler::motion::Discrete>>> {
+    let count = |r: &mut Reader, most: i32| r.i32().filter(|n| (0..=most).contains(n));
+    let mut all = Vec::new();
+    for _ in 0..count(r, 64)? {
+        let mut discrete = Vec::new();
+        for _ in 0..count(r, 1024)? {
+            let property = r.str()?;
+            let mut keys = Vec::new();
+            for _ in 0..count(r, 1024)? {
+                let (offset, easing) = (r.f64()?, easing(r)?);
+                let value = if r.u8()? != 0 { Some(r.str()?) } else { None };
+                keys.push((offset, easing, value));
+            }
+            discrete.push(lilyframe_compiler::motion::Discrete { property, keys });
+        }
+        all.push(discrete);
+    }
+    Some(all)
 }
 
 fn easing(r: &mut Reader) -> Option<lilyframe_compiler::motion::Easing> {
@@ -647,6 +704,7 @@ fn text_style(r: &mut Reader) -> Option<TextStyle> {
         decoration_style: 0,
         underline_offset: None,
         decoration_thickness: None,
+        emphasis: None,
         face: r.str()?,
     })
 }
@@ -734,25 +792,35 @@ pub fn props(record: &[u8]) -> Option<Vec<(u16, &[u8])>> {
 impl Node {
     /// A node from its bundle record (unknown properties are skipped).
     pub fn from_record(record: &[u8]) -> Option<Node> {
+        Node::from_record_in(record, None)
+    }
+
+    /// The same, its style shared with the nodes `styles` gave it to (a page of 27,000 nodes has a few hundred styles).
+    fn from_record_in(record: &[u8], mut styles: Option<&mut crate::style::StyleTable>) -> Option<Node> {
         let mut node = Node { selectable: true, ..Node::default() };
         for (tag, bytes) in props(record)? {
-            node.set_prop(tag, bytes)?;
+            match styles.as_mut() {
+                Some(styles) if tag == prop::STYLE => node.set_style(bytes, |style| styles.of(style))?,
+                _ => node.set_prop(tag, bytes)?,
+            }
         }
         node.text_style.share();
         node.rare.tidy();
         Some(node)
     }
 
+    fn set_style(&mut self, bytes: &[u8], shared: impl FnOnce(Style) -> SharedStyle) -> Option<()> {
+        self.style = shared(Style::from_bytes(bytes)?);
+        // A style of document ABI 45 or later (976 bytes): its compiler marks the stacking contexts the core does not see.
+        self.contexts_marked = bytes.len() >= crate::style::STYLE_SIZE;
+        Some(())
+    }
+
     fn set_prop(&mut self, tag: u16, bytes: &[u8]) -> Option<()> {
         let mut r = Reader::new(bytes);
         let text = || std::str::from_utf8(bytes).ok().map(str::to_owned);
         match tag {
-            prop::STYLE => {
-                self.style = Style::from_bytes(bytes)?.into();
-                // A style of document ABI 45 or later (976 bytes): its compiler marks the stacking contexts the core
-                // does not see.
-                self.contexts_marked = bytes.len() >= crate::style::STYLE_SIZE;
-            }
+            prop::STYLE => self.set_style(bytes, SharedStyle::from)?,
             prop::TEXT => self.text = Some(text()?),
             prop::TEXT_STYLE => self.text_style = text_style(&mut r)?.into(),
             prop::STRUT => self.strut = Some(text_style(&mut r)?.into()),
@@ -915,7 +983,7 @@ impl Node {
             prop::NATURAL => self.natural = Some(Box::new((r.f64()?, r.f64()?))),
             prop::GAUGE => {
                 let (value, min, max, low, high, optimum) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?);
-                self.gauge = Some(Box::new(Gauge { value, min, max, low, high, optimum, indeterminate: r.u8()? != 0, rgba: r.u32()? }));
+                self.gauge = Some(Box::new(Gauge { value, min, max, low, high, optimum, indeterminate: r.u8()? != 0, rgba: r.u32()?, moved: false }));
             }
             prop::CHOICE => {
                 let flags = r.u8()?;
@@ -932,6 +1000,7 @@ impl Node {
                 }
                 let suspend_after = if present & 64 != 0 { Some(r.f64()?) } else { None };
                 let unload_after = if present & 128 != 0 { Some(r.f64()?) } else { None };
+                let referrer_policy = if flags & 128 != 0 { r.u8()? } else { 0 };
                 let [source, file, url, srcdoc, name, title] = strings;
                 self.iframe = Some(Box::new(Iframe {
                     source,
@@ -948,6 +1017,7 @@ impl Node {
                     suspend_after,
                     unload_after,
                     opaque: (flags & 32 != 0).then_some(flags & 64 != 0),
+                    referrer_policy,
                 }));
             }
             prop::TRANSITIONS => {
@@ -978,21 +1048,23 @@ impl Node {
                 self.visibility = [drawn, computed];
             }
             prop::TRANSFORM_SOURCE => {
+                use lilyframe_compiler::compiler::motion_path::MOST_NUMBERS;
                 let n = r.i32()?;
-                if !(1..=4096).contains(&n) {
+                if !(1..=MOST_NUMBERS).contains(&n) {
                     return None;
                 }
-                let mut numbers = Vec::with_capacity(n as usize);
+                let mut numbers = Vec::with_capacity(n.min(4096) as usize);
                 for _ in 0..n {
                     numbers.push(r.f64()?);
                 }
                 let source = lilyframe_compiler::compiler::transform::TransformSource::decode(&numbers)?;
+                self.factors = source.factors().map(Box::new);
                 self.transform_source = Some(Box::new(source));
             }
             prop::ANIMATION_TRANSFORMS => {
                 // Read whole first (a record that does not is refused); given to the keyframes of the animations read
                 // before it when they are as many.
-                use lilyframe_compiler::compiler::transform::TransformSource;
+                use lilyframe_compiler::compiler::{motion_path::MOST_NUMBERS, transform::TransformSource};
                 let count = r.i32()?;
                 if !(0..=64).contains(&count) {
                     return None;
@@ -1006,10 +1078,10 @@ impl Node {
                     let mut sources = Vec::with_capacity(frames as usize);
                     for _ in 0..frames {
                         let n = r.i32()?;
-                        if !(0..=4096).contains(&n) {
+                        if !(0..=MOST_NUMBERS).contains(&n) {
                             return None;
                         }
-                        let mut numbers = Vec::with_capacity(n as usize);
+                        let mut numbers = Vec::with_capacity(n.min(4096) as usize);
                         for _ in 0..n {
                             numbers.push(r.f64()?);
                         }
@@ -1067,6 +1139,23 @@ impl Node {
                     }
                 }
             }
+            prop::DEPTH => {
+                use lilyframe_compiler::compiler::transform::Length;
+                let flags = r.u8()?;
+                let half = Length { points: 0.0, fraction: 0.5 };
+                let (mut perspective, mut origin) = (None, (half, half));
+                if flags & 4 != 0 {
+                    let mut v = [0.0; 5];
+                    for v in &mut v {
+                        *v = r.f64()?;
+                    }
+                    if v.iter().any(|v| !v.is_finite()) || v[0] < 0.0 {
+                        return None;
+                    }
+                    (perspective, origin) = (Some(v[0]), (Length { points: v[1], fraction: v[2] }, Length { points: v[3], fraction: v[4] }));
+                }
+                self.depth = Some(Box::new(lilyframe_compiler::node::Depth { preserves: flags & 1 != 0, hides_back: flags & 2 != 0, perspective, origin }));
+            }
             prop::ANIMATION_VISIBILITY => {
                 // Read whole first (a record that does not is refused); given to the keyframes of the animations read
                 // before it when they are as many.
@@ -1098,6 +1187,34 @@ impl Node {
                         for (k, code) in a.frames.iter_mut().zip(codes) {
                             k.visibility = code;
                         }
+                    }
+                }
+            }
+            prop::SCROLL_SNAP => {
+                use lilyframe_compiler::node::{ScrollSnap, SnapAlign};
+                let flags = r.u8()?;
+                let mut snap = ScrollSnap { axes: [flags & 1 != 0, flags & 2 != 0], mandatory: flags & 4 != 0, always: flags & 8 != 0, ..ScrollSnap::default() };
+                for align in &mut snap.align {
+                    *align = match r.u8()? {
+                        0 => SnapAlign::None,
+                        1 => SnapAlign::Start,
+                        2 => SnapAlign::End,
+                        3 => SnapAlign::Center,
+                        _ => return None,
+                    };
+                }
+                for v in snap.padding.iter_mut().flatten().chain(&mut snap.margin) {
+                    *v = r.f64().filter(|v| v.is_finite())?;
+                }
+                self.snap = Some(Box::new(snap));
+            }
+            prop::ANIMATION_CUSTOM => {
+                let all = animation_custom(&mut r)?;
+                if let Some(animations) = self.motion.as_mut().and_then(|m| m.animations.as_mut())
+                    && animations.len() == all.len()
+                {
+                    for (a, discrete) in animations.iter_mut().zip(all) {
+                        a.discrete = discrete;
                     }
                 }
             }
@@ -1170,6 +1287,7 @@ impl Node {
                 }
                 self.math = Some(Box::new(crate::core::Math { kind, flags, params }));
             }
+            prop::SHAPE_OUTSIDE => self.shape = Some(r.str()?.into()),
             prop::MULTICOL => {
                 let m = crate::core::Multicol {
                     column_count: r.u32()?,
@@ -1200,6 +1318,18 @@ impl Node {
             // After TEXT_STYLE too: where its underline goes.
             prop::UNDERLINE_OFFSET => self.text_style.underline_offset = Some(r.f32()?),
             prop::DECORATION_THICKNESS => self.text_style.decoration_thickness = Some(r.f32()?),
+            prop::EMPHASIS => {
+                let flags = r.u8()?;
+                let mark = char::from_u32(r.u32()?)?;
+                let (rgba, clear) = (r.u32()?, f64::from(r.f32()?));
+                let clear = (flags & 2 != 0).then_some(clear);
+                let face = Some(r.str()?).filter(|face| !face.is_empty());
+                let marks = Some(Box::new(lilyframe_compiler::node::Emphasis { mark, under: flags & 1 != 0, rgba, face, clear }));
+                match &mut self.strut {
+                    Some(strut) if self.text.is_none() => strut.emphasis = marks,
+                    _ => self.text_style.emphasis = marks,
+                }
+            }
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
             prop::DATE_INPUT => {
@@ -1351,6 +1481,7 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
             iteration_start: 0.0,
             end_delay: 0.0,
             easing: lilyframe_compiler::motion::Easing::linear(),
+            discrete: Vec::new(),
         });
     }
     r.at_end().then_some((animations, animated_opacity))
@@ -1423,10 +1554,12 @@ impl Node {
             }
             prop::IFRAME => self.iframe = from.iframe.clone(),
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
-            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS => {
+            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS | prop::ANIMATION_CUSTOM => {
                 self.motion = from.motion.clone()
             }
-            prop::TRANSFORM_SOURCE => self.transform_source = from.transform_source.clone(),
+            prop::TRANSFORM_SOURCE => (self.transform_source, self.factors) = (from.transform_source.clone(), from.factors.clone()),
+            prop::DEPTH => self.depth = from.depth.clone(),
+            prop::SCROLL_SNAP => self.snap = from.snap.clone(),
             prop::VISIBILITY => self.visibility = from.visibility,
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
@@ -1435,6 +1568,7 @@ impl Node {
             prop::BOX_SHADOW => self.shadows = from.shadows.clone(),
             prop::MATH => self.math = from.math.clone(),
             prop::MULTICOL => self.multicol = from.multicol.clone(),
+            prop::SHAPE_OUTSIDE => self.shape = from.shape.clone(),
             _ => {}
         }
     }
@@ -1497,6 +1631,8 @@ impl Node {
         check(prop::RADIO, self.form == other.form);
         check(prop::TRANSITIONS, self.motion == other.motion);
         check(prop::TRANSFORM_SOURCE, self.transform_source == other.transform_source);
+        check(prop::DEPTH, self.depth == other.depth);
+        check(prop::SCROLL_SNAP, self.snap == other.snap);
         check(prop::VISIBILITY, self.visibility == other.visibility);
         check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
         check(prop::FILTER, self.filter == other.filter);
@@ -1512,6 +1648,7 @@ impl Node {
         check(prop::BOX_SHADOW, self.shadows == other.shadows);
         check(prop::MATH, self.math == other.math);
         check(prop::MULTICOL, self.multicol == other.multicol);
+        check(prop::SHAPE_OUTSIDE, self.shape == other.shape);
         out
     }
 
@@ -1600,6 +1737,52 @@ impl Node {
             }
         }
         [r[0] * f, r[1] * f, r[2] * f, r[3] * f]
+    }
+
+    /// Its transformation takes it out of the plane it is laid out in.
+    pub fn leaves_plane(&self) -> bool {
+        self.factors.is_some()
+    }
+
+    /// Its `transform-style: preserve-3d` holds: not that of a box drawn as one picture (by a group opacity an animation
+    /// sets too).
+    pub fn preserves_depth(&self) -> bool {
+        self.depth.as_deref().is_some_and(|d| d.preserves) && !self.is_layer()
+    }
+
+    /// What it is to depth, as the core reads it (`LF_UI_EXTRA_DEPTH`): empty for a flat box.
+    pub fn depth_text(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        let depth = self.depth.as_deref();
+        let eye = depth.and_then(|d| Some((d.perspective?, d.origin)));
+        let through = self.is_between();
+        let flags = depth.map_or(0, |d| u32::from(self.preserves_depth()) | u32::from(d.hides_back) << 1) | u32::from(eye.is_some()) << 2 | u32::from(through) << 3;
+        if flags == 0 && self.factors.is_none() {
+            return out;
+        }
+        // (Writing to a string does not fail.)
+        let _ = write!(out, "{flags}");
+        if let Some((distance, (x, y))) = eye {
+            let _ = write!(out, " {distance} {} {} {} {}", x.points, x.fraction, y.points, y.fraction);
+        }
+        for number in self.factors.iter().flat_map(|f| f.0.iter()).flat_map(|f| f.numbers()) {
+            let _ = write!(out, " {number}");
+        }
+        out
+    }
+
+    /// A box no element made (named so) between an element's and those of the elements in it.
+    fn is_between(&self) -> bool {
+        self.text.is_none() && !self.children.is_empty() && self.name.as_deref().is_some_and(|name| name.starts_with('#'))
+    }
+
+    /// Whether it is on an offset path of its containing block's box, which no animation of its own moves it along.
+    pub fn on_containing_path(&self) -> bool {
+        self.transform_source.as_ref().and_then(|t| t.offset.as_ref()).is_some_and(|o| o.contained.is_some())
+            && !self.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|a| {
+                a.iter().any(|a| a.fields & lilyframe_compiler::motion::field::TRANSFORM != 0)
+            })
     }
 
     /// Its corners' horizontal and vertical radii in a border box of this size, as CSS has them (Backgrounds 3 §5.3: a
@@ -1749,8 +1932,10 @@ pub struct Changed {
 impl Page {
     pub fn from_bundle(bundle: &Bundle) -> Result<Page, String> {
         let mut nodes: Vec<Node> = Vec::with_capacity(bundle.nodes.len());
+        // One copy of each distinct style: the nodes share it until one changes its own.
+        let mut styles = crate::style::StyleTable::default();
         for (i, (parent, record)) in bundle.nodes.iter().enumerate() {
-            let mut node = Node::from_record(record).ok_or_else(|| format!("node {i}: a malformed record"))?;
+            let mut node = Node::from_record_in(record, Some(&mut styles)).ok_or_else(|| format!("node {i}: a malformed record"))?;
             node.parent = (*parent >= 0).then_some(*parent as usize);
             if let Some(p) = node.parent {
                 if p >= i {
@@ -1784,14 +1969,11 @@ impl Page {
                 }
             }
         }
-        // One copy of each distinct style (the nodes share it until one changes its own), and child lists no larger
-        // than their children.
-        let mut styles: std::collections::HashMap<Style, SharedStyle> = std::collections::HashMap::new();
+        drop(styles);
+        // (Child lists no larger than their children.)
         for node in &mut nodes {
-            node.style = SharedStyle::interned((*node.style).clone(), &mut styles);
             node.children.shrink_to_fit();
         }
-        drop(styles);
         let mut deltas = Vec::with_capacity(bundle.deltas.len());
         for (d, raw) in bundle.deltas.iter().enumerate() {
             deltas.push(
@@ -1860,10 +2042,25 @@ impl Page {
         self.take_restyled(restyled)
     }
 
+    /// A page compiled in the process: what its containers hold, styled for the sizes they were laid out at
+    /// (`LiveStates::restyle_contained`).
+    pub(crate) fn restyle_contained(&mut self, first: bool) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let restyled = live.restyle_contained(first);
+        self.take_restyled(restyled)
+    }
+
     /// A page compiled in the process, for a screen of another density: what that restyles.
     pub fn set_pixel_ratio(&mut self, ratio: f64) -> Vec<Changed> {
         let Some(live) = self.live.as_mut() else { return Vec::new() };
         let restyled = live.set_pixel_ratio(ratio);
+        self.take_restyled(restyled)
+    }
+
+    /// A page compiled in the process, for a user who asked for less motion or no longer does: what that restyles.
+    pub fn set_less_motion(&mut self, less: bool) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let restyled = live.set_less_motion(less);
         self.take_restyled(restyled)
     }
 
@@ -2064,6 +2261,9 @@ impl Page {
             if kept.text.is_some() && kept.parent.is_some_and(|q| self.nodes[q].field.is_some()) {
                 (fresh.text, fresh.text_style.rgba) = (kept.text.clone(), kept.text_style.rgba);
             }
+            if let (Some(gauge), Some(before)) = (&mut fresh.gauge, &kept.gauge) {
+                gauge.kept(before);
+            }
             fresh.parent = kept.parent;
             fresh.style = if *fresh.style == *kept.style { kept.style.clone() } else { self.styles.intern(&fresh.style) };
             fresh.children = std::mem::take(&mut self.nodes[p].children);
@@ -2163,6 +2363,27 @@ impl Page {
         self.rest.get(&node).unwrap_or(&self.nodes[node])
     }
 
+    /// The text a leaf shows on the first line of its block (`Style::first_line`), where another style draws it: the leaf
+    /// beside it that has it on the other lines. None for any other node.
+    pub fn stands_for(&self, leaf: usize) -> Option<usize> {
+        let node = &self.nodes[leaf];
+        let (there, run) = if node.style.first_line() {
+            (leaf, None)
+        } else {
+            let around = node.parent.filter(|&p| self.nodes[p].style.first_line())?;
+            (around, self.nodes[around].children.iter().position(|&n| n == leaf))
+        };
+        let siblings = &self.nodes[self.nodes[there].parent?].children;
+        let text = siblings[siblings.iter().position(|&n| n == there)?.checked_sub(1)?];
+        // (Cut in runs for the fonts that draw it: in the same ones.)
+        let runs = &self.nodes[text].children;
+        match run {
+            None => self.nodes[text].text.is_some().then_some(text),
+            Some(at) if runs.len() == self.nodes[there].children.len() => runs.get(at).copied(),
+            Some(_) => None,
+        }
+    }
+
     /// The node a state is looked up by: a text leaf stands for its element (its parent), as the compiler maps it.
     fn element(&self, node: usize) -> usize {
         if self.nodes[node].text.is_some() { self.nodes[node].parent.unwrap_or(node) } else { node }
@@ -2254,6 +2475,9 @@ impl Page {
             if current.date_input.is_some() {
                 value.date_input = current.date_input.clone();
             }
+            if let (Some(gauge), Some(before)) = (&mut value.gauge, &current.gauge) {
+                gauge.kept(before);
+            }
             let differing = current.differing(&value);
             if differing.is_empty() {
                 return None;
@@ -2294,7 +2518,8 @@ impl Page {
                 || current.selectable != value.selectable
                 || current.no_pointer != value.no_pointer;
             let semantics = if pointer { semantics | crate::style::semantic::POINTER } else { semantics };
-            let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE);
+            let marks = differing.contains(&prop::EMPHASIS);
+            let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE) || marks && value.text.is_some();
             // Only its colour or its underline (a hover's): the core measures nothing again (the underline is the host's).
             let colour_only = text
                 && !differing.contains(&prop::TEXT)
@@ -2317,9 +2542,9 @@ impl Page {
                     || value.text_style.decoration_rgba != current.text_style.decoration_rgba);
             let text = text && !colour_only;
             let host = differing.iter().any(|&t| t != prop::STYLE && t != prop::TEXT && t != prop::TEXT_STYLE);
-            let strut = differing.contains(&prop::STRUT);
+            let strut = differing.contains(&prop::STRUT) || marks && value.text.is_none();
             // Its grid, or its columns (sent with the display patch, document ABI 44).
-            let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT) || differing.contains(&prop::MULTICOL);
+            let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT) || differing.contains(&prop::MULTICOL) || differing.contains(&prop::SHAPE_OUTSIDE);
             // A replaced element's natural size (a picture come, or another one a script gave it) is what the core
             // measures it by, and in no field of its style. (Before, `img.src = …` drew the new picture in the old one's
             // box, and one a script added stayed 0 wide once it had come.)
@@ -2330,6 +2555,10 @@ impl Page {
             }
             if grid {
                 fields |= field::DISPLAY;
+            }
+            // (What it is to depth goes with its transformation.)
+            if differing.contains(&prop::DEPTH) || current.factors != value.factors {
+                fields |= field::POSITION;
             }
             let children = std::mem::take(&mut self.nodes[n].children);
             let parent = self.nodes[n].parent;
@@ -2377,6 +2606,16 @@ impl Page {
     }
 
     /// The last node of `node`'s subtree in pre-order.
+    /// Whether a box is on a plane of its own by its `backface-visibility: hidden` alone: in one whose
+    /// `transform-style: preserve-3d` holds.
+    pub fn is_own_side(&self, n: usize) -> bool {
+        if !self.nodes[n].depth.as_deref().is_some_and(|d| d.hides_back) {
+            return false;
+        }
+        let above = std::iter::successors(self.nodes[n].parent, |&p| self.nodes[p].parent).find(|&p| !self.nodes[p].is_between());
+        above.is_some_and(|p| self.nodes[p].preserves_depth())
+    }
+
     pub fn subtree_end(&self, node: usize) -> usize {
         let mut last = node;
         while let Some(&child) = self.nodes[last].children.last() {
@@ -2464,6 +2703,7 @@ mod iframe_record_tests {
             keep_alive: false,
             sandbox_known: false,
             opaque_origin: false,
+            referrer_policy: 5,
         });
         assert_eq!(f.source.as_deref(), Some("frame.html"));
         assert_eq!(f.file.as_deref(), Some("C:\\site\\frame.html"));
@@ -2471,7 +2711,7 @@ mod iframe_record_tests {
         assert_eq!(f.srcdoc.as_deref(), Some("<p>Hello</p>"));
         assert_eq!(f.title.as_deref(), Some("A frame"));
         assert_eq!((f.scripts, f.no_scrolling, f.lazy, f.webview, f.keep_alive), (true, true, false, true, false));
-        assert_eq!((f.suspend_after, f.unload_after), (Some(2.5), None));
+        assert_eq!((f.suspend_after, f.unload_after, f.referrer_policy), (Some(2.5), None, 5));
     }
 
     #[test]
@@ -2534,6 +2774,7 @@ mod animation_record_tests {
             iteration_start: 0.0,
             end_delay: 0.0,
             easing: lilyframe_compiler::motion::Easing::linear(),
+            discrete: Vec::new(),
         }
     }
 
@@ -2705,4 +2946,24 @@ mod node_size_tests {
         assert!(std::ptr::eq(&*a, &*b), "shared again");
         assert_eq!(*SharedText::default(), TextStyle::default(), "a box holds none");
     }
+
+    /// The steps a page's file has are those its writer knows (`record::steps`): the numbers it gives them, one of each.
+    #[test]
+    fn each_step_of_a_filter_is_read_back() {
+        use lilyframe_compiler::filter::{FilterOp, FilterOpKind};
+        let mut bytes = vec![4u8, FilterOpKind::Blur as u8];
+        bytes.extend(3.0f32.to_le_bytes());
+        bytes.push(FilterOpKind::DropShadow as u8);
+        [1.0f32, 2.0, 3.0].iter().for_each(|v| bytes.extend(v.to_le_bytes()));
+        bytes.extend(0x1122_33FFu32.to_le_bytes());
+        bytes.push(FilterOpKind::Depth as u8);
+        [4.0f32, 5.0].iter().for_each(|v| bytes.extend(v.to_le_bytes()));
+        bytes.extend(0x8080_80FFu32.to_le_bytes());
+        bytes.push(FilterOpKind::Apart as u8);
+        bytes.extend(12u32.to_le_bytes());
+        let read = filter_steps(&mut Reader::new(&bytes)).unwrap();
+        let depth = FilterOp { rgba: 0x8080_80FF, ..FilterOp::depth(4.0, 5.0, 1.0, 1.0) };
+        assert_eq!(read.ops, [FilterOp::blur(3.0), FilterOp::drop_shadow(1.0, 2.0, 3.0, 0x1122_33FF), depth, FilterOp::apart(12)]);
+    }
+
 }

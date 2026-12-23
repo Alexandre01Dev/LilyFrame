@@ -2,7 +2,7 @@
 //! pbuffer (EGL_ANGLE_iosurface_client_buffer) and bound to a texture of a context. Draw or copy into the texture,
 //! then read the rows (`read`) or hand the IOSurface to Metal (`io_surface`) without a copy.
 
-use crate::{Context, Display, Error, Handle};
+use super::{Context, Display, Error, Handle};
 use std::ffi::c_void;
 
 #[link(name = "IOSurface", kind = "framework")]

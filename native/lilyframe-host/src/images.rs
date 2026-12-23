@@ -6,6 +6,7 @@
 //! only (`set_site`; or a data: URL) and decoded by the system's codecs (`decode`) when it is first shown.
 
 use crate::cold::Cold;
+pub use crate::cold::never_on_disk;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -71,7 +72,9 @@ impl std::hash::Hasher for AddressHasher {
 const MAX_WEB_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 struct WebImageEntry {
+    /// As it shows: turned by its EXIF orientation.
     size: (u32, u32),
+    orientation: u8,
     svg: Option<Arc<str>>,
     bytes: Option<Arc<Cold>>,
     byte_len: usize,
@@ -100,8 +103,17 @@ const INNER_PICTURES_AT_MOST: usize = 16 << 20;
 #[derive(Default)]
 struct WebImages {
     entries: AddressMap<WebImageEntry>,
+    /// The answers kept for scripts (`answered_image_key`) by the address the page wrote, which its boxes are drawn by.
+    names: AddressMap<String>,
     order: VecDeque<String>,
     total_bytes: usize,
+}
+
+impl WebImages {
+    /// The image at an address as the page wrote it, or at a key.
+    fn get(&self, address: &str) -> Option<&WebImageEntry> {
+        self.entries.get(self.names.get(address).map_or(address, String::as_str))
+    }
 }
 
 static WEB_IMAGES: OnceLock<Mutex<WebImages>> = OnceLock::new();
@@ -144,9 +156,52 @@ pub fn within_granted_image_roots(full: &str) -> bool {
 /// Stores a remote (`http:`/`https:` fetched via capability-checked `net`) or `blob:` image's bytes under `url`,
 /// returning its natural `(width, height)` when its header or SVG root is valid.
 pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
+    // (What its server said of storing it is not told: only a page's own bytes may be put away.)
+    let own = ["blob:", "data:"].iter().any(|s| url.trim().get(..5).is_some_and(|u| u.eq_ignore_ascii_case(s)));
+    let size = store_web_image(url, bytes, !own).ok()?;
+    web_images().lock().unwrap_or_else(|e| e.into_inner()).names.remove(url.trim());
+    Some(size)
+}
+
+/// What the answer to an img's request of another origin is kept under for the scripts of `origin`: its address, resolved,
+/// and whether CORS let that origin read it. (Kept by the address as written alone, a picture asked with CORS gave a canvas
+/// the bytes of one asked without, once the page's `<base>` had moved between the two.)
+pub fn answered_image_key(address: &str, cors: bool, origin: &str) -> String {
+    format!("{}\n{} {origin}", address.replace('|', "%7C"), if cors { "cors" } else { "no-cors" })
+}
+
+/// How many bytes an image may have to be kept as its answer comes: as much as the bridge gives of one (03-html.js,
+/// `MAX_REMOTE_IMAGE_BYTES`).
+const MAX_ANSWERED_IMAGE_BYTES: usize = 8 << 20;
+
+/// `put_web_image` of the answer to an img's own request (kept as `key`, drawn as `name`), its script told what `file_image_size` says of a file: "[w,h]"
+/// as it shows (turned by its EXIF orientation), "[w,h,1]" for an SVG. The bytes given back when they are no image, or not
+/// one kept. (Given to the script in base64, then back in base64 for its size and again to be kept, lemonde.fr's pictures
+/// took a third of the time its scripts did.) `opaque`: bytes no script may be given, kept here whatever their length.
+/// `no_store`: its server's word, its bytes and its frames never on a disk.
+pub fn keep_answered_image(name: Option<&str>, key: &str, bytes: Vec<u8>, opaque: bool, no_store: bool) -> Result<String, Vec<u8>> {
+    let drawn = name.map(str::trim).filter(|n| !n.is_empty() && !n.contains('|'));
+    if !opaque && (bytes.len() > MAX_ANSWERED_IMAGE_BYTES || drawn.is_none()) {
+        return Err(bytes);
+    }
+    let raster = crate::decode::format(&bytes).is_some();
+    let (w, h) = store_web_image(key, bytes, no_store)?;
+    if let Some(name) = drawn {
+        let mut store = web_images().lock().unwrap_or_else(|e| e.into_inner());
+        if store.names.len() >= 4096 {
+            let WebImages { names, entries, .. } = &mut *store;
+            names.retain(|_, k| entries.contains_key(k));
+        }
+        store.names.insert(name.to_owned(), key.to_owned());
+    }
+    Ok(if raster { format!("[{w},{h}]") } else { format!("[{w},{h},1]") })
+}
+
+/// `put_web_image`, the bytes given back when they are not kept; `stays`: never written to a disk (`Cold::staying`).
+fn store_web_image(url: &str, bytes: Vec<u8>, stays: bool) -> Result<(u32, u32), Vec<u8>> {
     let url = url.trim();
     if url.is_empty() || url.contains('|') || bytes.is_empty() || bytes.len() as u64 > lilyframe_compiler::site::MAX_IMAGE_BYTES {
-        return None;
+        return Err(bytes);
     }
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
     let trimmed = head.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']);
@@ -155,9 +210,9 @@ pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
         || ((lower_head.starts_with("<?xml") || lower_head.starts_with("<!doctype")) && lower_head.contains("<svg"));
     let entry = if looks_svg {
         let text = lilyframe_compiler::site::decode_text(&bytes);
-        let size = svg_shown_size(&text)?;
+        let Some(size) = svg_shown_size(&text) else { return Err(bytes) };
         let byte_len = text.len();
-        WebImageEntry { size, svg: Some(Arc::from(text.as_str())), bytes: None, byte_len }
+        WebImageEntry { size, orientation: 1, svg: Some(Arc::from(text.as_str())), bytes: None, byte_len }
     } else {
         let total_len = bytes.len() as u64;
         let head_slice = &bytes[..bytes.len().min(crate::decode::HEAD_BYTES)];
@@ -165,15 +220,14 @@ pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
             let from = usize::try_from(at).ok().filter(|&f| f <= bytes.len())?;
             let end = bytes.len().min(from.saturating_add(count));
             Some(bytes[from..end].to_vec())
-        })?;
-        if size.0 == 0 || size.1 == 0 {
-            return None;
-        }
+        });
+        let Some(size) = size.filter(|&(w, h)| w > 0 && h > 0) else { return Err(bytes) };
         let byte_len = bytes.len();
-        WebImageEntry { size, svg: None, bytes: Some(Cold::new(bytes)), byte_len }
+        let orientation = crate::decode::orientation(head_slice);
+        WebImageEntry { size: crate::decode::turned(size, orientation), orientation, svg: None, bytes: Some(Cold::staying(bytes, stays)), byte_len }
     };
     let size = entry.size;
-    let mut store = web_images().lock().ok()?;
+    let mut store = web_images().lock().unwrap_or_else(|e| e.into_inner());
     WEB_IMAGES_CHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(prev) = store.entries.remove(url) {
         store.total_bytes = store.total_bytes.saturating_sub(prev.byte_len);
@@ -188,7 +242,7 @@ pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
     store.total_bytes += entry.byte_len;
     store.order.push_back(url.to_owned());
     store.entries.insert(url.to_owned(), entry);
-    Some(size)
+    Ok(size)
 }
 
 /// The bytes the fetched images' cache holds (`put_web_image`; at most 64 MB), for the memory budget.
@@ -257,8 +311,9 @@ fn svg_shown_size(text: &str) -> Option<(u32, u32)> {
 /// a canvas draws it by); "[w,h,1]" for an SVG, sized as `put_web_image` sizes one; None for no file, or no image.
 pub fn file_image_size(path: &std::path::Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let length = file.metadata().ok().filter(|m| m.is_file())?.len();
+    let path = path.to_str()?;
+    let (length, _) = lilyframe_compiler::held::stamp(path)?;
+    let mut file = lilyframe_compiler::held::open(path).ok()?;
     let mut head = Vec::new();
     (&mut file).take(crate::decode::HEAD_BYTES as u64).read_to_end(&mut head).ok()?;
     if crate::decode::format(&head).is_some() {
@@ -274,38 +329,49 @@ pub fn file_image_size(path: &std::path::Path) -> Option<String> {
     if length > lilyframe_compiler::site::MAX_IMAGE_BYTES {
         return None;
     }
-    let (w, h) = svg_shown_size(&lilyframe_compiler::site::decode_text(&std::fs::read(path).ok()?))?;
+    let (w, h) = svg_shown_size(&lilyframe_compiler::site::decode_text(&lilyframe_compiler::held::read(path).ok()?))?;
     Some(format!("[{w},{h},1]"))
 }
 
 pub fn has_web_image(address: &str) -> bool {
-    web_images().lock().ok().is_some_and(|s| s.entries.contains_key(address.trim()))
+    web_images().lock().ok().is_some_and(|s| s.get(address.trim()).is_some())
 }
 
 pub fn web_image_size(address: &str) -> Option<(u32, u32)> {
-    web_images().lock().ok()?.entries.get(address.trim()).map(|e| e.size)
+    web_images().lock().ok()?.get(address.trim()).map(|e| e.size)
 }
 
 fn web_image_is_svg(address: &str) -> bool {
-    web_images().lock().ok().is_some_and(|s| s.entries.get(address).is_some_and(|e| e.svg.is_some()))
+    web_images().lock().ok().is_some_and(|s| s.get(address).is_some_and(|e| e.svg.is_some()))
 }
 
 fn web_image_svg(address: &str) -> Option<(Arc<str>, (u32, u32))> {
     let store = web_images().lock().ok()?;
-    let entry = store.entries.get(address)?;
+    let entry = store.get(address)?;
     Some((entry.svg.as_ref()?.clone(), entry.size))
 }
 
 fn web_image_raster_size(address: &str) -> Option<(u32, u32)> {
+    let (address, in_file) = as_in_file(address);
     let store = web_images().lock().ok()?;
-    let entry = store.entries.get(address)?;
-    entry.bytes.is_some().then_some(entry.size)
+    let entry = store.get(address)?;
+    entry.bytes.is_some().then(|| if in_file { crate::decode::turned(entry.size, entry.orientation) } else { entry.size })
+}
+
+/// A raster's address without its mark (`site::AS_IN_FILE`), and whether it had it: its pixels are its file's, not turned.
+fn as_in_file(address: &str) -> (&str, bool) {
+    address.strip_suffix(lilyframe_compiler::site::AS_IN_FILE).map_or((address, false), |a| (a, true))
 }
 
 /// The bytes `put_web_image` keeps for an address (a raster's), while it keeps them: the bridge's `image.bytes`.
 pub fn web_image_bytes(address: &str) -> Option<Arc<Cold>> {
     let store = web_images().lock().ok()?;
-    store.entries.get(address)?.bytes.clone()
+    store.get(address)?.bytes.clone()
+}
+
+/// Those a script gave for an address (`put_web_image`): its own to have back, unlike an answer drawn by that address.
+pub fn put_image_bytes(address: &str) -> Option<Arc<Cold>> {
+    web_images().lock().ok()?.entries.get(address)?.bytes.clone()
 }
 
 /// Resolves a live-page image source beyond the site's own folder: a cached remote/blob image (`put_web_image`) or a
@@ -329,6 +395,147 @@ pub fn live_image_size(src: &str) -> Option<(f64, f64)> {
     let path = lilyframe_compiler::site::file_url_path(trimmed)?;
     let full = lilyframe_compiler::site::full_path(&path);
     within_granted_image_roots(&full).then(|| lilyframe_compiler::site::image_size(&full)).flatten()
+}
+
+/// The pixels a page's pictures may have together to be read for the shapes of its floats, drawn or decoded where its
+/// styles are computed: four SVG images 4,000 pixels a side. A float has none past them, until some are no longer asked for
+/// (`ShapePictures::room`).
+const PAGE_SHAPE_PIXELS: u64 = 1 << 26;
+
+/// What is kept of a picture in the same pixels: for itself, and for each of its rows (16 MB of rows in all).
+const KEPT_PICTURE: u64 = 4096;
+const KEPT_ROW: u64 = 32;
+
+/// How long a picture is held to be in use after a style asked for it: what a page asks to be read in that time is bounded.
+const SHAPE_IN_USE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What a picture covers, as it was read.
+struct SeenPicture {
+    /// Its file's length and time.
+    stamp: Option<(u64, std::time::SystemTime)>,
+    rows: Option<lilyframe_compiler::clip_path::ImageRows>,
+    /// Of `PAGE_SHAPE_PIXELS`.
+    cost: u64,
+    asked: std::time::Instant,
+    /// When there was no room to read it.
+    refused: Option<std::time::Instant>,
+}
+
+/// The pictures a page's floats take their shapes from.
+#[derive(Default)]
+pub struct ShapePictures {
+    /// What each covers, by its address (its length and two hashes) and the alpha asked.
+    seen: RefCell<HashMap<([u64; 3], u64), SeenPicture>>,
+    hashes: [std::collections::hash_map::RandomState; 2],
+    /// Of `PAGE_SHAPE_PIXELS`, and when those no longer asked for were last let go.
+    spent: std::cell::Cell<u64>,
+    swept: std::cell::Cell<Option<std::time::Instant>>,
+}
+
+impl ShapePictures {
+    /// Takes `pixels` of the page's, those of the pictures no style asked for lately given back when they are needed: no
+    /// more often than such a picture may be let go, so that a page has at most `PAGE_SHAPE_PIXELS` read in that time.
+    fn room(&self, pixels: u64, now: std::time::Instant) -> Option<()> {
+        let fits = || self.spent.get().checked_add(pixels).filter(|&spent| spent <= PAGE_SHAPE_PIXELS);
+        if fits().is_none() && !self.swept.get().is_some_and(|last| now.duration_since(last) < SHAPE_IN_USE) {
+            self.swept.set(Some(now));
+            self.seen.borrow_mut().retain(|_, picture| {
+                let used = now.duration_since(picture.asked) < SHAPE_IN_USE;
+                if !used {
+                    self.spent.set(self.spent.get() - picture.cost);
+                }
+                used
+            });
+        }
+        fits().map(|spent| self.spent.set(spent))
+    }
+
+    /// What a picture covers above an alpha (`shape-image-threshold`), for a float's `shape-outside`: one of the page's own
+    /// only, a data: URL or a file of its site's folder `root` (another origin's is kept outside it, a redirect's too: CSS
+    /// Shapes 1 §3.2 asks it with CORS, which the store does not know of), its data: URLs alone in an iframe (`frame`), whose
+    /// origin is not known here. As the picture shows, turned by its EXIF orientation; at most as many rows as the core reads,
+    /// each then all that several of the picture's cover.
+    pub fn rows(&self, address: &str, threshold: f64, root: &str, frame: bool) -> Option<lilyframe_compiler::clip_path::ImageRows> {
+        self.rows_at(std::time::Instant::now(), address, threshold, root, frame)
+    }
+
+    fn rows_at(&self, now: std::time::Instant, address: &str, threshold: f64, root: &str, frame: bool) -> Option<lilyframe_compiler::clip_path::ImageRows> {
+        use std::hash::BuildHasher;
+        const MOST_ROWS: usize = 4096;
+        let data = address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+        if !data && (frame || !lilyframe_compiler::site::within_root(root, address)) {
+            return None;
+        }
+        let stamp = if data { None } else { lilyframe_compiler::held::stamp(address).and_then(|(length, modified)| Some((length, modified?))) };
+        // (By its length and two hashes: a data: URL may be long, and is asked again at each style of its float.)
+        let [a, b] = &self.hashes;
+        let key = ([address.len() as u64, a.hash_one(address), b.hash_one(address)], threshold.to_bits());
+        if let Some(seen) = self.seen.borrow_mut().get_mut(&key) {
+            let again = seen.refused.is_some_and(|then| now.duration_since(then) >= SHAPE_IN_USE);
+            if seen.stamp == stamp && !again {
+                seen.asked = now;
+                return seen.rows.clone();
+            }
+        }
+        // (Another picture in its place, or one there was no room for.)
+        if let Some(was) = self.seen.borrow_mut().remove(&key) {
+            self.spent.set(self.spent.get() - was.cost);
+        }
+        let (cost, full) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+        let spend = |pixels: u64| {
+            let room = self.room(pixels, now);
+            full.set(full.get() || room.is_none());
+            room.map(|()| cost.set(cost.get() + pixels))
+        };
+        // (A picture that is none counts as well: what is kept of it.)
+        spend(KEPT_PICTURE)?;
+        let read = || {
+            let bytes = lilyframe_compiler::site::read_image(address)?;
+            if let Some((width, height)) = crate::decode::size(&bytes) {
+                spend(u64::from(width) * u64::from(height))?;
+            }
+            let drawn = || svg_of_its_size(&lilyframe_compiler::site::decode_text(&bytes), &spend);
+            let picture = match crate::decode::decode(&bytes) {
+                Some(picture) => crate::decode::as_shown(picture, crate::decode::orientation(&bytes)),
+                None => drawn()?,
+            };
+            let (width, height, rgba) = picture;
+            let (w, h) = (width as usize, height as usize);
+            if w == 0 || h == 0 || rgba.len() < w.checked_mul(h)?.checked_mul(4)? {
+                return None;
+            }
+            let count = h.min(MOST_ROWS);
+            spend(count as u64 * KEPT_ROW)?;
+            let mut rows = vec![[1.0f32, 0.0]; count];
+            for (y, pixels) in rgba.chunks_exact(w * 4).take(h).enumerate() {
+                let over = |pixel: &[u8]| f64::from(pixel[3]) > (threshold * 255.0).round();
+                let Some(first) = pixels.chunks_exact(4).position(over) else { continue };
+                let last = pixels.chunks_exact(4).rposition(over).unwrap_or(first) + 1;
+                let row = &mut rows[y * count / h];
+                let (from, to) = (first as f32 / w as f32, last as f32 / w as f32);
+                *row = if row[0] > row[1] { [from, to] } else { [row[0].min(from), row[1].max(to)] };
+            }
+            Some(lilyframe_compiler::clip_path::ImageRows { size: (f64::from(width), f64::from(height)), rows: rows.into() })
+        };
+        let rows = read();
+        if full.get() {
+            self.spent.set(self.spent.get() - (cost.get() - KEPT_PICTURE));
+            cost.set(KEPT_PICTURE);
+        }
+        self.seen.borrow_mut().insert(key, SeenPicture { stamp, rows: rows.clone(), cost: cost.get(), asked: now, refused: full.get().then_some(now) });
+        rows
+    }
+}
+
+/// An SVG image drawn at its own size, a pixel to a unit, once `spend` takes its pixels: None for one without a size, or
+/// larger than a picture shown whole on a screen would be.
+fn svg_of_its_size(text: &str, spend: &dyn Fn(u64) -> Option<()>) -> Option<(u32, u32, Vec<u8>)> {
+    const MOST: f64 = 4096.0;
+    let (w, h) = Some(text).filter(|text| crate::svg::is_svg_text(text)).and_then(crate::svg::natural_size)?;
+    let side = |size: f64| (size >= 1.0 && size <= MOST).then(|| size.round() as u32);
+    let (w, h) = (side(w)?, side(h)?);
+    spend(u64::from(w) * u64::from(h))?;
+    Some((w, h, crate::svg::render(text, w, h)?))
 }
 
 pub struct ImageStore {
@@ -385,6 +592,8 @@ pub struct ImageStore {
     /// decoded for it so far.
     pub raster_texture_pixels: u64,
     pub raster_decoded_pixels: u64,
+    /// `PAGE_TEXTURE_PIXELS` (less, in a test).
+    pub most_raster_pixels: u64,
     /// Where each address asked so far may be read from (`raster_address`'s answer, None: nowhere), found once: the
     /// file system is asked for an address never seen only, not at every draw (É1 of the check of 61935a0: two
     /// canonicalize a draw, 0.3 ms: a file named 10,000 times took 5.3 s a frame for ever). `address_checks` counts
@@ -458,9 +667,9 @@ impl Motion {
     }
 
     /// A frame just composed, out of memory at once when it is worth a file of its own (but the first, which is all a
-    /// still image has).
-    fn kept(rgba: Vec<u8>, first: bool) -> Arc<Cold> {
-        let mut frame = Cold::new(rgba);
+    /// still image has). `stays`: its image's file does (`Cold::staying`).
+    fn kept(rgba: Vec<u8>, first: bool, stays: bool) -> Arc<Cold> {
+        let mut frame = Cold::staying(rgba, stays);
         if !first {
             crate::cold::put_away(std::iter::once(&mut frame));
         }
@@ -494,8 +703,8 @@ struct Decoded {
     motion: Option<Motion>,
 }
 
-/// The most pixels the textures of a page's raster images may hold together (256 MB of RGBA): past it, an image is not
-/// shown. (A bundle's images are its writer's: not counted.)
+/// The most pixels the textures of a page's raster images may hold together (256 MB of RGBA): past it, those off screen
+/// give their place, and an image is not shown when none is. (A bundle's images are its writer's: not counted.)
 pub const PAGE_TEXTURE_PIXELS: u64 = 1 << 26;
 /// The most pixels decoded for a page in all (each image as often as it is decoded: a rounded variant, another size):
 /// a page cannot keep the workers decoding for ever.
@@ -631,6 +840,7 @@ impl ImageStore {
             queued: AddressSet::default(),
             refused: AddressSet::default(),
             raster_texture_pixels: 0,
+            most_raster_pixels: PAGE_TEXTURE_PIXELS,
             raster_decoded_pixels: 0,
             addresses: RefCell::new(SharedMap::default()),
             address_checks: std::cell::Cell::new(0),
@@ -737,6 +947,46 @@ impl ImageStore {
         (textures, freed)
     }
 
+    /// The textures of raster images not drawn since the frame `since` began, the one drawn longest ago first, until `max`
+    /// bytes. Such an image is decoded again when it is drawn again, on a worker (nothing is shown of it meanwhile), so
+    /// only those whose file is still to be read go, and none once a page has spent half its decodes. An animated one
+    /// keeps its own.
+    fn release_rasters(&mut self, max: u64, since: u64) -> (Vec<u32>, u64) {
+        if self.raster_decoded_pixels > PAGE_DECODED_PIXELS / 2 {
+            return (Vec::new(), 0);
+        }
+        let mut undrawn: Vec<(u64, String, u32)> = self
+            .variants
+            .iter()
+            .filter(|(of, all)| all.iter().any(|v| v.frame < since) && !self.animations.contains_key(*of) && self.is_readable(of))
+            .flat_map(|(of, all)| all.iter().filter(|v| v.frame < since).map(|v| (v.used, of.clone(), v.texture)))
+            .collect();
+        undrawn.sort_unstable();
+        let (mut textures, mut freed) = (Vec::new(), 0u64);
+        for (_, of, texture) in undrawn {
+            if freed >= max {
+                break;
+            }
+            let Some(all) = self.variants.get_mut(&of) else { continue };
+            let Some(v) = all.iter().position(|v| v.texture == texture).map(|at| all.swap_remove(at)) else { continue };
+            self.uploaded.remove(&v.key);
+            self.raster_texture_pixels = self.raster_texture_pixels.saturating_sub(v.pixels);
+            if let Some(&(bytes, _)) = self.held.get(&texture) {
+                self.uncount(texture);
+                textures.push(texture);
+                freed += bytes as u64;
+            }
+        }
+        (textures, freed)
+    }
+
+    /// Whether a raster image's file can still be read.
+    fn is_readable(&self, address: &str) -> bool {
+        self.raster_address(address).is_some_and(|from| {
+            has_web_image(&from) || from.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) || lilyframe_compiler::held::is_file(&from)
+        })
+    }
+
     /// The site's folder (for a bundle opened alone, its own): the only place an SVG image the bundle names by its
     /// address is read from. A root that is no site's folder (`files::site_root`) is none.
     pub fn set_root(&mut self, root: Option<&str>) {
@@ -796,14 +1046,14 @@ impl ImageStore {
     /// names (`live::read_site_file`). The host-live audit's R2: a bundle's address was read as written, an absolute path
     /// or `\\\\server\\share\\x.svg` included (any local SVG drawn, a connection opened to a server of its choosing).
     fn read_svg(&self, address: &str) -> Option<Vec<u8>> {
-        if address.trim_start().len() >= 5 && address.trim_start()[..5].eq_ignore_ascii_case("data:") {
+        if address.trim_start().get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
             return lilyframe_compiler::site::read_image(address.trim_start());
         }
         let file = crate::files::within_site(self.root.as_deref()?, address).or_else(|| {
             let full = lilyframe_compiler::site::full_path(address);
             (within_granted_image_roots(&full) || lilyframe_compiler::site::scheme_answer(&full)).then_some(full)
         })?;
-        let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok()?;
+        let bytes = lilyframe_compiler::held::read(&file).ok()?;
         (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
     }
 
@@ -851,7 +1101,7 @@ impl ImageStore {
         let web = web_image_bytes(&found);
         // (A web image's bytes, a data: URL's text or a file's length and time say whether it is the same picture.)
         let data = found.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"));
-        let file = if web.is_some() || data { None } else { std::fs::metadata(&*lilyframe_compiler::site::os_path(&found)).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) };
+        let file = if web.is_some() || data { None } else { lilyframe_compiler::held::stamp(&found).and_then(|(length, modified)| Some((length, modified?))) };
         let kept = web.is_some() || data || file.is_some();
         let same = |d: &InnerPicture| {
             d.address == found
@@ -867,8 +1117,11 @@ impl ImageStore {
             return decoded.last().map(|d| d.picture.clone());
         }
         let (w, h, rgba) = match &web {
-            Some(bytes) => crate::decode::decode_here(bytes)?,
-            None => crate::decode::decode_here(&lilyframe_compiler::site::read_image(&found)?)?,
+            Some(bytes) => crate::decode::as_shown(crate::decode::decode_here(bytes)?, crate::decode::orientation(bytes)),
+            None => {
+                let bytes = lilyframe_compiler::site::read_image(&found)?;
+                crate::decode::as_shown(crate::decode::decode_here(&bytes)?, crate::decode::orientation(&bytes))
+            }
         };
         let size = rgba.len();
         let picture = crate::svg::Picture::Pixels(w as usize, h as usize, Arc::from(rgba));
@@ -1061,7 +1314,7 @@ impl ImageStore {
             return None;
         }
         if web_image_raster_size(address).is_some() {
-            return Some(address.to_owned());
+            return Some(as_in_file(address).0.to_owned());
         }
         if let Some(known) = self.addresses.borrow().get(address) {
             return known.clone();
@@ -1092,7 +1345,9 @@ impl ImageStore {
     /// `raster_address` for an address never asked before: the file system is asked here, and nowhere else.
     fn find_raster_address(&self, address: &str) -> Option<String> {
         let site = self.site.as_deref()?;
-        if self.images.contains_key(address) || self.is_svg(address) || lilyframe_compiler::gradient::is_gradient(address) || address.contains('|') {
+        // (A prepared picture is turned already: its file is read for it as it is there.)
+        let (address, in_file) = as_in_file(address);
+        if self.images.contains_key(address) && !in_file || self.is_svg(address) || lilyframe_compiler::gradient::is_gradient(address) || address.contains('|') {
             return None;
         }
         if address.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) || web_image_raster_size(address).is_some() {
@@ -1121,9 +1376,10 @@ impl ImageStore {
             return known;
         }
         let from = self.raster_address(address)?;
-        let size = lilyframe_compiler::site::read_image_head(&from, crate::decode::HEAD_BYTES).and_then(|(head, length)| crate::decode::size_of_head(&head, length, &mut |at, count| {
-            lilyframe_compiler::site::read_image_part(&from, at, count)
-        }));
+        let size = lilyframe_compiler::site::read_image_head(&from, crate::decode::HEAD_BYTES).and_then(|(head, length)| {
+            let size = crate::decode::size_of_head(&head, length, &mut |at, count| lilyframe_compiler::site::read_image_part(&from, at, count))?;
+            Some(if as_in_file(address).1 { size } else { crate::decode::turned(size, crate::decode::orientation(&head)) })
+        });
         match size {
             Some((w, h)) => trace_image!("size", address, "{}: {w}x{h} by its header", traced(address)),
             None => trace_image!("size", address, "{}: no size (its file unread, not a format decoded, or past the bounds)", traced(address)),
@@ -1185,6 +1441,7 @@ impl ImageStore {
         // verdict is kept for the page's life, and a site file replaced since by a link out of the site (or to a share)
         // was read and drawn. Asked on the worker, so the paint's thread still asks the file system nothing.
         let site = self.site.clone();
+        let in_file = as_in_file(address).1;
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         let worker = std::thread::Builder::new().name("lilyframe-image".into()).spawn(move || {
             struct Place;
@@ -1203,18 +1460,28 @@ impl ImageStore {
                 };
                 from.filter(still).and_then(|a| lilyframe_compiler::site::read_image(&a)).map(Cold::new)
             });
+            let stays = bytes.as_ref().is_some_and(|b| b.stays());
             // Made smaller here, not by the paint's thread, when it is drawn smaller than it is (each frame of an
-            // animated one, as soon as it is composed).
+            // animated one, as soon as it is composed), then turned by its orientation: the fewer pixels.
+            let orientation = bytes.as_ref().filter(|_| !in_file).map_or(1, |bytes| crate::decode::orientation(bytes));
+            let turned = |size: (u32, u32)| crate::decode::turned(size, orientation);
+            let shrunk = shrunk.map(turned);
             let size_kept = |w: u32, h: u32| shrunk.filter(|&(tw, th)| tw < w && th < h).unwrap_or((w, h));
             let first = std::cell::Cell::new(true);
             let keep = |w: u32, h: u32, rgba: Vec<u8>| {
                 let (kw, kh) = size_kept(w, h);
-                let rgba = if (kw, kh) == (w, h) { rgba } else { downscale(&rgba, w as usize, h as usize, kw as usize, kh as usize) };
-                Motion::kept(rgba, first.replace(false))
+                let kept = if (kw, kh) == (w, h) {
+                    rgba
+                } else {
+                    let smaller = downscale(&rgba, w as usize, h as usize, kw as usize, kh as usize);
+                    drop(rgba);
+                    smaller
+                };
+                Motion::kept(crate::decode::as_shown((kw, kh, kept), orientation).2, first.replace(false), stays)
             };
             let decoded = bytes.and_then(|bytes| crate::decode::decode_frames_to(&bytes, &keep)).and_then(|mut a| {
-                let natural = (a.width, a.height);
-                let (width, height) = size_kept(a.width, a.height);
+                let natural = turned((a.width, a.height));
+                let (width, height) = turned(size_kept(a.width, a.height));
                 (a.width, a.height) = (width, height);
                 let (rgba, motion) = if a.is_animated() { (a.frames.first()?.to_vec(), Some(Motion::new(a))) } else { (a.frames.pop()?.take(), None) };
                 Some(Decoded { natural, width, height, rgba, motion })
@@ -1231,7 +1498,14 @@ impl ImageStore {
         None
     }
 
+    /// The key a raster is drawn by: a bundle's picture was turned when it was made, and has no other pixels.
+    fn drawable<'k>(&self, key: &'k str) -> &'k str {
+        let (address, in_file) = as_in_file(key);
+        if in_file && self.site.is_none() { address } else { key }
+    }
+
     pub fn has(&self, key: &str) -> bool {
+        let key = self.drawable(key);
         self.images.get(key).is_some_and(|i| i.has_pixels()) || self.svg_of(key).is_some() || gradient_of(key).is_some() || self.raster_size(key).is_some()
     }
 
@@ -1360,6 +1634,7 @@ impl ImageStore {
     ) -> Option<ImageTexture> {
         // A mask's picture: uploaded in white under its own key; a block of copies, as that block.
         let (key, copies) = split_copies(key);
+        let key = self.drawable(key);
         let suffix = match copies {
             Some((across, down)) => format!("|*{across}x{down}{}", if white { "|mask" } else { "" }),
             None => (if white { "|mask" } else { "" }).to_owned(),
@@ -1531,8 +1806,15 @@ impl ImageStore {
             }
         }
         let pixels = u64::from(tw) * u64::from(th);
-        if self.raster_texture_pixels + pixels > PAGE_TEXTURE_PIXELS {
-            trace_image!("textures", key, "{}: refused, the page's textures hold {} pixels already", traced(key), self.raster_texture_pixels);
+        // Past what they may hold together, those off screen go first. (Not one the last frame drew: this one may draw it
+        // yet.)
+        let over = (self.raster_texture_pixels + pixels).saturating_sub(self.most_raster_pixels);
+        if over > 0 {
+            let (gone, _) = self.release_rasters(over * 4, self.frame.saturating_sub(1));
+            self.dropped.extend(gone);
+        }
+        if self.raster_texture_pixels + pixels > self.most_raster_pixels {
+            trace_image!("textures", key, "{}: refused, the page's textures hold {} pixels, all on screen or not to be read again", traced(key), self.raster_texture_pixels);
             self.refused.insert(key.to_owned());
             return None;
         }
@@ -1749,7 +2031,7 @@ impl ImageStore {
         };
         if gradient_trace() {
             let picked = if large { " (picked up; made on a worker)" } else { "" };
-            eprintln!("[gradient] {pw}x{ph} in {:.1} ms{picked}: {}", started.elapsed().as_secs_f64() * 1000.0, &address[..address.len().min(90)]);
+            eprintln!("[gradient] {pw}x{ph} in {:.1} ms{picked}: {}", started.elapsed().as_secs_f64() * 1000.0, address.chars().take(90).collect::<String>());
         }
         let texture = upload(key, pw, ph, &rgba);
         let t = ImageTexture { texture, width: pw, height: ph };
@@ -1843,6 +2125,7 @@ impl ImageStore {
 
     /// The natural size of an image (its raster; an SVG's at its natural size).
     pub fn size(&self, key: &str) -> Option<(u32, u32)> {
+        let key = self.drawable(key);
         match self.images.get(key) {
             Some(i) => Some((i.width, i.height)),
             None => self.svg_of(key).map(|s| s.1).or_else(|| self.raster_size(key)),
@@ -2041,6 +2324,107 @@ pub fn downscale(rgba: &[u8], w: usize, h: usize, tw: usize, th: usize) -> Vec<u
 
 #[cfg(test)]
 mod tests {
+    /// A float's image shape: where each row's pixels above the threshold start and end, of the page's own pictures only.
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn a_picture_s_rows_are_what_it_covers() {
+        // 4 by 3, its alpha 0 255 128 0, then 0 0 0 0, then 51 0 0 255.
+        const PICTURE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAHklEQVR42mPgEpFjAOL/QNwAYjNABeAYRBgjCfwHAIpOBYIVCXrhAAAAAElFTkSuQmCC";
+        let pictures = super::ShapePictures::default();
+        let rows = |threshold| pictures.rows(PICTURE, threshold, "/nowhere", true).map(|r| (r.size, r.rows.to_vec()));
+        assert_eq!(rows(0.0), Some(((4.0, 3.0), vec![[0.25, 0.75], [1.0, 0.0], [0.0, 1.0]])));
+        assert_eq!(rows(0.2), Some(((4.0, 3.0), vec![[0.25, 0.75], [1.0, 0.0], [0.75, 1.0]])), "51 is not above 0.2");
+        assert_eq!(rows(0.6), Some(((4.0, 3.0), vec![[0.25, 0.5], [1.0, 0.0], [0.75, 1.0]])));
+        assert_eq!(rows(1.0), Some(((4.0, 3.0), vec![[1.0, 0.0]; 3])));
+        // One of a long address is read once too.
+        let long = PICTURE.replace(',', &format!(",{}", "\n".repeat(20_000)));
+        let ask = || pictures.rows(&long, 0.0, "/nowhere", true).unwrap().rows;
+        assert!(std::rc::Rc::ptr_eq(&ask(), &ask()));
+        assert_eq!(ask()[0], [0.25, 0.75]);
+        // An SVG image, drawn at its size.
+        let svg = |size: &str| {
+            let text = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' {size}><rect x='2' y='1' width='4' height='1'/></svg>");
+            pictures.rows(&text, 0.0, "/nowhere", true).map(|r| (r.size, r.rows.to_vec()))
+        };
+        assert_eq!(svg("width='8' height='2'"), Some(((8.0, 2.0), vec![[1.0, 0.0], [0.25, 0.75]])));
+        assert_eq!((svg(""), svg("width='8' height='1e9'")), (None, None));
+        // A file: the site's, not one beside its folder, nor any in an iframe.
+        let folder = std::env::temp_dir().join(format!("lily-rows-{}", std::process::id()));
+        let (site, other) = (folder.join("page.test"), folder.join("other.test"));
+        let bytes = lilyframe_compiler::site::read_image(PICTURE).unwrap();
+        for at in [&site, &other] {
+            std::fs::create_dir_all(at).unwrap();
+            std::fs::write(at.join("a.png"), &bytes).unwrap();
+        }
+        let full = |path: &std::path::Path| lilyframe_compiler::site::full_path(&path.to_string_lossy());
+        let ask = |at: &std::path::Path, frame| pictures.rows(&full(&at.join("a.png")), 0.0, &full(&site), frame);
+        assert!(ask(&site, false).is_some());
+        assert_eq!(ask(&other, false), None);
+        assert_eq!(ask(&site, true), None);
+        // Another picture in its place.
+        std::fs::write(site.join("a.png"), b"no picture").unwrap();
+        assert_eq!(ask(&site, false), None);
+        // One held without its name, then another in its place.
+        std::fs::remove_file(site.join("a.png")).unwrap();
+        let hold = |bytes: &[u8], at: u64| {
+            let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
+            lilyframe_compiler::held::hold(&full(&site.join("a.png")), std::sync::Arc::new(bytes.to_vec()), modified);
+        };
+        hold(&bytes, 1);
+        assert!(ask(&site, false).is_some());
+        hold(b"no picture", 2);
+        assert_eq!(ask(&site, false), None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A page's pictures are read for its floats' shapes while they have few enough pixels together, each once.
+    #[test]
+    fn a_page_draws_so_many_pixels_for_its_floats_shapes() {
+        let pictures = super::ShapePictures::default();
+        let clock = std::cell::Cell::new(std::time::Instant::now());
+        let of = |side: u32, what: usize| {
+            let text = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='{side}' height='{side}'><rect width='{what}' height='9'/></svg>");
+            pictures.rows_at(clock.get(), &text, 0.0, "/nowhere", true)
+        };
+        let large = (1..=5).filter(|&what| of(4000, what).is_some()).count();
+        assert_eq!(large, 4);
+        // One that is refused is asked for again without a cost, and there is room for smaller ones.
+        let spent = pictures.spent.get();
+        assert!(of(4000, 5).is_none() && of(4000, 1).is_some());
+        assert_eq!(pictures.spent.get(), spent);
+        assert!((1..=100).all(|what| of(100, what).is_some()));
+        // Each picture that is none has its cost too: what is kept of them is bounded.
+        for what in 0..20_000 {
+            pictures.rows_at(clock.get(), &format!("data:image/png,{what}"), 0.0, "/nowhere", true);
+        }
+        assert!(pictures.seen.borrow().len() <= (super::PAGE_SHAPE_PIXELS / super::KEPT_PICTURE) as usize);
+        assert!(of(100, 101).is_none() && of(100, 1).is_some());
+        // Those it asks for no longer give theirs back: it may show others, as many again, those still asked for kept.
+        let later = |seconds: f32| clock.set(clock.get() + super::SHAPE_IN_USE.mul_f32(seconds));
+        for round in 1..=3 {
+            later(0.6);
+            assert!(of(4000, 1).is_some());
+            later(0.6);
+            let more: Vec<bool> = (1..=5).map(|what| of(4000, 10 * round + what).is_some()).collect();
+            assert_eq!(more, [true, true, true, false, false]);
+            assert!(of(4000, 1).is_some());
+        }
+        // One there was no room for is read once there is.
+        later(1.2);
+        assert!(of(4000, 35).is_some());
+        later(1.2);
+        assert!((1..=4).all(|what| of(4096, what).is_none() == (what == 4)));
+        assert!(pictures.spent.get() <= super::PAGE_SHAPE_PIXELS);
+        // What is kept of narrow ones is bounded as well: a tall one keeps as many rows as a large one.
+        let pictures = super::ShapePictures::default();
+        for what in 0..600 {
+            let text = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='1' height='4096'><rect y='{what}' width='1' height='9'/></svg>");
+            pictures.rows_at(clock.get(), &text, 0.0, "/nowhere", true);
+        }
+        let rows: usize = pictures.seen.borrow().values().filter_map(|picture| Some(picture.rows.as_ref()?.rows.len())).sum();
+        assert!(rows <= (super::PAGE_SHAPE_PIXELS / super::KEPT_ROW) as usize && rows > 1 << 20, "{rows}");
+    }
+
     #[test]
     fn a_block_is_so_many_copies_of_its_picture() {
         use super::{copies_of, split_copies};
@@ -2055,6 +2439,55 @@ mod tests {
         let line = [a, b, a, b, a, b].concat();
         assert_eq!(copies_of(&[a, b].concat(), 2, 3, 2), [line.clone(), line].concat());
         assert_eq!(copies_of(&a, 1, 1, 1), a);
+    }
+
+    /// The answer to an img's request kept as it came: its size as `file_image_size` says a file's; what is no image, or
+    /// more than the bridge gives of one, is given back whole.
+    #[test]
+    fn an_answered_image_is_kept_and_its_size_told() {
+        use super::{answered_image_key, file_image_size, has_web_image, keep_answered_image, web_image_bytes};
+        let key = |url: &str, opaque: bool| answered_image_key(url, !opaque, "https://page.test");
+        // (A GIF's head says its size.)
+        let gif = [&b"GIF89a"[..], &[5, 0, 7, 0, 0, 0, 0, 0x3B]].concat();
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'></svg>".to_vec();
+        let dir = std::env::temp_dir().join(format!("lfh-answered-image-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, bytes, size) in [("a.gif", gif.clone(), "[5,7]"), ("b.svg", svg, "[30,20,1]")] {
+            let url = format!("https://answered.test/{name}");
+            assert_eq!(keep_answered_image(Some(&url), &key(&url, false), bytes.clone(), false, false).as_deref(), Ok(size), "{name}");
+            assert!(has_web_image(&url), "{name}");
+            std::fs::write(dir.join(name), &bytes).unwrap();
+            assert_eq!(file_image_size(&dir.join(name)).as_deref(), Some(size), "{name}: as its file's");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(web_image_bytes("https://answered.test/a.gif").is_some(), "a canvas has its bytes");
+        let mut long = gif.clone();
+        long.resize((8 << 20) + 1, 0);
+        for (name, bytes) in [("c", b"<html>not one</html>".to_vec()), ("d", b"GIF89a".to_vec()), ("e", long.clone()), ("f|2x2", gif.clone()), ("g", Vec::new())] {
+            let url = format!("https://answered.test/{name}");
+            assert_eq!(keep_answered_image(Some(&url), &key(&url, false), bytes.clone(), false, false), Err(bytes), "{name}");
+            assert!(!has_web_image(&url), "{name}");
+        }
+        // (One no script may be given is kept whatever its length and its address, up to what an image may be.)
+        for (name, bytes) in [("e", long), ("f|2x2", gif)] {
+            let url = format!("https://answered.test/{name}");
+            assert_eq!(keep_answered_image(Some(&url), &key(&url, true), bytes, true, false).as_deref(), Ok("[5,7]"), "{name}");
+            assert!(web_image_bytes(&key(&url, true)).is_some() && web_image_bytes(&key(&url, false)).is_none(), "{name}");
+        }
+    }
+
+    /// Two answers of one address as the page wrote it, one CORS let it read and one it did not: each keeps its own bytes,
+    /// for its own origin, and the page draws the one that came last.
+    #[test]
+    fn answers_of_one_written_address_keep_their_own_bytes() {
+        use super::{answered_image_key as key, keep_answered_image, web_image_bytes, web_image_size};
+        let gif = |w: u8| [&b"GIF89a"[..], &[w, 0, 7, 0, 0, 0, 0, 0x3B]].concat();
+        let (cors, opaque) = (key("https://a.twice.test/x.gif", true, "https://p.test"), key("https://b.twice.test/x.gif", false, "https://p.test"));
+        assert!(keep_answered_image(Some("twice/x.gif"), &cors, gif(1), false, false).is_ok() && keep_answered_image(Some("twice/x.gif"), &opaque, gif(2), true, false).is_ok());
+        assert_eq!(web_image_size("twice/x.gif"), Some((2, 7)));
+        assert_eq!(web_image_bytes(&cors).unwrap()[6], 1);
+        assert!(web_image_bytes(&key("https://b.twice.test/x.gif", true, "https://p.test")).is_none(), "not as one CORS let through");
+        assert!(web_image_bytes(&key("https://a.twice.test/x.gif", true, "https://q.test")).is_none(), "nor for another origin");
     }
 
     /// An address is an svg's by its extension or its data: URL's type, whatever their case; nothing else is.
@@ -2226,6 +2659,46 @@ mod tests {
         assert_eq!(store.size(&at("load~4dd4.php")), Some((20, 20)));
         assert!(!store.is_svg(&at("page.php")) && !store.is_svg(&at("missing.php")));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A photo is drawn as it was held (its EXIF orientation), whole or made smaller, and its size with it; marked
+    /// (`image-orientation: none`), as its file has it. One the page fetched too.
+    #[test]
+    fn a_picture_is_turned_by_its_orientation_at_any_size() {
+        if !cfg!(any(windows, target_os = "macos")) {
+            return;
+        }
+        // 4 by 2, its left half red and its right half blue, of an orientation of 6: held so that the left is the top.
+        const PHOTO: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAGmVYSWZNTQAqAAAACAABARIAAwAAAAEABgAAAAAAANZnS2kAAAATSURBVHjaY/jPwABEYOI/AzIHAGeyB/n3klaCAAAAAElFTkSuQmCC";
+        const FETCHED: &str = "https://turned.test/photo.png";
+        const RED: [u8; 4] = [255, 0, 0, 255];
+        const BLUE: [u8; 4] = [0, 0, 255, 255];
+        let in_file = |address: &str| format!("{address}{}", lilyframe_compiler::site::AS_IN_FILE);
+        assert_eq!(super::put_web_image(FETCHED, lilyframe_compiler::site::read_image(PHOTO).unwrap()), Some((2, 4)));
+        let mut store = super::ImageStore::new(std::collections::HashMap::new());
+        store.set_site(std::env::temp_dir().to_str().map(str::to_string));
+        store.displayed = true;
+        for address in [PHOTO, FETCHED] {
+            let marked = in_file(address);
+            assert_eq!((store.size(address), store.size(&marked)), (Some((2, 4)), Some((4, 2))), "{address}");
+            for (key, (w, h), across) in [(address, (2, 4), false), (address, (1, 2), false), (marked.as_str(), (4, 2), true), (marked.as_str(), (2, 1), true)] {
+                let mut drawn = None;
+                for _ in 0..5000 {
+                    store.begin_frame();
+                    let mut upload = |_: &str, w: u32, h: u32, rgba: &[u8]| {
+                        drawn = Some((w, h, rgba.to_vec()));
+                        1
+                    };
+                    if store.image(key, None, (w as f32, h as f32), &mut upload).is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                let red = |i: u32| if across { i % w < w / 2 } else { i / w < h / 2 };
+                let want: Vec<u8> = (0..w * h).flat_map(|i| if red(i) { RED } else { BLUE }).collect();
+                assert_eq!(drawn, Some((w, h, want)), "{key} at {w} by {h}");
+            }
+        }
     }
 
     #[test]

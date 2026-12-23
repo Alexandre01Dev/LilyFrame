@@ -69,7 +69,7 @@ fn capitalize_uppers_each_words_first_letter() {
         "<!DOCTYPE html><html><head><style>p { text-transform: capitalize; }</style></head><body>\
          <p id=\"p\">hello world-wide \"quoted\" don't 2nd élan</p></body></html>",
     );
-    assert_eq!(leaf(&p, "p").text.as_deref().unwrap().trim(), "Hello World-wide \"Quoted\" Don't 2nd Élan");
+    assert_eq!(leaf(&p, "p").text.as_deref().unwrap().trim(), "Hello World-Wide \"Quoted\" Don't 2nd Élan");
     assert!(!p.unsupported.iter().any(|r| r.starts_with("text-transform")));
 }
 

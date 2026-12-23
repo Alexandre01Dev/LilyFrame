@@ -334,8 +334,8 @@ pub fn areas(value: &str) -> Option<String> {
     }
     let mut grid: Vec<Vec<&str>> = Vec::new();
     for row in rows {
-        let cells: Vec<&str> = row.split([' ', '\t', '\n']).filter(|c| !c.is_empty()).collect();
-        if cells.is_empty() || cells.iter().any(|c| !(c.bytes().all(|b| b == b'.') || identifier(c))) {
+        let cells = area_cells(row)?;
+        if cells.is_empty() {
             return None;
         }
         grid.push(cells);
@@ -352,7 +352,31 @@ pub fn areas(value: &str) -> Option<String> {
     if !seen.iter().all(|name| fills_rectangle(&grid, name)) {
         return None;
     }
-    Some(grid.iter().map(|r| format!("\"{}\"", r.join(" "))).collect::<Vec<_>>().join(" "))
+    // (A name that is no identifier, `1a` or `auto`, is one no `grid-area` asks for: a cell of none to the core.)
+    let written = |cell: &&str| if identifier(cell) { cell.to_string() } else { ".".to_string() };
+    Some(grid.iter().map(|r| format!("\"{}\"", r.iter().map(written).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>().join(" "))
+}
+
+/// The cells of a template's row: names, and runs of dots for the cells of none, with white space between them or not
+/// (`".game game"` is three cells; Blink's `ParseGridTemplateAreasColumnNames`). None where a character is of neither.
+fn area_cells(row: &str) -> Option<Vec<&str>> {
+    let mut cells = Vec::new();
+    let mut rest = row;
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', '\n', '\r', '\u{c}']);
+        let Some(first) = rest.chars().next() else { return Some(cells) };
+        let end = if first == '.' {
+            rest.find(|c| c != '.')
+        } else {
+            rest.find(|c: char| !(c == '_' || c == '-' || c.is_ascii_alphanumeric() || c as u32 >= 0x80))
+        };
+        let (cell, after) = rest.split_at(end.unwrap_or(rest.len()));
+        if cell.is_empty() {
+            return None;
+        }
+        cells.push(cell);
+        rest = after;
+    }
 }
 
 /// Whether an area's cells in the template's `grid` fill a rectangle.
@@ -661,6 +685,17 @@ fn top_level_comma(inner: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// poki.com's game page: a dot touching the name after it (Chromium 152 reads three cells in `.igc igc`).
+    #[test]
+    fn a_dot_and_a_name_that_touch_are_two_cells() {
+        assert_eq!(areas("\".igc igc a16\" \".igc igc a16\"").as_deref(), Some("\". igc igc a16\" \". igc igc a16\""));
+        assert_eq!(areas("\"a...b\"").as_deref(), Some("\"a . b\""));
+        assert_eq!(areas("\"1a auto b\"").as_deref(), Some("\". . b\""));
+        for refused in ["\"a b\" \"a\"", "\"a b a\"", "\"a/b\"", "\"\"", "\"a\" b"] {
+            assert_eq!(areas(refused), None, "{refused}");
+        }
+    }
 
     #[test]
     fn grid_values() {

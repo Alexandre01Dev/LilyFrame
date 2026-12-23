@@ -4,6 +4,7 @@
   /* global allowConstruct:writable, createElementFor:writable, constructCustom:writable, customPrototype:writable */
   /* global formAssociatedCustom:writable, attributeChangedReaction:writable, connectedSteps:writable */
   /* global disconnectedSteps:writable, movedSteps:writable, adoptedSteps:writable, cloningHooked:writable */
+  /* global adoptedHooked:writable */
   /* global cloningSteps:writable, followHyperlink:writable, sheetOf:writable, attributeSteps:writable */
 
   const runMicrotasks = G.__lily_microtasks;
@@ -1676,12 +1677,13 @@
     if (!laterFetches.size) return;
     const answers = hostJson('fetch.answers', [...laterFetches.keys()]);
     if (!Array.isArray(answers)) return;
-    for (const [ticket, r, length] of answers) {
+    for (const [ticket, r, length, kept] of answers) {
       const done = laterFetches.get(ticket);
       if (!done) continue;
       laterFetches.delete(ticket);
       // (A body that came as bytes, taken now; one the host no longer has is a request that failed.)
-      if (length === undefined) queueTask(() => done(r));
+      // (`kept`: an image the host kept, its size: 03-html.js, otherOriginImageLater.)
+      if (length === undefined || length === null) queueTask(() => done(r, undefined, kept));
       else {
         const body = hostCall('fetch.body', String(ticket));
         if (body === undefined) queueTask(() => done(null));
@@ -1726,8 +1728,8 @@
         const response = new Response(null, { status: r.status < 200 || r.status > 599 ? 200 : r.status, statusText: r.statusText, headers: r.headers });
         const rs = responseState.get(response);
         rs.status = r.status;
-        rs.url = r.url || s.url;
         rs.type = r.type === 'cors' || r.type === 'opaque' ? r.type : 'basic';
+        rs.url = rs.type === 'opaque' ? '' : r.url || s.url;
         if (r.redirected) rs.redirected = true;
         Object.assign(bodies.get(response), { bytes: r.bytes, own: r.own });
         resolve(response);
@@ -1937,6 +1939,7 @@
   // ---- Custom elements. ----
 
   const definitions = new Map(); // name -> definition
+  let adoptedCallbacks = false; // one of them has an adoptedCallback
   const definitionsByConstructor = new Map();
   const ceStates = new Map(); // element id -> { state, definition }
   const whenDefinedPromises = new Map();
@@ -1973,6 +1976,7 @@
           adoptedCallback: callback('adoptedCallback'), attributeChangedCallback: callback('attributeChangedCallback'),
           connectedMoveCallback: callback('connectedMoveCallback'),
         };
+        if (callbacks.adoptedCallback) adoptedCallbacks = true;
         let observed = [];
         if (callbacks.attributeChangedCallback) {
           const o = constructor.observedAttributes;
@@ -2175,6 +2179,8 @@
       }
     };
     const previousAdopted = adoptedSteps;
+    const previousAdoptedHooked = adoptedHooked;
+    adoptedHooked = () => previousAdoptedHooked() || adoptedCallbacks;
     adoptedSteps = (id, oldDoc, newDoc) => {
       previousAdopted(id, oldDoc, newDoc);
       const s = ceStates.get(id);
@@ -2194,6 +2200,15 @@
 
   const mainState = () => documents.get(N.main());
   const currentURL = () => mainState().url;
+  // What the host says of where the page came from and what is around it (09-host.js, `__lily_load`).
+  let pageReferrer = '', pageAncestors = [], ancestorList = null;
+  // What a document at `url` made in the page of the window `around` is told of it: its address (about:blank's), or its
+  // origin alone (a srcdoc's), as Chromium says them.
+  function referrerWithin(around, url) {
+    const { href, origin } = around.location;
+    if (!/^https?:/i.test(href)) return '';
+    return url === 'about:srcdoc' ? origin + '/' : href.split('#')[0];
+  }
   function setURL(url) { mainState().url = url; }
   const sessionHistory = [{ url: 'about:blank', state: null }];
   let historyIndex = 0;
@@ -2257,6 +2272,26 @@
     if (e) {
       targetElement = e;
       N.setState(e, STATE_TARGET, true);
+      revealAncestors(e);
+    }
+  }
+  // What hides the element a fragment leads to is opened (HTML's ancestor revealing algorithm): what is hidden until found,
+  // itself or around it, told first by a beforematch, and the closed details it is in.
+  function revealAncestors(e) {
+    const untilFound = (n) => asciiLower(N.getAttr(n, 'hidden') || '') === 'until-found';
+    const closed = (n) => isHtml(n, 'details') && N.getAttr(n, 'open') === null;
+    const found = [];
+    for (let n = e, inner = 0; n; inner = n, n = flatParent(n)) {
+      if (untilFound(n)) found.push([n, untilFound]);
+      // (Its first summary is shown while it is closed.)
+      if (inner && closed(n) && N.elements(n, 1, 'summary').find((s) => N.parent(s) === n) !== inner) found.push([n, closed]);
+    }
+    for (const [n, hides] of found) {
+      if (!isConnected(n) || !hides(n)) return;
+      if (hides === closed) { setA(n, 'open', ''); continue; }
+      fireEvent(wrap(n), new Event('beforematch', { bubbles: true }));
+      if (!isConnected(n)) return;
+      removeA(n, 'hidden');
     }
   }
   class Location {
@@ -2283,7 +2318,11 @@
       u.hash = v;
       navigate(u.href, false);
     }
-    get ancestorOrigins() { return { length: 0, item: () => null, contains: () => false }; }
+    // (The origins of the pages around this one, the nearest first: a game or a player asks them whose page shows it.)
+    get ancestorOrigins() {
+      if (!ancestorList) ancestorList = stringListOf(realmParent ? [realmParent.origin, ...realmParent.location.ancestorOrigins] : pageAncestors);
+      return ancestorList;
+    }
     assign(url) { navigate(url, false); }
     replace(url) { navigate(url, true); }
     reload() { hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}'); }
@@ -2502,6 +2541,8 @@
   // and the Window Controls Overlay (the title bar area the page draws in, beside the window's own buttons). ----
   let displayMode = 'browser';
   let forcedColors = false;
+  // The user asked the system for less motion (the host's `reducedMotion`): `prefers-reduced-motion: reduce`.
+  let reducedMotion = false;
   // A touch screen's finger as the primary pointer (the host's `touch`): `pointer: coarse`, `hover: none`.
   let touchPointer = false;
   let wcoVisible = false;
@@ -2528,6 +2569,7 @@
     if (typeof w.displayMode === 'string' && w.displayMode !== displayMode) { displayMode = w.displayMode; media = true; }
     if ((w.colorScheme === 'dark' || w.colorScheme === 'light') && w.colorScheme !== colorScheme) { colorScheme = w.colorScheme; media = true; }
     if (typeof w.forcedColors === 'boolean' && w.forcedColors !== forcedColors) { forcedColors = w.forcedColors; media = true; }
+    if (typeof w.reducedMotion === 'boolean' && w.reducedMotion !== reducedMotion) { reducedMotion = w.reducedMotion; media = true; }
     if (typeof w.touch === 'boolean' && w.touch !== touchPointer) { touchPointer = w.touch; touchHandlers(touchPointer); media = true; }
     if (Array.isArray(w.screen) && w.screen.length >= 6) screenInfo = w.screen.slice(0, 6).map((v) => Number(v) || 0);
     // (Reading the clipboard is the `clipboard-read` capability, declared by the host with the world: no field of the
@@ -2810,7 +2852,7 @@
           case 'height': return value === undefined ? h > 0 : h === px(value);
           case 'orientation': return value === (h >= w ? 'portrait' : 'landscape');
           case 'prefers-color-scheme': return value === colorScheme;
-          case 'prefers-reduced-motion': return value === 'no-preference';
+          case 'prefers-reduced-motion': return value === undefined ? reducedMotion : value === (reducedMotion ? 'reduce' : 'no-preference');
           case 'prefers-contrast': return value === 'no-preference';
           case 'prefers-reduced-transparency': return value === 'no-preference';
           case 'forced-colors': return value === undefined ? forcedColors : value === (forcedColors ? 'active' : 'none');
@@ -3590,21 +3632,22 @@
   }
   defineHandlers(Window.prototype, GLOBAL_HANDLERS.concat(WINDOW_HANDLERS, ['devicemotion', 'deviceorientation', 'deviceorientationabsolute', 'appinstalled', 'beforeinstallprompt']));
   // The window's named properties (WebIDL's WindowProperties, between Window.prototype and EventTarget.prototype):
-  // the document's elements by id, and embed, form, iframe, img and object by name (an iframe gives its window).
+  // the document's elements by id, and embed, form, img and object by name; an iframe's window by its name, before any
+  // element (HTML's named access on the Window object: by its id alone, an iframe is an element as the others).
   const NAMED_BY_NAME = new Set(['embed', 'form', 'iframe', 'img', 'object']);
   function namedProperty(name) {
     const doc = N.main();
     const found = [];
     for (const e of N.elements(doc, 0, '')) {
-      if (N.getAttrNS(e, '', 'id') === name || (N.ns(e) === 1 && NAMED_BY_NAME.has(localNameOf(e)) && N.getAttrNS(e, '', 'name') === name)) found.push(e);
+      const named = N.ns(e) === 1 && NAMED_BY_NAME.has(localNameOf(e)) && N.getAttrNS(e, '', 'name') === name;
+      if (named && isHtml(e, 'iframe')) {
+        if (frames.has(e)) return frames.get(e).window;
+        if (N.getAttrNS(e, '', 'id') !== name) continue;
+      }
+      if (named || N.getAttrNS(e, '', 'id') === name) found.push(e);
     }
     if (!found.length) return undefined;
-    if (found.length === 1) {
-      const e = found[0];
-      if (isHtml(e, 'iframe') && frames.has(e)) return frames.get(e).window;
-      return wrap(e);
-    }
-    return staticList(found);
+    return found.length === 1 ? wrap(found[0]) : staticList(found);
   }
   // Not a Proxy (QuickJS reads an unknown global through a proxy's get without a ReferenceError): an accessor per name
   // the page's elements give, kept as they come, go and change their id or name.

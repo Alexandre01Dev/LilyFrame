@@ -848,6 +848,10 @@ main process is the page's network, as Chromium's network service is a renderer'
   Electron's messages, a signal aborts the request on the wire, a failure rejects with `net::ERR_…`, and the cache
   modes `no-cache` and `reload` add `max-age=0` and `no-cache`, as their load flags do. The response's `Set-Cookie`
   lines stay readable. Before, both were Node's fetch: no cookies, no `webRequest`, no protocol handler.
+- **A window's or a view's session is the one its `webPreferences` name**: `session`, else `partition`, else the default
+  one. Before, both were ignored and every page had the default session's cookies, storage, caches, protocol handlers
+  and `webRequest` listeners, a page of a partition in memory included. An app that gives a `persist:` partition finds
+  it empty once: what its pages had kept is in the default session's files, left where they are.
 - **Cookies are one store**: the session's (`session.cookies`: `get`, `set`, `remove`, `flushStore`, the `changed`
   event; those with an expiry kept in `unbound-cookies.json` under `userData` for the default session and a `persist:`
   partition, everything in memory for the others). The servers' `Set-Cookie` goes there, `document.cookie` reads and
@@ -876,7 +880,10 @@ main process is the page's network, as Chromium's network service is a renderer'
   code, text, false, processId, routingId)` (or `did-fail-load`), and `did-frame-finish-load(false, …)` once the
   frame's document is up. The frame runs in a JS world of its own at the address it ended at. Its requests, files,
   fetches and cookies are asked as that frame's: its own address is their initiator, and it gets its own origin's
-  cookies. The jar stays one per profile, scoped by host and path (RFC 6265, as Chromium), never by port. A subframe
+  cookies. It stays that frame when its page is compiled again, and in the sandbox it was in: until 2026-12-23 the page
+  compiled again asked as the window's own page, its cookies included (`test/frame-again.test.cjs`, and in the host
+  `a_page_compiled_again_keeps_its_origin_and_its_iframes_messages`).
+  The jar stays one per profile, scoped by host and path (RFC 6265, as Chromium), never by port. A subframe
   has no preload, as in Electron without `nodeIntegrationInSubFrames`, and `executeJavaScript` in it is refused.
   The page navigating, or the iframe going, detaches it.
 
@@ -1115,13 +1122,35 @@ and is longer than one letter, since `C:` is a Windows drive.
 whole app that way: `fluxer-app://app/channels/@me` is an `index.html` written for each request (with a CSP nonce),
 its assets are streams, and an API proxy answers `POST`s. unbound-electron serves them as Electron does:
 - **The spool.** What a window loads as a file (its page, scripts, style sheets, fonts, images) is written to a
-  private folder that mirrors the scheme's addresses: `$TMPDIR/unbound-electron-schemes-XXXXXX/<scheme>/<host>/<path>`
-  (a page whose path ends in `/` is its `index.html`). The folder is removed when the main process exits. A page's
+  folder of its user's alone (0700, its files 0600) that mirrors the scheme's addresses:
+  `$TMPDIR/unbound-electron-schemes-<pid>-XXXXXX/<scheme>/<host>/<path>` (a page whose path ends in `/` is its
+  `index.html`). A page of the web has a mirror of its own, `.documents/<n>/…`, its other files in `.documents/<n>/.files/…`,
+  removed when the page is gone; the whole is removed when the main process exits, or by a later one when it crashed.
+  What a page of a session in memory loads, or an answer says `no-store`, loses its name as soon as the page's process
+  holds it (`lilyframe-compiler`'s `held.rs`: a mapping, read at the path the file had), but for a font and a film,
+  which are opened by their names again: those go with the page. A window's document so unnamed stays in the main
+  process's memory while its page is there, for another process that opens it (a view drawn by its window). A page's
   subresource (a script, style sheet, image, font… the host asks for) whose address has a query is written beside its
   path's file, `<name>~<16 hex of the query's hash><ext>` (`image~….`, `css/a~….css`): another resource, as a
   browser's cache keys it, so `/image?id=1` and `/image?id=2` are two pictures (before 0e442d26 they were one file, the
   last answer written over the other). A window's page and an iframe's document stay at their path's place: their
   address is read back from it.
+- **The caches all pages share** (`~/.cache/lilyframe`: fonts decoded, scripts' compiled code and the text of the big
+  ones) take of a page of the web what the answer to each file lets be stored: `keep` in the main process's answer, by its
+  `Cache-Control` (`lilyframe-compiler`'s `keep.rs`; what it does not say counts as `no-store`). So a script sent
+  `no-store` leaves nothing there, nor an inline one, whatever their page's own answer. A font given as a `data:` URL is
+  kept as the file that holds it is, a sheet or the document; one a script writes in the page is not.
+  Each entry is one site's (its scheme and registrable domain, `cacheSite`; an iframe's its own site's in its page's), as
+  the HTTP cache's: a page cannot tell, by how fast a script compiles or a font shows, what another site loaded. The price
+  is a copy of a shared library a site. The other libraries (`unbound-cef`, `unbound-webview2`, `unbound-tauri`) have no
+  list of the public suffixes: there a site is a whole host. What is made of the machine's own fonts is every page's.
+  A session that keeps nothing (in memory, `setHttpCache(null)` or `setRestFiles(false)`) neither writes nor reads them: its
+  pages compile their scripts at each visit, read the big ones from a file without a name, and have their fonts decoded in
+  the page's own folder.
+- **The HTTP cache** (`session.setHttpCache`, `lib/electron/http-cache.cjs`) keeps an answer by the window's page's site,
+  and by the iframe's as well when it is of another (Chromium's network isolation key): neither can tell what the other
+  loaded, and a file both use is asked of the server by each. A page and the iframes of its own site share theirs. An
+  iframe of an opaque origin (a sandbox's) is kept by its address's site, where Chromium keeps nothing for it.
 - **The page keeps its address.** The window's INIT names the folder and the address it stands for (`schemeSite`),
   and `lilyframe-compiler`'s `site::set_scheme_site` maps one to the other. So the page's `location` is
   `fluxer-app://app/channels/@me`, not a file path, and a relative address (`assets/a.js`) goes back to the handler.

@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
 _Static_assert(sizeof(lf_ui_node) == 48 && _Alignof(lf_ui_node) == 8, "node size/alignment");
 _Static_assert(offsetof(lf_ui_node, parent_index) == 0, "parent_index offset");
@@ -29,11 +30,13 @@ _Static_assert(sizeof(lf_ui_style) == 976 && _Alignof(lf_ui_style) == 8, "style 
 _Static_assert(offsetof(lf_ui_style, radii_y) == 944 && sizeof(lf_ui_paint_command) == 120 && offsetof(lf_ui_paint_command, radii_y) == 104, "elliptical corners (document ABI 45)");
 _Static_assert(offsetof(lf_ui_style, orphans) == 936 && offsetof(lf_ui_style, widows) == 938 && offsetof(lf_ui_style, baseline_flags) == 940 && LF_UI_BASELINE_IGNORES_OVERFLOW == 1u && LF_UI_BASELINE_EDGE_BORDER == 2u && LF_UI_BASELINE_EDGE_CONTENT == 4u && LF_UI_PAINT_FLAG_STACKING_CONTEXT == 2u, "orphans, widows, baselines and stacking contexts (document ABI 45)");
 _Static_assert(offsetof(lf_ui_style, transform) == 824 && LF_UI_PAINT_PUSH_TRANSFORM == 7u && LF_UI_PAINT_POP_TRANSFORM == 8u, "transforms (document ABI 37)");
+_Static_assert(LF_UI_PAINT_PLANE == 1u && LF_UI_PAINT_PLANE_INSIDE == 2u, "planes (document ABI 52)");
 _Static_assert(offsetof(lf_ui_style, font_kerning) == 928 && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_FONT_KERNING_NONE == 2u, "font-kerning (document ABI 39), text flags (41)");
 _Static_assert(offsetof(lf_ui_style, text_indent) == 904 && offsetof(lf_ui_style, word_spacing) == 920, "text-indent and word-spacing (document ABI 38)");
 _Static_assert(offsetof(lf_ui_style, contain) == 784 && offsetof(lf_ui_style, contain_intrinsic_width) == 792 && offsetof(lf_ui_style, contain_intrinsic_height) == 808 && LF_UI_CONTAIN_SIZE == 3u, "size containment (document ABI 29)");
 _Static_assert(offsetof(lf_ui_style, line_clamp) == 788, "line clamp (document ABI 32)");
 _Static_assert(LF_UI_WRAP_BALANCE == 3u, "balanced flex lines (document ABI 33)");
+_Static_assert(LF_UI_WRAP_BALANCE_REVERSE == 4u, "balanced flex lines in reverse (document ABI 52)");
 _Static_assert(LF_UI_CONTENT_REPLACED == 4u, "replaced elements (document ABI 35)");
 _Static_assert(LF_UI_JUSTIFY_SELF_LAST_BASELINE == 7u, "justified baselines (document ABI 36)");
 _Static_assert(LF_UI_DISPLAY_CONTENTS == 19u, "display: contents (document ABI 22)");
@@ -58,7 +61,7 @@ _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bo
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
 _Static_assert(sizeof(lf_ui_tree_node) == 48 && offsetof(lf_ui_tree_node, label_length) == 44, "tree node layout");
 _Static_assert(sizeof(lf_ui_tree_info) == 16 && offsetof(lf_ui_tree_info, text_bytes) == 12, "tree info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 51u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 52u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
 _Static_assert(offsetof(lf_ui_style, paint_flags) == 684 && LF_UI_PAINT_FLAG_OUTLINE == 1u && LF_UI_PAINT_OUTLINE == 9u, "outlines (document ABI 43)");
 _Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
 _Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
@@ -73,6 +76,7 @@ _Static_assert(LF_UI_LENGTH_MIN == 8u && LF_UI_LENGTH_MAX == 9u && LF_UI_LENGTH_
 _Static_assert(LF_UI_MULTICOL_AVOID_BREAK_BEFORE == 128u && LF_UI_MULTICOL_AVOID_BREAK_AFTER == 256u, "avoid breaks (document ABI 50)");
 _Static_assert(LF_UI_ALIGN_SAFE == 0x100u && LF_UI_JUSTIFY_BASELINE == 7u && LF_UI_JUSTIFY_LAST_BASELINE == 8u && LF_UI_ALIGN_CONTENT_BASELINE == 7u && LF_UI_ALIGN_CONTENT_LAST_BASELINE == 8u && LF_UI_FLEX_LINE_COUNT_SHIFT == 16u, "safe, content baselines, flex-line-count (lot 48)");
 _Static_assert(LF_UI_INITIAL_LETTER_SIZE_SHIFT == 8u && LF_UI_INITIAL_LETTER_SINK_SHIFT == 24u, "initial-letter in float_side (lot 48)");
+_Static_assert(LF_UI_CONTAIN_FIRST_LINE == 0x40u && LF_UI_CONTAIN_SPACED == 0x80u, "the first line's nodes and the markers (document ABI 52)");
 _Static_assert(LF_UI_CONTAIN_COMPRESSIBLE == 0x100u && (LF_UI_CONTAIN_COMPRESSIBLE & LF_UI_CONTAIN_SIZE) == 0u, "a compressible form control (document ABI 49)");
 _Static_assert(offsetof(lf_ui_style, justify_items) == 444 && LF_UI_JUSTIFY_SELF_CENTER == 5u && LF_UI_JUSTIFY_SELF_SAFE == 0x100u && LF_UI_DISPLAY_FLOW_ROOT == 3u, "block alignment (document ABI 10)");
 _Static_assert(offsetof(lf_ui_style, border_rgba) == 456 && offsetof(lf_ui_style, radii) == 464, "style paint");
@@ -84,7 +88,7 @@ _Static_assert(sizeof(lf_ui_paint_command) == 120 && _Alignof(lf_ui_paint_comman
 _Static_assert(offsetof(lf_ui_paint_command, rect) == 24 && offsetof(lf_ui_paint_command, radii) == 40, "paint command boxes");
 _Static_assert(offsetof(lf_ui_paint_command, border) == 56 && offsetof(lf_ui_paint_command, content) == 72, "paint command border/content");
 _Static_assert(offsetof(lf_ui_paint_command, font) == 80 && offsetof(lf_ui_paint_command, glyph_count) == 88, "paint command text");
-_Static_assert(offsetof(lf_ui_paint_command, baseline) == 96 && offsetof(lf_ui_paint_command, reserved) == 100, "paint command tail");
+_Static_assert(offsetof(lf_ui_paint_command, baseline) == 96 && offsetof(lf_ui_paint_command, flags) == 100, "paint command tail");
 _Static_assert(sizeof(lf_ui_paint_glyph) == 8 && offsetof(lf_ui_paint_glyph, x) == 4, "paint glyph layout");
 _Static_assert(sizeof(lf_ui_paint_info) == 32 && offsetof(lf_ui_paint_info, clip_depth) == 24, "paint info layout");
 _Static_assert(offsetof(lf_ui_style, rgba) == 44 && offsetof(lf_ui_style, grow) == 48, "style scalars");
@@ -96,7 +100,8 @@ _Static_assert(sizeof(lf_ui_measure_axis) == 16 && offsetof(lf_ui_measure_axis, 
 _Static_assert(sizeof(lf_ui_measure_request) == 56 && offsetof(lf_ui_measure_request, width) == 24, "measure request layout");
 _Static_assert(offsetof(lf_ui_measure_request, content) == 16 && offsetof(lf_ui_measure_request, height) == 40, "measure request tail");
 _Static_assert(sizeof(lf_ui_size) == 16, "size layout");
-_Static_assert(sizeof(lf_ui_op) == 1168 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(sizeof(lf_ui_op) == 1184 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(offsetof(lf_ui_op, shape_offset) == 1168 && LF_UI_EXTRA_SHAPE == 4u && offsetof(lf_ui_op, depth_offset) == 1176 && offsetof(lf_ui_op, depth_length) == 1180 && LF_UI_EXTRA_DEPTH == 8u, "op strings (document ABI 52)");
 _Static_assert(offsetof(lf_ui_op, multicol) == 1128 && sizeof(lf_ui_multicol) == 40 && offsetof(lf_ui_multicol, column_height) == 32 && LF_UI_MULTICOL_WRAP_WRAP == 64u && offsetof(lf_ui_multicol, column_width) == 8 && offsetof(lf_ui_multicol, rule_style) == 28 && LF_UI_EXTRA_MULTICOL == 2u && LF_UI_PAINT_COLUMN_RULE == 10u && LF_UI_RULE_OUTSET == 9u && LF_UI_MULTICOL_BREAK_AFTER == 16u, "columns (document ABI 44)");
 _Static_assert(offsetof(lf_ui_op, extras) == 1060 && offsetof(lf_ui_op, math) == 1064 && sizeof(lf_ui_math) == 64, "op math (document ABI 42; 45 moved it)");
 _Static_assert(offsetof(lf_ui_op, semantics) == 1056, "op semantics");
@@ -115,9 +120,9 @@ _Static_assert(offsetof(lf_ui_pointer_event, local_x) == 48 && offsetof(lf_ui_po
 _Static_assert(sizeof(lf_ui_point) == 16 && sizeof(lf_ui_pointer_result) == 24, "point/result layout");
 _Static_assert(offsetof(lf_ui_pointer_result, path_count) == 16, "pointer result path count");
 _Static_assert(offsetof(lf_ui_pointer_result, count) == 8, "pointer result count offset");
-_Static_assert(sizeof(lf_ui_font_metrics) == 48 && offsetof(lf_ui_font_metrics, missing_advance) == 32 && offsetof(lf_ui_font_metrics, x_height) == 40, "font metrics layout (text ABI 3)");
+_Static_assert(sizeof(lf_ui_font_metrics) == 56 && offsetof(lf_ui_font_metrics, missing_advance) == 32 && offsetof(lf_ui_font_metrics, x_height) == 40, "font metrics layout (text ABI 4)");
 _Static_assert(sizeof(lf_ui_glyph_advance) == 16 && offsetof(lf_ui_glyph_advance, advance) == 8, "glyph advance layout");
-_Static_assert(sizeof(lf_ui_kern_pair) == 16 && offsetof(lf_ui_kern_pair, right) == 4 && offsetof(lf_ui_kern_pair, adjustment) == 8 && LF_UI_TEXT_ABI_VERSION == 3u, "kerning pair layout (text ABI 3)");
+_Static_assert(sizeof(lf_ui_kern_pair) == 16 && offsetof(lf_ui_kern_pair, right) == 4 && offsetof(lf_ui_kern_pair, adjustment) == 8 && LF_UI_TEXT_ABI_VERSION == 4u, "kerning pair layout (since text ABI 3)");
 _Static_assert(LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_SIDEWAYS == 0x20000u && LF_UI_TEXT_FLAGS_TEXT_COMBINE_UPRIGHT_ALL == 0x40000u, "text-orientation, text-combine-upright (lot 48)");
 _Static_assert(LF_UI_OVERFLOW_GUTTER_STABLE == 0x1000u && LF_UI_OVERFLOW_CLIP_MARGIN_SHIFT == 16u && LF_UI_BORDER_HIDDEN_LEFT == 0x8000u, "gutter, clip margin, hidden borders (lot 48)");
 _Static_assert(sizeof(lf_ui_text_style) == 24 && offsetof(lf_ui_text_style, letter_spacing) == 16, "text style layout");
@@ -268,6 +273,18 @@ static uint32_t smoke_measure(void *context, const lf_ui_measure_request *reques
         *(uint32_t *)context += 1u;
     }
     return count;
+}
+
+/* A rule entry of an anchor record at `at`: tag 3, `property`, the default anchor (name 0), along 0.5, offset 0. */
+static size_t anchor_rule(uint8_t *at, uint8_t property)
+{
+    const double along = 0.5, offset = 0.0;
+    at[0] = 3;
+    at[1] = property;
+    memset(at + 2, 0, 4);
+    memcpy(at + 6, &along, sizeof along);
+    memcpy(at + 14, &offset, sizeof offset);
+    return 22;
 }
 
 static int check_document(void *module)
@@ -460,6 +477,39 @@ static int check_document(void *module)
         || paint[paint_info.command_count - 1u].glyph_count != 4 || paint[paint_info.command_count - 1u].rect.width != 27
         || placed[3].codepoint != 'd' || placed[3].x != paint[paint_info.command_count - 1u].rect.x + 21) {
         fputs("C11 smoke: unexpected display list for a text leaf\n", stderr);
+        goto done;
+    }
+    /* Anchor records (document ABI 52): read whole or refused, the node keeping its own; an empty batch lays the
+     * document out after one changed. Eight rules, each property once (anchor-center's 6 and 7 included), are read;
+     * a ninth, or a property past 7, refuses the record. */
+    __typeof__(&lf_ui_document_set_anchors) set_anchors =
+        (__typeof__(&lf_ui_document_set_anchors))dlsym(module, "lf_ui_document_set_anchors");
+    const uint8_t named[] = { 1, 1, 7, 0, 0, 0 };
+    uint8_t crowded[2 + 4 * (LF_UI_MAX_ANCHOR_NAMES + 1)] = { 1, LF_UI_MAX_ANCHOR_NAMES + 1 };
+    for (uint32_t index = 0; index <= LF_UI_MAX_ANCHOR_NAMES; index++) {
+        crowded[2 + 4 * index] = (uint8_t)(index + 1);
+    }
+    uint8_t ruled[22 * (LF_UI_MAX_ANCHOR_RULES + 1u)];
+    size_t ruled_length = 0;
+    for (uint32_t property = 0; property <= LF_UI_MAX_ANCHOR_RULES; property++) {
+        ruled_length += anchor_rule(ruled + ruled_length, (uint8_t)(property % LF_UI_MAX_ANCHOR_RULES));
+    }
+    uint8_t unknown[22];
+    anchor_rule(unknown, 8);
+    lf_ui_node_id stale = text_id;
+    stale.generation += 1;
+    const uint64_t revision = result.document_revision;
+    if (set_anchors == NULL || set_anchors(document, text_id, named, 5) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, crowded, sizeof crowded) != LF_UI_INVALID_COUNT
+        || set_anchors(document, text_id, ruled, 22u * LF_UI_MAX_ANCHOR_RULES) != LF_UI_OK
+        || set_anchors(document, text_id, ruled, (uint32_t)ruled_length) != LF_UI_INVALID_COUNT
+        || set_anchors(document, text_id, unknown, sizeof unknown) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, named, LF_UI_MAX_ANCHOR_RECORD + 1u) != LF_UI_INVALID_COUNT
+        || set_anchors(document, stale, named, 6) != LF_UI_STALE_ID
+        || set_anchors(document, text_id, named, 6) != LF_UI_OK
+        || apply(document, revision, NULL, 0, NULL, 0, NULL, 0, commands, 6, smoke_measure, &calls, &result) != LF_UI_OK
+        || result.document_revision != revision + 1u || set_anchors(document, text_id, NULL, 0) != LF_UI_OK) {
+        fputs("C11 smoke: anchor records were not checked whole\n", stderr);
         goto done;
     }
     status = 0;

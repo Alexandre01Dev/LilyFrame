@@ -53,6 +53,15 @@ fn a_broken_image_with_both_sizes_and_no_alt_is_a_replaced_box_of_that_size() {
     assert_eq!(image(&p, "i").1, Some((250.0, 115.0)));
 }
 
+/// An img without an address nor a text shows no picture and nothing generated; a broken one does (Chromium 152).
+#[test]
+fn an_img_nothing_was_asked_for_has_no_generated_text() {
+    for (img, kids) in [("", ""), ("alt=''", ""), ("width=40 height=20", ""), ("width=40 height=20 src=''", "::before")] {
+        let p = page(&format!("<style>img::before {{ content: 'x' }}</style><img id=i {img}>"), true);
+        assert_eq!(image(&p, "i").4, kids, "{img}");
+    }
+}
+
 #[test]
 fn a_broken_image_with_one_size_represents_nothing_and_loses_it() {
     // Edge: 0 by 0, on a line of its own height (an empty atomic box).
@@ -70,7 +79,7 @@ fn a_broken_image_with_one_size_represents_nothing_and_loses_it() {
 }
 
 #[test]
-fn a_broken_image_with_an_alt_shows_the_icon_and_the_text_inline() {
+fn a_broken_image_with_an_alt_is_a_box_of_the_icon_and_the_text() {
     // Edge: 79.1 by 18, the icon's 16 px and "Some alt", whatever its width and height.
     for body in [
         r#"<img id="i" src="" alt="Some alt" width="250" height="115">"#,
@@ -80,7 +89,7 @@ fn a_broken_image_with_an_alt_shows_the_icon_and_the_text_inline() {
     ] {
         let p = page(body, true);
         let (display, natural, width, height, kids) = image(&p, "i");
-        assert_eq!((display, natural, kids.as_str()), (UiDisplay::Inline, None, r##"#broken-image-icon "Some alt""##), "{body}");
+        assert_eq!((display, natural, kids.as_str()), (UiDisplay::InlineBlock, None, r##"#broken-image-icon "Some alt""##), "{body}");
         assert_eq!((width.unit, height.unit), (UiLengthUnit::Auto, UiLengthUnit::Auto), "{body}");
     }
     // A src and no alt: the icon alone.
@@ -89,7 +98,7 @@ fn a_broken_image_with_an_alt_shows_the_icon_and_the_text_inline() {
     // Not inline: its own size kept (Wikipedia's wordmark, display: block, 120 by 20 in Edge).
     let p = page(r#"<img id="i" src="" alt="Wikipedia" style="display: block; width: 7.5em; height: 1.25em">"#, true);
     let (display, natural, width, height, kids) = image(&p, "i");
-    assert_eq!((display, natural, kids.as_str()), (UiDisplay::Block, None, r##"#broken-image-icon "Wikipedia""##));
+    assert_eq!((display, natural, kids.as_str()), (UiDisplay::FlowRoot, None, r##"#broken-image-icon "Wikipedia""##));
     assert_eq!((width, height), (UiLength::Points(120.0), UiLength::Points(20.0)));
 }
 
@@ -116,6 +125,19 @@ fn a_missing_image_requests_an_icon_only_when_it_represents_content() {
 }
 
 #[test]
+fn only_a_broken_image_has_generated_content() {
+    let css = "<style>body { counter-reset: n } img::before, canvas::before { content: 'x'; display: block; counter-increment: n } p::before { content: counter(n) }</style>";
+    let body = r#"<img id="shown" src="x.png"><canvas id="canvas"></canvas><img id="late" src="" loading="lazy" width="9" height="9">
+        <img id="sized" src="" width="20" height="10"><img id="broken" src="" alt="Text"><p id="count"></p>"#;
+    let p = page(&format!("{css}{body}"), true);
+    let kids = |id: &str| p.tree[named(&p, id)].children.len();
+    assert_eq!(["shown", "canvas", "late", "sized", "broken"].map(kids), [0, 0, 0, 1, 3]);
+    // The boxes that are not there count nothing.
+    let count = p.tree.descendants_and_self(named(&p, "count")).into_iter().find_map(|n| p.tree[n].text.clone());
+    assert_eq!(count.as_deref(), Some("2"));
+}
+
+#[test]
 fn an_image_with_a_file_or_a_lazy_one_stays_an_image() {
     let p = page(r#"<img id="i" src="x.png" alt="Some alt" width="250" height="115">"#, true);
     assert_eq!(image(&p, "i").1, Some((250.0, 115.0)));
@@ -124,4 +146,15 @@ fn an_image_with_a_file_or_a_lazy_one_stays_an_image() {
     let p = page(r#"<img id="i" src="" loading="lazy" alt="海" width="120" height="80">"#, true);
     assert_eq!(image(&p, "i").1, Some((120.0, 80.0)));
     assert!(image(&p, "i").4.is_empty());
+}
+
+#[test]
+fn an_image_with_no_src_and_no_text_stays_a_replaced_box() {
+    // Edge 159: nothing was asked for, so nothing failed; its sizes count, 0 for the one it has not.
+    for body in [r#"<img id="i" style="height: 200px">"#, r#"<img id="i" alt="" style="height: 200px">"#] {
+        let p = page(body, true);
+        let (display, natural, _, height, kids) = image(&p, "i");
+        assert_eq!((display, kids.as_str()), (UiDisplay::InlineBlock, ""), "{body}");
+        assert_eq!((natural, height), (Some((0.0, 0.0)), UiLength::Points(200.0)), "{body}");
+    }
 }

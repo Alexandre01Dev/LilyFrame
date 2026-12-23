@@ -1425,3 +1425,60 @@ the track depend on the container's size as a percentage does.
 The compiler reports what the three units do not hold: `clamp()` with both bounds around a sum of px and a percentage,
 and a comparison of two percentages which the container's size decides (`min(90%, 100% - 20px)`). No structure changes.
 Document ABIs 1 to 50 are refused.
+
+## Document ABI 52: calc-size(), depth and baseline-source
+
+Additive: `LF_UI_WRAP_BALANCE_REVERSE` (4; C# `UiFlexWrap.BalanceReverse`, `flex::FlexWrap::BalanceReverse`), CSS
+`flex-wrap: wrap-reverse balance`: the lines of `BALANCE` stacked as `WRAP_REVERSE` stacks them. 5 and above are refused.
+
+`LF_UI_LENGTH_SIZE` (11), for `width`, `height` and their limits only, is a `calc-size()` of a size keyword. The unit's
+bits 8 to 11 name the keyword (0 `auto`, 1 `min-content`, 2 `max-content`, 3 `fit-content`, 4 `stretch`), its bits 12 to
+15 a bound (0 none, 1 `min()`, 2 `max()`); an unknown one of either, or a bit past them, is malformed. `value`'s 64 bits
+are two IEEE singles, `times` in the low half and `px` in the high one, `reserved` is a third, `p`. Of the size the
+keyword gives the box (its content box's, or its border box's under `box-sizing: border-box`), it makes
+`size * times + px + p%`, `min(size * times + px, p)` or `max(size * times + px, p)`, never below 0; a percentage of an
+indefinite reference is 0. The compiler sends a `calc-size()` of a length as the `calc()` it is, and reports the
+calculations this does not hold.
+
+`lf_ui_op` ends with `depth_offset` and `depth_length` (1176 and 1180, 1184 bytes in all), a string of the batch's text
+under `LF_UI_EXTRA_DEPTH` (8), zero otherwise: what an inserted or patched node is to depth (CSS Transforms 2), empty for a
+flat box. It is numbers apart by one space: flags (1 `transform-style: preserve-3d` as used, 2 `backface-visibility:
+hidden`, 4 a perspective, 8 a box no element made), with 4 the perspective's length and its origin (points and a fraction
+of the border box's width, then of its height), then 22 numbers for each map its transformation is a product of, when it
+leaves the box's plane: a 4 by 4 map about the border box's corner, row by row, and what each unit of the box's width, then
+of its height, adds to its translation. `drawn_*` of `lf_ui_box` and hit tests go through them: the depth of a box adds up
+through the boxes that keep it, a perspective reaches the boxes of its element's children, the nearest box of a 3D
+rendering context takes the pointer, and one whose back is hidden takes none seen from behind. A document no box of which
+leaves its plane is laid out, drawn and asked as before.
+
+`baseline_flags` takes `LF_UI_BASELINE_SOURCE_FIRST` (8) or `LF_UI_BASELINE_SOURCE_LAST` (16): the line of an
+inline-level box its baseline is read from, whatever its overflow; neither, its display's own.
+
+## Document ABI 52: anchor positioning in layout (no member changes)
+
+`lf_ui_document_set_anchors(document, node, record, length)` (C# `RustUiDocument.SetAnchors`) gives a node its anchor
+record (CSS Anchor Positioning 1): the names it is an anchor by (`anchor-name`, interned by the host as numbers), its
+default anchor (`position-anchor`), its rules (an inset or a size read from an anchor's box: the compiler's
+`AnchorSpec`) and its fallbacks (`position-try-fallbacks` flips). The record format is in `lilyframe_ui.h`; at most 8
+names, 6 rules (one per property) and 16 fallbacks. It is read whole before anything is kept: one cut short, with an
+unknown tag or a value out of range is `LF_UI_MALFORMED_OPERATION`, one past the bounds `LF_UI_INVALID_COUNT`, and the node
+keeps the record it had; a stale identifier is `LF_UI_STALE_ID`. An empty record takes it away; a removed node's record
+goes with it at the commit that removes it. The next batch, even of no operation, lays the document out again.
+
+The layout reads the records where a containing block lays out its absolute boxes (`flex/pass/anchor.rs`): the anchors
+are the boxes laid out in that containing block (CSS Anchor Positioning 1 §2.4: an acceptable anchor is a descendant of
+the box's containing block), found by one walk the first time one of its absolute boxes reads them, sorted by name; of
+two by one name, the last in tree order. An inset is from the containing block's padding box (a grid area's in a grid),
+a size the anchor's border box's, taken as the `width` or `height` property would be; a rule whose anchor is not found
+keeps the style's value (the declaration's fallback). With fallbacks, the box is laid out in its own rules, then in
+each flip of them, until its margin box stays in its inset-modified containing block; with none that fits, in its own.
+Absolute boxes placed earlier in the same containing block are anchors for the later ones (chains in one layout).
+
+The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
+`stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is
+placed by its containing block, an ancestor of every anchor it may read, so a containing block answered from the cache is
+one below which nothing an anchor reads changed (`an_anchored_box_follows_its_anchor_through_the_layout_cache`).
+
+A pass with writing modes (a node `vertical-*` or right to left) leaves the anchored boxes' insets to the style, as a page
+without records does: there the host's own resolution after layout stands. A document without records reads none: one
+test per absolute box. Document ABIs 1 to 51 are refused.
