@@ -1,0 +1,20 @@
+moved: 1 2 function ran++
+contents appended whole: 1 2 function ran++
+cloned then appended: 1 2 function ran++
+imported: 1 2 function ran++
+adopted by adoptNode: 1 2 function ran++
+adopted, never connected: 1 2 function ran++
+moved, attribute set again: 5 10 function ran += 5
+a clone of one moved: 1 2 function ran++
+set while inert, then moved: 1 2 function ran++
+set in the page, moved in: 0 0 object ran++
+and out: 0 0 object ran++
+listener, moved in: 1 2 object 
+listener, out: 1 2 object 
+property set while inert: 1 2 function 
+property, out: 1 2 function 
+DOMParser, moved: 1 2 function ran++
+DOMParser, imported: 1 2 function ran++
+createHTMLDocument, moved: 1 2 function ran++
+template in markup, moved: 1 2 function ran++
+template in markup, cloned: 1 2 function ran++

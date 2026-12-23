@@ -29,6 +29,8 @@ struct HostLog {
     fetched: Vec<String>,
     /// Operations of the bridge's own that reached the host (there must be none).
     leaked: Vec<String>,
+    /// Every operation but the console's, with what it was given.
+    said: Vec<(String, String)>,
     /// What the host was given to show in canvases ('canvas': host id, width, height, RGBA in base64).
     canvases: Vec<String>,
 }
@@ -40,6 +42,9 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
     let mut log = log.lock().unwrap();
     if op.starts_with("net.") || op.starts_with("lily.") {
         log.leaked.push(op.clone());
+    }
+    if op != "console" {
+        log.said.push((op.clone(), arg.clone()));
     }
     let answer = match op.as_str() {
         "console" => {
@@ -589,6 +594,95 @@ const IMAGE_RGBA: [[u8; 4]; 4] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255
 
 fn allow(server: &Server) -> String {
     format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}"]}}}}"#, server.port)
+}
+
+/// A server that keeps the paths it is asked for, and answers each with a picture (404 without `there`), one with `slow`
+/// in its address after 300 ms.
+fn pictures(there: bool) -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let seen = seen.clone();
+            thread::spawn(move || {
+                let Some(request) = read_request(&mut stream) else { return };
+                if request.path.contains("slow") {
+                    thread::sleep(Duration::from_millis(300));
+                }
+                seen.lock().unwrap().push(request.path);
+                let kind = [("Content-Type", "image/png".into()), ("Cache-Control", "no-store".into())];
+                let picture = crate::image::png::encode(&IMAGE_RGBA.concat(), 2, 2);
+                _ = if there { respond(&mut stream, "200 OK", &kind, &picture) } else { respond(&mut stream, "404 Not Found", &[], b"") };
+            });
+        }
+    });
+    (port, asked)
+}
+
+/// Markup in a document without a window asks for nothing and runs nothing: a template's contents, whatever put it there,
+/// DOMParser's documents and createHTMLDocument's. A page that cleans markup reads it there first. (Chromium 152 asks for
+/// the page's own image alone, of the same script: 2026-12-23, a server on this machine counting the requests.)
+#[test]
+fn security_inert_markup_asks_for_nothing_and_runs_nothing() {
+    let (port, asked) = pictures(false);
+    let origin = format!("http://127.0.0.1:{port}");
+    // Files of the page's own origin, which its host is asked for, and of another's, which the bridge asks itself.
+    let own_page = Page::web(&format!("{origin}/"));
+    let other_page = Page::new(Some(&format!(r#"{{"net":{{"allow":["{origin}"]}}}}"#)), "file:///site/index.html");
+    for (p, base) in [(own_page, ""), (other_page, &*origin)] {
+        p.eval(&format!("globalThis.base = '{base}';"));
+        p.eval(include_str!("inert_markup.js"));
+        p.wait("fired.includes('page')", 15);
+        p.run("await new Promise((r) => setTimeout(r, 300)); return 0;");
+        p.call("__lily_mutations", "");
+        let own = |text: &str| text.contains("/page/img.png");
+        let files = |text: &str| [".png", ".html", ".css", ".js", ".mp"].iter().any(|kind| text.contains(kind));
+        let host: Vec<String> = p.log.lock().unwrap().said.iter().filter(|(_, arg)| files(arg)).map(|(op, arg)| format!("{op} {arg:.200}")).collect();
+        let server: Vec<String> = asked.lock().unwrap().drain(..).collect();
+        assert!(host.iter().chain(&server).all(|said| own(said)), "the host: {host:#?}, the server: {server:?}");
+        // (The page's own image is seen asked for: the others would be.)
+        assert!(host.iter().any(|said| said.starts_with("fetch")) && server.is_empty() == base.is_empty(), "{host:?} {server:?}");
+        assert_eq!(p.eval("JSON.stringify(fired)"), r#"["page"]"#);
+    }
+}
+
+/// The pictures of a style and of an svg `image` are asked for as they come out of a template: moved, cloned, imported.
+#[test]
+fn the_pictures_of_styles_and_svgs_are_asked_for_as_they_leave_a_template() {
+    let (port, asked) = pictures(true);
+    let p = Page::new(Some(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{port}"]}}}}"#)), "file:///site/index.html");
+    let asked_now = || {
+        p.run("await new Promise((r) => setTimeout(r, 300)); return 0;");
+        let mut paths: Vec<String> = asked.lock().unwrap().drain(..).collect();
+        paths.sort();
+        paths
+    };
+    let make = "(name) => { const t = document.createElement('template'), at = 'http://127.0.0.1:PORT/' + name;
+        t.innerHTML = `<div style=\"background-image: url(${at}-style.png)\"><svg><image href=\"${at}-svg.png\"/></svg></div>`; return t.content; }";
+    p.eval(&format!("globalThis.make = {}; globalThis.made = ['moved', 'cloned', 'imported'].map(make); 0", make.replace("PORT", &port.to_string())));
+    assert_eq!(asked_now(), Vec::<String>::new());
+    p.eval("document.body.append(made[0]); document.body.append(made[1].cloneNode(true)); document.body.append(document.importNode(made[2], true)); 0");
+    assert_eq!(asked_now(), ["/cloned-style.png", "/cloned-svg.png", "/imported-style.png", "/imported-svg.png", "/moved-style.png", "/moved-svg.png"]);
+}
+
+/// What nodes going between the page and a template ask for, and their events: an image is let go of as it goes in and
+/// asked for again as it comes out. (The frame's and the sheet's are the host's: not here.)
+#[test]
+fn security_an_image_put_in_a_template_is_let_go_of_and_asked_for_again_out_of_it() {
+    let (port, asked) = pictures(true);
+    let p = Page::new(Some(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{port}"]}}}}"#)), "file:///site/index.html");
+    let run = include_str!("moved_nodes.js").trim_end();
+    let said = p.run(&format!("return (await {run}('http://127.0.0.1:{port}')).split('\\n').filter((l) => !/^(frame|sheet) /.test(l));"));
+    let chromium: Vec<String> = include_str!("moved_nodes.txt").lines().filter(|l| !l.starts_with("frame ") && !l.starts_with("sheet ")).map(crate::json::quote).collect();
+    assert_eq!(said, format!("[{}]", chromium.join(",")));
+    // (Each once: the bridge keeps the pictures it had by their address. Chromium, told `no-store`, asks again for the
+    // two that had been asked for before they went in.)
+    let mut asked = asked.lock().unwrap().clone();
+    asked.sort();
+    let names = ["adopted", "cloned", "copied", "documentParsed", "imported", "loaded", "loading", "parsed", "set", "srcset"];
+    assert_eq!(asked, names.map(|name| format!("/{name}.png{}", if name == "loading" { "?slow" } else { "" })));
 }
 
 /// What `/cors` was asked, by the server's port: `<method> <origin> <method asked> <headers asked> <cookie>`.

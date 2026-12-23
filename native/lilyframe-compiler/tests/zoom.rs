@@ -109,13 +109,18 @@ fn a_shape_s_lengths_are_zoomed_once() {
         ".p { font-size: 10px; shape-outside: circle(25px at 5em 10%); shape-margin: 3px; clip-path: inset(1px 2em 3% 4px) }\
          div div { float: left; zoom: 2; width: 10px; height: 10px } #b { shape-outside: inherit; shape-margin: inherit; clip-path: inherit }\
          #c { shape-outside: circle(50px at 10em 10%); shape-margin: 6px; clip-path: inset(2px 4em 3% 8px); zoom: 1; width: 20px; height: 20px }",
-        "<div class=p><div id=a class=p></div><div id=b></div><div id=c></div></div>",
+        "<div id=p class=p><div id=a class=p></div><div id=b></div><div id=c></div><div id=d class=p style='zoom: 1'></div></div>",
     );
     let shape = |name: &str| (node(&p, name).shape.clone(), node(&p, name).clip_path.clone());
     let zoomed = shape("a");
     assert!(zoomed.0.is_some() && zoomed.1.is_some());
-    assert_eq!(zoomed, shape("b"));
     assert_eq!(zoomed, shape("c"));
+    // Inherited, they are the parent's own pixels (Chromium 152, probed: 100 wide, its parent's `inset(0 40px 0 0)`
+    // leaves 60 of it).
+    let copied = node(&p, "p");
+    assert_eq!(node(&p, "b").clip_path, copied.clip_path);
+    assert_eq!(shape("b").0, shape("d").0);
+    assert_ne!(zoomed, shape("b"));
 }
 
 #[test]

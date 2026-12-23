@@ -165,6 +165,14 @@ pub const HELD: u16 = 1 << 11;
 /// The node's subtree is out of every document and the script side holds its wrappers weakly (`reclaim` reported it,
 /// `held_report`): any change of its tree makes them strong again first (`promoted`).
 pub const WEAK: u16 = 1 << 12;
+
+/// What a subtree has that script sees to when it comes from another document (01-core.js names the same): an img; a
+/// style naming an address, or an svg `image`; an element with a shadow tree; a node script has a wrapper of.
+pub const BRINGS_IMG: u32 = 1;
+pub const BRINGS_PICTURE: u32 = 2;
+pub const BRINGS_SHADOW: u32 = 4;
+pub const BRINGS_WRAPPER: u32 = 8;
+pub const BRINGS_MEDIA: u32 = 16;
 /// How long a node `Dom::reclaim` freed stays out of use before its id is given to another node: a task the page queued
 /// with a node's raw id finds it free (refused by `ffi::valid`), not another node in its place.
 pub const QUARANTINE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -290,6 +298,10 @@ pub struct Dom {
     free_attrs: Vec<u32>,
     pub templates: HashMap<Id, Id>,
     pub shadows: HashMap<Id, Id>,
+    /// The document that the contents of a document's templates belong to, by it.
+    pub inert: HashMap<Id, Id>,
+    /// The other way: by an inert document, the one it is of (NONE once that one is freed).
+    pub inert_of: HashMap<Id, Id>,
     /// The constructed style sheets each shadow root, or the main document, adopted, in order, by their numbers.
     adopted: HashMap<Id, Vec<u32>>,
     /// Those sheets' texts, and whether the host was sent each as it is now.
@@ -398,6 +410,8 @@ impl Dom {
             detached_cap: DETACHED_CAP,
             quarantine: std::collections::VecDeque::new(),
             outer: HashMap::new(),
+            inert: HashMap::new(),
+            inert_of: HashMap::new(),
             weak_wrappers: false,
             held_report: Vec::new(),
             promoted: Vec::new(),
@@ -443,6 +457,25 @@ impl Dom {
         id
     }
 
+    /// The document that the contents of `document`'s templates belong to (HTML's "appropriate template contents owner
+    /// document"): one without a window, so what is in it asks for nothing and runs nothing until it is adopted. Made
+    /// with its first template, kept as long as it; its own templates' contents are of it too.
+    fn inert_document(&mut self, document: Id) -> Id {
+        if self.inert_of.contains_key(&document) {
+            return document;
+        }
+        if let Some(&inert) = self.inert.get(&document) {
+            return inert;
+        }
+        let inert = self.create_document();
+        if self.html_documents.contains(&document) {
+            self.html_documents.insert(inert);
+        }
+        self.inert.insert(document, inert);
+        self.inert_of.insert(inert, document);
+        inert
+    }
+
     pub fn create_element(&mut self, owner: Id, ns: u8, prefix: &str, local: &str) -> Id {
         let (name, prefix) = (self.atoms.intern(local), self.atoms.intern(prefix));
         let data = if let Some(i) = self.free_attrs.pop() {
@@ -456,7 +489,8 @@ impl Dom {
         let id = self.alloc(Node { kind: ELEMENT, ns, name, prefix, data, owner, flags, ..Node::default() });
         if flags & TEMPLATE != 0 {
             // Its contents belong to a document of their own (the template contents owner document), as in a browser.
-            let fragment = self.alloc(Node { kind: FRAGMENT, owner, ..Node::default() });
+            let inert = self.inert_document(owner);
+            let fragment = self.alloc(Node { kind: FRAGMENT, owner: inert, ..Node::default() });
             self.templates.insert(id, fragment);
             self.outer.insert(fragment, id);
         }
@@ -1295,6 +1329,11 @@ impl Dom {
             self.quirks.remove(&id);
             self.html_documents.remove(&id);
             self.ids.remove(&id);
+            self.inert_of.remove(&id);
+            if let Some(inert) = self.inert.remove(&id) {
+                self.inert_of.insert(inert, NONE);
+                self.note_detached(inert);
+            }
         }
         self.host_ids.remove(id);
         if self.pending_raw == Some(id) {
@@ -1308,16 +1347,62 @@ impl Dom {
         self.nodes.len() - 1 - self.free.len() - self.quarantine.len()
     }
 
-    /// Gives `node` and its subtree to `document` (`adoptNode`'s tree part).
-    pub fn adopt(&mut self, node: Id, document: Id) {
+    /// Gives `node` and its subtree to `document` (`adoptNode`'s tree part), the contents of the templates in it to the
+    /// document of `document`'s. From a stack: templates are nested as deep as a page likes. What the subtree has for
+    /// script to see to (`brings`), so that the rows a page clones from a template by the thousand cost it no look at
+    /// each of their nodes.
+    pub fn adopt(&mut self, node: Id, document: Id) -> u32 {
         if self.nodes[node as usize].owner == document {
-            return;
+            return 0;
         }
-        self.nodes[node as usize].owner = document;
-        let under: Vec<Id> = self.descendants(node).collect();
-        for d in under {
-            self.nodes[d as usize].owner = document;
+        let brings = self.brings(node);
+        let mut tops = vec![(node, document)];
+        while let Some((top, document)) = tops.pop() {
+            if self.nodes[top as usize].owner == document {
+                continue;
+            }
+            let subtree: Vec<Id> = std::iter::once(top).chain(self.descendants(top)).collect();
+            for id in subtree {
+                self.nodes[id as usize].owner = document;
+                if self.nodes[id as usize].flags & TEMPLATE != 0
+                    && let Some(&contents) = self.templates.get(&id)
+                {
+                    let inert = self.inert_document(document);
+                    tops.push((contents, inert));
+                }
+            }
         }
+        brings
+    }
+
+    /// What script has to see to when `top`'s subtree (not the contents of its templates) comes from another document:
+    /// `BRINGS_IMG` and those after it.
+    pub fn brings(&self, top: Id) -> u32 {
+        let (img, image) = (self.atoms.find("img"), self.atoms.find("image"));
+        let (video, audio) = (self.atoms.find("video"), self.atoms.find("audio"));
+        let mut brings = 0;
+        for id in std::iter::once(top).chain(self.descendants(top)) {
+            let node = &self.nodes[id as usize];
+            if node.flags & HELD != 0 {
+                brings |= BRINGS_WRAPPER;
+            }
+            if node.kind != ELEMENT {
+                continue;
+            }
+            if node.ns == NS_HTML && Some(node.name) == img {
+                brings |= BRINGS_IMG;
+            }
+            if node.ns == NS_HTML && (Some(node.name) == video || Some(node.name) == audio) {
+                brings |= BRINGS_MEDIA;
+            }
+            if (node.ns == NS_SVG && Some(node.name) == image) || self.get_attr_ns(id, NS_NONE, "style").is_some_and(|style| style.contains("url(")) {
+                brings |= BRINGS_PICTURE;
+            }
+            if !self.shadows.is_empty() && self.shadows.contains_key(&id) {
+                brings |= BRINGS_SHADOW;
+            }
+        }
+        brings
     }
 
     pub fn set_data(&mut self, id: Id, text: &str) {
@@ -1401,7 +1486,8 @@ impl Dom {
         let mut items: Vec<(Id, Id, Id)> = Vec::new();
         if kind == ELEMENT {
             if let (Some(&from), Some(&to)) = (self.templates.get(&source), self.templates.get(&copy)) {
-                items.extend(self.children(from).map(|k| (k, to, owner)));
+                let inert = self.nodes[to as usize].owner;
+                items.extend(self.children(from).map(|k| (k, to, inert)));
             }
         }
         let doc = if kind == DOCUMENT { copy } else { owner };

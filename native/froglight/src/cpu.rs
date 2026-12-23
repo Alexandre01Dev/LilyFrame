@@ -2352,11 +2352,11 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         // (Animating: no present paces this renderer, as a swap chain's paces the GPU ones, and it went round again at
         // once: about 240 frames a second laid out while Scalpel v3 sat still, 13 of 14 thousand for `animating`, 700 of
         // them drawn, 14 s of CPU in 56 against 3 on Direct3D 11. A frame that animates takes a display refresh at least,
-        // main.rs's UNCHANGED_FRAME_PACE, waiting for input or what is due meanwhile.)
+        // main.rs's FRAME_STEP, waiting for input or what is due meanwhile.)
         if view.animating() && capture.is_none() {
             let now = Instant::now();
             let wake = [view.wake_at(), script_wake, step_wake, inspector.wake_at()].into_iter().flatten().min();
-            let until = crate::UNCHANGED_FRAME_PACE.saturating_sub(now.duration_since(frame_started));
+            let until = crate::FRAME_STEP.saturating_sub(now.duration_since(frame_started));
             let until = wake.map_or(until, |t| until.min(t.saturating_duration_since(now)));
             if until >= Duration::from_millis(1) {
                 sys::wait_for_input(until.as_millis() as u32);

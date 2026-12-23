@@ -4929,6 +4929,33 @@ fn lines_come_up_to_the_shape_of_a_float() {
     assert_eq!(alone(&["aaaabbbbccc"], true), [(60.0 * (1.0 - 44.0 / 54.0), 45.0)]);
 }
 
+/// Beside a float wider than its container, the lines reach the end of its margin box above and below its shape too, not
+/// only beside it (Chromium 152, probed; WPT css-viewport `zoom/shape-outside-circle`).
+#[test]
+fn lines_above_the_shape_of_a_wide_float_have_the_room_of_those_beside_it() {
+    use crate::flex::{Float, Position};
+    use crate::retained::{Strut, grid_part};
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(100.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut float = sized(130.0, 60.0);
+    float.layout.display = Display::Block;
+    float.layout.float = Float::Left;
+    // (From 20 to 36 of its height, 10 wide.)
+    float.grid = grid_text(&mut text, &[(grid_part::SHAPE, "m 0 0 p 0 0 20 0 10 0 20 0 10 0 36 0 0 0 36 0")]);
+    let mut operations = vec![insert(None, block), insert(Some(0), float)];
+    for word in ["aaaa ", "bbbb ", "cccc ", "dddd ", "eeee"] {
+        operations.push(insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, word))));
+    }
+    let ids = apply(&mut document, &operations, &text);
+    let places: Vec<(f64, f64)> = rects_of(&document, &ids)[2..].iter().map(|rect| (rect.0, rect.1)).collect();
+    assert_eq!(places, [(0.0, 1.0), (36.0, 1.0), (72.0, 1.0), (10.0, 19.0), (46.0, 19.0)]);
+}
+
 /// `text-box-trim` and `text-box-edge` (CSS Inline 3 §5): lines of 18, their text from 1 to 17 with its baseline at 13. A
 /// block's first line starts, and its last ends, at the edge its own block says; through its first and last children, but
 /// not past a border; what comes after it follows, and its glyphs are where its lines are.
@@ -10632,6 +10659,36 @@ fn sticky_boxes_lay_out_as_edge_does() {
     pushed.layout.margin.left = Length::Auto;
     let mut percent_bottom = sticky(None, None, None, None);
     percent_bottom.layout.inset.bottom = Length::Percent(10.0);
+    let part = |display: Display, height: Option<f64>, bottom: Option<f64>| {
+        let mut style = block_of(None, height);
+        style.layout.display = display;
+        if bottom.is_some() {
+            style.layout.position = Position::Sticky;
+            style.layout.inset.bottom = length(bottom);
+        }
+        style
+    };
+    // A scroller holding 20 px, a table of two groups of one row of one cell (50 by 50 each), then 300 px; the second
+    // group's row and cell are `row` and `cell` where given.
+    let table_rows = |row: Option<Style>, cell: Option<Style>| {
+        let sized_cell = |mut style: Style| {
+            style.layout.width = Length::Points(50.0);
+            style.layout.height = Length::Points(50.0);
+            style
+        };
+        vec![
+            (None, scroller(200.0, 100.0)),
+            (c, block_of(None, Some(20.0))),
+            (c, part(Display::Table, None, None)),
+            (Some(2), part(Display::TableRowGroup, None, None)),
+            (Some(3), part(Display::TableRow, None, None)),
+            (Some(4), sized_cell(part(Display::TableCell, None, None))),
+            (Some(2), part(Display::TableRowGroup, None, None)),
+            (Some(6), row.unwrap_or_else(|| part(Display::TableRow, None, None))),
+            (Some(7), sized_cell(cell.unwrap_or_else(|| part(Display::TableCell, None, None)))),
+            (c, block_of(None, Some(300.0))),
+        ]
+    };
     type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
     let cases: Vec<Case> = vec![
         (
@@ -10743,6 +10800,40 @@ fn sticky_boxes_lay_out_as_edge_does() {
             ],
             vec![[0.0, 0.0, 1000.0, 300.0], [0.0, 40.0, 1000.0, 10.0]],
         ),
+        // A row or a cell stays in its table's content box, not in its group's or its row's (Chromium 152, probed; WPT
+        // css-position `sticky/position-sticky-table-td-bottom`): both come up past the group before theirs.
+        (
+            "bottom on a cell of a table's second group",
+            table_rows(None, Some(part(Display::TableCell, None, Some(60.0)))),
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 185.0, 20.0],
+                [0.0, 20.0, 50.0, 100.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 70.0, 50.0, 50.0],
+                [0.0, 70.0, 50.0, 50.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 120.0, 185.0, 300.0],
+            ],
+        ),
+        (
+            "bottom on a row of a table's second group",
+            table_rows(Some(part(Display::TableRow, None, Some(20.0))), None),
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 185.0, 20.0],
+                [0.0, 20.0, 50.0, 100.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 70.0, 50.0, 50.0],
+                [0.0, 30.0, 50.0, 50.0],
+                [0.0, 30.0, 50.0, 50.0],
+                [0.0, 120.0, 185.0, 300.0],
+            ],
+        ),
         (
             "a margin on the sticky box",
             vec![
@@ -10819,6 +10910,108 @@ fn an_inline_box_split_by_a_block_is_bounded_by_its_pieces() {
     }
 }
 
+/// A positioned inline box is the containing block of an absolute box deeper in a block it holds, not only of its own
+/// child (Chromium 152, probed; WPT css-position `position-absolute-dynamic-relayout-005`): as wide as the lines from a
+/// block's line, no wider than what comes before a block without height.
+#[test]
+fn an_inline_box_holds_the_absolute_boxes_in_its_blocks() {
+    use crate::flex::{EdgeLengths, Position};
+    use crate::retained::Strut;
+    // (text before the block, its height) -> the `inset: 0` box in it.
+    for (before, height, expected) in [
+        (None, 20.0, (0.0, 0.0, 300.0, 20.0)),
+        (None, 0.0, (0.0, 0.0, 0.0, 0.0)),
+        (Some("cd"), 20.0, (16.0, 1.0, 284.0, 37.0)),
+        (Some("cd"), 0.0, (16.0, 1.0, 16.0, 16.0)),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut container = sized(300.0, 100.0);
+        container.layout.display = Display::Block;
+        container.layout.position = Position::Relative;
+        container.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.position = Position::Relative;
+        span.strut = Some(Strut { font, style: SET });
+        let mut block = sized(0.0, height);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = Length::Auto;
+        let mut absolute = Style::default();
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        let zero = Length::Points(0.0);
+        absolute.layout.inset = EdgeLengths { left: zero, top: zero, right: zero, bottom: zero };
+        let mut operations = vec![insert(None, container)];
+        if before.is_some() {
+            operations.push(insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))));
+        }
+        let inline = operations.len();
+        operations.push(insert(Some(0), span));
+        if let Some(before) = before {
+            operations.push(insert(Some(inline), inline_level(text_leaf(Style::default(), font, &mut text, before))));
+        }
+        let held = operations.len();
+        operations.push(insert(Some(inline), block));
+        operations.push(insert(Some(held), absolute));
+        let ids = apply(&mut document, &operations, &text);
+        assert_eq!(rects_of(&document, &ids)[held + 1], expected, "before: {before:?}, {height} high");
+    }
+}
+
+/// Margins collapse through an empty block in an inline box, as through one among its container's children (Chromium
+/// 152, probed; WPT css-position `position-absolute-dynamic-relayout-006`): between a block's bottom margin and the
+/// next one's top margin, 16 each, the empty one's own margins only count where they are larger; and through a box
+/// that holds nothing else.
+#[test]
+fn margins_collapse_through_an_empty_block_in_an_inline_box() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    // (its margins, whether a block is around the inline box) -> where the empty block and the next one are.
+    for (margin, wrapped, expected) in [
+        (0.0, false, (36.0, 36.0)),
+        (0.0, true, (36.0, 36.0)),
+        (30.0, false, (50.0, 50.0)),
+        (30.0, true, (50.0, 50.0)),
+    ] {
+        let (mut document, font) = document();
+        let block = |height: Length, top: f64, bottom: f64| {
+            let mut style = sized(0.0, 0.0);
+            style.layout.display = Display::Block;
+            style.layout.position = Position::Static;
+            style.layout.width = Length::Auto;
+            style.layout.height = height;
+            style.layout.margin.top = Length::Points(top);
+            style.layout.margin.bottom = Length::Points(bottom);
+            style
+        };
+        let mut container = sized(300.0, 200.0);
+        container.layout.display = Display::FlowRoot;
+        container.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.strut = Some(Strut { font, style: SET });
+        let mut operations = vec![insert(None, container), insert(Some(0), block(Length::Points(20.0), 0.0, 16.0))];
+        let mut around = 0;
+        if wrapped {
+            around = operations.len();
+            let mut wrapper = block(Length::Auto, 0.0, 0.0);
+            wrapper.strut = Some(Strut { font, style: SET });
+            operations.push(insert(Some(0), wrapper));
+        }
+        let inline = operations.len();
+        operations.push(insert(Some(around), span));
+        operations.push(insert(Some(inline), block(Length::Auto, margin, margin)));
+        operations.push(insert(Some(0), block(Length::Points(20.0), 16.0, 0.0)));
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[inline + 1].1, rects[inline + 2].1), expected, "margins of {margin}, wrapped: {wrapped}");
+    }
+}
+
 /// The containing block a positioned inline box split by a block is: from its first fragment's start padding edge to
 /// its last one's end padding edge, the block's line being a fragment as wide as the lines and as tall as the block
 /// (Chromium 152, probed; WPT css-position `position-absolute-in-inline-003`): after "ab", the box's `inset: 0` child
@@ -10860,6 +11053,56 @@ fn an_inline_box_split_by_a_block_holds_its_absolute_boxes() {
         operations.push(insert(Some(2), absolute));
         let ids = apply(&mut document, &operations, &text);
         assert_eq!(rects_of(&document, &ids)[operations.len() - 1], expected, "after: {after:?}");
+    }
+}
+
+/// A positioned inline box against its lines' direction holds its absolute boxes too, from border edge to border edge
+/// (Chromium 152, probed; WPT css-position `static-position/htb-rtl-ltr`): in right-to-left lines 300 wide, "ab" then a
+/// left-to-right box of 2 and 5 of borders around "cd", the absolute box and "ef", which is 39 wide, at the right.
+#[test]
+fn an_inline_box_against_its_lines_holds_its_absolute_boxes() {
+    use crate::flex::{Direction, EdgeLengths, Position};
+    use crate::retained::Strut;
+    let zero = Length::Points(0.0);
+    let filled = EdgeLengths { left: zero, top: zero, right: zero, bottom: zero };
+    for (inset, size, expected) in [
+        (filled, Length::Auto, (261.0, 1.0, 39.0, 16.0)),
+        (EdgeLengths { right: zero, ..EdgeLengths::AUTO }, Length::Points(7.0), (293.0, 0.0, 7.0, 7.0)),
+        // Its static position: after "cd".
+        (EdgeLengths::AUTO, Length::Points(7.0), (279.0, 0.0, 7.0, 7.0)),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut container = sized(300.0, 0.0);
+        container.layout.display = Display::Block;
+        container.layout.height = Length::Auto;
+        container.layout.position = Position::Relative;
+        container.layout.text_direction = Direction::Rtl;
+        container.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.position = Position::Relative;
+        span.layout.border = Edges { left: 2.0, right: 5.0, ..Edges::default() };
+        span.strut = Some(Strut { font, style: SET });
+        let mut absolute = Style::default();
+        absolute.layout.display = Display::Block;
+        absolute.layout.inline = true;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inset = inset;
+        absolute.layout.width = size;
+        absolute.layout.height = size;
+        let mut leaf = |string: &str| inline_level(text_leaf(Style::default(), font, &mut text, string));
+        let operations = [
+            insert(None, container),
+            insert(Some(0), leaf("ab")),
+            insert(Some(0), span),
+            insert(Some(2), leaf("cd")),
+            insert(Some(2), absolute),
+            insert(Some(2), leaf("ef")),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        assert_eq!(rects_of(&document, &ids)[4], expected, "{inset:?}");
     }
 }
 
@@ -24369,5 +24612,29 @@ fn an_empty_editing_host_is_a_line_high() {
         assert_eq!(height(display, bit, None, Some(Position::Absolute)), 21.0, "{display:?}");
         assert_eq!(height(display, bit, None, Some(Position::Static)), 8.0, "{display:?}");
         assert_eq!(height(display, 0, None, None), 3.0, "{display:?}");
+    }
+}
+
+/// A size-contained grid is as wide and as high as its explicit tracks and their gaps, whatever it holds (Edge 159, WPT
+/// css-contain `contain-size-grid-002` to `-006`).
+#[test]
+fn a_contained_grid_is_as_large_as_its_tracks() {
+    use crate::flex::contain;
+    use crate::retained::grid_part;
+    for (columns, rows, expected) in [("auto 80px", "40px 40px", (100.0, 100.0)), ("auto", "auto", (0.0, 0.0)), ("1fr 30px", "minmax(10%, 25px)", (50.0, 25.0))] {
+        let mut text = String::new();
+        let mut row = sized(400.0, 300.0);
+        row.layout.align_items = Align::FlexStart;
+        let parts = [(grid_part::TEMPLATE_COLUMNS, columns), (grid_part::TEMPLATE_ROWS, rows)];
+        let mut grid = grid_container(&mut text, 0.0, (20.0, 20.0), &parts);
+        grid.layout.width = Length::Auto;
+        grid.layout.contain = contain::INLINE_SIZE | contain::BLOCK_SIZE;
+        let auto = (flex::GridLine::Auto, flex::GridLine::Auto);
+        let mut item = grid_item(150.0, auto, auto);
+        item.layout.width = Length::Points(150.0);
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &[insert(None, row), insert(Some(0), grid), insert(Some(1), item)], &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), expected, "{columns} / {rows}");
     }
 }

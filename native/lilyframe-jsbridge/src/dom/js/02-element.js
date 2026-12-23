@@ -619,9 +619,11 @@
   // that may run scripts.
   let isFrameDocument = (_doc) => false;
   const noScripting = (doc) => (!scriptless(doc) && (doc === N.main() || isFrameDocument(doc)) ? 0 : 1);
+  // The document of what is parsed in a context: for a template its contents', which has no window.
+  const markupOwner = (context) => N.owner(N.templateContent(context) || context) || currentDocumentId();
   // The HTML fragment parsing algorithm (native), its scripts marked already started so they do not run.
   function parseHtmlFragment(context, html) {
-    const owner = N.owner(context) || currentDocumentId();
+    const owner = markupOwner(context);
     const fragment = N.parseFragment(context, owner, html, noScripting(owner));
     for (const s of N.elements(fragment, 1, 'script')) alreadyStarted.add(s);
     for (const img of N.elements(fragment, 1, 'img')) updateImageData(img);

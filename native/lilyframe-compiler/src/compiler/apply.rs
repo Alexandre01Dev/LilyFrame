@@ -303,7 +303,13 @@ impl Compilation {
         }
         let r = c.zoom as f64 / parent.zoom as f64;
         c.rezoom_inherited(r);
-        Some(parent.rezoomed(r))
+        // (Not a shape's: Chromium 152 copies `shape-outside`, `shape-margin` and `clip-path` as they are, probed; WPT
+        // css-viewport `zoom/shape-outside-inset`.)
+        let mut copied = parent.rezoomed(r);
+        copied.shape_outside.clone_from(&parent.shape_outside);
+        copied.shape_margin = parent.shape_margin;
+        copied.clip_path.clone_from(&parent.clip_path);
+        Some(copied)
     }
 
     /// A font shorthand's longhands with its var() substituted from the element's custom properties; invalid at
@@ -1126,8 +1132,8 @@ impl Compilation {
                 let (safe, value) = overflow_position(value);
                 c.safe = if safe { c.safe | SAFE_JUSTIFY } else { c.safe & !SAFE_JUSTIFY };
                 let r = match value {
-                    "flex-start" | "start" | "normal" | "left" | "stretch" => Some(UiJustifyContent::FlexStart),
-                    "flex-end" | "end" | "right" => Some(UiJustifyContent::FlexEnd),
+                    "flex-start" | "flow-start" | "start" | "normal" | "left" | "stretch" => Some(UiJustifyContent::FlexStart),
+                    "flex-end" | "flow-end" | "end" | "right" => Some(UiJustifyContent::FlexEnd),
                     "center" => Some(UiJustifyContent::Center),
                     "space-between" => Some(UiJustifyContent::SpaceBetween),
                     "space-around" => Some(UiJustifyContent::SpaceAround),
@@ -1163,8 +1169,8 @@ impl Compilation {
                 let (safe, value) = overflow_position(value);
                 c.safe = if safe { c.safe | SAFE_CONTENT } else { c.safe & !SAFE_CONTENT };
                 let r = match value {
-                    "flex-start" | "start" => Some(UiAlignContent::FlexStart),
-                    "flex-end" | "end" => Some(UiAlignContent::FlexEnd),
+                    "flex-start" | "flow-start" | "start" => Some(UiAlignContent::FlexStart),
+                    "flex-end" | "flow-end" | "end" => Some(UiAlignContent::FlexEnd),
                     "center" => Some(UiAlignContent::Center),
                     "stretch" | "normal" => Some(UiAlignContent::Stretch),
                     "space-between" => Some(UiAlignContent::SpaceBetween),
