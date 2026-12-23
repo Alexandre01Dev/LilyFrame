@@ -2095,7 +2095,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// The padding box of the inline box at entry `at` as a containing block, from the run's corner: from its first
     /// fragment's start padding edge to its last one's end padding edge. None when it is on no line (an empty box
     /// among collapsed white space: the absolute box stays at its static position, Edge 158, WPT css-position
-    /// `nested-inline-abspos-child`, css-inline `empty-span-scroll`), or of the direction the lines are not of.
+    /// `nested-inline-abspos-child`, css-inline `empty-span-scroll`). One of the direction the lines are not of goes from
+    /// and to the same fragments' border edges (Chromium 152, probed: a left-to-right box with 2 and 5 of borders among
+    /// right-to-left lines, and the reverse; WPT css-position `static-position/htb-rtl-ltr`).
     ///
     /// A box a block splits has a fragment on the block's line too, as wide as the lines (`inner_width`) and as tall as
     /// the block (Chromium 152, probed; WPT css-position `position-absolute-in-inline-003`): its first fragment is on
@@ -2105,11 +2107,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let outer = self.ws.inline_entries[at];
         let extent = self.ws.inline_extents[at];
         let along = (self.own_style(outer.node).text_direction == crate::flex::Direction::Rtl) == self.frame.rtl;
-        if extent.open.is_nan() || !along {
+        if extent.open.is_nan() {
             return None;
         }
         let (ascent, descent) = outer.area;
-        let border = self.style(outer.node).border;
+        let border = if along { self.style(outer.node).border } else { Edges::default() };
         if outer.split {
             // Its block on a line, if one is there.
             let block_on = |line: u32| {

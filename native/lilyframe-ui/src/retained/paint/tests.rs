@@ -10891,6 +10891,56 @@ fn an_inline_box_split_by_a_block_holds_its_absolute_boxes() {
     }
 }
 
+/// A positioned inline box against its lines' direction holds its absolute boxes too, from border edge to border edge
+/// (Chromium 152, probed; WPT css-position `static-position/htb-rtl-ltr`): in right-to-left lines 300 wide, "ab" then a
+/// left-to-right box of 2 and 5 of borders around "cd", the absolute box and "ef", which is 39 wide, at the right.
+#[test]
+fn an_inline_box_against_its_lines_holds_its_absolute_boxes() {
+    use crate::flex::{Direction, EdgeLengths, Position};
+    use crate::retained::Strut;
+    let zero = Length::Points(0.0);
+    let filled = EdgeLengths { left: zero, top: zero, right: zero, bottom: zero };
+    for (inset, size, expected) in [
+        (filled, Length::Auto, (261.0, 1.0, 39.0, 16.0)),
+        (EdgeLengths { right: zero, ..EdgeLengths::AUTO }, Length::Points(7.0), (293.0, 0.0, 7.0, 7.0)),
+        // Its static position: after "cd".
+        (EdgeLengths::AUTO, Length::Points(7.0), (279.0, 0.0, 7.0, 7.0)),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut container = sized(300.0, 0.0);
+        container.layout.display = Display::Block;
+        container.layout.height = Length::Auto;
+        container.layout.position = Position::Relative;
+        container.layout.text_direction = Direction::Rtl;
+        container.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.position = Position::Relative;
+        span.layout.border = Edges { left: 2.0, right: 5.0, ..Edges::default() };
+        span.strut = Some(Strut { font, style: SET });
+        let mut absolute = Style::default();
+        absolute.layout.display = Display::Block;
+        absolute.layout.inline = true;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inset = inset;
+        absolute.layout.width = size;
+        absolute.layout.height = size;
+        let mut leaf = |string: &str| inline_level(text_leaf(Style::default(), font, &mut text, string));
+        let operations = [
+            insert(None, container),
+            insert(Some(0), leaf("ab")),
+            insert(Some(0), span),
+            insert(Some(2), leaf("cd")),
+            insert(Some(2), absolute),
+            insert(Some(2), leaf("ef")),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        assert_eq!(rects_of(&document, &ids)[4], expected, "{inset:?}");
+    }
+}
+
 /// Among lines, an absolute box's own `align-self` and `justify-self` align it in a rectangle without width at its static
 /// position, as tall as the line it is on (Chromium 152, probed; WPT css-align `abspos/align-self-static-position-003`):
 /// here after "ab", 16 in, on a line 18 high; a block-level one, below the line, by that height too.

@@ -214,7 +214,7 @@ struct ContainingBlock {
 }
 
 /// Whether a box of this style is an inline box: on its container's lines, and what it holds too.
-fn on_lines(style: &Style) -> bool {
+pub(crate) fn on_lines(style: &Style) -> bool {
     style.inline && style.display == Display::Block && style.float == Float::None && !style.position.out_of_flow()
 }
 
