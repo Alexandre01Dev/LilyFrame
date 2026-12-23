@@ -4461,9 +4461,14 @@ impl<'s, S: Source> Breaker<'s, S> {
         start
     }
 
-    /// The container's own line box on the line that starts at `from`.
+    /// The container's own line box on the line that starts at `from`. What a `::first-line` makes is an inline box in it,
+    /// whose line box counts beside the container's (CSS Pseudo 4 §2.1; Chromium 152, WPT css-pseudo
+    /// `first-line-line-height-002`).
     fn strut_at(&self, from: &Cursor<'s, S>) -> Option<LineMetrics> {
-        if from.first { self.source.first_line().and_then(|(strut, _)| strut) } else { self.strut }
+        let first = if from.first { self.source.first_line().and_then(|(strut, _)| strut) } else { None };
+        let (Some(own), Some(first)) = (self.strut, first) else { return first.or(self.strut) };
+        let baseline = own.baseline.max(first.baseline);
+        Some(LineMetrics { height: baseline + (own.height - own.baseline).max(first.height - first.baseline), baseline })
     }
 
     /// `tally` gone on to where the first line's cursor `from` is once it has given `to` pieces.

@@ -2015,6 +2015,12 @@ fn a_first_line_of_its_own_style_ends_where_its_own_words_do() {
     assert_eq!(collect.words.iter().map(|w| w.0).collect::<Vec<_>>(), [first_there, first_there, first_there, second_there]);
     // Its widest piece that does not break: a word of the first line ("aa", 32), wider than those of the next.
     assert_eq!(first_line_breaker(&source, 0.0).widest_segment(), 32.0);
+    // The container's own line box counts on the first line too: 28 above the baseline, where that line's font has 26 above
+    // and 10 below.
+    let mut collect = Collect::default();
+    let own = LineMetrics { height: 30.0, baseline: 28.0 };
+    Breaker { strut: Some(own), ..first_line_breaker(&source, 75.0) }.lay_out(&mut collect);
+    assert_eq!(collect.lines, [(0.0, 38.0, 28.0), (38.0, 33.0, 66.0)]);
 }
 
 /// A word the first line cuts goes on in the text itself at the letter it was cut at; a break ends the first line, what is
