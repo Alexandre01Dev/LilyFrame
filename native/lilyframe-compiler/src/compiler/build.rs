@@ -3939,25 +3939,39 @@ pub(crate) fn tab_size_of(c: &Computed) -> Option<u32> {
     (0.0..=127.0).contains(&pixels).then(|| pixels.round() as u32 + 128)
 }
 
+/// A length of an element's text in pixels, a percentage in it one of the element's font size (CSS Text 4 §8.1, CSS Text
+/// Decoration 4 §2.4 and §2.6); None for a value the core cannot take.
+pub(crate) fn font_length(value: &str, c: &Computed) -> Option<f64> {
+    if let Some(px) = crate::values::px(value) {
+        return Some(px);
+    }
+    let (px, share) = match value.strip_suffix('%').and_then(|share| share.parse::<f64>().ok()) {
+        Some(share) => (0.0, share),
+        None => crate::values::pixels_and_percent(value)?,
+    };
+    Some(px + share / 100.0 * c.font_size).filter(|length| length.is_finite())
+}
+
 /// The element's `word-spacing` in pixels (any sign; `normal` is 0, when no entry is recorded), or None for a value the
-/// core cannot take (a percentage: Edge 158 has none). The C# `WordSpacingOf`.
+/// core cannot take. A percentage is inherited as one: of each element's own font size (Chromium 152, WPT css-text
+/// `word-spacing-percent-001`).
 pub(crate) fn word_spacing_of(c: &Computed) -> Option<f64> {
     match c.text_other.get("word-spacing") {
         None => Some(0.0),
-        Some(value) => crate::values::px(value),
+        Some(value) => font_length(value, c),
     }
 }
 
 /// The element's `text-underline-offset` in pixels (any sign), None for auto (no entry recorded) or a value the host
-/// cannot take (a percentage, a keyword): an underline drawn that far under the baseline, as Edge draws it.
+/// cannot take (a keyword): an underline drawn that far under the baseline, as Edge draws it.
 pub(crate) fn underline_offset_of(c: &Computed) -> Option<f64> {
-    crate::values::px(c.text_other.get("text-underline-offset")?)
+    font_length(c.text_other.get("text-underline-offset")?, c)
 }
 
 /// The element's `text-decoration-thickness` in pixels, None for auto or from-font (no entry recorded) or a value the
-/// host cannot take (a percentage): its lines drawn that thick, as Edge draws them (Kassina's 6px links).
+/// host cannot take: its lines drawn that thick, as Edge draws them (Kassina's 6px links).
 pub(crate) fn decoration_thickness_of(c: &Computed) -> Option<f64> {
-    crate::values::px(c.text_other.get("text-decoration-thickness")?).filter(|v| *v >= 0.0)
+    font_length(c.text_other.get("text-decoration-thickness")?, c).filter(|v| *v >= 0.0)
 }
 
 /// The element's `text-indent` (document ABI 38): points or a percentage of its width, any sign, `UiLength::Auto` for

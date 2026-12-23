@@ -1711,8 +1711,12 @@ impl Compilation {
             // Inherited: how far under the baseline an underline is drawn (`build::underline_offset_of`), auto not recorded.
             "text-underline-offset" => text(c, property, value, &["auto"]),
             // Its lines' thickness (`build::decoration_thickness_of`), auto and from-font not recorded: kept beside the
-            // offset (not inherited in CSS, but the lines are the decorating box's, which its text reads).
-            "text-decoration-thickness" => text(c, property, value, &["auto", "from-font"]),
+            // offset (not inherited in CSS, but the lines are the decorating box's, which its text reads: a percentage is
+            // of that box's font size).
+            "text-decoration-thickness" => match super::build::font_length(value, c).filter(|_| value.contains('%')) {
+                Some(px) => text(c, property, &format!("{px}px"), &[]),
+                None => text(c, property, value, &["auto", "from-font"]),
+            },
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break"
             | "text-wrap-style" => {
                 text(c, property, value, &["normal", "none", "0", "0px", "manual", "wrap", "collapse", "auto"])
