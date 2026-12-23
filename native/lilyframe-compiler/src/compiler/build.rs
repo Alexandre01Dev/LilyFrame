@@ -813,7 +813,9 @@ impl Compilation {
             let row = if height > 0.0 && !contained.has(UiContain::BlockSize) { height } else { self.list_line_height(&text) + 1.0 };
             let rows = list_box_rows(&self.dom, element) as f64;
             let style = &mut self.tree[node].style;
-            let gutter = if lot48::overflow_axes(style.overflow).1 == UiOverflow::Scroll { style.scrollbar_width } else { 0.0 };
+            // (Its scrollbar's room is the core's to add to its intrinsic width, Edge 159, probed; a vertical one's is in the
+            // height written for it.)
+            let gutter = if is_turned(style) && lot48::overflow_axes(style.overflow).1 == UiOverflow::Scroll { style.scrollbar_width } else { 0.0 };
             intrinsic_size(style, if contained.has(UiContain::InlineSize) { 0.0 } else { width } + gutter, Some(rows * row));
             return Err(Opened::Done(node));
         }
