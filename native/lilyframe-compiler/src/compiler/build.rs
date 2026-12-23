@@ -1406,6 +1406,7 @@ impl Compilation {
 
     /// A text leaf (see the C# `TextLeaf`). A text its face lacks characters of (`CompileOptions::font_fallback`; `split`)
     /// is an anonymous inline box ("#text-runs", no font of its own) holding a leaf per run, each in the face that draws it.
+    /// So is one whose small capitals are made (`small_caps`), each leaf at its size.
     pub(crate) fn text_leaf_split(&mut self, text: &str, c: &Computed, split: bool) -> NodeId {
         // Where its words may be hyphenated (`hyphens`): nowhere (nor with `word-break: auto-phrase`, CSS Text 4 §5.2),
         // or where the platform says beside the soft hyphens.
@@ -1430,7 +1431,8 @@ impl Compilation {
         let size = c.font_size;
         let line_height = line_height_ratio(c);
         let (face, _, unseen) = crate::site::with_lateness(|| self.leaf_face(c));
-        let tracking = crate::var_instance::tracking(&self.face_of(c), size);
+        let own_face = self.face_of(c);
+        let tracking = crate::var_instance::tracking(&own_face, size);
         let said = self.said;
         self.said = text.chars().next_back().map_or(said, Said::One);
         let text = text_transformed(text, c, || self.last_said(said));
@@ -1483,14 +1485,22 @@ impl Compilation {
             decoration_thickness: if c.underline_own || c.underline_inherited || c.overline_own || c.overline_inherited || c.line_through_own || c.line_through_inherited { decoration_thickness_of(c) } else { None },
             emphasis: self.emphasis_of(c),
         };
-        let make = |part: &str, part_face: Option<String>| -> Node {
+        let make = |part: &str, part_face: Option<String>, small: bool| -> Node {
+            let size = if small { super::small_caps::size(size) } else { size };
             // (The font's own tracking is its characters' alone, not those of a run another font draws.)
             let letter_spacing = if part_face == ts.face {
-                ts.letter_spacing
+                if small { c.letter_spacing() + crate::var_instance::tracking(&own_face, size) } else { ts.letter_spacing }
             } else {
                 c.letter_spacing() + part_face.as_deref().map_or(0.0, |f| crate::var_instance::stand_in_tracking(f, size))
             };
-            let mut n = Node::text(part, TextStyle { face: part_face, letter_spacing, ..ts.clone() }, Some(leaf));
+            let mut style = TextStyle { face: part_face, font_size: size, letter_spacing, ..ts.clone() };
+            // Smaller capitals keep the lines under them where the text's own size puts them.
+            if small && (ts.underline || ts.overline || ts.line_through) {
+                let thick = ts.decoration_thickness.unwrap_or((ts.font_size / 10.0).max(1.0));
+                style.underline_offset = ts.underline.then(|| ts.underline_offset.unwrap_or((thick / 2.0).ceil().max(1.0)));
+                style.decoration_thickness = Some(if ts.decoration_thickness.is_some() { thick } else { thick.floor() });
+            }
+            let mut n = Node::text(part, style, Some(leaf));
             n.name = Some(shared_name("#text"));
             n.selectable = c.selectable && !c.inert && !c.skipped && !c.skips_contents();
             n.no_pointer = c.out_of_reach() || c.skips_contents();
@@ -1504,10 +1514,24 @@ impl Compilation {
         // Characters its face lacks: drawn from the fonts Edge falls back to, a leaf a run, in an inline box of no font
         // (its lines keep the element's own strut; a run's font lifts a line only with line-height normal, as Blink's
         // fallback fonts do: the host's document gives a run of an explicit line height its element's metrics).
-        if split
-            && let Some(face) = ts.face.clone()
-            && let Some(runs) = self.fallback_runs(&text, &face, c)
+        let runs: Option<Vec<(String, Option<String>, bool)>> = if !split {
+            None
+        } else if let Some(made) = c.text_other.get("font-variant-caps").and_then(|caps| super::small_caps::made(&own_face, caps))
+            && c.text_other.get("font-synthesis-small-caps").is_none_or(|v| v != "none")
         {
+            let mut runs = Vec::new();
+            for (part, small) in super::small_caps::parts(&text, made) {
+                match ts.face.as_ref().and_then(|face| self.fallback_runs(&part, face, c)) {
+                    Some(faces) => runs.extend(faces.into_iter().map(|(part, face)| (part, face, small))),
+                    None => runs.push((part, None, small)),
+                }
+            }
+            runs.iter().any(|run| run.1.is_some() || run.2).then_some(runs)
+        } else {
+            let runs = ts.face.as_ref().and_then(|face| self.fallback_runs(&text, face, c));
+            runs.map(|runs| runs.into_iter().map(|(part, face)| (part, face, false)).collect())
+        };
+        if let Some(runs) = runs {
             let mut wrapper = Node::new(UiStyle {
                 display: UiDisplay::Inline,
                 writing_mode: leaf.writing_mode,
@@ -1527,13 +1551,13 @@ impl Compilation {
             let id = self.tree.add_node(wrapper);
             let children: Vec<NodeId> = runs
                 .into_iter()
-                .map(|(part, part_face)| self.tree.add_node(make(&part, Some(part_face.unwrap_or_else(|| face.clone())))))
+                .map(|(part, part_face, small)| self.tree.add_node(make(&part, part_face.or_else(|| ts.face.clone()), small)))
                 .collect();
             self.tree.add(id, &children);
             return id;
         }
         let face = ts.face.clone();
-        self.tree.add_node(make(&text, face))
+        self.tree.add_node(make(&text, face, false))
     }
 
     /// An element of opacity under 1, or whose opacity an animation moves, is one picture faded as a whole (CSS Color 4

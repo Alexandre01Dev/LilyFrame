@@ -102,7 +102,7 @@ fn is_apart(property: &str) -> bool {
 /// drawn (`compute::face_of`).
 pub(super) fn kept_as_written(property: &str) -> bool {
     super::compute::SVG_INHERITED.contains(&property)
-        || matches!(property, "font-feature-settings" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-alternates" | "font-variant")
+        || matches!(property, "font-feature-settings" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-alternates" | "font-variant-caps" | "font-variant")
 }
 
 /// A declaration's value, when it is the same for every element.

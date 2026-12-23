@@ -630,6 +630,19 @@ impl Compilation {
             }
             // (Of font-variant's other words, those of its ligatures are read too: `build::unligated`.)
             let name = if property == "font-variant" { "font-variant-numeric" } else { property };
+            if property == "font-variant" {
+                let caps = match lower_invariant(&value).as_str() {
+                    "inherit" | "unset" | "revert" | "revert-layer" => parent.text_other.get("font-variant-caps").cloned(),
+                    v => v.split_ascii_whitespace().find(|w| w.ends_with("-caps") || *w == "unicase").map(str::to_string),
+                };
+                if c.text_other.get("font-variant-caps") != caps.as_ref() {
+                    let map = Rc::make_mut(&mut c.text_other);
+                    match caps {
+                        Some(caps) => map.insert("font-variant-caps".into(), caps),
+                        None => map.remove("font-variant-caps"),
+                    };
+                }
+            }
             let kept = match lower_invariant(&value).as_str() {
                 "inherit" | "unset" | "revert" | "revert-layer" => parent.text_other.get(name).cloned(),
                 "" | "initial" | "normal" => None,
@@ -1623,10 +1636,11 @@ impl Compilation {
                 let value = value.strip_prefix("ex-height").map_or(value, str::trim_start);
                 (value == "none" || crate::var_instance::size_adjust(value).is_some()) && text(c, property, value, &["none"])
             }
-            // Inherited: whether a bold or an italic the family lacks is made (`compute::weighted_face_of`).
-            "font-synthesis-weight" | "font-synthesis-style" => text(c, property, value, &["auto"]),
+            // Inherited: whether a bold or an italic the family lacks is made (`compute::weighted_face_of`), or a small
+            // capital (`small_caps`).
+            "font-synthesis-weight" | "font-synthesis-style" | "font-synthesis-small-caps" => text(c, property, value, &["auto"]),
             "font-synthesis" => {
-                for (longhand, word) in [("font-synthesis-weight", "weight"), ("font-synthesis-style", "style")] {
+                for (longhand, word) in [("font-synthesis-weight", "weight"), ("font-synthesis-style", "style"), ("font-synthesis-small-caps", "small-caps")] {
                     let kept = value.split_ascii_whitespace().any(|w| w == word);
                     text(c, longhand, if kept { "auto" } else { "none" }, &["auto"]);
                 }
@@ -2796,7 +2810,9 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         }
         "zoom" => {}
         "user-select" | "-webkit-user-select" => c.selectable = source.selectable,
-        "font-synthesis" => return copy(c, source, "font-synthesis-weight") && copy(c, source, "font-synthesis-style"),
+        "font-synthesis" => {
+            return ["font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps"].iter().all(|p| copy(c, source, p));
+        }
         _ => {
             if INHERITED.contains(&property) || property == "text-decoration-thickness" {
                 let v = source.text_other.get(property).cloned();

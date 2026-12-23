@@ -20,7 +20,7 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
         "position" => vec!["static", "relative", "absolute", "fixed", "sticky"],
         // Inherited, laid out by the core (document ABI 39): without its keywords font-kerning: none would be dropped.
         "font-kerning" => vec!["auto", "normal", "none"],
-        "font-optical-sizing" | "font-synthesis-weight" => vec!["auto", "none"],
+        "font-optical-sizing" | "font-synthesis-weight" | "font-synthesis-small-caps" => vec!["auto", "none"],
         "-webkit-font-smoothing" => vec!["auto", "none", "antialiased", "subpixel-antialiased"],
         "font-synthesis-style" => vec!["auto", "none", "oblique-only"],
         "image-orientation" => vec!["none", "from-image"],
@@ -106,7 +106,7 @@ const OTHER_PROPERTIES: &[&str] = &[
     "contain-intrinsic-size", "contain-intrinsic-width", "contain-intrinsic-height",
     // MathML Core §4: math-depth, math-style, math-shift (MathML boxes, document ABI 42).
     "math-depth", "math-style", "math-shift",
-    // Whether a missing bold or italic is made (its values: `is_valid`).
+    // Whether a missing bold, italic or small capital is made (its values: `is_valid`).
     "font-synthesis",
     // CSS Anchor Positioning 1 (RECORD prop ANCHOR, resolved by the host).
     "anchor-name", "position-anchor", "position-try-fallbacks", "position-try",

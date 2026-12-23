@@ -1308,11 +1308,11 @@ impl Compilation {
                 // How large it is drawn (`var_instance::adjusted_face`).
                 "font-size-adjust" => true,
                 // Which of its glyphs (`var_instance::featured_face`).
-                "font-feature-settings" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-alternates" => true,
+                "font-feature-settings" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-alternates" | "font-variant-caps" => true,
                 // An svg's, inherited through the text's box.
                 p if SVG_INHERITED.contains(&p) => true,
-                // Whether a missing bold or italic is made (`weighted_face_of`).
-                "font-synthesis-weight" | "font-synthesis-style" => true,
+                // Whether a missing bold or italic is made (`weighted_face_of`), or a small capital (`small_caps`).
+                "font-synthesis-weight" | "font-synthesis-style" | "font-synthesis-small-caps" => true,
                 // Its strokes' weight on macOS (bundle: the text style's bit 8).
                 "-webkit-font-smoothing" => true,
                 // Where the last line goes (document ABI 48, text_align's bits 8 to 11).
@@ -1376,7 +1376,9 @@ impl Compilation {
         let face = crate::var_instance::optical_face(&face, c.font_size, auto, settings).unwrap_or(face);
         let told = |name: &str| c.text_other.get(name).map(String::as_str).unwrap_or("");
         let (numeric, features, alternates) = (told("font-variant-numeric"), told("font-feature-settings"), told("font-variant-alternates"));
-        if numeric.is_empty() && features.is_empty() && alternates.is_empty() {
+        let caps = told("font-variant-caps");
+        let caps = if caps.is_empty() { "" } else { super::small_caps::own_features(&face, caps).unwrap_or("") };
+        if numeric.is_empty() && features.is_empty() && alternates.is_empty() && caps.is_empty() {
             return face;
         }
         // (The alternates first: font-feature-settings wins over them. The last rule that names one is the one read.)
@@ -1394,6 +1396,7 @@ impl Compilation {
             (false, true) => alternates,
             _ => format!("{alternates}, {features}"),
         };
+        let settings = if caps.is_empty() { settings } else { format!("{caps}, {settings}") };
         crate::var_instance::featured_face(&face, numeric, &settings).unwrap_or(face)
     }
 
@@ -2217,14 +2220,16 @@ pub(crate) fn font_longhands(d: &Declaration, text: &str, sink: &mut HashSet<Str
     let family = m.family.trim();
     let family = text.trim_end().get(text.trim_end().len().saturating_sub(family.len())..).filter(|t| super::lower_invariant(t) == family).unwrap_or(family);
     let (mut style, mut weight) = ("normal".to_string(), "normal".to_string());
+    let mut small_caps = false;
     for word in m.pre.split(' ').filter(|w| !w.is_empty()) {
         if word == "italic" || word == "oblique" {
             style = word.to_string();
         } else if matches!(word, "bold" | "bolder" | "lighter") || crate::number::parse_int(word).is_some() {
             weight = word.to_string();
         }
+        small_caps |= word == "small-caps";
     }
-    Some(vec![
+    let mut longhands = vec![
         with("font-style", &style),
         with("font-weight", &weight),
         with("font-size", m.size),
@@ -2232,13 +2237,17 @@ pub(crate) fn font_longhands(d: &Declaration, text: &str, sink: &mut HashSet<Str
         with("font-family", family),
         with("font-kerning", "auto"),
         with(FONT_RESET, "initial"),
-    ])
+    ];
+    if small_caps {
+        longhands.push(with("font-variant-caps", "small-caps"));
+    }
+    Some(longhands)
 }
 
 /// What the font shorthand puts back to its initial value besides (CSS Fonts 4 §2.8), in one declaration of no page's:
 /// which of the font's glyphs and axes a text asks for.
 pub(crate) const FONT_RESET: &str = "-lily-font-reset";
-pub(crate) const FONT_RESET_PROPERTIES: [&str; 7] = [
+pub(crate) const FONT_RESET_PROPERTIES: [&str; 8] = [
     "font-size-adjust",
     "font-feature-settings",
     "font-variation-settings",
@@ -2246,6 +2255,7 @@ pub(crate) const FONT_RESET_PROPERTIES: [&str; 7] = [
     "font-variant-numeric",
     "font-variant-ligatures",
     "font-variant-alternates",
+    "font-variant-caps",
 ];
 
 /// border-inline is border-left and border-right; border-block-width: 1px 3px the top's 1px and the bottom's 3px.

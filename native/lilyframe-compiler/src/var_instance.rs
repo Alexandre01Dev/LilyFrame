@@ -1662,6 +1662,32 @@ pub fn featured(sfnt: &[u8], features: &std::collections::BTreeMap<[u8; 4], u16>
     Some(out)
 }
 
+/// Whether a site's face, or one of its unicode-range subsets, puts other glyphs for its letters under an OpenType
+/// feature (`substitutions`).
+pub fn has_feature(face: &str, tag: [u8; 4]) -> bool {
+    // (By file, once it is there: a face whose font is to come has none yet.)
+    type Known = std::collections::HashMap<(String, [u8; 4]), bool>;
+    static KNOWN: std::sync::OnceLock<std::sync::Mutex<Known>> = std::sync::OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    let in_file = |face: &str| -> Option<bool> {
+        let key = (crate::site::site_face_file(face)?, tag);
+        if let Some(&found) = known.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return Some(found);
+        }
+        let sfnt = std::fs::read(&key.0).ok()?;
+        let features = std::collections::BTreeMap::from([(tag, 1)]);
+        let lookups = tables(&sfnt).and_then(|all| substitutions(table(&all, b"GSUB")?, &features));
+        let found = lookups.is_some_and(|lookups| !lookups.is_empty());
+        let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
+        if known.len() >= OPTICAL_CACHE {
+            known.clear();
+        }
+        known.insert(key, found);
+        Some(found)
+    };
+    in_file(face) == Some(true) || crate::site::face_segments(face).is_some_and(|all| all.iter().any(|s| in_file(&s.face) == Some(true)))
+}
+
 type FeaturedKey = (String, String);
 fn featured_cache() -> &'static std::sync::Mutex<std::collections::HashMap<FeaturedKey, Option<String>>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<FeaturedKey, Option<String>>>> = std::sync::OnceLock::new();
