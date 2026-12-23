@@ -713,7 +713,7 @@ impl Compilation {
     /// as it is, or a disc, a circle or a square drawn as Chromium draws them (a shape as wide as two thirds of the font's
     /// ascent, plus one, halved; three halves of the rest of the ascent under the line's top). Outside, an inline-block of
     /// no advance: a symbol starts two thirds of the ascent and 7 pixels before the item's content edge, a text ends at it;
-    /// inside, the first box of the item's line (a symbol then takes two thirds of the ascent and 13 pixels). None when it
+    /// inside, the first box of the item's line (a symbol then takes its width, a pixel and the font size). None when it
     /// has none (list-style-type: none, a type not known here: reported). The C# `Marker`. A summary's triangle:
     /// `disclosure_marker`. `which`: the pseudo-element whose rules it takes, the element's marker or its generated box's.
     pub(crate) fn marker(&mut self, element: ElementId, which: &str, c: &Computed, number: i32, sink: &mut HashSet<String>) -> Option<Marker> {
@@ -762,7 +762,8 @@ impl Compilation {
             let scale = lilyframe_truetype::screen_scale();
             let ascent = (self.options.font_ascent.as_ref().and_then(|f| f(&face, size)).unwrap_or(size * 0.9) * scale).round() as i32;
             let color = super::build::fade(p.color, p.group_opacity());
-            let node = self.shape_marker(&ty, ascent, inside, rtl, color);
+            let room = inside.then(|| (size * scale * 64.0).floor() / 64.0);
+            let node = self.shape_marker(&ty, ascent, room, rtl, color);
             self.turn_marker(node, &p, false);
             return boxed(self, node, true);
         }
@@ -909,15 +910,16 @@ impl Compilation {
     /// A disc, circle or square marker as Chromium draws it (see `marker`): a shape as wide as two thirds of the font's
     /// `ascent`, plus one, halved; three halves of the rest of the ascent under the line's top. All of it in the screen's
     /// pixels, the ascent given in them, as Chromium lays its pages out: on a screen of two a CSS pixel a disc is half a
-    /// pixel finer and nearer its text, a circle's ring half a pixel thick.
-    fn shape_marker(&mut self, ty: &str, ascent: i32, inside: bool, rtl: bool, color: u32) -> NodeId {
+    /// pixel finer and nearer its text, a circle's ring half a pixel thick. `room`: inside, the font size, what it leaves
+    /// after it with a pixel more (Blink's `ListMarker::InlineMarginsForInside`; Chromium 152, WPT css-lists `inline-list`).
+    fn shape_marker(&mut self, ty: &str, ascent: i32, room: Option<f64>, rtl: bool, color: u32) -> NodeId {
         let offset = ascent * 2 / 3;
         let width = (offset + 1) / 2;
         let below = 3 * (ascent - offset) / 2;
         // Its start and the room it takes on the line (none outside), its bottom margin putting it on the baseline.
         let pixel = 1.0 / lilyframe_truetype::screen_scale();
-        let start = if inside { 0.0 } else { -f64::from(offset + 7) * pixel };
-        let advance = if inside { f64::from(offset + 13) * pixel } else { 0.0 };
+        let start = if room.is_some() { 0.0 } else { -f64::from(offset + 7) * pixel };
+        let advance = room.map_or(0.0, |room| (f64::from(width + 1) + room) * pixel);
         let bottom = f64::from(ascent - below - width) * pixel;
         // A circle: a ring of a pixel about the square's edge, where Chromium strokes it (half a pixel off the grid: the
         // host draws a marker unsnapped).

@@ -96,11 +96,13 @@ fn the_marker_goes_in_the_first_line_even_in_a_block_and_at_the_top_over_a_flex_
     assert_eq!(p.tree[f[0]].parent, Some(node(&p, "f")));
     assert_eq!(p.tree[f[0]].style.position, UiPosition::Absolute);
     assert!(markers(&p, node(&p, "n")).is_empty());
-    // Inside: the first box of the line, taking two thirds of the ascent and 13 px.
+    // Inside: the first box of the line, a pixel and the font size before the text.
     let inside = markers(&p, node(&p, "in"));
     assert_eq!(inside.len(), 1);
     assert_eq!(p.tree[inside[0]].style.margin.left, UiLength::Points(0.0));
-    assert_eq!(p.tree[inside[0]].style.margin.right, UiLength::Points((9 + 13 - 5) as f64));
+    assert_eq!(p.tree[inside[0]].style.margin.right, UiLength::Points(17.0));
+    let small = page(r#"<ul><li id="in" style="font-size: 12.5px; list-style-position: inside">inside</li></ul>"#);
+    assert_eq!(small.tree[markers(&small, node(&small, "in"))[0]].style.margin.right, UiLength::Points(13.5));
     assert!(!p.elements.iter().any(|e| e.not_drawn.iter().any(|r| r.starts_with("list-item markers"))));
 }
 
