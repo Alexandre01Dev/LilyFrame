@@ -843,14 +843,14 @@ pub fn scheme_site_address(full: &str) -> Option<String> {
     let sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
     sites.iter().find_map(|(root, base)| {
         let rest = if full == root { "" } else { full.strip_prefix(root.as_str())?.strip_prefix('\\')? };
-        let names: Vec<String> = rest.split('\\').map(|name| escape_url_name(&if cfg!(windows) { address_name(name) } else { name.into() })).collect();
+        let names: Vec<String> = rest.split('\\').map(|name| escape_url_name(&address_name(name))).collect();
         Some(format!("{base}/{}", names.join("/")))
     })
 }
 
 /// A name of an address as a file's on Windows, which takes none of `< > : " | ? *`, no control character, and drops a last
 /// dot or space: each as its place in U+F000 to U+F07F, as Cygwin and WSL write them, and as unbound-electron writes a
-/// page's files (protocol.cjs's `windowsName`). `.` and `..` are themselves.
+/// page's files (protocol.cjs's `fileName`). `.` and `..` are themselves.
 fn windows_name(name: &str) -> std::borrow::Cow<'_, str> {
     let refused = |c: char| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\x01'..='\x1f');
     if name == "." || name == ".." || !name.contains(refused) && !name.ends_with(['.', ' ']) {
@@ -861,9 +861,10 @@ fn windows_name(name: &str) -> std::borrow::Cow<'_, str> {
     name.chars().enumerate().map(place).collect::<String>().into()
 }
 
-/// The name of an address that `windows_name` wrote.
+/// The name of an address that `windows_name` or unbound-electron wrote: a `?` and a `#` on every system (a page is named
+/// with its query and its fragment after it), the others on Windows.
 fn address_name(name: &str) -> std::borrow::Cow<'_, str> {
-    let ours = |c: char| matches!(c, '\u{F001}'..='\u{F01F}' | '\u{F020}' | '\u{F022}' | '\u{F02A}' | '\u{F02E}' | '\u{F03A}' | '\u{F03C}' | '\u{F03E}' | '\u{F03F}' | '\u{F05C}' | '\u{F07C}');
+    let ours = |c: char| matches!(c, '\u{F023}' | '\u{F03F}') || cfg!(windows) && matches!(c, '\u{F001}'..='\u{F01F}' | '\u{F020}' | '\u{F022}' | '\u{F02A}' | '\u{F02E}' | '\u{F03A}' | '\u{F03C}' | '\u{F03E}' | '\u{F05C}' | '\u{F07C}');
     if !name.contains(ours) {
         return name.into();
     }
@@ -2872,7 +2873,7 @@ mod tests {
     fn a_scheme_s_names_are_files_on_windows_too() {
         for name in ["File:a.png", "Spécial:Recherche", "a|b*c\"<d>?", "fin.", "espace ", "a.b", ".", "..", "..."] {
             let file = windows_name(name);
-            assert_eq!(address_name(&file), name);
+            assert!(!cfg!(windows) || address_name(&file) == name, "{file:?}");
             assert!(name.starts_with('.') || !file.contains(['<', '>', ':', '"', '|', '?', '*']) && !file.ends_with(['.', ' ']), "{file:?}");
         }
         assert_eq!(windows_name("a.b"), "a.b");
@@ -2893,6 +2894,8 @@ mod tests {
         // A page's own file, as unbound-electron writes it.
         let name = if cfg!(windows) { "File\u{F03A}a.png" } else { "File:a.png" };
         assert_eq!(scheme_site_address(&format!("{root}\\wiki\\{name}")).as_deref(), Some("https://names.test/wiki/File:a.png"));
+        // A `?` and a `#` of a page's name, on every system.
+        assert_eq!(scheme_site_address(&format!("{root}\\a\u{F023}b\u{F03F}c")).as_deref(), Some("https://names.test/a%23b%3Fc"));
         std::fs::write(spool.join("wiki").join(name), "<p>").unwrap();
         assert!(within_root(&root, &format!("{root}\\wiki\\{name}")));
         let _ = std::fs::remove_dir_all(&dir);
