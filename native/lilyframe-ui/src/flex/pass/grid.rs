@@ -4292,7 +4292,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             && style.width.is_auto()
             && style.height.is_auto()
             && auto_count(&style.margin, false) == 0
-            && alignment(&self.style(container), &style) == Align::Stretch
+            && match alignment(&self.style(container), &style) {
+                Align::Stretch => true,
+                Align::Normal => !style.replaced,
+                _ => false,
+            }
     }
 
     /// Give the items whose widths follow their rows' height that height, forgetting their column contributions;

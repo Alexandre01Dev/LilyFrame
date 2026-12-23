@@ -12565,6 +12565,35 @@ fn a_vertical_subgrids_lines_are_measured_down_its_own_columns() {
     assert_eq!((rects[3].0, rects[3].1, rects[4].0, rects[4].1), (0.0, 0.0, 0.0, 10.0));
 }
 
+/// A column takes from an item of a preferred ratio the width its row's height gives it, `align-self: normal` as with
+/// `stretch` (Edge 159, probed on 432 cases): in a row of 50, a square makes an `auto` column 50 wide beside one of 10. It
+/// was as wide as what the grid had left, or nothing.
+#[test]
+fn a_column_is_as_wide_as_its_rows_height_makes_a_ratio_item() {
+    use crate::retained::grid_part;
+    let widths = |columns: &str, align: Align, width: f64| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let parts = [(grid_part::TEMPLATE_COLUMNS, columns), (grid_part::TEMPLATE_ROWS, "50px")];
+        let grid = grid_container(&mut text, width, (0.0, 0.0), &parts);
+        let mut item = sized(0.0, 0.0);
+        (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+        item.layout.display = Display::Block;
+        item.layout.aspect_ratio = Some(1.0);
+        item.layout.align_self = align;
+        let mut other = item;
+        other.layout.aspect_ratio = None;
+        let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item), insert(Some(0), other)], &text);
+        rects_of(&document, &ids)[2].0
+    };
+    for columns in ["auto 10px", "1fr 10px", "min-content 10px"] {
+        for align in [Align::Normal, Align::Stretch] {
+            assert_eq!(widths(columns, align, 36.0), 50.0, "{columns} {align:?}");
+        }
+    }
+    assert_eq!(widths("min-content 10px", Align::FlexStart, 36.0), 0.0);
+}
+
 /// The tracks of an axis whose list is `subgrid` in a box that is no subgrid (no grid around it) are `auto` whatever
 /// `grid-auto-rows` says, and as large as their items' minimum contributions, not their content, when nothing stretches
 /// them (Edge 159, probed on 600 cases; WPT css-grid `row-auto-placed-subgrid-standalone-columns-001`): a row around an
