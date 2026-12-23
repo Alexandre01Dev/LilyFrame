@@ -20200,6 +20200,38 @@ fn a_container_s_own_absolute_child_s_static_position_is_in_the_column_its_conte
     assert_eq!(rects[2..], [(0.0, 0.0, 50.0, 50.0), (0.0, 0.0, 50.0, 5.0), (50.0, 0.0, 50.0, 10.0), (0.0, 50.0, 10.0, 10.0)], "{rects:?}");
 }
 
+/// The room an item of a broken column flex container keeps before it (`Pass::kept_before`) is looked for from items
+/// alone, back to the item before: its out-of-flow siblings look at nothing (40,000 absolute children of a column flex
+/// container 300 high broken over two columns 100 high took 28.8 s when each looked back over all those before it).
+/// 4,000 absolute children after one item 10 high, then an item: at most a look for each child, twice over.
+#[test]
+fn the_room_before_flex_items_is_looked_for_once_a_child() {
+    use crate::flex::pass::multicol::KEPT_LOOKS;
+    use crate::flex::{FlexDirection, Multicol, Position, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = static_block(100.0, 100.0);
+    columns.layout.column_gap = Length::Points(0.0);
+    columns.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut flex = column_block(Some(300.0));
+    flex.layout.display = Display::Flex;
+    flex.layout.direction = FlexDirection::Column;
+    let mut operations = vec![insert(None, root), insert(Some(0), columns), insert(Some(1), flex), insert(Some(2), column_block(Some(10.0)))];
+    let count = 4_000;
+    for _ in 0..count {
+        let mut absolute = column_block(Some(0.0));
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.width = Length::Points(5.0);
+        operations.push(insert(Some(2), absolute));
+    }
+    operations.push(insert(Some(2), column_block(Some(10.0))));
+    KEPT_LOOKS.with(|looks| looks.set(0));
+    let (mut page, _) = document();
+    apply(&mut page, &operations, "");
+    let looks = KEPT_LOOKS.with(|looks| looks.get());
+    assert!(looks <= 2 * (count + 2), "{looks} looks for {} children", count + 2);
+}
+
 /// A flex container's item past the end of the column the fill is in goes on in the column its offset reaches, from
 /// where it is in it, as Chromium 152 places it (probed 2026-12-23: wptfix/probe/flex/f1.html; WPT css-break
 /// `flexbox/single-line-column-flex-fragmentation-064`): in three columns 50 wide and 100 high filled in turn, a column

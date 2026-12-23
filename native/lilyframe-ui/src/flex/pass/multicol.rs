@@ -41,6 +41,8 @@ thread_local! {
     pub(crate) static FILL_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Tests only: how many times [`Pass::share_columns`] shared columns out, for the tests of nested ones' cost.
     pub(crate) static COLUMN_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests only: the children [`Pass::kept_before`] has looked at, for the test of its cost.
+    pub(crate) static KEPT_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many siblings `Pass::float_stands_alone` may read for the floats of one parent, besides four per child.
@@ -3013,6 +3015,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     .iter()
                     .rev()
                     .map(|&index| &self.ws.records[index as usize])
+                    .inspect(|_| {
+                        #[cfg(test)]
+                        KEPT_LOOKS.with(|looks| looks.set(looks.get() + 1));
+                    })
                     .find(|laid| item(laid));
                 let end = match before {
                     Some(laid) => {
