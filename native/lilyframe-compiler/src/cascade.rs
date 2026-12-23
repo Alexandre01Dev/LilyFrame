@@ -1561,8 +1561,10 @@ fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
             out.push(f.value.clone());
             continue;
         };
-        // `all` with any other keyword: that keyword for each property the element declares and the inherited ones.
-        let mut names: Vec<String> = crate::compiler::INHERITED.iter().chain(ALSO_INHERITED).map(|p| p.to_string()).collect();
+        // `all` with any other keyword: that keyword for each property the element declares and the inherited ones; the
+        // others only have a value to take from the parent's.
+        let others = if kind == "inherit" { NOT_INHERITED } else { &[] };
+        let mut names: Vec<String> = crate::compiler::INHERITED.iter().chain(ALSO_INHERITED).chain(others).map(|p| p.to_string()).collect();
         for g in &found {
             let p = g.value.declaration.property.to_ascii_lowercase();
             if !names.contains(&p) {
@@ -1611,6 +1613,16 @@ const WIDE: &[&str] = &["revert-layer", "revert", "initial", "inherit", "unset"]
 
 /// Inherited properties the compiler's list leaves to their own code: `all: initial` sets them too.
 const ALSO_INHERITED: &[&str] = &["color", "visibility", "cursor", "font-variant", "text-shadow", "list-style-type", "list-style-position", "quotes"];
+
+/// The properties `all: inherit` takes from the parent besides the inherited ones.
+const NOT_INHERITED: &[&str] = &[
+    "display", "position", "inset", "float", "clear", "z-index", "box-sizing", "width", "height", "min-width", "min-height", "max-width", "max-height",
+    "aspect-ratio", "margin", "padding", "border-width", "border-style", "border-color", "border-radius", "background", "opacity", "box-shadow", "outline",
+    "text-decoration", "overflow", "vertical-align", "flex-direction", "flex-wrap", "flex", "order", "gap", "justify-content", "justify-items",
+    "justify-self", "align-content", "align-items", "align-self", "grid-template-columns", "grid-template-rows", "grid-template-areas",
+    "grid-auto-columns", "grid-auto-rows", "grid-auto-flow", "grid-row-start", "grid-row-end", "grid-column-start", "grid-column-end", "table-layout",
+    "transform", "translate", "rotate", "scale", "transform-origin", "contain",
+];
 
 /// Whether a declaration of `other` is rolled back by `revert` or `revert-layer` on `property`: the same one, or one of
 /// its longhands (`margin` takes `margin-top` with it); `all` takes every one but `direction`, `unicode-bidi`, the

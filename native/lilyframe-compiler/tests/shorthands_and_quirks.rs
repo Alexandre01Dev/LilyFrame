@@ -51,6 +51,19 @@ fn a_flex_factor_past_the_numbers_is_the_largest_or_none() {
     assert_eq!((grow("calc(-infinity)"), grow("calc(nan)"), grow("calc(1 + 2)")), (0.0, 0.0, 3.0));
 }
 
+/// `all: inherit` takes the properties that are not inherited too (WPT css-cascade `all-prop-inherit-color`); what comes
+/// after it stands.
+#[test]
+fn all_inherit_takes_the_parent_s_box() {
+    let box_of = "display: flex; flex-direction: column; gap: 3px; width: 300px; padding: 1px 2px; margin: 4px; border: 5px solid red; background: blue; opacity: 0.5; border-radius: 6px";
+    let p = page(&format!("<!DOCTYPE html><div id=a style='{box_of}'><span id=b style='all: inherit; width: 7px'>x</span><span id=c style='all: unset'>x</span></div>"));
+    let (a, b, c) = (node(&p, "a"), node(&p, "b"), node(&p, "c"));
+    let same = |n: &Node| (n.style.display, n.style.direction, n.style.row_gap, n.style.padding, n.style.margin, n.style.border, n.background.clone());
+    assert_eq!((same(a), b.style.width), (same(b), UiLength::Points(7.0)));
+    assert_eq!((c.style.padding.left, c.style.border.left), (UiLength::Points(0.0), 0.0));
+    assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
+}
+
 /// A line height's units: the element's own, the root's, and its parent's in `line-height` itself (CSS Values 4 §6.1).
 #[test]
 fn the_root_s_units_are_the_root_s_whatever_the_element_s_font() {
