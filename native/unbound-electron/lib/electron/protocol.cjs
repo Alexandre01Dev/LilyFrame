@@ -716,6 +716,34 @@ function siteOf(url, wc, resourceType, initiator, coming) {
   }
 }
 
+/**
+ * How a request of `url` stands to the site of its address, for its cookies' SameSite (cookies.cjs's NEAR), as net's
+ * ComputeSameSiteContextForRequest finds it from the request's site for cookies and its initiator. `context` is the
+ * requester, as respond's. A window's page: `strict` when its app, its user or a page of the site takes it there, else
+ * `lax`, or `lax-unsafe` for a POST. Anything a page asks (its files, its fetches, an iframe's document; its script's
+ * document.cookie): `strict` when every frame from the one that asks to the window's page is of the site, else `cross`;
+ * a frame of an opaque origin is of none. The addresses a request was sent on by do not count, as Chromium counts them no
+ * more. The main process's own requests are their site's (electron_api_url_loader.cc). `navigates`: the request is for a
+ * window's page or an iframe's document (`context.frame` that iframe), by `method`.
+ */
+function sameSiteOf(url, context, { navigates = false, method = 'GET' } = {}) {
+  const wc = context && context.webContents;
+  if (!wc || context.browser) return 'strict';
+  const { originRelation } = require('./network.cjs');
+  const near = (address) => originRelation(url, address) !== 'cross-site';
+  if (navigates && context.resourceType === 'mainFrame') {
+    if (!context.initiator || near(context.initiator)) return 'strict';
+    return /^(GET|HEAD|OPTIONS|TRACE)$/.test(method) ? 'lax' : 'lax-unsafe';
+  }
+  // (An iframe's document is asked by the frame around it, whatever the iframe showed or is to be.)
+  if (context.opaque && !navigates) return 'cross';
+  for (let f = navigates ? context.frame && context.frame.parent : context.frame; f && f !== wc.mainFrame; f = f.parent) {
+    if (f._opaque || !near(f.url)) return 'cross';
+  }
+  const page = context.coming || (wc.getURL && wc.getURL()) || context.initiator;
+  return !page || (near(page) && (!context.initiator || near(context.initiator))) ? 'strict' : 'cross';
+}
+
 /** An object of headers without the one named `name` (in any case). */
 function withoutHeader(headers, name) {
   const out = {};
@@ -762,6 +790,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
   const destination = init.destination || (fromPage ? 'empty' : subresource ? subresource.destination : null);
   const credentials = init.credentials || (fromPage || (subresource && mode === 'cors') ? 'same-origin' : 'include');
   const withCookies = credentials === 'include' || (credentials === 'same-origin' && !crossOrigin);
+  // (Which of them, by their SameSite; an answer that is a window's page may set any (ComputeSameSiteContextForResponse).)
+  const site = isWeb && withCookies ? sameSiteOf(url, context, { navigates: mode === 'navigate', method: upper }) : 'cross';
+  const setting = { site: mode === 'navigate' && resourceType === 'mainFrame' ? 'strict' : site };
   // (CORS: a page's own request to another origin, and a font of another origin, unless the window's webSecurity is
   // off.)
   const webSecurity = !(wc && wc._prefs && wc._prefs.webSecurity === false);
@@ -797,7 +828,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
     // AddAdditionalRequestHeaders).)
     if (mode === 'navigate' && upper !== 'GET' && upper !== 'HEAD' && !has('origin')) requestHeaders['Origin'] = pageOrigin || 'null';
     if (withCookies) {
-      const cookie = ses.cookies.header(url);
+      const cookie = ses.cookies.header(url, { site });
       // (The store's cookies in place of a Cookie header the request was given, as URLRequestHttpJob sets it.)
       if (cookie) {
         requestHeaders = withoutHeader(requestHeaders, 'cookie');
@@ -944,7 +975,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
             silent = !!(received && (received.cancel || received.responseHeaders));
             if (received && received.cancel) refused.abort();
             if (silent) return;
-            if (withCookies) for (const line of cookies) ses.cookies.setFromHeader(at, line);
+            if (withCookies) for (const line of cookies) ses.cookies.setFromHeader(at, line, setting);
             init.heard.head(at, status, headers);
             for (const piece of pieces) init.heard.body(piece);
           });
@@ -988,7 +1019,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
   // (The main process's own request reads its Set-Cookie lines, as a trusted loader's response head has them.)
   if (browser && setCookies.length) answer.setCookies = setCookies.slice();
   // (The session keeps what the server set, for every request that carries cookies, as Chromium's store does.)
-  if (isWeb && withCookies) for (const line of setCookies) ses.cookies.setFromHeader(url, line);
+  if (isWeb && withCookies) for (const line of setCookies) ses.cookies.setFromHeader(url, line, setting);
   const done = { ...details, statusCode, fromCache: !!answer.fromCache, ip: '', responseHeaders: headerValues(answer.headers || {}, true) };
   // (A server's redirect, followed as fetch follows it: 303, and 301 or 302 of a POST, become GET without a body.)
   const location = !answer.file && isWeb && [301, 302, 303, 307, 308].includes(answer.status) ? String(headerOf(answer.headers, 'location') || '') : '';
@@ -1125,6 +1156,7 @@ module.exports = {
   matchesPattern,
   respond,
   resolveToFile,
+  sameSiteOf,
   loadPage,
   dropDocument,
   spool,

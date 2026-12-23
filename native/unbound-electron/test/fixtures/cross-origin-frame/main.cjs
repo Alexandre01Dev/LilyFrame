@@ -1,15 +1,16 @@
 // A minimal Electron app (test/cross-origin-frame.test.cjs) whose page from the web has an iframe of another origin, as
 // claude.ai has Turnstile's challenge frame. One HTTP server on this machine serves two origins:
 // http://127.0.0.1:PORT, the page, and http://localhost:PORT, the frame and a classic script the page loads from there.
-// Two host names are needed because cookies belong to a host whatever its port (RFC 6265 §8.5, as in Chromium).
+// Two host names are needed because cookies belong to a host whatever its port (RFC 6265 §8.5, as in Chromium). They
+// are two sites: the frame has only its cookies that say SameSite=None.
 // The page checks what HTML's cross-origin rules let it reach of the frame. The frame checks what it reaches of the
 // page, and they post to each other both ways. The page then reports through the app's preload. The main process
 // prints one `FRAMES {json}` line and quits. That line holds what the page saw, the subframe's events with their
 // arguments, the frame tree, the request types its webRequest saw, and each origin's cookies.
 // REMOTE_PAGE_VIEW=1 puts the page in a WebContentsView of the window, whose own page is a file of the app (shell.html).
 const path = require('node:path');
-const http = require('node:http');
 const { app, BrowserWindow, WebContentsView, ipcMain, session } = require('electron');
+const { onLoopbacks } = require('../loopbacks.cjs');
 
 // (FRAME_SENT_ON=1: the iframe asks for an address of the page's own origin, which its server sends on to the other's.)
 const frameAddress = () => (process.env.FRAME_SENT_ON === '1' ? '/sent-on' : `${other}/frame.html`);
@@ -49,7 +50,8 @@ setTimeout(() => { seen.timedOut = true; seen.echo = seen.echo || 'none'; seen.d
 
 const FRAME = (page) => `<!doctype html><meta charset="utf-8"><title>frame</title><p>the frame</p>
 <script>
-document.cookie = 'frameScript=3; Path=/';
+document.cookie = 'frameScript=3; SameSite=None; Secure; Path=/';
+document.cookie = 'frameLax=3; Path=/';
 const threw = (g) => { try { g(); return 'none'; } catch (e) { return e.name; } };
 addEventListener('message', (e) => {
   if (e.source !== parent) return;
@@ -81,7 +83,7 @@ async function report(seen) {
   app.quit();
 }
 
-const server = http.createServer((req, res) => {
+function answer(req, res) {
   const url = new URL(req.url, 'http://x'); // NOSONAR: the base only lets URL parse a request path; nothing is fetched
   const fromOther = String(req.headers.host || '').startsWith('localhost');
   const send = (type, body, headers = {}) => {
@@ -91,17 +93,15 @@ const server = http.createServer((req, res) => {
   if (!fromOther && url.pathname === '/index.html') send('text/html; charset=utf-8', PAGE(other), { 'set-cookie': 'pageSide=1; Path=/' });
   else if (!fromOther && url.pathname === '/sent-on') res.writeHead(302, { location: `${other}/frame.html` }).end();
   else if (fromOther && url.pathname === '/lib/api.js') send('text/javascript', "globalThis.otherApiRuns = (globalThis.otherApiRuns || 0) + 1; globalThis.otherApi = 'api.js ran';");
-  else if (fromOther && url.pathname === '/frame.html') send('text/html; charset=utf-8', FRAME(page), { 'set-cookie': 'frameSide=2; Path=/' });
+  else if (fromOther && url.pathname === '/frame.html') send('text/html; charset=utf-8', FRAME(page), { 'set-cookie': ['frameSide=2; SameSite=None; Secure; Path=/', 'frameLax=2; Path=/'] });
   else {
     res.writeHead(404, { 'content-type': 'text/plain' });
     res.end('missing');
   }
-});
+}
 
 app.whenReady().then(() => {
-  server.listen(0, '::', () => {
-    server.unref();
-    const port = server.address().port;
+  onLoopbacks(answer).then((port) => {
     page = `http://127.0.0.1:${port}`;
     other = `http://localhost:${port}`;
     ipcMain.on('report', (e, seen) => report(seen));

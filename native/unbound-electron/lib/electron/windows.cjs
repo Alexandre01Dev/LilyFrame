@@ -1545,6 +1545,9 @@ class BrowserWindow extends EventEmitter {
     const initiator = frame ? frame.url : wc._url;
     const opaque = !!(frame && frame._opaque);
     const by = frame ? (opaque ? { frame, opaque } : { frame }) : {};
+    // (The address whose cookies a script of its page has, and how it stands to it.)
+    const cookiesOf = msg && pageCookieURL(wc, msg.url, frame);
+    const script = () => ({ http: false, site: lazy.protocol.sameSiteOf(cookiesOf, { webContents: wc, initiator, ...by }) });
     switch (msg && msg.t) {
       case 'sendSync':
         wc._sendSync(msg, answer);
@@ -1569,15 +1572,16 @@ class BrowserWindow extends EventEmitter {
       case 'cookie-get':
         // (A page from the web reading document.cookie: its session's cookies for its address, HttpOnly ones left out.
         // None for a frame of an opaque origin: its address's cookies are not its, as Chromium's document.cookie is a
-        // SecurityError there; the window's bridge refuses it first, this is the main process's own check.)
-        answer(JSON.stringify(opaque ? '' : wc.session.cookies.header(pageCookieURL(wc, msg.url, frame), { http: false })));
+        // SecurityError there; the window's bridge refuses it first, this is the main process's own check.
+        // An iframe in another site's page reads and sets only those that say SameSite=None.)
+        answer(JSON.stringify(opaque ? '' : wc.session.cookies.header(cookiesOf, script())));
         break;
       case 'cookie-set':
         if (opaque) {
           answer('0');
           break;
         }
-        wc.session.cookies.setFromHeader(pageCookieURL(wc, msg.url, frame), String(msg.cookie || ''), { http: false });
+        wc.session.cookies.setFromHeader(cookiesOf, String(msg.cookie || ''), script());
         answer('1');
         break;
       case 'storage-get': {
