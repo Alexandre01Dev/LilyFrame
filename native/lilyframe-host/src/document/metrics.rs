@@ -203,7 +203,7 @@ fn decode(data: &[u8], key: &[u8], size: f64, characters: &BTreeSet<u32>) -> Opt
     if pixel_size != size
         || !(0.0..=bound).contains(&ascent)
         || !(-bound..=0.0).contains(&descent)
-        || !(0.0..=bound).contains(&line_gap)
+        || !(descent - ascent..=bound).contains(&line_gap)
         || !(0.0..=bound).contains(&x_height)
         || !(0.0..=bound).contains(&cap_height)
         || n > characters.len()
