@@ -22,6 +22,28 @@ whether it can be quoted. Bad results are kept beside the good ones. The tests (
 
 ## Memory
 
+**The two tables that follow understate ours: do not quote them.** Found on 2026-12-23, after they were written: macOS
+leaves out of a process's figure the memory its allocator marked as free, and goes on leaving it out when the program writes
+there again, until the Mac runs short of memory and looks at each page. A small program of ours held 53 MB while the system
+counted 43. `footprint` and Activity Monitor both show that lower figure. What was left out of ours is known, since the raw
+reports were kept: the truth is between the figure and the figure plus what was left out. For the two others only the figure
+was kept. MB, three rounds:
+
+| Page, 15 s after it was opened | Counted | Left out |
+|---|---|---|
+| example.com | 108, 106, 107 | 73, 72, 72 |
+| en.wikipedia.org/wiki/Frog | 180, 209, 232 | 243, 95, 30 |
+| react.dev | 196, 156, 196 | 6, 115, 15 |
+| github.com/facebook/react | 171, 209, 175 | 168, 88, 171 |
+| news.ycombinator.com | 112, 112, 140 | 84, 81, 7 |
+| developer.mozilla.org | 156, 132, 133 | 46, 101, 101 |
+| speedtest.net, at rest | 257, 256, 257 | 147, 124, 126 |
+| youtube.com, home | 213, 259, 250 | 236, 210, 164 |
+
+The rounds where little was left out are the ones to believe: Frog 232, react.dev 196, Hacker News 140 at 15 seconds, and
+at 45 seconds example.com 100, Frog 199, react.dev 161, Hacker News 106. That is still under Brave's figures and over
+WebKit's. The three browsers are being measured again with what is left out written down for each.
+
 Against Brave 158.1 and the system's WebKit (macOS 27.0) in a bare window, on real pages and the real network, 2026-12-23,
 00:57 to 01:24, on mains. For each page and each round the browser starts with a new profile on that one page; 15 seconds
 later, every process of it is measured (`footprint`: what macOS counts against a process) and added up, then it is closed.
@@ -40,8 +62,8 @@ page process kept ready for the next tab (22 to 31 MB, given back after 20 secon
 | speedtest.net, at rest | **257** [257, 256, 257] | 324 [324, 315, 325] | 307 [307, 307, 311] |
 | youtube.com, home | **250** [213, 259, 250] | 351 [341, 351, 378] | 310 [291, 314, 310] |
 
-Quote: **yes**, with the date and what each column is. We use 21 to 52 % less than Brave on the eight pages. Against
-WebKit we use less on the two heavy ones, as much on GitHub's, and 29 to 80 MB more on the five light ones. WebKit's column
+Quote: **no**, for the reason above. As counted, we use 21 to 52 % less than Brave on the eight pages. Against
+WebKit, less on the two heavy ones, as much on GitHub's, and 29 to 80 MB more on the five light ones. WebKit's column
 is a window with a web view and nothing around it: no address bar, no tabs, no settings; it is not Safari.
 
 The same, 45 seconds after the page was opened instead of 15 (01:37 to 01:56, two rounds; two checks of a source file, of
@@ -54,9 +76,8 @@ two seconds each, ran on the machine meanwhile). By then the spare page process 
 | react.dev | 130, 161 | 275, 272 | **115, 115** |
 | news.ycombinator.com | 86, 106 | 154, 179 | **77, 76** |
 
-Quote: the range, never the lower figure alone. Our own spread is wide (19 to 47 MB between two rounds, the page process
-and the window's most of it) where the two others give the same figure twice: it is not explained yet, and is the next
-thing to look at.
+Quote: **no**. Our own spread (19 to 47 MB between two rounds) is what the system left out: 47, 11, 89 and 55 MB in the first
+round, 1, 213, 5 and 1 in the second.
 
 What ours is made of, on example.com: the program that drives the browser 25, its window 27, the page 33, the page
 process kept ready 22. The aims set for the project are half reached: a light page is 7 MB over 100 as long as the spare
