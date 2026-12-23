@@ -9080,6 +9080,42 @@ fn writing_modes_lay_out_as_edge_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// An orthogonal block justified `stretch` fills its line, as Chromium 152 lays it out (probed; WPT css-align
+/// `blocks/justify-self-htb-ltr-vlr`): in a block 100 wide and 60 high, a vertical-lr block holding a block 20 by 20 is
+/// 100 wide with `justify-self: stretch` or its parent's `justify-items: stretch`, 85 between margins of 5 and 10, 50
+/// within `max-width: 50px`, and 20 with neither; a horizontal block in a vertical-rl one is 60 high, at its right.
+#[test]
+fn an_orthogonal_block_justified_stretch_fills_its_line() {
+    use crate::flex::{Justify, WritingMode};
+    let stretch = |mut style: Style| {
+        style.layout.justify_self.value = Justify::Stretch;
+        style
+    };
+    let laid = |container: Style, item: Style| {
+        let inner = item.layout.writing_mode;
+        let mut content = block_of(Some(20.0), Some(20.0));
+        content.layout.writing_mode = inner;
+        lay_out(&[(None, container), (Some(0), item), (Some(1), content)])[1]
+    };
+    let container = block_of(Some(100.0), Some(60.0));
+    let mut item = block_of(None, None);
+    item.layout.writing_mode = WritingMode::VerticalLr;
+    assert_eq!(laid(container, stretch(item)), [0.0, 0.0, 100.0, 20.0]);
+    let mut margins = stretch(item);
+    (margins.layout.margin.left, margins.layout.margin.right) = (Length::Points(5.0), Length::Points(10.0));
+    assert_eq!(laid(container, margins), [5.0, 0.0, 85.0, 20.0]);
+    let mut items = container;
+    items.layout.justify_items.value = Justify::Stretch;
+    assert_eq!(laid(items, item), [0.0, 0.0, 100.0, 20.0]);
+    assert_eq!(laid(container, item), [0.0, 0.0, 20.0, 20.0]);
+    let mut limited = stretch(item);
+    limited.layout.max_width = Length::Points(50.0);
+    assert_eq!(laid(container, limited), [0.0, 0.0, 50.0, 20.0]);
+    let mut vertical = container;
+    vertical.layout.writing_mode = WritingMode::VerticalRl;
+    assert_eq!(laid(vertical, stretch(block_of(None, None))), [80.0, 0.0, 20.0, 60.0]);
+}
+
 /// The principal writing mode (CSS Writing Modes 3 §8) as Edge 158 lays it out (WPT css-writing-modes
 /// `background-position-vlr-003`, `wm-propagation-body-032`): a layout root that scrolls is a viewport, and its first
 /// block the root element, which is not orthogonal in it. Its auto inline size fills the viewport's height, its

@@ -8009,14 +8009,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             );
             // A table is as wide as its content, within the line (CSS 2.1 §17.5.2), as if aligned.
             let aligned = aligned || child_style.display == Display::Table;
-            // An orthogonal box's width is its block size, from its content (`frame.rs`).
+            // An orthogonal box's width is its block size, from its content (`frame.rs`), unless it is justified
+            // `stretch` (CSS Box Alignment 3 §6.1; Chromium 152, probed: written on it or as its parent's
+            // `justify-items`, it fills the line, within its limits and less its margins; `normal` does not).
             // `stretch` fills the line as `auto` does, beside the floats a box that avoids them is beside.
             // A replaced box (measured content) takes its natural width, not the line (CSS 2.1 §10.3.4).
             let fill = if (child_style.width.is_auto() && !child_style.replaced
                 || child_style.width == Length::Stretch)
                 && !ratio_width
                 && !aligned
-                && !self.orthogonal(child)
+                && (justify.value == Justify::Stretch || !self.orthogonal(child))
             {
                 Some((inner_width - child_margin.horizontal()).max(0.0))
             } else {
