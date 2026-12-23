@@ -507,8 +507,9 @@ fn decode(text: &str) -> String {
     let mut i = 0;
     while i < text.len() {
         let c = text[i..].chars().next().unwrap_or('\0');
-        let semicolon = if c == '&' { text[i..].find(';').map(|s| i + s) } else { None };
-        let Some(semicolon) = semicolon else {
+        // (Up to the next ampersand, which no entity holds: a text of ampersands alone is read once, not once for each.)
+        let end = if c == '&' { text[i + 1..].find([';', '&']).map(|s| i + 1 + s) } else { None };
+        let Some(semicolon) = end.filter(|&end| text.as_bytes()[end] == b';') else {
             out.push(c);
             i += c.len_utf8();
             continue;
@@ -668,7 +669,8 @@ struct Rule {
     id: Option<String>,
     specificity: i32,
     order: usize,
-    declarations: Vec<(String, String)>,
+    /// (One list for all the selectors written before it: a long list of them would copy it as many times.)
+    declarations: Arc<[(String, String)]>,
 }
 
 fn declarations(text: &str) -> Vec<(String, String)> {
@@ -748,19 +750,25 @@ fn selector(s: &str) -> Option<(Option<String>, Option<String>, Option<String>)>
     (i == b.len()).then_some((element, class, id))
 }
 
+/// A sheet without its comments; one that is not closed stays as written.
+fn without_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        let Some(end) = rest[start + 2..].find("*/") else { break };
+        out.push_str(&rest[..start]);
+        rest = &rest[start + 2 + end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn rules(root: &Element) -> Vec<Rule> {
     let mut all = Vec::new();
     root.descendants(&mut all);
     let mut rules: Vec<Rule> = Vec::new();
     for style in all.iter().filter(|e| e.name == "style") {
-        let mut css = style.value();
-        // /\*.*?\*/
-        while let Some(start) = css.find("/*") {
-            match css[start + 2..].find("*/") {
-                Some(end) => css.replace_range(start..start + 2 + end + 2, ""),
-                None => break,
-            }
-        }
+        let css = without_comments(&style.value());
         // ([^{}]+)\{([^}]*)\}
         let mut rest = css.as_str();
         while let Some(open) = rest.find('{') {
@@ -771,7 +779,7 @@ fn rules(root: &Element) -> Vec<Rule> {
             // The selector text: what follows the last brace before this one.
             let selectors = selectors.rsplit(['{', '}']).next().unwrap_or("");
             if !selectors.is_empty() {
-                let d = declarations(body);
+                let d: Arc<[(String, String)]> = declarations(body).into();
                 for sel in selectors.split(',') {
                     let sel = sel.trim();
                     if sel.is_empty() {
@@ -844,7 +852,7 @@ fn properties(e: &Element, rules: &[Rule]) -> Vec<(String, String)> {
             && rule.class.as_deref().is_none_or(|c| classes.contains(&c))
             && rule.id.as_deref().is_none_or(|i| Some(i) == id)
         {
-            for (n, v) in &rule.declarations {
+            for (n, v) in rule.declarations.iter() {
                 set(&mut p, n, v);
             }
         }
@@ -3378,6 +3386,23 @@ pub fn chevron_svg(rgba: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entities_and_comments_are_read_where_they_end() {
+        let cases = [
+            ("a &amp; b", "a & b"),
+            ("&&amp;&lt;&#65;&#x42;&#X43;", "&&<ABC"),
+            ("& foo &amp bar;", "& foo &amp bar;"),
+            ("&copy;&#xD800;&#;&;", "&copy;&#xD800;&#;&;"),
+            ("é&gt;é&", "é>é&"),
+        ];
+        for (text, read) in cases {
+            assert_eq!(super::decode(text), read, "{text}");
+        }
+        for (css, read) in [("a/* x */b", "ab"), ("/**/a/*/*/b", "ab"), ("a/* é", "a/* é"), ("a/*1*/b/*", "ab/*"), ("a", "a")] {
+            assert_eq!(super::without_comments(css), read, "{css}");
+        }
+    }
 
     #[test]
     fn natural_sizes() {

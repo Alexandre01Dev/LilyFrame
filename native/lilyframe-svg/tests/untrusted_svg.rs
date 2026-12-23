@@ -382,3 +382,21 @@ fn an_empty_view_box_or_a_hidden_viewport_of_nothing_draws_nothing() {
         }
     });
 }
+
+#[test]
+fn a_long_text_sheet_or_selector_list_is_read_in_bounded_time() {
+    // Each was read again from every ampersand, moved at every comment, or copied for every selector.
+    let ampersands = format!("<desc>{}</desc>", "&".repeat(2_000_000));
+    let comments = format!("<style>{}rect{{fill:lime}}</style>", "/**/".repeat(500_000));
+    let names: String = (0..2_000).map(|i| format!("p{i}:1;")).collect();
+    let selectors = format!("<style>{}b{{{names}}}rect{{fill:lime}}</style>", "a,".repeat(200_000));
+    for (what, inside) in [("ampersands", ampersands), ("comments", comments), ("selectors", selectors)] {
+        let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>{inside}<rect width='8' height='8' fill='red'/></svg>");
+        let (rgba, took) = on_small_stack(move || {
+            let t = Instant::now();
+            (lilyframe_svg::render(&svg, 8, 8).expect("drawn"), t.elapsed())
+        });
+        assert!(took < bound(2), "{what} took {took:?}");
+        assert_eq!(rgba[..4], if what == "ampersands" { [255, 0, 0, 255] } else { [0, 255, 0, 255] }, "{what}");
+    }
+}
