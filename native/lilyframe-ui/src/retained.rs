@@ -3410,6 +3410,9 @@ impl UiDocument {
         if let Some(node) = self.slots[slot as usize].node.as_ref() {
             let [_, _, bar_x, bar_y] = node.scroller.map(f64::from);
             view.width = (view.width - bar_x).max(0.0);
+            if self.styles[slot as usize].layout.bar_on_left() {
+                view.x += bar_x;
+            }
             view.height = (view.height - bar_y).max(0.0);
         }
         view
