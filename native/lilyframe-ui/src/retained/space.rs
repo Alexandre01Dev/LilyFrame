@@ -11,6 +11,8 @@
 //! in a plane are flat on it. A document without a plane finds none (`UiDocument::space`) and its walks are as they were.
 #![forbid(unsafe_code)]
 
+use std::cell::{Cell, RefCell};
+
 use super::{Rect, UiDocument};
 use crate::flex::Display;
 use crate::layout::MAX_DEPTH;
@@ -69,6 +71,11 @@ impl Map4 {
             + at(0, 2) * (at(1, 0) * at(2, 1) - at(1, 1) * at(2, 0))
     }
 
+    /// What it makes of a point (x, y, 1) of the plane z = 0: its x, y, z and w.
+    pub(super) fn rows(&self) -> [[f64; 3]; 4] {
+        self.0.map(|row| [row[0], row[1], row[3]])
+    }
+
     /// Whether what it draws of the plane z = 0 is seen from behind: the sign of its normal's depth (`gfx::Transform::
     /// IsBackFaceVisible`). A map that flattens space shows no back.
     pub(super) fn faces_away(&self) -> bool {
@@ -123,6 +130,8 @@ pub(super) struct Seen {
     through: bool,
     eye: Option<Eye>,
     factors: Vec<[f64; FACTOR]>,
+    /// The product of `factors` for the last size asked.
+    product: Cell<Option<([f64; 2], Map4)>>,
     plane: bool,
     inside: bool,
     holds: bool,
@@ -137,6 +146,11 @@ impl Seen {
     /// The first box of a 3D rendering context that has planes in it: they are sorted with its own content.
     pub(super) fn starts(&self) -> bool {
         self.holds && !self.inside
+    }
+
+    /// Planes of the context it is in are in it.
+    pub(super) fn holds(&self) -> bool {
+        self.holds
     }
 
     /// The string of a slot; none when it is malformed.
@@ -186,6 +200,9 @@ impl Seen {
 
     /// The map of its own transformation, about its border box's corner.
     fn map(&self, width: f64, height: f64) -> Map4 {
+        if let Some((_, known)) = self.product.get().filter(|(size, _)| *size == [width, height]) {
+            return known;
+        }
         let mut map = Map4::IDENTITY;
         for factor in &self.factors {
             let mut next = Map4(std::array::from_fn(|r| std::array::from_fn(|c| factor[4 * r + c])));
@@ -194,9 +211,15 @@ impl Seen {
             }
             map = map.after(&next);
         }
+        self.product.set(Some(([width, height], map)));
         map
     }
 }
+
+/// Where what each box of a 3D rendering context holds is drawn, by its place in `Space::boxes`: found once a paint or a
+/// hit test, however many planes are in it.
+#[derive(Default)]
+pub(super) struct Around(RefCell<Vec<Option<Map4>>>);
 
 /// Whether `source` is what a host may say of a box.
 pub(super) fn valid(source: &str) -> bool {
@@ -230,6 +253,13 @@ impl Space {
     pub(super) fn context(&self, first: u32) -> &[u32] {
         let at = self.contexts.binary_search_by_key(&first, |context| context.0);
         at.map_or(&[], |at| &self.planes[self.contexts[at].1.clone()])
+    }
+
+    /// The planes of the context `slot` is in that are in `slot` and in no other of them, in tree order.
+    pub(super) fn planes_of(&self, document: &UiDocument, slot: u32) -> Vec<u32> {
+        let mut inner = Vec::new();
+        self.push_children(document, slot, 0, &mut inner);
+        inner
     }
 
     /// The box whose `transform-style` and `perspective` reach `slot`: the nearest above it an element made.
@@ -307,8 +337,7 @@ impl Space {
         if depth >= MAX_DEPTH || !self.seen(slot).is_some_and(|seen| seen.holds) {
             return;
         }
-        let mut inner = Vec::new();
-        self.push_children(document, slot, depth, &mut inner);
+        let mut inner = self.planes_of(document, slot);
         inner.sort_by_key(|&slot| document.styles[slot as usize].z_index.unwrap_or(0));
         for slot in inner {
             self.push_context(document, slot, depth + 1);
@@ -354,7 +383,7 @@ impl UiDocument {
         }
     }
 
-    fn rect_of(&self, slot: u32) -> Rect {
+    pub(super) fn rect_of(&self, slot: u32) -> Rect {
         self.slots[slot as usize].node.as_ref().and_then(|node| node.rect).unwrap_or(Rect::EMPTY)
     }
 
@@ -368,24 +397,42 @@ impl UiDocument {
 
     /// Where the plane `slot` draws its points as laid out (its border box at `rect`): where the box its context starts with
     /// lies among its siblings, seen by the eye of the box they are in.
-    pub(super) fn plane_map(&self, space: &Space, slot: u32, rect: Rect) -> Map4 {
-        let mut map = self.own_map(space, slot, rect);
-        let mut at = slot;
-        for _ in 0..MAX_DEPTH {
-            let Some((parent, seen)) = space.parent(self, at).and_then(|parent| Some((parent, space.seen(parent)?))) else {
+    pub(super) fn plane_map(&self, space: &Space, slot: u32, rect: Rect, around: &Around) -> Map4 {
+        let own = self.own_map(space, slot, rect);
+        match space.parent(self, slot).and_then(|parent| space.at(parent)) {
+            Some(parent) => self.content_map(space, parent, around).after(&own),
+            None => own,
+        }
+    }
+
+    /// Where the box at `place` of `space` draws the points of what it holds, as laid out: `plane_map`, for the planes in it.
+    fn content_map(&self, space: &Space, place: usize, around: &Around) -> Map4 {
+        let mut known = around.0.borrow_mut();
+        known.resize(space.boxes.len(), None);
+        // The boxes from it up to one known, or to the last its context's planes are seen through.
+        let (mut way, mut map) = (Vec::new(), Map4::IDENTITY);
+        let mut next = Some(place);
+        while let Some(at) = next.filter(|_| way.len() < MAX_DEPTH as usize) {
+            if let Some(found) = known[at] {
+                map = found;
                 break;
-            };
-            let (dx, dy) = self.scroll_of(parent);
-            let rect = self.rect_of(parent);
+            }
+            way.push(at);
+            let (slot, seen) = &space.boxes[at];
+            next = if seen.preserves { space.parent(self, *slot).and_then(|parent| space.at(parent)) } else { None };
+        }
+        for &at in way.iter().rev() {
+            let (slot, seen) = &space.boxes[at];
+            let (dx, dy) = self.scroll_of(*slot);
+            let rect = self.rect_of(*slot);
+            if seen.preserves {
+                map = map.after(&self.own_map(space, *slot, rect)).after(&Map4::moved(-dx, -dy));
+            }
             // (Its scroll moves what is in it under its eye.)
             if let Some(eye) = &seen.eye {
-                map = UiDocument::eye_map(eye, Rect { x: rect.x + dx, y: rect.y + dy, ..rect }).after(&map);
+                map = map.after(&UiDocument::eye_map(eye, Rect { x: rect.x + dx, y: rect.y + dy, ..rect }));
             }
-            if !seen.preserves {
-                break;
-            }
-            map = self.own_map(space, parent, rect).after(&Map4::moved(-dx, -dy)).after(&map);
-            at = parent;
+            known[at] = Some(map);
         }
         map
     }
@@ -452,7 +499,7 @@ impl UiDocument {
 mod tests {
     use super::super::test_documents::insert;
     use super::super::test_styles::style;
-    use super::super::{Label, Mutation, NodeId, NodeRef, Style, StylePatch, Transform, UiDocument};
+    use super::super::{DisplayList, Label, Mutation, NodeId, NodeRef, PaintCommand, Style, StylePatch, Transform, UiDocument};
     use super::{Map4, Seen, valid};
     use crate::flex::{Display, EdgeLengths, Length, Overflow, Position};
 
@@ -653,6 +700,168 @@ mod tests {
         assert_eq!((hit(-5.0, -10.0, 1), hit(-5.0, 1.0, 1)), (1, 3));
         // Flat, the last painted.
         assert_eq!((hit(10.0, 5.0, 0), hit(-10.0, -5.0, 0)), (3, 3));
+    }
+
+    /// Three rows of a map of points (x, y, 1): x, y and w.
+    type Flat = [[f64; 3]; 3];
+
+    fn after(a: Flat, b: Flat) -> Flat {
+        std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
+    }
+
+    /// Each box filled, with where the display list draws its corners, as a host reads it, and the planes it is on.
+    fn filled(document: &UiDocument) -> Vec<(NodeId, [f64; 4], usize)> {
+        const HERE: Flat = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        // The map in force, that around the context's first plane, and how many planes are open.
+        let (mut now, mut open, mut out) = ((HERE, HERE, 0), Vec::new(), Vec::new());
+        for command in document.display_list().commands {
+            match command {
+                PaintCommand::PushTransform { matrix: [a, b, c, d, e, f], .. } => {
+                    open.push(now);
+                    now.0 = after(now.0, [[a, c, e], [b, d, f], [0.0, 0.0, 1.0]]);
+                }
+                PaintCommand::PushPlane { map: [x, y, _, w], from, inside, .. } => {
+                    open.push(now);
+                    let around = if inside { now.1 } else { now.0 };
+                    let map = after([x, y, w], [[1.0, 0.0, -from.0], [0.0, 1.0, -from.1], [0.0, 0.0, 1.0]]);
+                    now = (after(around, map), around, now.2 + 1);
+                }
+                PaintCommand::PopTransform { .. } => now = open.pop().unwrap(),
+                PaintCommand::Fill { node, rect, .. } => {
+                    let at = |x: f64, y: f64| {
+                        let [x, y, w] = now.0.map(|row| row[0] * x + row[1] * y + row[2]);
+                        (x / w, y / w)
+                    };
+                    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+                    let corners = [at(rect.x, rect.y), at(right, rect.y), at(rect.x, bottom), at(right, bottom)];
+                    let least = |of: fn(&(f64, f64)) -> f64| corners.iter().map(of).fold(f64::INFINITY, f64::min);
+                    let most = |of: fn(&(f64, f64)) -> f64| corners.iter().map(of).fold(f64::NEG_INFINITY, f64::max);
+                    let (left, top) = (least(|c| c.0), least(|c| c.1));
+                    out.push((node, [left, top, most(|c| c.0) - left, most(|c| c.1) - top], now.2));
+                }
+                _ => {}
+            }
+        }
+        assert!(open.is_empty());
+        out
+    }
+
+    fn shown(document: &UiDocument, ids: &[NodeId]) -> Vec<(usize, usize)> {
+        filled(document).iter().map(|&(node, _, planes)| (ids.iter().position(|&id| id == node).unwrap(), planes)).collect()
+    }
+
+    #[test]
+    fn the_display_list_pushes_the_planes_that_are_seen() {
+        // The side that is seen, on its plane in the card's; the other none of it, whatever is on it.
+        let painted = |degrees: f64| {
+            let (mut document, ids) = card(degrees);
+            document.verify_commits = true;
+            let list = document.display_list().commands;
+            let planes = list.iter().filter_map(|command| match command {
+                PaintCommand::PushPlane { node, inside, .. } => Some((ids.iter().position(|id| id == node).unwrap(), *inside)),
+                _ => None,
+            });
+            (planes.collect::<Vec<_>>(), shown(&document, &ids))
+        };
+        assert_eq!(painted(0.0), (vec![(2, false), (3, true)], vec![(0, 0), (1, 0), (2, 1), (3, 2)]));
+        assert_eq!(painted(180.0), (vec![(2, false), (4, true)], vec![(0, 0), (1, 0), (2, 1), (4, 2), (5, 2)]));
+        // A box that hides its back and keeps the depth of those in it: they show without it.
+        let half = |flags| seen(flags, 0.0, Some(turned_y(180.0).about(50.0, 50.0)));
+        let whole = || placed(0.0, 0.0, 100.0, 100.0);
+        let (document, ids) = build(&[root(), (Some(0), context(whole()), half(3)), (Some(1), whole(), half(2)), (Some(1), whole(), half(0)), (Some(1), whole(), String::new()), (Some(1), whole(), seen(2, 0.0, None))]);
+        assert_eq!(shown(&document, &ids), [(0, 0), (2, 2), (3, 2)]);
+        assert_eq!(document.hit_test(50.0, 50.0), Some(ids[3]));
+    }
+
+    /// Boxes at random in one another, some seen in depth, scrolled, or turned in their plane: the display list draws each
+    /// where its box is said to be.
+    #[test]
+    fn boxes_are_painted_where_they_are_said_to_be() {
+        let mut state = 0x5eed_u64;
+        let mut random = move |below: u64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % below
+        };
+        let mut deep = 0;
+        for _ in 0..400 {
+            let mut boxes = vec![root()];
+            let mut scrollers = Vec::new();
+            for at in 1..12 {
+                let parent = at - 1 - random(at.min(3) as u64) as usize;
+                let (width, height) = (50.0 + random(200) as f64, 50.0 + random(200) as f64);
+                let mut style = placed(random(60) as f64, random(60) as f64, width, height);
+                let angle = random(360) as f64;
+                let map = match random(4) {
+                    0 => turned_x(angle),
+                    1 => turned_y(angle),
+                    2 => moved(random(50) as f64, random(50) as f64, random(200) as f64 - 100.0),
+                    _ => turned_x(angle).after(&moved(5.0, 7.0, random(100) as f64)).after(&turned_y(angle / 3.0)),
+                };
+                let mut said = String::new();
+                match random(6) {
+                    0 => {
+                        style = context(style);
+                        said = seen(1, 0.0, None);
+                    }
+                    1 => {
+                        style = context(style);
+                        said = seen(1, 0.0, Some(map.about(width / 2.0, height / 2.0)));
+                    }
+                    2 => said = seen(0, 300.0 + random(500) as f64, None),
+                    3 => {
+                        said = seen(0, 0.0, Some(map.about(width / 2.0, height / 2.0)));
+                        style.transform = Some(Transform::IDENTITY);
+                    }
+                    4 => style.transform = Some(Transform { a: 0.8, b: 0.6, c: -0.6, d: 0.8, e: 3.0, f: 4.0, ..Transform::IDENTITY }),
+                    _ => {
+                        (style.layout.overflow, style.layout.overflow_y) = (Overflow::Scroll, None);
+                        style.transform = (random(2) == 0).then_some(Transform { a: 1.5, d: 0.5, e: 9.0, ..Transform::IDENTITY });
+                        scrollers.push(at);
+                    }
+                }
+                if random(4) == 0 {
+                    style.z_index = Some(random(3) as i32 - 1);
+                }
+                boxes.push((Some(parent), style, said));
+            }
+            let (mut document, ids) = build(&boxes);
+            for at in scrollers {
+                let _ = document.set_scroll(ids[at], random(40) as f64, random(40) as f64);
+            }
+            for (node, drawn, planes) in filled(&document) {
+                let said = document.node_boxes(node).unwrap().drawn_box;
+                deep += planes;
+                for (drawn, said) in drawn.iter().zip([said.x, said.y, said.width, said.height]) {
+                    let far = said.abs().max(1.0);
+                    assert!((drawn - said).abs() / far < 1e-6 || far > 1e7, "{drawn} {said} in {boxes:?}");
+                }
+            }
+        }
+        assert!(deep > 1000, "{deep}");
+    }
+
+    /// Many planes under many boxes of many maps: what is around them is found once a paint, and once a hit test.
+    #[test]
+    fn many_planes_under_many_boxes_are_drawn_in_time() {
+        const LEVELS: usize = 100;
+        let factor = " 1 0 0 0 0 1 0 0 0 0 1 0.001 0 0 0 1 0 0 0 0 0 0".repeat(250);
+        let deep = |flags: u32| format!("{flags}{factor}");
+        // (One map each: a batch's text is 16 MiB at most.)
+        let near = format!("0{}", &factor[..factor.len() / 250]);
+        let mut boxes = vec![root(), (Some(0), placed(0.0, 0.0, 400.0, 400.0), seen(0, 800.0, None))];
+        boxes.extend((0..LEVELS).map(|level| (Some(level + 1), context(placed(0.0, 0.0, 400.0, 400.0)), deep(1))));
+        boxes.extend((0..10_000).map(|_| (Some(LEVELS + 1), placed(0.0, 0.0, 10.0, 10.0), near.clone())));
+        let (document, ids) = build(&boxes);
+        let started = std::time::Instant::now();
+        let mut list = DisplayList::default();
+        document.paint(&mut list);
+        let planes: Vec<_> = list.commands.iter().filter_map(|c| if let PaintCommand::PushPlane { map, .. } = c { Some(map) } else { None }).collect();
+        assert_eq!(planes.len(), LEVELS + 10_000);
+        // (100 boxes of a quarter pixel nearer each, then a thousandth: 25.001 of the eye's 800.)
+        let w = planes.last().unwrap()[3][2];
+        assert!((w - (1.0 - 25.001 / 800.0)).abs() < 1e-9, "{w}");
+        assert_eq!(document.hit_test(1.0, 1.0), ids.last().copied());
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     }
 
     #[test]

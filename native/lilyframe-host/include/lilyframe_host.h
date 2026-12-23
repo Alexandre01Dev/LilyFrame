@@ -334,6 +334,7 @@ const lfh_rect *lfh_view_clips(const lfh_view *view);
 /* ABI 2: what the last frame's list holds besides its items and clips; then its matrices, filters and filter steps,
  * valid until the next frame. */
 uint32_t lfh_view_frame_info(const lfh_view *view, lfh_frame_info *out);
+/* (A matrix of a plane seen in depth, `perspective` on the page, is the flat map nearest to it about its middle.) */
 const lfh_matrix *lfh_view_matrices(const lfh_view *view);
 const lfh_filter *lfh_view_filters(const lfh_view *view);
 const lfh_filter_op *lfh_view_filter_ops(const lfh_view *view);

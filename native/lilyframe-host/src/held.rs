@@ -154,9 +154,7 @@ impl HeldPicture {
             for item in list.items[m.items..to.items].iter_mut().filter(|i| i.matrix == 0 && (i.rect.w, i.rect.h) != (0.0, 0.0)) {
                 item.rect.y += d;
             }
-            for matrix in &mut list.matrices[m.matrices..to.matrices] {
-                matrix[5] += d;
-            }
+            crate::draw::move_matrices(&mut list.matrices, &mut list.tilts, m.matrices..to.matrices, (0.0, d));
             for (shape, _) in list.shapes[m.shapes..to.shapes].iter_mut().zip(&self.in_matrix[m.shapes..to.shapes]).filter(|(_, in_matrix)| !**in_matrix) {
                 if shape.cut != [0.0; 4] {
                     shape.cut[1] += d;

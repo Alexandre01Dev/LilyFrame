@@ -106,7 +106,7 @@ public sealed class RustUiPaintTests
             (nameof(UiPaintCommand.Rect), 24), (nameof(UiPaintCommand.Radii), 40), (nameof(UiPaintCommand.Border), 56),
             (nameof(UiPaintCommand.Content), 72), (nameof(UiPaintCommand.Font), 80),
             (nameof(UiPaintCommand.FirstGlyph), 84), (nameof(UiPaintCommand.GlyphCount), 88),
-            (nameof(UiPaintCommand.FontSize), 92), (nameof(UiPaintCommand.Baseline), 96), ("_reserved", 100),
+            (nameof(UiPaintCommand.FontSize), 92), (nameof(UiPaintCommand.Baseline), 96), (nameof(UiPaintCommand.Planes), 100),
             (nameof(UiPaintCommand.RadiiY), 104),
         ];
         foreach ((string name, int offset) in fields)
@@ -119,6 +119,7 @@ public sealed class RustUiPaintTests
             (uint)UiPaintKind.Text, (uint)UiPaintKind.Content, (uint)UiPaintKind.PushClip, (uint)UiPaintKind.PopClip));
         Assert.Equal((7u, 8u, 9u, 1u), ((uint)UiPaintKind.PushTransform, (uint)UiPaintKind.PopTransform,
             (uint)UiPaintKind.Outline, (uint)UiPaintFlags.Outline));
+        Assert.Equal((1u, 2u), ((uint)UiPaintPlanes.Plane, (uint)UiPaintPlanes.Inside));
         Assert.Equal((10u, 2u, 4u, 16u), ((uint)UiPaintKind.ColumnRule, (uint)UiExtras.Multicol,
             (uint)UiColumnRule.Solid, (uint)UiMulticolFlags.BreakAfter));
         Assert.Equal((32u, 33u), ((uint)UiDocumentStatus.InvalidFont, (uint)UiDocumentStatus.InvalidText));

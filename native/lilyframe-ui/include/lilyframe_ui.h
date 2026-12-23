@@ -1900,6 +1900,17 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
 #define LF_UI_PAINT_PUSH_CLIP 5u
 #define LF_UI_PAINT_POP_CLIP 6u
 #define LF_UI_PAINT_PUSH_TRANSFORM 7u  /* ABI 37: a b c d in radii, e f in rect.x, rect.y */
+/* The flags of a LF_UI_PAINT_PUSH_TRANSFORM (document ABI 52); none for the matrix above. A plane seen in depth: the
+ * commands up to its POP_TRANSFORM are of points (x, y), as laid out; with u = x - rect.width, v = y - rect.height,
+ *   X = a u + c v + e, Y = b u + d v + f (a b c d in radii, e f in rect.x, rect.y, as a matrix's),
+ *   W = border.left u + border.top v + border.right,
+ *   Z = radii_y.top_left u + radii_y.top_right v + radii_y.bottom_right,
+ * the point is drawn at (X / W, Y / W) where W > 0 and nowhere else, and of two points drawn at one place the one with the
+ * greater Z / W is the nearer. INSIDE: in the 3D rendering context of the plane it comes in; its map already holds those of
+ * the planes around it up to the context's first one (without INSIDE), and applies in place of theirs. The planes of a
+ * context come in paint order, to be drawn from the farthest to the nearest, each with its own commands only. */
+#define LF_UI_PAINT_PLANE 1u
+#define LF_UI_PAINT_PLANE_INSIDE 2u
 #define LF_UI_PAINT_POP_TRANSFORM 8u
 #define LF_UI_PAINT_OUTLINE 9u         /* ABI 43: a node's outline, rect its border box */
 #define LF_UI_PAINT_COLUMN_RULE 10u    /* ABI 44: rect the rule, rgba, content its LF_UI_RULE_* style */
@@ -1944,7 +1955,7 @@ typedef struct lf_ui_paint_command {
     uint32_t glyph_count;       /* offset 88: TEXT */
     float font_size;            /* offset 92: TEXT */
     float baseline;             /* offset 96: TEXT: absolute y */
-    uint32_t reserved;          /* offset 100: zero */
+    uint32_t flags;             /* offset 100: PUSH_TRANSFORM: LF_UI_PAINT_PLANE* (ABI 52), else zero */
     lf_ui_paint_corners radii_y; /* offset 104: FILL, BORDER, PUSH_CLIP: the vertical radii (ABI 45) */
 } lf_ui_paint_command;          /* size 120 */
 

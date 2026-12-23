@@ -50,6 +50,30 @@ public enum UiPaintKind : uint
     ColumnRule = 10,
 }
 
+/// <summary>What a <see cref="UiPaintKind.PushTransform"/> pushes (<c>LF_UI_PAINT_PLANE*</c>, document ABI 52).</summary>
+[Flags]
+public enum UiPaintPlanes : uint
+{
+    /// <summary>A matrix (<see cref="UiPaintCommand.Matrix"/>).</summary>
+    None = 0,
+    /// <summary>A plane seen in depth (<see cref="UiPaintCommand.Plane"/>), not a matrix.</summary>
+    Plane = 1,
+    /// <summary>
+    /// In the 3D rendering context of the plane it comes in: its map already holds those of the planes around it up to the
+    /// context's first one, and applies in place of theirs. The planes of a context come in paint order, to be drawn from
+    /// the farthest to the nearest, each with its own commands only.
+    /// </summary>
+    Inside = 2,
+}
+
+/// <summary>
+/// The map of a plane seen in depth: what it makes of a point (u, v, 1), as its x, y, z and w. The point is drawn at
+/// (X / W, Y / W) where W is positive and nowhere else; of two drawn at one place, the one with the greater Z / W is nearer.
+/// </summary>
+/// <param name="From">The point of the commands' coordinates u and v are measured from.</param>
+public readonly record struct UiPaintPlane((float U, float V, float One) X, (float U, float V, float One) Y,
+    (float U, float V, float One) Z, (float U, float V, float One) W, (float X, float Y) From);
+
 /// <summary>What the display list draws for a node besides its box (<c>LF_UI_PAINT_FLAG_*</c>, document ABI 43).</summary>
 [Flags]
 public enum UiPaintFlags : uint
@@ -117,14 +141,22 @@ public readonly record struct UiPaintCommand
     /// A <see cref="UiPaintKind.PushTransform"/>'s matrix <c>(a, b, c, d, e, f)</c>: <c>x' = a x + c y + e</c>,
     /// <c>y' = b x + d y + f</c> (carried in <see cref="Radii"/> and <see cref="Rect"/>'s position).
     /// </summary>
-    public (float A, float B, float C, float D, float E, float F) Matrix =>
-        (Radii.TopLeft, Radii.TopRight, Radii.BottomRight, Radii.BottomLeft, Rect.X, Rect.Y);
-    private readonly uint _reserved;
+    /// <exception cref="InvalidOperationException">It pushes a plane (<see cref="Planes"/>), no matrix.</exception>
+    public (float A, float B, float C, float D, float E, float F) Matrix => Planes == UiPaintPlanes.None
+        ? (Radii.TopLeft, Radii.TopRight, Radii.BottomRight, Radii.BottomLeft, Rect.X, Rect.Y)
+        : throw new InvalidOperationException("A plane seen in depth is no matrix: read its Plane.");
+    /// <summary>A <see cref="UiPaintKind.PushTransform"/>'s flags (document ABI 52).</summary>
+    public readonly UiPaintPlanes Planes;
     /// <summary>
     /// <see cref="UiPaintKind.Fill"/>, <see cref="UiPaintKind.Border"/>, <see cref="UiPaintKind.PushClip"/>: the corners'
     /// vertical radii (document ABI 45), <see cref="Radii"/> the horizontal ones; a corner is square when either is 0.
     /// </summary>
     public readonly UiPaintCorners RadiiY;
+
+    /// <summary>The map a <see cref="UiPaintKind.PushTransform"/> with <see cref="UiPaintPlanes.Plane"/> pushes.</summary>
+    public UiPaintPlane Plane => new((Radii.TopLeft, Radii.BottomRight, Rect.X), (Radii.TopRight, Radii.BottomLeft, Rect.Y),
+        (RadiiY.TopLeft, RadiiY.TopRight, RadiiY.BottomRight), (Border.Left, Border.Top, Border.Right),
+        (Rect.Width, Rect.Height));
 }
 
 /// <summary>A glyph of a <see cref="UiPaintKind.Text"/> line (<c>lf_ui_paint_glyph</c>, 8 bytes).</summary>

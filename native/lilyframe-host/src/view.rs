@@ -603,6 +603,8 @@ pub struct View {
     pub(crate) scrollports: HashMap<usize, (Rect, Rect)>,
     /// The clip commands open while painting; kept from frame to frame.
     clip_commands: Vec<usize>,
+    /// The boxes the last frame drew as planes seen in depth.
+    planes: crate::planes::Planes,
     /// The window's bars' look over a dark background (`ScrollbarStyle::on_dark`), vertical and sideways: made at its
     /// first use, again once the look changes (`bar_style`).
     dark_bars: Option<(ScrollbarStyle, ScrollbarStyle)>,
@@ -1148,10 +1150,19 @@ impl View {
         let target = self.page.nodes[n].group_opacity;
         let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
         let shown = self.transitions.intercept_opacity(now, n, specs.as_deref(), current, target);
-        if current.is_none() != shown.is_none() || target.is_none() != shown.is_none() {
-            self.invalidate_plan();
-        }
+        let toggled = current.is_none() != shown.is_none() || target.is_none() != shown.is_none();
         self.page.nodes[n].group_opacity = shown;
+        if toggled {
+            self.layers_changed();
+        }
+    }
+
+    /// Some boxes became or stopped being drawn as one picture.
+    fn layers_changed(&mut self) {
+        self.invalidate_plan();
+        if self.doc.is_deep() {
+            self.doc.tell_depths(&self.page);
+        }
     }
 
     fn invalidate_plan(&mut self) {
@@ -1287,6 +1298,7 @@ impl View {
             box_bars: HashMap::new(),
             scrollports: HashMap::new(),
             clip_commands: Vec::new(),
+            planes: crate::planes::Planes::default(),
             dark_bars: None,
             box_looks: Vec::new(),
             page_bar: false,
@@ -1514,7 +1526,7 @@ impl View {
         }
         // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
-            self.invalidate_plan();
+            self.layers_changed();
         }
         for (n, fields, toggled) in moved {
             *self.motion_stale.entry(n).or_default() |= fields;
@@ -1604,9 +1616,12 @@ impl View {
         let margin = self.bounds.h.max(self.bounds.w) as f64;
         let dy = self.shift(Some(n)) as f64;
         let (x, y, w, h) = (b.x, b.y + dy, b.width, b.height);
+        let drawn = if self.planes.around(n).is_some() { self.doc.read_box(n) } else { None };
         let t = self.page.nodes[n].style.transform();
         // Where an axis-aligned transformation draws it: x' = a x + e + ew w + eh h, y' = d y + f + fw w + fh h.
-        let (tx, ty, tw, th) = if t[1] == 0.0 && t[2] == 0.0 && t[0] > 0.0 && t[3] > 0.0 {
+        let (tx, ty, tw, th) = if let Some((b, _)) = drawn {
+            (b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height)
+        } else if t[1] == 0.0 && t[2] == 0.0 && t[0] > 0.0 && t[3] > 0.0 {
             (x + t[4] + t[6] * w + t[8] * h, y + t[5] + t[7] * w + t[9] * h, t[0] * w, t[3] * h)
         } else {
             (x, y, w, h)
@@ -2438,6 +2453,9 @@ impl View {
     pub(crate) fn hit_test_page(&self, x: f32, y: f32, include: &dyn Fn(usize) -> bool) -> Option<usize> {
         let (x, y) = (x as f64, y as f64);
         let scrolled = self.scrolled_boxes();
+        if !self.planes.is_empty() {
+            return self.hit_test_planes(x, y, &scrolled, include);
+        }
         let found = self.doc.scene.iter().rev().filter_map(|item| {
             if scrolled.is_empty() && (x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height) {
                 return None;
@@ -2453,6 +2471,39 @@ impl View {
             (n != self.page.root() && include(n) && !self.page.nodes[n].no_pointer).then_some(n)
         });
         self.topmost(found, |n| !self.clipped_at(n, x, y, &scrolled))
+    }
+
+    /// `hit_test_page` on a page with boxes seen in depth. Of those in one 3D rendering context the core knows the one at
+    /// the point, by their depth; those of another are there when the bounds they are drawn in hold it.
+    fn hit_test_planes(&self, x: f64, y: f64, scrolled: &[Scrolled], include: &dyn Fn(usize) -> bool) -> Option<usize> {
+        let nearest = self.doc.hit_test(x, y).filter(|&n| self.planes.around(n).is_some());
+        let context = nearest.and_then(|n| self.planes.around(n));
+        let holds = |x: f64, y: f64, [left, top, width, height]: [f64; 4]| x >= left && y >= top && x < left + width && y < top + height;
+        let found = self.doc.scene.iter().rev().filter_map(|item| {
+            let n = self.doc.node_of(item.id)?;
+            let there = match self.planes.around(n) {
+                Some(plane) if Some(plane) == context => false,
+                Some(_) => self.doc.read_box(n).is_some_and(|(b, _)| holds(x, y, [b.drawn_x, b.drawn_y, b.drawn_width, b.drawn_height])),
+                None => {
+                    let (dx, dy) = if scrolled.is_empty() { (0.0, 0.0) } else { self.scrolled_by(n, scrolled) };
+                    holds(x + dx, y + dy, [item.x, item.y, item.width, item.height])
+                }
+            };
+            (there && !self.hidden_side(n)).then_some(n)
+        });
+        let found = nearest.into_iter().chain(found).filter(|&n| n != self.page.root() && include(n) && !self.page.nodes[n].no_pointer);
+        // (What clips in a plane clips there: the core's.)
+        self.topmost(found, |n| Some(n) == nearest || !self.clipped_at(self.planes.around(n).unwrap_or(n), x, y, scrolled))
+    }
+
+    /// Whether `n` is in a box seen from behind that shows nothing so (`backface-visibility: hidden`), as last drawn.
+    fn hidden_side(&self, n: usize) -> bool {
+        std::iter::successors(Some(n), |&p| self.page.nodes[p].parent).any(|p| {
+            let node = &self.page.nodes[p];
+            node.depth.as_deref().is_some_and(|d| d.hides_back)
+                && (node.leaves_plane() || self.page.is_own_side(p))
+                && !self.planes.is_plane(p)
+        })
     }
 
     /// The page's boxes scrolled away from their origin: each one's node, the last node of its subtree (the page's nodes
@@ -3948,6 +3999,19 @@ impl View {
             }
             host.draw_texts_ahead();
         }
+        // Boxes seen in depth: those of a 3D rendering context from the farthest to the nearest (`planes`), as they lie now.
+        let deep = if self.doc.is_deep() { crate::planes::sorted(&steps, &commands) } else { None };
+        if deep.is_some() || !self.planes.is_empty() {
+            let page = &self.page;
+            self.planes = deep.as_ref().map(|d| crate::planes::Planes::of(d, &owners, |n| page.subtree_end(n))).unwrap_or_default();
+        }
+        let deep_clips = deep.as_ref().map(|d| paint_order::clip_steps(&d.steps, &raw_kinds, &owners));
+        let (drawn_steps, clip_ends) = match (&deep, &deep_clips) {
+            (Some(d), Some(clips)) => (&d.steps, clips),
+            _ => (&steps, &clip_steps),
+        };
+        // The planes pushed: how many matrices were, the first one of the context each is in, and what that one is in.
+        let mut planes: Vec<(usize, usize, u32)> = Vec::new();
         let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
         // For each clip pushed, whether it is a rounded one (its corners' mask opened as what is drawn reaches them).
         let mut clip_masks: Vec<bool> = Vec::new();
@@ -3967,7 +4031,7 @@ impl View {
         let mut clip_commands = std::mem::take(&mut self.clip_commands);
         clip_commands.clear();
         let mut next = 0;
-        while let Some(&step) = steps.get(next) {
+        while let Some(&step) = drawn_steps.get(next) {
             let k = next;
             next += 1;
             // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
@@ -4062,7 +4126,7 @@ impl View {
                     // A scrolling box's bars inside its own clip, before it closes (`bars_at_close`).
                     let (items_before, clips_before) = (list.items.len(), list.clips.len());
                     let closing = clip_commands.last().copied();
-                    if let Some(n) = self.bars_at_close(host, list, closing, clip_steps[k].last, &owners, scale)
+                    if let Some(n) = self.bars_at_close(host, list, closing, clip_ends[k].last, &owners, scale)
                         && sideways != 0.0
                         && self.fixed.as_ref().is_some_and(|f| f.contains(&n))
                     {
@@ -4084,6 +4148,18 @@ impl View {
             if c.kind == core::PAINT_PUSH_TRANSFORM && !step.clip {
                 let (a, b, cc, d, e, f) = (c.radii[0], c.radii[1], c.radii[2], c.radii[3], c.rect.x, c.rect.y);
                 let (ox, oy) = (bounds.x, bounds.y + dy);
+                if c.flags & core::PAINT_PLANE != 0 {
+                    // Its map is from what its context is in, not from the planes of it pushed around it.
+                    let first = deep.as_ref().map_or(step.command, |d| d.first(step.command));
+                    let around = planes.iter().rev().find(|p| p.1 == first).map_or(list.matrix_now(), |p| p.2);
+                    let middle = owner.and_then(|n| self.doc.box_of(n)).map_or((ox, oy), |b| {
+                        (ox + (b.x + b.width / 2.0) as f32, oy + (b.y + b.height / 2.0) as f32)
+                    });
+                    planes.push((matrices, first, around));
+                    list.push_plane(&crate::planes::map_of(c, (ox, oy)), around, middle);
+                    matrices += 1;
+                    continue;
+                }
                 let m = crate::draw::multiply(&crate::draw::multiply(&[1.0, 0.0, 0.0, 1.0, -ox, -oy], &[a, b, cc, d, e, f]), &[1.0, 0.0, 0.0, 1.0, ox, oy]);
                 list.push_matrix(m);
                 matrices += 1;
@@ -4093,6 +4169,9 @@ impl View {
                 if matrices > 0 {
                     list.pop_matrix();
                     matrices -= 1;
+                    if planes.last().is_some_and(|p| p.0 == matrices) {
+                        planes.pop();
+                    }
                 }
                 continue;
             }
@@ -4132,13 +4211,13 @@ impl View {
             if (step.clip || c.kind == core::PAINT_PUSH_CLIP)
                 && matrices == 0
                 && sideways == 0.0
-                && clip_steps[k].closed_at != paint_order::ClipStep::NONE
+                && clip_ends[k].closed_at != paint_order::ClipStep::NONE
                 && !(shown(&rect) && list.reaches(rect, CULL_MARGIN, (above, below)))
             {
                 if !step.clip && let Some(n) = owner.filter(|&n| self.user_scrolls(n)) {
                     self.scrollports.insert(n, (rect, rect));
                 }
-                next = clip_steps[k].closed_at as usize + 1;
+                next = clip_ends[k].closed_at as usize + 1;
                 continue;
             }
             if step.clip {
@@ -4227,7 +4306,7 @@ impl View {
                     }
                 }
                 core::PAINT_POP_CLIP if clips > 0 => {
-                    self.bars_at_close(host, list, clip_commands.last().copied(), clip_steps[k].last, &owners, scale);
+                    self.bars_at_close(host, list, clip_commands.last().copied(), clip_ends[k].last, &owners, scale);
                     close_clip(list, &mut clip_masks);
                     clips -= 1;
                     clip_commands.pop();
@@ -4296,10 +4375,19 @@ impl View {
             // Everything drawn moves left but what stays (its ranges, in order).
             let (mut item, mut clip) = (first_item, first_clip);
             let mut shifted_shape = vec![false; list.shapes.len()];
-            let move_items = |list: &mut DrawList, shifted_shape: &mut [bool], to: usize, from: &mut usize| {
+            let mut shifted_matrix = vec![false; list.matrices.len()];
+            let mut move_items = |list: &mut DrawList, shifted_shape: &mut [bool], to: usize, from: &mut usize| {
                 for i in &mut list.items[*from..to] {
+                    // What is drawn through a matrix, by its matrix (once).
+                    if let Some(at) = (i.matrix as usize).checked_sub(1) {
+                        if shifted_matrix.get(at) == Some(&false) {
+                            shifted_matrix[at] = true;
+                            crate::draw::move_matrices(&mut list.matrices, &mut list.tilts, at..at + 1, (-sideways, 0.0));
+                        }
+                        continue;
+                    }
                     i.rect.x -= sideways;
-                    if i.kind == crate::draw::ItemKind::Shape && i.matrix == 0
+                    if i.kind == crate::draw::ItemKind::Shape
                         && let Some(s) = (i.texture as usize).checked_sub(1)
                         && s < shifted_shape.len()
                         && !shifted_shape[s]
@@ -4370,9 +4458,8 @@ impl View {
                     }
                 }
             }
-            for m in &mut list.matrices[first_matrix..] {
-                (m[4], m[5]) = (m[4] - tx, m[5] - ty);
-            }
+            let end = list.matrices.len();
+            crate::draw::move_matrices(&mut list.matrices, &mut list.tilts, first_matrix..end, (-tx, -ty));
             for (i, clip) in list.clips.iter_mut().enumerate().skip(first_clip) {
                 if !(bar_clips..bar_clips_end).contains(&i) {
                     (clip.x, clip.y) = (clip.x - tx, clip.y - ty);
@@ -5356,13 +5443,13 @@ impl View {
 
     /// A size `w`×`h` painted in node `n`'s box as it is laid out, in CSS pixels: less the scale of the axis-aligned
     /// transforms of the node and its ancestors, which the core bakes into the rectangles it paints, up to the nearest
-    /// one that turns (that one, and what is above it, a matrix the draw list applies: `paint_node`). Rounded to a
+    /// one that turns or is seen in depth (that one, and what is above it, a matrix the draw list applies: `paint_node`). Rounded to a
     /// 1/1000th, the key's text stable. (Not from the laid-out box against the painted one: a box of 1×1 px is snapped
     /// to a pixel either way.)
     fn laid_out_size(&self, n: usize, w: f32, h: f32) -> (f32, f32) {
         let (mut sx, mut sy) = (1.0f64, 1.0f64);
         let mut at = Some(n);
-        while let Some(p) = at {
+        while let Some(p) = at.filter(|&p| !self.planes.is_plane(p)) {
             let style = &self.page.nodes[p].style;
             if style.transformed() {
                 let t = style.transform();
@@ -6199,7 +6286,8 @@ impl View {
             for (c, owner) in commands.iter().zip(owners) {
                 match c.kind {
                     core::PAINT_PUSH_TRANSFORM => {
-                        let non_translate = (c.radii[0] - 1.0).abs() > 1e-4
+                        let non_translate = c.flags & core::PAINT_PLANE != 0
+                            || (c.radii[0] - 1.0).abs() > 1e-4
                             || c.radii[1].abs() > 1e-4
                             || c.radii[2].abs() > 1e-4
                             || (c.radii[3] - 1.0).abs() > 1e-4;

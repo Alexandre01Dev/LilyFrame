@@ -475,7 +475,7 @@ pub struct Document {
     order_revision: u64,
     /// What decides where a box is painted, as last sent under Position (by node): that field's members but the
     /// transformation's numbers (its position scheme, z-index, float), whether it is transformed, its z-index.
-    sent_position: HashMap<NodeId, (([u8; 20], bool), Option<i32>)>,
+    sent_position: HashMap<NodeId, (([u8; 20], bool), Option<i32>, bool)>,
     /// The colours given since the display list was read (a fill's, a text's, by node), while every batch since was
     /// colours only and the list current before them: the list stands, drawn with them (`fill_rgba`, `text_rgba`).
     recoloured: HashMap<NodeId, (Option<u32>, Option<u32>)>,
@@ -883,8 +883,13 @@ impl Document {
     /// A box of the page leaves its plane from now on: what each box is to depth sent at the next layout.
     fn look_deep(&mut self, page: &Page) {
         self.deep = true;
+        self.tell_depths(page);
+    }
+
+    /// What each box is to depth sent again at the next layout, on a page where some box left its plane.
+    pub fn tell_depths(&mut self, page: &Page) {
         for n in 0..page.nodes.len() {
-            if !page.nodes[n].depth_text().is_empty() {
+            if self.deep && !page.nodes[n].depth_text().is_empty() {
                 self.pending_for(n).fields |= field::POSITION;
             }
         }
@@ -1402,11 +1407,11 @@ impl Document {
         self.order_revision
     }
 
-    // Whether a node sent again under Position keeps the position scheme, z-index and transformed-or-not it was last sent
-    // with (only its transformation's numbers changed); notes what it is sent with now.
+    // Whether a node sent again under Position keeps the position scheme, z-index, transformed-or-not and plane-or-not it
+    // was last sent with (only its transformation's numbers changed); notes what it is sent with now.
     fn same_paint_position(&mut self, page: &Page, n: usize) -> bool {
         let node = &page.nodes[n];
-        let now = (node.style.paint_position(), node.z_index);
+        let now = (node.style.paint_position(), node.z_index, self.deep && page.is_own_side(n));
         self.sent_position.insert(self.ids[n], now) == Some(now)
     }
 
@@ -1969,7 +1974,7 @@ impl Document {
     /// A node's border box as last laid out (refresh the scene first).
     /// A node's boxes as the CSSOM View reads them (document ABI 26), and its offset parent: None when it has no box
     /// (display none on it or an ancestor, display contents, not laid out yet).
-    pub fn read_box(&mut self, n: usize) -> Option<(core::LayoutBox, Option<usize>)> {
+    pub fn read_box(&self, n: usize) -> Option<(core::LayoutBox, Option<usize>)> {
         let id = *self.ids.get(n)?;
         let mut boxes = [core::LayoutBox::default()];
         let mut result = core::PointerResult::default();

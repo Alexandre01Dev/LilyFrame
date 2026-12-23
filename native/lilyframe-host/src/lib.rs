@@ -66,6 +66,9 @@ pub mod page;
 pub mod paint;
 pub mod paint_order;
 pub mod pinch;
+mod planes;
+#[cfg(test)]
+mod planes_tests;
 pub mod plugins;
 pub mod project;
 pub mod pty;

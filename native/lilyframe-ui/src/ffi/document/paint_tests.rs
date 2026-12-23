@@ -324,7 +324,7 @@ fn fonts_text_leaves_and_the_display_list_cross_the_abi() {
         ]
     );
     // Reserved and unused fields are zero.
-    assert_eq!(doc.paint[0].reserved, 0);
+    assert_eq!(doc.paint[0].flags, 0);
     assert_eq!(doc.paint[0].font, 0);
     assert_eq!(doc.paint[3].rect, RawPaintRect::default());
 
@@ -662,7 +662,7 @@ fn abi43_outline_commands_never_write_past_the_capacity() {
     assert!(listed.iter().filter(|command| command.kind == PAINT_OUTLINE).count() >= 9);
     let sentinel = RawPaintCommand {
         kind: 0xdead_beef,
-        reserved: 0x5a5a_5a5a,
+        flags: 0x5a5a_5a5a,
         ..RawPaintCommand::default()
     };
     for capacity in 0..=needed {

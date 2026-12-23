@@ -44,6 +44,7 @@
 //! the list allocates nothing; see [`UiDocument::paint`].
 #![forbid(unsafe_code)]
 
+use super::space::{Around, Map4, Space};
 use super::{Corners, NodeId, Radii, Rect, Slot, Style, UiDocument};
 #[cfg(test)]
 use crate::flex::Overflow;
@@ -116,7 +117,13 @@ pub enum PaintCommand {
     /// the transformations already pushed). A box rotated, skewed or flipped: its commands and those inside it come as
     /// laid out, the transformation (with its ancestors' scroll offsets and axis-aligned transformations) here.
     PushTransform { node: NodeId, matrix: [f64; 6] },
-    /// End the transformation `node` pushed.
+    /// Draw what follows, until the matching `PopTransform`, on a plane seen in depth (document ABI 52, `space`): `map`'s
+    /// rows x, y, z and w of a point (x, y, 1) of the commands, measured from `from`; the point is drawn at x / w, y / w
+    /// where w is positive, and not where it is not, and of two points drawn at one place the one with the greater z / w is
+    /// the nearer. `inside`: in the 3D rendering context of the plane it comes in; its map holds those of the planes around
+    /// it up to the context's first box, and the planes of a context are to be drawn from the farthest to the nearest.
+    PushPlane { node: NodeId, map: [[f64; 3]; 4], from: (f64, f64), inside: bool },
+    /// End the transformation or the plane `node` pushed.
     PopTransform { node: NodeId },
     /// End the clip `node` pushed.
     PopClip { node: NodeId },
@@ -499,7 +506,7 @@ impl<S: PaintSink> Counting<'_, S> {
                 PaintCommand::PushTransform { node, matrix } => {
                     PaintCommand::PushTransform { node, matrix }
                 }
-                PaintCommand::PopTransform { node } => PaintCommand::PopTransform { node },
+                PaintCommand::PushPlane { .. } | PaintCommand::PopTransform { .. } => command,
                 PaintCommand::Outline { node, rect } => PaintCommand::Outline {
                     node,
                     rect: shift.rect(rect),
@@ -800,6 +807,7 @@ impl UiDocument {
             },
             None => {}
         }
+        moved |= self.space().is_some_and(|space| space.plane(slot).is_some());
         fixed |= style.layout.position == Position::Fixed;
         moved |= style.layout.position == Position::Sticky;
         Extent { flow, whole, layered, outlined, fixed, moved, loose }
@@ -837,6 +845,9 @@ impl UiDocument {
             chain: [(0, Mark::default()); DEPTH],
             outs: [Out::default(); DEPTH],
             outs_len: 0,
+            space: self.space(),
+            around: Around::default(),
+            starts: Vec::new(),
             #[cfg(test)]
             visits: 0,
         };
@@ -1052,11 +1063,13 @@ impl UiDocument {
     }
 
     /// Paint one node's own commands, `out` moved by its ancestors' scroll offsets; returns its frame and whether
-    /// what is inside it is painted. Its content (its text, its lines) moves with its own offset too.
+    /// what is inside it is painted. Its content (its text, its lines) moves with its own offset too. `placed`: on a
+    /// plane pushed already, its transformation in it (`Painter::open_plane`).
     fn paint_node<S: PaintSink>(
         &self,
         slot: u32,
         containing: Option<f64>,
+        placed: bool,
         out: &mut Counting<'_, S>,
     ) -> (Frame, bool) {
         let style: &Style = &self.styles[slot as usize];
@@ -1065,12 +1078,13 @@ impl UiDocument {
         // The box and everything inside it are drawn through its transformation (document ABI 37), about its border
         // box as laid out.
         let caller = out.shift;
-        let mut outer = self.transformed(slot, caller, geometry.as_ref().map(|g| g.border_box));
-        let mut pushed = false;
+        let mut outer = if placed { Map::IDENTITY } else { self.transformed(slot, caller, geometry.as_ref().map(|g| g.border_box)) };
+        let mut pushed = placed;
         // Rotated, skewed or flipped: the whole map so far pushed as a matrix, the box and what is inside it drawn as
         // laid out within it (document ABI 37).
         if let (Some(transform), Some(geometry)) = (style.transform, geometry.as_ref())
             && !transform.axis_aligned()
+            && !placed
         {
             let b = geometry.border_box;
             let [a, bb, c, d, e, f] = transform.absolute(b.x, b.y, b.width, b.height);
@@ -2836,8 +2850,22 @@ struct Painter<'d, 'a, S: PaintSink> {
     /// The absolute boxes entered without being painted that are out of a clip above them, the outermost first.
     outs: [Out; DEPTH],
     outs_len: usize,
+    /// The document's planes (None in one without any), and the first boxes of the 3D rendering contexts the walk is in,
+    /// each with the map of what is around it.
+    space: Option<&'d Space>,
+    around: Around,
+    starts: Vec<(u32, Map)>,
     #[cfg(test)]
     visits: usize,
+}
+
+/// What `Painter::open_plane` found of a stacking context: no plane; one, pushed; or one painted already, all that shows of
+/// it (its back is to the eye).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Plane {
+    None,
+    Open,
+    Behind,
 }
 
 /// Where the walk was before it entered a box, to leave it with (`Painter::leave`): how many pending clips there were, and
@@ -3066,11 +3094,12 @@ impl<S: PaintSink> Painter<'_, '_, S> {
 
     /// `slot` itself painted, unless the walk is in a clip with no room, and whether to walk what is inside it. Inside a
     /// clip with no room (its own, held as pending until `leave`), it is walked for the boxes out of it alone.
-    fn paint_box(&mut self, slot: u32, containing: Option<f64>) -> (Frame, bool) {
+    /// `placed`: as `UiDocument::paint_node`'s.
+    fn paint_box(&mut self, slot: u32, containing: Option<f64>, placed: bool) -> (Frame, bool) {
         if self.hidden() {
             return (Frame { slot, ..NO_FRAME }, self.document.lets_out(slot));
         }
-        let (frame, enter) = self.document.paint_node(slot, containing, &mut self.out);
+        let (frame, enter) = self.document.paint_node(slot, containing, placed, &mut self.out);
         if enter || !self.document.lets_out(slot) || self.document.geometry(slot, containing).is_none() {
             return (frame, enter);
         }
@@ -3088,7 +3117,14 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     /// A stacking context's own box and its layers, `out` moved for it.
     fn paint_context(&mut self, slot: u32, depth: usize, containing: Option<f64>, held: bool, band: (f64, f64)) {
         let (entered, shown) = (self.mark(), !self.hidden());
-        let (mut frame, enter) = self.paint_box(slot, containing);
+        let plane = match self.space {
+            Some(space) if shown => self.open_plane(space, slot, depth, containing),
+            _ => Plane::None,
+        };
+        if plane == Plane::Behind {
+            return;
+        }
+        let (mut frame, enter) = self.paint_box(slot, containing, plane == Plane::Open);
         frame.held = held || self.holds(slot, &frame);
         frame.band = self.band_in(slot, &frame, band);
         self.frames[depth] = frame;
@@ -3119,10 +3155,69 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             });
         }
         if frame.pushed {
-            self.out.command(PaintCommand::PopTransform {
-                node: self.document.id_of(slot),
-            });
+            self.pop_transform(slot);
         }
+    }
+
+    fn pop_transform(&mut self, slot: u32) {
+        self.out.command(PaintCommand::PopTransform {
+            node: self.document.id_of(slot),
+        });
+        if self.starts.last().is_some_and(|&(first, _)| first == slot) {
+            self.starts.pop();
+        }
+    }
+
+    /// Pushes the plane `slot` is, when it is one: its own box and what is flat on it are painted next, as laid out. One
+    /// seen from behind that hides its back is painted here: nothing of it but the planes of its context in it.
+    #[inline(never)]
+    fn open_plane(&mut self, space: &Space, slot: u32, depth: usize, containing: Option<f64>) -> Plane {
+        let Some(seen) = space.plane(slot) else { return Plane::None };
+        let rect = self.document.rect_of(slot);
+        let map = self.document.plane_map(space, slot, rect, &self.around);
+        let behind = self.document.turned_away(space, slot, rect, &map);
+        if behind && !seen.holds() {
+            return Plane::Behind;
+        }
+        // Where the first box of its context lies, for all of them.
+        let around = match self.starts.last() {
+            Some(&(_, around)) if seen.inside() => around,
+            _ => self.out.shift,
+        };
+        if seen.starts() {
+            self.starts.push((slot, around));
+        }
+        let from = (rect.x, rect.y);
+        let [x, y, z, w] = map.after(&Map4::moved(from.0, from.1)).rows();
+        // (A point at x / w is moved by the map of what is around it: s x / w + t.)
+        let moved = |row: [f64; 3], s: f64, t: f64| std::array::from_fn(|at| s * row[at] + t * w[at]);
+        let map = [moved(x, around.sx, around.tx), moved(y, around.sy, around.ty), z, w];
+        self.out.command(PaintCommand::PushPlane { node: self.document.id_of(slot), map, from, inside: seen.inside() });
+        if !behind {
+            return Plane::Open;
+        }
+        if depth + 1 < DEPTH
+            && let Some(geometry) = self.document.geometry(slot, containing)
+        {
+            let (own_x, own_y) = self.document.scroll_of(slot);
+            self.frames[depth] = Frame {
+                slot,
+                content_width: geometry.content_box.width,
+                padding_width: geometry.padding_box.width,
+                inner: Map::IDENTITY.scrolled(own_x, own_y),
+                pushed: true,
+                held: true,
+                ..NO_FRAME
+            };
+            let base = self.gathered.len();
+            for (order, plane) in space.planes_of(self.document, slot).into_iter().enumerate() {
+                let z = self.document.styles[plane as usize].z_index.unwrap_or(0);
+                self.gathered.push((z, order as u32, plane));
+            }
+            self.paint_gathered(slot, depth, base);
+        }
+        self.pop_transform(slot);
+        Plane::Behind
     }
 
     /// The in-flow boxes inside `slot` (at `depth`) that are not positioned, with theirs, in tree order.
@@ -3220,7 +3315,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     fn flow_box(&mut self, current: u32, depth: usize) {
         let containing = self.containing(current, Some(depth));
         self.out.shift = self.frames[depth].inner;
-        let (mut frame, enter) = self.document.paint_node(current, containing, &mut self.out);
+        let (mut frame, enter) = self.document.paint_node(current, containing, false, &mut self.out);
         frame.held = self.frames[depth].held || frame.pushed;
         frame.band = self.band_in(current, &frame, self.frames[depth].band);
         self.frames[depth + 1] = frame;
@@ -3283,7 +3378,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let (entered, shown) = (self.mark(), !self.hidden());
         let containing = self.containing(current, Some(depth));
         self.out.shift = self.frames[above].inner;
-        let (mut frame, enter) = self.paint_box(current, containing);
+        let (mut frame, enter) = self.paint_box(current, containing, false);
         frame.held = self.frames[depth].held || self.holds(current, &frame);
         frame.band = self.band_in(current, &frame, self.frames[above].band);
         self.frames[depth + 1] = frame;
@@ -3326,6 +3421,11 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             self.layers_by_walks(slot, depth, sign);
             return;
         }
+        self.paint_gathered(slot, depth, base);
+    }
+
+    /// Paints the contexts gathered from `base` on, inside `slot` at `depth`, and takes them off.
+    fn paint_gathered(&mut self, slot: u32, depth: usize, base: usize) {
         // By layer, then in tree order (the order they were gathered in): no allocation, unlike a stable sort.
         self.gathered[base..].sort_unstable();
         // The boxes entered on the way to the last context painted: `chain[depth..depth + open]`.

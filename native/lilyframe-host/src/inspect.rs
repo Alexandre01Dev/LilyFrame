@@ -2310,16 +2310,7 @@ pub fn items_at(list: &DrawList, x: f32, y: f32) -> Vec<(usize, Rect, usize)> {
         if item.kind.is_layer_mark() {
             continue;
         }
-        let mut r = item.rect;
-        if item.matrix != 0
-            && let Some(m) = list.matrices.get(item.matrix as usize - 1)
-        {
-            let p = |px: f32, py: f32| (m[0] * px + m[2] * py + m[4], m[1] * px + m[3] * py + m[5]);
-            let c = [p(r.x, r.y), p(r.right(), r.y), p(r.right(), r.bottom()), p(r.x, r.bottom())];
-            let (x0, y0) = c.iter().fold((f32::INFINITY, f32::INFINITY), |a, p| (a.0.min(p.0), a.1.min(p.1)));
-            let (x1, y1) = c.iter().fold((f32::NEG_INFINITY, f32::NEG_INFINITY), |a, p| (a.0.max(p.0), a.1.max(p.1)));
-            r = Rect::new(x0, y0, x1 - x0, y1 - y0);
-        }
+        let mut r = if item.matrix != 0 { list.drawn_bounds(item.matrix, item.rect) } else { item.rect };
         if item.clip >= 0
             && let Some(clip) = list.clips.get(item.clip as usize)
         {
@@ -2353,7 +2344,11 @@ fn in_hole(list: &DrawList, i: usize, x: f32, y: f32) -> bool {
     };
     // The point in the item's own space.
     let (mut lx, mut ly) = (x, y);
-    if item.matrix != 0
+    if let Some(map) = list.tilt(item.matrix) {
+        let Some(back) = crate::draw::undone(map) else { return false };
+        let [u, v, near] = back.map(|row| row[0] * f64::from(x) + row[1] * f64::from(y) + row[2]);
+        (lx, ly) = ((u / near) as f32, (v / near) as f32);
+    } else if item.matrix != 0
         && let Some(m) = list.matrices.get(item.matrix as usize - 1)
     {
         let det = m[0] * m[3] - m[1] * m[2];

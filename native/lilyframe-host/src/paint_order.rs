@@ -50,7 +50,7 @@ pub struct Step {
 }
 
 impl Step {
-    fn draw(command: usize) -> Step {
+    pub(crate) fn draw(command: usize) -> Step {
         Step { command, clip: false, pop: false, layer: None, layer_end: false }
     }
 
@@ -71,6 +71,7 @@ pub(crate) fn positioned_as(page: &Page, n: usize, core_transformed: &HashMap<us
         || transformed
         || node.is_layer()
         || node.style.stacking_context()
+        || page.is_own_side(n)
 }
 
 fn z(page: &Page, n: usize) -> i32 {
@@ -92,6 +93,7 @@ pub(crate) fn real_context(page: &Page, n: usize, core_transformed: &HashMap<usi
         || node.z_index.is_some()
         || node.style.stacking_context()
         || node.style.position() == POSITION_STICKY
+        || page.is_own_side(n)
 }
 
 /// Whether the context `r` in a positioned box with z-index auto `p` (none of its own) goes to the context `p` is in:

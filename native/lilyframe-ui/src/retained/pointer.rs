@@ -28,7 +28,7 @@
 //! event or path buffer is too small, no pointer state changes.
 
 use super::paint::{Layer, clamped, inner};
-use super::space::{Point, Space};
+use super::space::{Around, Point, Space};
 use super::{NodeId, Radii, Rect, UiDocument, committed_node};
 #[cfg(test)]
 use crate::flex::Overflow;
@@ -342,6 +342,7 @@ impl UiDocument {
         let mut hit = Hit {
             document: self,
             space: self.space(),
+            around: Around::default(),
             layers: self.z_indexed > 0,
             origin: (x, y),
             root_clipped: false,
@@ -738,6 +739,7 @@ struct Hit<'d> {
     document: &'d UiDocument,
     /// Its boxes on planes of their own, when it has any.
     space: Option<&'d Space>,
+    around: Around,
     /// The document holds a `z-index`: layers other than 0 can exist.
     layers: bool,
     /// The point, and whether the root's clip cuts it off (for fixed boxes).
@@ -885,7 +887,7 @@ impl Hit<'_> {
     /// None when it is seen from its edge or, its back hidden, from behind.
     fn on_plane(&self, space: &Space, slot: u32, spot: Spot) -> Option<(Spot, f64)> {
         let rect = self.node(slot)?.rect?;
-        let map = self.document.plane_map(space, slot, rect);
+        let map = self.document.plane_map(space, slot, rect, &self.around);
         if self.document.turned_away(space, slot, rect, &map) {
             return None;
         }

@@ -167,7 +167,7 @@ fn compare(whole: &DisplayList, part: &DisplayList, band: (f64, f64), page: usiz
                 open.push(cut(shows, *rect));
                 continue;
             }
-            PaintCommand::PushTransform { .. } => {
+            PaintCommand::PushTransform { .. } | PaintCommand::PushPlane { .. } => {
                 turned += 1;
                 // (In a box out of the page's band, nothing shows, whatever its own space.)
                 let in_page = turned > 1 || shows.is_some_and(|s| s[3] >= band.0 && s[1] <= band.1);
@@ -215,6 +215,7 @@ fn compare(whole: &DisplayList, part: &DisplayList, band: (f64, f64), page: usiz
                 PaintCommand::PushClip { .. }
                     | PaintCommand::PopClip { .. }
                     | PaintCommand::PushTransform { .. }
+                    | PaintCommand::PushPlane { .. }
                     | PaintCommand::PopTransform { .. }
             )
         }) {
@@ -235,6 +236,7 @@ fn trace(document: &UiDocument, command: &PaintCommand) {
         | PaintCommand::ColumnRule { node, .. }
         | PaintCommand::PushClip { node, .. }
         | PaintCommand::PushTransform { node, .. }
+        | PaintCommand::PushPlane { node, .. }
         | PaintCommand::PopClip { node }
         | PaintCommand::PopTransform { node }
         | PaintCommand::Text { node, .. } => *node,
@@ -263,7 +265,7 @@ fn unnested(list: &DisplayList) -> Option<usize> {
     for (at, command) in list.commands.iter().enumerate() {
         match command {
             PaintCommand::PushClip { node, .. } => open.push((*node, false)),
-            PaintCommand::PushTransform { node, .. } => open.push((*node, true)),
+            PaintCommand::PushTransform { node, .. } | PaintCommand::PushPlane { node, .. } => open.push((*node, true)),
             PaintCommand::PopClip { node } if open.pop() != Some((*node, false)) => return Some(at),
             PaintCommand::PopTransform { node } if open.pop() != Some((*node, true)) => return Some(at),
             _ => {}

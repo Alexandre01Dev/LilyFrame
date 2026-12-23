@@ -470,6 +470,11 @@ const PAINT_POP_CLIP: u32 = 6;
 /// bottom left; `e f` in `rect.x`, `rect.y`), and popped.
 const PAINT_PUSH_TRANSFORM: u32 = 7;
 const PAINT_POP_TRANSFORM: u32 = 8;
+/// `LF_UI_PAINT_PLANE*` (document ABI 52), a `PAINT_PUSH_TRANSFORM`'s flags: a plane seen in depth (its map's x and y rows as
+/// a matrix's, its w row in `border`, its z row in `radii_y`, of points measured from `rect.width`, `rect.height`), in the
+/// 3D rendering context of the plane it comes in.
+const PAINT_PLANE: u32 = 1;
+const PAINT_PLANE_INSIDE: u32 = 2;
 /// Document ABI 43: a node's outline, where Chromium paints it; `rect` is its border box, the host draws the ring.
 const PAINT_OUTLINE: u32 = 9;
 /// Document ABI 44: a rule between two columns of a multi-column container (`node`): `rect` the rule, `rgba` its colour,
@@ -794,7 +799,8 @@ pub struct RawPaintCommand {
     pub glyph_count: u32,
     pub font_size: f32,
     pub baseline: f32,
-    pub reserved: u32,
+    /// PUSH_TRANSFORM: `LF_UI_PAINT_PLANE*` (document ABI 52).
+    pub flags: u32,
     /// FILL, BORDER, PUSH_CLIP: the corners' vertical radii (document ABI 45; `radii` the horizontal ones).
     pub radii_y: RawPaintCorners,
 }
@@ -1685,6 +1691,36 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
                 bottom_right: paint_float(c),
                 bottom_left: paint_float(d),
             },
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::PushPlane {
+            node,
+            map: [x, y, z, w],
+            from,
+            inside,
+        } => RawPaintCommand {
+            kind: PAINT_PUSH_TRANSFORM,
+            node: raw_id(Some(node)),
+            rect: paint_rect(x[2], y[2], from.0, from.1),
+            radii: RawPaintCorners {
+                top_left: paint_float(x[0]),
+                top_right: paint_float(y[0]),
+                bottom_right: paint_float(x[1]),
+                bottom_left: paint_float(y[1]),
+            },
+            border: RawPaintEdges {
+                left: paint_float(w[0]),
+                top: paint_float(w[1]),
+                right: paint_float(w[2]),
+                bottom: 0.0,
+            },
+            radii_y: RawPaintCorners {
+                top_left: paint_float(z[0]),
+                top_right: paint_float(z[1]),
+                bottom_right: paint_float(z[2]),
+                bottom_left: 0.0,
+            },
+            flags: PAINT_PLANE | if inside { PAINT_PLANE_INSIDE } else { 0 },
             ..RawPaintCommand::default()
         },
         PaintCommand::PopTransform { node } => RawPaintCommand {

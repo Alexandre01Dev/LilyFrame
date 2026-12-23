@@ -22,6 +22,7 @@ use super::*;
 use crate::core::{
     self, BUFFER_TOO_SMALL, LayoutBox, NodeId, OK, PaintCommand, PaintGlyph, PaintInfo, PointerResult, TreeInfo, TreeNode,
 };
+use crate::draw::{Tilt, composed, drawn_corners, undone};
 use crate::style::{STYLE_SIZE, Style};
 
 /// The key of the row that stands for the document itself (its tree's top, above the document's root node).
@@ -479,33 +480,23 @@ fn paint_kind(kind: u32) -> Option<&'static str> {
     }
 }
 
-/// An affine map `[a, b, c, d, e, f]` (x' = a x + c y + e, y' = b x + d y + f), as the core's transform commands carry
-/// them, already composed with their ancestors'.
-type Affine = [f64; 6];
-const IDENTITY: Affine = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+const IDENTITY: Tilt = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-fn apply(m: &Affine, x: f64, y: f64) -> (f64, f64) {
-    (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
-}
-
-fn invert(m: &Affine) -> Option<Affine> {
-    let det = m[0] * m[3] - m[1] * m[2];
-    if !det.is_finite() || det.abs() < 1e-12 {
-        return None;
-    }
-    let (a, b, c, d) = (m[3] / det, -m[1] / det, -m[2] / det, m[0] / det);
-    Some([a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])])
+/// The point a map undone (`undone`) finds under (`x`, `y`): none behind the eye.
+fn under(back: &Tilt, x: f64, y: f64) -> Option<(f64, f64)> {
+    let [u, v, near] = back.map(|row| row[0] * x + row[1] * y + row[2]);
+    (near > 0.0).then_some((u / near, v / near))
 }
 
 /// The bounds of a rectangle drawn through a map.
-fn mapped_bounds(m: &Affine, r: &core::PaintRect) -> (f64, f64, f64, f64) {
-    let (x, y, w, h) = (f64::from(r.x), f64::from(r.y), f64::from(r.width), f64::from(r.height));
-    let corners = [apply(m, x, y), apply(m, x + w, y), apply(m, x, y + h), apply(m, x + w, y + h)];
+fn mapped_bounds(m: &Tilt, r: &core::PaintRect) -> (f64, f64, f64, f64) {
+    let (x, y) = (f64::from(r.x), f64::from(r.y));
+    let (corners, count) = drawn_corners(m, [x, y, x + f64::from(r.width), y + f64::from(r.height)]);
     let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for (cx, cy) in corners {
-        (x0, y0, x1, y1) = (x0.min(cx), y0.min(cy), x1.max(cx), y1.max(cy));
+    for [cx, cy, _] in &corners[..count] {
+        (x0, y0, x1, y1) = (x0.min(*cx), y0.min(*cy), x1.max(*cx), y1.max(*cy));
     }
-    (x0, y0, x1 - x0, y1 - y0)
+    if count == 0 { (0.0, 0.0, 0.0, 0.0) } else { (x0, y0, x1 - x0, y1 - y0) }
 }
 
 fn inside(r: &core::PaintRect, x: f64, y: f64) -> bool {
@@ -519,7 +510,7 @@ fn inside(r: &core::PaintRect, x: f64, y: f64) -> bool {
 /// document's coordinates), how many clips held it.
 struct PaintHit {
     index: usize,
-    matrix: Affine,
+    matrix: Tilt,
     clip: Option<(f64, f64, f64, f64)>,
     clips: usize,
 }
@@ -527,19 +518,22 @@ struct PaintHit {
 /// Every command of a paint list over a point of the document, in paint order (the topmost last). A command is over it
 /// when the point, taken back through the command's map, is inside its rectangle and inside every clip around it.
 fn paint_hits(commands: &[PaintCommand], x: f64, y: f64) -> Vec<PaintHit> {
-    // The maps in force (each already composed with its ancestors'), each with its inverse (None: it flattens the plane,
-    // nothing drawn through it is under any point).
-    let mut maps: Vec<(Affine, Option<Affine>)> = vec![(IDENTITY, Some(IDENTITY))];
+    // The maps in force (each composed with those around it), each with what undoes it (None: it flattens the plane, nothing
+    // drawn through it is under any point) and, of a plane seen in depth, what its context is in.
+    let mut maps: Vec<(Tilt, Option<Tilt>, Option<Tilt>)> = vec![(IDENTITY, Some(IDENTITY), None)];
     // The clips in force: whether the point is inside it and every clip around it, and its bounds in the document.
     let mut clips: Vec<(bool, (f64, f64, f64, f64))> = Vec::new();
     let mut hits = Vec::new();
     for (index, c) in commands.iter().enumerate() {
-        let (m, inverse) = *maps.last().unwrap_or(&(IDENTITY, Some(IDENTITY)));
-        let local = inverse.map(|inv| apply(&inv, x, y));
+        let (m, back, _) = *maps.last().unwrap_or(&(IDENTITY, Some(IDENTITY), None));
+        let local = back.and_then(|back| under(&back, x, y));
         match c.kind {
             core::PAINT_PUSH_TRANSFORM => {
-                let next: Affine = [c.radii[0], c.radii[1], c.radii[2], c.radii[3], c.rect.x, c.rect.y].map(f64::from);
-                maps.push((next, invert(&next)));
+                let plane = c.flags & core::PAINT_PLANE != 0;
+                let outside = maps.iter().rev().find_map(|map| map.2).filter(|_| c.flags & core::PAINT_PLANE_INSIDE != 0);
+                let around = if plane { outside.unwrap_or(m) } else { m };
+                let next = composed(&around, &crate::planes::map_of(c, (0.0, 0.0)));
+                maps.push((next, undone(&next), plane.then_some(around)));
             }
             core::PAINT_POP_TRANSFORM => {
                 if maps.len() > 1 {
@@ -1031,7 +1025,12 @@ impl Inspector {
                     fields.push(("clip", rect_json(t.to_view(cx, cy, cw, ch))));
                 }
                 if hit.matrix != IDENTITY {
-                    fields.push(("matrix", Json::Array(hit.matrix.iter().map(|&v| n(v)).collect())));
+                    // (`[a, b, c, d, e, f]`, x' = a x + c y + e, y' = b x + d y + f; on a plane seen in depth, also the three
+                    // that make what those are divided by.)
+                    let [x, y, w] = hit.matrix;
+                    let depth = if w == IDENTITY[2] { &[][..] } else { &w[..] };
+                    let numbers = [x[0], y[0], x[1], y[1], x[2], y[2]];
+                    fields.push(("matrix", Json::Array(numbers.iter().chain(depth).map(|&v| n(v)).collect())));
                 }
                 if c.radii[0] > 0.0 && c.kind != core::PAINT_TEXT {
                     fields.push(("radius", n(f64::from(c.radii[0]))));

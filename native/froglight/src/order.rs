@@ -95,6 +95,10 @@ fn place_of(item: &Item, list: &DrawList, scale: f32, cuts: bool) -> (i32, Pixel
         Some(m) => {
             // (Its margin for the edges antialiased past it: `write_quad`'s, `write_feathered`'s.)
             let (x0, y0, x1, y1) = (x - 2.0, y - 2.0, x + w + 2.0, y + h + 2.0);
+            if list.tilt(item.matrix).is_some() {
+                let r = list.drawn_bounds(item.matrix, Rect::new(x0, y0, x1 - x0, y1 - y0));
+                return within_clip(item, list, scale, cuts, pixels(r.x * scale - 1.0, r.y * scale - 1.0, r.right() * scale + 1.0, r.bottom() * scale + 1.0));
+            }
             let at = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
             let corners = [at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1)];
             let low = corners.iter().fold((f32::MAX, f32::MAX), |a, c| (a.0.min(c.0), a.1.min(c.1)));
@@ -106,6 +110,11 @@ fn place_of(item: &Item, list: &DrawList, scale: f32, cuts: bool) -> (i32, Pixel
             }
         }
     };
+    within_clip(item, list, scale, cuts, p)
+}
+
+/// `place_of` for an item that may touch the pixels `p`.
+fn within_clip(item: &Item, list: &DrawList, scale: f32, cuts: bool, p: Pixels) -> (i32, Pixels) {
     let Some((at, c)) = usize::try_from(item.clip).ok().and_then(|c| Some((c, list.clips.get(c)?))) else { return (item.clip, p) };
     // (Within the whole pixels of the clip: however the scissor rounds it.)
     let (x0, y0, x1, y1) = (c.x * scale, c.y * scale, (c.x + c.w) * scale, (c.y + c.h) * scale);

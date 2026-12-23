@@ -29,6 +29,7 @@ _Static_assert(sizeof(lf_ui_style) == 976 && _Alignof(lf_ui_style) == 8, "style 
 _Static_assert(offsetof(lf_ui_style, radii_y) == 944 && sizeof(lf_ui_paint_command) == 120 && offsetof(lf_ui_paint_command, radii_y) == 104, "elliptical corners (document ABI 45)");
 _Static_assert(offsetof(lf_ui_style, orphans) == 936 && offsetof(lf_ui_style, widows) == 938 && offsetof(lf_ui_style, baseline_flags) == 940 && LF_UI_BASELINE_IGNORES_OVERFLOW == 1u && LF_UI_BASELINE_EDGE_BORDER == 2u && LF_UI_BASELINE_EDGE_CONTENT == 4u && LF_UI_PAINT_FLAG_STACKING_CONTEXT == 2u, "orphans, widows, baselines and stacking contexts (document ABI 45)");
 _Static_assert(offsetof(lf_ui_style, transform) == 824 && LF_UI_PAINT_PUSH_TRANSFORM == 7u && LF_UI_PAINT_POP_TRANSFORM == 8u, "transforms (document ABI 37)");
+_Static_assert(LF_UI_PAINT_PLANE == 1u && LF_UI_PAINT_PLANE_INSIDE == 2u, "planes (document ABI 52)");
 _Static_assert(offsetof(lf_ui_style, font_kerning) == 928 && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_FONT_KERNING_NONE == 2u, "font-kerning (document ABI 39), text flags (41)");
 _Static_assert(offsetof(lf_ui_style, text_indent) == 904 && offsetof(lf_ui_style, word_spacing) == 920, "text-indent and word-spacing (document ABI 38)");
 _Static_assert(offsetof(lf_ui_style, contain) == 784 && offsetof(lf_ui_style, contain_intrinsic_width) == 792 && offsetof(lf_ui_style, contain_intrinsic_height) == 808 && LF_UI_CONTAIN_SIZE == 3u, "size containment (document ABI 29)");
@@ -84,7 +85,7 @@ _Static_assert(sizeof(lf_ui_paint_command) == 120 && _Alignof(lf_ui_paint_comman
 _Static_assert(offsetof(lf_ui_paint_command, rect) == 24 && offsetof(lf_ui_paint_command, radii) == 40, "paint command boxes");
 _Static_assert(offsetof(lf_ui_paint_command, border) == 56 && offsetof(lf_ui_paint_command, content) == 72, "paint command border/content");
 _Static_assert(offsetof(lf_ui_paint_command, font) == 80 && offsetof(lf_ui_paint_command, glyph_count) == 88, "paint command text");
-_Static_assert(offsetof(lf_ui_paint_command, baseline) == 96 && offsetof(lf_ui_paint_command, reserved) == 100, "paint command tail");
+_Static_assert(offsetof(lf_ui_paint_command, baseline) == 96 && offsetof(lf_ui_paint_command, flags) == 100, "paint command tail");
 _Static_assert(sizeof(lf_ui_paint_glyph) == 8 && offsetof(lf_ui_paint_glyph, x) == 4, "paint glyph layout");
 _Static_assert(sizeof(lf_ui_paint_info) == 32 && offsetof(lf_ui_paint_info, clip_depth) == 24, "paint info layout");
 _Static_assert(offsetof(lf_ui_style, rgba) == 44 && offsetof(lf_ui_style, grow) == 48, "style scalars");

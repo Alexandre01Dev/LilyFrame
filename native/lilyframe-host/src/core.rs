@@ -66,6 +66,10 @@ pub const PAINT_POP_CLIP: u32 = 6;
 /// the commands inside as laid out, within the transformations already pushed.
 pub const PAINT_PUSH_TRANSFORM: u32 = 7;
 pub const PAINT_POP_TRANSFORM: u32 = 8;
+/// A PUSH_TRANSFORM's flags (document ABI 52): a plane seen in depth, in place of a matrix (`planes`), in the 3D rendering
+/// context of the plane it comes in.
+pub const PAINT_PLANE: u32 = 1;
+pub const PAINT_PLANE_INSIDE: u32 = 2;
 /// Document ABI 44: a rule between two columns (`node` the container, `rect` the rule, `rgba`, `content` its style).
 pub const PAINT_COLUMN_RULE: u32 = 10;
 /// Document ABI 43: a node's outline (its border box in `rect`), where Chromium paints it; the host draws the ring.
@@ -299,7 +303,8 @@ pub struct PaintCommand {
     pub glyph_count: u32,
     pub font_size: f32,
     pub baseline: f32,
-    pub reserved: u32,
+    /// PUSH_TRANSFORM: `PAINT_PLANE`, `PAINT_PLANE_INSIDE`.
+    pub flags: u32,
     /// The corners' vertical radii (document ABI 45), as `radii`.
     pub radii_y: [f32; 4],
 }

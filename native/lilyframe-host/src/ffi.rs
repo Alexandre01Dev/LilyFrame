@@ -688,6 +688,9 @@ impl Inner {
         let mut picture = mix(0xCBF2_9CE4_8422_2325, bytes_of(&l.items));
         picture = mix(picture, bytes_of(&l.clips));
         picture = mix(picture, bytes_of(&l.matrices));
+        for (_, map) in &l.tilts {
+            picture = mix(picture, bytes_of(map));
+        }
         picture = mix(picture, bytes_of(&self.filters));
         picture = mix(picture, bytes_of(&self.filter_ops));
         LfhFrame {

@@ -6742,6 +6742,11 @@ fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
         }
     }
     eat(bytes(&list.matrices));
+    // (A plane's number beside its map: padding between them.)
+    for (matrix, map) in &list.tilts {
+        eat(&matrix.to_le_bytes());
+        eat(bytes(map));
+    }
     eat(bytes(&list.shapes));
     // (A filter's steps field by field: FilterOp is not repr(C), its kind a byte followed by padding.)
     for filter in &list.filters {
@@ -6906,7 +6911,7 @@ fn list_changes(before: &DrawList, after: &DrawList) -> String {
         ));
     }
     for (name, same) in [
-        ("matrices", before.matrices == after.matrices),
+        ("matrices", before.matrices == after.matrices && before.tilts == after.tilts),
         ("shapes", before.shapes == after.shapes),
         ("filters", before.filters == after.filters),
     ] {
@@ -6941,6 +6946,9 @@ mod picture_key_tests {
         let mut moved = list();
         moved.matrices[0][4] = 3.0;
         assert_ne!(key(&moved), same, "a matrix moved");
+        let mut tilted = list();
+        tilted.tilts.push((1, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.001, 1.0]]));
+        assert_ne!(key(&tilted), same, "a plane tilted");
         let mut rounder = list();
         rounder.shapes[0].rx[0] = 8.0;
         assert_ne!(key(&rounder), same, "a shape's corner");

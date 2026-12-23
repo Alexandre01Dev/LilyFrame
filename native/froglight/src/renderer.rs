@@ -1643,6 +1643,18 @@ fn through_matrix(block: &mut [f32; 40], list: &DrawList, matrix: u32, scale: f3
     let Some(m) = (matrix as usize).checked_sub(1).and_then(|i| list.matrices.get(i)) else { return };
     let projection: [f32; 16] = block[16..32].try_into().unwrap_or([0.0; 16]);
     let (s, k) = (scale, 1.0 / scale);
+    if let Some([x, y, w]) = list.tilt(matrix) {
+        // A plane seen in depth: the vertices keep their w, so that what is behind the eye is cut and what is drawn on it
+        // follows its slant. Its depth is half its w, always between the two ends of what is drawn.
+        let (at, k) = (|v: f64| v as f32, f64::from(k));
+        let column = |i: usize, k: f64| [at(x[i] * k) * s, at(y[i] * k) * s, 0.0, at(w[i] * k)];
+        let [a, b, c] = [column(0, k), column(1, k), column(2, 1.0)];
+        let mut mat = [0.0f32; 16];
+        (mat[0..4].copy_from_slice(&a), mat[4..8].copy_from_slice(&b), mat[12..16].copy_from_slice(&c));
+        mat[10] = 1.0;
+        block[16..32].copy_from_slice(&mul4(&mat, &projection));
+        return;
+    }
     let m = lilyframe_host::draw::multiply(&lilyframe_host::draw::multiply(&[k, 0.0, 0.0, k, 0.0, 0.0], m), &[s, 0.0, 0.0, s, 0.0, 0.0]);
     let mat = [m[0], m[1], 0.0, 0.0, m[2], m[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m[4], m[5], 0.0, 1.0];
     block[16..32].copy_from_slice(&mul4(&mat, &projection));
@@ -1657,7 +1669,7 @@ fn through_matrix(block: &mut [f32; 40], list: &DrawList, matrix: u32, scale: f3
 fn run_round(list: &DrawList, clip: i32, matrix: u32) -> Option<ClipRound> {
     let mut round = list.clip_rounds.get(usize::try_from(clip).ok()?).copied().filter(ClipRound::is_round)?;
     if matrix > 0 {
-        let (tx, ty) = lilyframe_host::draw::translation_of(list.matrices.get(matrix as usize - 1)?)?;
+        let (tx, ty) = list.translation(matrix)?;
         (round.rect.x, round.rect.y) = (round.rect.x - tx, round.rect.y - ty);
     }
     Some(round)
@@ -1696,18 +1708,7 @@ fn on_surface(list: &DrawList, item: &Item, scale: f32) -> Rect {
 
 /// `on_surface`, within its clip or not (a filtered layer's items in the clip it was opened in).
 fn on_surface_clipped(list: &DrawList, item: &Item, scale: f32, clipped: bool) -> Rect {
-    let mut r = item.rect;
-    if item.matrix > 0
-        && let Some(m) = list.matrices.get(item.matrix as usize - 1)
-    {
-        let p = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
-        let c = [p(r.x, r.y), p(r.right(), r.y), p(r.right(), r.bottom()), p(r.x, r.bottom())];
-        let x0 = c.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
-        let y0 = c.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
-        let x1 = c.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max);
-        let y1 = c.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
-        r = Rect::new(x0, y0, x1 - x0, y1 - y0);
-    }
+    let mut r = if item.matrix > 0 { list.drawn_bounds(item.matrix, item.rect) } else { item.rect };
     if clipped
         && item.clip >= 0
         && let Some(clip) = list.clips.get(item.clip as usize)
@@ -2735,6 +2736,35 @@ mod tests {
         plain.rect(card, 0xFF, 0.0, None);
         assert_eq!(run_round(&plain, plain.items[0].clip, plain.items[0].matrix), None);
         assert_eq!(run_round(&plain, -1, 0), None);
+    }
+
+    /// Where the vertices of what is drawn on a plane seen in depth go: divided by their w, where its map puts them.
+    #[test]
+    fn a_planes_vertices_keep_their_distance() {
+        let surface = Surface { x: 40, y: 10, w: 800, h: 600, below: 0, pipeline: 0 };
+        let scale = 2.0;
+        // (x, y, 0, 1) of a vertex in physical pixels, through a block's projection.
+        let seen = |block: &[f32; 40], x: f32, y: f32| -> [f32; 4] { std::array::from_fn(|k| x * scale * block[16 + k] + y * scale * block[20 + k] + block[28 + k]) };
+        let plain = frame_block(&surface);
+        let mut list = DrawList::new();
+        let map = [[0.7, 0.1, 30.0], [0.05, 0.9, 12.0], [0.002, -0.001, 1.1]];
+        list.push_plane(&map, 0, (100.0, 50.0));
+        list.push_matrix([0.8, 0.6, -0.6, 0.8, 5.0, 7.0]);
+        list.push_plane(&[[1.0, 0.0, 3.0], [0.0, 1.0, 4.0], [0.0, 0.0, 1.0]], 0, (0.0, 0.0));
+        assert_eq!((list.tilts.len(), list.matrices.len()), (2, 3));
+        for matrix in 1..=3 {
+            let mut block = plain;
+            through_matrix(&mut block, &list, matrix, scale);
+            for (x, y) in [(0.0f32, 0.0f32), (200.0, 0.0), (0.0, 100.0), (130.0, 70.0)] {
+                let (u, v) = (f64::from(x), f64::from(y));
+                let (u, v) = if matrix == 2 { (0.8 * u - 0.6 * v + 5.0, 0.6 * u + 0.8 * v + 7.0) } else { (u, v) };
+                let map = if matrix == 3 { [[1.0, 0.0, 3.0], [0.0, 1.0, 4.0], [0.0, 0.0, 1.0]] } else { map };
+                let [px, py, pw] = map.map(|row| row[0] * u + row[1] * v + row[2]);
+                let (at, expected) = (seen(&block, x, y), seen(&plain, (px / pw) as f32, (py / pw) as f32));
+                assert!((at[3] - pw as f32).abs() < 1e-5 && at[2] >= 0.0 && at[2] <= at[3], "{at:?}");
+                assert!((at[0] / at[3] - expected[0]).abs() < 1e-5 && (at[1] / at[3] - expected[1]).abs() < 1e-5, "{at:?} {expected:?}");
+            }
+        }
     }
 
     #[test]

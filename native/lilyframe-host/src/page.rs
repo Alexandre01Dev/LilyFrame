@@ -1675,15 +1675,20 @@ impl Node {
         self.factors.is_some()
     }
 
+    /// Its `transform-style: preserve-3d` holds: not that of a box drawn as one picture (by a group opacity an animation
+    /// sets too).
+    pub fn preserves_depth(&self) -> bool {
+        self.depth.as_deref().is_some_and(|d| d.preserves) && !self.is_layer()
+    }
+
     /// What it is to depth, as the core reads it (`LF_UI_EXTRA_DEPTH`): empty for a flat box.
     pub fn depth_text(&self) -> String {
         use std::fmt::Write;
         let mut out = String::new();
         let depth = self.depth.as_deref();
         let eye = depth.and_then(|d| Some((d.perspective?, d.origin)));
-        // (A box no element made, named so: what is in it is still its parent element's.)
-        let through = self.text.is_none() && !self.children.is_empty() && self.name.as_deref().is_some_and(|name| name.starts_with('#'));
-        let flags = depth.map_or(0, |d| u32::from(d.preserves) | u32::from(d.hides_back) << 1) | u32::from(eye.is_some()) << 2 | u32::from(through) << 3;
+        let through = self.is_between();
+        let flags = depth.map_or(0, |d| u32::from(self.preserves_depth()) | u32::from(d.hides_back) << 1) | u32::from(eye.is_some()) << 2 | u32::from(through) << 3;
         if flags == 0 && self.factors.is_none() {
             return out;
         }
@@ -1696,6 +1701,11 @@ impl Node {
             let _ = write!(out, " {number}");
         }
         out
+    }
+
+    /// A box no element made (named so) between an element's and those of the elements in it.
+    fn is_between(&self) -> bool {
+        self.text.is_none() && !self.children.is_empty() && self.name.as_deref().is_some_and(|name| name.starts_with('#'))
     }
 
     /// Whether it is on an offset path of its containing block's box, which no animation of its own moves it along.
@@ -2492,6 +2502,16 @@ impl Page {
     }
 
     /// The last node of `node`'s subtree in pre-order.
+    /// Whether a box is on a plane of its own by its `backface-visibility: hidden` alone: in one whose
+    /// `transform-style: preserve-3d` holds.
+    pub fn is_own_side(&self, n: usize) -> bool {
+        if !self.nodes[n].depth.as_deref().is_some_and(|d| d.hides_back) {
+            return false;
+        }
+        let above = std::iter::successors(self.nodes[n].parent, |&p| self.nodes[p].parent).find(|&p| !self.nodes[p].is_between());
+        above.is_some_and(|p| self.nodes[p].preserves_depth())
+    }
+
     pub fn subtree_end(&self, node: usize) -> usize {
         let mut last = node;
         while let Some(&child) = self.nodes[last].children.last() {
