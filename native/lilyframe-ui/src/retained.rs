@@ -805,11 +805,13 @@ impl StylePatch {
             to.float = from.float;
             to.clear = from.clear;
         }
-        // The scrollbars' width goes with the overflow (document ABI 9).
+        // The scrollbars' width goes with the overflow (document ABI 9), and what its word's high bits say (ABI 50).
         if has(fields::OVERFLOW) {
             to.overflow = from.overflow;
             to.overflow_y = from.overflow_y;
             to.scrollbar_width = from.scrollbar_width;
+            to.scrollbar_gutter = from.scrollbar_gutter;
+            to.overflow_clip_margin = from.overflow_clip_margin;
         }
         if has(fields::BOX_SIZING) {
             to.box_sizing = from.box_sizing;

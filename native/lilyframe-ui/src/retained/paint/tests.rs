@@ -6513,6 +6513,16 @@ fn overflow_patches_carry_the_scrollbar_width() {
     scrolling.layout.overflow_y = None;
     apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
     assert_eq!(document.style_of(ids[0]).unwrap().layout.overflow_y(), Overflow::Scroll);
+    // And the room `scrollbar-gutter` keeps, given then taken back.
+    scrolling.layout.overflow = Overflow::Auto;
+    for (both_edges, width) in [(true, 70.0), (false, 85.0)] {
+        scrolling.layout.scrollbar_gutter = crate::flex::ScrollbarGutter { stable: true, both_edges };
+        apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
+        assert_eq!(rects_of(&document, &ids[1..])[0].2, width);
+    }
+    scrolling.layout.scrollbar_gutter = Default::default();
+    apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
+    assert_eq!(rects_of(&document, &ids[1..])[0].2, 100.0);
 }
 
 /// `position: fixed` (document ABI 19), the root as the viewport, with the boxes Edge 158 gives (a 756 × 488 page):

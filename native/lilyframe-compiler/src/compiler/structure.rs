@@ -1667,6 +1667,26 @@ impl Compilation {
         Ok(())
     }
 
+    /// The viewport's overflow and the canvas's colour after a restyle (a state, a width, a colour scheme) gave the html
+    /// element or the body others (`patch_one`), as a script's change takes them (`recolour_canvas`); how many nodes that
+    /// changed. The canvas stays while either has images, and all of it where it cannot be taken so (`unapplied`).
+    pub(super) fn take_viewport_again(&mut self, patched: &mut HashSet<NodeId>) -> usize {
+        let Some(pass) = self.pass.as_ref() else { return 0 };
+        let canvas_colour = pass.canvas_colour && self.viewport_inputs.values().all(|v| v.2.is_none());
+        if !pass.viewport_overflow && !canvas_colour {
+            return 0;
+        }
+        let mut st = Reconcile { viewport_overflow: pass.viewport_overflow, canvas_colour, ..Reconcile::default() };
+        if self.recolour_canvas(&mut st).is_err() {
+            self.unapplied += 1;
+            return 0;
+        }
+        self.viewport_taken = (st.overflow, st.canvas);
+        let before = patched.len();
+        patched.extend(st.recoloured);
+        patched.len() - before
+    }
+
     pub(super) fn key_of_old(&self, o: NodeId) -> Option<ElementId> {
         self.element_of.get(&o)
     }
@@ -1879,6 +1899,20 @@ impl CompiledPage {
     /// Whether a sheet the page was made without has come (`come` holds of its address): the sheets are to be read again.
     pub fn sheet_come(&self, come: &dyn Fn(&str) -> bool) -> bool {
         self.compilation.as_ref().is_some_and(|c| c.coming_sheets.iter().any(|a| come(a)))
+    }
+
+    /// What a restyle changed, with the viewport's node when it took its overflow or its colour again
+    /// (`Compilation::take_viewport_again`).
+    pub(super) fn viewport_restyled(&mut self, count: usize, patched: HashSet<NodeId>) -> (usize, HashSet<NodeId>) {
+        let (overflow, canvas) = self.compilation.as_mut().map(|c| std::mem::take(&mut c.viewport_taken)).unwrap_or_default();
+        let mut r = Restructured { count, patched, ..Restructured::default() };
+        if let Some(canvas) = canvas {
+            self.recolour_viewport(canvas, &mut r);
+        }
+        if let Some(overflow) = overflow {
+            self.viewport_scrolls(overflow, &mut r);
+        }
+        (r.count, r.patched)
     }
 
     /// The canvas a change took again (`Restructured::canvas`): noted in the page's viewport, with the root element's

@@ -101,3 +101,47 @@ fn a_width_that_gives_the_root_a_scrollbar_changes_the_units() {
         assert_eq!(p.tree[d].style.width.value, expected, "at {width}");
     }
 }
+
+/// A width, a colour scheme or a state that gives the html element or the body another overflow, gutter or background
+/// colour gives the viewport its own again, on its node too, as the page compiled there has it.
+#[test]
+fn a_restyle_of_the_root_reaches_the_viewport() {
+    let page = |rules: &str, width: f64, dark: bool| {
+        let html = format!("<!DOCTYPE html><html id=\"h\"><head><style>{rules}</style></head><body id=\"b\"><div id=\"d\">x</div></body></html>");
+        let options = CompileOptions { viewport_width: width, viewport_height: 800.0, color_scheme_dark: Some(dark), states: true, best_effort: true, ..CompileOptions::default() };
+        let mut p = compile(&html, options);
+        p.set_restructures(true);
+        lilyframe_compiler::site::viewport_root(&mut p);
+        p
+    };
+    let seen = |p: &CompiledPage| {
+        let root = p.root.unwrap();
+        let top = &p.tree[p.tree[root].parent.unwrap()].style;
+        let v = p.viewport.as_ref().unwrap();
+        (v.overflow, v.canvas_rgba, top.overflow, top.rgba, word(p, "h"), word(p, "b"))
+    };
+    for (rule, narrow) in [
+        ("html { overflow: hidden }", ""),
+        ("body { overflow: hidden }", ""),
+        ("html { overflow-y: scroll }", "body { overflow: hidden }"),
+        ("html { scrollbar-gutter: stable }", ""),
+        ("html { background: #123456 }", "body { background: teal }"),
+        ("body { background: #123456 }", ""),
+    ] {
+        let css = format!("{narrow} @media (max-width: 599px) {{ {rule} }}");
+        let mut p = page(&css, 1000.0, false);
+        for width in [500.0, 1000.0, 400.0] {
+            let top = p.tree[p.root.unwrap()].parent.unwrap();
+            let before = seen(&p);
+            let (_, patched) = p.resize(width, 800.0);
+            assert_eq!(seen(&p), seen(&page(&css, width, false)), "{css} at {width}");
+            assert!((seen(&p).2, seen(&p).3) == (before.2, before.3) || patched.contains(&top), "{css} at {width}: sent again");
+        }
+    }
+    let css = "body { background: white } @media (prefers-color-scheme: dark) { body { background: #111; overflow: hidden } }";
+    let mut p = page(css, 1000.0, false);
+    for dark in [true, false] {
+        p.set_dark(dark);
+        assert_eq!(seen(&p), seen(&page(css, 1000.0, dark)), "dark: {dark}");
+    }
+}

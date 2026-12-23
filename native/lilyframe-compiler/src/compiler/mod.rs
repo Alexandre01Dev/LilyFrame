@@ -523,6 +523,9 @@ pub struct Compilation {
     /// What the viewport was made from: the html element's and the body's overflow and background before it took them,
     /// their colour as the last change of the DOM left it (`structure.rs`, `keep_viewport_inputs`).
     pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32, Option<Box<crate::node::Image>>)>,
+    /// The viewport's overflow and the canvas's colour a restyle took again (`Compilation::take_viewport_again`), for the
+    /// page to put on its viewport (`CompiledPage::viewport_restyled`).
+    pub(crate) viewport_taken: (Option<crate::ui::UiOverflow>, Option<u32>),
     /// The root element's `overscroll-behavior` on the y axis, the viewport's (`CompiledViewport::overscroll_y`).
     pub(crate) root_overscroll_y: Overscroll,
     /// The root element's window border/radius preference (`CompiledViewport::window_border`).
@@ -802,6 +805,7 @@ impl Compilation {
             hidden_elements: HashSet::new(),
             moved_to_viewport: HashMap::new(),
             viewport_inputs: HashMap::new(),
+            viewport_taken: (None, None),
             root_overscroll_y: Overscroll::Auto,
             root_window_border: WindowBorder::default(),
             root_dark: false,
