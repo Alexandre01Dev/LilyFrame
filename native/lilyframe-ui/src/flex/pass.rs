@@ -3221,10 +3221,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if style.display == Display::Grid && (forced_width.is_some() || forced_height.is_some()) {
             let subgridded = self.subgridded_axes(node);
             if subgridded[0] && forced_width.is_some() {
-                width = forced_width.map(|value| value.max(extra_width));
+                width = forced_width;
             }
             if subgridded[1] && forced_height.is_some() {
-                height = forced_height.map(|value| value.max(extra_height));
+                height = forced_height;
             }
         }
         // A `calc-size()` of the height its content gives it, or its ratio: what holds is of no definite height.

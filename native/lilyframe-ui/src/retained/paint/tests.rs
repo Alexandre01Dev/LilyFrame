@@ -24610,3 +24610,34 @@ fn a_grid_without_explicit_tracks_ends_at_its_last_item() {
         assert_eq!((laid.0, laid.2), expected, "{explicit:?} {lines:?}");
     }
 }
+
+/// A subgrid's lines are its parent's, but the first and the last, which are its content box's: where its padding covers more
+/// than a track, that track has no size and the next ones stay where they are (Edge 159, probed; WPT css-grid
+/// `subgrid/abs-pos-002`).
+#[test]
+fn a_subgrid_keeps_its_parents_lines_under_its_padding() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for ((left, right), lines, expected) in [
+        ((0.0, 40.0), (1, -1), (0.0, 80.0)),
+        ((0.0, 40.0), (3, -1), (60.0, 20.0)),
+        ((40.0, 0.0), (2, 3), (30.0, 30.0)),
+        ((40.0, 0.0), (1, 2), (40.0, 0.0)),
+    ] {
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let outer = grid_container(&mut text, 120.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "30px 30px 30px 30px")]);
+        let mut inner = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "subgrid")]);
+        inner.layout.width = Length::Auto;
+        (inner.layout.grid.column_start, inner.layout.grid.column_end) = (line(1), line(-1));
+        (inner.layout.padding.left, inner.layout.padding.right) = (Length::Points(left), Length::Points(right));
+        let item = grid_item(10.0, (line(lines.0), line(lines.1)), auto);
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), outer), insert(Some(1), inner), insert(Some(2), item)], &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[2].2, rects[3].0 - rects[2].0, rects[3].2), (120.0, expected.0, expected.1), "{left} {right} {lines:?}");
+    }
+}

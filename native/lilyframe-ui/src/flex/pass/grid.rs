@@ -1813,7 +1813,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let area_start = self.line_start(frame, axis, start);
         let area_end = self.line_end(frame, axis, end);
         let origin = area_start + before;
-        let content = (area_end - area_start - before - after).max(0.0);
+        // (Below 0 where its edges take more than its area: its last line is then before its first, as Edge has it.)
+        let content = area_end - area_start - before - after;
         let base = self.ws.grid_subgrid_lines.len();
         for track in start..end {
             let low = if track == start {
@@ -1836,9 +1837,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     - gap / 2.0
                     - origin
             };
-            // A gap wider than its tracks takes them past its content box (as Edge), never before its start.
-            let low = low.max(0.0);
-            let high = high.max(low);
+            // Its first and last lines are its content box's, the others where its parent has them, in that box or not: a
+            // track its edges cover has no size, and starts at its own line (Edge 159, probed with paddings wider than a
+            // track; WPT css-grid `subgrid/abs-pos-002`).
             // Its row's shared baselines, from where this track starts and ends.
             let (first, last) = if axis == 1 && !turn.swap {
                 let (shared_first, shared_last) = self.shared_baselines(frame, track);
@@ -3708,6 +3709,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// An item's area in an axis from its tracks' sizes (before they are placed): its tracks' sizes and the gutters
     /// between them.
     fn area_size(&self, frame: &GridFrame<'s>, entry: GridItem, axis: usize, gap: f64) -> f64 {
+        // Between its lines in a subgridded axis, whose first and last tracks its edges can cover.
+        if frame.subgrid_lines[axis].1 > 0 {
+            let (start, end) = entry.lines[axis];
+            return (self.line_end(frame, axis, end) - self.line_start(frame, axis, start)).max(0.0);
+        }
         self.runs_size(self.runs_of(frame, axis, &entry), gap)
     }
 
@@ -4852,7 +4858,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     self.ws.grid_subgrid_lines[lines as usize + offset];
                 let range = &mut self.ws.grid_ranges[ranges + offset];
                 range.position = low;
-                range.end = high.max(low);
+                range.end = high;
                 range.step = gap;
             }
             return;
@@ -5130,8 +5136,8 @@ fn flip_subgrid_lines(lines: &mut [SubgridLine], content: f64) {
     lines.reverse();
     for track in lines {
         *track = SubgridLine {
-            low: (content - track.high).max(0.0),
-            high: (content - track.low).max(0.0),
+            low: content - track.high,
+            high: content - track.low,
             first: track.last,
             last: track.first,
         };
