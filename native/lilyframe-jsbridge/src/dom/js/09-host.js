@@ -133,25 +133,18 @@
   let canvasesShown = !realmParent;
   let canvasBytes = true;
   function flushCanvases() {
-    if (!canvasesShown) { takeCanvases(); return; }
-    for (const { element, px, w, h: height } of takeCanvases()) {
-      const id = idOf(element);
-      const h = id ? N.hostId(id) : Number.NaN;
-      if (numberIsNaN(h) || !px || !w || !height || inDocument(id) !== mainDocument) continue;
-      if (canvasBytes) {
-        if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}\n`, px) === '1') continue;
-        canvasBytes = false;
-      }
-      let b64;
-      if (nativeBase64) {
-        b64 = nativeBase64(px);
-      } else {
-        let s = '';
-        for (let i = 0; i < px.length; i += 0x8000) s += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
-        b64 = btoaImpl(s);
-      }
-      if (hostCall('canvas', `${h} ${w} ${height} ${b64}`) === undefined) { canvasesShown = false; return; }
+    takeCanvases(canvasesShown ? showCanvas : null);
+  }
+  function showCanvas(element, px, w, height) {
+    const id = idOf(element);
+    const h = id ? N.hostId(id) : Number.NaN;
+    if (!canvasesShown || numberIsNaN(h) || !px || !w || !height || inDocument(id) !== mainDocument) return;
+    if (canvasBytes) {
+      if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}\n`, px) === '1') return;
+      canvasBytes = false;
     }
+    const b64 = nativeBase64 ? nativeBase64(px) : btoaImpl(binaryOfView(px));
+    if (hostCall('canvas', `${h} ${w} ${height} ${b64}`) === undefined) canvasesShown = false;
   }
   // A question about the layout after the page changed: the changes given to the host now, which lays the page out
   // before it answers (a forced reflow). A host that does not do that (no answer) keeps them for the end of the call.

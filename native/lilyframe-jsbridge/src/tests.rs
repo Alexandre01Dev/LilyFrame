@@ -33,6 +33,9 @@ mod fullscreen;
 /// The CSS Font Loading API (dom/js/0899-fonts.js).
 mod fonts;
 
+/// The DOM's sources read for what would hand a bitmap's pixels to the page (dom/js/0864-canvas.js, Pixels).
+mod pixel_sources;
+
 /// getElementById and `#id` queries answered by the native DOM's id index, through every change a script makes.
 mod id_index;
 

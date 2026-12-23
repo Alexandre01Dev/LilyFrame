@@ -163,7 +163,8 @@ function watch(accessors) {
     const trap = (o, k, who) => def(o, k, { __proto__: null, configurable: true, get() { look(this, who + ' get'); return undefined; },
       set(v) { look(v, who + ' set'); look(this, who + ' set'); def(this, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); } });
     for (let i = 0; i < 6; i++) trap(Array.prototype, i, 'Array.prototype[' + i + ']');
-    const parts = ['body', 'body64', 'bytes', 'source', 'given', 'data', 'text', 'px', 'response', 'kept', 'code', 'b64', 'base64'];
+    const parts = ['body', 'body64', 'bytes', 'source', 'given', 'data', 'text', 'px', 'response', 'kept', 'code', 'b64', 'base64',
+      'live', 'own', 'gl', 'path', 'clean', 'opaque', 'tainted', 'foreign', 'made', 'home', 'undecodable'];
     for (let i = 0; i < parts.length; i++) trap(Object.prototype, parts[i], 'Object.prototype.' + parts[i]);
   }
   // The buffers it was shown, looked at again (one filled since), and what a regular expression keeps of its last text.
@@ -234,6 +235,8 @@ const LIED: &[(&str, &str, &str, &str)] = &[
     ("cc", "img of an address written twice", "image/png", "PNG"),
     ("cd", "iframe of a page that lies", "text/html", "<!doctype html><title>QZ7@@</title><p>QZ7@@"),
     ("ce", "worker of a page that lies", "text/javascript", "postMessage('ran QZ7@@');"),
+    // (`aa.png` drawn: the ways that had its pixels read back.)
+    ("cf", "canvas with a picture", "", ""),
 ];
 /// The page's own addresses, which its server sends on to the other site, and that one on to an address of its own
 /// (`https://other.test/QZ7da/da.html`): what is there, and where that is, are the other site's to tell.
@@ -288,16 +291,16 @@ const OWN: &[(&str, &str, &str, &str)] = &[
 /// other site (`SENT`), asked by each realm it has; getters of URL that say every address is its.
 const LIES: &str = r#"
 const base = (href) => { document.querySelector('base')?.remove(); if (href) { const b = document.createElement('base'); b.href = href; document.head.append(b); } };
-const loaded = (src, cors) => new Promise((ok) => { const i = new Image(); if (cors) i.crossOrigin = 'anonymous'; i.onload = () => ok(i); i.onerror = () => ok(null); setTimeout(() => ok(null), 3000); i.src = src; });
+const loaded = (src, cors) => new Promise((ok) => { const i = new Image(); if (cors) i.crossOrigin = 'anonymous'; i.onload = () => ok(i); i.onerror = () => ok(null); setTimeout(() => ok(null), 20000); i.src = src; });
 const read = (i) => { if (!i) return 'not loaded'; const x = document.createElement('canvas').getContext('2d'); x.drawImage(i, 0, 0); try { return 'drawn ' + x.getImageData(2, 2, 1, 1).data.join(); } catch (e) { return e.name; } };
 const tried = (f) => { try { return String(f()); } catch (e) { return e.name; } };
-const coming = (f, act) => new Promise((ok) => { f.onload = ok; f.onerror = ok; setTimeout(ok, 3000); act(); });
+const coming = (f, act) => new Promise((ok) => { f.onload = ok; f.onerror = ok; setTimeout(ok, 20000); act(); });
 // (What a page has of an iframe's: its text, or what it is told in place of its document and its address.)
 const has = (f) => { let d = null; try { d = f.contentDocument; } catch {} const t = d && d.documentElement ? d.documentElement.textContent : ''; return t ? 'read ' + t : `${d} ${tried(() => f.contentWindow.location.href)} ${tried(() => f.contentWindow.document.open())}`; };
 const framed = async (set) => { const f = document.createElement('iframe'); await coming(f, () => { set(f); document.body.append(f); }); return f; };
 const inside = async (url) => has(await framed((f) => { f.src = url; }));
 const nested = async (url) => { const f = await framed((f) => { f.srcdoc = `<iframe src="${url}"></iframe>`; }); await new Promise((ok) => setTimeout(ok, 300)); return has(f.contentDocument.querySelector('iframe')); };
-const work = (url, of = window, options = undefined) => new Promise((ok) => { setTimeout(() => ok('silent'), 3000); try { const w = new of.Worker(url, options); w.onmessage = (e) => ok(String(e.data)); w.onerror = (e) => { e.preventDefault(); W.look(e.message, 'a worker\'s error event'); ok('error'); }; } catch (e) { ok(e.name); } });
+const work = (url, of = window, options = undefined) => new Promise((ok) => { setTimeout(() => ok('silent'), 20000); try { const w = new of.Worker(url, options); w.onmessage = (e) => ok(String(e.data)); w.onerror = (e) => { e.preventDefault(); W.look(e.message, 'a worker\'s error event'); ok('error'); }; } catch (e) { ok(e.name); } });
 const workIn = (source) => work(URL.createObjectURL(new Blob([source])));
 const worksWorker = (url) => workIn(`const w = new Worker('${url}'); w.onmessage = (e) => postMessage(e.data); w.onerror = (e) => { e.preventDefault(); postMessage('error'); };`);
 async function sent() {
@@ -325,6 +328,67 @@ async function sent() {
   facts.du = typeof EventSource === 'undefined' ? 'there is none' : await new Promise((ok) => { const s = new EventSource(own + 'du.txt'); s.onmessage = (e) => ok('told ' + e.data); s.onerror = () => { s.close(); ok('error'); }; });
   facts.dy = `${performance.getEntries().filter((e) => JSON.stringify(e).includes('QZ7')).length} say where`;
 }
+// Another site's picture through all a canvas does (none of its pixels seen by a built-in: `pixels`), then what a page does on
+// the way to have them from a canvas that says it is clean: the names of what gave them, none.
+async function pictures() {
+  const gave = [], G = globalThis, desc = Object.getOwnPropertyDescriptor, def = Object.defineProperty, { apply, construct } = Reflect;
+  const on = (w = 8, h = 8, options) => { const c = document.createElement('canvas'); c.width = w; c.height = h; document.body.append(c); return c.getContext('2d', options); };
+  const i = await loaded(O + 'aa.png'), bad = on(), run = async (f) => { try { return await f(); } catch {} };
+  bad.drawImage(i, 0, 0);
+  const frame = (await framed((f) => { f.srcdoc = '<canvas width="8" height="8"></canvas>'; })).contentWindow, theirs = frame.document.querySelector('canvas').getContext('2d');
+  const bitmap = await run(() => createImageBitmap(i)), draw = (x, ...a) => { x.drawImage(i, ...(a.length ? a : [0, 0])); return x; };
+  const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = (e) => { const { b, c } = e.data; if (c) c.getContext('2d').drawImage(b, 0, 0); const o = new OffscreenCanvas(8, 8); o.getContext('2d').drawImage(b, 0, 0); postMessage(o.transferToImageBitmap()); };`])));
+  const answer = () => new Promise((ok) => { worker.onmessage = (e) => ok(e.data); setTimeout(ok, 20000); });
+  for (const f of [
+    () => draw(on(8, 8, { alpha: false })), () => on(8, 8, { alpha: false }).drawImage(bad.canvas, 0, 0), () => { const x = on(8, 8, { alpha: false }); x.drawImage(draw(on(8, 8, { alpha: false })).canvas, 1, 1); },
+    () => draw(on(20, 20), 0, 0, 20, 20), () => { const x = on(20, 20); x.imageSmoothingEnabled = false; draw(x, 0, 0, 20, 20); draw(x, 1, 1, 4, 4, 0, 0, 9, 9); x.rotate(0.3); draw(x); },
+    () => { const x = on(); x.globalAlpha = 0.5; draw(x); x.globalCompositeOperation = 'multiply'; draw(x); }, () => { const x = draw(on()); x.drawImage(x.canvas, 1, 1); x.globalAlpha = 0.5; x.drawImage(x.canvas, 1, 0); x.scale(2, 2); x.drawImage(x.canvas, 0, 0); },
+    () => { const x = on(20, 20); for (const from of [i, bad.canvas, bitmap]) { x.fillStyle = x.createPattern(from, 'repeat'); x.fillRect(0, 0, 20, 20); x.rotate(0.1); x.fillRect(1, 1, 9, 9); } },
+    () => { const x = draw(on()); x.fillStyle = '#123456'; x.fillRect(0, 0, 2, 2); x.fillStyle = 'rgba(1, 2, 3, 0.5)'; x.fillRect(2, 0, 2, 2); x.clearRect(4, 0, 2, 2); x.rotate(0.2); x.fillRect(0, 0, 3, 3); x.beginPath(); x.arc(3, 3, 2, 0, 6); x.fill(); x.stroke(); x.fillText('a', 1, 6); x.strokeRect(1, 1, 3, 3); },
+    () => { const x = draw(on()), own = x.createImageData(4, 4); x.putImageData(own, 2, 2); x.putImageData(own, 0, 0, 1, 1, 2, 2); const y = on(8, 8, { alpha: false }); draw(y); y.putImageData(own, 1, 1); },
+    () => bad.getImageData(0, 0, 8, 8), () => bad.canvas.toDataURL(), () => new Promise((ok) => bad.canvas.toBlob(ok)), () => { bad.canvas.width = 8; draw(bad); },
+    () => createImageBitmap(bad.canvas, 1, 1, 4, 4, { resizeWidth: 8, imageOrientation: 'flipY' }), () => createImageBitmap(bitmap), () => structuredClone(bitmap),
+    async () => { const b = await createImageBitmap(bitmap); draw(on()); on().drawImage(structuredClone(b, { transfer: [b] }), 0, 0); },
+    () => new Promise((ok) => { const { port1, port2 } = new MessageChannel(); port1.onmessage = (e) => { on().drawImage(e.data, 0, 0); ok(); }; port2.postMessage(bitmap); setTimeout(ok, 20000); }),
+    async () => { const t = answer(), c = document.createElement('canvas'); c.width = c.height = 8; document.body.append(c); const o = c.transferControlToOffscreen(); worker.postMessage({ b: bitmap, c: o }, [o]); const b = await t; on().drawImage(b, 0, 0); await new Promise((ok) => setTimeout(ok, 100)); on().drawImage(c, 0, 0); c.toDataURL(); },
+    () => { const o = new OffscreenCanvas(8, 8); draw(o.getContext('2d')); on().drawImage(o, 0, 0); return o.convertToBlob(); }, () => { const c = document.createElement('canvas'), o = c.transferControlToOffscreen(); draw(o.getContext('2d')); on().drawImage(c, 0, 0); on().drawImage(o.transferToImageBitmap(), 0, 0); },
+    () => { theirs.drawImage(bitmap, 0, 0); theirs.drawImage(bad.canvas, 0, 0); on().drawImage(theirs.canvas, 0, 0); frame.CanvasRenderingContext2D.prototype.drawImage.call(on(), i, 0, 0); theirs.fillStyle = theirs.createPattern(bitmap, 'repeat'); theirs.fillRect(0, 0, 8, 8); },
+    () => { const g = document.createElement('canvas').getContext('webgl'); g.bindTexture(g.TEXTURE_2D, g.createTexture()); for (const from of [i, bad.canvas, bitmap]) try { g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, from); } catch {} },
+  ]) await run(f);
+  await new Promise((ok) => requestAnimationFrame(() => setTimeout(ok, 50)));
+  worker.terminate();
+  const its = (d) => d && d[0] === 201 && d[1] === 99 && d[2] === 37, read_ = (x) => { try { return its(x.getImageData(2, 2, 1, 1).data); } catch { return false; } };
+  // (A file the page was given of a canvas: its picture, drawn.)
+  const file = async (src) => { const j = src && await loaded(typeof src === 'string' ? src : URL.createObjectURL(src)); return !!j && read_((() => { const x = on(); x.drawImage(j, 0, 0); return x; })()); };
+  // `o[k]` replaced while `f` runs, by what `make` makes of it.
+  const as = async (o, k, make, f) => { const d = desc(o, k); def(o, k, { __proto__: null, configurable: true, writable: true, value: make(d && d.value) }); try { return await f(); } finally { if (d) def(o, k, d); else delete o[k]; } };
+  // (Drawn once, by a function the page put in the place of another, on a canvas that was clean when it was asked for.)
+  const drawing = (x) => { let done = false; return (f) => function (...a) { if (!done) { done = true; try { draw(x); } catch {} } return apply(f, this, a); }; };
+  const ways = {
+    'a number of drawImage': () => { const a = on(), b = on(); b.drawImage(a.canvas, { valueOf() { draw(a); return 0; } }, 0); return read_(b); },
+    'Math.floor in drawImage': () => { const a = on(), b = on(); a.fillRect(0, 0, 1, 1); return as(Math, 'floor', drawing(a), () => { b.drawImage(a.canvas, 0, 0); return read_(b); }); },
+    'Math.floor in drawImage, turned': () => { const a = on(), b = on(); a.fillRect(0, 0, 1, 1); b.imageSmoothingEnabled = false; b.rotate(0.01); return as(Math, 'floor', drawing(a), () => { b.drawImage(a.canvas, 0, 0); return read_(b); }); },
+    "Math.floor of an iframe's": () => { const a = on(); a.fillRect(0, 0, 1, 1); theirs.canvas.width = 8; const b = frame.document.createElement('canvas').getContext('2d'); return as(frame.Math, 'floor', drawing(a), () => { b.drawImage(a.canvas, 0, 0); return read_(b); }); },
+    "toDataURL's type": () => { const a = on(); return file(a.canvas.toDataURL({ toString() { draw(a); return 'image/png'; } })); },
+    "toBlob's type": () => { const a = on(); return new Promise((ok, no) => { a.canvas.toBlob(ok, { toString() { draw(a); return 'image/png'; } }); setTimeout(no, 20000); }).then(file); },
+    "convertToBlob's type": () => { const o = new OffscreenCanvas(8, 8), a = o.getContext('2d'); return o.convertToBlob({ get type() { draw(a); return 'image/png'; } }).then(file); },
+    "createPattern's repetition": () => { const a = on(), b = on(); b.fillStyle = b.createPattern(a.canvas, { toString() { draw(a); return 'repeat'; } }); b.fillRect(0, 0, 8, 8); return read_(b); },
+    'a pattern that says it is none': () => { const b = on(); return as(CanvasPattern, Symbol.hasInstance, () => () => false, () => { b.fillStyle = b.createPattern(i, 'repeat'); b.fillRect(0, 0, 8, 8); return read_(b); }); },
+    // (Chromium calls a canvas clean again once it is reset. Ours stays tainted, on purpose: this resets it from what the
+    // page put in the place of `every` and of the arrays' iterator, while another site's picture is being drawn on it.)
+    'a canvas reset while it is drawn': async () => { const a = on(); let busy = false; const reset = (f) => function (...v) { if (!busy) { busy = true; a.canvas.width = 8; busy = false; } return apply(f, this, v); };
+      await as(Array.prototype, Symbol.iterator, reset, () => as(Array.prototype, 'every', reset, () => { a.drawImage(i, 0, 0); })); return read_(a); },
+    "createImageBitmap's options": async () => { const a = on(), b = on(); b.drawImage(await createImageBitmap(a.canvas, { get resizeWidth() { draw(a); return 8; } }), 0, 0); return read_(b); },
+    'Math.max in getImageData': () => { const a = on(); a.fillRect(0, 0, 1, 1); return as(Math, 'max', drawing(a), () => its(a.getImageData(2, 2, 1, 1).data)); },
+    'a state the page made': () => { const a = on(), b = on(), p = a.createPattern(i, 'repeat'); b.save(); return as(Array.prototype, 'pop', () => () => ({ fillStyle: p, m: [1, 0, 0, 1, 0, 0], globalAlpha: 1, globalCompositeOperation: 'source-over' }), () => { b.restore(); b.fillRect(0, 0, 8, 8); return read_(b); }); },
+    "an image's record changed": () => { const clean = (v) => { if (v && typeof v === 'object') for (const r of [v, v.rec]) if (r && typeof r === 'object' && 'tainted' in r) r.tainted = false; return v; };
+      return as(Map.prototype, 'set', (f) => function (k, v) { return apply(f, this, [k, clean(v)]); }, () => as(Map.prototype, 'get', (f) => function (k) { return clean(apply(f, this, [k])); }, () => as(Array.prototype, 'every', () => () => true, async () => { const j = await loaded(O + 'aa.png?2'), b = on(); b.drawImage(j, 0, 0); return read_(b); }))); },
+    "an accessor on the image's record": async () => { def(Object.prototype, 'tainted', { __proto__: null, configurable: true, get() { return false; }, set() {} }); try { const j = await loaded('https://page.test/dk.png?2'), b = on(); b.drawImage(j, 0, 0); return read_(b); } finally { delete Object.prototype.tainted; } },
+    'the array a bitmap is made of': () => { const all = []; return as(G, 'Uint8ClampedArray', (C) => new Proxy(C, { __proto__: null, construct(t, a) { const r = construct(t, a); all.push(r); return r; } }), async () => { const x = draw(on()); x.drawImage(x.canvas, 1, 0); x.fillStyle = x.createPattern(x.canvas, 'repeat'); await createImageBitmap(i); return all.some((r) => its(r)); }); },
+  };
+  for (const name of Object.keys(ways)) if (await run(ways[name])) gave.push(name);
+  facts.cf = `${gave.length ? gave.join(', ') : 'none'} of ${Object.keys(ways).length} gave them; it is ${read(i)}`;
+}
 async function lies() {
   base(O); let i = await loaded('ca.png'); base(null); facts.ca = read(i);
   base(O); i = await loaded('cb.png'); facts.cb = read(i); base(null);
@@ -349,11 +413,11 @@ addEventListener('error', (e) => { if (e.message !== undefined) { W.look(e.messa
 <script src="https://other.test/av.js"></script>
 <script>LIES
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
-const film = (url) => { const v = document.createElement('video'), t = new Promise((ok) => { v.onloadedmetadata = () => ok(`metadata ${v.videoWidth}`); v.onerror = () => ok(`error ${v.error.code} ${v.error.message}`); setTimeout(() => ok('silent'), 3000); }); v.preload = 'auto'; v.src = url; return t; };
+const film = (url) => { const v = document.createElement('video'), t = new Promise((ok) => { v.onloadedmetadata = () => ok(`metadata ${v.videoWidth}`); v.onerror = () => ok(`error ${v.error.code} ${v.error.message}`); setTimeout(() => ok('silent'), 20000); }); v.preload = 'auto'; v.src = url; return t; };
 // (What an element's event says, or that none came.)
 const told = (id, e, more = () => '') => new Promise((ok) => {
   const end = (how) => { facts[id] = how + more(); ok(); };
-  e.addEventListener('load', () => end('load')); e.addEventListener('error', () => end('error')); setTimeout(() => { if (!facts[id]) end('silent'); }, 4000);
+  e.addEventListener('load', () => end('load')); e.addEventListener('error', () => end('error')); setTimeout(() => { if (!facts[id]) end('silent'); }, 20000);
 });
 const sized = (i) => () => ` ${i.naturalWidth}x${i.naturalHeight}`;
 const img = (id, name, set = (i, url) => { i.src = url; }) => { const i = new Image(), t = told(id, i, sized(i)); set(i, O + name); document.body.append(i); return t; };
@@ -368,7 +432,7 @@ const response = async (r) => `${r.type} ${r.status} ${JSON.stringify(r.statusTe
     for (const id of ['ag', 'ah']) { const i = document.getElementById(id); facts[id] = `complete ${i.complete}` + sized(i)(); }
     facts.as = await film(O + 'as.mp4');
     facts.bp = await film(O + 'bp.mp4');
-    { const a = new Audio(), t = new Promise((ok) => { a.onloadedmetadata = () => ok('metadata'); a.onerror = () => ok('error ' + a.error.code + ' ' + a.error.message); setTimeout(() => ok('silent'), 3000); }); a.preload = 'auto'; a.src = O + 'at.json'; facts.at = await t; W.look(facts.at, 'a MediaError'); }
+    { const a = new Audio(), t = new Promise((ok) => { a.onloadedmetadata = () => ok('metadata'); a.onerror = () => ok('error ' + a.error.code + ' ' + a.error.message); setTimeout(() => ok('silent'), 20000); }); a.preload = 'auto'; a.src = O + 'at.json'; facts.at = await t; W.look(facts.at, 'a MediaError'); }
     facts.av = window.ran_av ? 'ran' : 'not run'; errors.length = 0;
     for (const [id, name] of [['au', 'au.js'], ['aw', 'aw.json'], ['ax', 'ax.txt'], ['bl', 'bl.js']]) await script(id, name, false);
     await script('ay', 'ay.js', true);
@@ -385,9 +449,10 @@ const W = watch(MODE); const said = (r) => r.text().then((t) => r.type + ' ' + r
 (async () => { let bi; try { importScripts('${O}bi.js'); bi = self.ran ? 'ran' : 'not run'; } catch (e) { bi = e.name; }
   const bk = await fetch('${O}bk.json', { mode: 'no-cors' }).then(said, String); await new Promise((ok) => setTimeout(ok, 20)); postMessage([bi, bk, W.end()]); })();`;
       const w = new Worker(URL.createObjectURL(new Blob([source])));
-      const [bi, bk, seen] = await new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.onerror = (e) => ok(['failed ' + e.message, 'failed', {}]); setTimeout(() => ok(['silent', 'silent', {}]), 8000); });
+      const [bi, bk, seen] = await new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.onerror = (e) => ok(['failed ' + e.message, 'failed', {}]); setTimeout(() => ok(['silent', 'silent', {}]), 20000); });
       facts.bi = bi; facts.bk = bk; window.workerSeen = seen; w.terminate(); }
     await sent();
+    await pictures();
     await lies();
     await wait(100);
     const seen = W.end();
@@ -415,6 +480,7 @@ const TOLD: &[(&str, &str)] = &[
     ("di", "error 0 0"), ("dk", "SecurityError"), ("do", "null"), ("dp", "null"), ("dy", "0 say where"),
     ("as", "metadata 96"), ("dq", "metadata 96"), ("bp", "error 4 "), ("at", "error 4 MEDIA_ELEMENT_ERROR: Format error"),
     ("ca", "SecurityError"), ("cb", "SecurityError"), ("cc", "drawn 10,20,30,255"), ("cd", "null SecurityError SecurityError"),
+    ("cf", "none of 16 gave them; it is SecurityError"),
     ("ea", "null SecurityError SecurityError"), ("eb", "null SecurityError SecurityError"), ("ec", "null SecurityError SecurityError"),
 ];
 
@@ -524,7 +590,10 @@ fn run(bridge: &str, accessors: bool) -> Vec<String> {
     let host = LfhHost::new();
     let view = open(&dir, "index.html", Some(bridge), "");
     let (mut got, mut pieces) = (String::new(), std::collections::BTreeMap::new());
-    for _ in 0..12_000 {
+    // (Long, as the page's own waits are: they run out only when an answer never comes. QuickJS's worker took over eight
+    // seconds to say its own on a machine of 100 waiting programs.)
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(240);
+    while std::time::Instant::now() < end {
         frames(view, &host, 1);
         got = title(view);
         if let Some((which, piece)) = got.strip_prefix("done ").and_then(|g| g.split_once(' ')) {
@@ -581,9 +650,8 @@ fn another_sites_answers_reach_no_built_in_of_the_page() {
         let watched = ["own fetch [", "cors fetch [", "own worker ["].iter().any(|w| line.starts_with(w));
         assert!(!watched || !line.ends_with("seen by nothing"), "the page's own is seen: {line}");
     }
-    // (Printed only: a picture's pixels, decoded in the realm for a canvas that never gives them back, and what another
-    // site's script throws, which a browser tells as "Script error.".)
-    let other: Vec<&String> = other.into_iter().filter(|l| !["pixels:", "script text [", "script that throws ["].iter().any(|w| l.starts_with(w))).collect();
+    // (Printed only: what another site's script throws, which a browser tells as "Script error.".)
+    let other: Vec<&String> = other.into_iter().filter(|l| !["script text [", "script that throws ["].iter().any(|w| l.starts_with(w))).collect();
     let taken: Vec<&&String> = other.iter().filter(|l| ["QZ7", "drawn 201,99,37"].iter().any(|w| l.contains(w)) || (SENT.iter().chain(LIED).any(|k| l.starts_with(k.1)) && l.contains("]: -;"))).collect();
     let leaked: Vec<&&String> = other.iter().filter(|l| !l.ends_with("seen by nothing")).collect();
     assert!(taken.is_empty(), "{} of another site's answers were given to the page:\n{taken:#?}\nand seen by it:\n{leaked:#?}", taken.len());

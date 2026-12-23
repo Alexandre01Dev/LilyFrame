@@ -1740,11 +1740,19 @@
   }
   // An image's bytes when a canvas first draws it (src/dom/js/0864-canvas.js), as N.imageDecode takes them; null when
   // they are not to be had (the host let its copy go, or never kept one).
-  const keptBytes = (key) => { const b64 = hostCall('image.bytes', key); return typeof b64 === 'string' && b64 !== '' ? b64 : null; };
+  // `foreign`: they are another origin's, which CORS did not let the page read, by what the host says of them or by the name
+  // they are asked by (`answered_image_key`: an address, a line's end, whether CORS let them through), never by the
+  // record alone: it goes through the page's Map methods, which may change it.
+  const keptBytes = (key) => {
+    key = '' + key;
+    const at = S.apply(S.indexOf, key, ['\n']), b64 = hostCall('image.bytes', key);
+    return { __proto__: null, bytes: typeof b64 === 'string' && b64 !== '' ? b64 : null, foreign: at >= 0 && S.apply(S.slice, key, [at + 1]) !== 'cors' };
+  };
+  const ownBytes = (bytes) => ({ __proto__: null, bytes, foreign: false });
   function imageBytesOf(rec) {
     switch (rec.from) {
-      case 'bytes': return rec.bytes;
-      case 'data': return dataImageSource(rec.url);
+      case 'bytes': return ownBytes(rec.bytes);
+      case 'data': return ownBytes(dataImageSource(rec.url));
       case 'kept': return keptBytes(rec.key);
       // (`picture`: an image the page has, its bytes read from the host's copy rather than asked of the network again.
       // Asked as its img was: an answer that came opaque, its address sent on to another origin, is that origin's image,
@@ -1752,12 +1760,13 @@
       // that ended there otherwise, or that is not to be had any more.)
       case 'fetch': {
         const f = imageFetch(rec.url, { picture: true, ...otherOriginRequest(null) });
-        if (!f) { if (shared.network) rec.tainted = true; return null; }
-        if (f.response === 'opaque' || (f.url !== null && !sameOriginAsPage(f.url))) rec.tainted = true;
+        if (!f) { if (shared.network) rec.tainted = true; return ownBytes(null); }
+        const foreign = f.response === 'opaque' || (f.url !== null && !sameOriginAsPage(f.url));
+        if (foreign) rec.tainted = true;
         if (f.response === 'opaque') return keptBytes(rec.url + '\nno-cors');
-        return f.source;
+        return { __proto__: null, bytes: f.source, foreign };
       }
-      default: return null;
+      default: return ownBytes(null);
     }
   }
   // A srcset's candidates, [url, kind, value]: `w` a width, `x` a density (1 without a descriptor).

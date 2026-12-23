@@ -80,6 +80,7 @@ for (const accessors of [false, true]) {
       assert.ok(said.count > 1000, `only ${said.count} built-ins replaced`);
       assert.equal(asked.get('ab'), true, "the other site knew the user: its answers are the user's");
       for (const id of ['oa', 'ob', 'od']) assert.ok(said.seen[id], `the page's own is seen: ${lines.find((l) => l.startsWith(KINDS.find((k) => k[0] === id)[1]))}`);
+      assert.equal(said.seen.pixels, undefined, "a picture's pixels, decoded in the page's world for a canvas that never gives them back, are seen by no built-in");
       // (Printed only, as foreign_answers.rs says: what another site's script throws.)
       const others = lines.filter((_, i) => KINDS[i][0][0] !== 'o' && !['ax', 'bl'].includes(KINDS[i][0]));
       assert.deepEqual(others.filter((l) => /QZ7|drawn 201,99,37/.test(l) || !l.endsWith('seen by nothing')), [], "another site's answers were given to the page");
