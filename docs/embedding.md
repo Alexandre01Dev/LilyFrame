@@ -294,6 +294,42 @@ What these figures do not say:
 - JavaScript costs about 20 MB: a page in HTML with scripts takes twice SwiftUI's memory.
 - One interface, one Mac. Unity, Godot and Unreal are not installed here: nothing is claimed of their own interfaces.
 
+### A Mac application can take less memory still
+
+Most of what a page holds at rest is not in use: macOS keeps memory in blocks for each processor core, with holes between them. Two
+settings, read by the system before the program starts, change that. They hold for the whole application, so only the application
+can choose them; a library cannot. In its `Info.plist`:
+
+```xml
+<key>LSEnvironment</key>
+<dict>
+    <key>MallocMaxMagazines</key><string>1</string>
+    <key>MallocSpaceEfficient</key><string>1</string>
+</dict>
+```
+
+| At rest, 300 by 260, scale 1: memory written | As usual | With the two settings | In use |
+|---|---|---|---|
+| The health bar and bag, in Froglet, built ahead | 9.2 MB | 6.8 MB | 2.7 MB |
+| In HTML, without scripts | 7.9 MB | 5.6 MB | 2.1 MB |
+| In HTML, with scripts | 28.4 MB | 12.7 MB | 9.0 MB |
+
+macOS 27.0, 23 December 2026, three runs each, 0.2 MB apart at most; "in use" is what the program had asked of `malloc` and not given
+back. A change took as long either way: 0.16 ms in Froglet (five runs each), 0.19 to 0.25 ms in HTML (three runs each). What to know:
+
+- "Written" is the pages dirty and swapped, by `vmmap -summary`. The usual figure, the process footprint, reads too low with these
+  settings (5.1 MB for the page with scripts, which has 9.0 MB in use): do not compare it.
+- `LSEnvironment` is read when the application is opened as one (Finder, `open`): it was tried so, with a small application. Started
+  from a terminal, a program takes the settings from its environment instead.
+- Apple does not document them (`man malloc` has neither): they are in the sources it publishes of its `malloc`, and a later macOS may
+  ignore them. The page then takes its usual memory, nothing else.
+- One block of memory serves all processor cores: an application whose threads all ask for memory at once may be slower. Measure it.
+- SwiftUI gains as well: 14.8 to 12.6 MB for the interface of the table above, by its footprint.
+- macOS only. Not tried on another version of it.
+
+An allocator of the library's own was written and measured, and is not kept: 1.1 MB less at rest, for 1,000 lines of unsafe code in the
+programs of others. The rest belongs to the system: a program that only draws a few letters with CoreText holds 4.8 MB.
+
 ### Small devices
 
 A page needs no graphics card: the picture is drawn by the processor, behind one Rust module (`paint`). The figures are the Mac's
