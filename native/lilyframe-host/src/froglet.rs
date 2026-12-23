@@ -431,7 +431,7 @@ fn is_network_page() -> bool {
 }
 
 /// A canonical path without Windows's `\\?\` prefix when it names a drive's path (`\\?\C:\a` is `C:\a`).
-fn plain(path: &Path) -> PathBuf {
+pub(crate) fn plain(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     match text.strip_prefix(r"\\?\") {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),

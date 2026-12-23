@@ -212,15 +212,19 @@ fn paths_json(paths: &[PathBuf]) -> String {
     format!("[{}]", quoted.join(","))
 }
 
+/// The folder of a world's site as a plugin is told it: resolved, as the system writes it (without Windows' `\\?\`, which
+/// many of its programs do not take in a path). The folders of the lists beside it keep it, as what a plugin resolves to
+/// compare with them has it.
+fn site_folder(root: &str) -> String {
+    let os = lilyframe_compiler::site::os_path(root);
+    let resolved = std::fs::canonicalize(os.as_ref()).unwrap_or_else(|_| PathBuf::from(os.as_ref()));
+    crate::froglet::plain(&resolved).to_string_lossy().into_owned()
+}
+
 /// Initializes loaded plugins with the active world's site root, granted read/write roots, and protected folders.
 pub fn init_world(site_root: Option<&str>, read_roots: &[PathBuf], write_roots: &[PathBuf], code_roots: &[PathBuf]) {
     let Some(reg) = PLUGINS.get() else { return };
-    let site = site_root
-        .map(|r| {
-            let os = lilyframe_compiler::site::os_path(r);
-            std::fs::canonicalize(os.as_ref()).unwrap_or_else(|_| PathBuf::from(os.as_ref())).to_string_lossy().into_owned()
-        })
-        .unwrap_or_default();
+    let site = site_root.map(site_folder).unwrap_or_default();
     let read_json = paths_json(read_roots);
     let write_json = paths_json(write_roots);
     let mut deny: Vec<PathBuf> = crate::files::protected_folders();
@@ -363,4 +367,23 @@ pub fn take_events() -> Option<String> {
         }
     }
     if batches.is_empty() { None } else { Some(format!("[{}]", batches.join(","))) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The site's folder is told as the system writes it, whichever way the page's host named it.
+    #[test]
+    fn a_plugin_is_told_its_sites_folder_without_the_verbatim_prefix() {
+        let folder = std::env::temp_dir().join(format!("lf-plugin-site-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let resolved = std::fs::canonicalize(&folder).unwrap();
+        let told = site_folder(&folder.to_string_lossy());
+        assert!(!told.starts_with(r"\\?\"), "{told}");
+        assert_eq!(std::fs::canonicalize(&told).unwrap(), resolved, "the same folder");
+        assert_eq!(cfg!(windows), resolved.to_string_lossy().starts_with(r"\\?\"), "what the system gives has it on Windows alone");
+        std::fs::remove_dir_all(&folder).ok();
+        assert_eq!(site_folder("no-such-folder-of-a-site"), "no-such-folder-of-a-site");
+    }
 }
