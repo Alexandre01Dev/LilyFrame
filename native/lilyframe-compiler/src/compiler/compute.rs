@@ -705,6 +705,25 @@ impl Compilation {
         true
     }
 
+    /// Whether an image is not a broken one (`fallback_image`).
+    pub(super) fn image_reached(&mut self, element: ElementId) -> bool {
+        if self.dom[element].attr("loading").is_some_and(|l| l.trim().eq_ignore_ascii_case("lazy")) {
+            return true;
+        }
+        let Some(source) = self.image_source(element).filter(|s| !s.trim().is_empty()) else { return false };
+        let Some(resolve) = self.options.resolve_image.clone() else { return true };
+        match resolve(&source) {
+            Some(address) => {
+                self.file_size = None;
+                self.options.site.is_none()
+                    || self.size_of_file(&source).is_some()
+                    || crate::site::unsized_image(&address) != crate::site::Unsized::Broken
+            }
+            // (One to come is not broken.)
+            None => crate::site::picture_coming(),
+        }
+    }
+
     /// What a broken image Blink does not treat as replaced shows instead (core/html/html_image_fallback_helper.cc
     /// @158.0.8127.100, Edge 158 measured): None for an image shown as a replaced box (its file, or broken but sized);
     /// Some(None) for one that represents nothing (an empty box); Some(Some(text)) for the broken image icon and that
@@ -718,26 +737,7 @@ impl Compilation {
     /// a width and a height, or a ratio (aspect-ratio, or both attributes) and one of them, with no alt (or an empty one),
     /// or any size in quirks mode, where one stands for both (AdjustHostStyle).
     pub(crate) fn fallback_image(&mut self, element: ElementId, style: &mut UiStyle) -> Option<Option<String>> {
-        if self.dom[element].attr("loading").is_some_and(|l| l.trim().eq_ignore_ascii_case("lazy")) {
-            return None;
-        }
-        let reached = match self.image_source(element).filter(|s| !s.trim().is_empty()) {
-            None => false,
-            // (One to come is not broken.)
-            Some(source) => match self.options.resolve_image.clone() {
-                None => true,
-                Some(resolve) => match resolve(&source) {
-                    Some(address) => {
-                        self.file_size = None;
-                        self.options.site.is_none()
-                            || self.size_of_file(&source).is_some()
-                            || crate::site::unsized_image(&address) != crate::site::Unsized::Broken
-                    }
-                    None => crate::site::picture_coming(),
-                },
-            },
-        };
-        if reached {
+        if self.image_reached(element) {
             return None;
         }
         let e = &self.dom[element];

@@ -745,7 +745,14 @@ impl Compilation {
         }
         // The boxes ::before and ::after generate, whose reasons are the element's. (A line break, or where one may be, is a
         // text to Blink, which has no children: its rules step no quote or counter either.)
-        let bare = inside || shown || matches!(tag.as_str(), "br" | "wbr");
+        // (Nor has a replaced element, whose picture is all it shows; an image that is broken has them.)
+        let bare = inside
+            || shown
+            || match tag.as_str() {
+                "br" | "wbr" | "canvas" | "video" | "audio" | "iframe" | "embed" | "svg" => true,
+                "object" => is_replaced(&self.dom, element),
+                _ => is_image && fallback.is_none() && self.pseudo_of.contains_key(&element) && self.image_reached(element),
+            };
         let before = if bare { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
         let after = if bare { None } else { self.generated(element, "after", &c, &mut own, &mut paint) };
         let after_counters = self.pending_after.take();
