@@ -1937,12 +1937,14 @@ impl Compilation {
         let src = e.attr("src").map(str::trim);
         let (mut file, mut url) = (None, None);
         if let Some(src) = src.filter(|s| !s.is_empty()) {
-            let address = if src.starts_with("//") { format!("https:{src}") } else { src.to_string() };
-            let lower = address.to_ascii_lowercase();
+            let lower = src.get(..8).unwrap_or(src).to_ascii_lowercase();
             if lower.starts_with("http://") || lower.starts_with("https://") {
-                url = Some(address);
+                url = Some(src.to_string());
             } else if let Some((root, directory)) = &self.options.site {
-                (file, url) = crate::site::frame_page(root, directory, &address);
+                (file, url) = crate::site::frame_page(root, directory, src);
+            }
+            if src.starts_with("//") && file.is_none() && url.is_none() {
+                url = Some(format!("https:{src}"));
             }
         }
         // A sandbox without allow-scripts keeps its scripts from running, one without allow-same-origin gives its page an
@@ -1957,6 +1959,10 @@ impl Compilation {
         }
         let opaque_origin = sandbox.is_some() && !allows("allow-same-origin");
         let is = |name: &str, value: &str| e.attr(name).unwrap_or("").trim().eq_ignore_ascii_case(value);
+        let referrer_policy = match crate::node::referrer_policy(e.attr("referrerpolicy").unwrap_or("")) {
+            0 => self.meta_referrer_policy(),
+            own => own,
+        };
         crate::node::Iframe {
             source: src.filter(|s| !s.is_empty()).map(str::to_string),
             file,
@@ -1970,8 +1976,30 @@ impl Compilation {
             webview: e.has_attr("data-lily-webview"),
             sandbox_known: true,
             opaque_origin,
+            referrer_policy,
             ..Default::default()
         }
+    }
+
+    /// The page's own policy for what its requests say of it: its last `<meta name=referrer>` that says one, the words
+    /// older pages use for some included (HTML's standard metadata names; `Iframe::referrer_policy`).
+    fn meta_referrer_policy(&self) -> u8 {
+        let said = |id: ElementId| {
+            let e = &self.dom[id];
+            if e.tag != "meta" || !e.attr("name").is_some_and(|n| n.trim().eq_ignore_ascii_case("referrer")) {
+                return None;
+            }
+            let content = e.attr("content")?.trim().to_ascii_lowercase();
+            let content = match content.as_str() {
+                "never" => "no-referrer",
+                "default" => "strict-origin-when-cross-origin",
+                "always" => "unsafe-url",
+                "origin-when-crossorigin" => "origin-when-cross-origin",
+                other => other,
+            };
+            Some(crate::node::referrer_policy(content)).filter(|&p| p != 0)
+        };
+        self.dom.descendants_and_self(crate::html::DOCUMENT).into_iter().filter_map(said).last().unwrap_or(0)
     }
 
     /// A video's first <source> child with an address and not of an Ogg type.

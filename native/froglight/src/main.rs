@@ -907,6 +907,13 @@ struct OpenedElsewhere<T>(T);
 // no Rc is shared with anything still running on the other side, and the join orders the two threads' accesses.
 unsafe impl<T> Send for OpenedElsewhere<T> {}
 
+/// Whether the pictures of the page at rest may be put away in a file (`images::never_on_disk`): the main process's word,
+/// which says no for a session in memory (a private window's) and for a page sent `no-store`. A view's page of which
+/// nothing is said keeps them in memory.
+fn rests_on_disk(said: Option<bool>, view: bool) -> bool {
+    said.unwrap_or(!view)
+}
+
 // Only a directly file-backed BrowserWindow. The app can name a local file through its own
 // protocol (e.g. vscode-file). A handler's spool, the network and older, ambiguous INITs stay serial.
 fn local_electron_init(init: &lilyframe_host::json::Json) -> bool {
@@ -2801,6 +2808,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // or not, its title, its menu), before the window exists.
     let mut init_site: Option<String> = None;
     let mut local_electron = false;
+    let mut may_rest_on_disk = None;
     let electron_start = match &args.electron {
         Some(endpoint) => {
             let token = std::env::var("UNBOUND_ELECTRON_TOKEN").unwrap_or_default();
@@ -2828,6 +2836,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 if let Some(kept) = text("keepCompiled") {
                     args.keep_compiled = Some(kept_pages::Page::parse(&kept)?);
                 }
+                may_rest_on_disk = text("restFiles").map(|v| v == "on");
             }
             // Shown before its pictures, as a browser's page, unless its first frame is what is wanted of it.
             if args.capture.is_none() && args.capture_steps.is_none() && args.watch_capture.is_none() && args.batch.is_none()
@@ -2839,6 +2848,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         None => None,
     };
+    if !rests_on_disk(may_rest_on_disk, args.view_out.is_some()) {
+        lilyframe_host::images::never_on_disk();
+    }
     let bundle: &str = init_site.as_deref().unwrap_or(bundle);
     // The device pages are told (docs/mobile.md): the platform's (a phone or a tablet on Android), or --device and
     // --platform's. Pages get it on their root (data-platform, data-form-factor) unless they are compared with a browser
@@ -6804,6 +6816,17 @@ fn beside_froglight_webview() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let path = exe.parent()?.join(lilyframe_host::project::library_file("lilyframe_webview"));
     path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod rest_file_tests {
+    /// A view's page is put away only when its main process says it may be; a window of the machine's own files, always.
+    #[test]
+    fn a_views_page_rests_on_disk_only_when_told() {
+        use super::rests_on_disk;
+        assert!(rests_on_disk(Some(true), true) && rests_on_disk(None, false));
+        assert!(!rests_on_disk(None, true) && !rests_on_disk(Some(false), true) && !rests_on_disk(Some(false), false));
+    }
 }
 
 #[cfg(test)]

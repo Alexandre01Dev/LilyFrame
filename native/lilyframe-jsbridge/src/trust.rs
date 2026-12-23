@@ -28,6 +28,9 @@ pub const REALM_MAIN: i32 = 0;
 #[allow(dead_code)] // (named by the V8 engine's realms; lilyjs.c has its own)
 pub const REALM_FRAME: i32 = 1;
 pub const REALM_WORKER: i32 = 2;
+/// What the host is told instead for a worker whose origin is opaque whatever its page's: a data: URL's, or one made by it
+/// (workers.rs). Its rights here are a worker's.
+pub const REALM_WORKER_APART: i32 = 3;
 
 /// HTML's transient activation, Chromium's span.
 const ACTIVATION: Duration = Duration::from_secs(5);

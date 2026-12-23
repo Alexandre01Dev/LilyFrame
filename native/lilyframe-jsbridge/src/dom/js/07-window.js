@@ -2200,6 +2200,15 @@
 
   const mainState = () => documents.get(N.main());
   const currentURL = () => mainState().url;
+  // What the host says of where the page came from and what is around it (09-host.js, `__lily_load`).
+  let pageReferrer = '', pageAncestors = [], ancestorList = null;
+  // What a document at `url` made in the page of the window `around` is told of it: its address (about:blank's), or its
+  // origin alone (a srcdoc's), as Chromium says them.
+  function referrerWithin(around, url) {
+    const { href, origin } = around.location;
+    if (!/^https?:/i.test(href)) return '';
+    return url === 'about:srcdoc' ? origin + '/' : href.split('#')[0];
+  }
   function setURL(url) { mainState().url = url; }
   const sessionHistory = [{ url: 'about:blank', state: null }];
   let historyIndex = 0;
@@ -2289,7 +2298,11 @@
       u.hash = v;
       navigate(u.href, false);
     }
-    get ancestorOrigins() { return { length: 0, item: () => null, contains: () => false }; }
+    // (The origins of the pages around this one, the nearest first: a game or a player asks them whose page shows it.)
+    get ancestorOrigins() {
+      if (!ancestorList) ancestorList = stringListOf(realmParent ? [realmParent.origin, ...realmParent.location.ancestorOrigins] : pageAncestors);
+      return ancestorList;
+    }
     assign(url) { navigate(url, false); }
     replace(url) { navigate(url, true); }
     reload() { hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}'); }
@@ -3599,21 +3612,22 @@
   }
   defineHandlers(Window.prototype, GLOBAL_HANDLERS.concat(WINDOW_HANDLERS, ['devicemotion', 'deviceorientation', 'deviceorientationabsolute', 'appinstalled', 'beforeinstallprompt']));
   // The window's named properties (WebIDL's WindowProperties, between Window.prototype and EventTarget.prototype):
-  // the document's elements by id, and embed, form, iframe, img and object by name (an iframe gives its window).
+  // the document's elements by id, and embed, form, img and object by name; an iframe's window by its name, before any
+  // element (HTML's named access on the Window object: by its id alone, an iframe is an element as the others).
   const NAMED_BY_NAME = new Set(['embed', 'form', 'iframe', 'img', 'object']);
   function namedProperty(name) {
     const doc = N.main();
     const found = [];
     for (const e of N.elements(doc, 0, '')) {
-      if (N.getAttrNS(e, '', 'id') === name || (N.ns(e) === 1 && NAMED_BY_NAME.has(localNameOf(e)) && N.getAttrNS(e, '', 'name') === name)) found.push(e);
+      const named = N.ns(e) === 1 && NAMED_BY_NAME.has(localNameOf(e)) && N.getAttrNS(e, '', 'name') === name;
+      if (named && isHtml(e, 'iframe')) {
+        if (frames.has(e)) return frames.get(e).window;
+        if (N.getAttrNS(e, '', 'id') !== name) continue;
+      }
+      if (named || N.getAttrNS(e, '', 'id') === name) found.push(e);
     }
     if (!found.length) return undefined;
-    if (found.length === 1) {
-      const e = found[0];
-      if (isHtml(e, 'iframe') && frames.has(e)) return frames.get(e).window;
-      return wrap(e);
-    }
-    return staticList(found);
+    return found.length === 1 ? wrap(found[0]) : staticList(found);
   }
   // Not a Proxy (QuickJS reads an unknown global through a proxy's get without a ReferenceError): an accessor per name
   // the page's elements give, kept as they come, go and change their id or name.

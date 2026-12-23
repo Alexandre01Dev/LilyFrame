@@ -564,12 +564,19 @@ pub fn asks_ahead() -> bool {
 /// before it: Claude's sign-in page read its 38 fonts one at a time, its window white meanwhile. Nothing for a file of
 /// this disk, and without such an authority.
 pub fn resolve_ahead(root: &str, directory: &str, href: &str) {
+    script_ahead(root, directory, href, "");
+}
+
+/// `resolve_ahead` for a script: `mark` goes before its address, the words its page's world asks for a module with
+/// (09-host.js's `asModule`); empty for a classic one. Asked for otherwise than it is taken, a module was fetched twice, once
+/// as a classic script, with the user's cookies for another site.
+pub fn script_ahead(root: &str, directory: &str, href: &str, mark: &str) {
     let Some(ahead) = SCHEME_AHEAD.get() else { return };
     if is_data(href) || file_url_path(href).is_some() {
         return;
     }
     if let Some(Resolved::Address(address)) = resolve_to(root, directory, href) {
-        ahead(address.trim());
+        ahead(&format!("{mark}{}", address.trim()));
     }
 }
 
@@ -869,10 +876,18 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
 /// (its server sent the request on there). That page is the other site's, and its host loads it from its address as it does
 /// one written so (taken for a file of the page's, it was outside its site and the iframe stayed empty).
 pub fn frame_page(root: &str, directory: &str, href: &str) -> (Option<String>, Option<String>) {
-    let there = |path: &String| std::path::Path::new(&*os_path(path)).is_file();
+    let there = |path: &String| crate::held::is_file(path);
     let web = |a: &str| ["http:", "https:"].iter().any(|s| a.get(..s.len()).is_some_and(|start| start.eq_ignore_ascii_case(s)));
     let origin = |a: &str| a.split('/').take(3).collect::<Vec<_>>().join("/");
     match resolve_to(root, directory, href) {
+        // (A page from the web: its iframe's document is asked for as one, by its address as written, by who shows it. Asked
+        // here for its file, it was fetched twice, the first time as a file of the page around it, the second at the name
+        // that file had been given, `/embed~5f3a…?v=1`; and an address answered 404 showed nothing.)
+        Some(Resolved::Address(address)) if asks_ahead() && web(&address) => {
+            let fragment = href.trim().find('#').map_or("", |i| &href.trim()[i..]);
+            let whole = if address.contains('#') { address } else { format!("{address}{fragment}") };
+            (None, Some(whole))
+        }
         Some(Resolved::Address(address)) => match scheme_file(&address).filter(there) {
             Some(file) if web(&address) && scheme_site_address(&full_path(&file)).map(|at| origin(&at)) != Some(origin(&address)) => (None, Some(address)),
             file => (file, None),
@@ -948,11 +963,11 @@ pub fn file_url_path(address: &str) -> Option<String> {
 
 /// The font file an `@font-face` source names in the site (a path from its root or the page's folder, or a `file:`
 /// URL into it), as the host reads it (`woff::font_file`: a WOFF 1.0 decoded to its sfnt in the cache); a data: URL's
-/// font, written in that cache (`woff::font_bytes`); None for a source outside the site, missing, or that the host cannot
+/// font, written in that cache (`woff::font_in`); None for a source outside the site, missing, or that the host cannot
 /// read.
 pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String> {
     if is_data(address) {
-        return data_font(address);
+        return data_font(root, address);
     }
     if let Some(name) = address.strip_prefix("local(").and_then(|n| n.strip_suffix(')')) {
         return local_face(name);
@@ -964,10 +979,10 @@ pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String>
     // Opened in the platform's form: on macOS `\Users\…\codicon.ttf` names no file, `/Users/…/codicon.ttf` does (the
     // face's file is then that path, as the engine and the host open it).
     let file = os_path(&file);
-    if !std::path::Path::new(&*file).is_file() {
+    if !crate::held::is_file(&file) {
         return None;
     }
-    crate::woff::font_file(&file)
+    crate::woff::font_file(root, &file)
 }
 
 /// The file of a face of the machine by its full or its PostScript name ("Arial Bold", "Arial-BoldMT", "Roboto-Regular"),
@@ -992,13 +1007,15 @@ fn is_data_url(address: &str) -> bool {
     address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
 }
 
-/// The font a data: URL holds, as a file (`woff::font_bytes`), decoded once an address (kept by its length and hash: an
-/// address is the whole font).
-fn data_font(address: &str) -> Option<String> {
-    type Seen = std::collections::HashMap<(usize, u64), Option<String>>;
+/// The font a data: URL of the page at `root` holds, as a file (`woff::font_in`), decoded once an address (kept by its
+/// length and hash: an address is the whole font) and a place.
+fn data_font(root: &str, address: &str) -> Option<String> {
+    type Seen = std::collections::HashMap<(crate::keep::Place, crate::keep::AddressId), Option<String>>;
     static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
     let address = address.trim();
-    let id = (address.len(), crate::woff::fnv1a(address.as_bytes()));
+    let address_id = crate::keep::address_id(address);
+    let place = crate::keep::font_place(root, crate::keep::font_said(address_id))?;
+    let id = (place.clone(), address_id);
     let seen = SEEN.get_or_init(Default::default);
     let known = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
     if let Some(file) = known
@@ -1006,7 +1023,7 @@ fn data_font(address: &str) -> Option<String> {
     {
         return file;
     }
-    let file = read_image(address).and_then(|bytes| crate::woff::font_bytes(&bytes));
+    let file = read_image(address).and_then(|bytes| crate::woff::font_in(&bytes, &place));
     seen.lock().unwrap_or_else(|e| e.into_inner()).insert(id, file.clone());
     file
 }
@@ -1158,6 +1175,18 @@ fn skip_css_white(css: &str, mut j: usize) -> usize {
         j += c.len_utf8();
     }
     j
+}
+
+/// The `data:` addresses of a text's `url()`s, as they are written.
+pub fn data_addresses(css: &str) -> Vec<String> {
+    let found = std::cell::RefCell::new(Vec::new());
+    rewrite_url_functions(css, &|address: &str| {
+        if is_data(address) {
+            found.borrow_mut().push(address.to_string());
+        }
+        String::new()
+    });
+    found.into_inner()
 }
 
 /// `url\(\s*(['"]?)([^'")]*)\1\s*\)`: each address rebased.
@@ -1323,8 +1352,8 @@ pub fn read_image(address: &str) -> Option<Vec<u8>> {
     // 32 MB at most, and no more than that read (M3 of site-images' audit: the whole file was read before its length
     // was looked at; one larger than memory ended the process).
     use std::io::Read;
-    let file = std::fs::File::open(&*os_path(address)).ok()?;
-    if file.metadata().ok()?.len() > MAX_IMAGE_BYTES {
+    let file = crate::held::open(address).ok()?;
+    if file.length().ok()? > MAX_IMAGE_BYTES {
         return None;
     }
     let mut bytes = Vec::new();
@@ -1344,8 +1373,8 @@ pub fn read_image_head(address: &str, count: usize) -> Option<(Vec<u8>, u64)> {
         return Some((bytes, length));
     }
     use std::io::Read;
-    let file = std::fs::File::open(&*os_path(address)).ok()?;
-    let length = file.metadata().ok()?.len();
+    let file = crate::held::open(address).ok()?;
+    let length = file.length().ok()?;
     if length > MAX_IMAGE_BYTES {
         return None;
     }
@@ -1364,8 +1393,8 @@ pub fn read_image_part(address: &str, at: u64, count: usize) -> Option<Vec<u8>> 
         return Some(bytes[from..bytes.len().min(from.saturating_add(count))].to_vec());
     }
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(&*os_path(address)).ok()?;
-    if file.metadata().ok()?.len() > MAX_IMAGE_BYTES {
+    let mut file = crate::held::open(address).ok()?;
+    if file.length().ok()? > MAX_IMAGE_BYTES {
         return None;
     }
     file.seek(SeekFrom::Start(at)).ok()?;
@@ -1386,9 +1415,9 @@ pub fn image_size(address: &str) -> Option<(f64, f64)> {
     if is_data_url(address) {
         return image_size_read(address);
     }
-    let file = std::fs::metadata(&*os_path(address)).ok()?;
-    let Ok(modified) = file.modified() else { return image_size_read(address) };
-    let stamp = (file.len(), modified);
+    let (length, modified) = crate::held::stamp(address)?;
+    let Some(modified) = modified else { return image_size_read(address) };
+    let stamp = (length, modified);
     if let Some((_, size)) = SIZES.lock().unwrap_or_else(|e| e.into_inner()).get(address).filter(|(was, _)| *was == stamp) {
         return *size;
     }
@@ -1900,11 +1929,16 @@ pub fn web_page() {
     WEB_PAGE.store(true, std::sync::atomic::Ordering::Release);
 }
 
+/// Whether it does (`web_page`).
+pub fn is_web_page() -> bool {
+    WEB_PAGE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Whether Windows' faces that macOS lacks are stood in for: not for a page of the web, nor with
 /// `LILYFRAME_STAND_IN_FONTS=0` (a copy of one, packaged as an application).
 fn stand_ins_wanted() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
-    !WEB_PAGE.load(std::sync::atomic::Ordering::Acquire)
+    !is_web_page()
         && !*OFF.get_or_init(|| std::env::var("LILYFRAME_STAND_IN_FONTS").is_ok_and(|v| v == "0"))
 }
 
@@ -2515,7 +2549,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
             crate::prepared::linked(d1.strip_prefix(&r1).unwrap_or(&d1), href, || Some(match resolve(&r1, &d1, href) {
-                Some(css) => match std::fs::read(&*os_path(&css)).map(|b| decode_text(&b)) {
+                Some(css) => match crate::held::read(&css).map(|b| decode_text(&b)).inspect(|text| crate::keep::fonts_of(&css, text)) {
                     // (A sheet of another origin, named by its address and kept outside the site (a page from the web's
                     // CDN): its relative names are its own address's, made whole.)
                     Ok(text) if !lexically_within(&r1, &css) && sheet_address(&d1, href).is_some() => {

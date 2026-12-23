@@ -6,6 +6,7 @@
 //! only (`set_site`; or a data: URL) and decoded by the system's codecs (`decode`) when it is first shown.
 
 use crate::cold::Cold;
+pub use crate::cold::never_on_disk;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -155,7 +156,9 @@ pub fn within_granted_image_roots(full: &str) -> bool {
 /// Stores a remote (`http:`/`https:` fetched via capability-checked `net`) or `blob:` image's bytes under `url`,
 /// returning its natural `(width, height)` when its header or SVG root is valid.
 pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
-    let size = store_web_image(url, bytes).ok()?;
+    // (What its server said of storing it is not told: only a page's own bytes may be put away.)
+    let own = ["blob:", "data:"].iter().any(|s| url.trim().get(..5).is_some_and(|u| u.eq_ignore_ascii_case(s)));
+    let size = store_web_image(url, bytes, !own).ok()?;
     web_images().lock().unwrap_or_else(|e| e.into_inner()).names.remove(url.trim());
     Some(size)
 }
@@ -175,13 +178,14 @@ const MAX_ANSWERED_IMAGE_BYTES: usize = 8 << 20;
 /// as it shows (turned by its EXIF orientation), "[w,h,1]" for an SVG. The bytes given back when they are no image, or not
 /// one kept. (Given to the script in base64, then back in base64 for its size and again to be kept, lemonde.fr's pictures
 /// took a third of the time its scripts did.) `opaque`: bytes no script may be given, kept here whatever their length.
-pub fn keep_answered_image(name: Option<&str>, key: &str, bytes: Vec<u8>, opaque: bool) -> Result<String, Vec<u8>> {
+/// `no_store`: its server's word, its bytes and its frames never on a disk.
+pub fn keep_answered_image(name: Option<&str>, key: &str, bytes: Vec<u8>, opaque: bool, no_store: bool) -> Result<String, Vec<u8>> {
     let drawn = name.map(str::trim).filter(|n| !n.is_empty() && !n.contains('|'));
     if !opaque && (bytes.len() > MAX_ANSWERED_IMAGE_BYTES || drawn.is_none()) {
         return Err(bytes);
     }
     let raster = crate::decode::format(&bytes).is_some();
-    let (w, h) = store_web_image(key, bytes)?;
+    let (w, h) = store_web_image(key, bytes, no_store)?;
     if let Some(name) = drawn {
         let mut store = web_images().lock().unwrap_or_else(|e| e.into_inner());
         if store.names.len() >= 4096 {
@@ -193,8 +197,8 @@ pub fn keep_answered_image(name: Option<&str>, key: &str, bytes: Vec<u8>, opaque
     Ok(if raster { format!("[{w},{h}]") } else { format!("[{w},{h},1]") })
 }
 
-/// `put_web_image`, the bytes given back when they are not kept.
-fn store_web_image(url: &str, bytes: Vec<u8>) -> Result<(u32, u32), Vec<u8>> {
+/// `put_web_image`, the bytes given back when they are not kept; `stays`: never written to a disk (`Cold::staying`).
+fn store_web_image(url: &str, bytes: Vec<u8>, stays: bool) -> Result<(u32, u32), Vec<u8>> {
     let url = url.trim();
     if url.is_empty() || url.contains('|') || bytes.is_empty() || bytes.len() as u64 > lilyframe_compiler::site::MAX_IMAGE_BYTES {
         return Err(bytes);
@@ -220,7 +224,7 @@ fn store_web_image(url: &str, bytes: Vec<u8>) -> Result<(u32, u32), Vec<u8>> {
         let Some(size) = size.filter(|&(w, h)| w > 0 && h > 0) else { return Err(bytes) };
         let byte_len = bytes.len();
         let orientation = crate::decode::orientation(head_slice);
-        WebImageEntry { size: crate::decode::turned(size, orientation), orientation, svg: None, bytes: Some(Cold::new(bytes)), byte_len }
+        WebImageEntry { size: crate::decode::turned(size, orientation), orientation, svg: None, bytes: Some(Cold::staying(bytes, stays)), byte_len }
     };
     let size = entry.size;
     let mut store = web_images().lock().unwrap_or_else(|e| e.into_inner());
@@ -307,8 +311,9 @@ fn svg_shown_size(text: &str) -> Option<(u32, u32)> {
 /// a canvas draws it by); "[w,h,1]" for an SVG, sized as `put_web_image` sizes one; None for no file, or no image.
 pub fn file_image_size(path: &std::path::Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let length = file.metadata().ok().filter(|m| m.is_file())?.len();
+    let path = path.to_str()?;
+    let (length, _) = lilyframe_compiler::held::stamp(path)?;
+    let mut file = lilyframe_compiler::held::open(path).ok()?;
     let mut head = Vec::new();
     (&mut file).take(crate::decode::HEAD_BYTES as u64).read_to_end(&mut head).ok()?;
     if crate::decode::format(&head).is_some() {
@@ -324,7 +329,7 @@ pub fn file_image_size(path: &std::path::Path) -> Option<String> {
     if length > lilyframe_compiler::site::MAX_IMAGE_BYTES {
         return None;
     }
-    let (w, h) = svg_shown_size(&lilyframe_compiler::site::decode_text(&std::fs::read(path).ok()?))?;
+    let (w, h) = svg_shown_size(&lilyframe_compiler::site::decode_text(&lilyframe_compiler::held::read(path).ok()?))?;
     Some(format!("[{w},{h},1]"))
 }
 
@@ -410,7 +415,7 @@ pub fn shape_rows(address: &str, threshold: f64, root: &str, frame: bool) -> Opt
     if !data && (frame || !lilyframe_compiler::site::within_root(root, address)) {
         return None;
     }
-    let stamp = if data { None } else { std::fs::metadata(&*lilyframe_compiler::site::os_path(address)).ok().and_then(|file| Some((file.len(), file.modified().ok()?))) };
+    let stamp = if data { None } else { lilyframe_compiler::held::stamp(address).and_then(|(length, modified)| Some((length, modified?))) };
     // (By its length and two hashes: a data: URL may be long, and is asked again at each style of its float.)
     let key = HASHES.with(|h| ([address.len() as u64, h[0].hash_one(address), h[1].hash_one(address)], threshold.to_bits()));
     if let Some((_, rows)) = SEEN.with(|seen| seen.borrow().get(&key).filter(|(was, _)| *was == stamp).cloned()) {
@@ -574,9 +579,9 @@ impl Motion {
     }
 
     /// A frame just composed, out of memory at once when it is worth a file of its own (but the first, which is all a
-    /// still image has).
-    fn kept(rgba: Vec<u8>, first: bool) -> Arc<Cold> {
-        let mut frame = Cold::new(rgba);
+    /// still image has). `stays`: its image's file does (`Cold::staying`).
+    fn kept(rgba: Vec<u8>, first: bool, stays: bool) -> Arc<Cold> {
+        let mut frame = Cold::staying(rgba, stays);
         if !first {
             crate::cold::put_away(std::iter::once(&mut frame));
         }
@@ -919,7 +924,7 @@ impl ImageStore {
             let full = lilyframe_compiler::site::full_path(address);
             (within_granted_image_roots(&full) || lilyframe_compiler::site::scheme_answer(&full)).then_some(full)
         })?;
-        let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok()?;
+        let bytes = lilyframe_compiler::held::read(&file).ok()?;
         (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
     }
 
@@ -967,7 +972,7 @@ impl ImageStore {
         let web = web_image_bytes(&found);
         // (A web image's bytes, a data: URL's text or a file's length and time say whether it is the same picture.)
         let data = found.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"));
-        let file = if web.is_some() || data { None } else { std::fs::metadata(&*lilyframe_compiler::site::os_path(&found)).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) };
+        let file = if web.is_some() || data { None } else { lilyframe_compiler::held::stamp(&found).and_then(|(length, modified)| Some((length, modified?))) };
         let kept = web.is_some() || data || file.is_some();
         let same = |d: &InnerPicture| {
             d.address == found
@@ -1326,6 +1331,7 @@ impl ImageStore {
                 };
                 from.filter(still).and_then(|a| lilyframe_compiler::site::read_image(&a)).map(Cold::new)
             });
+            let stays = bytes.as_ref().is_some_and(|b| b.stays());
             // Made smaller here, not by the paint's thread, when it is drawn smaller than it is (each frame of an
             // animated one, as soon as it is composed), then turned by its orientation: the fewer pixels.
             let orientation = bytes.as_ref().filter(|_| !in_file).map_or(1, |bytes| crate::decode::orientation(bytes));
@@ -1342,7 +1348,7 @@ impl ImageStore {
                     drop(rgba);
                     smaller
                 };
-                Motion::kept(crate::decode::as_shown((kw, kh, kept), orientation).2, first.replace(false))
+                Motion::kept(crate::decode::as_shown((kw, kh, kept), orientation).2, first.replace(false), stays)
             };
             let decoded = bytes.and_then(|bytes| crate::decode::decode_frames_to(&bytes, &keep)).and_then(|mut a| {
                 let natural = turned((a.width, a.height));
@@ -2214,6 +2220,16 @@ mod tests {
         // Another picture in its place.
         std::fs::write(site.join("a.png"), b"no picture").unwrap();
         assert_eq!(ask(&site, false), None);
+        // One held without its name, then another in its place.
+        std::fs::remove_file(site.join("a.png")).unwrap();
+        let hold = |bytes: &[u8], at: u64| {
+            let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
+            lilyframe_compiler::held::hold(&full(&site.join("a.png")), std::sync::Arc::new(bytes.to_vec()), modified);
+        };
+        hold(&bytes, 1);
+        assert!(ask(&site, false).is_some());
+        hold(b"no picture", 2);
+        assert_eq!(ask(&site, false), None);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -2246,7 +2262,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         for (name, bytes, size) in [("a.gif", gif.clone(), "[5,7]"), ("b.svg", svg, "[30,20,1]")] {
             let url = format!("https://answered.test/{name}");
-            assert_eq!(keep_answered_image(Some(&url), &key(&url, false), bytes.clone(), false).as_deref(), Ok(size), "{name}");
+            assert_eq!(keep_answered_image(Some(&url), &key(&url, false), bytes.clone(), false, false).as_deref(), Ok(size), "{name}");
             assert!(has_web_image(&url), "{name}");
             std::fs::write(dir.join(name), &bytes).unwrap();
             assert_eq!(file_image_size(&dir.join(name)).as_deref(), Some(size), "{name}: as its file's");
@@ -2257,13 +2273,13 @@ mod tests {
         long.resize((8 << 20) + 1, 0);
         for (name, bytes) in [("c", b"<html>not one</html>".to_vec()), ("d", b"GIF89a".to_vec()), ("e", long.clone()), ("f|2x2", gif.clone()), ("g", Vec::new())] {
             let url = format!("https://answered.test/{name}");
-            assert_eq!(keep_answered_image(Some(&url), &key(&url, false), bytes.clone(), false), Err(bytes), "{name}");
+            assert_eq!(keep_answered_image(Some(&url), &key(&url, false), bytes.clone(), false, false), Err(bytes), "{name}");
             assert!(!has_web_image(&url), "{name}");
         }
         // (One no script may be given is kept whatever its length and its address, up to what an image may be.)
         for (name, bytes) in [("e", long), ("f|2x2", gif)] {
             let url = format!("https://answered.test/{name}");
-            assert_eq!(keep_answered_image(Some(&url), &key(&url, true), bytes, true).as_deref(), Ok("[5,7]"), "{name}");
+            assert_eq!(keep_answered_image(Some(&url), &key(&url, true), bytes, true, false).as_deref(), Ok("[5,7]"), "{name}");
             assert!(web_image_bytes(&key(&url, true)).is_some() && web_image_bytes(&key(&url, false)).is_none(), "{name}");
         }
     }
@@ -2275,7 +2291,7 @@ mod tests {
         use super::{answered_image_key as key, keep_answered_image, web_image_bytes, web_image_size};
         let gif = |w: u8| [&b"GIF89a"[..], &[w, 0, 7, 0, 0, 0, 0, 0x3B]].concat();
         let (cors, opaque) = (key("https://a.twice.test/x.gif", true, "https://p.test"), key("https://b.twice.test/x.gif", false, "https://p.test"));
-        assert!(keep_answered_image(Some("twice/x.gif"), &cors, gif(1), false).is_ok() && keep_answered_image(Some("twice/x.gif"), &opaque, gif(2), true).is_ok());
+        assert!(keep_answered_image(Some("twice/x.gif"), &cors, gif(1), false, false).is_ok() && keep_answered_image(Some("twice/x.gif"), &opaque, gif(2), true, false).is_ok());
         assert_eq!(web_image_size("twice/x.gif"), Some((2, 7)));
         assert_eq!(web_image_bytes(&cors).unwrap()[6], 1);
         assert!(web_image_bytes(&key("https://b.twice.test/x.gif", true, "https://p.test")).is_none(), "not as one CORS let through");

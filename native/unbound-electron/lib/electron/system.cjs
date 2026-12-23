@@ -754,10 +754,7 @@ class ClientRequest extends EventEmitter {
   /** Its session (net-client-request.ts: `session`, else `partition`, else the default one); none in a utility process. */
   _session() {
     if (process.type === 'utility') return null;
-    const { session: sessions } = require('./protocol.cjs');
-    if (this._options.session) return this._options.session;
-    if (typeof this._options.partition === 'string') return sessions.fromPartition(this._options.partition);
-    return sessions.defaultSession;
+    return require('./protocol.cjs').sessionNamed(this._options);
   }
   /** A header given to it, by its name in any case ('' when absent). */
   _header(name) {

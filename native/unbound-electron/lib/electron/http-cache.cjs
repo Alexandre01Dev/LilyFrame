@@ -9,8 +9,9 @@
  *   await session.clearCache()                   what is kept removed, whether it is on or not
  *   await session.getCacheSize()                 the bytes kept
  *
- * Kept by the site of the window's page as well as by address (Chromium's network isolation key): a site cannot tell,
- * by how fast an answer comes, what another one loaded. Nothing is kept of a session in memory, of an answer marked
+ * Kept by the site of the window's page as well as by address, and by the iframe's when it is of another site (Chromium's
+ * network isolation key): a site cannot tell, by how fast an answer comes, what another one loaded. A file that a page and
+ * such an iframe both use is asked of the server by each. Nothing is kept of a session in memory, of an answer marked
  * `no-store`, of a part of a file (Range), of a request with an Authorization or a condition of its own.
  *
  * One file an answer, of this user alone (0600 in a folder 0700), written aside and renamed: a header (JSON, with some
@@ -157,7 +158,7 @@ class HttpCache {
   }
 
   /**
-   * `send(url, init)`, or what is kept of its answer. `site`: the window's page's. `init.cache`: 'validate' (a reload:
+   * `send(url, init)`, or what is kept of its answer. `site`: the window's page's, its iframe's beside it. `init.cache`: 'validate' (a reload:
    * the server is asked), 'bypass' (nothing kept is used), or a fetch's own mode ('no-store', 'reload', 'no-cache',
    * 'force-cache', 'only-if-cached'). An answer that was kept says so (`fromCache`).
    */
