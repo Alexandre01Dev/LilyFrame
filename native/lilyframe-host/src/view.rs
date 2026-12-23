@@ -4840,7 +4840,7 @@ impl View {
                 let Some(node) = owner.filter(|_| shown(&rect)).and_then(|n| self.page.nodes.get(n)) else { continue };
                 let (face, smooth) = (node.text_style.face.clone(), !node.text_style.unsmoothed);
                 let file = self.font_file(&face);
-                let size = text_size(self.doc.font_size_of(c.font), c.font_size as f64);
+                let size = text_size(self.doc.font_size_of(c.font), c.font_size as f64, self.doc.measured_screen());
                 host.text_ahead(&file, size, self.doc.glyphs_of(c), bounds.x + self.field_offset(owner), smooth);
             }
             host.draw_texts_ahead();
@@ -7204,7 +7204,7 @@ impl View {
         for (face, font, drawn, turned) in faces_and_fonts {
             let own = self.doc.font_size_of(font);
             let drawn = drawn as f64;
-            let base = text_size(own, drawn);
+            let base = text_size(own, drawn, self.doc.measured_screen());
             let file = self.font_file(&face);
             let used = if turned {
                 let k = self.turned_text_scale(host, &file, base);
@@ -7305,11 +7305,11 @@ impl View {
         let face = owner.map(|n| self.page.nodes[n].text_style.face.clone()).unwrap_or_default();
         let file = self.font_file(&face);
         // At the size of the font the browser makes for the text's (an h3's 18.72px is drawn at 18.71, a control's 13.333px
-        // at 13.33: document::platform_size), fractional or not, as the C# host draws it.
+        // at 13.33, on a screen of one pixel a CSS pixel: document::platform_size), fractional or not, as the C# host draws it.
         // A scaled box's text (document ABI 36) comes at its drawn size in the command, its font's own size otherwise.
         let own = self.doc.font_size_of(c.font);
         let drawn = c.font_size as f64;
-        let size = text_size(own, drawn);
+        let size = text_size(own, drawn, self.doc.measured_screen());
         let field_dx = self.field_offset(owner);
         let field_dy = self.field_offset_y(owner);
         // Turned, skewed or flipped (a matrix pushed, document ABI 37): rasterized finer and not on the grid, which turns
@@ -7475,7 +7475,7 @@ impl View {
             {
                 let t = self.page.nodes[s].text_style.clone();
                 dots_file = self.font_file(&t.face);
-                dots_size = crate::document::platform_size(t.font_size).max(1.0) as f32;
+                dots_size = crate::document::platform_size(t.font_size, self.doc.measured_screen()).max(1.0) as f32;
                 dots_rgba = t.rgba;
             }
             if let Some((d, x)) = host.place_glyph_variant(&dots_file, dots_size, 0x2026, dots_at, list.in_filtered_layer())
@@ -7653,7 +7653,7 @@ impl View {
         let Some(marks) = look.emphasis.clone() else { return };
         let (face, font_size) = (look.face.clone(), look.font_size);
         let mark_face = marks.face.as_deref().unwrap_or(&face);
-        let size = crate::document::platform_size(font_size / 2.0);
+        let size = crate::document::platform_size(font_size / 2.0, self.doc.measured_screen());
         let boxes = lilyframe_compiler::site::em_box(&face, font_size).zip(lilyframe_compiler::site::em_box(mark_face, size));
         let Some(((ascent, descent, em_ascent), (mark_ascent, mark_descent, _))) = boxes else { return };
         let line = match (marks.under, marks.clear) {
@@ -8519,11 +8519,11 @@ impl View {
 /// glyph textures made for one frame and kept ten seconds (1,100 faces and 47,000 glyphs held after 30 pane moves, the
 /// GPU driver's write-combined memory grown from 23 MB to 217 MB after 200). On quarter pixels every move draws from the
 /// same few faces; a glyph is an eighth of a pixel larger or smaller at most.
-pub(crate) fn text_size(own: f64, drawn: f64) -> f32 {
+pub(crate) fn text_size(own: f64, drawn: f64, screen: f64) -> f32 {
     if (drawn - own).abs() > 0.001 && drawn > 0.0 {
-        ((crate::document::platform_size(drawn).max(1.0) * 4.0).round() / 4.0) as f32
+        ((crate::document::platform_size(drawn, screen).max(1.0) * 4.0).round() / 4.0) as f32
     } else {
-        crate::document::platform_size(own).max(1.0) as f32
+        crate::document::platform_size(own, screen).max(1.0) as f32
     }
 }
 

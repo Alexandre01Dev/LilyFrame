@@ -343,7 +343,7 @@ mod tests {
         };
         let chars = BTreeSet::from([65, 86]);
         let size = 18.72;
-        let measured = super::super::platform_size(size);
+        let measured = super::super::platform_size(size, 1.0);
         let build = open(Stage::Build);
         let sample = sample();
         build.request("A", "B", size, measured, &chars).unwrap().save(&sample.metrics, &sample.glyphs, &sample.units);
