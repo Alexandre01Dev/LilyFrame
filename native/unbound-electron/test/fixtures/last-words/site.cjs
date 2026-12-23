@@ -75,6 +75,8 @@ async function site() {
       await go(`${own}/page?${new URLSearchParams({ way: name, more: 'of the address' })}`);
       if (how.go) await go(how.go);
       if (how.close) await close();
+      // (Once it has begun to leave: 50 ms after its `load`, over 900 on a machine at a load of 80.)
+      for (const end = Date.now() + 5000; !said.length && Date.now() < end; ) await new Promise((ok) => setTimeout(ok, 50));
       while (Date.now() - last < 900) await new Promise((ok) => setTimeout(ok, 50));
       out[name] = said.sort((a, b) => a.n - b.n || (a.to + a.how < b.to + b.how ? 1 : -1));
     }
