@@ -104,6 +104,7 @@
     const ids = nodes.map((n) => (idOf(n) !== undefined ? idOf(n) : N.createText(doc, 3, String(n))));
     if (ids.length === 1) return ids[0];
     const fragment = N.createFragment(doc);
+    for (const id of ids) leaveFirst(id);
     for (const id of ids) insertNode(id, fragment, 0, false);
     return fragment;
   }
@@ -226,7 +227,11 @@
       if (N.parent(id) === parent) replaceChildId(id, node, parent);
       else preInsert(node, parent, viable);
     }
-    remove() { if (N.parent(this[ID])) removeNode(this[ID]); }
+    remove() {
+      if (!N.parent(this[ID])) return;
+      leaveFirst(this[ID]);
+      removeNode(this[ID]);
+    }
   }
   class NonDocumentTypeChildNodeMixin {
     get previousElementSibling() { let c = N.prev(this[ID]); while (c && N.kind(c) !== 1) c = N.prev(c); return wrap(c); }

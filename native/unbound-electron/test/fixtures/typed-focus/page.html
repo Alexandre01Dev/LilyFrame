@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>typed-focus</title>
+<style>
+  body { margin: 0; font: 16px/20px Arial; }
+  body > * { display: block; box-sizing: border-box; width: 200px; height: 20px; margin: 0; padding: 0; border: 0; font: inherit; }
+  dialog:not([open]) { display: none }
+  @keyframes fades { from { opacity: 0 } }
+  @keyframes grows { from { transform: scale(0) } }
+</style>
+<body>
+<input id="name" value="user">
+<input id="pass" type="password" value="word">
+<button id="go">go</button>
+<a id="link" href="#x">link</a>
+<select id="list"><option>one<option>two</select>
+<textarea id="area">text</textarea>
+<input id="off" value="off" disabled>
+<input id="fixed" value="fixed" readonly>
+<input id="number" type="number" value="12">
+<input id="tick" type="checkbox">
+<div id="free" contenteditable>free</div>
+<input id="first" tabindex="1" value="first">
+<input id="skipped" tabindex="-1" value="skipped">
+<input id="kept" value="kept">
+<label id="label" for="last">label</label>
+<p id="plain">plain</p>
+<input id="last" value="last">
+<iframe id="inner" style="position: absolute; left: 250px; top: 0" srcdoc="<style>body { margin: 0 } input { display: block; width: 200px; height: 20px; margin: 0; padding: 0; border: 0 }</style><input id=one value=one><input id=two type=password value=two><script>
+  const heard = [];
+  for (const type of ['focus', 'blur', 'change']) addEventListener(type, (e) => e.target.id && heard.push(type + ' ' + e.target.id), true);
+  addEventListener('message', () => parent.postMessage([document.activeElement.id || 'body', one.value, two.value, heard.splice(0).join(', ')].join(' | '), '*'));
+</script>"></iframe>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const heard = [];
+  const named = (n) => (n ? n.id || n.localName || 'document' : 'none');
+  for (const type of ['blur', 'focusout', 'focus', 'focusin', 'change']) {
+    document.addEventListener(type, (e) => heard.push(`${type} ${named(e.target)}${e.relatedTarget === undefined ? '' : ` (${named(e.relatedTarget)})`}`), true);
+  }
+  // What a key does before its default action, chosen by each step.
+  let before = null;
+  document.addEventListener('keydown', (e) => before && before(e));
+  $('kept').addEventListener('mousedown', (e) => e.preventDefault());
+  const values = {};
+  // What has the focus, the text selected in it, the events since the last time, and the controls whose text changed.
+  const state = () => {
+    const active = document.activeElement, changed = [];
+    for (const c of document.querySelectorAll('input, textarea, #free')) {
+      const value = c.localName === 'div' ? c.textContent : c.type === 'checkbox' ? String(c.checked) : c.value;
+      if (values[c.id] !== undefined && values[c.id] !== value) changed.push(`${c.id}: ${value}`);
+      values[c.id] = value;
+    }
+    const selected = active.selectionStart === undefined || active.selectionStart === null ? '' : ` ${active.selectionStart},${active.selectionEnd}`;
+    return { active: named(active) + selected, typed: changed.join(', '), events: heard.splice(0).join(', ') };
+  };
+  state();
+  let inside = '';
+  addEventListener('message', (e) => { inside = e.data; });
+</script>

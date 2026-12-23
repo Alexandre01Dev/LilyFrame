@@ -104,6 +104,12 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             }
         }
     }
+    // (Before anything hears of the key: dropped whole, with the text it types.)
+    if matches!(input, Input::Key(_, action, ..) if action != keys::RELEASE) || matches!(input, Input::Text(..)) {
+        if !s.focus_agrees(w, view) {
+            return true;
+        }
+    }
     // With the focus in an iframe showing a page of ours, the keys and the text are that page's alone (the view hands
     // them to it, `iframe_key`): a browser gives the page around it nothing of them but the user's gesture.
     if matches!(input, Input::Key(..) | Input::Text(..)) && view.frame_focused() {
@@ -170,6 +176,9 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
 
 /// Gives the page's scripts what an input method did, as `script_input` the rest; true when the page took it.
 pub fn script_compose(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, c: &Composing) -> bool {
+    if !s.focus_agrees(w, view) {
+        return true;
+    }
     if view.frame_focused() {
         s.activated_by_frame();
         return false;

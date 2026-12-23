@@ -313,6 +313,7 @@
       const id = idOf(node);
       if (N.kind(id) === 9) throw fail('NotSupportedError', 'A document cannot be adopted.');
       if (shadowRoots.has(id)) throw fail('HierarchyRequestError', 'A shadow root cannot be adopted.');
+      leaveFirst(id);
       if (N.parent(id)) removeNode(id);
       adoptInto(id, this[ID]);
       return node;

@@ -815,9 +815,11 @@
       const k = N.kind(id);
       value = value === null || value === undefined ? '' : String(value);
       if (k === 1 || k === 11) {
+        focusTakenOut(id, true);
         const removed = childIds(id);
         const wasConnected = removed.length > 0 && isConnected(id);
         if (rangesLive() || liveIterators.size) for (const c of removed) { if (rangesLive()) rangesRemoving(c, id); if (liveIterators.size) iteratorsRemoving(c); }
+        focusDropped(id, true);
         for (const c of removed) beforeRemove(c);
         const text = N.setTextContent(id, value);
         if (wasConnected) for (const c of removed) for (const d of inclusiveDescendantsShadowIncluding(c)) disconnectedSteps(d);
@@ -918,7 +920,8 @@
     removeChild(child) {
       requireNode(child, 'removeChild');
       const c = idOf(child);
-      if (N.parent(c) !== this[ID]) throw fail('NotFoundError', 'The node to be removed is not a child of this node.');
+      // (Asked again when what had the focus in it was told that it loses it: the page's handlers may have moved it.)
+      if (N.parent(c) !== this[ID] || (focusTakenOut(c) && N.parent(c) !== this[ID])) throw fail('NotFoundError', 'The node to be removed is not a child of this node.');
       removeNode(c);
       return child;
     }
@@ -1063,10 +1066,23 @@
     }
     return false;
   }
+  // What goes elsewhere leaves its parent first: true when the page heard that the focus in it is lost. Its handlers may have
+  // had it leave themselves: refused then, as in Blink, whose RemoveChild does it.
+  function leaveFirst(node) {
+    const from = N.parent(node);
+    if (!focusTakenOut(node)) return false;
+    if (N.parent(node) !== from) throw fail('NotFoundError', 'The node to be removed is no longer a child of this node.');
+    return true;
+  }
   function preInsert(node, parent, child) {
     ensurePreInsertionValidity(node, parent, child);
     let reference = child;
     if (reference === node) reference = N.next(node);
+    // (What had the focus in it was told: taken out, then all asked again of the tree the page's handlers left, as Blink.)
+    if (leaveFirst(node)) {
+      if (N.parent(node)) removeNode(node, false);
+      ensurePreInsertionValidity(node, parent, reference);
+    }
     insertNode(node, parent, reference, false);
     return node;
   }
@@ -1118,7 +1134,11 @@
     if (liveIterators.size) iteratorsRemoving(node);
     const wasConnected = isConnected(node);
     beforeRemove(node);
-    if (!suppress) queueChildList(parent, [], [node], previous, next);
+    // (Suppressed, its caller asked it for all it takes out.)
+    if (!suppress) {
+      focusDropped(node);
+      queueChildList(parent, [], [node], previous, next);
+    }
     N.remove(node);
     if (wasConnected) for (const d of inclusiveDescendantsShadowIncluding(node)) disconnectedSteps(d);
     childrenChanged(parent);
@@ -1151,22 +1171,33 @@
           throw fail('HierarchyRequestError', 'A document can have only one doctype, before its element.');
       }
     }
+    if (focusTakenOut(child) && N.parent(child) !== parent) throw fail('NotFoundError', 'The node to be replaced is not a child of this node.');
     let reference = N.next(child);
     if (reference === node) reference = N.next(node);
     const previous = N.prev(child);
     const nodes = N.kind(node) === 11 ? childIds(node) : [node];
+    const told = leaveFirst(node);
     if (N.parent(node)) removeNode(node, false);
     const removed = [];
-    if (N.parent(child)) {
+    if (N.parent(child) === parent) {
       removed.push(child);
+      focusDropped(child);
       removeNode(child, true);
     }
+    if (told) ensurePreInsertionValidity(node, parent, reference);
     insertNode(node, parent, reference, true);
     queueChildList(parent, nodes, removed, previous, reference);
     return child;
   }
   // Replace all children of `parent` with `node` (null: none); its records as one.
   function replaceAll(node, parent) {
+    const left = focusTakenOut(parent, true), moved = node !== 0 && leaveFirst(node);
+    if (node && (left || moved)) {
+      if (N.parent(node)) removeNode(node, false);
+      if (N.kind(parent) === 9) ensureDocumentReplacement(node);
+      else ensurePreInsertionValidity(node, parent, 0);
+    }
+    focusDropped(parent, true);
     const removed = childIds(parent);
     const added = node === 0 ? [] : N.kind(node) === 11 ? childIds(node) : [node];
     for (const c of removed) removeNode(c, true);
@@ -1253,6 +1284,10 @@
   let childrenChanged = () => {};
   let characterDataChanged = () => {};
   let beforeRemove = () => {};
+  // What has the focus leaves with `node`, or with what `node` holds (`within`): it loses it first, still in its place,
+  // and hears of it (true: the page's handlers ran, what was found before them is to be found again); or it lost it, unheard.
+  let focusTakenOut = (_node, _within) => false;
+  let focusDropped = (_node, _within) => {};
   let afterRemove = () => {};
   const liveRanges = new Set();
   // Whether any realm over these nodes (an iframe's and its parent's) has live ranges: a change made by any realm's code
