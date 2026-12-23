@@ -1916,7 +1916,8 @@ impl LiveSite {
         });
         let image_rows: lilyframe_compiler::compiler::ImageRowsFn = {
             let (resolve, root, framed) = (resolve_image.clone(), root.clone(), frame.is_some());
-            std::rc::Rc::new(move |src: &str, threshold| crate::images::shape_rows(&resolve(src)?, threshold, &root, framed))
+            let pictures = crate::images::ShapePictures::default();
+            std::rc::Rc::new(move |src: &str, threshold| pictures.rows(&resolve(src)?, threshold, &root, framed))
         };
         // Its stylesheets parsed once: each compilation after the scripts' changes starts from the last one's; its
         // compilation kept, for the scripts' changes to be compiled into its tree (`LiveStates::restructure`).
