@@ -56,6 +56,9 @@ fn its_children_flex_by_their_own_property() {
     assert_eq!((c.grow, c.shrink, c.order), (2.0, 2.0, 4));
     let (_, c) = styles("#b { display: -webkit-box } #c { flex-grow: 3 }");
     assert_eq!((c.grow, c.shrink), (0.0, 0.0));
+    // (Nor does align-self place them: Chromium 152, WPT css-flexbox `flexbox-safe-overflow-position-006`.)
+    let (_, c) = styles("#b { display: -webkit-box; -webkit-box-align: end } #c { align-self: safe center }");
+    assert_eq!(c.align_self, UiAlign::Auto);
     // In a flex container, those of flex; the sheets of today write both.
     let (b, c) = styles(
         "#b { display: -webkit-box; display: flex; -webkit-box-pack: center; -webkit-box-orient: vertical } #c { -webkit-box-flex: 2; flex-grow: 3 }",
