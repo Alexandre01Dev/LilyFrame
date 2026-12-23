@@ -1335,3 +1335,42 @@ fn a_marker_does_not_move_a_trimmed_line() {
         ],
     );
 }
+
+/// A selector's namespaces: a prefix the sheet declares, any (`*|`), none (`|`), an undeclared one (no rule), and attributes'.
+#[test]
+fn a_selector_names_the_namespace_of_a_type() {
+    check(
+        "namespaces",
+        "@namespace svg url(http://www.w3.org/2000/svg);@namespace h 'http://www.w3.org/1999/xhtml'; @namespace x url('http://www.w3.org/1999/xlink'); section{width:400px;margin:0 0 5px} p{margin:0;height:5px;width:10px} *|p{height:10px} h|p{width:20px} svg|p{width:300px} |p{width:290px} q|p{width:280px} *|*.a{height:15px} h|*.a{margin-left:3px} svg|*.a{margin-left:33px} |*.a{margin-left:43px} p:not(svg|*).b{width:30px} p:not(h|*).b{width:270px} :is(h|p).c{height:25px} [*|title].d{width:40px} [|title].d{height:12px} [h|title].d{width:260px} [title|=a].e{width:50px} [*|title|=a].e{height:13px} h|p.b{width:60px} svg|svg{display:block;width:70px;height:20px} h|svg{width:250px} svg|svg svg|a{} foreignobject h|p{width:44px} foreignobject svg|p{width:240px}",
+        &[
+            ("<section><p id=a></p></section>", &[[8.0, 8.0, 20.0, 10.0]]),
+            ("<section><p id=a class=a></p></section>", &[[11.0, 8.0, 20.0, 15.0]]),
+            ("<section><p id=a class=b></p></section>", &[[8.0, 8.0, 60.0, 10.0]]),
+            ("<section><p id=a class=c></p></section>", &[[8.0, 8.0, 20.0, 25.0]]),
+            ("<section><p id=a class=d title=x></p></section>", &[[8.0, 8.0, 40.0, 12.0]]),
+            ("<section><p id=a class=e title=a-b></p></section>", &[[8.0, 8.0, 50.0, 13.0]]),
+            ("<section><svg id=a></svg></section>", &[[8.0, 8.0, 70.0, 20.0]]),
+        ],
+    );
+}
+
+/// The default namespace is that of a type with no prefix and of a compound with no type, but for the element that `:is()` and
+/// `:not()` ask about. A `@namespace` after another rule declares nothing, and one is its own sheet's only.
+#[test]
+fn the_default_namespace_is_that_of_a_selector_with_no_prefix() {
+    let more = "<style>@layer q; @namespace 'http://www.w3.org/2000/svg'; @media all{ p{width:1px} } @namespace h url(http://www.w3.org/1999/xhtml); h|p.b{width:2px}</style><style>*|p.g{width:60px}</style>";
+    let style = "@import 'none.css'; @namespace url(http://www.w3.org/2000/svg); section{width:4px} p{width:10px} *|p{margin:0} .a{height:5px} *|*.a{width:30px} *|p.b{height:6px} *|p:not(.c).d{height:7px} *|p:is(.e){height:8px} *|p:not(p).f{height:9px} svg{width:50px} *|p:is(p).g{height:10px} *|section{margin:0 0 5px} .h1{height:11px} *|p:is(.x .h2){height:12px}";
+    let rows: &[(&str, &[[f64; 4]])] = &[
+        ("<section><p id=a class=a></p></section>", &[[8.0, 8.0, 30.0, 0.0]]),
+        ("<section><p id=a class=b></p></section>", &[[8.0, 8.0, 984.0, 6.0]]),
+        ("<section><p id=a class=d></p></section>", &[[8.0, 8.0, 984.0, 7.0]]),
+        ("<section><p id=a class=e></p></section>", &[[8.0, 8.0, 984.0, 8.0]]),
+        ("<section><p id=a class=f></p></section>", &[[8.0, 8.0, 984.0, 9.0]]),
+        ("<section><p id=a class=g></p></section>", &[[8.0, 8.0, 60.0, 0.0]]),
+        ("<section><p id=a class=h1></p></section>", &[[8.0, 8.0, 984.0, 0.0]]),
+        ("<section class=x><p id=a class=h2></p></section>", &[[8.0, 8.0, 984.0, 0.0]]),
+    ];
+    let contents: Vec<String> = rows.iter().map(|(content, _)| format!("{more}{content}")).collect();
+    let told: Vec<(&str, &[[f64; 4]])> = contents.iter().zip(rows).map(|(content, (_, boxes))| (content.as_str(), *boxes)).collect();
+    check("namespace", style, &told);
+}

@@ -93,7 +93,7 @@ fn plain_part(part: &Simple) -> bool {
         Simple::Attribute(a) => a.op.is_none() || !["href", "src", "style", "title"].iter().any(|n| a.name.eq_ignore_ascii_case(n)),
         Simple::Pseudo(p) => match p.name.as_str() {
             "not" | "is" | "where" | "matches" => p.selectors.as_ref().is_some_and(|l| l.selectors.iter().all(plain_selector)),
-            "root" | "scope" | "defined" | "link" | "any-link" | "-webkit-any-link" => true,
+            "root" | "scope" | "defined" | "link" | "any-link" | "-webkit-any-link" | selector::IN_NAMESPACE => true,
             _ => false,
         },
     }
