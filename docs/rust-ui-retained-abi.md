@@ -1494,7 +1494,14 @@ scroll is the host's: a fixed box's record holds it (entry 7), and is sent again
 `lf_ui_document_read_scene` flags them `LF_UI_SCENE_UNSEEN`. As Chromium 152 (probed): a box shows wherever its anchor is
 when it only reads that anchor's size; the window, the containing block's own clip, `overflow: clip` and `clip-path` hide no
 anchor. `contain: paint` does in Chromium and does not here, and scroll bars are not taken off what a scroll container
-shows. `anchors-valid`, which Chromium does not have, is invalid.
+shows. `anchors-valid`, which Chromium does not have, is invalid. Whether a box overflows, for `no-overflow` as for its
+fallbacks, is read where the scroll left it: the edges its insets set went with its anchor, those of its `auto` insets
+stay the containing block's. Chromium keeps the last fallback that fitted, and here the first that fits is taken at each layout.
+
+**C# not compiled.** This change renamed one member of the C# interop: `UiSceneItem.Reserved` is `UiSceneItem.Flags`, in
+`src/LilyFrame.UI.Interop/UiSceneCommand.cs` (same offset 52, same type, 56 bytes in all; `UiSceneCommand.Reserved` is
+unchanged). It was written on a Mac without the NuGet packages: whoever builds the C# side checks it first. A C# host that
+hit-tests from the scene has to skip the items with this flag; none of it does yet.
 
 A try (entry 5) ends with a count of formulas, 0 for none: a record written before formulas, without that byte, is refused
 whole. The core reads no anchor for a box whose containing block is an inline box: the host places it itself, with its rules
