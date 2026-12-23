@@ -7050,3 +7050,57 @@ fn a_row_group_without_rows_has_its_height() {
         assert_eq!((heights[0], heights[1], heights[2]), expected, "{table_height:?} {rows} {group_height:?}");
     }
 }
+
+/// A percentage height in a cell is counted where the cell aligns what it holds (Edge 159, probed on 112 cases; WPT
+/// css-tables `tentative/td-box-sizing-003`): `height: 100%` fills the cell, half of it is centered or at the bottom, in
+/// a layout answered from the cache too.
+#[test]
+fn a_cell_aligns_its_percentage_heights_as_laid_out() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (align, percent, expected) in [
+        (VerticalAlign::Middle, 100.0, 0.0),
+        (VerticalAlign::Bottom, 100.0, 0.0),
+        (VerticalAlign::Middle, 50.0, 25.0),
+        (VerticalAlign::Bottom, 50.0, 50.0),
+        (VerticalAlign::Top, 50.0, 0.0),
+    ] {
+        let mut tree = FlexTree::new(Style { width: p(500.0), ..block });
+        let table = tree.add(NodeId::ROOT, Style { display: Display::Table, ..Style::default() }).unwrap();
+        let row = tree.add(table, Style { display: Display::TableRow, ..Style::default() }).unwrap();
+        let cell = tree.add(row, Style { display: Display::TableCell, height: p(100.0), vertical_align: align, ..Style::default() }).unwrap();
+        let half = tree.add(cell, Style { height: Length::Percent(percent), ..block }).unwrap();
+        tree.add(half, Style { width: p(10.0), height: p(20.0), ..block }).unwrap();
+        let mut workspace = pass::Workspace::default();
+        for pass in 0..2 {
+            let layout = compute_layout_in(&mut workspace, &tree, Constraints::default(), None).unwrap();
+            assert_eq!((bounds(&layout, half).y, bounds(&layout, half).height), (expected, percent), "{align:?} {percent} pass {pass}");
+        }
+    }
+}
+
+/// Rows that fit their content in each other are laid out a number of times that grows with their depth, not one that doubles
+/// at each level: twice as many levels, about twice as many layouts (`items_share_width`).
+#[test]
+fn nested_rows_that_fit_their_content_are_not_laid_out_exponentially() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    let layouts = |levels: usize, float: Float, basis: Length, width: Length| {
+        let mut tree = FlexTree::new(Style { width: p(1000.0), ..block });
+        let mut at = NodeId::ROOT;
+        for _ in 0..levels {
+            let row = tree.add(at, Style { float, ..Style::default() }).unwrap();
+            at = tree.add(row, Style { grow: 1.0, shrink: 1.0, basis, width, ..block }).unwrap();
+            let beside = tree.add(row, Style { basis: p(30.0), ..block }).unwrap();
+            tree.add(beside, Style { width: p(5.0), height: p(5.0), ..block }).unwrap();
+        }
+        tree.add(at, Style { width: p(60.0), height: p(5.0), ..block }).unwrap();
+        let mut workspace = pass::Workspace::default();
+        compute_layout_in(&mut workspace, &tree, Constraints::default(), None).unwrap();
+        workspace.layout_entry_count()
+    };
+    for float in [Float::Left, Float::None] {
+        for (basis, width) in [(p(200.0), Length::Auto), (Length::MinContent, p(50.0)), (Length::Percent(0.0), Length::Auto), (Length::Auto, Length::Auto)] {
+            let (few, many) = (layouts(20, float, basis, width), layouts(40, float, basis, width));
+            assert!(many <= few * 5 / 2, "{float:?} {basis:?} {width:?}: {few} then {many}");
+        }
+    }
+}

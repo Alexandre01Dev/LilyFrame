@@ -3128,10 +3128,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if self.ws.table_rows[cell_entry.row as usize].sizing.collapsed {
             self.ws.records[record as usize].height = 0.0;
         }
+        // What it holds, percentages of its height included: they were of nothing when its rows were measured (Edge 159,
+        // probed: `height: 100%` in a cell 100 high fills it, whatever its `vertical-align`; WPT css-tables
+        // `tentative/td-box-sizing-003`).
+        let content = match self.collapse_of(&self.ws.records[record as usize]).content {
+            content if (own || grown) && content > 0.0 => content,
+            _ => cell_entry.content,
+        };
         let offset = match cell_entry.align {
             CellAlign::Top => 0.0,
-            CellAlign::Middle => super::unit_div(height - cell_entry.content, 2),
-            CellAlign::Bottom => height - cell_entry.content,
+            CellAlign::Middle => super::unit_div(height - content, 2),
+            CellAlign::Bottom => height - content,
             // On its first row's baseline, a cell that spans rows too; a cell that holds nothing in the flow stays (an
             // absolute box's static position is not moved to the baseline: Blink's `FinalizeTableCellLayout`,
             // table_layout_utils.cc @158.0.8127.100; WPT css-tables `table-cell-baseline-static-position`).

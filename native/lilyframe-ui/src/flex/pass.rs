@@ -373,6 +373,9 @@ pub(crate) struct Collapse {
     /// The box's bottom margin adjoins its last in-flow child's (`bottom` holds both): a block-end `margin-trim`
     /// of an ancestor reaches the margins inside it (`Pass::trim_nested_end`).
     pub adjoins_end: bool,
+    /// A table cell's laid out in its rows' height: where what it holds ends then, its bottom padding and border with it; 0
+    /// for any other box.
+    pub content: f64,
 }
 
 /// A failed pass: the error and the source node being laid out, when there is one.
@@ -8739,6 +8742,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // A body that fills its room has a height.
                 && !(fill_room.is_some() && height > 0.0),
             adjoins_end: own_bottom,
+            content: 0.0,
         };
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
         // space, never above the content box (safe); distributed values fall back to start or center.
@@ -8748,6 +8752,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 trailing.resolve()
             });
+        // A cell given its height is aligned by what it holds in that height, its percentages known (`laid_cell`).
+        let collapse = match style.display {
+            Display::TableCell if sizes.given_height => Collapse { content: height - slack, ..collapse },
+            _ => collapse,
+        };
         // The run's absolute children are where their lines put them, not after the run.
         for at in run_statics..self.ws.run_statics.len() {
             let (index, y, x) = self.ws.run_statics[at];
