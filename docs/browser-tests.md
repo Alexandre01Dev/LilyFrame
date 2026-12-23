@@ -147,8 +147,8 @@ Lines of text off by a pixel or more, in 50 blocks of ten fonts at five fraction
 | Zoom | 90 % | 100 % | 110 % | 125 % | 150 % | 200 % |
 |---|---|---|---|---|---|---|
 | Lines rounded to the screen alone (`1c6ecd77`) | 44 | 0 | 45 | 40 | 42 | 49 |
-| to the screen and the zoom (`16723dd9`) | 12 | 0 | 5 | 8 | 4 | 0 |
-| borders too (`20eec149`) | 11 | 0 | 5 | 6 | 0 | 0 |
+| to the screen and the zoom (`16723ddc`) | 12 | 0 | 5 | 8 | 4 | 0 |
+| borders too (`20eec14f`) | 11 | 0 | 5 | 6 | 0 | 0 |
 | lengths in 64ths of a zoomed pixel | 5 | 0 | 5 | 5 | 0 | 0 |
 
 The five left are on the same rows as Edge's, which smooths them in gray (`will-change: transform`). Every box of the 50
