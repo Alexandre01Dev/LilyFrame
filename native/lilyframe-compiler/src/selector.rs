@@ -2794,7 +2794,9 @@ mod tests {
         assert_eq!(an_plus_b(" -2n + 3 "), Some((-2, 3)));
         assert_eq!(an_plus_b("n- 1"), Some((1, -1)));
         assert!(parse("a > ", false).is_err());
-        assert!(matches!(parse("svg|a", false), Err(ParseError::Unsupported(_))));
+        assert!(matches!(parse("col || td", false), Err(ParseError::Unsupported(_))));
+        // (A prefix no `@namespace` declares: no selector at all, CSS Namespaces 3 §4.)
+        assert!(matches!(parse("svg|a", false), Err(ParseError::Invalid(_))));
     }
 
     /// The matcher before the audit's P-1, one call per compound and every candidate tried: what `matches` must answer.

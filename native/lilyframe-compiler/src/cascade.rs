@@ -4798,7 +4798,7 @@ mod tests {
         let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
         let n = 300;
         let inputs: Vec<SheetInput> = (0..n)
-            .map(|i| SheetInput { css: format!("p:bogus{i} {{ color: red }} .x{i} {{ color: blue }} ns{i}|p {{ color: green }}").into(), origin: Origin::Author, source: format!("s{i}.css"), media: None, sheets: 0, owner: None })
+            .map(|i| SheetInput { css: format!("p:bogus{i} {{ color: red }} .x{i} {{ color: blue }} .c{i} || td {{ color: green }}").into(), origin: Origin::Author, source: format!("s{i}.css"), media: None, sheets: 0, owner: None })
             .collect();
         let seed = RefCell::new(CascadeSeed::default());
         let mut first = Cascade::new(media, None);
