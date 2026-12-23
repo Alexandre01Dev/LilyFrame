@@ -583,7 +583,7 @@ struct Filling<'a, 'b> {
     ahead: Option<(u32, bool)>,
     reached: u32,
     /// The last break the fill took outside a flow: the item after it and the column it starts (`resume_at` does not
-    /// take what follows it back before that column).
+    /// take that item back before that column).
     broke: Option<(usize, u32)>,
     /// The steps the fill may take (`fill_flows`), those it took, and whether it took them all: what is left then goes
     /// on in the column it is in, unbroken.
@@ -621,9 +621,10 @@ impl Filling<'_, '_> {
         };
         let (_, end, floats) = resumes[found];
         let end = end - self.flows.lift + at.shift;
-        // (Not before the column the fill's last break started, when it was before this item: what follows a break is
-        // after it, wherever the box before ends; else a break gone back to it for one to avoid is taken back again.)
-        let floor = self.broke.filter(|&(item, _)| index >= item).map_or(0, |(_, column)| column);
+        // (Not before the column the fill's last break started when that break was before this item: what follows a
+        // break is after it, wherever the box before ends; else a break gone back to it for one to avoid is taken back
+        // again. One inside the box does not hold it: it goes on from the box's end, before that break, as Blink does.)
+        let floor = self.broke.filter(|&(item, _)| index == item).map_or(0, |(_, column)| column);
         let (mut low, mut high) = (floor, at.column);
         while low < high {
             let middle = low + (high - low).div_ceil(2);
