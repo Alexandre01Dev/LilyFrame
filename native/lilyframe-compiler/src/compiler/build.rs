@@ -602,6 +602,7 @@ impl Compilation {
             node.z_index = c.z_index;
             node.motion = node_motion(&c, animations, animated_opacity);
             node.transform_source = transform_source_of(&c, &node.style);
+            node.depth = if inside { None } else { super::finish::depth_of(&c, &node.style, group_opacity.is_some()) };
             node.group_opacity = if none { None } else { group_opacity };
             // A filter that draws (even brightness(1) or opacity() alone): a filtered layer, an empty filter at least, so its
             // text is drawn in grayscale as Edge draws it.

@@ -342,6 +342,19 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   h5up-stellar (columns in its CSS), h5up-editorial: NODE, STAT and MDIA identical.
 - Tests: `tests/multicol.rs` (the C# `MulticolTests`, the same cases).
 
+## Transformations in depth (CSS Transforms 2; document ABI 52)
+
+- `compiler::spatial::Spatial` is a 4 by 4 map whose translation follows the box's size. A list that leaves its plane
+  (`TransformSource::is_flat` is false) is folded in depth, then flattened: `rotateX(45deg) translateZ(10px)` moves the
+  box along the page. `TransformSource::factors` is the whole map, for what sees it.
+- TRANSFORM_SOURCE gains the z of its functions and of its origin, `matrix3d()` whole and `perspective()`'s distance
+  (codes 10 to 14); a flat transformation is written as before.
+- DEPTH (69): `transform-style: preserve-3d` as used (flat with a grouping property), `backface-visibility: hidden`,
+  `perspective` and `perspective-origin`. A box with none of them has none: `translateZ(0)`, `translate3d(x, y, 0)` and
+  `will-change: transform` record nothing.
+- `getComputedStyle` answers `matrix3d()` and the origin's z.
+- Tests: `tests/depth.rs`.
+
 ## Transformations interpolated as Chromium does (written here first: the C# runners still mix matrices)
 
 - Keyframes and transitions of `transform`, `translate`, `rotate` and `scale` interpolate their functions, as Blink

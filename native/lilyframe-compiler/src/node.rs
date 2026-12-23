@@ -1051,6 +1051,8 @@ pub struct Rare {
     /// has one: a transition of it interpolates them as Blink does (a chevron turned about its centre stays there), not
     /// its matrix.
     pub transform_source: Option<Box<crate::compiler::transform::TransformSource>>,
+    /// What it is to the depth of those it holds, and its back (record DEPTH).
+    pub depth: Option<Box<Depth>>,
     pub motion: Option<Box<NodeMotion>>,
     /// An element drawn as one picture faded as a whole (CSS's group opacity: its opacity under 1, or moved by an
     /// animation): its own opacity, everything inside it compiled unfaded (the C# `LilyNode.GroupOpacity`).
@@ -1088,6 +1090,19 @@ pub struct Rare {
     /// A MathML box's layout (MathML Core, document ABI 42): its kind and distances in points, which the core lays it
     /// out by (a `display: math` box, or an `mtable`'s inline table); None for any other node (the C# `MathLayout`).
     pub math: Option<Box<crate::ui::UiMath>>,
+}
+
+/// What a box says of depth beside its transformation (CSS Transforms 2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Depth {
+    /// transform-style: preserve-3d, as used: those it holds are in its 3D rendering context.
+    pub preserves: bool,
+    /// backface-visibility: hidden.
+    pub hides_back: bool,
+    /// How far from the page the eye that sees those it holds is, None: they are seen from no point.
+    pub perspective: Option<f64>,
+    /// Where on its border box that eye faces (perspective-origin).
+    pub origin: (crate::compiler::transform::Length, crate::compiler::transform::Length),
 }
 
 /// What moves an element's values over time.
@@ -1168,6 +1183,7 @@ impl Rare {
         list_text_rgba: 0,
         iframe: None,
         transform_source: None,
+        depth: None,
         motion: None,
         group_opacity: None,
         filter: None,

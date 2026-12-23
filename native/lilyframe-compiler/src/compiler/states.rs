@@ -1054,6 +1054,10 @@ impl Compilation {
                 self.tree[old].transform_source = self.tree[fresh].transform_source.clone();
                 changed = true;
             }
+            if self.tree[old].depth != self.tree[fresh].depth {
+                self.tree[old].depth = self.tree[fresh].depth.clone();
+                changed = true;
+            }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
             if o.grid != f.grid || o.grid_placement != f.grid_placement {
                 let (grid, placement) = (f.grid.clone(), f.grid_placement.clone());

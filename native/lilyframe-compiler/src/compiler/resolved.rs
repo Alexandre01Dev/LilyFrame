@@ -688,17 +688,26 @@ impl Compilation {
         // Transforms, transitions, animations.
         let motion = c.motion.as_deref();
         let [width, height] = boxed.map_or([0.0; 2], |u| u.size);
-        put!("transform", match motion.and_then(|m| m.transform.as_deref()).and_then(|t| transform::functions(t, &transform::compiled_length)) {
+        put!("transform", match motion.and_then(|m| m.transform.as_deref()).and_then(|t| transform::functions_in_depth(t, &transform::compiled_length)) {
             None => "none".into(),
-            Some(t) => {
-                let (e, f) = (t.e + t.ew * width + t.eh * height, t.f + t.fw * width + t.fh * height);
-                format!("matrix({})", [t.a, t.b, t.c, t.d, e, f].map(css_number).join(", "))
+            Some(list) => {
+                let m = list.at(width, height);
+                if (transform::Spatial { m, ..transform::FLAT }).is_flat() {
+                    format!("matrix({})", [m[0][0], m[1][0], m[0][1], m[1][1], m[0][3], m[1][3]].map(css_number).join(", "))
+                } else {
+                    format!("matrix3d({})", (0..16).map(|i| css_number(m[i % 4][i / 4])).collect::<Vec<_>>().join(", "))
+                }
             }
         });
-        put!("transform-origin", match transform::transform_origin(motion.and_then(|m| m.transform_origin.as_deref()), &transform::compiled_length) {
-            Some((x, y)) if used.is_some() => format!("{} {}", px(x.points + x.fraction * width), px(y.points + y.fraction * height)),
-            Some((x, y)) => format!("{} {}", points_and_percent(x.points, x.fraction * 100.0), points_and_percent(y.points, y.fraction * 100.0)),
-            None => "50% 50%".into(),
+        put!("transform-origin", {
+            let given = motion.and_then(|m| m.transform_origin.as_deref());
+            let z = transform::origin_z(given, &transform::compiled_length);
+            let deep = if z == 0.0 { String::new() } else { format!(" {}", px(z)) };
+            match transform::transform_origin(given, &transform::compiled_length) {
+                Some((x, y)) if used.is_some() => format!("{} {}{deep}", px(x.points + x.fraction * width), px(y.points + y.fraction * height)),
+                Some((x, y)) => format!("{} {}{deep}", points_and_percent(x.points, x.fraction * 100.0), points_and_percent(y.points, y.fraction * 100.0)),
+                None => "50% 50%".into(),
+            }
         });
         put!("perspective-origin", {
             let given = declared!(&["perspective-origin"]).map(|(_, v)| v);

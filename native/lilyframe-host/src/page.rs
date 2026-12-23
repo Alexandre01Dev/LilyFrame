@@ -415,6 +415,8 @@ pub struct Rare {
     pub motion: Option<Box<lilyframe_compiler::node::NodeMotion>>,
     /// Its transformation's functions (TRANSFORM_SOURCE), when it draws one: what a transition of it interpolates.
     pub transform_source: Option<Box<lilyframe_compiler::compiler::transform::TransformSource>>,
+    /// What it is to the depth of those it holds, and its back (DEPTH).
+    pub depth: Option<Box<lilyframe_compiler::node::Depth>>,
     /// An element drawn as one picture faded as a whole (its opacity under 1, or moved): its opacity, everything inside
     /// it compiled unfaded (bundle format 12, the C# `LilyNode.GroupOpacity`); a stacking context drawn as a layer.
     pub group_opacity: Option<f64>,
@@ -505,6 +507,7 @@ impl Rare {
         form: None,
         motion: None,
         transform_source: None,
+        depth: None,
         group_opacity: None,
         filter: None,
         mask: None,
@@ -1093,6 +1096,23 @@ impl Node {
                     }
                 }
             }
+            prop::DEPTH => {
+                use lilyframe_compiler::compiler::transform::Length;
+                let flags = r.u8()?;
+                let half = Length { points: 0.0, fraction: 0.5 };
+                let (mut perspective, mut origin) = (None, (half, half));
+                if flags & 4 != 0 {
+                    let mut v = [0.0; 5];
+                    for v in &mut v {
+                        *v = r.f64()?;
+                    }
+                    if v.iter().any(|v| !v.is_finite()) || v[0] < 0.0 {
+                        return None;
+                    }
+                    (perspective, origin) = (Some(v[0]), (Length { points: v[1], fraction: v[2] }, Length { points: v[3], fraction: v[4] }));
+                }
+                self.depth = Some(Box::new(lilyframe_compiler::node::Depth { preserves: flags & 1 != 0, hides_back: flags & 2 != 0, perspective, origin }));
+            }
             prop::ANIMATION_VISIBILITY => {
                 // Read whole first (a record that does not is refused); given to the keyframes of the animations read
                 // before it when they are as many.
@@ -1466,6 +1486,7 @@ impl Node {
                 self.motion = from.motion.clone()
             }
             prop::TRANSFORM_SOURCE => self.transform_source = from.transform_source.clone(),
+            prop::DEPTH => self.depth = from.depth.clone(),
             prop::VISIBILITY => self.visibility = from.visibility,
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
@@ -1537,6 +1558,7 @@ impl Node {
         check(prop::RADIO, self.form == other.form);
         check(prop::TRANSITIONS, self.motion == other.motion);
         check(prop::TRANSFORM_SOURCE, self.transform_source == other.transform_source);
+        check(prop::DEPTH, self.depth == other.depth);
         check(prop::VISIBILITY, self.visibility == other.visibility);
         check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
         check(prop::FILTER, self.filter == other.filter);

@@ -1123,6 +1123,9 @@ pub(crate) fn css_number(x: f64) -> String {
     let digits = 6 - 1 - x.abs().log10().floor() as i32;
     let scale = 10f64.powi(digits.clamp(0, 12));
     let rounded = (x * scale).round_ties_even() / scale; // (As printf's %g, which Chromium writes them with.)
+    if rounded == 0.0 {
+        return "0".into();
+    }
     format!("{rounded}")
 }
 

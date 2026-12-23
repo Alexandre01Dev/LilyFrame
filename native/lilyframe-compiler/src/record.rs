@@ -170,6 +170,11 @@ pub mod prop {
     /// column makes their room), the mark (u32), its colour (u32), how far past the em box it is (an f32, 0 when the lines
     /// leave its room), and its face. Skipped by older readers (no marks, and no room for them).
     pub const EMPHASIS: u16 = 68;
+    /// What a box is to the depth of those it holds (`node::Depth`): a byte (1 its 3D rendering context holds them, 2 its
+    /// back is not drawn, 4 the eye they are seen from follows): its distance, then its place across and down the border
+    /// box, each a length and a fraction of the box's side (doubles). Its own functions are TRANSFORM_SOURCE's. Skipped by
+    /// older readers (all then flat). 68 is EMPHASIS.
+    pub const DEPTH: u16 = 69;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -459,6 +464,16 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     // Its transformation's functions, which a transition of it interpolates.
     if let Some(source) = n.transform_source.as_deref() {
         add(prop::TRANSFORM_SOURCE, &|b| write_numbers(b, &source.encode()));
+    }
+    if let Some(d) = n.depth.as_deref() {
+        add(prop::DEPTH, &|b| {
+            b.u8(d.preserves as u8 | (d.hides_back as u8) << 1 | (d.perspective.is_some() as u8) << 2);
+            if let Some(eye) = d.perspective {
+                for v in [eye, d.origin.0.points, d.origin.0.fraction, d.origin.1.points, d.origin.1.fraction] {
+                    b.f64(v);
+                }
+            }
+        });
     }
     // Its visibility when it is not visible, as drawn and as computed (a transition of it runs while they differ).
     if n.visibility != [crate::node::VISIBLE; 2] {

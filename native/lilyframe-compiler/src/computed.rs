@@ -239,11 +239,31 @@ pub struct ComputedMotion {
     pub transform_box_content: bool,
     /// The offset-* properties, once one of them is declared.
     pub offset: Option<Box<crate::compiler::motion_path::ComputedOffset>>,
+    /// What the box is to the depth of those it holds, and its back, once one of them is not initial.
+    pub depth: Option<Box<ComputedDepth>>,
     pub animations: Option<crate::motion::AnimationLists>,
     pub transition_properties: Option<Vec<String>>,
     pub transition_durations: Option<Vec<String>>,
     pub transition_easings: Option<Vec<String>>,
     pub transition_delays: Option<Vec<String>>,
+}
+
+/// perspective, perspective-origin and backface-visibility (CSS Transforms 2).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComputedDepth {
+    /// The eye's distance in pixels, None: none.
+    pub perspective: Option<f64>,
+    pub origin: Option<String>,
+    pub back_hidden: bool,
+}
+
+impl ComputedMotion {
+    /// Changes its depth, kept only where it says something.
+    pub fn with_depth(&mut self, f: impl FnOnce(&mut ComputedDepth)) {
+        let mut d = self.depth.take().unwrap_or_default();
+        f(&mut d);
+        self.depth = (*d != ComputedDepth::default()).then_some(d);
+    }
 }
 
 /// `Computed::context_reasons`: what makes a box a stacking context that the core does not see (document ABI 45,
@@ -252,37 +272,39 @@ pub struct ComputedMotion {
 /// (computed_style.cc, layout_object.h @158.0.8127.100; read, not copied).
 pub mod context {
     /// isolation: isolate.
-    pub const ISOLATION: u16 = 1;
+    pub const ISOLATION: u32 = 1;
     /// clip-path other than none, whether it is drawn or reported (url(), shape()).
-    pub const CLIP_PATH: u16 = 1 << 1;
+    pub const CLIP_PATH: u32 = 1 << 1;
     /// perspective other than none.
-    pub const PERSPECTIVE: u16 = 1 << 2;
+    pub const PERSPECTIVE: u32 = 1 << 2;
     /// transform-style: preserve-3d (Blink forces a context for it even where it flattens).
-    pub const PRESERVE_3D: u16 = 1 << 3;
+    pub const PRESERVE_3D: u32 = 1 << 3;
     /// view-transition-name other than none.
-    pub const VIEW_TRANSITION: u16 = 1 << 4;
+    pub const VIEW_TRANSITION: u32 = 1 << 4;
     /// will-change naming a property that makes one (opacity, transform, filter, isolation...).
-    pub const WILL_CHANGE: u16 = 1 << 5;
+    pub const WILL_CHANGE: u32 = 1 << 5;
     /// will-change naming z-index: a context where z-index applies (a positioned box, a flex or grid item).
-    pub const WILL_CHANGE_Z_INDEX: u16 = 1 << 6;
+    pub const WILL_CHANGE_Z_INDEX: u32 = 1 << 6;
     /// contain: layout (content, strict), or paint (paint_contained): on a box eligible for it.
-    pub const CONTAIN_LAYOUT: u16 = 1 << 7;
+    pub const CONTAIN_LAYOUT: u32 = 1 << 7;
     /// content-visibility other than visible (layout and paint containment): on a box eligible for it.
-    pub const CONTENT_VISIBILITY: u16 = 1 << 8;
+    pub const CONTENT_VISIBILITY: u32 = 1 << 8;
     /// contain: style (content, strict): no stacking context, a scope of counters and quotations (`contains_style`).
-    pub const CONTAIN_STYLE: u16 = 1 << 9;
+    pub const CONTAIN_STYLE: u32 = 1 << 9;
     /// contain: layout (content, strict) itself: beside the rest of CONTAIN_LAYOUT, no baseline.
-    pub const NO_BASELINE: u16 = 1 << 10;
+    pub const NO_BASELINE: u32 = 1 << 10;
     /// will-change naming a transformation or a filter, contain, or position: the containing block each makes.
-    pub const WILL_CHANGE_TRANSFORM: u16 = 1 << 11;
-    pub const WILL_CHANGE_FILTER: u16 = 1 << 12;
-    pub const WILL_CHANGE_CONTAIN: u16 = 1 << 13;
-    pub const WILL_CHANGE_POSITION: u16 = 1 << 14;
+    pub const WILL_CHANGE_TRANSFORM: u32 = 1 << 11;
+    pub const WILL_CHANGE_FILTER: u32 = 1 << 12;
+    pub const WILL_CHANGE_CONTAIN: u32 = 1 << 13;
+    pub const WILL_CHANGE_POSITION: u32 = 1 << 14;
     /// content-visibility: hidden, beside CONTENT_VISIBILITY: on a box eligible for it (`finish` takes it off any other),
     /// its contents are skipped: laid out, neither painted nor reached, and it is sized as if it had none.
-    pub const CONTENT_HIDDEN: u16 = 1 << 15;
-    pub const WILL_CHANGE_ALL: u16 =
-        WILL_CHANGE | WILL_CHANGE_Z_INDEX | WILL_CHANGE_TRANSFORM | WILL_CHANGE_FILTER | WILL_CHANGE_CONTAIN | WILL_CHANGE_POSITION;
+    pub const CONTENT_HIDDEN: u32 = 1 << 15;
+    /// will-change naming a property that has a box's 3D contents flattened (CSS Transforms 2 §4.1's grouping ones).
+    pub const WILL_CHANGE_GROUP: u32 = 1 << 16;
+    pub const WILL_CHANGE_ALL: u32 =
+        WILL_CHANGE | WILL_CHANGE_Z_INDEX | WILL_CHANGE_TRANSFORM | WILL_CHANGE_FILTER | WILL_CHANGE_CONTAIN | WILL_CHANGE_POSITION | WILL_CHANGE_GROUP;
 }
 
 /// The computed values few elements have, apart (`Computed::rare`): 1.1 KB that each of a page's thousands of styles held
@@ -317,7 +339,7 @@ pub struct RareComputed {
     /// The reasons for a stacking context the core does not see that nothing else here keeps (document ABI 45,
     /// `CONTEXT_*`; not inherited): isolation, a clip-path of any value, perspective, transform-style: preserve-3d,
     /// view-transition-name, will-change, contain: layout, content-visibility.
-    pub context_reasons: u16,
+    pub context_reasons: u32,
     /// CSS `safe` on `align-items`, `align-self`, `align-content`, `justify-content` (not inherited; `SAFE_*`, document
     /// ABI 48 `LF_UI_ALIGN_SAFE`).
     pub safe: u8,

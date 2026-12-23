@@ -700,6 +700,43 @@ pub fn stacking_context(c: &Computed, s: &UiStyle, below_one: bool) -> bool {
         || (reasons & (context::CONTAIN_LAYOUT | context::CONTENT_VISIBILITY) != 0 && contained)
 }
 
+/// What a box is to the depth of those it holds, and whether its back is drawn (record DEPTH); None where nothing says, or
+/// where no transformation applies. `transform-style: preserve-3d` as used: flat with a property that has the box drawn
+/// as one picture (CSS Transforms 2 §4.1; Blink's `HasGroupingPropertyForUsedTransformStyle3D`), `below_one` its opacity.
+pub(super) fn depth_of(c: &Computed, s: &UiStyle, below_one: bool) -> Option<Box<crate::node::Depth>> {
+    use crate::computed::context::*;
+    let own = c.motion.as_deref().and_then(|m| m.depth.as_deref());
+    let reasons = c.context_reasons;
+    if own.is_none() && reasons & PRESERVE_3D == 0
+        || matches!(s.display, UiDisplay::None | UiDisplay::Contents | UiDisplay::Inline | UiDisplay::TableColumn | UiDisplay::TableColumnGroup)
+    {
+        return None;
+    }
+    let cut = |o: &str| !matches!(o, "visible" | "clip");
+    let grouped = below_one
+        || c.filter.is_some()
+        || c.backdrop_filter.is_some()
+        || c.mix_blend != 0
+        || c.mask_image.is_some()
+        || cut(&c.overflow_x)
+        || cut(&c.overflow_y)
+        || c.positioned_clip().is_some()
+        || reasons & (ISOLATION | CLIP_PATH | VIEW_TRANSITION | WILL_CHANGE_GROUP) != 0
+        || c.clipped_away()
+        || (c.paint_contained || reasons & CONTENT_VISIBILITY != 0) && containable(s);
+    let half = super::transform::Length { points: 0.0, fraction: 0.5 };
+    let depth = crate::node::Depth {
+        preserves: reasons & PRESERVE_3D != 0 && !grouped,
+        hides_back: own.is_some_and(|d| d.back_hidden),
+        perspective: own.and_then(|d| d.perspective),
+        origin: own
+            .filter(|d| d.perspective.is_some())
+            .and_then(|d| super::transform::transform_origin(d.origin.as_deref(), &super::transform::compiled_length))
+            .unwrap_or((half, half)),
+    };
+    (depth.preserves || depth.hides_back || depth.perspective.is_some()).then(|| Box::new(depth))
+}
+
 /// A block of lines (a button) laid out as a flexible box: on its line by its last one, as an inline-block is, where the
 /// page names no other (`baseline-source`).
 pub(super) fn on_last_line(s: &mut UiStyle) {

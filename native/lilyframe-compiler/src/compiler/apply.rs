@@ -1742,15 +1742,31 @@ impl Compilation {
                 c.with_motion(|m| m.transform_box_content = content);
                 matches!(value, "border-box" | "content-box" | "fill-box" | "stroke-box" | "view-box")
             }
-            // Nothing a flat box shows changes with it: its children are flattened as without it. Other than none, it makes a
-            // stacking context (document ABI 45).
+            // The eye its children are seen from. Other than none, it makes a stacking context (document ABI 45).
             "perspective" => {
-                let valid = value == "none" || length(value, false).is_some();
-                if valid {
-                    use crate::computed::context::PERSPECTIVE;
-                    c.context_reasons = (c.context_reasons & !PERSPECTIVE) | if value != "none" { PERSPECTIVE } else { 0 };
+                use crate::computed::context::PERSPECTIVE;
+                let eye = match super::transform::compiled_length(value) {
+                    _ if value == "none" => None,
+                    Some(d) if d.fraction == 0.0 && d.points >= 0.0 => Some(d.points),
+                    _ => return false,
+                };
+                c.context_reasons = (c.context_reasons & !PERSPECTIVE) | if eye.is_some() { PERSPECTIVE } else { 0 };
+                c.with_motion(|m| m.with_depth(|d| d.perspective = eye));
+                true
+            }
+            "perspective-origin" => {
+                // (A position: no z.)
+                if value.split_ascii_whitespace().count() > 2 && !value.contains('(')
+                    || super::transform::transform_origin(Some(value), &super::transform::compiled_length).is_none()
+                {
+                    return false;
                 }
-                valid
+                c.with_motion(|m| m.with_depth(|d| d.origin = Some(value.to_string())));
+                true
+            }
+            "backface-visibility" => {
+                c.with_motion(|m| m.with_depth(|d| d.back_hidden = value == "hidden"));
+                matches!(value, "visible" | "hidden")
             }
             // content-visibility: auto applies layout and paint containment, a stacking context on a box eligible for it
             // (document ABI 45; Blink's EffectiveContainment); hidden size containment too, and nothing it holds is shown.
@@ -2792,6 +2808,15 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
                 _ => m.transform_origin = v,
             });
         }
+        "perspective-origin" | "backface-visibility" => {
+            let from = source.motion.as_ref().and_then(|m| m.depth.as_deref()).cloned().unwrap_or_default();
+            c.with_motion(|m| {
+                m.with_depth(|d| match property {
+                    "perspective-origin" => d.origin = from.origin,
+                    _ => d.back_hidden = from.back_hidden,
+                })
+            });
+        }
         "transform-box" => {
             let content = source.motion.as_ref().is_some_and(|m| m.transform_box_content);
             c.with_motion(|m| m.transform_box_content = content);
@@ -2805,7 +2830,7 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         // nothing before).
         "contain" => {
             use crate::computed::context::{CONTAIN_LAYOUT, CONTAIN_STYLE, NO_BASELINE};
-            const BITS: u16 = CONTAIN_LAYOUT | CONTAIN_STYLE | NO_BASELINE;
+            const BITS: u32 = CONTAIN_LAYOUT | CONTAIN_STYLE | NO_BASELINE;
             s.contain = from.contain;
             c.paint_contained = source.paint_contained;
             c.context_reasons = (c.context_reasons & !BITS) | (source.context_reasons & BITS);
@@ -2814,6 +2839,10 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             use crate::computed::context::{CONTENT_HIDDEN, CONTENT_VISIBILITY, PERSPECTIVE};
             let bit = if property == "perspective" { PERSPECTIVE } else { CONTENT_VISIBILITY | CONTENT_HIDDEN };
             c.context_reasons = (c.context_reasons & !bit) | (source.context_reasons & bit);
+            if property == "perspective" {
+                let eye = source.motion.as_ref().and_then(|m| m.depth.as_ref()).and_then(|d| d.perspective);
+                c.with_motion(|m| m.with_depth(|d| d.perspective = eye));
+            }
         }
         "zoom" => {}
         "user-select" | "-webkit-user-select" => c.selectable = source.selectable,

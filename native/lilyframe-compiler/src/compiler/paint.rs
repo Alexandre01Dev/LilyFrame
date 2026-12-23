@@ -326,10 +326,6 @@ impl Compilation {
                         }
                     }
                 };
-                // 3D is not drawn: its boxes are flattened.
-                if set & context::PRESERVE_3D != 0 {
-                    not_drawn.insert("transform-style: preserve-3d".into());
-                }
                 c.context_reasons = (c.context_reasons & !bits) | set;
             }
             "text-box" | "text-box-trim" | "text-box-edge" => {
@@ -1756,6 +1752,10 @@ const WILL_CHANGE_CONTEXTS: &[&str] = &[
     "position", "mix-blend-mode", "isolation", "contain", "view-transition-name",
 ];
 
+/// The properties whose value may have a box's 3D contents flattened, `will-change` naming them as well (CSS Transforms 2
+/// §4.1).
+const GROUPING: &[&str] = &["opacity", "filter", "backdrop-filter", "clip-path", "mask", "mask-image", "mask-box-image", "mix-blend-mode", "isolation", "view-transition-name"];
+
 /// A CSS identifier (lower case): what `will-change` and `view-transition-name` take.
 fn is_ident(s: &str) -> bool {
     let b = s.as_bytes();
@@ -1769,7 +1769,7 @@ fn is_ident(s: &str) -> bool {
 
 /// The context reasons a declaration of `isolation`, `transform-style`, `view-transition-name` or `will-change`
 /// (lower case, not a wide keyword) gives; None when it is invalid.
-fn stacking_reason(property: &str, value: &str) -> Option<u16> {
+fn stacking_reason(property: &str, value: &str) -> Option<u32> {
     use crate::computed::context;
     match property {
         "isolation" => match value {
@@ -1810,6 +1810,9 @@ fn stacking_reason(property: &str, value: &str) -> Option<u16> {
                     "position" => context::WILL_CHANGE_POSITION,
                     _ => 0,
                 };
+                if GROUPING.contains(&name.strip_prefix("-webkit-").unwrap_or(name)) {
+                    set |= context::WILL_CHANGE_GROUP;
+                }
             }
             Some(set)
         }
