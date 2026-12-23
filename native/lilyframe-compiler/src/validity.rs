@@ -104,7 +104,8 @@ const OTHER_PROPERTIES: &[&str] = &[
     // The flexible boxes of 2009 (`LegacyBox`).
     "-webkit-box-orient", "-webkit-box-direction", "-webkit-box-pack", "-webkit-box-align", "-webkit-box-flex", "-webkit-box-ordinal-group",
     // Size containment's sizes (document ABI 29).
-    "contain-intrinsic-size", "contain-intrinsic-width", "contain-intrinsic-height",
+    "contain-intrinsic-size", "contain-intrinsic-width", "contain-intrinsic-height", "contain-intrinsic-inline-size",
+    "contain-intrinsic-block-size",
     // MathML Core §4: math-depth, math-style, math-shift (MathML boxes, document ABI 42).
     "math-depth", "math-style", "math-shift",
     // Whether a missing bold, italic or small capital is made (its values: `is_valid`).

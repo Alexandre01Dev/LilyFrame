@@ -364,7 +364,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         snap(if c.styled_bottom { c.border_bottom } else { 0.0 }),
     );
     // Paint containment clips what overflows its padding box, as overflow: clip (here hidden, which the core clips).
-    let paint_contained = c.paint_contained || c.context_reasons & crate::computed::context::CONTENT_VISIBILITY != 0 && containable(&s);
+    let paint_contained = (c.paint_contained || c.context_reasons & crate::computed::context::CONTENT_VISIBILITY != 0) && containable(&s);
     if paint_contained && c.overflow_x == "visible" && c.overflow_y == "visible" {
         (c.overflow_x, c.overflow_y) = ("clip".into(), "clip".into());
     }
@@ -513,6 +513,11 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     if tag != "fieldset" {
         s.margin_trim.0 |= u32::from(c.text_box) << 8;
     }
+    // (A replaced element or a form control on a line is no inline box.)
+    let atomic = s.display == UiDisplay::Inline && unboxed_contents(tag) && !matches!(tag, "br" | "wbr");
+    if s.contain.has(UiContain::Size) && !atomic && (!size_containable(&s) || c.ruby == super::ruby::TEXT) {
+        s.contain.0 &= !UiContain::Size.0;
+    }
     let declared = c.style.inset;
     c.style = s.into();
     // (A static box's insets move nothing, and are its computed values all the same: `inherit` copies them.)
@@ -526,7 +531,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     }
     s.contain |= held_by(c, &s, tag == "html");
     if c.skips_contents() {
-        if containable(&s) {
+        if atomic || containable(&s) {
             s.contain |= UiContain::Size;
         } else {
             c.context_reasons &= !crate::computed::context::CONTENT_HIDDEN;
@@ -618,6 +623,12 @@ pub(super) fn layered_insets(s: &mut UiStyle, anchor: Option<&crate::anchor::Anc
     if s.inset.top == UiLength::Auto && s.inset.bottom == UiLength::Auto && !anchored([1, 3]) {
         s.inset.top = UiLength::Zero;
     }
+}
+
+/// Whether size containment applies to a box (Blink's `IsEligibleForSizeContainment`): not to an inline box, a table nor its
+/// parts, but its captions (nor to a ruby's annotation, a box that its values alone tell).
+fn size_containable(s: &UiStyle) -> bool {
+    containable(s) && !matches!(s.display, UiDisplay::Table | UiDisplay::InlineTable | UiDisplay::TableCell)
 }
 
 /// Whether layout and paint containment apply to a box (Blink's `IsEligibleForPaintOrLayoutContainment`).
@@ -721,8 +732,8 @@ pub(super) fn depth_of(c: &Computed, s: &UiStyle, below_one: bool) -> Option<Box
         || cut(&c.overflow_x)
         || cut(&c.overflow_y)
         || c.positioned_clip().is_some()
-        || reasons & (ISOLATION | CLIP_PATH | VIEW_TRANSITION | WILL_CHANGE_GROUP) != 0
         || c.clipped_away()
+        || reasons & (ISOLATION | CLIP_PATH | VIEW_TRANSITION | WILL_CHANGE_GROUP) != 0
         || (c.paint_contained || reasons & CONTENT_VISIBILITY != 0) && containable(s);
     let half = super::transform::Length { points: 0.0, fraction: 0.5 };
     let depth = crate::node::Depth {

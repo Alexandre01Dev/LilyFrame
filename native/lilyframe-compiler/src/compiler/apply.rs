@@ -1852,33 +1852,37 @@ impl Compilation {
                 true
             }
             "contain-intrinsic-size" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
-                // Points, or none (the core's auto); "auto <length>" is the length (no size is remembered here). Values
-                // Edge 158 does not take (from-element, the responsive iframes' proposal) leave the sizes alone.
+                // Points, or none (the core's auto) in each axis; "auto <length>" is the length (no size is remembered here).
+                // Values Edge 158 does not take (from-element, the responsive iframes' proposal) leave the sizes alone.
                 if parts.contains(&"from-element") {
                     return true;
                 }
-                let mut lengths: Vec<&str> = parts.iter().copied().filter(|p| *p != "auto").collect();
-                let (mut width, mut height) = (UiLength::Auto, UiLength::Auto);
-                if lengths == ["none"] {
-                    lengths.clear();
-                } else if lengths.is_empty()
-                    || lengths.len() > 2
-                    || lengths.iter().any(|l| !crate::values::length(l, false).is_some_and(|one| one.unit == UiLengthUnit::Points))
-                {
-                    return false;
+                let mut sizes = Vec::with_capacity(2);
+                let mut rest = parts.as_slice();
+                while let Some((&first, after)) = rest.split_first() {
+                    let (size, after) = if first == "auto" {
+                        let Some((&size, after)) = after.split_first() else { return false };
+                        (size, after)
+                    } else {
+                        (first, after)
+                    };
+                    sizes.push(match crate::values::length(size, false) {
+                        _ if size == "none" => UiLength::Auto,
+                        Some(length) if length.unit == UiLengthUnit::Points && length.value >= 0.0 => length,
+                        _ => return false,
+                    });
+                    rest = after;
                 }
-                if let Some(first) = lengths.first() {
-                    width = crate::values::length(first, false).unwrap();
-                    height = width;
-                    if let Some(second) = lengths.get(1) {
-                        height = crate::values::length(second, false).unwrap();
-                    }
-                }
+                let (width, height) = match sizes[..] {
+                    [one] => (one, one),
+                    [width, height] if property == "contain-intrinsic-size" => (width, height),
+                    _ => return false,
+                };
                 if property != "contain-intrinsic-height" {
                     c.style.contain_intrinsic_width = width;
                 }
                 if property != "contain-intrinsic-width" {
-                    c.style.contain_intrinsic_height = if property == "contain-intrinsic-height" { width } else { height };
+                    c.style.contain_intrinsic_height = height;
                 }
                 true
             }

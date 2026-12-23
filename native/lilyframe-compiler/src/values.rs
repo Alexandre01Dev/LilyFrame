@@ -123,6 +123,8 @@ pub fn logical_to_physical(property: &str) -> &str {
         "min-block-size" => "min-height",
         "max-inline-size" => "max-width",
         "max-block-size" => "max-height",
+        "contain-intrinsic-inline-size" => "contain-intrinsic-width",
+        "contain-intrinsic-block-size" => "contain-intrinsic-height",
         "border-inline-start-width" => "border-left-width",
         "border-inline-end-width" => "border-right-width",
         "border-block-start-width" => "border-top-width",
