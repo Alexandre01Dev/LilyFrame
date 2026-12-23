@@ -636,7 +636,8 @@ impl Compilation {
                 // font. Descendant text still selects its own exact optical size.
                 let face = self.options.font_faces.as_ref().and_then(|faces| {
                     let face = self.weighted_face_of(&c);
-                    (!self.options.best_effort || faces.contains(&face)).then_some(face)
+                    // (One made of the page's own, bold or slanted, is there as that one is: `leaf_face`.)
+                    (!self.options.best_effort || faces.contains(&crate::var_instance::base_face(&face))).then_some(face)
                 });
                 Some(TextStyle { emphasis: self.emphasis_of(&c), ..Self::strut_with_face(&c, face) }.into())
             } else {

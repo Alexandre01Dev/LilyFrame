@@ -9321,6 +9321,29 @@ mod anchor_tests {
         assert_eq!(lilyframe_truetype::screen_scale(), 1.0, "the thread's as it was");
     }
 
+    /// A line without a text of its box's own is on that box's font, one made bold or slanted of a web font too (Edge 159:
+    /// nodejs.org's buttons were a pixel high, their lines set on the page's font).
+    #[test]
+    fn a_line_is_on_the_made_face_of_its_box() {
+        if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+            return;
+        }
+        let page = "<!doctype html><html><head><style>@font-face { font-family: F; src: local(Arial); ascent-override: 150% } body { margin: 0 }\
+            div { font: 16px/40px F } i { display: inline-block; width: 5px; height: 0 }</style></head><body>\
+            <div><i id=a></i></div><div style='font-weight: 600'><i id=b></i></div><div style='font-style: italic'><i id=c></i></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-made-face-lines-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 600.0, 300.0, None).unwrap().view;
+        std::fs::remove_dir_all(&dir).ok();
+        view.lay_out_as_shown(600.0, 300.0).unwrap();
+        let at = ["a", "b", "c"].map(|id| {
+            let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            view.doc.read_box(n).unwrap().0.y
+        });
+        assert_eq!([at[1] - at[0], at[2] - at[1]], [40.0, 40.0], "{at:?}");
+    }
+
     /// A box cut by `overflow: clip` on either axis is no scroller: what sticks in it sticks to the window (Edge 159); in one
     /// that hides, it goes with the page.
     #[test]
