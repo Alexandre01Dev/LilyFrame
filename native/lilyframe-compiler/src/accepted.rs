@@ -11,6 +11,7 @@
 
 use crate::supported::{COLOUR_FUNCTIONS, MATH_FUNCTIONS, kind, parts};
 use crate::validity;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -65,7 +66,8 @@ pub fn refused(property: &str, value: &str) -> bool {
     if value.len() > LONGEST || validity::WIDE_KEYWORDS.contains(&value) || value == "revert-rule" || substituted(value) {
         return false;
     }
-    let Some(parts) = parts(value) else { return false };
+    let Some(value) = ended(value) else { return true };
+    let Some(parts) = parts(&value) else { return false };
     let many = parts.len() > 1;
     if parts.is_empty() || many && !row.many {
         return true;
@@ -82,11 +84,99 @@ pub fn refused(property: &str, value: &str) -> bool {
             continue;
         }
         separated = false;
-        if !row.takes(part, many, &table.colours) {
+        if !row.takes(part, many, &table.colours) || property == "transform" && *part != "none" && !TRANSFORMS.contains(&&part[..part.find('(').unwrap_or(0)]) {
             return true;
         }
     }
     separated
+}
+
+/// A value with the brackets and the string its end leaves open closed, as the end of a text closes them (CSS Syntax 3
+/// §5.4); none for a bracket that closes nothing.
+fn ended(value: &str) -> Option<Cow<'_, str>> {
+    let (mut open, mut quote, mut escaped, mut address) = (Vec::new(), None, false, false);
+    for (at, c) in value.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            // (An address without quotes ends with its bracket, whatever it holds.)
+            _ if address && c != ')' && c != '\\' => {}
+            '\\' => escaped = true,
+            _ if quote.is_some() => quote = quote.filter(|&q| q != c),
+            '"' | '\'' => quote = Some(c),
+            '(' => {
+                address = value[..at].ends_with("url") && !value[at + 1..].trim_start().starts_with(['"', '\'']);
+                open.push(')');
+            }
+            '[' => open.push(']'),
+            ')' | ']' => {
+                address = false;
+                if open.pop() != Some(c) {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    if open.is_empty() && quote.is_none() {
+        return Some(Cow::Borrowed(value));
+    }
+    Some(Cow::Owned(value.chars().chain(quote).chain(open.into_iter().rev()).collect()))
+}
+
+/// The functions of `transform`, the first of `ARGUMENTS`.
+const TRANSFORMS: &[&str] = &[
+    "translate", "translatex", "translatey", "translatez", "translate3d", "scale", "scalex", "scaley", "scalez", "scale3d", "rotate", "rotatex",
+    "rotatey", "rotatez", "rotate3d", "skew", "skewx", "skewy", "matrix", "matrix3d", "perspective",
+];
+
+/// The arguments of functions scripts write, between commas (Chromium 152, each asked 31 kinds of them): the fewest and the
+/// most there are, and the kinds each may be (`supported::kind`), the last for those after it. Zero goes for any.
+const ARGUMENTS: &[(&[&str], usize, usize, &[&str])] = &[
+    (&["translatex", "translatey"], 1, 1, &["pPcC"]),
+    (&["translate"], 1, 2, &["pPcC"]),
+    (&["translatez"], 1, 1, &["pP"]),
+    (&["translate3d"], 3, 3, &["pPcC", "pPcC", "pP"]),
+    (&["scale"], 1, 2, &["iIhucC"]),
+    (&["scalex", "scaley", "scalez"], 1, 1, &["iIhucC"]),
+    (&["scale3d"], 3, 3, &["iIhucC"]),
+    (&["rotate", "rotatex", "rotatey", "rotatez", "skewx", "skewy"], 1, 1, &["d"]),
+    (&["rotate3d"], 4, 4, &["iIhu", "iIhu", "iIhu", "d"]),
+    (&["skew"], 1, 2, &["d"]),
+    (&["matrix"], 6, 6, &["iIhu"]),
+    (&["matrix3d"], 16, 16, &["iIhu"]),
+    // (A number too in `-webkit-transform`.)
+    (&["perspective"], 1, 1, &["pihu"]),
+    (&["blur"], 0, 1, &["p"]),
+    (&["brightness", "contrast", "grayscale", "invert", "opacity", "saturate", "sepia"], 0, 1, &["ihuc"]),
+    (&["hue-rotate"], 0, 1, &["d"]),
+    (&["rgb", "rgba"], 3, 4, &["iIhucC"]),
+    (&["hsl", "hsla"], 3, 4, &["iIhud", "cC", "cC", "iIhucC"]),
+];
+
+/// Whether a function may have the arguments it has; true for one that is not in `ARGUMENTS`.
+pub(crate) fn arguments(part: &str, name: &str) -> bool {
+    let Some(&(_, least, most, kinds)) = ARGUMENTS.iter().find(|(names, ..)| names.contains(&name)) else { return true };
+    let Some(inside) = parts(&part[name.len() + 1..part.len() - 1]) else { return true };
+    let takes = |part: &str, kinds: &str| match kind(part) {
+        b'(' => {
+            let inner = &part[..part.find('(').unwrap_or(0)];
+            !MATH_FUNCTIONS.contains(&inner) || sums(part, inner)
+        }
+        b'z' => true,
+        0 => false,
+        b'a' => name == "perspective" && part == "none",
+        kind => kinds.contains(kind as char),
+    };
+    if COLOUR_FUNCTIONS.contains(&name) && !inside.contains(&",") {
+        // `1 2 3 / 50%`: each may be `none`. (`from red r g b` is as it is.)
+        let (channels, alpha) = inside.split_at(inside.iter().position(|&part| part == "/").unwrap_or(inside.len()));
+        let one = |part: &&str| *part == "none" || takes(part, "iIhucCd");
+        return inside.first() == Some(&"from") || channels.len() == 3 && channels.iter().all(one) && (alpha.is_empty() || alpha.len() == 2 && one(&alpha[1]));
+    }
+    let count = inside.len().div_ceil(2);
+    (least..=most).contains(&count)
+        && inside.len() == (2 * count).saturating_sub(1)
+        && inside.iter().enumerate().all(|(at, part)| if at % 2 == 1 { *part == "," } else { *part != "," && *part != "/" && takes(part, kinds[(at / 2).min(kinds.len() - 1)]) })
 }
 
 /// Whether a value holds a function that something else gives its value.
@@ -104,8 +194,8 @@ impl Row {
         match kind(part) {
             b'(' => {
                 let name = &part[..part.find('(').unwrap_or(0)];
-                // (Which functions a property takes is not measured: its arguments are read where they are plain.)
-                if MATH_FUNCTIONS.contains(&name) { sums(part, name) } else { !COLOUR_FUNCTIONS.contains(&name) || part.len() > name.len() + 2 }
+                // (Which functions a property takes is not measured, but for `transform`'s.)
+                if MATH_FUNCTIONS.contains(&name) { sums(part, name) } else { arguments(part, name) && (!COLOUR_FUNCTIONS.contains(&name) || part.len() > name.len() + 2) }
             }
             b'a' => {
                 of_kind('w')
@@ -123,7 +213,8 @@ impl Row {
     }
 }
 
-/// Whether a math function's arguments are sums: operands with an operator between two, white space around `+` and `-`.
+/// Whether a math function's arguments are sums: operands with an operator between two, white space around `+` and `-`; a
+/// word among them is one of the constants there are, a number has a unit there is.
 pub(crate) fn sums(part: &str, name: &str) -> bool {
     fn at(b: &[u8], mut i: usize, commas: bool) -> Option<usize> {
         let (mut operand, mut spaced) = (true, true);
@@ -154,13 +245,16 @@ pub(crate) fn sums(part: &str, name: &str) -> bool {
                         Some(end) => b[end..].iter().position(|c| !(c.is_ascii_alphabetic() || *c == b'%')).map_or(b.len(), |n| end + n),
                         None => b[i..].iter().position(|c| !(c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))).map_or(b.len(), |n| i + n),
                     };
-                    if end == i || b[i..end] == *b"-" {
+                    let operand_is = std::str::from_utf8(&b[i..end]).ok()?;
+                    let known = b.get(end) == Some(&b'(')
+                        || matches!(operand_is, "e" | "pi" | "infinity" | "-infinity" | "nan" | "none")
+                        || !matches!(operand_is, "" | "-") && !matches!(kind(operand_is), 0 | b'a' | b'v');
+                    if !known {
                         return None;
                     }
                     // (A function's own arguments are its own but a math function's: `anchor(--a left)`.)
                     i = if b.get(end) == Some(&b'(') {
-                        let name = std::str::from_utf8(&b[i..end]).ok()?;
-                        if MATH_FUNCTIONS.contains(&name) && name != "round" { at(b, end + 1, true)? } else { closed(b, end)? }
+                        if MATH_FUNCTIONS.contains(&operand_is) && operand_is != "round" { at(b, end + 1, true)? } else { closed(b, end)? }
                     } else {
                         end
                     };
@@ -212,6 +306,22 @@ mod tests {
             ("z-index", "1.5"),
             ("font-size", "big"),
             ("POSITION", "Nowhere"),
+            ("transform", "translate(NaNpx, 0)"),
+            ("transform", "translate3d(undefinedpx, 0, 0)"),
+            ("transform", "translate(12, 4)"),
+            ("transform", "rotate(NaNdeg)"),
+            ("transform", "rotate("),
+            ("transform", "scale(undefined)"),
+            ("transform", "shake(1px)"),
+            ("transform", "translate(1px,)"),
+            ("transform", "translate(1px))"),
+            ("left", "calc(50% - undefinedpx)"),
+            ("left", "calc(NaNpx + 1px)"),
+            ("color", "rgb(1, 2)"),
+            ("color", "rgba(1, 2, 3, undefined)"),
+            ("color", "rgb(NaN NaN NaN)"),
+            ("filter", "blur(-1px)"),
+            ("filter", "blur(4)"),
         ] {
             assert!(refused(property, value), "{property}: {value}");
         }
@@ -242,6 +352,19 @@ mod tests {
             ("left", "env(safe-area-inset-left)"),
             ("left", "inherit"),
             ("--anything", "NaNpx ]"),
+            ("transform", "none"),
+            ("transform", "translate(-50%, calc(-50% - 1px)) scale(1.5)"),
+            ("transform", "translate(min(1px, 2%)) rotate(0) perspective(none)"),
+            ("transform", "matrix(1, 0, 0, 1, -12.5, 0)"),
+            ("transform", "translate(1px"),
+            ("transform", "translate(var(--x), 0)"),
+            ("left", "calc(1px * infinity)"),
+            ("left", "calc(100% - 3rem"),
+            ("color", "rgb(1 2 none / 50%)"),
+            ("color", "rgb(from red r g calc(b + 20))"),
+            ("color", "hsla(120deg, 20%, 30%, .5)"),
+            ("filter", "blur() brightness(50%) hue-rotate(20deg) drop-shadow(0 0 2px red)"),
+            ("background-image", "url(\"a.png"),
             // Of the browser's own, or known to neither.
             ("filter", "-unbound-layer(12)"),
             ("nothing-known", "NaNpx"),

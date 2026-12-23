@@ -6377,6 +6377,19 @@ fn a_value_css_refuses_leaves_what_the_style_had() {
     assert_eq!(w.eval("window.e = document.createElement('div'); e.style.left = 'NaNpx'; e.style.left"), "NaNpx");
 }
 
+/// A value that leaves a bracket or a string open has it closed: what is set after it stays its own (Chromium 152).
+#[test]
+fn a_value_left_open_is_closed() {
+    let mut w = World::new();
+    let page = r#"window.e = document.createElement('div'); e.style.transform = 'rotate(calc(1deg * 2'; e.style.left = '4px';
+        e.style.setProperty('--x', '[a (b'); e.style.backgroundImage = 'url("a).png'; const set = e.getAttribute('style');
+        e.style.cssText = 'left: 7px; width: calc(1px + 2px'; [set, e.getAttribute('style'), e.style.length].join(' / ')"#;
+    assert_eq!(
+        w.eval(page),
+        r#"transform: rotate(calc(1deg * 2)); left: 4px; --x: [a (b)]; background-image: url("a).png"); / left: 7px; width: calc(1px + 2px); / 2"#
+    );
+}
+
 /// CSS.supports asks the host (`css.supports`: lilyframe-host answers with the compiler that answers the page's
 /// `@supports`), a condition as a JSON string and two arguments as {property, value}, whatever the second is, and says
 /// what it answers. A host that does not answer: the property's name alone, as the bridge said before (`top:

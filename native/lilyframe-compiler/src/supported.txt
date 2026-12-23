@@ -92,7 +92,7 @@
 -webkit-text-security|1|||circle disc none square||
 -webkit-text-size-adjust text-size-adjust|1|c||auto none||
 -webkit-text-stroke|1|kpz||medium thick thin||
--webkit-transform transform|3|||none||matrix perspective rotate rotatey scale scale3d scalex scaley scalez skew skewx skewy translate translate3d translatex translatey translatez
+-webkit-transform transform|64|||none||matrix matrix3d perspective rotate rotate3d rotatex rotatey rotatez scale scale3d scalex scaley scalez skew skewx skewy translate translate3d translatex translatey translatez
 -webkit-transform-origin transform-origin|3|CPcpz||bottom center left right top||
 -webkit-transform-origin-z outline-offset scroll-margin-block-end scroll-margin-block-start scroll-margin-bottom scroll-margin-inline-end scroll-margin-inline-start scroll-margin-left scroll-margin-right scroll-margin-top|1|Ppz||||
 -webkit-transform-style transform-style|1|||flat preserve-3d||
