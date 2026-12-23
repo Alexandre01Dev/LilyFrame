@@ -1825,6 +1825,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // Its own runs between its blocks, still pending (`Pass::keep_run`), in the order of their children.
             let mut run = runs_at.min(self.ws.pending_runs.len());
             let mut index = 0usize;
+            // The box of the last child collected, when no run came after it (`OwnStatic::before`).
+            let mut last_top = NONE;
             while index < child_count {
                 while self.ws.pending_runs.get(run).is_some_and(|own| own.children != node || (own.first as usize) < index) {
                     run += 1;
@@ -1837,6 +1839,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let records = (index..own.end as usize).filter_map(|at| moved(self, at));
                     self.push_run(records, (NONE, (0.0, 0.0)), own, content_top, 0, (style.orphans, style.widows), &mut boxes, &mut items, &mut runs)
                         .map_err(|error| self.fail(node, error))?;
+                    last_top = NONE;
                     index = own.end as usize;
                     continue;
                 }
@@ -1852,9 +1855,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let child = self.ws.children[child_base + index];
                 if self.own_style(child).position.out_of_flow() && self.own_style(child).display != Display::None {
                     own_statics.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
-                    own_statics.push(OwnStatic { index: statics + index, first: items.len() as u32, row: breaks.len() as u32, moved: None });
+                    own_statics.push(OwnStatic {
+                        index: statics + index,
+                        first: items.len() as u32,
+                        row: breaks.len() as u32,
+                        before: last_top,
+                        moved: None,
+                    });
                 }
                 if let Some(placed) = moved(self, index).or_else(float) {
+                    last_top = boxes.len() as u32;
                     let lists = (&mut boxes, &mut items, &mut breaks, &mut runs);
                     let found = (broken.then_some(&mut absolutes), parallel.then_some(&mut parallels));
                     self.collect_pieces(placed, (content_top, (0.0, 0.0), true, (bound, split_empty)), lists.0, lists.1, lists.2, lists.3, found)
@@ -3907,21 +3917,6 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let piece_end = |row: &RowPlan, column: u32, item: u32| {
             layout_unit(content_top + row.row_top + items[item as usize].bottom() - top_in(row, column))
         };
-        // The container's own absolute boxes: in the column the piece before them in their row ends in, else in its
-        // first one (Blink 158 lays a multi-column container's content out column by column, its absolute boxes'
-        // static positions where that layout reached them; WPT css-break `flexbox/flex-container-fragmentation-003`:
-        // after content that ends in a fifth column of four, one there).
-        for own in own_statics.iter_mut() {
-            let Some(row) = rows.get(own.row as usize) else {
-                continue;
-            };
-            let column = if own.first > row.first && (own.first as usize) <= placement.len() {
-                placement[own.first as usize - 1].1
-            } else {
-                placement.get(row.first as usize).filter(|_| row.end > row.first).map_or(0, |&(start, _)| start)
-            };
-            own.moved = Some([shift(column), row.delta - top_in(row, column), columns.width]);
-        }
         // The box of the row of columns `column` is in, as high as its content goes in the last one.
         let row_box = |row: &RowPlan, column: u32| {
             let top = layout_unit(content_top + row.row_top + lift(column));
@@ -4173,6 +4168,30 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 width: right - left + laid.width,
                 height: (bottom - top).max(0.0),
             });
+        }
+        // The container's own absolute boxes: in the column the box before them in their row ends in, where its own
+        // block size runs out (its last fragment's, `own_end`), not where content overflowing it goes on; after a run,
+        // in the column its last piece ends in; else in the row's first column (Blink 158 lays a multi-column
+        // container's content out column by column, its absolute boxes' static positions where that layout reached
+        // them, after a box at its end; WPT css-break `flexbox/flex-container-fragmentation-003`: after content that
+        // ends in a fifth column of four, one there; `flexbox/single-line-column-flex-fragmentation-032`: after a
+        // column flex container 50 high whose items a forced break pushes on to the second column, 50 down the first).
+        for own in own_statics.iter_mut() {
+            let Some(row) = rows.get(own.row as usize) else {
+                continue;
+            };
+            let ended = runs
+                .get(own.before as usize)
+                .and_then(|&(from, to)| spans.get(from as usize..to as usize))
+                .and_then(<[_]>::last)
+                .filter(|&&(index, ..)| index == own.row)
+                .map(|&(_, _, end, _)| end);
+            let column = match ended {
+                Some(end) if own.first > row.first => end,
+                _ if own.first > row.first && (own.first as usize) <= placement.len() => placement[own.first as usize - 1].1,
+                _ => placement.get(row.first as usize).filter(|_| row.end > row.first).map_or(0, |&(start, _)| start),
+            };
+            own.moved = Some([shift(column), row.delta - top_in(row, column), columns.width]);
         }
         for index in 0..boxes.len() {
             let rect = rects[index];
@@ -4595,6 +4614,8 @@ struct OwnStatic {
     index: usize,
     first: u32,
     row: u32,
+    /// The box of the child before it (`NONE`: none, or a run between blocks).
+    before: u32,
     moved: Option<[f64; 3]>,
 }
 
