@@ -19,6 +19,8 @@ The same calls exist in each language; each folder has a short README and exampl
 | [`rules.flet`](examples/rules.flet) | the rules of a fight, in Froglet, without a page: Froglet as a program's scripting language |
 | [`menu.html`](examples/menu.html), `menu.css`, `menu.js` | a settings menu in HTML, CSS and JavaScript, bound the same way |
 
+`bash bindings/run.sh` lists the examples and starts one: `bash bindings/run.sh python hud`.
+
 One native library does the work: [`lilyframe_embed.h`](../native/lilyframe-embed/include/lilyframe_embed.h) is its whole
 interface, and a home-made engine can call it alone. What each adapter does, what was run and what was not:
 [`docs/embedding.md`](../docs/embedding.md).
