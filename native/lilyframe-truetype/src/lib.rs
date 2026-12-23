@@ -717,10 +717,10 @@ impl<M: Measure> TrueType<M> {
     }
 
     /// The font with the line metrics of another it stands in for: its ascent, descent (positive) and line gap, and how much
-    /// of the em is above its baseline, in ems.
+    /// of the em is above its baseline, in ems. Its vertical advances stay its own.
     pub fn with_lines(mut self, ascent: f64, descent: f64, gap: f64, em_ascent: f64) -> Self {
         let units = |ems: f64| (ems * f64::from(self.units_per_em)).round() as i32;
-        self.vertical = Vertical { hhea_ascender: units(ascent), hhea_descender: -units(descent), hhea_line_gap: units(gap), typo_ascender: units(em_ascent), typo_descender: units(em_ascent - 1.0), fixed: true, ..Vertical::default() };
+        self.vertical = Vertical { hhea_ascender: units(ascent), hhea_descender: -units(descent), hhea_line_gap: units(gap), typo_ascender: units(em_ascent), typo_descender: units(em_ascent - 1.0), fixed: true, advances: self.vertical.advances, ..Vertical::default() };
         self
     }
 
@@ -1886,6 +1886,16 @@ mod tests {
         }
         if let Some(emoji) = TrueType::load("/System/Library/Fonts/Apple Color Emoji.ttc") {
             assert!(emoji.vertical.emoji && emoji.vertical.advances);
+        }
+    }
+
+    /// A font with another's lines (`with_lines`) keeps its own vertical advances: an upright character is an em high.
+    #[test]
+    fn another_s_lines_leave_a_font_its_vertical_advances() {
+        for file in ["/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/Supplemental/Arial.ttf"] {
+            let Some(font) = TrueType::load(file) else { continue };
+            let own = font.vertical.advances;
+            assert_eq!(font.with_lines(0.9, 0.3, 0.0, 0.88).upright(40.0).0, if own { 40.0 } else { 48.0 }, "{file}");
         }
     }
 
