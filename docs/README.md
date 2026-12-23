@@ -19,6 +19,7 @@ The map of the repository is in the [README](../README.md). This page lists the 
 
 - [froglight.md](froglight.md): FrogLight, a page in a FrogEngine window. It also describes the bundle format, the
   scripts and the web view.
+- [embedding.md](embedding.md): a page in any application (`lilyframe-embed`): languages, toolkits, engines, what was run.
 - [inspector.md](inspector.md): the inspector, one protocol for three hosts.
 - [cronet.md](cronet.md): Chromium's network stack as a package.
 - [node-isolate.md](node-isolate.md): Node programs on a bridge isolate.

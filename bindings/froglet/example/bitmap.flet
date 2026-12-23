@@ -1,0 +1,36 @@
+// A picture as a BMP file. Through the C library, whose names every Froglet tier has: std.fs.writeBytes has no
+// implementation in the C backend of frog 0.1.2.
+import lilyframe.embed.Picture;
+
+extern "c" {
+    fun fopen(path: String, mode: String): Pointer
+    fun fwrite(ref from: List<UInt32>, size: UInt64, count: UInt64, file: Pointer): UInt64
+    fun fclose(file: Pointer): Int32
+}
+
+/// Two halves of 16 bits a word, the low one first.
+fun wordsOf(halves: List<Int>): List<UInt32> {
+    List<UInt32> words = [];
+    words.resize(halves.length / 2, 0);
+    for (i in 0..words.length) {
+        UInt32 word = halves[i * 2] + halves[i * 2 + 1] * 65536;
+        words[i] = word;
+    }
+    return words;
+}
+
+export fun saveBitmap(picture: Picture, path: String) {
+    Int bytes = picture.pixels.length * 4;
+    Int size = 68 + bytes;
+    Int down = 4294967296 - picture.height; // a height below 0: the top row first
+    List<UInt32> header = wordsOf([
+        19778, size % 65536, size / 65536, 0, 0, 68, 0,
+        40, 0, picture.width, 0, down % 65536, down / 65536, 1, 32, 3, 0, bytes % 65536, bytes / 65536, 0, 0, 0, 0, 0, 0, 0, 0,
+        255, 0, 65280, 0, 0, 255, 0
+    ]);
+    Int words = header.length; // apart: the C backend of frog 0.1.2 empties a list whose last use is beside its ref
+    Pointer file = fopen(path, "wb");
+    fwrite(ref header, 4, words, file);
+    fwrite(ref picture.pixels, 4, picture.pixels.length, file);
+    fclose(file);
+}

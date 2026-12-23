@@ -168,7 +168,11 @@ pub fn to_sfnt(woff: &[u8]) -> Result<Vec<u8>, &'static str> {
 
 /// FNV-1a (64 bits) of the WOFF's bytes: its cache file's name.
 pub fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv1a_after(0xcbf2_9ce4_8422_2325, bytes)
+}
+
+/// `fnv1a` of what `hash` is of, followed by `bytes`: for what is read a piece at a time.
+pub fn fnv1a_after(mut hash: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
         hash ^= b as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);

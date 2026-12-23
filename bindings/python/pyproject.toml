@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lilyframe"
+version = "0.1.0"
+description = "LilyFrame pages (HTML, CSS and JavaScript) in a Python program, as a picture in memory or a tkinter widget."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[tool.setuptools]
+packages = ["lilyframe"]
+
+# The two libraries, when they were copied in the package before it is built.
+[tool.setuptools.package-data]
+lilyframe = ["py.typed", "*.dylib", "*.so", "*.dll"]
