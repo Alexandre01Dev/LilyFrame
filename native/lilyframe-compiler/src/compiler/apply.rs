@@ -1355,9 +1355,9 @@ impl Compilation {
                 true
             }
             "font-size" => set!(c.font_size, font_size(value, parent.font_size)),
-            "math-depth" => super::mathml::math_depth_of(if value == "initial" { "0" } else { value }, parent, c),
+            "math-depth" => super::mathml::math_depth_of(value, parent, c),
             "math-style" | "math-shift" => {
-                if !matches!(value, "normal" | "compact" | "initial") {
+                if !matches!(value, "normal" | "compact") {
                     return false;
                 }
                 if property == "math-style" {
@@ -2840,6 +2840,9 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "overflow-x" => c.overflow_x = source.overflow_x.clone(),
         "scrollbar-width" => c.scrollbar_keyword = source.scrollbar_keyword.clone(),
         "overflow-y" => c.overflow_y = source.overflow_y.clone(),
+        "math-depth" => c.math_depth = source.math_depth,
+        "math-style" => c.math_compact = source.math_compact,
+        "math-shift" => c.math_shift_compact = source.math_shift_compact,
         "font-size" => (c.font_size, c.font_size_keyword, c.font_size_absolute) = (source.font_size, source.font_size_keyword, source.font_size_absolute),
         "line-height" => (c.line_height_kind, c.line_height) = (source.line_height_kind, source.line_height),
         "font-family" => c.font_family = source.font_family.clone(),

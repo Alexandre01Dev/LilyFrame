@@ -236,8 +236,8 @@ fn a_control_sized_by_its_content_has_no_size_of_its_own() {
     }
     // Only its height is its own: the option it shows makes its width.
     assert_eq!(node(&p, "menu").style.contain, UiContain(UiContain::BlockSize.0 | UiContain::Compressible.0));
-    // As wide as its widest option, and as high as its options.
-    assert_eq!(of("list"), (CONTROL, 5.0 * 8.0 + 4.0));
+    // As wide as its widest option and its scrollbar, and as high as its options.
+    assert_eq!(of("list"), (CONTROL, 5.0 * 8.0 + 4.0 + 15.0));
     assert_eq!((of("empty").0, node(&p, "empty").style.contain_intrinsic_height.value), (SIZED, 4.0 * 22.0));
     // The line after the last newline, and the one of an empty text area, are there.
     let shown = |id: &str| node(&p, id).field.as_ref().unwrap().shown();

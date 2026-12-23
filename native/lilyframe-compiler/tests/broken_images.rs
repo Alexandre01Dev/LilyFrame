@@ -117,7 +117,7 @@ fn a_missing_image_requests_an_icon_only_when_it_represents_content() {
 
 #[test]
 fn only_a_broken_image_has_generated_content() {
-    let css = "<style>img::before, canvas::before { content: 'x'; display: block; counter-increment: n } p::before { content: counter(n) }</style>";
+    let css = "<style>body { counter-reset: n } img::before, canvas::before { content: 'x'; display: block; counter-increment: n } p::before { content: counter(n) }</style>";
     let body = r#"<img id="shown" src="x.png"><canvas id="canvas"></canvas><img id="late" src="" loading="lazy" width="9" height="9">
         <img id="sized" src="" width="20" height="10"><img id="broken" src="" alt="Text"><p id="count"></p>"#;
     let p = page(&format!("{css}{body}"), true);
