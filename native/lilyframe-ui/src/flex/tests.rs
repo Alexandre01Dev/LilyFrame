@@ -7538,6 +7538,15 @@ fn a_cell_aligns_its_percentage_heights_as_laid_out() {
 /// at each level: twice as many levels, about twice as many layouts (`items_share_width`).
 #[test]
 fn nested_rows_that_fit_their_content_are_not_laid_out_exponentially() {
+    // (Eighty boxes deep: past a test thread's 2 MiB in a debug build.)
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new().stack_size(size).spawn(deep_nested_rows_that_fit_their_content_are_not_laid_out_exponentially).unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn deep_nested_rows_that_fit_their_content_are_not_laid_out_exponentially() {
     let block = Style { display: Display::Block, ..Style::default() };
     let layouts = |levels: usize, float: Float, basis: Length, width: Length| {
         let mut tree = FlexTree::new(Style { width: p(1000.0), ..block });

@@ -4960,8 +4960,10 @@ mod tests {
         // (Not read: a function as the first thing of a feature, `(calc(10px * 30) <= width)`: its parenthesis is taken
         // for a nested condition's. False, as before.)
         assert_eq!(at(700.0).evaluate("(calc(10px * 30) <= width)"), Some(false));
+        // An infinite length is the longest there is (Chromium 152).
+        assert_eq!(at(1000.0).evaluate("(width < calc(1px / 0))"), Some(true));
         // Not a length: false, as before.
-        for bad in ["(width < calc(1rem * ))", "(width < calc(10px + 5%))", "(width < calc(3))", "(width < calc(1furlong * 2))", "(width < calc(1px / 0))"] {
+        for bad in ["(width < calc(1rem * ))", "(width < calc(10px + 5%))", "(width < calc(3))", "(width < calc(1furlong * 2))"] {
             assert_eq!(at(1000.0).evaluate(bad), Some(false), "{bad}");
         }
         // (A unit that is none is not a pixel: the query that would be true with it taken for one is false.)

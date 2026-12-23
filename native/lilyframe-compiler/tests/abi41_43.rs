@@ -147,25 +147,27 @@ fn grid_tracks_take_math_of_a_length_and_a_percentage() {
 }
 
 #[test]
-fn calc_out_of_a_floats_domain_is_refused_without_a_panic() {
-    // A part a float cannot hold (an overflow to an infinity, NaN from infinities taken away): never sent, the
-    // declaration unsupported; the page compiles.
-    for value in [
-        "calc(1e39px + 1%)",
-        "calc(10px + 1e39%)",
-        "calc(1e308px * 10 + 5%)",
-        "calc(1e308px * 10 - 1e308px * 10 + 5%)",
-        "calc(100% - 1e400px)",
-        "calc(50% / 0 + 1px)",
-        "calc((100% - 20px) * 1e300 * 1e300)",
-        "min(100%, 1e39px)",
-        "clamp(-1e39px, 5%, 10px)",
-        "max(5% - 1e400px, 10px)",
+fn calc_out_of_a_floats_domain_is_held_or_refused_without_a_panic() {
+    // A part a float cannot hold (an overflow to an infinity, NaN from infinities taken away) is never sent. Added up, it is
+    // the longest length or none, as Chromium 152 has it but for the sum of two opposite infinities (0 there, and the
+    // rest: 5 %). Written as such, the declaration is refused, where Chromium has the longest too.
+    let longest = UiLength::Points(33554428.0);
+    for (value, width) in [
+        ("calc(1e39px + 1%)", UiLength::Auto),
+        ("calc(10px + 1e39%)", UiLength::Auto),
+        ("calc(1e308px * 10 + 5%)", longest),
+        ("calc(1e308px * 10 - 1e308px * 10 + 5%)", UiLength::Points(0.0)),
+        ("calc(100% - 1e400px)", UiLength::Points(0.0)),
+        ("calc(50% / 0 + 1px)", longest),
+        ("calc((100% - 20px) * 1e300 * 1e300)", UiLength::Points(0.0)),
+        ("min(100%, 1e39px)", UiLength::Auto),
+        ("clamp(-1e39px, 5%, 10px)", UiLength::Auto),
+        ("max(5% - 1e400px, 10px)", UiLength::Points(10.0)),
     ] {
         let p = page(&format!("#a {{ width: {value} }}"), "<div id=a>a</div>");
         let w = node(&p, "a").style.width;
         assert!(w.unit != UiLengthUnit::Calc || ((w.value as f32).is_finite() && w.calc_percent().is_finite()), "{value}: {w:?}");
-        assert_eq!(w, UiLength::Auto, "{value}");
+        assert_eq!(w, width, "{value}");
     }
     // One a float holds is the longest a box can be.
     let p = page("#a { width: calc(3e38px + 1%) }", "<div id=a>a</div>");

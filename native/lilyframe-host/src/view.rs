@@ -8195,7 +8195,6 @@ impl View {
 
     // ---- Fields: what painting needs (the rest is in input.rs) ----
 
-    /// The field node a node is part of (itself, or its parent for the field's text leaf).
     /// Whether what is typed with the focus on `n` is written there: a text control, a date's fields, the page of an
     /// iframe.
     pub(crate) fn takes_text(&self, n: usize) -> bool {
@@ -8207,6 +8206,7 @@ impl View {
         self.page.nodes.get(n).is_some_and(|node| node.visibility[0] == lilyframe_compiler::node::VISIBLE) && self.doc.read_box(n).is_some()
     }
 
+    /// The field node a node is part of (itself, or its parent for the field's text leaf).
     pub(crate) fn field_node_of(&self, n: Option<usize>) -> Option<usize> {
         let n = n?;
         if self.page.nodes[n].field.is_some() {

@@ -1712,10 +1712,12 @@ impl Compilation {
                     return true;
                 }
                 // A calculation with a percentage: of the box's own line height (CSS 2.1 §10.8.1), known here.
-                if let Some(sum) = crate::values::calc_length(value)
-                    && let Some(line) = px(&self.resolve_units("1lh", c.font_size, self.root_font_size, c))
-                    && let Some(shift) = sum.resolve(line)
-                {
+                let line = |c: &Computed| match c.line_height_kind {
+                    LineHeightKind::Number => c.line_height * c.font_size,
+                    LineHeightKind::Length => c.line_height,
+                    LineHeightKind::Normal => self.list_line_height(c),
+                };
+                if let Some(shift) = crate::values::calc_length(value).and_then(|sum| sum.resolve(line(c))) {
                     c.style.set_vertical_align(UiVerticalAlign::Length, shift);
                     return true;
                 }

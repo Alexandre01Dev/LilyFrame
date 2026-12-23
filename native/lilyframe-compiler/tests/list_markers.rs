@@ -137,7 +137,8 @@ fn an_outside_marker_goes_to_the_first_block_that_has_a_line() {
 fn a_text_marker_makes_its_line_no_lower() {
     let p = page(r#"<ol><li id="a">one</li><li id="b"></li></ol>"#);
     let of = |id: &str| p.tree[markers(&p, node(&p, id))[0]].style.height;
-    assert_eq!((of("a"), of("b")), (UiLength::Zero, UiLength::Auto));
+    // (Alone in its item too, whose line is as high without it: Chromium 152.)
+    assert_eq!((of("a"), of("b")), (UiLength::Zero, UiLength::Zero));
 }
 
 /// Inside, a text marker is an inline box with its item's white space (WPT css-pseudo `marker-word-break`), the space
