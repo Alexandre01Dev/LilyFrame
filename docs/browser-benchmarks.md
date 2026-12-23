@@ -583,6 +583,22 @@ page and from its frames of the same origin, which made each call look its windo
 
 Quote: **no**. A frame's own canvas is still slower than before on that small engine; the browser runs V8, not measured here.
 
+## Kept compiled pages on Windows (2026-12-23)
+
+What `session.setCompileCache` gives a page there. A window's own page is kept already; a view's, drawn in its window's
+FrogLight (Unbound Browser's tabs), is not, and this says what keeping it would be worth. A GMKtec K12 (Ryzen 7 H 255) in a
+Proxmox virtual machine, 16 GB, Windows 11; win/port 68757e42; pages made for it, of articles and rules, no script; one load
+that keeps, then five that read. "Compiled" is the `compiled` event's own time, "loaded" is `loadURL`'s.
+
+| Page | Compiled, nothing kept | Compiled, kept | Loaded, nothing kept | Loaded, kept | On the disk |
+|---|---|---|---|---|---|
+| 24 KB, 200 rules | 12.2 ms | 4.7 to 7 ms | 430 ms (FrogLight's start in it) | 175 to 197 ms | 24 KB |
+| 310 KB, 2,500 rules | 52.7 ms | 41.5 to 49.6 ms | 278 ms | 279 to 288 ms | 161 KB |
+| 1,074 KB, 6,000 rules | 212.6 ms | 180.3 to 330.9 ms | 686 ms | 660 to 897 ms | 478 KB |
+
+Quote: **no**. One run, not in turn, on a machine in use, its load not looked at; the first picture kept (`pictures`) was not
+measured. The gain is within the noise of a load: keeping a view's page compiled on Windows is not worth its code for now.
+
 ## Rules for a new figure
 
 1. Nothing else runs: no build, no test. `ps -axo %cpu,etime,command | sort -rn | head` shows no process above a few
