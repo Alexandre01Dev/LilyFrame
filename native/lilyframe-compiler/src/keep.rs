@@ -81,7 +81,10 @@ pub fn answered(address: &str, file: &str, may: bool) {
     if state.answers.len() >= 65536 {
         state.answers.clear();
     }
-    state.answers.insert(key(address).to_owned(), may);
+    // (An address may have two answers, asked with the user's cookies and without, a script's and then a module's: what is
+    // known by the address alone is kept when both may be.)
+    let both = may && state.answers.get(key(address)) != Some(&false);
+    state.answers.insert(key(address).to_owned(), both);
     state.answers.insert(crate::site::os_path(file).into_owned(), may);
 }
 

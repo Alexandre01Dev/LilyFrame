@@ -1629,7 +1629,7 @@ mod tests {
     /// that iframe, from no origin; what the main process answered it is kept for it alone.
     #[test]
     fn a_page_asks_as_itself_and_its_answers_are_its_own() {
-        let frame = |id| Some(WebFrame { id, url: "https://other.example/".into() });
+        let frame = |id| Some(WebFrame { id, url: "https://other.example/".into(), root: String::new() });
         let told = || (frame_member(), kept_as("https://a.example/x.js").into_owned());
         let plain = (String::new(), "https://a.example/x.js".to_owned());
         assert_eq!(told(), plain);

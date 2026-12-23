@@ -107,3 +107,16 @@ fn a_font_that_may_not_be_kept_is_decoded_in_its_pages_folder() {
     assert_eq!(decoded(woff::font_file("site", &later)), shared, "the other page keeps its own");
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+/// An address asked twice, with the user's cookies and without (a script, then a module), is known by the answer that may
+/// not be kept, whichever came last; each file by its own.
+#[test]
+fn an_address_with_two_answers_is_kept_only_when_both_may_be() {
+    for (name, first, second) in [("a", false, true), ("b", true, false), ("c", true, true)] {
+        let address = format!("https://twice.test/{name}.js");
+        keep::answered(&address, &format!("/x/{name}-1.js"), first);
+        keep::answered(&address, &format!("/x/{name}-2.js"), second);
+        assert_eq!(keep::said(&address), Some(first && second), "{name}");
+        assert_eq!((keep::said_of_file(&format!("/x/{name}-1.js")), keep::said_of_file(&format!("/x/{name}-2.js"))), (Some(first), Some(second)), "{name}");
+    }
+}
