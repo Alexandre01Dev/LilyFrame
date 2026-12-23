@@ -3838,7 +3838,10 @@ fn supports_part(part: &str, nesting: usize) -> Result<bool, TooDeep> {
     let p = part.trim();
     let lower = p.to_ascii_lowercase();
     if lower.starts_with("selector(") {
-        return Ok(p.len() >= 10 && selector::parse(&p[9..p.len() - 1], false).is_ok());
+        // (Not closed where the condition ends: `(selector(a`.)
+        let inside = &p["selector(".len()..];
+        let inside = inside.strip_suffix(')').unwrap_or(inside);
+        return Ok(!inside.is_empty() && selector::parse(inside, false).is_ok());
     }
     // What a font's file and its tables may be, as Chromium answers (CSS Conditional 5 §2).
     if let Some(format) = lower.strip_prefix("font-format(").and_then(|v| v.strip_suffix(')')) {
@@ -4597,6 +4600,8 @@ mod tests {
         assert_eq!(c.evaluate("not all and (monochrome)"), Some(true));
         assert!(supports("(display: grid) and (not (display: inline-grid))") == false);
         assert!(supports("selector(:is(a))"));
+        assert!(supports("selector(é)") && supports("(selector(é") && supports("(selector(aé"));
+        assert!(!supports("selector()") && !supports("(selector("));
     }
 
     /// A colour property is one `@supports` and `CSS.supports` know, its value judged by the colour parser the paint path

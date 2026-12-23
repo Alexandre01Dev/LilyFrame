@@ -1230,7 +1230,8 @@ fn tidy(value: &str, color: u32) -> String {
         let lower = lower_invariant(word);
         if let Some(open) = word.find('(').filter(|_| word.ends_with(')')) {
             let inner = &word[open + 1..word.len() - 1];
-            match &lower[..open.min(lower.len())] {
+            // (Its own lower case: a letter's may be longer or shorter than it, `Ⱥ` or the kelvin sign.)
+            match lower_invariant(&word[..open]).as_str() {
                 "url" => {
                     let address = inner.trim();
                     out.push_str(&format!("url({})", quoted(&if address.starts_with(['"', '\'']) { unquoted(address) } else { address.to_string() })));
@@ -1466,6 +1467,14 @@ mod tests {
         assert_eq!(of("m"), "clip auto normal normal none");
         assert_eq!(of("k").split(' ').next(), Some("visible"));
         assert_eq!(of("b"), "visible default normal normal none");
+    }
+
+    /// A function's name is read whole, whatever the length of its lower case.
+    #[test]
+    fn a_function_s_name_may_be_of_any_script() {
+        assert_eq!(tidy("Ⱥ(1px)", 0), "ⱥ(1px)");
+        assert_eq!(tidy("\u{212A}\u{212A}(1px  2px)", 0), "kk(1px 2px)");
+        assert_eq!(tidy("URL(Ⱥ.png)", 0), "url(\"Ⱥ.png\")");
     }
 
     /// An element without a box of its own (display none, in one, in the head) has its values all the same, a

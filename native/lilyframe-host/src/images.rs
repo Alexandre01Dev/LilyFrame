@@ -1802,7 +1802,7 @@ impl ImageStore {
         };
         if gradient_trace() {
             let picked = if large { " (picked up; made on a worker)" } else { "" };
-            eprintln!("[gradient] {pw}x{ph} in {:.1} ms{picked}: {}", started.elapsed().as_secs_f64() * 1000.0, &address[..address.len().min(90)]);
+            eprintln!("[gradient] {pw}x{ph} in {:.1} ms{picked}: {}", started.elapsed().as_secs_f64() * 1000.0, address.chars().take(90).collect::<String>());
         }
         let texture = upload(key, pw, ph, &rgba);
         let t = ImageTexture { texture, width: pw, height: ph };
