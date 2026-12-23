@@ -442,6 +442,10 @@ impl Style {
     pub fn clips(&self) -> bool {
         self.overflow() != OVERFLOW_VISIBLE || self.overflow_y() != OVERFLOW_VISIBLE
     }
+    /// Whether it is a scroll container: hidden, auto or scroll on an axis (CSS Overflow 3 §3.1; `clip` makes none).
+    pub fn scroll_container(&self) -> bool {
+        [self.overflow(), self.overflow_y()].iter().any(|&axis| !matches!(axis, OVERFLOW_VISIBLE | OVERFLOW_CLIP))
+    }
     /// Whether the reader scrolls it on either axis (auto or scroll).
     pub fn user_scrolls(&self) -> bool {
         matches!(self.overflow(), OVERFLOW_AUTO | OVERFLOW_SCROLL) || matches!(self.overflow_y(), OVERFLOW_AUTO | OVERFLOW_SCROLL)

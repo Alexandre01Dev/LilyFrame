@@ -516,6 +516,20 @@ pixel and the font at its size times `s`:
   (nothing at 90 %, 2 at 100 to 150 %, 4 at 200 %); without its appearance, no more than the ascent and descent. The room
   beside its caption, 18, 20, 21, 25, 30 and 40 pixels at 90 to 200 %, is a fit of those six values, not a proven rule.
 
+Which texts Edge 159 smooths in gray on Windows (each case alone on a white page, a screen of 1; measured, **not followed
+yet**: only group opacity and filters are). A text is in subpixels unless it is in, or over, a layer of its own:
+
+- **always gray**: in a box with `opacity` below 1, a `filter`, a `mask`, a `mix-blend-mode`, a scale, `will-change:
+  transform`, or an animation of its transformation;
+- **gray but over an opaque background of the same layer** (round corners and a child's background count, one at 90 % does
+  not): `translateZ`, `backface-visibility: hidden`, `will-change: opacity`, `filter` or `top`, an animation of its opacity,
+  `backdrop-filter`, `position: fixed`, and `sticky` where the page scrolls;
+- **gray too**: a text painted over such a layer, where they meet, without an opaque background of its own;
+- **in subpixels**: a 2D translation, a turn of half a degree, `overflow: auto`, `perspective` or `preserve-3d` alone,
+  `clip-path`, `contain: paint`, rounded clips.
+
+macOS draws every text in gray: nothing is to change there.
+
 ## Equal to itself
 
 Several shortcuts are only allowed because a test shows that they change nothing:

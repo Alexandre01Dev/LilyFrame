@@ -2676,11 +2676,14 @@ impl View {
         if key != self.sticky_for {
             self.sticky_for = key;
             self.sticky_boxes.clear();
-            let (fixed, clipped) = (self.fixed.as_ref(), self.clipped.as_ref());
+            // (`overflow: clip` around it holds nothing: gitlab.com's header, in a column cut across, went with the page.)
+            let sticks = (0..self.page.nodes.len()).any(|n| self.page.nodes[n].style.position() == POSITION_STICKY);
+            let scrolled = if sticks { self.nodes_in(|node| node.style.scroll_container() || node.field.is_some()) } else { NodeSet::default() };
+            let fixed = self.fixed.as_ref();
             for n in 0..self.page.nodes.len() {
                 let node = &self.page.nodes[n];
                 if node.style.position() != POSITION_STICKY
-                    || clipped.is_some_and(|c| c.contains(&n))
+                    || scrolled.contains(&n)
                     || fixed.is_some_and(|f| f.contains(&n))
                 {
                     continue;
@@ -2804,6 +2807,11 @@ impl View {
     /// The nodes in a box that clips, other than the root: those it holds (an absolute box is held by its containing
     /// block and what is around that one, not by the boxes between them).
     fn clipped_nodes(&self) -> NodeSet {
+        self.nodes_in(|node| node.style.clips() || node.field.is_some())
+    }
+
+    /// The nodes in a box, other than the root, that `holds` tells (`clipped_nodes`).
+    fn nodes_in(&self, holder: impl Fn(&crate::page::Node) -> bool) -> NodeSet {
         let root = self.page.root();
         let mut out = NodeSet::default();
         // Whether each node (they are in pre-order) clips or is clipped, and what the absolute boxes in it are.
@@ -2814,7 +2822,7 @@ impl View {
             if clipped {
                 out.insert(n);
             }
-            let inside = clipped || n != root && (node.style.clips() || node.field.is_some());
+            let inside = clipped || n != root && holder(node);
             holds.push((inside, if self.contains_absolute(n) { inside } else { around.1 }));
         }
         out
@@ -9382,6 +9390,54 @@ mod anchor_tests {
         assert_eq!(heights(&mut view), still);
         assert_eq!(heights(&mut other), at_110);
         assert_eq!(lilyframe_truetype::screen_scale(), 1.0, "the thread's as it was");
+    }
+
+    /// A line without a text of its box's own is on that box's font, one made bold or slanted of a web font too (Edge 159:
+    /// nodejs.org's buttons were a pixel high, their lines set on the page's font).
+    #[test]
+    fn a_line_is_on_the_made_face_of_its_box() {
+        if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+            return;
+        }
+        let page = "<!doctype html><html><head><style>@font-face { font-family: F; src: local(Arial); ascent-override: 150% } body { margin: 0 }\
+            div { font: 16px/40px F } i { display: inline-block; width: 5px; height: 0 }</style></head><body>\
+            <div><i id=a></i></div><div style='font-weight: 600'><i id=b></i></div><div style='font-style: italic'><i id=c></i></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-made-face-lines-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 600.0, 300.0, None).unwrap().view;
+        std::fs::remove_dir_all(&dir).ok();
+        view.lay_out_as_shown(600.0, 300.0).unwrap();
+        let at = ["a", "b", "c"].map(|id| {
+            let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            view.doc.read_box(n).unwrap().0.y
+        });
+        assert_eq!([at[1] - at[0], at[2] - at[1]], [40.0, 40.0], "{at:?}");
+    }
+
+    /// A box cut by `overflow: clip` on either axis is no scroller: what sticks in it sticks to the window (Edge 159); in one
+    /// that hides, it goes with the page.
+    #[test]
+    fn a_sticky_box_sticks_through_a_box_that_clips() {
+        for (overflow, y) in [("overflow-x: clip", 0.0), ("overflow-y: clip", 0.0), ("overflow: clip", 0.0), ("overflow: hidden", -500.0), ("", 0.0)] {
+            let page = format!(
+                "<!doctype html><html><body style='margin: 0'><div style='{overflow}'><div id=s style='position: sticky; top: 0; height: 20px'></div>\
+                 <div style='height: 3000px'></div></div></body></html>"
+            );
+            let dir = std::env::temp_dir().join(format!("lf-sticky-clip-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap().view;
+            std::fs::remove_dir_all(&dir).ok();
+            let mut list = crate::draw::DrawList::new();
+            for _ in 0..2 {
+                view.set_scroll_y(500.0);
+                list.clear();
+                view.frame(&mut crate::test_host::FakeHost, &mut list, crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+            }
+            let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("s")).unwrap();
+            assert_eq!(view.doc.box_of(n).unwrap().y as f32 + view.shift(Some(n)), y, "{overflow}");
+        }
     }
 
     /// The zoom a call measures for is put back however it ends: an error returned, a panic, one in another.
