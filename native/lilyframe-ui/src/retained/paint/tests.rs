@@ -12565,6 +12565,40 @@ fn a_vertical_subgrids_lines_are_measured_down_its_own_columns() {
     assert_eq!((rects[3].0, rects[3].1, rects[4].0, rects[4].1), (0.0, 0.0, 0.0, 10.0));
 }
 
+/// The tracks of an axis whose list is `subgrid` in a box that is no subgrid (no grid around it) are `auto` whatever
+/// `grid-auto-rows` says, and as large as their items' minimum contributions, not their content, when nothing stretches
+/// them (Edge 159, probed on 600 cases; WPT css-grid `row-auto-placed-subgrid-standalone-columns-001`): a row around an
+/// item 10 high is 10 high, and 0 with `min-height: 0`, where one of no list is 10.
+#[test]
+fn the_tracks_of_a_lone_subgrid_list_are_their_items_minimums() {
+    use crate::retained::grid_part;
+    let row = |list: &str, auto: &str, minimum: Length, height: Option<f64>| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let mut parts = vec![(grid_part::AUTO_ROWS, auto)];
+        if !list.is_empty() {
+            parts.insert(0, (grid_part::TEMPLATE_ROWS, list));
+        }
+        let mut grid = grid_container(&mut text, 100.0, (0.0, 0.0), &parts);
+        grid.layout.height = length(height);
+        grid.layout.align_content = flex::AlignContent::Stretch;
+        let mut item = sized(0.0, 0.0);
+        (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+        item.layout.display = Display::Block;
+        item.layout.min_height = minimum;
+        let ids =
+            apply(&mut document, &[insert(None, grid), insert(Some(0), item), insert(Some(1), sized(10.0, 10.0))], &text);
+        rects_of(&document, &ids)[0].3
+    };
+    for (minimum, high) in [(Length::Auto, 10.0), (Length::Points(0.0), 0.0), (Length::Points(4.0), 4.0)] {
+        assert_eq!(row("subgrid", "auto", minimum, None), high, "{minimum:?}");
+        assert_eq!(row("subgrid [a]", "30px", minimum, None), high, "{minimum:?}");
+        assert_eq!(row("subgrid", "30px", minimum, Some(50.0)), 50.0, "{minimum:?}");
+        assert_eq!(row("", "auto", minimum, None), 10.0, "{minimum:?}");
+    }
+    assert_eq!(row("", "30px", Length::Auto, None), 30.0);
+}
+
 /// A vertical-rl subgrid in both axes of a horizontal grid lies across it (CSS Grid 2 §9; Edge 158, WPT css-grid
 /// `subgrid/orthogonal-writing-mode-003`): its columns are its parent's rows, its rows its parent's columns from the
 /// right. In columns `10px 40px` and rows `10px 20px`, its item on its row 1 and column 2 fills the second column and

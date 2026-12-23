@@ -32,6 +32,8 @@ pub(super) struct GridTrack {
     touched: bool,
     /// An empty track of an `auto-fit` repeat (§7.2.3.2): no size, no gutter.
     collapsed: bool,
+    /// Of an axis whose list is `subgrid` in a box that is no subgrid: its growth limit is its base size (`build_tracks`).
+    lone: bool,
     /// How many tracks it stands for.
     count: u32,
     /// Its place in the order the item being distributed shares its space in (`u32::MAX`: none).
@@ -51,6 +53,7 @@ impl GridTrack {
             growable: false,
             touched: false,
             collapsed: false,
+            lone: false,
             count: 1,
             rank: u32::MAX,
         }
@@ -357,6 +360,8 @@ pub(super) struct GridFrame<'s> {
     /// end once its parent's are sized (a range of `grid_subgrid_lines`, empty before).
     subgrid: [u32; 2],
     subgrid_lines: [(u32, u32); 2],
+    /// Per axis, whether its list is `subgrid` though it is no subgrid there.
+    lone: [bool; 2],
     /// Its carried items' entries, from `carried` in `grid_carried`.
     carried: usize,
 }
@@ -441,8 +446,8 @@ impl Step {
                 matches!(track.min, Breadth::MinContent | Breadth::MaxContent)
             }
             Step::MaxContentMinimums => track.min == Breadth::MaxContent,
-            Step::IntrinsicMaximums => track.intrinsic_max(),
-            Step::MaxContentMaximums => track.max_content_max(),
+            Step::IntrinsicMaximums => track.intrinsic_max() && !track.lone,
+            Step::MaxContentMaximums => track.max_content_max() && !track.lone,
         }
     }
 }
@@ -1315,6 +1320,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             leading: [0, 0],
             subgrid,
             subgrid_lines,
+            lone: std::array::from_fn(|axis| subgrid[axis] == 0 && strings::is_subgrid(parts[axis])),
             carried: self.ws.grid_carried.len(),
         };
         let style = self.style(node);
@@ -3001,9 +3007,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 };
                 let runs = period.min(tracks);
                 let first = (self.ws.grid_tracks.len() - track_base) as u32;
+                // A `subgrid` list of a box that is no subgrid makes no track, and no `grid-auto-rows` or `-columns` sizes
+                // those its items make: each is `auto`, no larger than its items' minimum contributions but for what it is
+                // stretched by (Edge 159, probed on 600 cases; WPT css-grid
+                // `row-auto-placed-subgrid-standalone-columns-001`).
+                let lone = frame.lone[axis];
                 for offset in 0..runs {
                     let mut track =
                         self.ws.grid_templates[pattern + ((phase + offset) % period) as usize];
+                    if lone {
+                        track = GridTrack::new(TrackSize { min: Breadth::Auto, max: Breadth::Auto });
+                        track.lone = true;
+                    }
                     track.count = (tracks - offset).div_ceil(period);
                     track.collapsed = fit;
                     push(&mut self.ws.grid_tracks, track)?;
@@ -3537,6 +3552,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && !matches!(space_kind, Space::Definite(_))
                 && !(flex && matches!(space_kind, Space::MinContent))
                 && !scroller
+                && !frame.lone[axis]
             {
                 let min_content = self.contribution(frame, item, axis, 1, gaps, depth)?;
                 let limited = match self.fixed_limit(span, gap) {
