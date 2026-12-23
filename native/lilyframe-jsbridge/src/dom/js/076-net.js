@@ -52,7 +52,8 @@
   // natively, on the answer) and without credentials only: the bridge's network carries none. One with its cookies, an
   // opaque one, an image's, are its app's main process's, which has its session's cookies and CORS of its own.
   function netRoute(url, request = null) {
-    if (networkPage && (request === null || request.mode !== 'cors' || request.credentials === 'include')) return false;
+    // (So is one that outlives its page, and this network with it.)
+    if (networkPage && (request === null || request.mode !== 'cors' || request.credentials === 'include' || request.keepalive)) return false;
     if (!/^https?:/i.test(url)) return false;
     let origin;
     try { origin = new URL(url).origin; } catch { return false; }

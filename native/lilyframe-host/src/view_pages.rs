@@ -844,6 +844,9 @@ impl ViewPages {
             }
             "viewPageDrop" => {
                 if let Some(id) = id {
+                    if cmd.get("leave").and_then(Json::boolean) == Some(true) {
+                        self.leave_page(id);
+                    }
                     self.drop_page(host, id);
                 }
             }
@@ -949,6 +952,14 @@ impl ViewPages {
         self.settle = 3;
     }
 
+    /// The page of view `id` is left, before it is dropped: its last events.
+    fn leave_page(&mut self, id: u64) {
+        if let Some(page) = self.pages.iter_mut().find(|p| p.id == id) {
+            let (view, session) = (&mut page.view, &mut page.session);
+            as_page(page.linked, id, || session.page_left(view, Instant::now() + crate::electron::LAST_EVENTS));
+        }
+    }
+
     /// The views laid out (bottom to top): the pages listed in that order, at their places; the others hidden, below.
     /// A frame to settle follows only a change: the inspector lays its page out at every frame, and a settle asked each
     /// time kept the loop drawing without end (scalpel's window with F12 open: 640 frames a second, 125 % of a core).
@@ -1038,6 +1049,14 @@ impl ViewPages {
                 match cmd.as_ref().and_then(|c| c.get("op")).and_then(Json::str).unwrap_or("") {
                     "focus" => focus.push(id),
                     "destroy" => gone.push(id),
+                    "beforeunload" => {
+                        let own = cmd.as_ref().and_then(|c| c.get("frames")).and_then(Json::boolean) != Some(true);
+                        as_page(page.linked, id, || page.session.asked_to_go(&mut page.view, own));
+                    }
+                    "leave" => as_page(page.linked, id, || {
+                        page.session.page_left(&mut page.view, Instant::now() + crate::electron::LAST_EVENTS);
+                        crate::electron::send_event("{\"ev\":\"left\"}");
+                    }),
                     "setZoomLevel" | "setZoomFactor" if !self.zoom_said => {
                         self.zoom_said = true;
                         eprintln!("electron: a view's page is not zoomed (setZoomLevel on a WebContentsView's contents)");

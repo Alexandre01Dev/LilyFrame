@@ -2038,23 +2038,15 @@ impl Compilation {
         }
     }
 
-    /// The page's own policy for what its requests say of it: its last `<meta name=referrer>` that says one, the words
-    /// older pages use for some included (HTML's standard metadata names; `Iframe::referrer_policy`).
+    /// The page's own policy for what its requests say of it: its last `<meta name=referrer>` that says one
+    /// (`Iframe::referrer_policy`).
     fn meta_referrer_policy(&self) -> u8 {
         let said = |id: ElementId| {
             let e = &self.dom[id];
             if e.tag != "meta" || !e.attr("name").is_some_and(|n| n.trim().eq_ignore_ascii_case("referrer")) {
                 return None;
             }
-            let content = e.attr("content")?.trim().to_ascii_lowercase();
-            let content = match content.as_str() {
-                "never" => "no-referrer",
-                "default" => "strict-origin-when-cross-origin",
-                "always" => "unsafe-url",
-                "origin-when-crossorigin" => "origin-when-cross-origin",
-                other => other,
-            };
-            Some(crate::node::referrer_policy(content)).filter(|&p| p != 0)
+            Some(crate::node::meta_referrer_policy(e.attr("content")?)).filter(|&p| p != 0)
         };
         self.dom.descendants_and_self(crate::html::DOCUMENT).into_iter().filter_map(said).last().unwrap_or(0)
     }

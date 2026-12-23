@@ -791,6 +791,11 @@ pub struct View {
     /// observers with the implicit root see the top page's viewport through it (`Scripts`' `frame`); None for the top
     /// page.
     pub frame_place: Option<FramePlace>,
+    /// What the window shows of the page around it all, for an iframe's page, in the same coordinates as `bounds`, and
+    /// whether a lazy iframe in it is loaded at a distance from that (`frames::LAZY_DISTANCE`): in the window's own origin's
+    /// pages, as the margin of an IntersectionObserver's root holds; another's once it is in view. None for the window's
+    /// own page (its `bounds`).
+    pub(crate) top_view: Option<(Rect, bool)>,
     /// An iframe's page told nothing of the page around it (its scripts' `frame` is `[]`, no place): an iframe with a
     /// `sandbox` attribute, one whose host cannot read its attributes (a page opened from a bundle), and every iframe
     /// within such a one. An opaque origin learns nothing of the page that embeds it.
@@ -807,6 +812,12 @@ pub struct View {
     pub(crate) frames_listed: bool,
     /// An iframe's page's: its serial and the list it is in, the page around it's.
     pub(crate) siblings: Option<(u64, std::rc::Rc<std::cell::RefCell<Vec<crate::frames::Sibling>>>)>,
+    /// The same of the pages around it, the nearest first (`top.frames[name]` in an iframe's iframe).
+    pub(crate) outer: Vec<(u64, std::rc::Rc<std::cell::RefCell<Vec<crate::frames::Sibling>>>)>,
+    /// What it has of the messages for pages further than its own iframes and the page around it.
+    pub(crate) far: crate::frames::FarPosts,
+    /// The documents of its iframes its own scripts read before their frames started.
+    pub(crate) frames_ahead: std::cell::RefCell<Vec<crate::frames::Ahead>>,
     /// The origin of its page, serialized (`frames::origin_of`: "null" for a file's, as a browser's file: pages have;
     /// "" for an opaque one, a sandbox's without allow-same-origin): what a message's target origin is checked against,
     /// and the origin its messages come from. An iframe's page's is set as it starts (a srcdoc's is its page's).
@@ -1127,6 +1138,9 @@ impl View {
         // iframe was told its place.)
         (self.origin, self.parent_origin, self.frame_withheld) = (std::mem::take(&mut old.origin), old.parent_origin.take(), old.frame_withheld);
         (self.siblings, self.frame_list, self.frame_serials) = (old.siblings.take(), old.frame_list.clone(), std::mem::take(&mut old.frame_serials));
+        (self.outer, self.far) = (std::mem::take(&mut old.outer), std::mem::take(&mut old.far));
+        (self.ancestors, self.referrer) = (std::mem::take(&mut old.ancestors), std::mem::take(&mut old.referrer));
+        self.frames_ahead = std::mem::take(&mut old.frames_ahead);
         (self.frame_posts, self.frame_messages) = (std::mem::take(&mut old.frame_posts), std::mem::take(&mut old.frame_messages));
         (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
         self.document_icons = icons;
@@ -1527,6 +1541,7 @@ impl View {
             cursor_key: None,
             cursor_generation: 0,
             frame_place: None,
+            top_view: None,
             frame_withheld: false,
             frame_posts: HashMap::new(),
             frame_messages: Vec::new(),
@@ -1537,6 +1552,9 @@ impl View {
             origin: "null".to_owned(),
             parent_origin: None,
             ancestors: Vec::new(),
+            outer: Vec::new(),
+            far: Default::default(),
+            frames_ahead: Default::default(),
             referrer: String::new(),
             asker: Default::default(),
             sandboxed: Default::default(),

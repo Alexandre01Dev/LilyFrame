@@ -109,7 +109,7 @@ fn scheme(url: &str) -> String {
 /// The operations a worker's scope may ask besides the bridge's own (`lily.*`, `net.*`): its console, its scripts, its
 /// site's files, randomness.
 fn worker_may(op: &str) -> bool {
-    matches!(op, "console" | "script.load" | "fetch" | "resource.exists" | "random")
+    matches!(op, "console" | "script.load" | "script.foreign" | "fetch" | "resource.exists" | "random")
 }
 
 /// Err(message) when the realm may not ask `op` now; Ok(true) when the call goes on; Ok(false) when it is answered with
@@ -282,7 +282,7 @@ mod tests {
             assert_eq!(check(&w, REALM_MAIN, op, b"{}"), Ok(true), "the page's {op}");
         }
         assert_eq!(check(&w, REALM_WORKER, "navigate", b"{\"url\":\"page2.html\"}"), Ok(false), "a worker navigates nothing");
-        for op in ["console", "script.load", "fetch", "resource.exists", "random"] {
+        for op in ["console", "script.load", "script.foreign", "fetch", "resource.exists", "random"] {
             assert_eq!(check(&w, REALM_WORKER, op, b"\"x\""), Ok(true), "a worker's {op}");
         }
     }

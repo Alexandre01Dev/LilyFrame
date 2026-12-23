@@ -213,3 +213,36 @@ fn two_iframes_of_a_page_find_each_other_by_name_and_pass_a_port() {
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The page of an iframe's iframe and the top page, the page between them of no script: each hears the other (`top`, then
+/// `event.source` back), a port crosses with the message, and one for another origin is heard by nobody.
+#[test]
+fn an_iframes_iframe_posts_to_the_top_page_through_a_page_without_script() {
+    let (Some(bridge), true) = (bridge(), fonts()) else {
+        eprintln!("LFH_JSBRIDGE not set: skipped");
+        return;
+    };
+    const TOP: &str = r#"<!doctype html><html><head><title>start</title></head><body>
+<iframe id=f src="between.html" style="width:200px;height:100px"></iframe>
+<script>
+const f = document.getElementById('f'), seen = [];
+addEventListener('message', (e) => {
+  seen.push([e.data.n, e.origin === location.origin, e.source !== f.contentWindow, e.source.parent === f.contentWindow, e.source.top === window].join(' '));
+  if (e.ports[0]) { e.ports[0].onmessage = (m) => { document.title = seen.join('|') + '|' + m.data; }; e.source.postMessage('down', '*'); }
+});
+</script></body></html>"#;
+    const INNER: &str = r#"<!doctype html><html><body><script>
+const c = new MessageChannel();
+addEventListener('message', (e) => c.port1.postMessage([e.data, e.source === top, e.origin === location.origin, top !== parent, parent.parent === top, top.length, top[0] === parent].join(' ')));
+top.postMessage({ n: 0 }, 'https://other.example');
+top.postMessage({ n: 1 }, '*', [c.port2]);
+</script></body></html>"#;
+    let between = r#"<!doctype html><html><body><iframe src="inner.html" style="width:100px;height:50px"></iframe></body></html>"#;
+    let dir = site("frame-far", &[("index.html", TOP), ("between.html", between), ("inner.html", INNER)]);
+    let host = LfhHost::new();
+    let view = open(&dir, "index.html", Some(&bridge), "");
+    let want = "1 true true true true|down true true true true 1 true";
+    assert_eq!(until_title(view, &host, want, 600), want);
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+}

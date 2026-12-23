@@ -536,6 +536,20 @@ impl LiveScripts {
         }
     }
 
+    /// `Scripts::asked_to_go`, once they started.
+    pub fn asked_to_go(&mut self, view: &mut View, own: bool) {
+        if let (Some(w), Some(s)) = (self.world.as_deref_mut(), self.scripts.as_mut()) {
+            s.asked_to_go(w, view, own);
+        }
+    }
+
+    /// `Scripts::page_left`, once they started.
+    pub fn page_left(&mut self, view: &mut View, until: Instant) {
+        if let (Some(w), Some(s)) = (self.world.as_deref_mut(), self.scripts.as_mut()) {
+            s.page_left(w, view, until);
+        }
+    }
+
     /// The window changed otherwise than in size (its screen, an app's buttons): its scripts told.
     pub fn window_changed(&mut self, view: &mut View) {
         if let (Some(w), Some(s)) = (self.world.as_deref_mut(), self.scripts.as_mut()) {

@@ -1988,6 +1988,17 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 let op = cmd.get("op").and_then(lilyframe_host::json::Json::str).unwrap_or("");
                 let num = |k: &str| cmd.get(k).and_then(lilyframe_host::json::Json::num);
                 match op {
+                    "beforeunload" => {
+                        if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                            s.asked_to_go(w, &mut view, cmd.get("frames").and_then(lilyframe_host::json::Json::boolean) != Some(true));
+                        }
+                    }
+                    "leave" => {
+                        if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                            s.page_left(w, &mut view, Instant::now() + lilyframe_host::electron::LAST_EVENTS);
+                        }
+                        lilyframe_host::electron::send_event("{\"ev\":\"left\"}");
+                    }
                     "destroy" => {
                         // SAFETY: this thread's window.
                         unsafe { win::DestroyWindow(hwnd) };

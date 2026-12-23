@@ -1509,11 +1509,11 @@
   const requestState = new WeakMap();
   class Request {
     constructor(input, init = {}) {
-      let url, method = 'GET', headers, body = null, signal = null, credentials = 'same-origin', mode = 'cors', cache = 'default', redirect = 'follow';
+      let url, method = 'GET', headers, body = null, signal = null, credentials = 'same-origin', mode = 'cors', cache = 'default', redirect = 'follow', keepalive = false;
       let inputStream;
       if (input instanceof Request) {
         const s = requestState.get(input);
-        ({ url, method, credentials, mode, cache, redirect } = s);
+        ({ url, method, credentials, mode, cache, redirect, keepalive } = s);
         headers = new Headers(s.headers);
         body = bodies.get(input).bytes;
         inputStream = bodies.get(input).stream;
@@ -1532,13 +1532,16 @@
       if (init.mode !== undefined) mode = init.mode;
       if (init.cache !== undefined) cache = init.cache;
       if (init.redirect !== undefined) redirect = init.redirect;
+      if (init.keepalive !== undefined) keepalive = !!init.keepalive;
       let b = { bytes: body, stream: inputStream, type: null };
       if (init.body !== undefined && init.body !== null) {
         if (method === 'GET' || method === 'HEAD') throw new TypeError('A GET or HEAD request cannot have a body.');
+        // (It outlives its page: it cannot wait for what a script writes in it.)
+        if (keepalive && readableRecordOf(init.body)) throw new TypeError("Failed to construct 'Request': a keepalive request cannot have a ReadableStream body.");
         b = extractBody(init.body);
         if (b.type && !headers.has('content-type')) headers.set('content-type', b.type);
       }
-      requestState.set(this, { url, method, headers, signal: signal || new AbortController().signal, credentials, mode, cache, redirect });
+      requestState.set(this, { url, method, headers, signal: signal || new AbortController().signal, credentials, mode, cache, redirect, keepalive });
       bodies.set(this, { bytes: b.bytes, used: false, stream: b.stream });
     }
     get url() { return requestState.get(this).url; }
@@ -1549,6 +1552,7 @@
     get mode() { return requestState.get(this).mode; }
     get cache() { return requestState.get(this).cache; }
     get redirect() { return requestState.get(this).redirect; }
+    get keepalive() { return requestState.get(this).keepalive; }
     get referrer() { return 'about:client'; }
     get destination() { return ''; }
     clone() {
@@ -1691,6 +1695,16 @@
       }
     }
   }
+  // What a page asks and does not wait for (`keepalive`, a beacon) outlives it: asked as it goes, it is sent all the same,
+  // in its name (unbound-electron's windows.cjs). 64 KiB of bodies under way for each document (Fetch §4.5; in Chromium
+  // 152 a page and its iframe had 64 KiB each, measured). What gives a request's room back; null when there is none.
+  const KEPT_ALIVE = 65536;
+  let keptAlive = 0;
+  function keepAliveRoom(size) {
+    if (keptAlive + size > KEPT_ALIVE) return null;
+    keptAlive += size;
+    return () => { keptAlive -= size; size = 0; };
+  }
   function fetch(input, init) {
     let request;
     try { request = new Request(input, init); } catch (e) { return Promise.reject(e); }
@@ -1702,6 +1716,14 @@
       const requestBody = bodies.get(request);
       const bytesReady = requestBody.stream !== undefined ? readAllBytes(requestBody.stream) : Promise.resolve(requestBody.bytes);
       bytesReady.then((bytes) => {
+        // (One that outlives its page has its room among those of its document, or fails.)
+        if (!done && s.keepalive) {
+          const over = keepAliveRoom(bytes ? bytes.length : 0);
+          if (!over) { done = true; reject(new TypeError('Failed to fetch')); return; }
+          const then = (settled) => (v) => { over(); settled(v); };
+          resolve = then(resolve);
+          reject = then(reject);
+        }
         // Another origin over the network, when the host granted it (076-net.js).
         if (!done && netRoute(s.url, s)) {
           done = true;
@@ -1717,7 +1739,7 @@
         }
         queueTask(() => fetchFromHost(bytes));
       }, (e) => { if (!done) { done = true; reject(e); } });
-      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }) };
+      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }), ...(s.keepalive ? { keepalive: true } : {}) };
       const fetchFromHost = (bytes) => {
         if (done) return;
         done = true;
@@ -1761,11 +1783,9 @@
     return s.text;
   }
   // navigator.sendBeacon (Beacon §3.1): a POST with the page's credentials whose answer nobody reads, sent before the
-  // call returns (a page being left may say one), true when it was. False beyond the 64 KiB its page may have under way
-  // (Fetch §4.5's limit of keepalive requests, Chromium's too), and when the host gives the page no network.
-  const BEACON_LIMIT = 65536;
+  // call returns (a page being left may say one), true when it was. False beyond the room of what outlives its document,
+  // and when the host gives the page no network.
   const SAFE_BEACON = /^(?:application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(?:;|$)/i;
-  let beaconBytes = 0;
   function sendBeacon(url, data = null) {
     const refuse = (why) => new TypeError(`Failed to execute 'sendBeacon' on 'Navigator': ${why}`);
     if (!arguments.length) throw refuse('1 argument required, but only 0 present.');
@@ -1775,15 +1795,14 @@
     if (readableRecordOf(data)) throw refuse('sendBeacon cannot have a ReadableStream body.');
     const { bytes, type } = extractBody(data);
     const size = bytes === null ? 0 : bytes.length;
-    if (beaconBytes + size > BEACON_LIMIT) return false;
+    const done = keepAliveRoom(size);
+    if (!done) return false;
     // (Another origin is asked first (a preflight) only for a body no form could send.)
-    const request = new Request(target, { method: 'POST', credentials: 'include', mode: type && !SAFE_BEACON.test(type) ? 'cors' : 'no-cors' });
+    const request = new Request(target, { method: 'POST', credentials: 'include', keepalive: true, mode: type && !SAFE_BEACON.test(type) ? 'cors' : 'no-cors' });
     const s = requestState.get(request);
     if (type) s.headers.set('content-type', type);
-    beaconBytes += size;
-    const done = () => { beaconBytes -= size; };
     if (netRoute(target, s)) { netFetch(s, bytes).then((r) => { done(); if (r.body) r.body.cancel(); }).catch(done); return true; }
-    if (hostRequestLater(hostRequest(target, 'POST', s.headers, bytes, { credentials: s.credentials, mode: s.mode }), done)) return true;
+    if (hostRequestLater(hostRequest(target, 'POST', s.headers, bytes, { credentials: s.credentials, mode: s.mode, keepalive: true, unread: true }), done)) return true;
     done();
     return false;
   }
@@ -2212,7 +2231,48 @@
   function setURL(url) { mainState().url = url; }
   const sessionHistory = [{ url: 'about:blank', state: null }];
   let historyIndex = 0;
+  // ---- A page that is left. ----
+  // Its last events: `beforeunload` as it is asked to go, `pagehide`, `visibilitychange` when it was seen and `unload` once
+  // it goes, each document's before those of its iframes, in Chromium's order (measured, chrome-headless-shell
+  // 152.0.7977.30; HTML's own has the innermost first). None of them was fired before: a page that says on its way out what
+  // its user did, or keeps what they wrote, did neither.
+  const LAST_EVENTS = { __proto__: null, beforeunload: true, pagehide: true, visibilitychange: true, unload: true };
+  // (The host is told of the first listener of one, in this realm or an iframe's: it ends a page without any at once.)
+  let hearsLeaving = false;
+  listenersChanged = (target, type) => {
+    if (hearsLeaving || LAST_EVENTS[type] !== true || (target !== G && target !== documentObject)) return;
+    hearsLeaving = true;
+    hostCall('page.last-events', '');
+  };
+  let beingAsked = false, gone = false;
+  // (What a listener answers is not obeyed: nothing can show the user the question yet, and a page that was obeyed
+  // without it would hold them.)
+  function askedToGo() {
+    if (beingAsked || gone) return;
+    beingAsked = true;
+    try {
+      if (hearsLeaving) fireEvent(G, new BeforeUnloadEvent('beforeunload', { cancelable: true }), true);
+      childRealms.each((r) => { if (r.__lily_leave) r.__lily_leave('asked'); });
+    } finally { beingAsked = false; }
+  }
+  // Once: the document is gone after them. The promises they settle run on, each event's before the next; no timer, frame
+  // or message does, the host gives this world no other turn.
+  function lastEvents() {
+    if (gone) return;
+    gone = true;
+    if (hearsLeaving) {
+      runTask(() => fireEvent(G, new PageTransitionEvent('pagehide', { persisted: false, bubbles: true, cancelable: true }), true));
+      if (!pageHidden) {
+        pageHidden = true;
+        runTask(() => fireEvent(documentObject, new Event('visibilitychange', { bubbles: true })));
+      }
+      runTask(() => fireEvent(G, new Event('unload'), true));
+    }
+    childRealms.each((r) => { if (r.__lily_leave) r.__lily_leave(''); });
+  }
   function navigate(url, replace) {
+    // (A document that goes goes nowhere else.)
+    if (gone) return;
     const target = new URL(String(url), documentBaseURL(N.main()));
     const current = new URL(currentURL());
     if (target.href.split('#')[0] === current.href.split('#')[0] && target.hash !== '') {
@@ -2238,6 +2298,8 @@
       hostCall('console', ['warn', `Navigation to ${target.href.split(/[?#]/)[0]} blocked: it needs the user's gesture (or the host's 'open-external' capability).`]);
       return;
     }
+    // (An address of the web opened from an app's own page is another program's to show: this page stays.)
+    if (!/^mailto:/i.test(target.href) && (!/^https?:/i.test(target.href) || /^https?:/i.test(currentURL()))) askedToGo();
     try { hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}'); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
   }
   followHyperlink = (id) => {
@@ -2325,7 +2387,7 @@
     }
     assign(url) { navigate(url, false); }
     replace(url) { navigate(url, true); }
-    reload() { hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}'); }
+    reload() { if (gone) return; askedToGo(); hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}'); }
     toString() { return currentURL(); }
     valueOf() { return this; }
   }

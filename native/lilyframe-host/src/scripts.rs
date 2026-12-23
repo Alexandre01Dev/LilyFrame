@@ -206,6 +206,8 @@ struct HostData {
     sources: HashMap<String, String>,
     /// The page's document is still read: it waits for its scripts' files (`page.reads`).
     reads: bool,
+    /// It listens to one of the events a page that is left gets (`page.last-events`).
+    hears_leaving: bool,
     /// The site's folder (a page compiled in the process): a module the scripts import is read from it.
     site_root: Option<String>,
     /// The page's own folder in it.
@@ -910,10 +912,12 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(format!("{{{}}}", fields.join(",")))
         }
         "script.load" => {
-            // (`own`: an iframe's document or a worker's own script, which its asker reads: of the page's origin where it was
+            // (`own`: a worker's own script, which its asker reads: of the page's origin where it was
             // asked and where it ended, by this side's word. A page whose own address was sent on to another site, or that
             // replaced a getter of URL, read that site's page in its iframe.)
-            let own = arg.strip_prefix(OWN_ONLY);
+            // (`document`: an iframe's, `own` too, which the pages around it may not be let show (`electron::document_file`).)
+            let document = arg.strip_prefix(DOCUMENT);
+            let own = document.or_else(|| arg.strip_prefix(OWN_ONLY));
             // (`module`: its page reads what it exports, so it is asked of the main process as one (`file_asked`), which gives
             // another origin's as CORS lets it only: a page's import() of a site's private script gave it what the script
             // had for the site's user.)
@@ -936,6 +940,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 }
                 let file = match module {
                     Some(_) => crate::electron::scheme_file(&file_asked(src, module)?)?,
+                    None if document.is_some() => crate::electron::document_file(&address)?,
                     None => lilyframe_compiler::site::scheme_file(&address)?,
                 };
                 if own.is_some() && !kept_at_its_origin(&address, &file) {
@@ -959,6 +964,43 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 return Some(marker);
             }
             std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(decode_script)
+        }
+        // An iframe's document of the page's own origin, for the page's scripts, which reach it (`View::frame_document`: the
+        // one its frame shows, asked for once): `{e: its element, url: its address, src: as written, name, policy: its
+        // referrerpolicy, metas: the page's <meta name=referrer>s}`. "1" then its text; "0" for one that is not theirs to
+        // reach (refused, sent on to another site); nothing for one to be asked for as any other file: no page from the web,
+        // or an iframe loaded again (`script.load`).
+        "frame.document" => {
+            if !page || !crate::electron::network_page() {
+                return None;
+            }
+            let asked = json::parse(arg)?;
+            let text = |key: &str| asked.get(key).and_then(Json::str);
+            let address = crate::electron::network_address(text("url")?)?;
+            let origin = asking_origin(view).to_owned();
+            if crate::frames::origin_of(&address) != origin {
+                return Some("0".into());
+            }
+            let node = asked.get("e").and_then(Json::int).and_then(|id| data.element_node.get(&(id as i32)).copied());
+            use lilyframe_compiler::node::{meta_referrer_policy, referrer_policy};
+            let policy = match referrer_policy(text("policy").unwrap_or("")) {
+                0 => asked.get("metas").into_iter().flat_map(Json::array).filter_map(Json::str).map(meta_referrer_policy).rfind(|&p| p != 0).unwrap_or(0),
+                own => own,
+            };
+            let loaded = view.frame_document(node, &address, text("src")?.trim(), text("name").unwrap_or(""), policy)?;
+            let file = loaded.ok().filter(|l| crate::frames::origin_of(&l.frame.url) == origin).map(|l| l.file);
+            Some(match file.and_then(|file| lilyframe_compiler::held::read(&file).ok()) {
+                Some(bytes) => format!("1{}", decode_script(bytes)),
+                None => "0".into(),
+            })
+        }
+        // Whether a script that ran is another origin's, asked without CORS ("1"), by its name: what it throws is not the
+        // page's to know (HTML's muted errors).
+        "script.foreign" => {
+            let address = crate::electron::network_address(arg)?;
+            let own = crate::frames::origin_of(&address) == view.origin
+                && lilyframe_compiler::site::scheme_file(&address).is_none_or(|file| kept_at_its_origin(&address, &file));
+            Some(if own { "0" } else { "1" }.into())
         }
         "script.ahead" => {
             // Scripts the page will load soon (`["/assets/a.js", ...]`, each named as `script.load` is asked: a module's
@@ -1123,6 +1165,50 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         "window.at" => {
             let (x, y) = crate::session::screen_origin();
             Some(format!("{x} {y}"))
+        }
+        // A message for a page further away (`top.postMessage` in an iframe's iframe, and the answer to it): how many pages
+        // out, then the serials of the iframes in, with commas; the target origin; the message. Each page on the way hands
+        // it on (`frames::Far`); the target origin is looked at here for a page around this one, by this side's word of its
+        // origin, and again where it arrives.
+        "frame.far" => {
+            if !page {
+                return None;
+            }
+            let mut lines = arg.splitn(4, '\n');
+            let (up, down, target, message) = (lines.next()?.parse::<usize>().ok()?, lines.next()?, lines.next()?, lines.next()?);
+            let down: Vec<u64> = down.split(',').filter(|s| !s.is_empty()).map(str::parse).collect::<Result<_, _>>().ok()?;
+            if up == 0 && down.is_empty() || up > view.ancestors.len() || down.len() > 64 {
+                return Some("0".into());
+            }
+            let origin = view.origin.clone();
+            if down.is_empty() && !crate::frames::target_matches(target, &origin, &view.ancestors[up - 1]) {
+                return Some("0".into());
+            }
+            let text = message.to_owned();
+            let sent = view.far_post(crate::frames::Far { up, down, back: (0, Vec::new()), target: target.to_owned(), origin, text });
+            Some(if sent { "1" } else { "0" }.into())
+        }
+        // The iframes of a page further out (`top.length`, `top[0]`, `top.frames[name]`), two pages out or more, and a name
+        // or a place: the iframe's serial, then 'in' for the one this page is in (the next page out), 'same' (an origin that
+        // is this page's) or 'other'; nothing when there is none; how many there are for no name.
+        "frame.out" => {
+            if !page {
+                return None;
+            }
+            let (up, key) = arg.split_once('\n')?;
+            let (within, list) = view.outer.get(up.parse::<usize>().ok()?.checked_sub(2)?)?;
+            let list = list.borrow();
+            if key.is_empty() {
+                return Some(list.len().to_string());
+            }
+            let found = match key.parse::<usize>().ok().filter(|i| i.to_string() == key) {
+                Some(i) => list.get(i),
+                None => list.iter().find(|s| s.name == key),
+            };
+            Some(found.map_or_else(String::new, |s| {
+                let same = !s.origin.is_empty() && s.origin != "null" && s.origin == view.origin;
+                format!("{}\n{}", s.serial, if s.serial == *within { "in" } else if same { "same" } else { "other" })
+            }))
         }
         // Another iframe of the page around this one (`parent.frames[name]`, `parent[1]`), by its name or its place there:
         // its serial, then 'self', 'same' (an origin that is this page's) or 'other', then the address of one that is
@@ -1406,6 +1492,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 Some(p) => Some(crate::files::fetch_path(&p)),
                 None => Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()),
             }
+        }
+        "page.last-events" => {
+            // It listens to one of the events a page that is left gets: the main process, told once, gives it the time for
+            // them (`Scripts::page_left`).
+            if !std::mem::replace(&mut data.hears_leaving, true) {
+                crate::electron::send_event("{\"ev\":\"last-events\"}");
+            }
+            None
         }
         "fetch.later" => {
             // A request a page from the web makes of the web (`fetch`, an asynchronous `XMLHttpRequest`, an image of
@@ -1705,8 +1799,9 @@ fn answered_well(answer: &str) -> bool {
     answer.get("failed").and_then(Json::boolean) != Some(true) && (status == 0.0 || (200.0..300.0).contains(&status))
 }
 
-/// The mark of a `script.load` whose text its asker reads (an iframe's document, a worker's own script), before its name.
+/// The marks of a `script.load` whose text its asker reads, before its name: a worker's own script, an iframe's document.
 const OWN_ONLY: &str = "own\n";
+const DOCUMENT: &str = "document\n";
 
 /// Whether the main process's answer to a request is opaque: another origin's, asked without CORS (Fetch §3.2.6).
 fn is_opaque(answer: &str) -> bool {
@@ -1855,6 +1950,8 @@ pub struct Scripts {
     records: u64,
     /// The page's selection as the bridge last gave it, or as the user made it (`tell_selection`).
     selection: Option<crate::editing::DomSelection>,
+    /// The page was left (`page_left`): its scripts run no more.
+    left: bool,
 }
 
 /// A page's Node programs end with it (its view destroyed, the page replaced): a back-end is its page's, as a renderer's
@@ -2027,6 +2124,7 @@ impl Scripts {
                 browser: None,
                 sources: dom.sources.clone(),
                 reads: false,
+                hears_leaving: false,
                 site_root: live.as_ref().map(|l| l.root().to_owned()),
                 #[cfg(feature = "webgl")]
                 page_directory: live.as_ref().map(|l| l.directory().to_owned()),
@@ -2077,6 +2175,7 @@ impl Scripts {
             records: 0,
             less_motion: lilyframe_compiler::motion_preference::reduced_motion(),
             selection: None,
+            left: false,
         };
         // E1 (audit 2026-11-25): the content's bytecode only when the host trusts it; else its sources are compiled.
         if trusted_bytecode {
@@ -2197,6 +2296,11 @@ impl Scripts {
     }
 
     fn call(&mut self, world: &mut dyn JsWorld, view: &mut View, name: &str, arg: &str) -> String {
+        // (A page that was left runs nothing more: its timers, its input, what came for it.)
+        let leaving = name == "__lily_leave";
+        if self.left && !leaving {
+            return String::new();
+        }
         if name != "__lily_selection" {
             self.tell_selection(world, view);
         }
@@ -2221,6 +2325,7 @@ impl Scripts {
         // What the call asked for next (an event's handler requesting an animation frame, a timer): the host wakes for
         // it, not at the time the last pump gave (a click's frame waited for the next timer, seconds later).
         if name != "__lily_pump"
+            && !self.left
             && let Ok(next) = world.call("__lily_next", "")
         {
             let due = due_time(&next, self.clock(view));
@@ -2240,8 +2345,10 @@ impl Scripts {
         }
         // (An iframe from the web's changes ask for their files as its frame's too, as its scripts' requests do: a
         // background its script sets is the frame's request, its initiator, Referer and cookies the frame's.)
+        // (Nobody sees what a page changes of itself as it goes.)
         if let Ok(changes) = changes
             && !changes.is_empty()
+            && !self.left
         {
             if let Some(dir) = std::env::var_os("FROG_DUMP_RECORDS") {
                 let text = match &changes {
@@ -2348,6 +2455,13 @@ impl Scripts {
             if let Some(id) = id {
                 self.call(world, view, "__lily_frame_message", &format!("{id}\n{message}"));
             }
+        }
+        // What further pages posted to it (`frames::Far`): the way to who sent each, the iframe element it begins in, the
+        // origin, the message.
+        for (node, far) in view.take_far_messages() {
+            let id = node.and_then(|n| self.data.borrow().node_element.get(&n).copied()).map(|id| id.to_string()).unwrap_or_default();
+            let down: Vec<String> = far.back.1.iter().map(u64::to_string).collect();
+            self.call(world, view, "__lily_far_message", &format!("{}\n{}\n{id}\n{}\n{}", far.back.0, down.join(","), crate::frames::serialized(&far.origin), far.text));
         }
         self.report_frame_step(world, view);
         self.report_scroll(world, view);
@@ -2797,6 +2911,36 @@ impl Scripts {
     pub fn visibility_changed(&mut self, world: &mut dyn JsWorld, view: &mut View, hidden: bool) {
         self.call(world, view, "__lily_visibility", if hidden { "hidden" } else { "visible" });
         self.next_due = None;
+    }
+
+    /// Whether the page, or one of its iframes that runs in a world of its own, listens to an event a page that is left
+    /// gets: one that does not is ended at once.
+    pub fn hears_leaving(&self, view: &View) -> bool {
+        self.data.borrow().hears_leaving || view.iframes_hear_leaving()
+    }
+
+    /// The page is asked to go: its `beforeunload` and its iframes' (`own` false: its own heard it already, from its script
+    /// that goes elsewhere).
+    pub fn asked_to_go(&mut self, world: &mut dyn JsWorld, view: &mut View, own: bool) {
+        if own && self.data.borrow().hears_leaving {
+            self.call(world, view, "__lily_leave", "asked");
+        }
+        view.iframes_asked_to_go();
+    }
+
+    /// The page is left: its last events (`pagehide`, `visibilitychange`, `unload`), once, then its iframes'. All of them
+    /// have until `until`: a script still running then is stopped, and nothing of the page runs after them.
+    pub fn page_left(&mut self, world: &mut dyn JsWorld, view: &mut View, until: Instant) {
+        if std::mem::replace(&mut self.left, true) {
+            return;
+        }
+        self.next_due = None;
+        let left = until.saturating_duration_since(Instant::now()).as_millis();
+        if self.data.borrow().hears_leaving && left > 0 {
+            world.set_budget(left as u32);
+            self.call(world, view, "__lily_leave", "");
+        }
+        view.iframes_left(until);
     }
 
     /// The system's theme changed: the page compiled for it from now on, and its scripts told (`matchMedia`'s change

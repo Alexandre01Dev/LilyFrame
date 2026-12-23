@@ -293,8 +293,9 @@ pub struct LoadedFrame {
 /// `frame-created`, `did-start-navigation`, `did-frame-navigate`). The frame it is in is `in_frame`'s (the page's main
 /// frame outside it). `opaque`: its origin is opaque (a `sandbox` without `allow-same-origin`, frames.rs's `opaque`),
 /// which the main process keeps for the frame: no cookie of its address read or set by its script, and its requests
-/// made from the origin `null`, as Chromium makes a sandboxed frame's. Err with why it shows nothing (the network's
-/// error, or no main process).
+/// made from the origin `null`, as Chromium makes a sandboxed frame's. The page that has the iframe may itself be of an opaque
+/// origin the main process has no frame for (`apart`), which counts among the pages around it (X-Frame-Options,
+/// frame-ancestors). Err with why it shows nothing (the network's error, a refusal, or no main process).
 ///
 /// It is asked for, and comes later (`ComingFrame::take`), the page around it shown and running meanwhile, as Chromium's
 /// is: waited for, an advertisement's server kept the whole of Le Monde's front page from the screen for 230 ms.
@@ -332,14 +333,25 @@ impl ComingFrame {
         let answer = match state.replies.remove(&self.id) {
             Some(answer) => {
                 drop(state);
-                file_of(&self.link, "file", &answer);
-                loaded_frame(&answer)
+                self.read(&answer)
             }
             None if state.closed => Err("the main process did not answer".into()),
             None => return None,
         };
         self.taken = true;
         Some(answer)
+    }
+
+    /// Its answer, waited for, as `request` waits for its own.
+    pub fn wait(mut self) -> Result<LoadedFrame, String> {
+        let Some(answer) = wait_reply(&self.link, self.id) else { return Err("the main process did not answer".into()) };
+        self.taken = true;
+        self.read(&answer)
+    }
+
+    fn read(&self, answer: &str) -> Result<LoadedFrame, String> {
+        file_of(&self.link, "file", answer);
+        loaded_frame(answer)
     }
 }
 
@@ -731,7 +743,7 @@ pub fn network_page() -> bool {
     link().is_some_and(|l| l.init.network)
 }
 
-/// Before the address of a file asked as a module (`scheme_file`, and what is asked ahead): the main process asks it as
+/// Before the address of a file asked as a module, or as a script with a `crossorigin` attribute (`scheme_file`, and what is asked ahead): the main process asks it as
 /// Chromium does, another origin's CORS's to let through, without its cookies; with them after `MODULE_COOKIES`, for a
 /// script whose element says crossorigin="use-credentials".
 pub const MODULE: &str = "module\n";
@@ -841,7 +853,7 @@ pub fn own_scheme(url: &str) -> bool {
 /// file may be anywhere it allows. Each address asked once (a module graph names thousands); None for a web scheme, a
 /// file the handler does not give, and when the main process does not answer.
 pub fn scheme_file(url: &str) -> Option<String> {
-    if !answers(url) {
+    if !answers(module_of(url).1) {
         return None;
     }
     // (Its query and fragment are the handler's to read; the cache keeps the address as asked. Each page's own: a
@@ -915,6 +927,18 @@ fn protocol_request(url: &str) -> String {
         Some(_) => ",\"module\":\"same-origin\"",
     };
     format!("{{\"t\":\"protocol\",\"url\":{}{}{module}}}", crate::json::quote(url), frame_member())
+}
+
+/// The file of an iframe's document at `url`, of the page's own origin (`script.load`'s `document`). Asked each time, its
+/// answer kept under no address: the main process judges what the document says of the pages around it (X-Frame-Options,
+/// frame-ancestors) for the frame that asks, and the same address may be refused in another. None for one refused, and as
+/// `scheme_file`.
+pub fn document_file(url: &str) -> Option<String> {
+    if !answers(url) {
+        return None;
+    }
+    let answer = request(&format!("{{\"t\":\"protocol\",\"url\":{},\"document\":true{}}}", crate::json::quote(url), frame_member()))?;
+    file_for(&*link()?, url, &answer)
 }
 
 /// What a page may leave on the disk as the main process says it, INIT's or an iframe's answer's `disk`: `{root, folder,
@@ -1016,7 +1040,7 @@ const AHEAD_MOST: usize = 2048;
 /// same thread) frozen meanwhile. Nothing for an address known or under way already, one the main process does not
 /// answer, and past `AHEAD_MOST` under way.
 pub fn scheme_file_ahead(url: &str) {
-    if !answers(url) {
+    if !answers(module_of(url).1) {
         return;
     }
     // (A page of an application's own scheme asks for a module by its address alone.)
@@ -1354,6 +1378,11 @@ fn send_on(link: &Link, kind: u8, body: &[u8]) -> bool {
 pub fn send_from_page(json: &str) -> bool {
     send(FROM_PAGE, json.as_bytes())
 }
+
+/// How long the scripts of a page that is left have for its last events, all its documents together. (A page and two iframes
+/// took 1 to 7 ms, and more than 100 on a machine at a load of 110, where the last iframes then had none. The main process
+/// gives a second, LAST_EVENTS in unbound-electron's windows.cjs: the time to come to them is in it.)
+pub const LAST_EVENTS: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Something that happened to the window, for the main process (`{"ev":"close"}`, `{"ev":"resize",…}`).
 pub fn send_event(json: &str) -> bool {

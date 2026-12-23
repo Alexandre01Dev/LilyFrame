@@ -171,6 +171,60 @@ compares the two pictures (`ssim`, a likeness from 0 to 1) and the place of each
 - stackoverflow.com, npmjs.com, bbc.com, reddit.com and chatgpt.com asked for a human check, or refused: not measured.
   The tests never try to pass such a check.
 
+## What a page does, beside Chromium 152
+
+Pages of our own, gone through by Chromium 152 (chrome-headless-shell 152.0.7977.30, a new profile each time) and by the
+engine, with a server on this machine that writes down what it is asked. They are the fixtures of the tests named, in
+`native/unbound-electron/test`, which hold what Chromium did.
+
+### The last events of a page
+
+`last-events.test.cjs`, three runs of Chromium, the same each time:
+
+- `beforeunload` comes when the page is asked to go, inside the click for a link; then `pagehide` (`persisted` false, the
+  page still visible), `visibilitychange` (hidden) and `unload`.
+- **The outermost document first**: the three of the window's page, then those of its first iframe, of the iframe in
+  that one, of its second iframe. The HTML standard's text says the innermost first. Chromium is followed.
+- The promises settled in one run before the next; no timer, frame or message does.
+- A handler that never ends is stopped, and the next page comes. (Here after 500 ms, the next page being loaded
+  meanwhile. Chromium's ran 11 s when the next page was of the same site, which waited 8 s for it, and its 20 s to the
+  end when it was of another, which came at once; two runs.) A `beforeunload` that asks to stay, without a gesture of
+  the user in the page, is not obeyed.
+
+Before (`51664ba5`), none of the four events came in either engine, whichever way the page was left.
+
+### What a page still says as it is left
+
+`last-words.test.cjs`, three runs of Chromium: a beacon (`navigator.sendBeacon`), a `fetch` with `keepalive` and a plain
+one, to the page's own site and to another, asked in the script that leaves and in each of the four events, for 8 ways
+of leaving (a link to its own site and to another, the address bar, a reload, the window closed, and a link from a page
+of each of three referrer policies). The server's side of it, in every run:
+
+- every beacon and every `keepalive` arrives; a plain one sometimes, in Chromium, and never here;
+- the origin, the referrer and the cookies are those of the page that is left: its whole address for its own site and
+  its origin for another, or what its policy says; its `Lax` and `Strict` cookies for its own site alone;
+- 64 KiB of bodies under way for each document, both kinds together, an iframe having its own 64 KiB;
+- a server that never answers is let go 30.0 s after the page went, an answer that never ends 0.3 s after (one run).
+
+Before (one run with each engine), nothing asked in one of the four events arrived. Of what the script that leaves asks,
+V8's page sent some for one of the six ways that have such a script and nothing for the others, QuickJS's some or all for
+the six.
+
+### Which iframes load
+
+`frames-below.test.cjs`: 17 places in a page 21,000 pixels tall seen through a window of 400 by 300. Each iframe's page has a
+script, a picture, an iframe and a lazy one; what counts is all the server was asked for.
+
+| Where the iframe is | Before | Now |
+|---|---|---|
+| in view; lazy, in view; lazy, far below | as Chromium | as Chromium |
+| just below the window's edge: of its own site, of another, `srcdoc`, added by a script, lazy (5 places) | nothing, ever | as Chromium |
+| below, far below, above, beside, not shown; far below of another site, `srcdoc`, added by a script (8 places) | itself, nothing of the iframes in it | as Chromium |
+| lazy, not shown | loaded | as Chromium: not loaded |
+| **The same as Chromium** | **3 of 17** | **17 of 17** |
+
+"Before" is one run with V8, "now" one with each engine.
+
 ## Equal to itself
 
 Several shortcuts are only allowed because a test shows that they change nothing:
