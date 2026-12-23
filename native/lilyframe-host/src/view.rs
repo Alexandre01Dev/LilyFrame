@@ -424,11 +424,20 @@ fn anchor_centered(center: f64, (start, end): (f64, f64), outer: f64, size: f64,
     }
 }
 
-/// The nodes by each anchor name they have, in tree order; and, once an absolute box asks, the last of each name in each
+/// The nodes by each anchor name they have, in tree order; and, once an absolute box asks, those of each name in each
 /// containing block (a list whose rows each hold an anchor by one name and a box anchored to it reads each row's at once).
 struct AnchorNames {
     all: HashMap<String, Vec<usize>>,
-    in_block: std::cell::OnceCell<HashMap<(usize, String), usize>>,
+    in_block: std::cell::OnceCell<HashMap<(usize, String), BlockAnchors>>,
+}
+
+/// The anchors by one name in one containing block, in tree order. In an inline box, those in its absolute boxes are apart
+/// (`held`), each after the box it is in: a box anchored there reads the last one laid out before it at once, however many
+/// boxes have the name.
+#[derive(Default)]
+struct BlockAnchors {
+    flow: Vec<usize>,
+    held: Vec<(usize, usize)>,
 }
 
 /// The anchors among `nodes` (`View::anchor_nodes`) by their names.
@@ -474,35 +483,46 @@ fn anchor_named(page: &Page, named: &AnchorNames, name: &str, n: usize) -> Optio
         return all.iter().rev().copied().find(|&a| !inside(page, a, n));
     };
     let in_block = named.in_block.get_or_init(|| {
-        let mut last = HashMap::new();
+        let mut blocks: HashMap<(usize, String), BlockAnchors> = HashMap::new();
         for (name, anchors) in &named.all {
             for &anchor in anchors {
                 let mut at = page.nodes[anchor].parent;
                 while let Some(p) = at {
                     if page.nodes[p].style.contains_absolute() {
-                        last.insert((p, name.clone()), anchor);
+                        let block = blocks.entry((p, name.clone())).or_default();
+                        // (In an inline box, whose absolute boxes the view places.)
+                        let inline = page.nodes[p].style.display() == crate::style::DISPLAY_INLINE;
+                        match inline.then(|| laid_out_by(page, anchor, p)).flatten() {
+                            Some(holder) => block.held.push((holder, anchor)),
+                            None => block.flow.push(anchor),
+                        }
                     }
                     at = page.nodes[p].parent;
                 }
             }
         }
-        last
+        blocks
     });
-    let last = *in_block.get(&(block, name.to_string()))?;
-    // (In an inline box, whose absolute boxes the view places: not in one laid out after `n`, as the core has it elsewhere.)
-    let inline = page.nodes[block].style.display() == crate::style::DISPLAY_INLINE;
-    let later = |a: usize| inline && a > n && laid_out_by(page, a, block).is_some_and(|holder| holder > n);
-    if !inside(page, last, n) && !later(last) {
-        return Some(last);
-    }
-    all.iter().rev().copied().find(|&a| !inside(page, a, n) && a != block && inside(page, a, block) && !later(a))
+    let anchors = in_block.get(&(block, name.to_string()))?;
+    // (Not in an absolute box laid out after `n`, as the core has it elsewhere, nor in `n`.)
+    let before = anchors.held.partition_point(|&(holder, _)| holder < n);
+    let held = before.checked_sub(1).map(|at| anchors.held[at].1);
+    anchors.flow.iter().rev().copied().find(|&a| !inside(page, a, n)).max(held)
 }
 
 /// The absolute box `anchor` is or is in that its containing block `block` lays out after what is in flow, if any.
 fn laid_out_by(page: &Page, anchor: usize, block: usize) -> Option<usize> {
+    #[cfg(test)]
+    HOLDERS_ASKED.with(|asked| asked.set(asked.get() + 1));
     std::iter::successors(Some(anchor), |&at| page.nodes[at].parent)
         .take_while(|&at| at != block)
         .find(|&at| page.nodes[at].style.position() == crate::style::POSITION_ABSOLUTE && absolute_block(page, at) == block)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times `laid_out_by` was asked.
+    static HOLDERS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many times a layout is given what the view reads from its anchors: a chain of as many boxes, each anchored to the
@@ -9109,6 +9129,31 @@ mod anchor_tests {
             // (The span's own top is the font's: from its padding edge.)
             assert_eq!([t.x, t.y - c.y, t.width, t.height], [x, y, width, height], "{style}");
         }
+    }
+
+    /// Each of many boxes anchored in one inline box to the one before it, all by one name, finds it at once: 40,000 took
+    /// over 45 s when each looked through those after it.
+    #[test]
+    fn boxes_that_share_a_name_in_an_inline_box_find_their_anchor_at_once() {
+        let count = 400;
+        let boxes = "<b class=t></b>".repeat(count);
+        let page = format!(
+            "<!doctype html><html><head><style>body {{ margin: 0 }} #c {{ position: relative }} i {{ display: inline-block; width: 50px; height: 20px }}\
+             b {{ position: absolute; anchor-name: --a; width: 3px; height: 3px; left: 1px }} .t {{ left: anchor(--a right) }}</style></head><body>\
+             <div style='font-size: 0'><span id=c><i></i><b></b><b class=t id=first></b>{boxes}</span></div></body></html>"
+        );
+        let dir = std::env::temp_dir().join(format!("lf-inline-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        super::HOLDERS_ASKED.with(|asked| asked.set(0));
+        let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
+        std::fs::remove_dir_all(&dir).ok();
+        view.lay_out_as_shown(800.0, 600.0).unwrap();
+        let first = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("first")).unwrap();
+        assert_eq!(view.doc.read_box(first).unwrap().0.x, 4.0);
+        let asked = super::HOLDERS_ASKED.with(|asked| asked.get());
+        // (Once for each anchor in each round of each of a few layouts.)
+        assert!(asked > 0 && asked < count * 40, "{asked}");
     }
 
     /// An anchored box in a grid area is moved back inside the whole padding box of its grid, not its area (Chromium 152,
