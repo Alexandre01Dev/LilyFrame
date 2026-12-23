@@ -331,6 +331,8 @@ pub struct RareComputed {
     pub app_region: u8,
     /// `scroll-marker-group` (not inherited): 0 none, else `scroll_parts::GROUP_BEFORE` or `GROUP_AFTER`.
     pub scroll_marker_group: u8,
+    /// `field-sizing: content` (not inherited): a control as large as what it shows (`compiler::build`, `size_field`).
+    pub field_sizing: bool,
     /// Transforms, animations and transitions (none for most elements).
     pub motion: Option<Box<ComputedMotion>>,
     pub scrollbar: Option<CompiledScrollbar>,
@@ -663,6 +665,7 @@ impl RareComputed {
             decoration_style: None,
             app_region: 0,
             scroll_marker_group: 0,
+            field_sizing: false,
             motion: None,
             scrollbar: None,
             paint_contained: false,

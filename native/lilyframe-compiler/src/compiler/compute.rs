@@ -149,7 +149,12 @@ impl Compilation {
             };
             // The native control is one line of its font high, whatever its caption.
             let line = (c.appearance != "none").then(|| crate::site::caption_height(&face, c.font_size).unwrap_or_else(|| self.list_line_height(c)));
+            // (`field-sizing: content`: as wide as the option it shows, its caption's text.)
+            let contained = s.contain;
             super::build::intrinsic_size(s, widest.ceil(), line);
+            if c.field_sizing && !contained.has(UiContain::InlineSize) && !super::build::is_turned(s) {
+                s.contain = UiContain(s.contain.0 & !UiContain::InlineSize.0);
+            }
             return None;
         }
         let input = super::build::input_type(&self.dom, element);

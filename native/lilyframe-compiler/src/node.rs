@@ -705,14 +705,22 @@ impl Field {
     /// right-to-left text in visual order); a value is left as typed, the caret counts its characters.
     pub fn shown(&self) -> String {
         if self.value.is_empty() {
+            if self.kind == FieldKind::TextArea && self.placeholder.is_empty() {
+                return LAST_LINE.into();
+            }
             crate::arabic::shape(&self.placeholder).into_owned()
         } else if self.kind == FieldKind::Password {
             "•".repeat(self.value.encode_utf16().count())
         } else {
-            self.value.clone()
+            let last = if self.kind == FieldKind::TextArea && self.value.ends_with('\n') { LAST_LINE } else { "" };
+            self.value.clone() + last
         }
     }
 }
+
+/// What holds the line after a text area's last newline, after which a text of the page has none (Chromium's editor has a
+/// `<br>` there), and the only line of an empty one.
+pub const LAST_LINE: &str = "\u{200B}";
 
 fn clean(kind: FieldKind, text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");

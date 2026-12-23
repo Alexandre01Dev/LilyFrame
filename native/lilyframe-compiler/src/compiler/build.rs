@@ -797,10 +797,12 @@ impl Compilation {
             // (Size containment: as if it had no option.)
             let contained = self.tree[node].style.contain;
             let row = if height > 0.0 && !contained.has(UiContain::BlockSize) { height } else { self.list_line_height(&text) + 1.0 };
+            // (`field-sizing: content`: as high as its options.)
+            let fits = c.field_sizing && !self.tree[node].children.is_empty();
             let rows = list_box_rows(&self.dom, element) as f64;
             let style = &mut self.tree[node].style;
             let gutter = if lot48::overflow_axes(style.overflow).1 == UiOverflow::Scroll { style.scrollbar_width } else { 0.0 };
-            intrinsic_size(style, if contained.has(UiContain::InlineSize) { 0.0 } else { width } + gutter, Some(rows * row));
+            intrinsic_size(style, if contained.has(UiContain::InlineSize) { 0.0 } else { width } + gutter, (!fits).then_some(rows * row));
             return Err(Opened::Done(node));
         }
         // A drop-down list: its chosen option's text on one line; its options are elements without a box.
@@ -1774,6 +1776,11 @@ impl Compilation {
     /// An editable field's size where the page leaves it auto: its `cols` and `rows` (a text area) or its `size` (a field)
     /// in characters of its font.
     fn size_field(&self, e: &crate::html::Element, s: &mut UiStyle, c: &Computed, area: bool) {
+        // (Its text sizes it, whatever its `cols`, its `rows` or its `size`: CSS UI 4, `field-sizing`.)
+        if c.field_sizing {
+            s.contain |= UiContain::Compressible;
+            return;
+        }
         let number = |name: &str, fallback: i32| e.attr(name).and_then(parse_int).filter(|&n| n > 0).unwrap_or(fallback);
         let font_size = c.font_size;
         // A number field of a known range is as wide as its longest number, its two buttons beside it.

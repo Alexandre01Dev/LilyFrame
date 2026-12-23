@@ -25,6 +25,7 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
         "font-synthesis-style" => vec!["auto", "none", "oblique-only"],
         "image-orientation" => vec!["none", "from-image"],
         "baseline-source" => vec!["auto", "first", "last"],
+        "field-sizing" => vec!["fixed", "content"],
         "backface-visibility" => vec!["visible", "hidden"],
         "transform-box" => vec!["content-box", "border-box", "fill-box", "stroke-box", "view-box"],
         "ruby-align" => vec!["start", "center", "space-between", "space-around"],

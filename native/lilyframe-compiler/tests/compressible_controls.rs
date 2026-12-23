@@ -224,6 +224,27 @@ fn a_control_that_is_a_block_is_as_wide_as_its_own_size() {
 }
 
 #[test]
+fn a_control_sized_by_its_content_has_no_size_of_its_own() {
+    let options = || CompileOptions { font_metrics: Some(Rc::new(|_, _| Some((8.0, 21.0)))), ..options() };
+    let body = "<input id=field size=40 value=abc><input id=number type=number min=0 max=1000><textarea id=area cols=50 rows=9>a\nb\n</textarea>\
+                <textarea id=none></textarea><select id=menu><option>Four</option><option selected>Sixteen letters.</option></select>\
+                <select id=list multiple><option>a</option><option>Three</option></select><select id=empty multiple></select>";
+    let p = compile(&format!("<!doctype html><style>input, textarea, select {{ field-sizing: content }}</style>{body}"), options());
+    let of = |id: &str| (node(&p, id).style.contain, node(&p, id).style.contain_intrinsic_width.value);
+    for id in ["field", "number", "area"] {
+        assert_eq!(node(&p, id).style.contain, UiContain::Compressible, "#{id}: its text sizes it");
+    }
+    // Only its height is its own: the option it shows makes its width.
+    assert_eq!(node(&p, "menu").style.contain, UiContain(UiContain::BlockSize.0 | UiContain::Compressible.0));
+    // As wide as its widest option, and as high as its options.
+    assert_eq!(of("list"), (CONTROL, 5.0 * 8.0 + 4.0));
+    assert_eq!((of("empty").0, node(&p, "empty").style.contain_intrinsic_height.value), (SIZED, 4.0 * 22.0));
+    // The line after the last newline, and the one of an empty text area, are there.
+    let shown = |id: &str| node(&p, id).field.as_ref().unwrap().shown();
+    assert_eq!((shown("area").as_str(), shown("none").as_str()), ("a\nb\n\u{200B}", "\u{200B}"));
+}
+
+#[test]
 fn a_restyled_field_keeps_its_intrinsic_width() {
     let mut p = page(
         "input { font-size: 16px } #field { width: 100% } #field:hover { width: 50% } #field:focus { border-color: red; padding: 0 9px }",

@@ -1864,6 +1864,13 @@ impl Compilation {
                 c.context_reasons = (c.context_reasons & !(CONTAIN_LAYOUT | CONTAIN_STYLE | NO_BASELINE)) | reasons;
                 true
             }
+            "field-sizing" => {
+                let content = value == "content";
+                if c.field_sizing != content {
+                    c.field_sizing = content;
+                }
+                content || value == "fixed"
+            }
             // Which of an inline-level box's baselines is on its line (CSS Inline 3 §4.2.1; not inherited).
             "baseline-source" => {
                 c.style.baseline_flags = match value {
@@ -2691,6 +2698,11 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "box-sizing" => s.box_sizing = from.box_sizing,
         "margin-trim" => s.margin_trim = from.margin_trim,
         "baseline-source" => s.baseline_flags = from.baseline_flags,
+        "field-sizing" => {
+            if c.field_sizing != source.field_sizing {
+                c.field_sizing = source.field_sizing;
+            }
+        }
         "vertical-align" => s.set_vertical_align(from.vertical_align, from.vertical_align_value),
         "flex-direction" => s.direction = from.direction,
         "flex-wrap" => s.wrap = from.wrap,

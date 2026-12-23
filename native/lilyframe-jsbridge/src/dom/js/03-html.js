@@ -106,7 +106,7 @@
     'column-fill column-gap column-rule column-rule-color column-rule-style column-rule-width column-span column-width columns contain ' +
     'contain-intrinsic-block-size contain-intrinsic-height contain-intrinsic-inline-size contain-intrinsic-size contain-intrinsic-width ' +
     'container container-name container-type content content-visibility counter-increment counter-reset counter-set cursor cx cy d ' +
-    'direction display dominant-baseline empty-cells fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow ' +
+    'direction display dominant-baseline empty-cells field-sizing fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow ' +
     'flex-grow flex-shrink flex-wrap float flood-color flood-opacity font font-family font-feature-settings font-kerning ' +
     'font-optical-sizing font-palette font-size font-size-adjust font-stretch font-style font-synthesis font-variant ' +
     'font-variant-alternates font-variant-caps font-variant-east-asian font-variant-ligatures font-variant-numeric ' +
