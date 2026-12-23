@@ -784,6 +784,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let columns = &self.ws.table_columns[grid.columns..grid.columns + grid.column_count];
         grid.min = columns.iter().map(|column| column.min).sum::<f64>() + spacing_total;
         grid.max = columns.iter().map(Column::widest).sum::<f64>() + spacing_total;
+        // In the fixed layout what the cells hold and their `min-width` make no column wider: only the widths given to
+        // its columns count (Blink's `ComputeGridInlineMinMax`; Chromium 152: `width: 100%` around 30 px makes a
+        // `min-content` block 0 wide, 66 with a cell `width: 50px; padding: 0 8px`).
+        if fixed_by_width(&style) {
+            grid.min = columns.iter().filter(|column| !column.fixed.is_nan()).map(|column| column.max).sum::<f64>() + spacing_total;
+        }
         grid.max = grid.max.max(grid.min);
         grid.max_percent = percent_max(columns, grid.max - spacing_total).max(grid.min - spacing_total) + spacing_total;
         grid.captions = captions_min;
@@ -1674,6 +1680,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.end_grid(grid);
             let value = if minimum {
                 grid.min
+            } else if fixed_by_width(&self.style(node)) && self.style(node).width.has_percent() {
+                WIDEST_TABLE
             } else if self.column_percentages(node) {
                 grid.max_percent
             } else {
@@ -3556,6 +3564,16 @@ fn percent_max(columns: &[Column], max: f64) -> f64 {
         100.0 / (100.0 - sum) * others
     };
     max.max(from_others).max(estimate).min(MOST.max(max))
+}
+
+/// The max-content width of a table of the fixed layout whose width has a percentage (Blink's `kTableMaxInlineSize`):
+/// as wide as its container may be, within its `max-width`.
+const WIDEST_TABLE: f64 = 1_000_000.0;
+
+/// Whether a table is laid out in the fixed layout by its style alone: `table-layout: fixed` and a width that is not
+/// `auto` nor `max-content` (CSS 2.1 §17.5.2.1, Chromium 152).
+fn fixed_by_width(style: &Style) -> bool {
+    style.table.fixed && !style.width.is_auto() && style.width != Length::MaxContent
 }
 
 /// A width as a table column or cell takes it (Blink's `InlineSizesFromStyle`, `table_layout_algorithm_types.cc`

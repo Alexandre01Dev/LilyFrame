@@ -449,6 +449,7 @@ fn used_box(view: &mut View, node: Option<usize>, pseudo: Option<&str>) -> Optio
             view.page.nodes.get(node?)?.children.iter().copied().find(named)?
         }
     };
+    view.ensure_viewport_layout();
     let (b, offset_parent) = view.doc.read_box(node)?;
     let scrollbar = |b: &crate::core::LayoutBox| {
         if b.flags & BOX_SCROLLS == 0 {
@@ -689,6 +690,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // own and its ancestors' transformations, moved by the scroll of the boxes around it as its paint moves it (up
             // to a fixed box), and by the window's; none without a box.
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
+            view.ensure_viewport_layout();
             let dy = view.shift(Some(node)) as f64;
             let mut out = None;
             view.doc.read_places([Some(node)], |b| {
@@ -842,6 +844,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // widths and paddings (used values, in px as Chromium writes them). What it does not answer is read from the
             // element's own style. (xterm.js and VS Code's terminal add the paddings up: '' made them NaN.)
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
+            view.ensure_viewport_layout();
             let (b, _) = view.doc.read_box(node)?;
             let px = |v: f64| {
                 let v = (v * 1000.0).round() / 1000.0;
@@ -1571,6 +1574,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // The element at a point of the viewport (`elementFromPoint`), as the core hit-tests: its id.
             let p = json::parse(arg)?;
             let (x, y) = (p.array().first()?.num()?, p.array().get(1)?.num()?);
+            view.ensure_viewport_layout();
             let node = view.node_at(x as f32 + view.bounds.x, y as f32 + view.bounds.y)?;
             element_of(&view.page, &data.node_element, node).map(|e| e.to_string())
         }
