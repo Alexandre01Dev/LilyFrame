@@ -39,6 +39,9 @@ impl Host for Pictures {
             *uploads
         })
     }
+    fn round_clips(&self) -> bool {
+        true
+    }
     fn image_stays(&self) -> Option<u64> {
         self.images.stays().filter(|_| self.tells)
     }
@@ -89,7 +92,8 @@ const ROW: &str = r##"<div class=row>
 <svg class="icon big" width=12.5 height=12.5 viewBox="0 0 16 16"><circle cx=8 cy=8 r=7 fill="currentColor"/></svg>
 <svg class=turned width=20 height=20 viewBox="0 0 16 16"><path fill="#00f" d="M1 1h14v9H1z"/></svg>
 <svg class=over width=9 height=9 style="overflow: visible"><circle cx=8 cy=8 r=12 fill="#0a0"/></svg>
-MOVING<img src=dot.svg width=24 height=24><div class=tile></div><div class=dots></div><div class=half></div><div class=mask></div></div>"##;
+MOVING<img src=dot.svg width=24 height=24><img src=dot.svg width=30 height=20 style="object-fit: cover">
+<img class=turned src=dot.svg width=30 height=20 style="object-fit: cover"><div class="tile turned"></div><div class=tile></div><div class=dots></div><div class=half></div><div class=mask></div></div>"##;
 
 fn opened(name: &str, tells: bool, moving: bool) -> (std::path::PathBuf, View, Pictures) {
     let row = ROW.replace("MOVING", if moving { "<svg class=moving width=20 height=20><circle cx=10 cy=10 r=3 /></svg>" } else { "" });
@@ -100,7 +104,8 @@ fn opened_page(name: &str, tells: bool, page: &str) -> (std::path::PathBuf, View
     let base = std::env::temp_dir().join(format!("lilyframe-painted-{name}-{tells}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    let base = base.canonicalize().unwrap();
+    // (As the system names it: without the `\\?\` Windows puts before.)
+    let base = std::path::PathBuf::from(base.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
     std::fs::write(base.join("dot.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle cx="5" cy="5" r="4" fill="#f80"/></svg>"##).unwrap();
     std::fs::write(base.join("index.html"), page).unwrap();
     let opened = lilyframe_host::open_site(&base.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap();
@@ -218,4 +223,33 @@ fn a_background_cut_to_text_leaves_a_picture_whole() {
     }
     assert_eq!(seen[0].0.len(), 1, "{seen:?}");
     assert_eq!(seen[1], seen[0]);
+}
+
+/// A picture that is not its box (`object-fit`) is cut by the box's round corners, not by corners of its own, and turned it
+/// shows nothing past its box (react.dev's photographs were square). A gradient turned is one picture, as is a background
+/// of many tiles: the page showed between its parts (Edge 159, 2026-12-23).
+#[test]
+fn a_picture_that_is_not_its_box_is_cut_as_the_box() {
+    let page = r##"<!doctype html><style>body { margin: 0 } div, img { display: block; width: 90px; height: 60px; border-radius: 12px }
+.turned { transform: rotate(9deg) }</style><body><img src=dot.svg><img src=dot.svg style="object-fit: cover"><img class=turned src=dot.svg style="object-fit: cover">
+<div class=turned style="background: linear-gradient(90deg, #123, #456)"></div>
+<div class=turned style="background: url(dot.svg) 0 0 / 30px 30px"></div></body>"##;
+    let (base, mut view, mut host) = opened_page("cut", true, page);
+    let mut list = DrawList::new();
+    host.images.begin_frame();
+    view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0).expect("a frame");
+    let pictures: Vec<_> = list.items.iter().filter(|i| i.kind == ItemKind::Image).collect();
+    assert_eq!(pictures.len(), 5, "one each");
+    let round = |i: usize| list.clip_rounds[pictures[i].clip as usize];
+    assert!(!round(0).is_round(), "a picture that is its box has its own corners");
+    // Covered: a square of 90 px in a box of 90 by 60, which cuts it.
+    assert_eq!(pictures[1].rect, Rect::new(0.0, 45.0, 90.0, 90.0));
+    assert_eq!((round(1).rect, round(1).radii), (Rect::new(0.0, 60.0, 90.0, 60.0), [12.0; 4]));
+    // Turned: what is in the box alone, the middle of its texture.
+    assert_eq!(pictures[2].rect, Rect::new(0.0, 120.0, 90.0, 60.0));
+    let uv = pictures[2].uv;
+    assert!((uv.y - 1.0 / 6.0).abs() < 1e-4 && (uv.h - 2.0 / 3.0).abs() < 1e-4 && (uv.x, uv.w) == (0.0, 1.0), "{uv:?}");
+    assert_eq!(pictures[3].rect, Rect::new(0.0, 180.0, 90.0, 60.0));
+    assert_eq!(pictures[4].rect, Rect::new(0.0, 240.0, 90.0, 60.0));
+    let _ = std::fs::remove_dir_all(base);
 }

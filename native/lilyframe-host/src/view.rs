@@ -6389,7 +6389,15 @@ impl View {
             let mut end_y = if repeat_y { clip.y + clip.h } else { start_y + h };
             // A small tile repeated many times is drawn by blocks of copies of it, made once: a page's dots every 4 px are
             // tens of images, not 88 000 (and there are at most `MOST_TILES` of them: the rest was left out).
-            let copies = if image.is_background || mask {
+            let turned = list.is_turned();
+            let copies = if turned && (repeat_x || repeat_y) {
+                // Turned, each tile has edges of its own, smoothed: the page showed between them. One picture of them all, as
+                // far as a texture goes.
+                let count = |repeated: bool, from: f32, to: f32, size: f32| if repeated { ((to - from) / size - 0.001).ceil().max(1.0) } else { 1.0 };
+                let natural = if gradient.is_some() { (1.0, 1.0) } else { (nw, nh) };
+                let of = |count: f32, natural: f32, drawn: f32| count.min((2048.0 / natural.max(drawn * density).ceil()).floor()).clamp(1.0, 256.0) as u32;
+                Some((of(count(repeat_x, start_x, end_x, w), natural.0, w), of(count(repeat_y, start_y, end_y, h), natural.1, h))).filter(|&n| n != (1, 1))
+            } else if image.is_background || mask {
                 let whole = |v: f32| (v - round(v)).abs() < 0.01 && round(v) >= 1.0;
                 let count = |repeated: bool, from: f32, to: f32, size: f32| if repeated { ((to - from) / size).ceil() } else { 1.0 };
                 let many = count(repeat_x, start_x, end_x, w) * count(repeat_y, start_y, end_y, h) > 64.0;
@@ -6418,7 +6426,8 @@ impl View {
                 let (mut pw, mut ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
                 let strip = if copies.is_some() { None } else { gradient.axis_aligned() };
                 let mut phase = String::new();
-                if let Some(place) = placement.filter(|_| gradient_dithers() && !mask) {
+                // (Not turned: its strip is drawn in runs, whose edges would show.)
+                if let Some(place) = placement.filter(|_| gradient_dithers() && !mask && !turned) {
                     use lilyframe_compiler::gradient::dither_phase;
                     let text = |(s, n, t): (i32, i32, i32)| format!("{s}.{n}.{t}");
                     // Dithered as Edge's GPU raster dithers it, at its place on the page's tiles; a background repeated
@@ -6559,6 +6568,13 @@ impl View {
             }
             let inner = if image.is_background || mask { 0.0 } else { (radius - (area.x - border.x).max(area.y - border.y)).max(0.0) };
             let shown = (w * density, h * density);
+            // A picture that is not its box (`object-fit`): the box's corners cut it where it reaches them, not its own.
+            // (An svg drawn past its box is cut by none.)
+            let own = clip == area;
+            let fills = |a: f32, b: f32| (a - b).abs() * density <= 1.01;
+            let cut = (own && inner > 0.5 && !(fills(x, area.x) && fills(y, area.y) && fills(x + w, area.x + area.w) && fills(y + h, area.y + area.h)))
+                .then_some((area, inner));
+            let inner = if own && cut.is_none() { inner } else { 0.0 };
             // A mask: its picture in white (the host's store keys it so), its raster tracked apart from a background's.
             let tracked = if mask { format!("{}|mask", image.address) } else { image.address.clone() };
             if let Some((across, down)) = copies {
@@ -6623,6 +6639,7 @@ impl View {
                     texture.width, texture.height, image.size, image.position
                 );
             }
+            let layered = cut.map(|(area, r)| painted::push_cut(list, area, r, scale));
             list.push_clip(clip);
             if let Some((across, down)) = copies {
                 (w, h) = (w * across as f32, h * down as f32);
@@ -6640,6 +6657,7 @@ impl View {
             }
             let mut picture = painted::DrawnPicture {
                 clip,
+                cut,
                 texture: texture.texture,
                 stays: stamp.unwrap_or(0),
                 alpha,
@@ -6656,7 +6674,7 @@ impl View {
                 let mut tx = start_x;
                 while tx < end_x && tiles < MOST_TILES {
                     let tile = Rect::new(tx, ty, w, h);
-                    painted::draw_tile(list, &picture, tile, place, density);
+                    painted::draw_tile(list, &picture, tile, clip, place, density);
                     if stays && painted::kept_tiles(picture.tiles.len() + 1) {
                         picture.tiles.push(tile);
                     }
@@ -6666,6 +6684,9 @@ impl View {
                 ty += h;
             }
             list.pop_clip();
+            if let Some(layered) = layered {
+                list.pop_rounded_clip(layered);
+            }
             stays &= picture.tiles.len() == tiles as usize;
             if stays {
                 drawn_as.push(picture);
