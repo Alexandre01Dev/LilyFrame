@@ -3592,6 +3592,7 @@ impl View {
     pub fn animating_why(&self) -> String {
         let flags = [
             ("motion", self.motion.running),
+            ("snapping", self.snapping.gliding),
             ("bounce", self.bounce.is_some()),
             ("arrows", self.bar.pressed_arrow != 0 || self.hbar.pressed_arrow != 0),
             ("selecting", self.selecting || self.field_selecting),
@@ -3616,6 +3617,7 @@ impl View {
     /// Whether the window has to be drawn again although nothing happened.
     pub fn animating(&self) -> bool {
         self.motion.running
+            || self.snapping.gliding
             || self.bounce.is_some()
             || self.bar.pressed_arrow != 0
             || self.hbar.pressed_arrow != 0
@@ -3635,6 +3637,7 @@ impl View {
     /// a drag): what a capture waits for (it takes transitions and animations where its clock has them).
     pub fn settling(&self) -> bool {
         self.motion.running
+            || self.snapping.gliding
             || self.bounce.is_some()
             || self.bar.pressed_arrow != 0
             || self.hbar.pressed_arrow != 0
