@@ -1346,7 +1346,10 @@ impl Sink for BidiSink<'_> {
         self.hanging = Some((node, x, width, baseline));
     }
 
-    fn hyphen(&mut self, _node: u32, _x: f64, _width: f64, _baseline: f64) {}
+    /// (After the last word: where that word's text goes on.)
+    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+        self.word(node, "-", x, width, baseline);
+    }
 
     fn line(&mut self, top: f64, height: f64, baseline: f64) {
         // Spaces at a line's end are at its paragraph's end, whatever is before them (UAX #9 L1).

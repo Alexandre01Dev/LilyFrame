@@ -23267,6 +23267,20 @@ fn a_right_to_left_highlight_covers_each_of_its_lines() {
     }
 }
 
+/// A word broken at its soft hyphen has its hyphen in a right-to-left block too, on the side it goes on from.
+#[test]
+fn a_soft_hyphen_is_drawn_on_a_right_to_left_line() {
+    let size = (Length::Points(20.0), Length::Auto);
+    for (rtl, words, drawn) in [(false, "ab\u{ad}cd", "ab-cd"), (true, "אב\u{ad}גד", "-באדג")] {
+        let (document, ids) = page_of_lines(size, crate::flex::WritingMode::HorizontalTb, rtl, |operations, font, text| {
+            operations.push(insert(Some(1), inline_level(text_leaf(Style::default(), font, text, words))));
+        });
+        assert_eq!(rects_of(&document, &ids)[2].3, 34.0, "on two lines");
+        let glyphs: String = document.display_list().glyphs.iter().map(|glyph| glyph.character).collect();
+        assert_eq!(glyphs, drawn, "rtl {rtl}");
+    }
+}
+
 /// Kept spaces are part of their text's lines in a right-to-left block too (a decoration is drawn under them).
 #[test]
 fn right_to_left_lines_keep_their_spaces() {
