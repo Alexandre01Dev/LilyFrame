@@ -300,3 +300,32 @@ fn ten_thousand_elements_looked_up_by_id_walk_against_index() {
     );
     assert!(index < walk, "the index ({index:?}) is not faster than the walk ({walk:?})");
 }
+
+/// Templates nested as deep as a page likes, given from a document to another: each one's contents to the document that the
+/// contents of the new one's belong to, without recursion.
+#[test]
+fn nested_templates_are_adopted_whole_and_without_recursion() {
+    let mut dom = Dom::new();
+    let (first, second) = (dom.create_document(), dom.create_document());
+    let bottom = dom.create_element(first, NS_HTML, "", "template");
+    let mut top = bottom;
+    for _ in 0..100_000 {
+        let outer = dom.create_element(first, NS_HTML, "", "template");
+        let contents = dom.templates[&outer];
+        dom.insert(contents, top, NONE);
+        top = outer;
+    }
+    let owners = |dom: &Dom| [top, dom.templates[&top], bottom, dom.templates[&bottom]].map(|id| dom.node(id).owner);
+    let theirs = |dom: &mut Dom, document: Id| {
+        let one = dom.create_element(document, NS_HTML, "", "template");
+        let inert = dom.node(dom.templates[&one]).owner;
+        [document, inert, inert, inert]
+    };
+    let (of_first, of_second) = (theirs(&mut dom, first), theirs(&mut dom, second));
+    assert!(of_first[1] != first && of_second[1] != second && of_first[1] != of_second[1]);
+    assert_eq!(owners(&dom), of_first);
+    dom.adopt(top, second);
+    assert_eq!(owners(&dom), of_second);
+    // (An inert document's own templates are of it.)
+    assert_eq!(theirs(&mut dom, of_second[1]), [of_second[1]; 4]);
+}

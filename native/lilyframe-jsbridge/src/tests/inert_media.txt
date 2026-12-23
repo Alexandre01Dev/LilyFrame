@@ -1,0 +1,31 @@
+set in a template: no source, no error, -, none
+later: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, loadstart error
+load(): no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, emptied loadstart error
+play(): NotSupportedError: The element has no supported sources.
+play(): no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, none
+out: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, none
+set out: asked, no error, /set_out.wav, emptied loadstart
+of a document made: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, loadstart error
+in its tree: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, none
+out: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, none
+written, audio: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, loadstart error
+written, audio: no source, no error, -, loadstart
+written, video: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, loadstart error
+of a document parsed: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, loadstart error
+in its tree: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, none
+out: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, none
+written, audio: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, loadstart error
+written, audio: no source, no error, -, loadstart
+written, video: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, loadstart error
+sources in a document made: no source, no error, -, loadstart first error second error
+out: asked, no error, /first.wav, loadstart
+a blob in a template: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, loadstart error
+of the page: asked, no error, /page.wav, loadstart
+in: no source, no error, /page.wav, none
+later: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, /page.wav, abort emptied loadstart error
+out: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, /page.wav, none
+just set, then in: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, -, loadstart error
+not to be loaded yet: asked, no error, /none.wav, loadstart
+in: no source, 4 MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check, /none.wav, abort emptied loadstart error
+without a source, in and out: empty, no error, -, none
+set then: asked, no error, /late.wav, loadstart

@@ -750,8 +750,10 @@
     const id = idOf(element ?? target);
     const form = id !== undefined && N.kind(id) === 1 ? formOwner(id) : 0;
     const doc = id !== undefined ? (N.kind(id) === 9 ? id : N.owner(id)) : N.main();
-    // (a document shown without scripts: its handlers' text is never compiled, the IDL attribute reads null)
-    if (scriptless(doc)) return null;
+    // (A document shown without scripts, or without a window (a template's contents, DOMParser's): the text is not
+    // compiled, the IDL attribute reads null. Asked for there, it is null from then on, even once the element is in the
+    // page; not asked for, it is compiled there: Chromium 152.)
+    if (noScripting(doc)) return null;
     const args = target === G && type === 'error' ? 'event, source, lineno, colno, error' : N.ns(id ?? 0) === 2 ? 'evt' : 'event';
     try {
       const factory = Function('__document', '__form', '__element', // NOSONAR: HTML's inline event handler (on<type> attribute) is the page's own script, compiled as the standard says
