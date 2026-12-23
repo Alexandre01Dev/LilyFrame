@@ -105,20 +105,25 @@ fn the_marker_goes_in_the_first_line_even_in_a_block_and_at_the_top_over_a_flex_
 }
 
 /// An outside marker passes over the blocks without a line (Blink's `UnpositionedListMarker`: WPT css-pseudo
-/// `marker-content-010`); an item without any is as high as its marker's line at least.
+/// `marker-content-010`); an item without any is as high as its marker's line at least, its border and padding
+/// included when it holds a block.
 #[test]
 fn an_outside_marker_goes_to_the_first_block_that_has_a_line() {
     let p = page(
         r#"<ul style="font: 20px/30px serif"><li id="a"><div id="empty"> </div><div id="full">text</div></li>
         <li id="b"><div></div></li><li id="c" style="height: 5px"><div></div></li>
-        <li id="d" style="box-sizing: border-box; padding: 3px 0 4px"><div></div></li></ul>"#,
+        <li id="d" style="box-sizing: border-box; padding: 3px 0 4px"><div></div></li>
+        <li id="e" style="padding: 3px 0 4px"><div></div></li><li id="f" style="padding: 3px 0 4px"></li></ul>"#,
     );
     let a = markers(&p, node(&p, "a"));
     assert_eq!(a.len(), 1);
     assert_eq!(p.tree[a[0]].parent, Some(node(&p, "full")));
     let least = |id: &str| p.tree[node(&p, id)].style.min_height;
     assert_eq!((least("a"), least("b")), (UiLength::Auto, UiLength::Points(30.0)));
-    assert_eq!((least("c"), least("d")), (UiLength::Auto, UiLength::Points(37.0)));
+    // (Its border box: Chromium 152.)
+    assert_eq!((least("c"), least("d"), least("e")), (UiLength::Points(30.0), UiLength::Points(30.0), UiLength::Points(23.0)));
+    // (Nothing in it: its marker makes its line.)
+    assert_eq!(least("f"), UiLength::Auto);
 }
 
 /// A text marker outside adds to its line what it has above the baseline only: it has no height of its own there.

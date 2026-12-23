@@ -1973,6 +1973,20 @@ impl inline::Source for PaintSource<'_> {
         }
     }
 
+    fn overrides(&self, container: u32) -> bool {
+        inline::Source::embedding(self, container).is_some_and(|(bidi, rtl)| rtl && bidi.overrides())
+    }
+
+    fn hollow(&self, node: u32) -> bool {
+        self.document.styles.get(node as usize).and_then(|style| style.strut).is_some_and(|strut| strut.style.hollow)
+    }
+
+    fn edged(&self, node: u32, end: bool) -> bool {
+        let layout = &self.document.styles[node as usize].layout;
+        let padding = layout.padding.resolve(Some(self.containing));
+        if end { layout.border.right + padding.right != 0.0 } else { layout.border.left + padding.left != 0.0 }
+    }
+
     fn first_child(&self, node: u32) -> Option<u32> {
         self.document.boxes().first_child(node)
     }
@@ -3775,7 +3789,7 @@ enum Mirrored {
     Block { node: u32, x: f64, top: f64 },
     Open { node: u32, x: f64, baseline: f64, width: f64 },
     Close { node: u32, x: f64, baseline: f64, width: f64 },
-    Break { node: u32, x: f64, baseline: f64 },
+    Break { node: u32, x: f64, baseline: f64, flat: bool },
 }
 
 /// A right-to-left container's run as the layout lays it out: in the container's own frame, its start on the left
@@ -3819,8 +3833,8 @@ impl Sink for MirrorSink<'_> {
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
         self.held.push(Mirrored::Close { node, x, baseline, width });
     }
-    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
-        self.held.push(Mirrored::Break { node, x, baseline });
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
+        self.held.push(Mirrored::Break { node, x, baseline, flat });
     }
     fn line(&mut self, top: f64, height: f64, baseline: f64) {
         let width = self.width;
@@ -3837,7 +3851,7 @@ impl Sink for MirrorSink<'_> {
                 Mirrored::Close { node, x, baseline, width: own } => {
                     self.inner.open_sized(node, width - x - own, baseline, own);
                 }
-                Mirrored::Break { node, x, baseline } => self.inner.line_break(node, width - x, baseline),
+                Mirrored::Break { node, x, baseline, flat } => self.inner.line_break(node, width - x, baseline, flat),
             }
         }
         self.inner.line(top, height, baseline);
@@ -3896,8 +3910,8 @@ impl Sink for ShiftSink<'_> {
     fn close(&mut self, node: u32, x: f64, baseline: f64) {
         self.inner.close(node, x + self.dx, baseline + self.dy);
     }
-    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
-        self.inner.line_break(node, x + self.dx, baseline + self.dy);
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
+        self.inner.line_break(node, x + self.dx, baseline + self.dy, flat);
     }
     fn line(&mut self, top: f64, height: f64, baseline: f64) {
         self.inner.line(top + self.dy, height, baseline + self.dy);

@@ -660,6 +660,7 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
         marks: (traits.over, traits.under),
         indent: strut.style.indent,
         bidi: strut.style.bidi,
+        hollow: strut.style.hollow,
         sideways: strut.style.orientation == text::TextOrientation::Sideways,
     })
 }

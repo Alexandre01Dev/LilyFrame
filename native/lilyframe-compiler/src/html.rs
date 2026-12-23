@@ -1252,6 +1252,23 @@ fn attribute_value(tag: &str, i: usize) -> (&str, usize) {
     (&tag[i..end], end)
 }
 
+/// Whether an HTML page is in the HTML Standard's limited-quirks mode, or in quirks mode: its lines are as high as what
+/// they hold (Quirks Mode §3.1, the line height calculation quirk). An XML document is in neither (Chromium 152, an XHTML
+/// 1.0 Transitional page read as XML).
+pub fn has_line_quirk(dom: &Dom) -> bool {
+    if is_quirks_mode(dom) {
+        return true;
+    }
+    let Some(doctype) = dom[DOCUMENT].attr("#doctype") else { return true };
+    let text = doctype.lower_invariant();
+    let Some(public_at) = text.find("public") else { return false };
+    let public_id = text[public_at + 6..].trim_start().trim_start_matches(['"', '\'']);
+    // (An HTML 4.01 one without a system identifier is in quirks mode.)
+    ["-//w3c//dtd xhtml 1.0 frameset//", "-//w3c//dtd xhtml 1.0 transitional//", "-//w3c//dtd html 4.01 frameset//", "-//w3c//dtd html 4.01 transitional//"]
+        .iter()
+        .any(|prefix| public_id.starts_with(prefix))
+}
+
 /// Whether a page is laid out in quirks mode, as the HTML Standard decides it from the doctype (see the C#).
 pub fn is_quirks_mode(dom: &Dom) -> bool {
     let Some(doctype) = dom[DOCUMENT].attr("#doctype") else { return true };

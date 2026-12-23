@@ -1783,15 +1783,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         })
     }
 
-    /// `record` with its children moved down by `dy` (a cell's content aligned in its row): a new record.
+    /// `record` with its children moved down by `dy` (a cell's content aligned in its row): a new record. The absolute
+    /// boxes a block inset places in the cell stay (Chromium 152: `top: 0` in a relative cell with `vertical-align:
+    /// middle` is at the cell's top; WPT css-position `position-absolute-dynamic-static-position-table-cell`).
     fn shifted(&mut self, record: u32, dy: f64) -> Result<u32, PassError> {
         if dy == 0.0 {
             return Ok(record);
         }
         let laid = self.ws.records[record as usize];
         let base = self.ws.results.len();
+        let holds = self.in_own_frame(laid.node) && self.contains_absolutes(laid.node, &self.style(laid.node));
         for index in 0..laid.child_count as usize {
-            let child = self.ws.record_children[laid.children as usize + index];
+            let mut child = self.ws.record_children[laid.children as usize + index];
+            if holds {
+                if self.inset_in_block(child) {
+                    push(&mut self.ws.results, child)?;
+                    continue;
+                }
+                child = self.insets_kept(child, dy, 0)?.unwrap_or(child);
+            }
             let mut moved = self.ws.records[child as usize];
             moved.y += dy;
             let moved = self.push_record(moved)?;
@@ -1811,6 +1821,50 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         self.ws.results.truncate(base);
         Ok(shifted)
+    }
+
+    /// Whether what `node` holds is placed along the axes of the frame being laid out.
+    fn in_own_frame(&self, node: u32) -> bool {
+        self.uniform || self.frame_of(node).mode == self.frame.mode
+    }
+
+    /// Whether the box of `record` is an absolute one its containing block placed by a block inset.
+    fn inset_in_block(&self, record: u32) -> bool {
+        let laid = &self.ws.records[record as usize];
+        laid.flags & super::PENDING == 0 && {
+            let style = self.style(laid.node);
+            style.position == Position::Absolute && !(style.inset.top.is_auto() && style.inset.bottom.is_auto())
+        }
+    }
+
+    /// The box of `record`, in the flow of a cell whose content moves down by `dy`, with the absolute boxes below it
+    /// that the cell placed by a block inset kept where they were (`shifted`): a new record, none when it has none.
+    fn insets_kept(&mut self, record: u32, dy: f64, depth: usize) -> Result<Option<u32>, PassError> {
+        let laid = self.ws.records[record as usize];
+        if depth > crate::flex::MAX_FLEX_DEPTH
+            || laid.child_count == 0
+            || !self.in_own_frame(laid.node)
+            || self.contains_absolutes(laid.node, &self.style(laid.node))
+        {
+            return Ok(None);
+        }
+        let base = self.ws.results.len();
+        let mut changed = false;
+        for index in 0..laid.child_count as usize {
+            let child = self.ws.record_children[laid.children as usize + index];
+            let kept = if self.inset_in_block(child) {
+                let mut kept = self.ws.records[child as usize];
+                kept.y -= dy;
+                Some(self.push_record(kept)?)
+            } else {
+                self.insets_kept(child, dy, depth + 1)?
+            };
+            changed |= kept.is_some();
+            push(&mut self.ws.results, kept.unwrap_or(child))?;
+        }
+        let kept = if changed { Some(self.with_children(laid, base, laid.child_count as usize)?) } else { None };
+        self.ws.results.truncate(base);
+        Ok(kept)
     }
 
     /// Lay a table out (CSS 2.1 §17.5, the auto layout, separate borders).

@@ -174,6 +174,8 @@ pub struct Strut {
     pub indent: crate::text::TextIndent,
     /// An inline box's `unicode-bidi` (document ABI 41).
     pub bidi: crate::text::UnicodeBidi,
+    /// Its lines take nothing of it where they hold none of its text (`TextStyle::hollow`).
+    pub hollow: bool,
     /// `text-orientation: sideways`: a vertical container's baseline is the alphabetic one, not the central one.
     pub sideways: bool,
 }

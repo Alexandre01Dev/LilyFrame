@@ -16,7 +16,23 @@ pub(super) fn unboxed_contents(tag: &str) -> bool {
 
 impl Compilation {
     pub(crate) fn finish(&mut self, c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
-        finish(c, parent, is_root, tag, sink, best_effort)
+        let mut style = finish(c, parent, is_root, tag, sink, best_effort);
+        // An old page's lines take nothing of a box's font where they hold none of its text, but for a list item's. (Its
+        // rubies' boxes are the compiler's own.)
+        if self.line_quirk && !matches!(c.display.as_str(), "list-item" | "ruby" | "ruby-base" | "ruby-text") && !matches!(tag, "ruby" | "rb" | "rt" | "rp") {
+            style.text_flags = UiTextFlags(style.text_flags.0 | UiTextFlags::Hollow.0);
+        }
+        // Percentage heights go up through the blocks of auto height of a page in quirks mode (Quirks Mode §3.4; Chromium
+        // 152: not through a table's cells, a flex or grid container, nor an absolutely positioned box).
+        if self.quirks
+            && style.height.unit == UiLength::Auto.unit
+            && style.writing_mode == UiWritingMode::HorizontalTb
+            && matches!(c.display.as_str(), "block" | "flow-root" | "inline-block" | "list-item")
+            && !matches!(c.position.as_str(), "absolute" | "fixed")
+        {
+            style.margin_trim |= UiMarginTrim::Passes;
+        }
+        style
     }
 
     /// Whether an element is the html element of a quirks-mode document, or its body, that fills the viewport (Quirks
@@ -186,6 +202,20 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             if tag == "fieldset" =>
         {
             Some("block")
+        }
+        // (A replaced element is no part of a table, but a block; a gauge, drawn as the platform's, an inline-block:
+        // Chromium 152, WPT CSS2 `outline-applies-to-016`.)
+        "table-row-group" | "table-header-group" | "table-footer-group" | "table-row" | "table-cell" | "table-caption" | "table-column"
+        | "table-column-group"
+            if matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed") =>
+        {
+            Some("block")
+        }
+        "table-row-group" | "table-header-group" | "table-footer-group" | "table-row" | "table-cell" | "table-caption" | "table-column"
+        | "table-column-group"
+            if matches!(tag, "progress" | "meter") =>
+        {
+            Some(if c.appearance == "none" { "block" } else { "inline-block" })
         }
         _ if !themed_look(&c.appearance) => None,
         "inline" | "inline-table" | "table-row-group" | "table-header-group" | "table-footer-group" | "table-row" | "table-cell"

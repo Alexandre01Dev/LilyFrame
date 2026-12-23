@@ -620,6 +620,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Mode 3.5, 3.6). With an auto height, its border box is at least its containing block's height (the html element's: the
  * room it fills itself when its own height is auto) less its margins as they collapse. */
 #define LF_UI_MARGIN_FILLS (1u << 4)
+/* Beside them, additive in ABI 52: a block of auto height in a quirks-mode document, through which the percentage heights
+ * of what it holds go up to its containing block's (Quirks Mode 3.4). */
+#define LF_UI_MARGIN_PASSES (1u << 5)
 /* The same word's CSS text-box-trim and text-box-edge (document ABI 52). TRIM_*: the block's first line starts, its last
  * one ends, at the edge the block that has the line says; _CAP and _EX: over its text the font's cap height (lf_ui_font_metrics)
  * or x-height, not its ascent; _ALPHABETIC: under it the baseline, not its descent. */
@@ -1149,6 +1152,9 @@ typedef struct lf_ui_style {
 /* text-autospace: normal: an eighth of an em between an ideograph and a letter or a digit of another script, after the
  * first of the two, none where a line breaks between them. */
 #define LF_UI_TEXT_FLAGS_AUTOSPACE (1u << 7)
+/* A strut's, additive in ABI 52: the box gives its lines nothing of its own font's line box where they hold none of its
+ * text (Quirks Mode 3.1, the line height calculation quirk). */
+#define LF_UI_TEXT_FLAGS_HOLLOW (1u << 8)
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_MIXED 0u
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_UPRIGHT (1u << 16)
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_SIDEWAYS (2u << 16)

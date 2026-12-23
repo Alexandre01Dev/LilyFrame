@@ -139,6 +139,41 @@ fn colors_valid(property: &str, value: &str, count: usize) -> bool {
         && tokens.iter().all(|t| crate::compiler::paint::try_color(t).is_some() || (matches!(property, "caret-color" | "accent-color") && t == "auto"))
 }
 
+/// Whether `property` is a line's width, style and colour in one: a border's, an outline's, a column rule's.
+fn is_line(property: &str) -> bool {
+    matches!(
+        property,
+        "border" | "border-left" | "border-top" | "border-right" | "border-bottom" | "border-inline" | "border-block" | "border-inline-start"
+            | "border-inline-end" | "border-block-start" | "border-block-end" | "outline" | "column-rule"
+    )
+}
+
+/// Whether `value` is one: each of the three once at most, in any order, and nothing else (`red solid 16px red`, `solid
+/// -1px` are dropped whole). What a substitution or a calculation gives is judged once it is computed.
+fn line_valid(property: &str, value: &str) -> bool {
+    if value.contains("var(") || value.contains("env(") || value.contains("attr(") {
+        return true;
+    }
+    let outline = property == "outline";
+    let (mut width, mut style, mut color) = (0, 0, 0);
+    let tokens = top_level_tokens(value);
+    for token in &tokens {
+        let t = token.as_str();
+        if matches!(t, "thin" | "medium" | "thick") || starts_with_function(t) || is_length(t) && !t.ends_with('%') && !t.starts_with('-') {
+            width += 1;
+        } else if matches!(t, "none" | "dotted" | "dashed" | "solid" | "double" | "groove" | "ridge" | "inset" | "outset")
+            || t == if outline { "auto" } else { "hidden" }
+        {
+            style += 1;
+        } else if crate::compiler::paint::try_color(t).is_some() || outline && t == "invert" {
+            color += 1;
+        } else {
+            return false;
+        }
+    }
+    !tokens.is_empty() && width <= 1 && style <= 1 && color <= 1
+}
+
 /// The properties a box's size is: fit-content() and stretch() are not theirs in Edge 158.
 const SIZE_PROPERTIES: &[&str] = &[
     "width", "height", "min-width", "min-height", "max-width", "max-height", "flex-basis", "inline-size", "block-size",
@@ -285,6 +320,9 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     }
     if let Some(count) = color_count(property) {
         return WIDE_KEYWORDS.contains(&value) || colors_valid(property, value, count);
+    }
+    if is_line(property) {
+        return known(property) && (WIDE_KEYWORDS.contains(&value) || line_valid(property, value));
     }
     // A CSS-wide keyword, or a value with a function in it (calc(), var(), min()…): valid when the property is.
     if WIDE_KEYWORDS.contains(&value) || starts_with_function(value) || value.contains('(') {

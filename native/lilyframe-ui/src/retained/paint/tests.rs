@@ -38,6 +38,7 @@ const SET: TextStyle = TextStyle {
     orientation: crate::text::TextOrientation::Mixed,
     combine_upright: false,
     autospace: false,
+    hollow: false,
     font_size: 16.0,
     line_height: crate::text::LineHeight::Normal,
     letter_spacing: 0.0,
@@ -10614,6 +10615,82 @@ fn an_inline_box_split_by_a_block_is_bounded_by_its_pieces() {
         let rects = rects_of(&document, &ids);
         assert_eq!(rects[at], expected, "before {before}, padding {padding}, block {block_width:?} x {block_height}");
     }
+}
+
+/// The containing block a positioned inline box split by a block is: from its first fragment's start padding edge to
+/// its last one's end padding edge, the block's line being a fragment as wide as the lines and as tall as the block
+/// (Chromium 152, probed; WPT css-position `position-absolute-in-inline-003`): after "ab", the box's `inset: 0` child
+/// goes from 16 in on the first line to the block's end corner, or to the end of what follows the block.
+#[test]
+fn an_inline_box_split_by_a_block_holds_its_absolute_boxes() {
+    use crate::flex::{EdgeLengths, Position};
+    use crate::retained::Strut;
+    for (after, expected) in [(None, (16.0, 1.0, 284.0, 37.0)), (Some("cdefg"), (16.0, 1.0, 24.0, 54.0))] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut container = sized(300.0, 0.0);
+        container.layout.display = Display::Block;
+        container.layout.height = Length::Auto;
+        container.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.position = Position::Relative;
+        span.strut = Some(Strut { font, style: SET });
+        let mut block = sized(0.0, 20.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = Length::Auto;
+        let mut absolute = Style::default();
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        let zero = Length::Points(0.0);
+        absolute.layout.inset = EdgeLengths { left: zero, top: zero, right: zero, bottom: zero };
+        let mut operations = vec![
+            insert(None, container),
+            insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+            insert(Some(0), span),
+            insert(Some(2), block),
+        ];
+        if let Some(after) = after {
+            operations.push(insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, after))));
+        }
+        operations.push(insert(Some(2), absolute));
+        let ids = apply(&mut document, &operations, &text);
+        assert_eq!(rects_of(&document, &ids)[operations.len() - 1], expected, "after: {after:?}");
+    }
+}
+
+/// A forced break has no side to widen its inline box to: right to left it is at the other end of its line from the
+/// box's text (Chromium 152, probed: `abc<span>de<br>fghi</span>` is as wide as its second line).
+#[test]
+fn a_break_right_to_left_does_not_widen_its_inline_box() {
+    use crate::flex::Direction;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 100.0);
+    block.layout.display = Display::Block;
+    block.layout.text_direction = Direction::Rtl;
+    block.strut = Some(Strut { font, style: SET });
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.text_direction = Direction::Rtl;
+    span.strut = Some(Strut { font, style: SET });
+    let mut line_break = inline_level(Style::default());
+    line_break.line_break = true;
+    let leaf = |text: &mut String, string: &str| inline_level(text_leaf(Style::default(), font, text, string));
+    let operations = [
+        insert(None, block),
+        insert(Some(0), leaf(&mut text, "abc")),
+        insert(Some(0), span),
+        insert(Some(2), leaf(&mut text, "de")),
+        insert(Some(2), line_break),
+        insert(Some(2), leaf(&mut text, "fghi")),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    assert_eq!(rects_of(&document, &ids)[2], (268.0, 1.0, 32.0, 34.0));
 }
 
 /// The margins of a block on the first or last line of an inline box collapse as a block child's would (Edge 158,

@@ -8,7 +8,7 @@ use super::{lower_invariant, noted_place, Compilation};
 use crate::computed::{Computed, LineHeightKind};
 use crate::css_parser::Declaration;
 use crate::html::ElementId;
-use crate::node::{Control, Node, NodeId, shared_name};
+use crate::node::{Control, Node, NodeId, TableParts, shared_name};
 use crate::ui::*;
 use crate::values::{collapse, collapse_in_line, is_collapsible, text_of};
 use std::collections::HashSet;
@@ -1133,12 +1133,28 @@ impl Compilation {
         }
         // Out of the flow, at its static position.
         self.tree[marker].style.position = UiPosition::Absolute;
+        let held = children.iter().any(|&n| in_line_flow(&self.tree[n]) && !no_box(&self.tree[n]));
         children.insert(0, marker);
         let style = &mut self.tree[item].style;
         let free = |length: UiLength| length == UiLength::Auto || length == UiLength::Zero;
-        if !lines && style.height == UiLength::Auto && free(style.min_height) && style.max_height == UiLength::Auto {
-            let edges = super::build::points(style.padding.top) + super::build::points(style.padding.bottom) + style.border.top + style.border.bottom;
-            style.min_height = UiLength::Points(line + if style.box_sizing == UiBoxSizing::BorderBox { edges } else { 0.0 });
+        if lines || style.max_height != UiLength::Auto {
+            return;
+        }
+        let edges = super::build::points(style.padding.top) + super::build::points(style.padding.bottom) + style.border.top + style.border.bottom;
+        let bordered = style.box_sizing == UiBoxSizing::BorderBox;
+        if !held {
+            // An empty item holds a line as high as the marker's.
+            if style.height == UiLength::Auto && free(style.min_height) {
+                style.min_height = UiLength::Points(line + if bordered { edges } else { 0.0 });
+            }
+        } else if free(style.min_height) || style.min_height.unit == UiLengthUnit::Points {
+            // One of blocks without a line has its border box at least that high, its own height or not (Chromium 152: 18
+            // for a block 3 high and paddings of 5 beside a marker 18 high).
+            let least = if bordered { line } else { (line - edges).max(0.0) };
+            let own = if free(style.min_height) { 0.0 } else { super::build::points(style.min_height) };
+            if least > own {
+                style.min_height = UiLength::Points(least);
+            }
         }
     }
 
@@ -1177,8 +1193,19 @@ impl Compilation {
 
     /// The outermost element above a node whose marker, or first letter, is in the node: put there once the element's
     /// children were built (`place_marker`, `first_letter`), it is no part of what the node's own element builds.
-    /// So is a ruby's annotation: from the outermost ruby around the node (`ruby.rs`).
+    /// So is a ruby's annotation: from the outermost ruby around the node (`ruby.rs`). And the table's parts a
+    /// `display: contents` box holds: from the element around it whose box took them (`move_table_parts`).
     pub(super) fn line_owner(&self, node: NodeId) -> Option<ElementId> {
+        if self.tree[node].table_parts != TableParts::None {
+            let mut at = self.element_of.get(&node)?;
+            while let Some(around) = self.dom[at].parent.and_then(|p| self.with_node(p)) {
+                at = around;
+                let node = self.node_of.of(at);
+                if self.tree[node].table_parts == TableParts::None {
+                    return Some(self.line_owner(node).unwrap_or(at));
+                }
+            }
+        }
         if self.line_starts.is_empty() {
             return None;
         }

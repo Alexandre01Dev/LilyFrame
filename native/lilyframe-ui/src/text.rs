@@ -125,6 +125,9 @@ pub struct Font {
     metrics: FontMetrics,
     /// ASCII advances; NaN where the font has no glyph.
     ascii: [f64; 128],
+    /// Them as a text of the font's own pixel size takes them (`shaped`), what a missing glyph takes among them. (Exact:
+    /// a float over 65536 is a float.) None when one is past what a float holds.
+    set: Option<Box<[f32; 128]>>,
     /// Other codepoints, strictly increasing.
     others: Vec<(u32, f64)>,
     /// Kerning adjustments at the pixel size by (left << 32 | right), strictly increasing; and where those of each ASCII
@@ -132,6 +135,9 @@ pub struct Font {
     /// character's own pairs, tens of them where a font has thousands.
     kerning: Vec<(u64, f64)>,
     ascii_pairs: [u32; 129],
+    /// For each ASCII character, a bit for each one it kerns with: a pair of a text's letters is most often none, and is
+    /// not looked for.
+    ascii_kerned: Option<Box<[u128; 128]>>,
     traits: FontTraits,
 }
 
@@ -196,6 +202,16 @@ impl Font {
             // (More pairs than that are looked for among them all.)
             font.ascii_pairs[left as usize] = u32::try_from(start).unwrap_or(u32::MAX);
         }
+        if !font.kerning.is_empty() {
+            let mut kerned = Box::new([0u128; 128]);
+            for &(key, _) in &font.kerning {
+                let (left, right) = ((key >> 32) as usize, key as u32);
+                if left < 128 && right < 128 {
+                    kerned[left] |= 1 << right;
+                }
+            }
+            font.ascii_kerned = Some(kerned);
+        }
         Ok(font)
     }
 
@@ -232,12 +248,16 @@ impl Font {
                 others.push((codepoint, advance));
             }
         }
+        let set = ascii.map(|advance| shaped(if advance.is_nan() { metrics.missing_advance } else { advance }) as f32);
+        let set = set.iter().all(|advance| advance.is_finite()).then(|| Box::new(set));
         Ok(Font {
             metrics,
             ascii,
+            set,
             others,
             kerning: Vec::new(),
             ascii_pairs: [0; 129],
+            ascii_kerned: None,
             traits: FontTraits::default(),
         })
     }
@@ -272,6 +292,15 @@ impl Font {
     /// none), so that what may follow it need not be looked at.
     pub fn kerns_after(&self, left: char) -> bool {
         !self.kerning.is_empty() && self.pairs_after(left).is_none_or(|pairs| !pairs.is_empty())
+    }
+
+    /// Whether `left` and `right` are known to be no kerning pair at a look: two ASCII characters.
+    #[inline]
+    fn apart(&self, left: char, right: char) -> bool {
+        match &self.ascii_kerned {
+            None => true,
+            Some(kerned) => (left as usize) < 128 && (right as usize) < 128 && kerned[left as usize] >> right as u32 & 1 == 0,
+        }
     }
 
     /// The kerning adjustment after `left` when `right` follows it, at the font's pixel size (0 without a pair).
@@ -369,6 +398,9 @@ pub struct TextStyle {
     pub combine_upright: bool,
     /// CSS `text-autospace: normal`: room between ideographs and the letters and digits beside them.
     pub autospace: bool,
+    /// A box's: it gives its lines nothing of its own font's line box where they hold none of its text (Quirks Mode
+    /// §3.1, the line height calculation quirk).
+    pub hollow: bool,
 }
 
 /// CSS `unicode-bidi` (CSS Writing Modes 3 §2.2): what an inline box opens for the bidi algorithm in its direction,
@@ -386,6 +418,13 @@ pub enum UnicodeBidi {
     /// `plaintext` in a block container whose `text-align` is `left` or `right`: its lines stay on that side whatever
     /// their paragraph's direction.
     PlaintextAligned,
+}
+
+impl UnicodeBidi {
+    /// Whether its box's text is all set in its direction, whatever its characters.
+    pub(crate) fn overrides(self) -> bool {
+        matches!(self, UnicodeBidi::BidiOverride | UnicodeBidi::IsolateOverride)
+    }
 }
 
 /// CSS `overflow-wrap` (`word-wrap`) and `word-break` (CSS Text 3 §5).
@@ -920,6 +959,8 @@ pub(crate) struct Setter<'a> {
     style: &'a TextStyle,
     /// The style's size over the font's pixel size: worked out once, asked for each character.
     scale: f64,
+    /// What its ASCII characters take (`Font::set`) when the style is of the font's own size and they lie on their line.
+    plain: Option<&'a [f32; 128]>,
 }
 
 /// A word: the text between break opportunities.
@@ -945,7 +986,10 @@ pub(crate) struct Word<'t> {
 pub(crate) struct Words<'a, 't> {
     setter: Setter<'a>,
     text: &'t str,
-    characters: std::str::CharIndices<'t>,
+    /// Where its next character is.
+    at: usize,
+    /// What its ASCII letters take (`Setter::plain`) when two that touch part only where `parts` says.
+    plain: Option<&'a [f32; 128]>,
     /// The character that ended the previous word was collapsible white space.
     spaced: bool,
     /// The style keeps spaces: each takes a space's advance (`gap`, since the previous word, whose text starts at
@@ -1051,7 +1095,7 @@ impl<'t> Iterator for Words<'_, 't> {
         // `X<span>&#x200B; &#x200B; &#x200B; &#x200B;</span>X` has a span three spaces wide).
         let mut run = spaced;
         let (start, first) = loop {
-            let Some((index, character)) = self.characters.next() else {
+            let Some((index, character)) = self.read() else {
                 // Kept spaces after the last word stay for `trailing`, collapsed ones for `trailing_collapsed`.
                 (self.spaced, self.gap, self.broke) = (spaced, gap, zero);
                 (self.tabbed, self.lead, self.tail, self.counted) = (tabbed, lead, tail, counted);
@@ -1092,6 +1136,24 @@ impl<'t> Iterator for Words<'_, 't> {
         let mut previous: Option<char> = None;
         let wrap = self.setter.style.wrap;
         loop {
+            // Most of a text: ASCII letters that touch, which no line breaks between.
+            if let Some(set) = self.plain {
+                let letter_spacing = self.setter.style.letter_spacing;
+                let bytes = self.text.as_bytes();
+                while let Some(&next) = bytes.get(after)
+                    && current.is_ascii()
+                    && !parts(current as u8, next)
+                {
+                    let character = next as char;
+                    if self.kerns && !self.setter.font.apart(current, character) {
+                        width += self.setter.kerned(current, character);
+                    }
+                    width += f64::from(set[usize::from(next & 127)]) + letter_spacing;
+                    previous = Some(current);
+                    (current, after) = (character, after + 1);
+                }
+                self.at = after;
+            }
             // A break inside the word, after `current`: the word ends with it.
             if !self.whole
                 && let Some(next) = self.text[after..].chars().next()
@@ -1105,7 +1167,7 @@ impl<'t> Iterator for Words<'_, 't> {
                 self.joined = true;
                 break;
             }
-            let Some((index, character)) = self.characters.next() else {
+            let Some((index, character)) = self.read() else {
                 break;
             };
             let space = self.space_of(character);
@@ -1119,7 +1181,7 @@ impl<'t> Iterator for Words<'_, 't> {
                 self.counted = self.kerns
                     && space == Some(true)
                     && !self.tabbed
-                    && (keeps || self.characters.as_str().chars().any(|c| !collapsible(c)));
+                    && (keeps || self.text[self.at..].chars().any(|c| !collapsible(c)));
                 let pair = if self.counted { self.setter.kern(current, ' ') } else { 0.0 };
                 let second = self.setter.font.second_share(pair);
                 width += pair - second;
@@ -1177,9 +1239,29 @@ fn start_of_text(last: Option<char>, held: bool) -> bool {
 }
 
 impl Words<'_, '_> {
+    /// Whether white space or another word follows the last word read, for sure: not zero-width spaces, nor spaces that
+    /// never collapse, that may end the text.
+    #[inline]
+    pub(crate) fn goes_on(&self) -> bool {
+        match self.text.as_bytes().get(self.from) {
+            None => false,
+            Some(&next) if next < 128 => true,
+            Some(_) => self.text[self.from..].chars().next().is_some_and(|next| next != ZERO_WIDTH_SPACE && !separator(next)),
+        }
+    }
+
     /// Whether every character of its text is read.
     pub(crate) fn at_end(&self) -> bool {
-        self.characters.as_str().is_empty()
+        self.at == self.text.len()
+    }
+
+    /// The next character, and where it is.
+    #[inline]
+    fn read(&mut self) -> Option<(usize, char)> {
+        let at = self.at;
+        let character = self.text[at..].chars().next()?;
+        self.at += character.len_utf8();
+        Some((at, character))
     }
 
     /// Whether `character` is white space that parts words: collapsible (kept when the style keeps spaces), or not (the
@@ -1259,6 +1341,11 @@ pub(crate) fn split_point(font: &Font, style: &TextStyle, text: &str, width: f64
         tabs: "",
     };
     Setter::new(font, style).split_word(&word, room).map(|(head, _)| head.text.len())
+}
+
+/// Whether `text` is nothing but white space and zero-width spaces: it may hold no word.
+pub(crate) fn wordless(text: &str) -> bool {
+    text.chars().all(|c| collapsible(c) || separator(c) || c == ZERO_WIDTH_SPACE)
 }
 
 /// Whether `text` holds collapsible white space.
@@ -1402,6 +1489,32 @@ fn breaks_after(previous: Option<char>, character: char, next: char) -> bool {
     }
 }
 
+/// Whether the walk over a word's letters (`Words::next`) stops between two that touch, `character` an ASCII one: at a
+/// space, at what is past ASCII, or where a line may break (`may_break_after`).
+#[inline]
+fn parts(character: u8, next: u8) -> bool {
+    const ENDS: u8 = 1;
+    const STARTS: u8 = 2;
+    const KIND: [u8; 256] = {
+        let mut kind = [0; 256];
+        let mut at = 128;
+        while at < 256 {
+            kind[at] = STARTS;
+            at += 1;
+        }
+        let starts = b" \t\n\r(<[{";
+        let mut at = 0;
+        while at < starts.len() {
+            kind[starts[at] as usize] = STARTS;
+            at += 1;
+        }
+        kind[b'-' as usize] = ENDS;
+        kind[b'?' as usize] = ENDS;
+        kind
+    };
+    KIND[usize::from(character)] & ENDS != 0 || KIND[usize::from(next)] & STARTS != 0
+}
+
 /// Whether `breaks_after` may answer for a pair: a look at two characters, for each of a text.
 fn may_break_after(character: char, next: char) -> bool {
     matches!(character, '-' | '?') || matches!(next, '(' | '<' | '[' | '{')
@@ -1445,14 +1558,28 @@ pub(crate) fn hyphen_width(font: &Font, style: &TextStyle) -> f64 {
 
 impl<'a> Setter<'a> {
     fn new(font: &'a Font, style: &'a TextStyle) -> Self {
-        Setter { font, style, scale: style.font_size / font.metrics.pixel_size }
+        let scale = style.font_size / font.metrics.pixel_size;
+        let plain = font.set.as_deref().filter(|_| scale == 1.0 && style.orientation != TextOrientation::Upright);
+        Setter { font, style, scale, plain }
     }
 
     fn scale(&self) -> f64 {
         self.scale
     }
 
+    #[inline]
     fn character(&self, character: char) -> f64 {
+        if let Some(set) = self.plain
+            && let Some(&advance) = set.get(character as usize)
+            && !matches!(character, ' ' | '\t')
+        {
+            return f64::from(advance) + self.style.letter_spacing;
+        }
+        self.any_character(character)
+    }
+
+    #[inline(never)]
+    fn any_character(&self, character: char) -> f64 {
         if !character.is_ascii() && ignorable(character) {
             return 0.0;
         }
@@ -1532,7 +1659,13 @@ impl<'a> Setter<'a> {
         self.kerned(left, right)
     }
 
+    #[inline]
     fn kerned(&self, left: char, right: char) -> f64 {
+        if self.font.apart(left, right) { 0.0 } else { self.pair(left, right) }
+    }
+
+    #[inline(never)]
+    fn pair(&self, left: char, right: char) -> f64 {
         if self.style.kerning == FontKerning::None {
             return 0.0;
         }
@@ -1570,7 +1703,12 @@ impl<'a> Setter<'a> {
         Words {
             setter: self,
             text,
-            characters: text.char_indices(),
+            at: 0,
+            plain: self.plain.filter(|_| {
+                self.style.white_space != WhiteSpace::BreakSpaces
+                    && self.style.wrap.line_break != LineBreak::Anywhere
+                    && !self.style.wrap.breaks_all()
+            }),
             spaced: false,
             keeps: self.style.white_space.keeps_spaces(),
             gap: 0.0,

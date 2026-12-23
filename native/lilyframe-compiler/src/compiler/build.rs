@@ -7,8 +7,7 @@ use crate::computed::{CompiledScrollbar, Computed, LineHeightKind};
 use crate::html::ElementId;
 use crate::node::{
     BorderSides, Control, Field, FieldFocus, FieldKind, Grid, GridPlacement, Image, Media, Node, NodeId, Outline, TextStyle, Tree,
-    shared_name,
-};
+    shared_name, TableParts};
 use crate::number::{parse_double, parse_int};
 use crate::selector::{self, eq_ci};
 use crate::ui::*;
@@ -852,7 +851,8 @@ impl Compilation {
             Some(all) if !all.is_empty() => all[(selected.max(0) as usize).min(all.len() - 1)].clone(),
             _ => String::new(),
         };
-        let leaf = self.text_leaf(if shown.is_empty() { " " } else { &shown }, &text);
+        // (Without an option chosen it has a line all the same, whose baseline is the list's.)
+        let leaf = self.text_leaf(if shown.is_empty() { "\u{200B}" } else { &shown }, &text);
         if text.line_height_kind == LineHeightKind::Normal
             && let Some(face) = self.tree[leaf].text_style.face.as_deref()
             && let Some(height) = crate::site::caption_height(face, text.font_size)
@@ -1116,6 +1116,35 @@ impl Compilation {
         }
     }
 
+    /// The table's parts that the `display: contents` boxes among `children` hold, moved out of them, so that the
+    /// anonymous boxes of `node`'s children go around them (Blink's layout tree has no box for such an element; Chromium
+    /// 152, WPT css-display `display-contents-tr-001`: the cells of two such rows are in one anonymous row). A box of that
+    /// kind says that it holds some and leaves them to the one it is in.
+    fn move_table_parts(&mut self, node: NodeId, children: &mut Vec<NodeId>) {
+        let holds = |tree: &Tree, n: NodeId| is_table_part(tree, n) || tree[n].table_parts == TableParts::Held;
+        if self.tree[node].style.display == UiDisplay::Contents {
+            if children.iter().any(|&n| holds(&self.tree, n)) {
+                self.tree[node].table_parts = TableParts::Held;
+            }
+            return;
+        }
+        if !children.iter().any(|&n| self.tree[n].table_parts == TableParts::Held) {
+            return;
+        }
+        let mut left: Vec<NodeId> = children.drain(..).rev().collect();
+        while let Some(n) = left.pop() {
+            children.push(n);
+            if self.tree[n].table_parts == TableParts::Held {
+                self.tree[n].table_parts = TableParts::Moved;
+                let own = std::mem::take(&mut self.tree[n].children);
+                for &part in &own {
+                    self.tree[part].parent = None;
+                }
+                left.extend(own.into_iter().rev());
+            }
+        }
+    }
+
     /// The element's own work once its children are built (see `build`).
     #[inline(never)]
     fn build_close(&mut self, open: Box<Open>, elements: &mut Vec<CompiledElement>) -> NodeId {
@@ -1132,6 +1161,7 @@ impl Compilation {
             }
             children.push(a);
         }
+        self.move_table_parts(node, &mut children);
         if c.ruby != 0 || !self.rubies.is_empty() || !self.annotations.is_empty() {
             self.close_ruby(element, node, &c, &mut children);
         }
@@ -1471,6 +1501,10 @@ impl Compilation {
                 ..UiStyle::initial()
             });
             wrapper.name = Some(shared_name("#text-runs"));
+            // (A line of an old page that holds a text of the box takes the box's own font too.)
+            if self.line_quirk {
+                wrapper.strut = Some(self.strut_of(c).into());
+            }
             wrapper.selectable = c.selectable && !c.inert;
             wrapper.no_pointer = c.out_of_reach();
             wrapper.cursor = c.cursor.clone().unwrap_or_default();
@@ -2705,6 +2739,8 @@ pub(super) fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children
     // `table-layout-applies-to-001`).
     let table = if parent == UiDisplay::Inline { UiDisplay::InlineTable } else { UiDisplay::Table };
     match parent {
+        // (No box: its parts are its parent's, `move_table_parts`.)
+        UiDisplay::Contents => {}
         // Nothing in a column has a box, nor in a column group but its columns (Blink's `LayoutTableCol::IsChildAllowed`).
         UiDisplay::TableColumn | UiDisplay::TableColumnGroup => {
             children.retain(|&n| tree[n].text.is_none());
@@ -2730,6 +2766,11 @@ pub(super) fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children
             wrap(tree, children, &proper, table, "#anonymous-table");
         }
     }
+}
+
+/// Hidden, or a `display: contents` box whose children were moved out of it.
+fn makes_no_box(tree: &Tree, n: NodeId) -> bool {
+    tree[n].style.display == UiDisplay::None || tree[n].table_parts == TableParts::Moved
 }
 
 /// A box shown as a part of a table: a row, a row group, a cell, a caption, a column or a column group.
@@ -2775,7 +2816,7 @@ fn anonymous_rows(tree: &mut Tree, children: &mut Vec<NodeId>, ends: &dyn Fn(&Tr
     for &n in children.iter() {
         let node = &tree[n];
         if node.text.is_none()
-            && (node.style.display == UiDisplay::None || matches!(node.style.position, UiPosition::Absolute | UiPosition::Fixed))
+            && (makes_no_box(tree, n) || matches!(node.style.position, UiPosition::Absolute | UiPosition::Fixed))
         {
             if row.is_empty() {
                 out.push(n);
@@ -2811,7 +2852,7 @@ fn wrap(tree: &mut Tree, children: &mut Vec<NodeId>, part: &dyn Fn(&Tree, NodeId
                 end = j;
             } else if match tree[children[j]].text.as_deref() {
                 Some(blank) => !is_collapsible(blank),
-                None => tree[children[j]].style.display != UiDisplay::None,
+                None => !makes_no_box(tree, children[j]),
             } {
                 break;
             }

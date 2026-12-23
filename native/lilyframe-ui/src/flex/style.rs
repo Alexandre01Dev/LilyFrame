@@ -1077,6 +1077,10 @@ pub mod margin_trim {
     /// Mode §3.5 and §3.6): with an auto height, its border box is at least its containing block's height (the
     /// html element's: the room it fills itself when its own height is auto) less its margins as they collapse.
     pub const FILLS: u8 = 1 << 4;
+    /// Not CSS `margin-trim`: a block of auto height in a quirks-mode document, through which the percentage heights of
+    /// what it holds go up (Quirks Mode §3.4): they are of its containing block's height; in one that fills its room, of
+    /// that room less its own margins, borders and padding.
+    pub const PASSES: u8 = 1 << 5;
 }
 
 /// CSS `vertical-align` (CSS 2.1 §10.8.1): an inline-level box's baseline raised (positive) or lowered from its

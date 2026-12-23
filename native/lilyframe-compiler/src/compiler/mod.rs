@@ -493,6 +493,9 @@ pub struct Compilation {
     pub(crate) build_depth: usize,
     // States.
     pub(crate) root_element: Option<ElementId>,
+    /// The document is in quirks mode; its lines are as high as what they hold (`html::has_line_quirk`).
+    pub(crate) quirks: bool,
+    pub(crate) line_quirk: bool,
     pub(crate) root_parent: Computed,
     pub(crate) node_of: NumberOf<NodeId>,
     pub(crate) element_of: NumberOf<ElementId>,
@@ -734,7 +737,14 @@ impl Compilation {
         // What the document may take of the assembly glyphs: its own budget, or what its page and frames leave it.
         let start = options.math_budget.as_ref().map_or(mathml::MAX_PAGE_ASSEMBLY_GLYPHS, |(budget, key)| budget.left(*key));
         let options_window = options.match_window.clone().unwrap_or_default();
+        let (quirks, line_quirk) = match options.standards_mode {
+            Some(standards) => (!standards, !standards),
+            None if options.xhtml => (false, false),
+            None => (html::is_quirks_mode(&dom), html::has_line_quirk(&dom)),
+        };
         Compilation {
+            quirks,
+            line_quirk,
             viewport_width: options.viewport_width,
             viewport_height: options.viewport_height,
             options,

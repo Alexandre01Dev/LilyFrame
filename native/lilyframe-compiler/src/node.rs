@@ -1039,6 +1039,8 @@ pub struct Rare {
     pub gauge: Option<Box<Gauge>>,
     /// A list box that lets several options be chosen.
     pub multiple: bool,
+    /// A `display: contents` box's children that are parts of a table.
+    pub table_parts: TableParts,
     /// A list box's text colour, its options' when not chosen.
     pub list_text_rgba: u32,
     /// An iframe's page and how it is shown.
@@ -1099,6 +1101,18 @@ pub struct NodeMotion {
     pub animated_opacity: Option<f64>,
 }
 
+/// What a `display: contents` box has to do with a table around it: the anonymous boxes CSS puts around a table's parts
+/// out of place hold those of several such boxes together, so that the parts stand beside the box, in its parent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TableParts {
+    #[default]
+    None,
+    /// Some of its children, through boxes like it, are parts of a table.
+    Held,
+    /// They are its parent's children now, after it, and it has none.
+    Moved,
+}
+
 /// `Node::visibility`'s values (record VISIBILITY).
 pub const VISIBLE: u8 = 0;
 pub const HIDDEN: u8 = 1;
@@ -1150,6 +1164,7 @@ impl Rare {
         natural: None,
         gauge: None,
         multiple: false,
+        table_parts: TableParts::None,
         list_text_rgba: 0,
         iframe: None,
         transform_source: None,

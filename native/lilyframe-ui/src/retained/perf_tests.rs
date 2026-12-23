@@ -30,7 +30,7 @@ fn boxed(layout: flex::Style) -> Style {
 }
 
 fn font() -> Arc<Font> {
-    let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0)];
+    let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0), (',' as u32, 4.0)];
     glyphs.extend(('a'..='z').map(|letter| (letter as u32, 7.0 + (letter as u32 % 3) as f64)));
     let metrics = FontMetrics {
         x_height: 0.0, cap_height: 0.0,
@@ -40,7 +40,15 @@ fn font() -> Arc<Font> {
         line_gap: 2.0,
         missing_advance: 0.0,
     };
-    Arc::new(Font::new(metrics, &glyphs).unwrap())
+    // Pairs as a book face has them: some letters kern with a few of the others, most with none.
+    let kerned = |left: char| if "afkprtvwy".contains(left) { "aeot.," } else { "" };
+    let mut pairs = Vec::new();
+    for left in 'a'..='z' {
+        let mut rights: Vec<char> = kerned(left).chars().collect();
+        rights.sort();
+        pairs.extend(rights.iter().map(|&right| (left as u32, right as u32, -0.25)));
+    }
+    Arc::new(Font::kerned(metrics, &glyphs, &pairs).unwrap())
 }
 
 const WORDS: [&str; 12] = [
@@ -165,6 +173,7 @@ fn text_page(font: u32) -> Scenario {
                             orientation: crate::text::TextOrientation::Mixed,
                             combine_upright: false,
                             autospace: false,
+                            hollow: false,
                             font_size: 16.0,
                             line_height: crate::text::LineHeight::Normal,
                             letter_spacing: 0.0,
@@ -434,6 +443,57 @@ fn median(mut values: Vec<Duration>) -> f64 {
     values[values.len() / 2].as_secs_f64() * 1000.0
 }
 
+/// A page's prose: 1,000 blocks of text with links in it, in lines (8,001 nodes), the font with kerning pairs.
+fn prose(font: u32) -> Scenario {
+    let mut text = String::new();
+    let set = TextStyle {
+        orientation: crate::text::TextOrientation::Mixed,
+        combine_upright: false,
+        autospace: false,
+        hollow: false,
+        font_size: 16.0,
+        line_height: crate::text::LineHeight::Normal,
+        letter_spacing: 0.0,
+        word_spacing: 0.0,
+        indent: crate::text::TextIndent::NONE,
+        kerning: crate::text::FontKerning::Auto,
+        wrap: crate::text::TextWrap::NORMAL,
+        bidi: crate::text::UnicodeBidi::Normal,
+        white_space: crate::text::WhiteSpace::Normal,
+        align: crate::text::TextAlign::Start,
+        align_last: Default::default(),
+        justify: Default::default(),
+    };
+    let strut = Some(crate::retained::Strut { font, style: set });
+    let block = |inline| flex::Style { display: flex::Display::Block, inline, shrink: 1.0, ..flex::Style::DEFAULT };
+    let mut leaf = |text: &mut String, seed: usize, words: usize| {
+        let start = text.len() as u32;
+        for word in 0..words {
+            text.push_str(WORDS[(seed + word * 5) % WORDS.len()]);
+            text.push_str(if word % 7 == 6 { ", " } else { " " });
+        }
+        Style {
+            text: Some(Text { font, style: set, start, length: text.len() as u32 - start }),
+            text_rgba: 0x0000_00ff,
+            ..boxed(block(true))
+        }
+    };
+    let mut operations = vec![insert(None, boxed(flex::Style { width: p(1200.0), ..block(false) }))];
+    for paragraph in 0..1000 {
+        let parent = operations.len();
+        operations.push(insert(Some(0), Style { strut, ..boxed(flex::Style { margin: EdgeLengths::all(p(8.0)), ..block(false) }) }));
+        operations.push(insert(Some(parent), leaf(&mut text, paragraph, 20 + paragraph % 9)));
+        operations.push(insert(Some(parent), Style { strut, ..boxed(block(true)) }));
+        operations.push(insert(Some(parent + 2), leaf(&mut text, paragraph * 3, 2)));
+        operations.push(insert(Some(parent), leaf(&mut text, paragraph * 5, 12)));
+        operations.push(insert(Some(parent), Style { strut, ..boxed(block(true)) }));
+        operations.push(insert(Some(parent + 5), leaf(&mut text, paragraph * 7, 1)));
+        operations.push(insert(Some(parent), leaf(&mut text, paragraph * 11, 30)));
+    }
+    Scenario { name: "prose (lines of text and links)", operations, text, leaf: 1, leaf_field: fields::WIDTH }
+}
+
+
 /// One scenario's three medians, in milliseconds.
 fn time(scenario: &Scenario, font: &Arc<Font>) -> (f64, f64, f64) {
     let (mut builds, mut wholes, mut ones) = (Vec::new(), Vec::new(), Vec::new());
@@ -498,6 +558,7 @@ fn layout_times() {
     let scenarios = [
         page(),
         text_page(font_id),
+        prose(font_id),
         deep(),
         blocks(),
         wrapping(),

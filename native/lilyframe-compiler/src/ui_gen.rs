@@ -111,6 +111,8 @@ impl UiMarginTrim {
     pub const Block: Self = Self(Self::BlockStart.0 | Self::BlockEnd.0);
     pub const Inline: Self = Self(Self::InlineStart.0 | Self::InlineEnd.0);
     pub const Fills: Self = Self(16);
+    /// Additive in document ABI 52: a block through which percentage heights go up.
+    pub const Passes: Self = Self(32);
 }
 impl core::ops::BitOr for UiMarginTrim { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
 impl core::ops::BitOrAssign for UiMarginTrim { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }
@@ -325,6 +327,8 @@ impl UiTextFlags {
     pub const UnicodeBidiIsolateOverride: Self = Self(4 << 4);
     pub const UnicodeBidiPlaintext: Self = Self(5 << 4);
     pub const UnicodeBidiPlaintextAligned: Self = Self(6 << 4);
+    /// Additive in document ABI 52: a box that gives its lines nothing of its own font where they hold none of its text.
+    pub const Hollow: Self = Self(1 << 8);
     pub const CombineUpright: Self = Self(1 << 18);
     pub const WrapBalance: Self = Self(1 << 19);
     pub const WrapPretty: Self = Self(2 << 19);

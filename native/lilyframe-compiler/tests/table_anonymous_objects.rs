@@ -225,3 +225,23 @@ fn a_space_between_hidden_elements_stays_on_its_line() {
     let p = page(r#"<div id="d">a<script>x</script> <script>y</script>b</div>"#);
     assert_eq!(nested(&p, named(&p, "d")), r#""a" script " " script "b""#);
 }
+
+/// The parts of a table in `display: contents` boxes: the anonymous boxes go around those of several such boxes together,
+/// as the boxes have none themselves (Chromium 152, WPT css-display `display-contents-tr-001`: the cells of two such
+/// rows are in one anonymous row).
+#[test]
+fn table_parts_in_boxes_that_are_not_there_are_their_parents() {
+    let p = page(
+        r#"<div id="t" class="t"><div id="u" style="display: contents"><span id="a" class="c">a</span></div><div id="v" style="display: contents"><div style="display: contents"><span id="b" class="c">b</span></div></div></div>"#,
+    );
+    assert_eq!(kids(&p, named(&p, "t")), "u row[a v div b]");
+    for id in ["a", "b"] {
+        let cell = named(&p, id);
+        let row = p.tree[cell].parent.unwrap();
+        assert_eq!(p.tree[row].name.as_deref(), Some("#anonymous-row"));
+        assert!(p.tree[row].children.contains(&cell));
+    }
+    // Without a part of a table in it, such a box keeps its children.
+    let p = page(r#"<div id="t"><div id="u" style="display: contents"><b id="a">a</b></div></div>"#);
+    assert_eq!((kids(&p, named(&p, "t")).as_str(), kids(&p, named(&p, "u")).as_str()), ("u", "a"));
+}

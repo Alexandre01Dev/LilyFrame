@@ -1937,7 +1937,7 @@ fn font_kerning_round_trips_through_the_abi() {
         // `overflow-wrap` past `anywhere`.
         RawStyle {
             font_size: 16.0,
-            text_flags: 1 << 8,
+            text_flags: 1 << 9,
             ..base
         },
         RawStyle {
@@ -2323,15 +2323,15 @@ fn margin_trim_round_trips_through_the_abi() {
     assert_eq!(raw_style(&style), raw);
     // The quirks-mode fill beside them (`LF_UI_MARGIN_FILLS`, ABI 51).
     let fills = RawStyle {
-        margin_trim: u32::from(margin_trim::BLOCK_START | margin_trim::FILLS),
+        margin_trim: u32::from(margin_trim::BLOCK_START | margin_trim::FILLS | margin_trim::PASSES),
         ..raw
     };
     let style = decode_style(&fills, FIELD_ALL, semantic_fields::ALL).unwrap();
-    assert_eq!(style.layout.margin_trim, margin_trim::BLOCK_START | margin_trim::FILLS);
+    assert_eq!(style.layout.margin_trim, margin_trim::BLOCK_START | margin_trim::FILLS | margin_trim::PASSES);
     assert_eq!(raw_style(&style), fills);
     for malformed in [
         RawStyle {
-            margin_trim: 32,
+            margin_trim: 64,
             ..raw
         },
         RawStyle {

@@ -8,7 +8,7 @@ use super::{CompiledPage, Compilation};
 use crate::cascade::Media;
 use crate::computed::Computed;
 use crate::html::ElementId;
-use crate::node::{Node, NodeId};
+use crate::node::{Node, NodeId, TableParts};
 use crate::selector::{self, MatchState};
 use crate::ui::{UiDisplay, UiPosition, UiStyle};
 use std::collections::{HashMap, HashSet};
@@ -148,7 +148,9 @@ impl Compilation {
         // is in it going with its old nodes, or that may come in it.)
         let in_line = |c: &Self| old.is_some_and(|n| c.pass.as_ref().unwrap().first_line.goes_in(&c.tree[n]) || c.line_owner(n).is_some());
         // (`counts_otherwise` last: an element it keeps is counted.)
-        if again || in_line(self) || self.pass.as_ref().unwrap().counting && self.counts_otherwise(element) {
+        // (A stand-in has no children: the table's parts a `display: contents` box holds are its parent's to place.)
+        let parts = old.is_some_and(|n| self.tree[n].table_parts != TableParts::None);
+        if again || parts || in_line(self) || self.pass.as_ref().unwrap().counting && self.counts_otherwise(element) {
             let pass = self.pass.as_mut().unwrap();
             pass.visited.insert(element);
             if let Some(before) = self.computed.remove(&element) {
@@ -1184,7 +1186,11 @@ pub(super) fn outer_kind(n: &Node) -> u32 {
         return 3;
     }
     if s.display == UiDisplay::Contents {
-        return 4;
+        return match n.table_parts {
+            TableParts::None => 4,
+            TableParts::Held => 7,
+            TableParts::Moved => 8,
+        };
     }
     if s.position == UiPosition::Absolute || s.position == UiPosition::Fixed {
         return 1;

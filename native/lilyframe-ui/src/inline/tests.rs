@@ -29,6 +29,7 @@ const STYLE: TextStyle = TextStyle {
     orientation: crate::text::TextOrientation::Mixed,
     combine_upright: false,
     autospace: false,
+    hollow: false,
     font_size: 16.0,
     line_height: LineHeight::Normal,
     letter_spacing: 0.0,
@@ -73,6 +74,8 @@ struct Tree {
     aligns: Vec<VerticalAlign>,
     /// Inline boxes given the test font as their own.
     fonts: Vec<bool>,
+    /// Every box takes nothing of its font on a line without a text of its own (`TextStyle::hollow`).
+    hollow: bool,
 }
 
 impl Tree {
@@ -81,6 +84,7 @@ impl Tree {
             nodes: vec![(Node::Container, None)],
             aligns: vec![VerticalAlign::Baseline],
             fonts: vec![false],
+            hollow: false,
         }
     }
 
@@ -128,7 +132,7 @@ impl Source for Tree {
                 baseline,
                 line_height: 0.0,
             },
-            Node::Break => Item::Break { strut: None },
+            Node::Break => Item::Break { strut: self.hollow.then(|| text::line_metrics(font(), &STYLE)) },
             Node::Inline if self.fonts[node as usize] => Item::Inline {
                 start: 0.0,
                 end: 0.0,
@@ -149,6 +153,14 @@ impl Source for Tree {
             },
             Node::Container | Node::Skip => Item::Skip,
         }
+    }
+
+    fn hollow(&self, _node: u32) -> bool {
+        self.hollow
+    }
+
+    fn edged(&self, _node: u32, _end: bool) -> bool {
+        false
     }
 
     fn first_child(&self, node: u32) -> Option<u32> {
@@ -782,6 +794,52 @@ fn a_text_past_its_line_is_not_brought_back_by_a_negative_margin() {
     assert_eq!(collect.words, [word(words, "ab", 0.0, 13.0), word(words, "cd", 0.0, 31.0), word(ef, "ef", 0.0, 49.0)]);
 }
 
+/// The lines of a page in quirks mode are as high as what they hold: a text, a space between two pieces and a line break
+/// alone bring their box's font, an image, the spaces at a line's ends and a break after an image do not (Quirks Mode
+/// §3.1; Chromium 152).
+#[test]
+fn lines_of_an_old_page_are_as_high_as_what_they_hold() {
+    let image = || Node::Atomic(10.0, 6.0, 6.0);
+    let height = |nodes: Vec<Node>, hollow: bool| {
+        let mut tree = Tree::new();
+        tree.hollow = hollow;
+        for node in nodes {
+            tree.add(0, node);
+        }
+        let mut collect = Collect::default();
+        let breaker = Breaker {
+            source: &tree,
+            run: Run { container: 0, first: tree.first_child(0).unwrap(), end: None },
+            width: 100.0,
+            shape: None,
+            strut: Some(text::line_metrics(font(), &STYLE)),
+            align: TextAlign::Start,
+            align_last: Default::default(),
+            justify: Default::default(),
+            wrap_style: Default::default(),
+            em: EM,
+            indent: 0.0,
+            rtl: false,
+            bidi: Default::default(),
+        };
+        breaker.lay_out(&mut collect).height
+    };
+    let line = height(vec![Node::Text("x", STYLE)], false);
+    assert!(line > 6.0);
+    for (nodes, wanted) in [
+        (vec![image()], 6.0),
+        (vec![Node::Text("  ", STYLE), image(), Node::Text(" ", STYLE)], 6.0),
+        (vec![image(), Node::Text(" ", STYLE), image()], line),
+        (vec![image(), Node::Text("x", STYLE)], line),
+        (vec![Node::Break], line),
+        (vec![image(), Node::Break], 6.0),
+        (vec![image(), Node::Break, Node::Break, image()], 6.0 + line + 6.0),
+    ] {
+        assert_eq!(height(nodes, true), wanted);
+    }
+    assert_eq!(height(vec![image()], false), line);
+}
+
 /// The end edges right after the space a line breaks at end that line, past its width if need be, and count with the
 /// word before the space in the min-content width (as Edge 158: `<span style="padding-right: 10px">ab cd </span><span
 /// style="padding-left: 20px">ef</span>` at 40).
@@ -1210,13 +1268,17 @@ fn text_kerns_across_inline_boxes_that_take_no_room() {
 
 /// Text under a right-to-left override kerns in the order it is drawn (Edge 158, WPT CSS2
 /// `inline-formatting-context-023`: "txeT relliF" is narrower by Times New Roman's "T, e" pair): "AP" is drawn "PA" and
-/// kerns as it, 14.5 wide; "PA" is drawn "AP", which no pair kerns, 16 wide.
+/// kerns as it, 14.5 wide; "PA" is drawn "AP", which no pair kerns, 16 wide. So does a space between two words; what
+/// follows the overriding box kerns with nothing in it: it is another run (Chromium 152).
 #[test]
 fn text_under_a_right_to_left_override_kerns_as_it_is_drawn() {
-    for (text, width) in [("AP", 14.5), ("PA", 16.0)] {
+    for (text, after, width) in [("AP", "", 14.5), ("PA", "", 16.0), ("A P", "", 19.5), ("P A", "", 20.0), ("a", " b", 20.0), ("P", "A", 16.0)] {
         let mut tree = Tree::new();
         let span = tree.add(0, Node::Overridden);
         tree.add(span, Node::Kerned(text));
+        if !after.is_empty() {
+            tree.add(0, Node::Kerned(after));
+        }
         let (lines, _) = lay_out(&tree, 1000.0, None, TextAlign::Start);
         assert_eq!(lines.widest, width, "{text}");
     }

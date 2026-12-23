@@ -2370,6 +2370,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             orientation: TEXT_ORIENTATIONS[((raw.text_flags & TEXT_FLAGS_ORIENTATION) >> 16) as usize],
             combine_upright: raw.text_flags & TEXT_FLAGS_COMBINE_UPRIGHT != 0,
             autospace: raw.text_flags & TEXT_FLAGS_AUTOSPACE != 0,
+            hollow: raw.text_flags & TEXT_FLAGS_HOLLOW != 0,
         })
     };
     field!(
@@ -2481,13 +2482,14 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     Some(style)
 }
 
-/// `margin-trim` bits: any of the four `LF_UI_MARGIN_TRIM_*`, and `LF_UI_MARGIN_FILLS` (document ABI 51, added to it);
+/// `margin-trim` bits: any of the four `LF_UI_MARGIN_TRIM_*`, `LF_UI_MARGIN_FILLS` (document ABI 51, added to it) and
+/// `LF_UI_MARGIN_PASSES` (added to document ABI 52);
 /// then `LF_UI_TEXT_BOX_*` (document ABI 52), a byte higher.
 fn margin_trim_bits(raw: u32) -> Option<(u8, u8)> {
-    use crate::flex::margin_trim::{ALL, FILLS};
+    use crate::flex::margin_trim::{ALL, FILLS, PASSES};
     use crate::flex::text_box;
     let [margins, text, _, _] = raw.to_le_bytes();
-    let known = raw >> 16 == 0 && margins & !(ALL | FILLS) == 0 && text & !text_box::ALL == 0;
+    let known = raw >> 16 == 0 && margins & !(ALL | FILLS | PASSES) == 0 && text & !text_box::ALL == 0;
     (known && text & (text_box::CAP | text_box::EX) != text_box::CAP | text_box::EX).then_some((margins, text))
 }
 
@@ -2567,6 +2569,8 @@ const TEXT_FLAGS_WORD_BREAK: u32 = 0b1100;
 const TEXT_FLAGS_UNICODE_BIDI: u32 = 0b111_0000;
 /// `text-autospace: normal`.
 const TEXT_FLAGS_AUTOSPACE: u32 = 1 << 7;
+/// A box whose lines take nothing of its font where they hold none of its text (`LF_UI_TEXT_FLAGS_HOLLOW`).
+const TEXT_FLAGS_HOLLOW: u32 = 1 << 8;
 /// Lot 48: `text-orientation` in bits 16 and 17 (`LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_*`), `text-combine-upright: all` in
 /// bit 18.
 const TEXT_FLAGS_ORIENTATION: u32 = 0b11 << 16;
@@ -2610,6 +2614,7 @@ fn text_wrap(flags: u32) -> Option<TextWrap> {
             | TEXT_FLAGS_WORD_BREAK
             | TEXT_FLAGS_UNICODE_BIDI
             | TEXT_FLAGS_AUTOSPACE
+            | TEXT_FLAGS_HOLLOW
             | TEXT_FLAGS_ORIENTATION
             | TEXT_FLAGS_COMBINE_UPRIGHT
             | TEXT_FLAGS_WRAP_STYLE
@@ -2643,6 +2648,7 @@ fn text_flags(text: &TextStyle) -> u32 {
         | orientation << 16
         | if text.combine_upright { TEXT_FLAGS_COMBINE_UPRIGHT } else { 0 }
         | if text.autospace { TEXT_FLAGS_AUTOSPACE } else { 0 }
+        | if text.hollow { TEXT_FLAGS_HOLLOW } else { 0 }
         | (WRAP_STYLES.iter().position(|value| *value == text.wrap.style).unwrap_or(0) as u32) << 19
         | (LINE_BREAKS.iter().position(|value| *value == text.wrap.line_break).unwrap_or(0) as u32) << 21
         | match text.wrap.tab {

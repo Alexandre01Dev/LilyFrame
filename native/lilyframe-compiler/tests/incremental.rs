@@ -449,6 +449,53 @@ fn nodes_removed_and_moved() {
     });
 }
 
+/// The parts of a table in a `display: contents` box are its parent's: a change under it, of it or beside it builds that
+/// parent again, or the page where a cell that stays goes into another anonymous row.
+#[test]
+fn table_parts_in_boxes_that_are_not_there_follow_the_changes() {
+    const TABLE: &str = "<style>.t { display: table } .n { display: contents } .r { display: table-row } .c { display: table-cell }</style>
+        <div id=t class=t><div id=u class=n><span id=a class=c>a</span></div><div id=v class=n><span id=b class=c>b</span></div></div>";
+    // Whether the change was compiled in place; the page is then the one compiled again.
+    let in_place = |body: &str, change: &dyn Fn(&mut Dom) -> DomChanges| {
+        let mut page = page_of(body);
+        let changes = change(&mut page.dom);
+        let done = page.restructure(&changes).is_ok();
+        if done {
+            assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())), "{body}");
+        }
+        done
+    };
+    let cell = |dom: &mut Dom| element(dom, "span", &[("class", "c")], Some("new"));
+    let mut done = Vec::new();
+    done.push(in_place(TABLE, &|dom| {
+        let (u, new) = (id(dom, "u"), cell(dom));
+        dom.add(u, new);
+        parents(&[u])
+    }));
+    done.push(in_place(TABLE, &|dom| {
+        let (t, new) = (id(dom, "t"), cell(dom));
+        dom.add(t, new);
+        parents(&[t])
+    }));
+    done.push(in_place(TABLE, &|dom| {
+        let (u, a) = (id(dom, "u"), id(dom, "a"));
+        dom.detach(a);
+        parents(&[u])
+    }));
+    for (what, class) in [("u", "r"), ("u", ""), ("u", "c"), ("a", "r"), ("a", ""), ("a", "n"), ("t", "n"), ("t", "")] {
+        done.push(in_place(TABLE, &|dom| attributes(&[set(dom, what, "class", Some(class))])));
+    }
+    for (what, class) in [("u", "n"), ("a", "c")] {
+        done.push(in_place(&TABLE.replace(&format!("id={what} class={class}"), &format!("id={what}")), &|dom| attributes(&[set(dom, what, "class", Some(class))])));
+    }
+    // Its text or its look alone.
+    done.push(in_place(TABLE, &|dom| attributes(&[set(dom, "a", "style", Some("color: red"))])));
+    done.push(in_place(TABLE, &|dom| attributes(&[set(dom, "u", "style", Some("font-size: 30px"))])));
+    // (Whole: the table that goes into the body's flow, the parts that come where there was none.)
+    let whole: Vec<usize> = (0..done.len()).filter(|&i| !done[i]).collect();
+    assert_eq!(whole, [9, 11, 12]);
+}
+
 /// As `same`, returning how many drawn elements the change restyled.
 fn same_restyled(body: &str, change: impl FnOnce(&mut Dom) -> DomChanges) -> usize {
     let mut page = page_of(body);

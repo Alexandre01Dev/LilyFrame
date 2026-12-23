@@ -67,6 +67,7 @@ pub(crate) fn words(text: &mut String, string: &str) -> Style {
                 orientation: crate::text::TextOrientation::Mixed,
                 combine_upright: false,
                 autospace: false,
+                hollow: false,
                 font_size: 16.0,
                 line_height: crate::text::LineHeight::Normal,
                 letter_spacing: 0.0,

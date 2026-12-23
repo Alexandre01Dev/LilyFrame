@@ -4546,6 +4546,83 @@ fn an_absolute_box_s_stretch_limits_start_at_its_static_position() {
     }
 }
 
+/// An absolute box with both side insets automatic fits its content in the room from its static position to the edge
+/// its text grows to (CSS Position 3 §4.1; Chromium 152, probed: ten 10 wide words in a 100 wide relative block, 50
+/// from the side their line starts on, wrap at 50), twice the way to the nearer edge where it is centered there. A
+/// negative room between two insets is none before the margins, which may give some back.
+#[test]
+fn an_absolute_box_fits_the_room_from_its_static_position() {
+    use crate::flex::{Direction, JustifyAlign};
+    let start = |value| Style { justify_self: JustifyAlign { value, safe: false }, ..Style::default() };
+    let sides = |left: f64, right: f64| EdgeLengths { left: p(left), right: p(right), ..EdgeLengths::ZERO };
+    let auto = EdgeLengths { top: Length::Auto, right: Length::Auto, bottom: Length::Auto, left: Length::Auto };
+    for (direction, style, padding, expected) in [
+        (Direction::Ltr, Style::default(), 50.0, (50.0, 50.0)),
+        (Direction::Rtl, Style::default(), 50.0, (0.0, 50.0)),
+        (Direction::Ltr, Style { width: Length::FitContent, ..Style::default() }, 50.0, (50.0, 50.0)),
+        (Direction::Ltr, start(Justify::End), 50.0, (0.0, 100.0)),
+        (Direction::Ltr, start(Justify::Center), 50.0, (50.0, 50.0)),
+        (Direction::Ltr, Style::default(), 130.0, (130.0, 10.0)),
+        (Direction::Ltr, Style { inset: EdgeLengths { left: p(98.0), right: p(98.0), ..auto }, margin: sides(-10.0, -10.0), ..Style::default() }, 0.0, (88.0, 20.0)),
+    ] {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            position: Position::Relative,
+            text_direction: direction,
+            ..container(100.0, 60.0)
+        });
+        let edge = if direction == Direction::Rtl { sides(0.0, padding) } else { sides(padding, 0.0) };
+        let inner = tree
+            .add(NodeId::ROOT, block(Style { padding: edge, text_direction: direction, ..Style::default() }))
+            .unwrap();
+        let absolute = tree
+            .add(inner, Style { display: Display::Flex, position: Position::Absolute, wrap: FlexWrap::Wrap, text_direction: direction, ..style })
+            .unwrap();
+        for _ in 0..10 {
+            tree.add(absolute, leaf(10.0, 10.0, Style { shrink: 0.0, ..Style::default() })).unwrap();
+        }
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let placed = bounds(&layout, absolute);
+        assert_eq!((placed.x, placed.width), expected, "{direction:?} {style:?} {padding}");
+    }
+}
+
+/// The content of a cell centered in its row moves with its static positions; an absolute box that a block inset places
+/// in the cell stays there, below a box in the flow too (Chromium 152, WPT css-position
+/// `position-absolute-dynamic-static-position-table-cell`).
+#[test]
+fn an_absolute_box_with_a_block_inset_does_not_move_with_its_cell_s_content() {
+    let mut tree = FlexTree::new(Style { display: Display::Block, ..container(200.0, 200.0) });
+    let table = tree.add(NodeId::ROOT, Style { display: Display::Table, ..Style::default() }).unwrap();
+    let cell = tree
+        .add(
+            table,
+            Style {
+                display: Display::TableCell,
+                position: Position::Relative,
+                vertical_align: VerticalAlign::Middle,
+                height: p(50.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let absolute = |top: Length, bottom: Length| Style {
+        display: Display::Block,
+        position: Position::Absolute,
+        width: p(10.0),
+        height: p(10.0),
+        inset: EdgeLengths { top, bottom, left: Length::Auto, right: Length::Auto },
+        ..Style::default()
+    };
+    let top = tree.add(cell, absolute(p(0.0), Length::Auto)).unwrap();
+    let still = tree.add(cell, absolute(Length::Auto, Length::Auto)).unwrap();
+    let content = tree.add(cell, block(leaf(10.0, 10.0, Style { position: Position::Static, ..Style::default() }))).unwrap();
+    let below = tree.add(content, absolute(Length::Auto, p(0.0))).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let y = |node| bounds(&layout, node).y;
+    assert_eq!((y(top), y(still), y(content), y(below)), (0.0, 20.0, 20.0, 20.0), "the last one from its parent, 20 down");
+}
+
 /// A `stretch` height in a definite one is definite: a ratio gives the width from it (CSS Sizing 4 §5.1; Edge 158,
 /// WPT css-sizing `stretch/aspect-ratio-1`: `height: stretch; aspect-ratio: 2 / 1` in a 100 high block is 200 wide,
 /// not the 984 of its line), and its intrinsic widths are that width (`stretch/aspect-ratio-2`: with `width: 1px;
@@ -5711,6 +5788,29 @@ fn a_group_of_collapsed_rows_keeps_its_spacing() {
 
 /// A collapsing table has no padding, for what holds it as for itself (Chromium 152, WPT CSS2
 /// `collapsing-border-model-013`: a float around an empty one with a padding of 100 is as wide as its `width`, 100).
+#[test]
+fn percentage_heights_go_up_through_the_blocks_of_an_old_page() {
+    // A block, a float in it and a flex container of auto heights in a box 400 high, each marked but the last.
+    let passing = || block(Style { margin_trim: margin_trim::PASSES, ..Style::default() });
+    let half = || block(Style { width: p(10.0), height: Length::Percent(50.0), ..Style::default() });
+    let mut tree = FlexTree::new(block(container(500.0, 400.0)));
+    let outer = tree.add(NodeId::ROOT, passing()).unwrap();
+    let float = tree.add(outer, Style { float: Float::Left, ..passing() }).unwrap();
+    let inside = tree.add(float, half()).unwrap();
+    let plain = tree.add(outer, block(Style::default())).unwrap();
+    let nothing = tree.add(plain, half()).unwrap();
+    // The offset of a relative box is of its own container's height.
+    let moved = tree
+        .add(outer, block(Style { position: Position::Relative, height: p(5.0), inset: EdgeLengths { top: Length::Percent(50.0), ..Style::default().inset }, ..Style::default() }))
+        .unwrap();
+    // A height of its own is what counts.
+    let sized = tree.add(NodeId::ROOT, Style { height: p(60.0), ..passing() }).unwrap();
+    let within = tree.add(sized, half()).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!([inside, float, nothing, within].map(|node| bounds(&layout, node).height), [200.0, 200.0, 0.0, 30.0]);
+    assert_eq!(bounds(&layout, moved).y, 0.0);
+}
+
 #[test]
 fn a_collapsing_table_s_padding_makes_no_room() {
     for (width, wanted) in [(p(100.0), 100.0), (Length::Auto, 0.0)] {

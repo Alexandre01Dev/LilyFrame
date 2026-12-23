@@ -247,6 +247,20 @@ pub(crate) trait Source {
     fn embedding(&self, _node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
         None
     }
+    /// Whether the run's container sets its text right to left whatever its characters (a right-to-left override).
+    fn overrides(&self, _container: u32) -> bool {
+        false
+    }
+    /// Whether the container, an inline box or a line break gives its line nothing of its own font's line box where the
+    /// line holds none of its text (`TextStyle::hollow`).
+    fn hollow(&self, _node: u32) -> bool {
+        false
+    }
+    /// Whether an inline box has a border or a padding at its start, or at its `end`: that edge gives its line the
+    /// box's line height, hollow or not.
+    fn edged(&self, _node: u32, _end: bool) -> bool {
+        true
+    }
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
@@ -485,7 +499,8 @@ pub(crate) trait Sink {
     /// right-to-left run of it (None: a line in the order of its pieces).
     fn place(&mut self, _node: u32, _x: f64, _right_to_left: Option<bool>) {}
     /// A forced break (`<br>`) ends its line at `x`, after what the line holds, on `baseline`.
-    fn line_break(&mut self, _node: u32, _x: f64, _baseline: f64) {}
+    /// `flat`: its box is of no height, on the baseline.
+    fn line_break(&mut self, _node: u32, _x: f64, _baseline: f64, _flat: bool) {}
     /// A line box: its top, height and baseline (from the run's top).
     fn line(&mut self, _top: f64, _height: f64, _baseline: f64) {}
     /// An atomic inline `width` wide (what the line breaker calls; the bidi sink reorders by the width).
@@ -516,7 +531,7 @@ enum Held {
     Open { node: u32, x: f64, baseline: f64, width: f64 },
     Close { node: u32, x: f64, baseline: f64, width: f64 },
     Place { node: u32, x: f64, right_to_left: bool },
-    Break { node: u32, x: f64, baseline: f64 },
+    Break { node: u32, x: f64, baseline: f64, flat: bool },
 }
 
 /// A word at a right-to-left level as it is painted, left to right: its clusters (a character and the marks, joiners and
@@ -1147,8 +1162,8 @@ impl BidiSink<'_> {
             }
         }
         for piece in held {
-            if let Held::Break { node, x, baseline } = *piece {
-                self.inner.line_break(node, x, baseline);
+            if let Held::Break { node, x, baseline, flat } = *piece {
+                self.inner.line_break(node, x, baseline, flat);
             }
         }
         Some(())
@@ -1212,7 +1227,7 @@ fn give_to(inner: &mut dyn Sink, piece: &Held) {
             Held::Atomic { node, x, top, width } => inner.atomic_sized(node, x, top, width),
             Held::Open { node, x, baseline, width } => inner.open_sized(node, x, baseline, width),
             Held::Close { node, x, baseline, width } => inner.close_sized(node, x, baseline, width),
-            Held::Break { node, x, baseline } => inner.line_break(node, x, baseline),
+            Held::Break { node, x, baseline, flat } => inner.line_break(node, x, baseline, flat),
             Held::Place { node, x, right_to_left } => inner.place(node, x, Some(right_to_left)),
         }
     }
@@ -1263,8 +1278,8 @@ impl Sink for BidiSink<'_> {
         self.hold(Held::Close { node, x, baseline, width });
     }
 
-    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
-        self.hold(Held::Break { node, x, baseline });
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
+        self.hold(Held::Break { node, x, baseline, flat });
     }
 
     fn hang(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
@@ -1468,8 +1483,8 @@ impl Sink for ColumnLine<'_> {
         self.sink.place(node, x, right_to_left);
     }
 
-    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
-        self.sink.line_break(node, x, baseline);
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
+        self.sink.line_break(node, x, baseline, flat);
     }
 
     fn reorders(&self) -> bool {
@@ -1571,8 +1586,8 @@ impl Sink for StretchedLine<'_> {
         self.sink.place(node, x + self.moved, right_to_left);
     }
 
-    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
-        self.sink.line_break(node, x + self.moved, baseline);
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
+        self.sink.line_break(node, x + self.moved, baseline, flat);
     }
 
     fn reorders(&self) -> bool {
@@ -1703,8 +1718,8 @@ impl Sink for EllipsizedLine<'_> {
         self.sink.block(node, x, top);
     }
 
-    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
-        self.sink.line_break(node, x, baseline);
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
+        self.sink.line_break(node, x, baseline, flat);
     }
 }
 
@@ -1832,6 +1847,30 @@ impl<'s> Reading<'s> {
     }
 }
 
+/// `text` as a run set right to left draws it: its characters from the last one to the first, each with its marks.
+#[inline(never)]
+fn flipped(text: &str) -> String {
+    let mut flipped = String::with_capacity(text.len());
+    let mut end = text.len();
+    for (start, character) in text.char_indices().rev() {
+        if start == 0 || !holds_to_previous(character) {
+            flipped.push_str(&text[start..end]);
+            end = start;
+        }
+    }
+    flipped
+}
+
+/// The part of the kerning between two texts that is on the later one's side: the half Chromium gives the second glyph,
+/// or, when both are set right to left, what it gives the first one.
+fn later_share(font: &Font, kerning: f64, reversed: bool) -> f64 {
+    if reversed { kerning - font.second_share(kerning) } else { font.second_share(kerning) }
+}
+
+/// How many pieces a cursor holds.
+const READ_AHEAD: usize = 5;
+type Queue<'s> = [Option<Piece<'s>>; READ_AHEAD];
+
 /// The run's pieces, in order.
 struct Cursor<'s, S: Source> {
     source: &'s S,
@@ -1840,7 +1879,7 @@ struct Cursor<'s, S: Source> {
     node: Option<u32>,
     reading: Option<Reading<'s>>,
     /// Pieces read ahead, the first one next: four at most, and the one before them put back (`unread`).
-    queued: [Option<Piece<'s>>; 5],
+    queued: Queue<'s>,
     /// A word to break where it overflows its line (`overflow-wrap`): it gives its start, then an opportunity and
     /// its rest.
     cut: Option<Cut>,
@@ -1909,7 +1948,15 @@ impl<S: Source> Clone for Cursor<'_, S> {
             run: self.run,
             node: self.node,
             reading: self.reading.clone(),
-            queued: self.queued,
+            // (They are half a kilobyte, and most often one: the rest is not copied.)
+            queued: {
+                let mut queued = [const { None }; READ_AHEAD];
+                for (copy, piece) in queued.iter_mut().zip(&self.queued) {
+                    let Some(piece) = piece else { break };
+                    *copy = Some(*piece);
+                }
+                queued
+            },
             cut: self.cut,
             spaced: self.spaced,
             tied: self.tied,
@@ -1944,7 +1991,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             run,
             node: Some(run.first),
             reading: None,
-            queued: [None; 5],
+            queued: [None; READ_AHEAD],
             cut: None,
             spaced: false,
             tied: false,
@@ -1965,11 +2012,15 @@ impl<'s, S: Source> Cursor<'s, S> {
     /// size, spacing and `font-kerning` at the same place (Edge 158 shapes text across inline boxes that take no room,
     /// as one run: `P<span>A</span>` kerns P and A, the kerning in P's advance; padding, a margin, a border, another
     /// font or spacing, or a `vertical-align` keeps them apart).
-    fn kern_after(&self, last: char, font: &Font, style: &TextStyle, place: Place) -> f64 {
+    /// Texts set right to left kern the other way round (`Reading::reversed`), and none does across the edge of a box
+    /// that opens something for the bidi algorithm: its text is a run of its own.
+    fn kern_after(&self, last: char, font: &Font, style: &TextStyle, place: Place, reversed: bool) -> f64 {
+        let kern = |next| if reversed { text::kern(font, style, next, last) } else { text::kern(font, style, last, next) };
         let mut peek = self.clone();
         peek.peeking = true;
         loop {
             match peek.next_raw() {
+                Some(Piece::Open { node, .. } | Piece::Close { node, .. }) if self.source.embedding(node).is_some() => return 0.0,
                 Some(Piece::Open { width, .. } | Piece::Close { width, .. }) if width == 0.0 => {}
                 // Where CJK text may break between the two texts: they kern all the same when the line goes on.
                 Some(Piece::Opportunity { .. }) => {}
@@ -1996,7 +2047,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                     // the white space that ends the block keeps its L's whole advance). One the line wraps at stays
                     // in it, and the word stays kerned.
                     peek.spaced = true;
-                    return if same && continues(&peek) { text::kern(font, style, last, ' ') } else { 0.0 };
+                    return if same && continues(&peek) { kern(' ') } else { 0.0 };
                 }
                 Some(Piece::Word {
                     text,
@@ -2013,7 +2064,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         && reading.style.word_spacing == style.word_spacing
                         && reading.style.kerning == style.kerning;
                     return if same {
-                        text::kern(font, style, last, first)
+                        kern(first)
                     } else {
                         0.0
                     };
@@ -2046,21 +2097,18 @@ impl<'s, S: Source> Cursor<'s, S> {
     }
 
     /// Whether `node`'s text is set right to left whatever its characters: the nearest inline box around it that
-    /// opens something for the bidi algorithm is a right-to-left override (`unicode-bidi: bidi-override` or
-    /// `isolate-override` with `direction: rtl`).
+    /// opens something for the bidi algorithm, or the container, is a right-to-left override (`unicode-bidi:
+    /// bidi-override` or `isolate-override` with `direction: rtl`).
     fn overridden_rtl(&self, node: u32) -> bool {
         let mut at = self.source.parent(node);
         // No deeper than a tree can be.
         for _ in 0..1024 {
             let Some(parent) = at.filter(|&parent| parent != self.run.container) else {
-                return false;
+                return self.source.overrides(self.run.container);
             };
             if let Some((bidi, rtl)) = self.source.embedding(parent) {
                 return rtl
-                    && matches!(
-                        bidi,
-                        crate::text::UnicodeBidi::BidiOverride | crate::text::UnicodeBidi::IsolateOverride
-                    );
+                    && bidi.overrides();
             }
             at = self.source.parent(parent);
         }
@@ -2190,16 +2238,33 @@ impl<'s, S: Source> Cursor<'s, S> {
     /// The piece `next` just gave, put back to be given next, `mark` taken before it was: what reading it took is kept
     /// (a copy of the cursor from before it, 800 bytes, would measure its word again).
     fn unread(&mut self, piece: Piece<'s>, mark: Mark<'s>) {
-        debug_assert!(self.queued[4].is_none(), "a piece leaves four at most read ahead");
-        self.queued.rotate_right(1);
+        debug_assert!(self.queued[READ_AHEAD - 1].is_none(), "a piece leaves four at most read ahead");
+        if self.queued[0].is_some() {
+            self.queued.rotate_right(1);
+        }
         self.queued[0] = Some(piece);
         let Mark { spaced, tied, last, given } = mark;
         (self.spaced, self.tied, self.last, self.given) = (spaced, tied, last, given);
     }
 
+    /// Whether the word `text` of the text `node`, that `next` just gave, is surely a segment by itself whose width alone
+    /// tells whether it fits: its text goes on with white space or a break. Nothing is read.
+    #[inline]
+    fn alone(&self, node: u32, text: &str) -> bool {
+        self.queued[0].is_none()
+            && !self.owed
+            && !text.is_empty()
+            && !text.ends_with(text::SOFT_HYPHEN)
+            // (`text-autospace` gives a word room only while the next one is on its line.)
+            && self.reading.as_ref().is_some_and(|reading| reading.node == node && reading.breaks && !reading.style.autospace && reading.words.goes_on())
+    }
+
     fn unqueue(&mut self) -> Option<Piece<'s>> {
         let piece = self.queued[0].take()?;
-        self.queued.rotate_left(1);
+        // (They are half a kilobyte.)
+        if self.queued[1].is_some() {
+            self.queued.rotate_left(1);
+        }
         Some(piece)
     }
 
@@ -2277,7 +2342,8 @@ impl<'s, S: Source> Cursor<'s, S> {
         }
         loop {
             if let Some(reading) = self.reading.as_mut() {
-                if let Some(word) = reading.words.next() {
+                let before = if reading.reversed { reading.words.last_char() } else { None };
+                if let Some(mut word) = reading.words.next() {
                     let first = std::mem::replace(&mut reading.first, false);
                     // A zero-width space before the text's first word is a break opportunity as one inside it is.
                     let first = first && !reading.words.broke();
@@ -2296,15 +2362,15 @@ impl<'s, S: Source> Cursor<'s, S> {
                     // Set right to left, its characters kern in the order they are drawn: each pair the other way
                     // round (Chromium shapes a right-to-left segment in visual order,
                     // `platform/fonts/shaping/harfbuzz_shaper.cc`; Edge 158, WPT CSS2 `inline-formatting-context-023`:
-                    // "txeT" under an override is narrower by Times New Roman's "T, e" pair).
-                    if reading.reversed {
-                        let mut characters = word.text.chars();
-                        let mut left = characters.next();
-                        for right in characters {
-                            if let Some(left) = left {
-                                width += text::kern(font, style, right, left) - text::kern(font, style, left, right);
-                            }
-                            left = Some(right);
+                    // "txeT" under an override is narrower by Times New Roman's "T, e" pair; Chromium 152: "if" has the
+                    // width of the ligature of "fi"), and the space before it as well.
+                    let reversed = reading.reversed;
+                    if reversed {
+                        width += text::word_width(font, style, &flipped(word.text)) - text::word_width(font, style, word.text);
+                        if word.spaced && !keeps {
+                            let around = |left, right| text::kern(font, style, right, left) - text::kern(font, style, left, right);
+                            word.joiner += before.map_or(0.0, |before| around(before, ' '))
+                                + word.text.chars().next().map_or(0.0, |after| around(' ', after));
                         }
                     }
                     // Only after a character some pair starts with: the look-ahead reads on to the next text.
@@ -2314,9 +2380,9 @@ impl<'s, S: Source> Cursor<'s, S> {
                         && let Some(last) = word.text.chars().next_back()
                         && font.kerns_after(last)
                     {
-                        let kerning = self.kern_after(last, font, style, place);
+                        let kerning = self.kern_after(last, font, style, place, reversed);
                         width += kerning;
-                        late = font.second_share(kerning);
+                        late = later_share(font, kerning, reversed);
                     }
                     if !self.peeking {
                         self.late = late;
@@ -2429,14 +2495,15 @@ impl<'s, S: Source> Cursor<'s, S> {
                 // "A " before an inline-flex in WPT css-flexbox `flexbox-baseline-single-item-001a`).
                 let space = match reading.words.last_char() {
                     Some(last) if trailing && !reading.words.kerned() && reading.style.kerning != text::FontKerning::None => {
-                        space + text::kern(reading.font, reading.style, last, ' ')
+                        let (left, right) = if reading.reversed { (' ', last) } else { (last, ' ') };
+                        space + text::kern(reading.font, reading.style, left, right)
                     }
                     _ => space,
                 };
                 // An empty text that keeps newlines is one empty line (an empty text field).
                 let empty = reading.empty.then(|| reading.empty_word());
                 let node = reading.node;
-                let (font, style, place) = (reading.font, reading.style, reading.place);
+                let (font, style, place, reversed) = (reading.font, reading.style, reading.place, reading.reversed);
                 self.reading = None;
                 self.finish(node);
                 if kept_space.is_some() || empty.is_some() {
@@ -2449,11 +2516,11 @@ impl<'s, S: Source> Cursor<'s, S> {
                         && style.kerning != text::FontKerning::None
                         && font.kerns_after(' ')
                     {
-                        self.kern_after(' ', font, style, place)
+                        self.kern_after(' ', font, style, place, reversed)
                     } else {
                         0.0
                     };
-                    self.late = font.second_share(after);
+                    self.late = later_share(font, after, reversed);
                     return Some(Piece::Space {
                         node,
                         width: space + after,
@@ -2490,7 +2557,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                     Item::Place => (0.0, None, true),
                     _ => continue,
                 };
-                let (ascent, descent) = strut_extent(strut);
+                let (ascent, descent) = strut_extent(strut.filter(|_| !self.source.hollow(boxed) || self.source.edged(boxed, true)));
                 return Some(Piece::Close {
                     node: boxed,
                     width: end,
@@ -2515,7 +2582,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                     // A text run with nothing but collapsible white space is one collapsible space; one of zero-width
                     // spaces only is none, but a break opportunity (Edge 158, WPT CSS2 `text-indent-intrinsic-002`:
                     // two inline-blocks with `&#x200B;` between them touch).
-                    let blank = !keeps && words.clone().next().is_none() && text::has_space(text);
+                    let blank = !keeps && text::wordless(text) && words.clone().next().is_none() && text::has_space(text);
                     let metrics = self.source.text_metrics(font, style);
                     let place = align(
                         self.context,
@@ -2611,7 +2678,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         }
                     }
                     self.context = self.inside(self.context, node, strut, em);
-                    let (ascent, descent) = strut_extent(strut);
+                    let (ascent, descent) = strut_extent(strut.filter(|_| !self.source.hollow(node) || self.source.edged(node, false)));
                     return Some(Piece::Open {
                         node,
                         width: start,
@@ -2647,7 +2714,7 @@ fn continues<S: Source>(cursor: &Cursor<'_, S>) -> bool {
 }
 
 /// Read `piece` ahead.
-fn queue<'s>(queued: &mut [Option<Piece<'s>>; 5], piece: Piece<'s>) {
+fn queue<'s>(queued: &mut Queue<'s>, piece: Piece<'s>) {
     if let Some(slot) = queued.iter_mut().find(|slot| slot.is_none()) {
         *slot = Some(piece);
     }
@@ -2661,10 +2728,7 @@ struct Cut {
 }
 
 /// Give `pieces` in order: the first now, the others read ahead.
-fn give<'s>(
-    queued: &mut [Option<Piece<'s>>; 5],
-    pieces: [Option<Piece<'s>>; 4],
-) -> Option<Piece<'s>> {
+fn give<'s>(queued: &mut Queue<'s>, pieces: [Option<Piece<'s>>; 4]) -> Option<Piece<'s>> {
     let mut given = None;
     for piece in pieces.into_iter().flatten() {
         if given.is_none() {
@@ -3081,7 +3145,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         let start = cursor.clone();
         let mut place = place;
         let mut width = 0.0;
-        let mut extent = Extent::of(self.strut);
+        let mut extent = if self.source.hollow(self.run.container) { Extent::NONE } else { Extent::of(self.strut) };
         let mut spaces = 0;
         // The white space waiting for what follows it, and the text it is in (the first one's: the others collapse).
         let mut pending: Option<Pending> = None;
@@ -3126,6 +3190,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     sink.hang(node, x, kept, line.baseline);
                 }
                 width += gap + kept;
+                extent = extent.join(self.space_extent(&cursor, node));
                 ending = kept;
                 // (An ideographic space among collapsible white space always hangs, CSS Text 3 §4.1.3.)
                 hangs = matches!(self.source.item(node), Item::Text { style, .. } if !style.white_space.keeps_spaces());
@@ -3185,6 +3250,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                             }
                         }
                         width += gap + space;
+                        extent = extent.join(self.space_extent(&cursor, node));
                         placed = true;
                         inked = true;
                         continue;
@@ -3233,13 +3299,21 @@ impl<'s, S: Source> Breaker<'s, S> {
                     descent,
                     place: at,
                 } => {
-                    // A `<br>`'s font is on its line; its box ends what the line holds, after the text before it.
-                    extent = extent.with(ascent, descent, at);
+                    // A `<br>`'s font is on its line; its box ends what the line holds, after the text before it. (A hollow
+                    // one's is not when its own box holds something before it there, and its box is flat then unless that
+                    // is a text of the box itself: Chromium 152.)
+                    let flat = match node.filter(|&node| self.source.hollow(node)).map(|node| self.before_break(&start, node)) {
+                        Some((held, worded)) => held && !worded,
+                        None => false,
+                    };
+                    if !flat {
+                        extent = extent.with(ascent, descent, at);
+                    }
                     width += snap.before(None, 0.0);
                     if let (Some(node), Some((sink, offset, share, line))) = (node, place.as_mut())
                     {
                         let x = *offset + width + *share * spaces as f64;
-                        sink.line_break(node, x, line.baseline_of(at));
+                        sink.line_break(node, x, line.baseline_of(at), flat);
                     }
                     if let Some(node) = node {
                         clear = self.source.clear(node);
@@ -3264,6 +3338,47 @@ impl<'s, S: Source> Breaker<'s, S> {
                     break;
                 }
                 Piece::Word { .. } | Piece::Atomic { .. } | Piece::Open { .. } | Piece::Close { .. } => {
+                    // Most segments: a word, and white space the line may break at after it. It is measured and put as
+                    // below, without the copies of the cursor that takes (a kilobyte for each word of a page).
+                    if let Piece::Word { node, text, width: word, ascent, descent, place: at } = piece
+                        && deferred.is_none()
+                        && cursor.alone(node, text)
+                    {
+                        let mut ahead = snap;
+                        let (space, space_gap) = match pending {
+                            Some(Pending { width: space, node, .. }) if inked => (space, ahead.before(Some(node), space)),
+                            Some(_) => (0.0, 0.0),
+                            None => joint.map_or((0.0, 0.0), |(node, kern)| (kern, ahead.before(Some(node), kern))),
+                        };
+                        let gap = ahead.before(Some(node), word);
+                        let segment = gap + word;
+                        let reach = width + space_gap + space + segment + ahead.gap();
+                        let fits = reach <= line_width + text::UNIT + FIT_EPSILON;
+                        if fits && !spent || placed && glued {
+                            let spaced = inked && pending.is_some();
+                            if spaced && let Some(Pending { node, .. }) = pending {
+                                extent = extent.join(self.space_extent(&cursor, node));
+                            }
+                            if let Some((sink, offset, share, line)) = place.as_mut() {
+                                let x = *offset + width + space_gap + space + *share * (spaces + usize::from(spaced)) as f64;
+                                if spaced && let Some(Pending { node, tabbed, .. }) = pending {
+                                    let from = *offset + width + space_gap + *share * spaces as f64;
+                                    if x > from {
+                                        let give = if tabbed { Sink::tab } else { Sink::space };
+                                        give(&mut **sink, node, from, x - from, line.baseline);
+                                    }
+                                }
+                                sink.word(node, text, x + gap, word, line.baseline_of(at));
+                            }
+                            width += space_gap + space + segment;
+                            snap = ahead;
+                            spaces += usize::from(spaced);
+                            extent = extent.join(Extent::NONE.with(ascent, descent, at));
+                            (placed, inked, glued) = (true, true, false);
+                            (pending, joint) = (None, None);
+                            continue;
+                        }
+                    }
                     // (The cursor before it: each way out of here sets `cursor` anew.)
                     cursor.unread(piece, mark);
                     let before = cursor;
@@ -3388,6 +3503,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                         break;
                     }
                     let spaced = inked && pending.is_some() && !trailing;
+                    if spaced && let Some(Pending { node, .. }) = pending {
+                        extent = extent.join(self.space_extent(&before, node));
+                    }
                     let waiting = deferred.take();
                     if let Some((sink, offset, share, line)) = place.as_mut() {
                         // Each collapsed space so far, this one's included, takes its share of a justified line.
@@ -3578,6 +3696,47 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
     }
 
+    /// What a space of the text `node` gives its line's height: its box's own font does otherwise, but for a hollow box
+    /// (`TextStyle::hollow`).
+    fn space_extent(&self, cursor: &Cursor<'s, S>, node: u32) -> Extent {
+        let Some(parent) = self.source.parent(node).filter(|&parent| self.source.hollow(parent)) else {
+            return Extent::NONE;
+        };
+        let Item::Text { font, style, .. } = self.source.item(node) else {
+            return Extent::NONE;
+        };
+        let (ascent, descent) = strut_extent(Some(self.source.text_metrics(font, style)));
+        Extent::NONE.with(ascent, descent, cursor.context_of(parent).place)
+    }
+
+    /// What the box of the line break `node` holds before it on the line from `start`: a word or an atomic inline, and
+    /// whether one of them is a word of its own (not of a box in it).
+    #[inline(never)]
+    fn before_break(&self, start: &Cursor<'s, S>, node: u32) -> (bool, bool) {
+        const DEPTH: usize = 256;
+        let parent = self.source.parent(node);
+        let mut cursor = start.clone();
+        let (mut held, mut worded) = (false, false);
+        while let Some(piece) = cursor.next() {
+            let (at, word) = match piece {
+                Piece::Break { node: Some(at), .. } if at == node => break,
+                Piece::Word { node, text, .. } if !text.is_empty() => (node, true),
+                Piece::Atomic { node, .. } => (node, false),
+                _ => continue,
+            };
+            let mut above = self.source.parent(at);
+            worded |= word && above == parent;
+            for _ in 0..DEPTH {
+                held |= above == parent;
+                if held || above.is_none() || above == Some(self.run.container) {
+                    break;
+                }
+                above = above.and_then(|above| self.source.parent(above));
+            }
+        }
+        (held, worded)
+    }
+
     /// The inline boxes' end edges at `from`, the collapsed spaces between them skipped: how many, their width and
     /// extent, and the cursor after them.
     fn closes(&self, from: &Cursor<'s, S>) -> (usize, f64, Extent, Cursor<'s, S>) {
@@ -3738,7 +3897,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 .walk(from, None, forced_start, (width - narrower).max(0.0), indent)
                 .map(|line| (line, indent, width));
         };
-        let least = self.strut.map_or(0.0, |strut| strut.height);
+        let least = self.strut.filter(|_| !self.source.hollow(self.run.container)).map_or(0.0, |strut| strut.height);
         loop {
             // The room over the line's own height: a float that starts or ends within it narrows the whole line (as
             // Edge 158 lays out WPT CSS2 `floats-wrap-top-below-inline-001l`), so a taller line is broken again in
@@ -4312,3 +4471,4 @@ impl<'s, S: Source> Breaker<'s, S> {
 
 #[cfg(test)]
 mod tests;
+
