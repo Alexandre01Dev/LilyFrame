@@ -1813,7 +1813,10 @@ impl CompiledPage {
         std::mem::swap(&mut c.dom, &mut self.dom);
         std::mem::swap(&mut c.tree, &mut self.tree);
         let pass = c.match_pass("DOM changes");
+        // (On the pixels the page is styled for, as a restyle is: `with_compilation`.)
+        let measured = crate::device::Measured::at(c.cascade.ratio_styled());
         let mut out = c.restructure(changes);
+        drop(measured);
         c.note_has_asked(&pass);
         if pass.refused().is_some() {
             out = Err(REFUSED);

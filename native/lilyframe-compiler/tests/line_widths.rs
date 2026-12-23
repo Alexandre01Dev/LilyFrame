@@ -1,7 +1,11 @@
 //! Borders, outlines and the rules between columns: whole pixels of the screen, the page zoomed as it is, rounded down and
 //! never under one. The widths are Edge 159's computed ones (2026-12-23, Windows), at each zoom of the page; at 125 and
 //! 150 % those of a screen of that scale (`--force-device-scale-factor`) are the same.
-use lilyframe_compiler::compiler::{CompileOptions, CompiledPage, compile};
+use lilyframe_compiler::compiler::{CompileOptions, CompiledPage, DomChanges, compile};
+
+#[path = "support/in_place.rs"]
+#[allow(dead_code)]
+mod in_place;
 
 const ASKED: [f64; 11] = [0.3, 0.5, 0.8, 1.0, 1.3, 1.5, 1.7, 2.0, 2.5, 3.0, 5.0];
 /// In the screen's pixels.
@@ -64,4 +68,18 @@ fn a_zoom_changes_them() {
     }
     p.set_pixel_ratio(1.0);
     assert_eq!(drawn(&p, 1.0), still);
+}
+
+/// What a script adds to a zoomed page is of the same pixels as what was there.
+#[test]
+fn a_box_a_script_adds_has_them_too() {
+    let mut p = page(None);
+    p.set_pixel_ratio(1.25);
+    let body = p.dom.nodes.iter().position(|e| e.tag == "body").unwrap();
+    let added = in_place::element(&mut p.dom, "div", &[("id", "added"), ("style", "border: 2px solid")], Some("x"));
+    p.dom.add(body, added);
+    p.restructure(&DomChanges { parents: [body].into(), ..Default::default() }).expect("in place");
+    let border = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("added")).unwrap().style.border.top;
+    assert!((border - 1.6).abs() < 1e-9, "{border}");
+    assert_eq!(drawn(&p, 1.25).0, [EDGE[3].1; 3]);
 }
