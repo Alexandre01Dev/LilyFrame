@@ -1263,9 +1263,10 @@ impl Compilation {
             }
             "border" | "border-left" | "border-top" | "border-right" | "border-bottom" => {
                 // A width, a style and a colour in any order; the ones left out are reset (medium, none).
+                // (Not the numbers of a colour, `rgb(0 0 0 / 10%)`.)
                 let mut width = 3.0 * c.zoom as f64;
                 let mut styled = false;
-                for part in &parts {
+                for part in length_parts(value) {
                     if let Some(visible) = border_style(part) {
                         styled = visible;
                     } else if let Some(w) = zoomed_border_width(part, c.zoom as f64) {

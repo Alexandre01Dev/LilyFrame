@@ -162,7 +162,7 @@ fn line_valid(property: &str, value: &str) -> bool {
     let tokens = top_level_tokens(value);
     for token in &tokens {
         let t = token.as_str();
-        if matches!(t, "thin" | "medium" | "thick") || starts_with_function(t) || is_length(t) && !t.ends_with('%') && !t.starts_with('-') {
+        if matches!(t, "thin" | "medium" | "thick") || starts_with_function(t) || is_length(t) && !t.ends_with('%') && !t.starts_with('-') || is_number(t) && is_zero(t) {
             width += 1;
         } else if matches!(t, "none" | "dotted" | "dashed" | "solid" | "double" | "groove" | "ridge" | "inset" | "outset")
             || t == if outline { "auto" } else { "hidden" }

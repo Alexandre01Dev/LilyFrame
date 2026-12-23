@@ -91,6 +91,24 @@ fn a_quirks_mode_page_drops_the_browser_s_margins_at_the_edges_of_the_body_and_o
     }
 }
 
+/// A border takes one width, one style and one colour at most, in any order (CSS Backgrounds 3 §3.4).
+#[test]
+fn a_border_that_tells_a_part_twice_is_dropped() {
+    let top = |value: &str| {
+        let p = page(&format!("<!DOCTYPE html><div id=a style='border: 1px solid blue; border: {value}'></div>"));
+        let style = &node(&p, "a").style;
+        (style.border.top, style.border_rgba)
+    };
+    let (blue, red) = (0x0000FFFF, 0xFF0000FF);
+    for kept in ["red solid 16px", "16px red solid", "solid calc(8px * 2) rgb(255 0 0)", "solid red calc(1em)"] {
+        assert_eq!(top(kept), (16.0, red), "{kept}");
+    }
+    assert_eq!((top("solid red").0, top("red").0, top("0").0, top("0.0 solid").0), (3.0, 0.0, 0.0, 0.0));
+    for dropped in ["red solid 16px red", "red 16px solid red", "solid solid", "1px 2px solid", "left red solid", "10% solid", "-1px solid", "2 solid"] {
+        assert_eq!(top(dropped), (1.0, blue), "{dropped}");
+    }
+}
+
 /// `unsafe`, written, is told to the core for an absolute box alone: for any other it is the default.
 #[test]
 fn unsafe_alignment_is_told_for_absolute_boxes() {

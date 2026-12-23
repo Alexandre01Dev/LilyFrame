@@ -580,7 +580,12 @@ pub fn px(value: &str) -> Option<f64> {
     if matches!(value, "0" | "-0" | "+0") {
         return Some(0.0);
     }
-    number(value.strip_suffix("px")?)
+    match value.strip_suffix("px") {
+        Some(n) => number(n),
+        // (A length of 0 needs no unit, however it is written: `0.0`.)
+        None if value.starts_with(['0', '.', '-', '+']) => number(value).filter(|&n| n == 0.0).map(|_| 0.0),
+        None => None,
+    }
 }
 
 /// `double.TryParse(…, Float, Invariant)` and finite.
