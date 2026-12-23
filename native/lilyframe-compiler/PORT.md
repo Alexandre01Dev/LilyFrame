@@ -211,7 +211,8 @@ reader `VERSION`, the C# `LilyBundle.Version`); the host still reads 6 to 14. Te
 - `safe` (`LF_UI_ALIGN_SAFE` 0x100 in `align_items`, `align_self`, `align_content`, `justify_content`), as Blink 158
   parses them (`css_parsing_utils.cc`: `ConsumeSelfPositionOverflowPosition`, `ConsumeContentDistributionOverflowPosition`;
   `validity::alignment_valid`): `safe` or `unsafe` only before a position (`safe` alone, before `stretch`, `normal`, a
-  distribution or `auto`, or `align-items: safe left`, is invalid and ignored); `unsafe` writes no bit. The place-*
+  distribution or `auto`, or `align-items: safe left`, is invalid and ignored); `unsafe` writes a bit
+  (0x200) on a block container's `align-content` only, where no word is `safe`. The place-*
   shorthands take each value whole (`place-content: safe center` is both). Or-ed in after the logical alignment.
 - Content baselines: `align-content: baseline` and `first baseline` are `LF_UI_ALIGN_CONTENT_BASELINE` (7);
   `align-content: last baseline` is INVALID in Blink 158 (`ConsumeFirstBaseline` takes `first` only) and every

@@ -1560,10 +1560,13 @@ fn precedence(a: &Found, b: &Found) -> Ordering {
 /// each property declared for the element and the inherited ones, at its place. What is left falls to the lower
 /// declarations, which come first (Kassina's `all: revert-layer` under `[data-kx]` in its `lf-page` layer: a div a
 /// block again, the browser's, not the layer's flex).
-fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
+///
+/// With them, the properties a `revert` of the page's rolls back to the browser's style: past the presentational hints too.
+fn resolved(found: Vec<Found>) -> (Vec<Cascaded>, Vec<String>) {
     if !found.iter().any(|f| resets(&f.value.declaration)) {
-        return found.into_iter().map(|f| f.value).collect();
+        return (found.into_iter().map(|f| f.value).collect(), Vec::new());
     }
+    let mut reverts = Vec::new();
     let n = found.len();
     let mut keep = vec![true; n];
     for i in (0..n).rev() {
@@ -1583,6 +1586,9 @@ fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
             if same && keep[j] && rolled_back(&property, &found[j].value.declaration.property) {
                 keep[j] = false;
             }
+        }
+        if kind == Some("revert") && !user_agent(&found[i]) {
+            reverts.push(property);
         }
     }
     let mut out = Vec::with_capacity(n);
@@ -1613,7 +1619,7 @@ fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
             }
         }
     }
-    out
+    (out, reverts)
 }
 
 /// `resolved` for an element's pseudo-elements, each by its name: one's `all: revert` leaves the others' declarations
@@ -1628,7 +1634,7 @@ fn resolved_by_name(mut found: Vec<(crate::atom::Atom, Found)>) -> Vec<(crate::a
         let name = name.clone();
         let (of, others): (Vec<_>, Vec<_>) = found.into_iter().partition(|(n, _)| *n == name);
         found = others;
-        out.extend(resolved(of.into_iter().map(|(_, f)| f).collect()).into_iter().map(|value| (name.clone(), value)));
+        out.extend(resolved(of.into_iter().map(|(_, f)| f).collect()).0.into_iter().map(|value| (name.clone(), value)));
     }
     out
 }

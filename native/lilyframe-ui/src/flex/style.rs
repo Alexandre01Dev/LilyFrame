@@ -1038,6 +1038,8 @@ pub struct Style {
     pub align_self_unsafe: bool,
     pub justify_self_unsafe: bool,
     pub align_content_safe: bool,
+    /// `unsafe` is written before a block container's `align-content`: a content higher than it is goes over its start.
+    pub align_content_unsafe: bool,
     pub justify_content_safe: bool,
     /// `flex-line-count`: the fewest lines of a `flex-wrap: balance` container; 0 as 1. Decoded and kept (lot 48,
     /// wpt-flex-sizing).
@@ -1173,7 +1175,8 @@ pub mod contain {
     /// a node with neither content nor children, first in its box, gives it its edges and its font there.
     pub const FIRST_LINE: u8 = 1 << 6;
     /// No containment: a list item's marker, an atomic inline that the white space after it collapses with, as with a space
-    /// or a line's start.
+    /// or a line's start. With `display: none`, first in an item: the line of its outside marker, whose box is in another
+    /// box's first line or out of the flow just after; the item's first box with a baseline is no higher than it lets it be.
     pub const SPACED: u8 = 1 << 7;
     pub const ALL: u8 = u8::MAX;
 }
@@ -1278,6 +1281,7 @@ impl Style {
         align_self_unsafe: false,
         justify_self_unsafe: false,
         align_content_safe: false,
+        align_content_unsafe: false,
         justify_content_safe: false,
         flex_line_count: 0,
         justify_items: JustifyAlign {

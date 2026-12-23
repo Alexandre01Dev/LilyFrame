@@ -2177,7 +2177,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         self.trims_columns = false;
         self.clone_costs(&boxes, &mut items);
-        self.trim_costs((node, [style.text_box & text_box::BOTH, ends]), content_top, &boxes, &runs, &mut items);
+        self.trim_costs((node, [style.text_box & text_box::BOTH, ends]), content_top, &boxes, &runs, &breaks, &mut items);
         self.repeat_costs(&mut boxes, &mut items, bound);
         let mut placement = Vec::new();
         placement
@@ -2569,7 +2569,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             return Ok(None);
         }
         self.clone_costs(&own_boxes, &mut own_items);
-        self.trim_costs((NONE, [0; 2]), content_top, &own_boxes, &own_runs, &mut own_items);
+        self.trim_costs((NONE, [0; 2]), content_top, &own_boxes, &own_runs, &[], &mut own_items);
         let mut at = laid_box.parent;
         while at != NONE {
             let within = boxes[at as usize];
@@ -3692,8 +3692,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// when it does not fit there whole (Chromium 152, probed; WPT css-inline `text-box-trim-multicol-001` to `-014`: the
     /// second of two lines 60 high ends a column 130 high as it is, the third is trimmed in one 150 high). The trim a slice
     /// box says is at its own ends only, whatever the box around it says of that side. A line that its block trims, its
-    /// first or its last one, is as high as what is left of it. Nothing on a page where no box in columns trims.
-    fn trim_costs(&self, (node, [own, ends]): (u32, [u8; 2]), content_top: f64, boxes: &[ColumnBox], runs: &[RunPiece], items: &mut [ColumnItem]) {
+    /// first or its last one, is as high as what is left of it. A line right after one of the `spanners` is whole at its start,
+    /// and the last one of all at its end when a spanner comes after it (Chromium 152, probed; `-013`). Nothing on a page where
+    /// no box in columns trims.
+    #[allow(clippy::too_many_arguments)]
+    fn trim_costs(
+        &self,
+        (node, [own, ends]): (u32, [u8; 2]),
+        content_top: f64,
+        boxes: &[ColumnBox],
+        runs: &[RunPiece],
+        spanners: &[(u32, u32)],
+        items: &mut [ColumnItem],
+    ) {
         let record = |laid_box: &ColumnBox| &self.ws.records[laid_box.record as usize];
         let says = |laid_box: &ColumnBox| if laid_box.inline || laid_box.spanner { 0 } else { self.style(record(laid_box).node).text_box & text_box::BOTH };
         if own | ends == 0 && !boxes.iter().any(|laid_box| says(laid_box) != 0) {
@@ -3726,6 +3737,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             whose.push(given);
         }
         let last_item = items.len();
+        let after_spanner = |index: usize| spanners.binary_search_by_key(&(index as u32), |&(at, _)| at).is_ok();
         let mut trim = |parent: u32, node: u32, (base, count): (u32, u32), start: u32| {
             let lines = self.ws.line_boxes.get(start as usize..start as usize + count as usize).unwrap_or(&[]);
             let within = boxes.get(parent as usize);
@@ -3760,7 +3772,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // Its block's first line, trimmed already; else the first of a column in what trims there, when nothing of
                 // the boxes that start with it is over it.
                 let trimmed = index == pieces.start && over != 0.0 && near(top - item.top, over);
-                let mut starts = trimmed || over_of.as_ref().is_some_and(|of| index > of.start);
+                let mut starts = trimmed || over_of.as_ref().is_some_and(|of| index > of.start && !after_spanner(index));
                 let mut at = parent;
                 while starts && !trimmed && let Some(around) = boxes.get(at as usize).filter(|around| around.first as usize == index) {
                     starts = self.head_of(record(around)) == 0.0;
@@ -3768,7 +3780,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 let last = match end {
                     Some(end) => line + 1 == lines.len() && under != 0.0 && near(item.bottom() - under, end),
-                    None => index + 1 == last_item && ends & text_box::END != 0,
+                    None => index + 1 == last_item && ends & text_box::END != 0 && !after_spanner(last_item),
                 };
                 let ends = !last && under_of.as_ref().is_some_and(|of| index + 1 < of.end);
                 item.trim(if starts { over } else { 0.0 }, if ends { under } else { 0.0 });

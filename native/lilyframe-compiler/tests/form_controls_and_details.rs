@@ -78,7 +78,7 @@ fn a_closed_details_shows_its_first_summary_only() {
     assert_eq!(shown_text(&p, "d3").trim(), "Three");
     assert_eq!(node(&p, "v3").style.display, UiDisplay::None);
     assert_eq!(node(&p, "s3b").style.display, UiDisplay::None);
-    assert_eq!(shown_text(&p, "d4").trim(), "", "one without a summary shows nothing of its content");
+    assert_eq!(shown_text(&p, "d4").trim(), "Details", "one without a summary: one of its own, nothing of its content");
     assert!(has(&p, "p4"), "built all the same (opened by a script, it is there)");
 }
 

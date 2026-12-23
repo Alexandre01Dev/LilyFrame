@@ -73,7 +73,7 @@ fn values_at(motion: &str, time: f64) -> (Vec<(String, String)>, bool) {
         let easing = animation.get("e").and_then(Json::str).unwrap_or("ease");
         for (property, under) in animation.get("b").map(Json::array).unwrap_or(&[]).iter().filter_map(pair) {
             let keys = keyframes(animation, &property, &under, easing);
-            if let Some(value) = between(&property, &keys, progress) {
+            if let Some(value) = between(&property, &keys, progress, sampled.before) {
                 values.retain(|v| v.0 != property);
                 values.push((property, value));
             }
@@ -142,7 +142,7 @@ fn keyframes(animation: &Json, property: &str, under: &str, easing: &str) -> Vec
 }
 
 /// A property's value at a directed progress through its keyframes.
-fn between(property: &str, keys: &[(f64, String, String)], progress: f64) -> Option<String> {
+fn between(property: &str, keys: &[(f64, String, String)], progress: f64, before: bool) -> Option<String> {
     let first = keys.first()?;
     if keys.len() < 2 || progress <= first.0 {
         return Some(first.2.clone());
@@ -152,7 +152,7 @@ fn between(property: &str, keys: &[(f64, String, String)], progress: f64) -> Opt
         if progress <= b.0 || i == keys.len() - 1 {
             let span = b.0 - a.0;
             let t = if span > 0.0 { ((progress - a.0) / span).clamp(0.0, 1.0) } else { 1.0 };
-            let eased = Easing::parse(&a.1).unwrap_or_else(Easing::ease).at(t);
+            let eased = Easing::parse(&a.1).unwrap_or_else(Easing::ease).at_flagged(t, before);
             return Some(interpolate(property, &a.2, &b.2, eased));
         }
     }

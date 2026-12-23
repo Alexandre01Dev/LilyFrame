@@ -761,10 +761,11 @@ impl Compilation {
         // Text beside elements: runs in the element's lines, or flex items in a flex container.
         let d = self.tree[node].style.display;
         let laid_out = if d == UiDisplay::Contents { parent.style.display } else { d };
+        // (What a <details> holds is in a block of its own: `details_content`.)
         let flows = matches!(
             laid_out,
             UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::TableCell | UiDisplay::TableCaption | UiDisplay::Contents
-        );
+        ) || tag == "details" && is_container(laid_out);
         // Text in a table, a row or a row group flows in the lines of the anonymous cell around it (CSS 2.1 §17.2.1): its
         // spaces kept at its ends, and white space beside it with it ("Cell 1 <script/> Cell 2" is "Cell 1 Cell 2", as in
         // Edge).
@@ -811,6 +812,8 @@ impl Compilation {
             };
         let lined = !bare && self.styles_first_line(element, self.tree[node].style.display);
         self.first_lines.depth += usize::from(lined);
+        // (Its marker, placed once what it holds is built, shows the counters as they are before that.)
+        let marker_counters = (list_item && !self.counters.is_empty() && self.marker_counts(element)).then(|| self.counters.clone());
         let before = if bare { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
         let after = if bare { None } else { self.generated(element, "after", &c, &mut own, &mut paint) };
         let after_counters = self.pending_after.take();
@@ -919,7 +922,9 @@ impl Compilation {
         if let Some(Some(alt)) = &fallback {
             self.alt_text_boxes(alt, &c, &mut children);
         }
-        if has_text && !has_elements && !(inside && self.options.sparse_hidden) {
+        // (A closed <details> shows none of its own: `start_children`.)
+        let shows_text = has_text && !has_elements && !(tag == "details" && !self.dom[element].has_attr("open"));
+        if shows_text && !(inside && self.options.sparse_hidden) {
             // In a table, a row or a row group, the texts of white space alone before the first other one make no box
             // (table_white_space).
             let first = if in_table {
@@ -934,7 +939,7 @@ impl Compilation {
                 children.push(self.text_leaf(&t, &c));
             }
         }
-        Ok(Box::new(Open { element, c, children_ids, children, inside, hidden, runs, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, lined, node, ordinal, own, throwaway_own }))
+        Ok(Box::new(Open { element, c, children_ids, children, inside, hidden, runs, flows, in_table, preserves, tag, after, after_counters, marker_counters, element_at, list_item, lined, node, ordinal, own, throwaway_own }))
     }
 
     /// A drop-down list's box: its chosen option's text on one line; its options are elements without a box.
@@ -1032,10 +1037,10 @@ impl Compilation {
     /// A date input's field around its text `leaf`: 1 px around its text, its focus highlight's box (Edge's shadow tree),
     /// the line 1 px above and below.
     fn date_field_box(&mut self, leaf: NodeId, shown: &Computed) -> NodeId {
-        let px = UiLength::Points;
+        let around = UiLength::Points(shown.zoom as f64);
         let mut field = Node::new(UiStyle {
             display: UiDisplay::InlineBlock,
-            padding: UiEdgeLengths::new(px(1.0), px(1.0), px(1.0), px(1.0)),
+            padding: UiEdgeLengths::new(around, around, around, around),
             writing_mode: super::finish::writing_mode_of(&shown.writing_mode),
             ..UiStyle::initial()
         });
@@ -1046,19 +1051,20 @@ impl Compilation {
         field
     }
 
-    /// A date input's picker indicator (Edge 158's shadow tree, at 10, 13.33, 20 and 26.67 px): a calendar's content box
-    /// 1em, a clock's 1.2em and 8 px from the fields, both 2 px of padding; its Fluent icon drawn in a square of whole
-    /// pixels at its content box's corner, floor(1em) for a calendar, round(1.2em) for a clock; none when disabled.
-    fn picker_indicator(&mut self, clock: bool, em: f64, disabled: bool, dark: bool, mode: UiWritingMode) -> NodeId {
+    /// A date input's picker indicator (Chromium 152, from 8 to 60 px): a calendar's content box 1em, a clock's 1.05em and
+    /// 2 px and 8 px from the fields, both 2 px of padding, all zoomed; its Fluent icon drawn in a square of whole pixels at
+    /// its content box's corner, a calendar's rounded down, a clock's rounded; none when disabled.
+    fn picker_indicator(&mut self, clock: bool, c: &Computed, disabled: bool, dark: bool) -> NodeId {
         let px = UiLength::Points;
-        let (size, gap) = (if clock { 1.2 * em } else { em }, if clock { 8.0 } else { 0.0 });
-        let square = if clock { (1.2 * em + 0.5).floor() } else { em.floor() };
+        let (em, zoom, mode) = (c.font_size, c.zoom as f64, super::finish::writing_mode_of(&c.writing_mode));
+        let (size, gap, around) = (if clock { 1.05 * em + 2.0 * zoom } else { em }, if clock { 8.0 * zoom } else { 0.0 }, px(2.0 * zoom));
+        let square = if clock { (size + 0.5).floor() } else { em.floor() };
         let mut indicator = Node::new(UiStyle {
             display: UiDisplay::Block,
             shrink: 0.0,
             width: px(size),
             height: px(size),
-            padding: UiEdgeLengths::new(px(2.0), px(2.0), px(2.0), px(2.0)),
+            padding: UiEdgeLengths::new(around, around, around, around),
             margin: match mode {
                 UiWritingMode::HorizontalTb => UiEdgeLengths::new(px(gap), px(0.0), px(0.0), px(0.0)),
                 UiWritingMode::SidewaysLr => UiEdgeLengths::new(px(0.0), px(0.0), px(0.0), px(gap)),
@@ -1158,7 +1164,7 @@ impl Compilation {
         if disabled && self.native_field_look(c) {
             self.tree[node].style.rgba = if self.used_dark(c) { 0x3B3B3BFF } else { 0xF8F8F8FF };
         }
-        let indicator = self.picker_indicator(date_type == "time", em, disabled, self.used_dark(c), super::finish::writing_mode_of(&c.writing_mode));
+        let indicator = self.picker_indicator(date_type == "time", c, disabled, self.used_dark(c));
         self.tree.add(node, &[edit, indicator]);
         // Its fields as Chromium edits them, and its value as they make it.
         let mut date = crate::dates::DateInput {
@@ -1250,7 +1256,7 @@ impl Compilation {
     /// The element's own work once its children are built (see `build`).
     #[inline(never)]
     fn build_close(&mut self, open: Box<Open>, elements: &mut Vec<CompiledElement>) -> NodeId {
-        let Open { element, c, children_ids, mut children, inside, hidden, runs: _, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, lined, node, ordinal, mut own, throwaway_own: _ } = *open;
+        let Open { element, c, children_ids, mut children, inside, hidden, runs: _, flows, in_table, preserves, tag, after, after_counters, marker_counters, element_at, list_item, lined, node, ordinal, mut own, throwaway_own: _ } = *open;
         if lined {
             self.first_lined.insert(element);
         } else if !self.first_lined.is_empty() {
@@ -1281,6 +1287,9 @@ impl Compilation {
         if !preserves {
             let inline = self.in_inline_box(element, node);
             drop_blank_between_blocks(&self.tree, &mut children, inline);
+        }
+        if !inside && tag == "details" {
+            self.details_content(element, node, &c, &mut children);
         }
         // An editing host with nothing in it is as high as a line of its text, where the caret goes (Blink's
         // `LayoutBlockFlow::HasLineIfEmpty`; Chromium 152, WPT css-ui `caret-shape-block-empty-001`).
@@ -1321,7 +1330,11 @@ impl Compilation {
             self.unsupported.extend(reasons);
         }
         if list_item {
+            let after = marker_counters.map(|own| std::mem::replace(&mut self.counters, own));
             self.list_item_marker(element, node, &c, ordinal, &mut children, &mut elements[element_at]);
+            if let Some(after) = after {
+                self.counters = after;
+            }
         }
         self.tree.add(node, &children);
         node
@@ -1342,6 +1355,73 @@ impl Compilation {
         }
         self.generated_marker(late_node, element, "after", &late_style, own);
         self.unsupported.extend(own.iter().cloned());
+    }
+
+    /// HTML rendering, the details element: its first summary child, one of its own when it has none, then what else it holds
+    /// in a block of its own. That block is made where it changes something: in a flex or a grid container it is one item,
+    /// past a summary that is on a line it is under it, and closed it is empty but there, the margin under the summary over
+    /// it (Chromium 152, probed: `summary { margin-bottom: 10px }` makes a closed <details> 10 px higher).
+    #[inline(never)]
+    fn details_content(&mut self, element: ElementId, node: NodeId, c: &Computed, children: &mut Vec<NodeId>) {
+        let display = self.tree[node].style.display;
+        let open = self.dom[element].has_attr("open");
+        let named = |c: &Self, n: Option<&NodeId>, name: &str| n.is_some_and(|&n| c.tree[n].tag.is_none() && c.tree[n].name.as_deref() == Some(name));
+        let start = usize::from(named(self, children.first(), "::before"));
+        let mut end = children.len() - usize::from(named(self, children.last(), "::after"));
+        match children.iter().position(|&n| self.tree[self.built_node(n)].tag.as_deref() == Some("summary")) {
+            Some(at) => children[start..=at].rotate_right(1),
+            // (A line that says "Details" after its symbol, whatever `list-style` says.)
+            None => {
+                let summary = self.block_in(node, c, UiDisplay::Block, "#default-summary");
+                let c = Computed { selectable: false, ..c.clone() };
+                let marker = self.disclosure_marker(open, &c, true, c.direction == "rtl");
+                self.turn_marker(marker, &c, true);
+                let text = self.text_leaf("Details", &c);
+                self.tree.add(summary, &[marker, text]);
+                children.insert(start, summary);
+                end += 1;
+            }
+        }
+        // (Its `::after` is under that block too.)
+        let on_line = |n: Option<&NodeId>| n.is_some_and(|&n| super::pseudo::on_line(&self.tree[n]) && super::pseudo::in_line_flow(&self.tree[n]));
+        // (The first line of that block is indented.)
+        let indented = !matches!(self.tree[node].style.text_indent, UiLength::Auto | UiLength::Zero) && on_line(children.get(start + 1));
+        let on_line = on_line(children.get(start)) || on_line(children.get(end));
+        let holds = is_container(display) || display == UiDisplay::Inline || on_line || indented;
+        if !holds && open || !(holds || matches!(display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::InlineBlock)) {
+            return;
+        }
+        let content = self.block_in(node, c, if open { UiDisplay::Block } else { UiDisplay::FlowRoot }, "#details-content");
+        if holds {
+            let held: Vec<NodeId> = children.splice(start + 1..end, [content]).collect();
+            self.tree.add(content, &held);
+        } else {
+            children.insert(end, content);
+        }
+    }
+
+    /// An anonymous block of lines, or a flow root of them, for the element `node` of these values.
+    fn block_in(&mut self, node: NodeId, c: &Computed, display: UiDisplay, name: &str) -> NodeId {
+        let s = &self.tree[node].style;
+        let mut block = Node::new(UiStyle {
+            display,
+            writing_mode: s.writing_mode,
+            text_direction: s.text_direction,
+            text_align: text_align_of(c),
+            text_indent: s.text_indent,
+            white_space: s.white_space,
+            text_flags: super::finish::anonymous_text_flags(s),
+            ..anonymous_style()
+        });
+        block.name = Some(shared_name(name));
+        self.own_line(&mut block, c);
+        self.tree.add_node(block)
+    }
+
+    /// Whether an element is in the block of what a <details> holds: a child of it, not its summary.
+    pub(super) fn in_details_content(&self, element: ElementId) -> bool {
+        let details = self.dom[element].parent.filter(|&parent| self.dom[parent].tag == "details");
+        details.is_some_and(|details| self.dom.elements(details).find(|&child| self.dom[child].tag == "summary") != Some(element))
     }
 
     /// HTML rendering, the fieldset and legend elements. The legend reserves
@@ -2591,6 +2671,8 @@ pub(super) struct Open {
     pub tag: String,
     pub after: Option<NodeId>,
     pub after_counters: Option<(NodeId, Computed, Option<String>)>,
+    /// The counters its `::marker`'s content reads.
+    pub marker_counters: Option<Vec<super::pseudo::Counter>>,
     pub element_at: usize,
     pub list_item: bool,
     /// Whether its first line has a style (`first_line.rs`).
@@ -2700,7 +2782,7 @@ pub(super) fn text_transformed(text: &str, c: &Computed, before: impl FnOnce() -
 }
 
 /// The core's white-space of a computed one.
-fn ui_white_space(white_space: &str) -> UiWhiteSpace {
+pub(super) fn ui_white_space(white_space: &str) -> UiWhiteSpace {
     match white_space {
         "nowrap" => UiWhiteSpace::NoWrap,
         "pre" => UiWhiteSpace::Pre,
@@ -3377,10 +3459,9 @@ impl Compilation {
                 continue;
             }
             let Some(rules) = self.cascade.keyframes.get(name).cloned() else { continue };
+            // (One of no duration has its start until its delay is over and its end from then on, as its fill keeps them:
+            // `animation-duration: 0s` under reduced motion leaves what fades in shown.)
             let timing = lists.timing(i);
-            if timing.duration <= 0.0 {
-                continue;
-            }
             let mut by_offset = keyframes_by_offset(&rules);
             // Keyframes of registered custom properties alone: each interval sampled, as their values interpolate
             // (`registered_frames`).
@@ -4009,6 +4090,11 @@ fn text_shadow_of(c: &Computed) -> Option<crate::filter::NodeFilter> {
         })
         .collect();
     (!ops.is_empty()).then(|| crate::filter::NodeFilter::new(ops))
+}
+
+/// Whether what a box of this display holds are items.
+fn is_container(display: UiDisplay) -> bool {
+    matches!(display, UiDisplay::Flex | UiDisplay::InlineFlex | UiDisplay::Grid | UiDisplay::InlineGrid)
 }
 
 /// An anonymous box's style: the initial one, not positioned, so what is absolute in it refers to the box it is made for

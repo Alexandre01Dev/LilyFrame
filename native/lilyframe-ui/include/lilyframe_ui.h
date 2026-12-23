@@ -755,7 +755,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * the fallback alignments (start, end) and no line count until theirs land. */
 #define LF_UI_ALIGN_SAFE 0x100u
 /* CSS unsafe, written, or-ed into align_self and justify_self (document ABI 52): an absolute box that overflows between
- * its insets stays where it is aligned, instead of being moved back into its containing block. */
+ * its insets stays where it is aligned, instead of being moved back into its containing block. Or-ed into a block
+ * container's align_content: a content higher than the container goes over its start. */
 #define LF_UI_ALIGN_UNSAFE 0x200u
 /* Lot 48. float_side above its low byte: CSS initial-letter on a ::first-letter's box, its size in 64ths of a line in
  * bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines of the size, raise is
@@ -1011,7 +1012,8 @@ typedef struct lf_ui_corners {
  * fields are zero for MEASURED. For NONE, the text range is empty (offset and length 0) and the other
  * text fields are the container's strut and line alignment (ABI 13): font 0 (with every other field
  * zero, the usual case) is no strut, else a document font set with font_size (>= 0) and line_height
- * as for TEXT; letter_spacing and white_space are kept but change nothing. reserved is zero.
+ * as for TEXT; letter_spacing is kept but changes nothing, white_space
+ * says whether a line breaks between the boxes it holds (not of LF_UI_WHITE_SPACE_NOWRAP and PRE). reserved is zero.
  * Paint: rgba is the background, border_rgba colors every side of the border (its widths are the
  * layout's), radii round the border box, text_rgba colors a text leaf's glyphs.
  * Semantics (lf_ui_op.semantics, not lf_ui_op.fields): focus (LF_UI_FOCUS_*) with tab_index, as

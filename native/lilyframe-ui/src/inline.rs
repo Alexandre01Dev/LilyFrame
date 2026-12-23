@@ -111,8 +111,9 @@ pub(crate) enum Item<'a> {
     Break { strut: Option<LineMetrics> },
     /// A block-level box inside an inline box (CSS 2.1 §9.2.1.1): a line of its own, as wide as the line, as tall as
     /// its margin box (no strut); its top and bottom margins, in that height, collapse with a block's on the line
-    /// before; its first and last baselines from its margin box's top (NaN without: it has no line box).
-    Block { width: f64, height: f64, margins: [f64; 2], baselines: [f64; 2] },
+    /// before; its first and last baselines from its margin box's top (NaN without: it has no line box). `through`: its
+    /// margins adjoin one another, all of them its top one here.
+    Block { width: f64, height: f64, margins: [f64; 2], baselines: [f64; 2], through: bool },
     /// An inline box: its children are items in its place, after its start edge (its left margin, border and padding)
     /// and before its end edge (right); `strut` is its own font's line box, which the lines its edges are on hold, and
     /// `em` that font, which its children align to (its parent's without one).
@@ -292,6 +293,12 @@ pub(crate) trait Source {
     fn clones(&self) -> bool {
         false
     }
+
+    /// Whether the lines of `node`, an inline box or the run's container, do not wrap by its own style (`white-space:
+    /// nowrap`): what it holds may be boxes alone.
+    fn unwrapped(&self, _node: u32) -> bool {
+        false
+    }
     fn cloned(&self, _node: u32) -> bool {
         false
     }
@@ -393,6 +400,9 @@ enum Anchor {
     /// A subtree aligned to the top (else to the bottom) of the subtree so aligned that it is in: its root's own ascent
     /// (descent), and its root.
     Within(bool, f64, u32),
+    /// A subtree that `vertical-align: middle`, `text-top` or `text-bottom` on its root, an inline box, aligns by all it
+    /// holds on the line: how far above its parent's baseline its root's is by the root's own box alone, and its root.
+    Held(f64, u32),
 }
 
 /// Where a piece's baseline is: `shift` above its anchor's.
@@ -489,18 +499,33 @@ struct Pending {
     tabbed: bool,
 }
 
-/// A subtree aligned to its line's top or bottom, on a line: its root, and how far above and below its root's
-/// baseline it reaches there.
+/// A subtree aligned to its line's top or bottom, or by all it holds, on a line: its root, and how far above and below its
+/// root's baseline it reaches there.
 #[derive(Clone, Copy, Debug)]
 struct Aligned {
     root: u32,
-    /// Aligned to the line's top (else to its bottom).
-    top: bool,
+    to: AlignedTo,
     above: f64,
     below: f64,
-    /// The root of the subtree it is aligned in, rather than in the line, and how far above that one's baseline its own is.
+    /// The root of the subtree it is aligned in, rather than in the line, and how far above that one's baseline its own is
+    /// (`AlignedTo::Parent`: or above the line's).
     within: Option<u32>,
     raise: f64,
+}
+
+/// What an [`Aligned`] subtree is aligned to: the top or the bottom of its line or of the subtree it is in, or its parent's
+/// baseline and font.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AlignedTo {
+    Top,
+    Bottom,
+    Parent,
+}
+
+impl AlignedTo {
+    fn side(top: bool) -> AlignedTo {
+        if top { AlignedTo::Top } else { AlignedTo::Bottom }
+    }
 }
 
 impl LineBox<'_> {
@@ -516,25 +541,30 @@ impl LineBox<'_> {
             Anchor::Bottom(descent, root) => {
                 self.bottom - reach(root).map_or(descent, |aligned| aligned.below) - place.shift
             }
-            Anchor::Within(top, own, root) => self.baseline_within(top, own, root) - place.shift,
+            Anchor::Within(top, own, root) => {
+                self.baseline_within(root).unwrap_or(if top { self.top + own } else { self.bottom - own }) - place.shift
+            }
+            Anchor::Held(own, root) => self.baseline_within(root).unwrap_or(self.baseline - own) - place.shift,
         }
     }
 
-    /// The baseline of the root of a subtree aligned in another: from the one in the line that holds them all.
+    /// The baseline of the root of a subtree aligned in another or by what it holds: from the one in the line that holds
+    /// them all, or the line's.
     #[cold]
     #[inline(never)]
-    fn baseline_within(self, top: bool, own: f64, mut root: u32) -> f64 {
+    fn baseline_within(self, mut root: u32) -> Option<f64> {
         let mut raise = 0.0;
         for _ in 0..self.aligned.len() {
-            let Some(aligned) = self.aligned.iter().find(|aligned| aligned.root == root) else { break };
+            let aligned = self.aligned.iter().find(|aligned| aligned.root == root)?;
             raise += aligned.raise;
-            match aligned.within {
-                Some(outer) => root = outer,
-                None if aligned.top => return self.top + aligned.above - raise,
-                None => return self.bottom - aligned.below - raise,
+            match (aligned.within, aligned.to) {
+                (Some(outer), _) => root = outer,
+                (None, AlignedTo::Top) => return Some(self.top + aligned.above - raise),
+                (None, AlignedTo::Bottom) => return Some(self.bottom - aligned.below - raise),
+                (None, AlignedTo::Parent) => return Some(self.baseline - raise),
             }
         }
-        if top { self.top + own } else { self.bottom - own }
+        None
     }
 }
 
@@ -1945,7 +1975,7 @@ enum Piece<'s> {
         mark: bool,
     },
     /// A block inside an inline box: alone on its line.
-    Block { node: u32, width: f64, height: f64, margins: [f64; 2], baselines: [f64; 2] },
+    Block { node: u32, width: f64, height: f64, margins: [f64; 2], baselines: [f64; 2], through: bool },
     /// A forced break: a `<br>` (its node, its font's extent), or a text run's newline (no node, no extent).
     Break {
         node: Option<u32>,
@@ -1998,15 +2028,16 @@ fn align_within(found: &mut [Aligned]) {
             }
             let own = if (outer.above + outer.below).is_finite() { (outer.above, outer.below) } else { (0.0, 0.0) };
             let (mut room, mut whole) = (own, own);
-            for inner in found.iter().filter(|inner| inner.within == Some(outer.root)) {
+            let in_it = |inner: &Aligned| inner.within == Some(outer.root) && inner.to != AlignedTo::Parent;
+            for inner in found.iter().filter(|inner| in_it(inner)) {
                 let height = inner.above + inner.below;
                 if height.is_finite() && height > room.0 + room.1 {
-                    room = if inner.top { (own.0, height - own.0) } else { (height - own.1, own.1) };
+                    room = if inner.to == AlignedTo::Top { (own.0, height - own.0) } else { (height - own.1, own.1) };
                 }
             }
-            for inner in found.iter_mut().filter(|inner| inner.within == Some(outer.root)) {
+            for inner in found.iter_mut().filter(|inner| in_it(inner)) {
                 if (inner.above + inner.below).is_finite() {
-                    inner.raise = if inner.top { room.0 - inner.above } else { inner.below - room.1 };
+                    inner.raise = if inner.to == AlignedTo::Top { room.0 - inner.above } else { inner.below - room.1 };
                     whole = (whole.0.max(inner.above + inner.raise), whole.1.max(inner.below - inner.raise));
                 }
             }
@@ -2400,17 +2431,18 @@ impl<'s, S: Source> Cursor<'s, S> {
     ) -> Context {
         let (ascent, descent) = strut_extent(strut);
         let line_height = strut.map_or(0.0, |strut| strut.height);
-        Context {
-            place: align(
-                outer,
-                node,
-                self.vertical_align(node),
-                ascent,
-                descent,
-                line_height,
-            ),
-            em: em.unwrap_or(outer.em),
+        let to = self.vertical_align(node);
+        let mut place = align(outer, node, to, ascent, descent, line_height);
+        if matches!(to, VerticalAlign::Middle | VerticalAlign::TextTop | VerticalAlign::TextBottom) && self.holds_more(node) {
+            place = Place { shift: 0.0, anchor: Anchor::Held(place.shift - outer.place.shift, node) };
         }
+        Context { place, em: em.unwrap_or(outer.em) }
+    }
+
+    /// Whether the inline box `node` holds more than a text of its own, as high as its own line box.
+    fn holds_more(&self, node: u32) -> bool {
+        let child = self.source.first_child(node);
+        child.is_some_and(|child| self.source.next_sibling(child).is_some() || !matches!(self.item(child), Item::Text { .. }))
     }
 
     /// Move past `node` (not entering it): to its next sibling within the run, or to its inline box's end edge.
@@ -2424,7 +2456,15 @@ impl<'s, S: Source> Cursor<'s, S> {
 
     /// Whether the inline box `parent` wraps its lines (`None`: the run's container).
     fn wraps_in(&self, parent: Option<u32>) -> bool {
+        self.wrap_in(parent).is_some()
+    }
+
+    /// How the inline box `parent` wraps its lines, when it does.
+    fn wrap_in(&self, parent: Option<u32>) -> Option<(text::TextWrap, bool)> {
         const LOOK: usize = 16;
+        if self.source.unwrapped(parent.unwrap_or(self.run.container)) {
+            return None;
+        }
         let mut sibling = match parent {
             Some(parent) => self.source.first_child(parent),
             None => Some(self.run.first),
@@ -2434,11 +2474,21 @@ impl<'s, S: Source> Cursor<'s, S> {
                 break;
             };
             if let Item::Text { style, .. } = self.source.item(at) {
-                return style.white_space.wraps();
+                return style.white_space.wraps().then(|| wrapping(style));
             }
             sibling = self.source.next_sibling(at);
         }
-        true
+        Some((text::TextWrap::default(), false))
+    }
+
+    /// After the end edge of `node`: what does not wrap in it may be broken after when what is around it wraps (Blink's
+    /// `LineBreaker::HandleCloseTag`; Chromium 152: `<nobr>a-</nobr><nobr>b</nobr>`).
+    #[inline(never)]
+    fn closed(&mut self, node: u32) {
+        let around = self.wrap_in(self.source.parent(node).filter(|&parent| parent != self.run.container));
+        if let Some((_, wrap)) = &mut self.last {
+            *wrap = around;
+        }
     }
 
     fn finish(&mut self, node: u32) {
@@ -2593,6 +2643,11 @@ impl<'s, S: Source> Cursor<'s, S> {
             && self.reading.as_ref().is_some_and(|reading| reading.node == node && reading.breaks && !reading.style.autospace && reading.words.goes_on())
     }
 
+    /// Whether an absolute box's place comes next, from a cursor its next piece was put back in.
+    fn at_a_place(&self) -> bool {
+        matches!(self.queued[0], Some(Piece::Open { mark: true, .. }))
+    }
+
     fn unqueue(&mut self) -> Option<Piece<'s>> {
         let piece = self.queued[0].take()?;
         // (They are half a kilobyte.)
@@ -2612,6 +2667,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                 let wrap = own.filter(|reading| reading.breaks).map(|reading| wrapping(reading.style));
                 self.last = (!text.is_empty()).then_some((text, wrap));
             }
+            Piece::Close { node, .. } if matches!(self.last, Some((_, None))) => self.closed(node),
             Piece::Opportunity { .. } | Piece::Open { .. } | Piece::Close { .. } => {}
             Piece::Atomic { node, width, height, baseline, place, breaks } if let Some((text, wrap)) = self.source.combined(node) => {
                 return Some(self.combined_piece(Piece::Atomic { node, width, height, baseline, place, breaks: false }, (node, breaks), text, wrap));
@@ -2629,8 +2685,7 @@ impl<'s, S: Source> Cursor<'s, S> {
     fn combined_piece(&mut self, piece: Piece<'s>, (node, breaks): (u32, bool), text: &'s str, wrap: (text::TextWrap, bool)) -> Piece<'s> {
         let before = self.last;
         if breaks
-            && let Some((last, own)) = before
-            && let (wrap, letters) = own.unwrap_or(wrap)
+            && let Some((last, Some((wrap, letters)))) = before
             && text::breaks_across(last, text, wrap, letters)
         {
             self.queued.rotate_right(1);
@@ -2777,10 +2832,9 @@ impl<'s, S: Source> Cursor<'s, S> {
                     // A text's first word touching the previous text's last one: a break between them where CJK text
                     // breaks, as between two words of one text (Edge 158 breaks `が<a>水平線</a>が` around 水平線), or
                     // where the style breaks between any two letters.
-                    // (Of a text that wraps and one that does not, the one that does says.)
+                    // (The one before says, or what it is in: `closed`.)
                     if first
-                        && let Some((last, wrap)) = self.last
-                        && let Some((wrap, letters)) = wrap.or(breaks.then_some(wrapping(style)))
+                        && let Some((last, Some((wrap, letters)))) = self.last
                         && text::breaks_across(last, word.text, wrap, letters)
                     {
                         queue(&mut self.queued, piece);
@@ -2846,7 +2900,9 @@ impl<'s, S: Source> Cursor<'s, S> {
                 if trailing {
                     // And with the next text's first character, as a space between words of one text does, when that
                     // text goes on right after it (the same font, size, spacing and place, past edges of no width).
+                    // (One that collapses takes no room: the space before it read that far already.)
                     let after = if !self.peeking
+                        && !self.spaced
                         && style.kerning != text::FontKerning::None
                         && font.kerns_after(' ')
                     {
@@ -2854,7 +2910,9 @@ impl<'s, S: Source> Cursor<'s, S> {
                     } else {
                         0.0
                     };
-                    self.late = later_share(font, after, reversed);
+                    if !self.spaced {
+                        self.late = later_share(font, after, reversed);
+                    }
                     return Some(Piece::Space {
                         node,
                         width: space + after,
@@ -2977,7 +3035,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         breaks: self.wraps_around(node),
                     });
                 }
-                Item::Block { width, height, margins, baselines } => {
+                Item::Block { width, height, margins, baselines, through } => {
                     self.finish(node);
                     return Some(Piece::Block {
                         node,
@@ -2985,6 +3043,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         height,
                         margins,
                         baselines,
+                        through,
                     });
                 }
                 Item::Break { strut } => {
@@ -3104,14 +3163,18 @@ struct Line<'s, S: Source> {
     aligned: Vec<Aligned>,
     /// It is a block in an inline box (alone on it).
     block: Option<BlockLine>,
+    /// The width it is broken in, less than there is: its last word went on with the end edges after it.
+    narrowed: Option<f64>,
 }
 
 /// A block in an inline box, on a line of its own: its top and bottom margins, its first and last baselines from its
-/// margin box's top (NaN without), the floats it clears.
+/// margin box's top (NaN without), whether its margins adjoin one another (its top one is all of them), the floats it
+/// clears.
 #[derive(Clone, Copy)]
 struct BlockLine {
     margins: [f64; 2],
     baselines: [f64; 2],
+    through: bool,
     clear: Clear,
 }
 
@@ -3157,7 +3220,7 @@ impl Extent {
                 extent.above_bottom = extent.above_bottom.max(above + place.shift + ascent);
             }
             // As far as the one it is in reaches with it (`Breaker::aligned_subtrees`, which this has the line go through).
-            Anchor::Within(..) => extent.below_top = extent.below_top.max(0.0),
+            Anchor::Within(..) | Anchor::Held(..) => extent.below_top = extent.below_top.max(0.0),
         }
         extent
     }
@@ -3204,6 +3267,8 @@ struct Segment<'s, S: Source> {
     content: bool,
     /// It holds a word or an atomic inline, not edges alone.
     inked: bool,
+    /// It holds an atomic inline a line may break before and after.
+    atomic: bool,
     /// It holds only the empty word of a line without words.
     hollow: bool,
     /// It is a list item's marker outside its lines, alone: of no advance.
@@ -3214,6 +3279,8 @@ struct Segment<'s, S: Source> {
     soft: Option<u32>,
     /// The room `text-autospace` puts after its last word, in its width: none where the line breaks.
     gap: f64,
+    /// It ends with start edges that take room, before a space (`Breaker::segment_before`).
+    starts: bool,
 }
 
 /// A segment's measure so far.
@@ -3234,10 +3301,6 @@ struct Cloned {
 }
 
 /// Two adjoining margins collapsed (CSS 2.1 §8.3.1): the largest positive one and the most negative one, added.
-fn collapse(a: f64, b: f64) -> f64 {
-    a.max(b).max(0.0) + a.min(b).min(0.0)
-}
-
 /// The room floats leave for lines (CSS 2.1 §9.5), in the run's coordinates.
 pub(crate) trait Shape {
     /// The room of a line at `top` at least `height` tall: its left offset and width, and the next place below `top`
@@ -3354,7 +3417,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 line.end = self.after_first_line(self.first_line_holds(&line));
             }
             if line.block.is_none() {
-                let (text, _) = self.fits(&line, forced_start, room, indent);
+                let (text, _) = self.fits(&line, forced_start, line.narrowed.unwrap_or(room), indent);
                 // (Chromium 152 counts no indent: an indented line grows past its room by as much.)
                 if let Some(fit) = self.fit.of_line(line.width, text, room + indent) {
                     least = Some(least.map_or(fit, |least| least.min(fit)));
@@ -3450,6 +3513,37 @@ impl<'s, S: Source> Breaker<'s, S> {
         Some(start)
     }
 
+    /// The cursor at `from` with the last word of its segment broken before its last character, where the end edges after it,
+    /// in the segment or `beyond` it, have no room and its text allows it (Blink's `LineBreaker::HandleOverflow` takes the
+    /// last item that can break; Chromium 152, probed: a `<code>` with a padding whose word is as wide as its line).
+    #[cold]
+    #[inline(never)]
+    fn cut_before_edges(&self, from: &Cursor<'s, S>, beyond: bool) -> Option<Cursor<'s, S>> {
+        let mut probe = from.clone();
+        let mut cut: Option<Cut> = None;
+        let mut edges = 0.0;
+        loop {
+            match probe.next() {
+                Some(Piece::Open { .. }) => {}
+                Some(Piece::Close { width, .. }) => edges += width,
+                Some(Piece::Word { node, text, width, .. }) => {
+                    let reading = probe.reading.as_ref().filter(|reading| reading.node == node)?;
+                    cut = if reading.breaks && reading.style.wrap.breaks_overflowing() {
+                        text::split_point(reading.font, reading.style, text, width, width - 2.0 * text::UNIT)
+                            .map(|head| Cut { at: text.as_ptr() as usize, head })
+                    } else {
+                        None
+                    };
+                    edges = 0.0;
+                }
+                _ => break,
+            }
+        }
+        let mut start = from.clone();
+        start.cut = Some(cut.filter(|_| beyond || edges > 0.0)?);
+        Some(start)
+    }
+
     /// The boxes with edges on each of their lines that are open at `at`, the innermost first (Blink's
     /// `cloned_box_decorations_initial_size_` and `cloned_box_decorations_end_size_`). `starts`: at the start of a line,
     /// which is not one of a block in an inline box.
@@ -3513,6 +3607,12 @@ impl<'s, S: Source> Breaker<'s, S> {
     }
 
     fn segment(&self, from: &Cursor<'s, S>, snap: Snap, start: f64) -> Segment<'s, S> {
+        self.segment_before(from, snap, start, true)
+    }
+
+    /// The same: start edges that take room and come right before a space are at its end when it `keeps` them, else they go
+    /// with the text that space is of.
+    fn segment_before(&self, from: &Cursor<'s, S>, snap: Snap, start: f64, keeps: bool) -> Segment<'s, S> {
         let mut cursor = from.clone();
         let mut at = Measure {
             width: 0.0,
@@ -3524,6 +3624,9 @@ impl<'s, S: Source> Breaker<'s, S> {
         // Before the start edges that end the segment so far (they may go with what follows).
         let mut opened: Option<(Measure, Cursor<'s, S>)> = None;
         let (mut word, mut atomic) = (false, false);
+        // Its last content is an atomic inline; a line may break after that, or between its last word and one: they are in
+        // boxes that wrap, or end there in one that does, and then the characters say too (`Cursor::closed`).
+        let (mut boxed, mut loose) = (false, false);
         // Its words are empty ones: a line of no word.
         let mut hollow = true;
         // It has a list item's marker alone, which white space collapses after.
@@ -3533,6 +3636,8 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut gap = 0.0;
         // Where its texts end, the farthest.
         let mut crest = f64::NEG_INFINITY;
+        // It ends with start edges that take room, before a space.
+        let mut starts = false;
         loop {
             let mark = cursor.mark();
             let piece = cursor.next();
@@ -3547,12 +3652,21 @@ impl<'s, S: Source> Breaker<'s, S> {
                     ..
                 }) if !atomic => (width, Extent::NONE.with(ascent, descent, place), true, None),
                 Some(Piece::Close {
+                    node,
                     width,
                     ascent,
                     descent,
                     place,
                     ..
-                }) => (width, Extent::NONE.with(ascent, descent, place), false, None),
+                }) => {
+                    if word && !loose {
+                        loose = match cursor.last {
+                            Some((text, Some((wrap, letters)))) => text::breaks_across(text, text::OBJECT, wrap, letters),
+                            _ => boxed && cursor.wraps_around(node),
+                        };
+                    }
+                    (width, Extent::NONE.with(ascent, descent, place), false, None)
+                }
                 Some(Piece::Word {
                     node,
                     text,
@@ -3561,8 +3675,15 @@ impl<'s, S: Source> Breaker<'s, S> {
                     descent,
                     place,
                     // (Neither an empty line's word nor a zero-width space goes to the next line without what is before it.)
-                }) if !atomic || text.is_empty() || text.starts_with(text::ZERO_WIDTH_SPACE) => {
-                    word = true;
+                }) if !(atomic || boxed && loose && text::breaks_across(text::OBJECT, text, text::TextWrap::NORMAL, false))
+                    || text.is_empty()
+                    || text.starts_with(text::ZERO_WIDTH_SPACE) =>
+                {
+                    (word, boxed) = (true, false);
+                    loose = match cursor.last {
+                        Some((_, wrap)) => wrap.is_some(),
+                        None => cursor.wraps_around(node),
+                    };
                     marker &= text.is_empty();
                     hollow &= text.is_empty();
                     soft = text.ends_with(text::SOFT_HYPHEN).then_some(node);
@@ -3571,9 +3692,10 @@ impl<'s, S: Source> Breaker<'s, S> {
                     let extent = Extent::NONE.with(ascent, descent, place);
                     (width, extent, false, Some(node))
                 }
-                // An atomic inline whose parent does not wrap offers no break before or after it: it joins what is
-                // around it as a word does (Chromium 158 `inline/line_breaker.cc`, `HandleAtomicInline`: no break
-                // after it without `auto_wrap_`; Edge 158, WPT css-overflow `text-overflow-026`).
+                // An atomic inline whose parent does not wrap offers no break after it: it joins what is after it as a word
+                // does (Chromium 158 `inline/line_breaker.cc`, `HandleAtomicInline`: no break after it without
+                // `auto_wrap_`; Edge 158, WPT css-overflow `text-overflow-026`). What is before it says whether a line may
+                // break there: before the icon of `text<span style="white-space:nowrap"><img> 1</span>`, one does.
                 Some(Piece::Atomic {
                     node,
                     width,
@@ -3581,13 +3703,14 @@ impl<'s, S: Source> Breaker<'s, S> {
                     baseline,
                     place,
                     breaks,
-                }) if !atomic && (!breaks || !word) => {
+                }) if !atomic && (!loose || !word) => {
                     marker = !word && self.source.spaced(node);
                     if breaks {
                         atomic = true;
                     } else {
                         word = true;
                     }
+                    (boxed, loose) = (true, breaks);
                     hollow = false;
                     at.content = true;
                     let extent = Extent::NONE.with(baseline, height - baseline, place);
@@ -3604,10 +3727,20 @@ impl<'s, S: Source> Breaker<'s, S> {
                     kept,
                     tabs,
                 }) if word && !marker && (kept || continues(&cursor)) => {
+                    (boxed, loose) = (false, false);
                     let width = if tabs.is_empty() { width } else { self.tabs_width(node, tabs, start + at.width) };
                     (width, Extent::NONE, false, Some(node))
                 }
                 _ => {
+                    // A line breaks at a space, not before the start edges it comes after: they are on the line of the word
+                    // before them (Chromium 152, probed; WPT css-sizing `slice-intrinsic-size`).
+                    if matches!(piece, Some(Piece::Space { breaks: true, .. }))
+                        && opened.as_ref().is_some_and(|(before, _)| before.content && before.width != at.width)
+                        // (A space alone in their box has nothing to take them along.)
+                        && (keeps || matches!(cursor.clone().next(), None | Some(Piece::Close { .. })))
+                    {
+                        (starts, opened) = (true, None);
+                    }
                     if let Some(piece) = piece {
                         cursor.unread(piece, mark);
                     }
@@ -3644,11 +3777,13 @@ impl<'s, S: Source> Breaker<'s, S> {
             pieces: measure.pieces,
             content: measure.content,
             inked: (word || atomic) && !marker,
+            atomic,
             hollow: hollow && word && measure.width == 0.0,
             marker: marker && !word && measure.width.abs() <= text::UNIT,
             snap: measure.snap,
             soft,
             gap,
+            starts,
         }
     }
 
@@ -3721,6 +3856,9 @@ impl<'s, S: Source> Breaker<'s, S> {
         // The white space before the next segment offers no break: a `pre` or `nowrap` space (CSS Text 3 §5.1; Edge
         // 158, WPT css-overflow `text-overflow-014`: a `pre` block's leading space and a span after it on one line).
         let mut glued = false;
+        // The width a line may break before its last segment in: just less than it takes; and whether that is an atomic inline.
+        let mut before_last = None;
+        let mut atomic_last = false;
         // The kerning across the opportunity just read, and its text: the line's when the next segment is on it.
         let mut joint: Option<(u32, f64)> = None;
         loop {
@@ -3824,6 +3962,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     height,
                     margins,
                     baselines,
+                    through,
                 } => {
                     // A block in an inline box ends the line before it and takes one of its own, as tall as its
                     // margin box (CSS 2.1 §9.2.1.1, as Chromium's block-in-inline).
@@ -3837,7 +3976,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     }
                     width += block;
                     extent = Extent::of(None).with(height, 0.0, Place::LINE);
-                    block_margins = Some(BlockLine { margins, baselines, clear: self.source.clear(node) });
+                    block_margins = Some(BlockLine { margins, baselines, through, clear: self.source.clear(node) });
                     placed = true;
                     forced = true;
                     break;
@@ -3904,6 +4043,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                         let reach = width + space_gap + space + segment + ahead.gap();
                         let fits = reach <= line_width + text::UNIT + FIT_EPSILON;
                         if fits && !spent || placed && glued {
+                            if placed && !glued {
+                                before_last = Some(reach);
+                            }
                             let spaced = inked && pending.is_some();
                             if spaced && let Some(Pending { node, .. }) = pending {
                                 extent = extent.join(self.space_extent(&cursor, node));
@@ -3923,7 +4065,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                             snap = ahead;
                             spaces += usize::from(spaced);
                             extent = extent.join(Extent::NONE.with(ascent, descent, at));
-                            (placed, inked, glued) = (true, true, false);
+                            (placed, inked, glued, atomic_last) = (true, true, false, false);
                             (pending, joint) = (None, None);
                             continue;
                         }
@@ -3936,6 +4078,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                     // a box's end padding after it does not keep it, Edge 158, WPT CSS2 `inline-formatting-context-007`).
                     let collapses = inked && pending.is_some_and(|pending| pending.kept == 0.0);
                     let mut trailing = false;
+                    // A forced break ends the edges that come after the word and the space before them: no line breaks at that
+                    // space.
+                    let mut held = false;
                     let joint = joint.take();
                     let (space, space_gap, after_space, edges_gap, ahead, segment) = loop {
                         let mut ahead = snap;
@@ -3950,14 +4095,20 @@ impl<'s, S: Source> Breaker<'s, S> {
                         } else {
                             0.0
                         };
-                        let segment = self.segment(&before, ahead, indent + width + space_gap + space + edges_gap);
+                        let x = width + space_gap + space + edges_gap;
+                        let mut segment = self.segment(&before, ahead, indent + x);
+                        // On a line that holds nothing yet, start edges with no room after a word go to the next one.
+                        if segment.starts && !placed && x + segment.width > line_width + text::UNIT + FIT_EPSILON {
+                            segment = self.segment_before(&before, ahead, indent + x, false);
+                        }
                         // Before a kept newline alone in its text, the space ends the line too.
-                        if collapses
-                            && !trailing
-                            && (segment.hollow || segment.content && !segment.inked && self.closes_the_run(&before))
-                        {
-                            trailing = true;
-                            continue;
+                        if collapses && !trailing {
+                            let ends = if segment.content && !segment.inked { self.closes_the_run(&before) } else { None };
+                            if segment.hollow || ends.is_some() {
+                                trailing = true;
+                                held = ends == Some(true) && !atomic_last;
+                                continue;
+                            }
                         }
                         break (space, space_gap, after_space, edges_gap, ahead, segment);
                     };
@@ -3969,13 +4120,24 @@ impl<'s, S: Source> Breaker<'s, S> {
                         pieces,
                         content,
                         inked: segment_inked,
+                        atomic,
                         hollow: _,
                         marker,
                         snap: segment_snap,
                         soft,
                         gap,
+                        starts: _,
                     } = segment;
-                    if !content {
+                    // An absolute box after a space with no room for it is after the break there, at the next line's start
+                    // (Blink's `LineBreaker::NextLine`: it is no item that can trail; Chromium 152, probed; WPT CSS2
+                    // `float-after-wrapped-out-of-flow-box`).
+                    let away = !content
+                        && !glued
+                        && inked
+                        && pending.is_some()
+                        && width + space_gap + space > line_width + text::UNIT + FIT_EPSILON
+                        && self.places(&before, pieces);
+                    if !content && !away {
                         // Edges of no width after a pending space: they wait for what follows it.
                         if inked && pending.is_some() {
                             match &mut deferred {
@@ -4010,15 +4172,37 @@ impl<'s, S: Source> Breaker<'s, S> {
                     let first = !placed || marked && !inked;
                     if first
                         && reach > line_width + text::UNIT + FIT_EPSILON
-                        && let Some(cut) = self.cut_overflowing(&before, line_width - (width + edges_gap), false)
+                        && let Some(cut) = self
+                            .cut_overflowing(&before, line_width - (width + edges_gap), false)
+                            .or_else(|| self.cut_before_edges(&before, false))
                     {
                         cursor = cut;
                         continue;
                     }
                     // Up to one layout unit past the room still fits (`text::UNIT`).
-                    if !first && !glued && (spent || reach > line_width + text::UNIT + FIT_EPSILON) {
+                    let ends = !first && !glued && (spent || away || reach > line_width + text::UNIT + FIT_EPSILON);
+                    // End edges after the last space of the run, or of what a break ends, go with the word before it where they
+                    // have no room, the space not counted (Blink breaks a line again that is too wide at its end,
+                    // `LineBreaker::HandleOverflow`; Chromium 152, probed). Before other content they hang.
+                    if ends
+                        && trailing
+                        && !spent
+                        && place.is_none()
+                        && self.ends_past(deferred.as_ref().map_or(&before, |(from, _)| from), line_width - width)
+                    {
+                        if let Some(last) = before_last {
+                            let narrowed = last - 2.0 * text::UNIT;
+                            let line = self.walk(&start, None, forced_start, narrowed, indent)?;
+                            return Some(Line { narrowed: Some(narrowed), ..line });
+                        }
+                        // The line's only word: its last character, where it may break anywhere.
+                        if let Some(cut) = self.cut_before_edges(&start, true) {
+                            return self.walk(&cut, None, forced_start, line_width, indent);
+                        }
+                    }
+                    if ends && !held {
                         // From the first edge waiting after the space, if any.
-                        let from = deferred.take().map_or(before, |(from, _)| from);
+                        let mut from = deferred.take().map_or(before, |(from, _)| from);
                         // Kept spaces hang there with their width, inside their boxes: the edges come after them
                         // (Chromium 158 `inline/line_breaker.cc`, `LineBreaker::HandleTrailingSpaces`: the spaces stay
                         // an item of their own width; Edge 158, WPT css-overflow `line-clamp/block-ellipsis-032`).
@@ -4033,11 +4217,27 @@ impl<'s, S: Source> Breaker<'s, S> {
                                 sink.hang(node, x, kept, line.baseline);
                             }
                         }
-                        if pending.is_some() {
+                        // An absolute box right where the line breaks stays on it, unless the space before it has no room there
+                        // (Blink breaks after its item: Chromium 152, probed; not in an inline box that opens there).
+                        if from.at_a_place() && width + space_gap + space <= line_width + text::UNIT + FIT_EPSILON {
+                            while from.at_a_place()
+                                && let Some(Piece::Open { node, .. }) = from.next()
+                            {
+                                from.next();
+                                if let Some((sink, offset, share, _)) = place.as_mut() {
+                                    sink.place(node, *offset + width + hang + *share * spaces as f64, None);
+                                }
+                                let mark = from.mark();
+                                if let Some(piece) = from.next() {
+                                    from.unread(piece, mark);
+                                }
+                            }
+                        }
+                        if !away {
                             // The end edges right after the space the line breaks at end it, past its width if need
                             // be: the space goes at the line's end, the edges are glued to the content before it (as
-                            // Edge 158 breaks `<span>ab </span><span>cd`).
-                            let (closes, edges, edges_extent, after) = self.closes(&from);
+                            // Edge 158 breaks `<span>ab </span><span>cd`). So do the empty boxes there.
+                            let (closes, edges, edges_extent, after) = self.trails(&from);
                             if closes > 0 {
                                 if let Some((sink, offset, share, line)) = place.as_mut() {
                                     let x = *offset + width + hang + *share * spaces as f64;
@@ -4075,6 +4275,12 @@ impl<'s, S: Source> Breaker<'s, S> {
                             self.emit(&from, count, x, *line, &mut **sink, after_space);
                         }
                         self.emit_hyphenated(&before, pieces, x + edges_gap, *line, &mut **sink, ahead, hyphen, trim);
+                    }
+                    if segment_inked {
+                        atomic_last = atomic;
+                        if !first && !glued {
+                            before_last = Some(reach);
+                        }
                     }
                     width += space_gap + space + edges_gap + segment + hyphen;
                     snap = segment_snap;
@@ -4130,6 +4336,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             end: cursor,
             width,
             hanging,
+            narrowed: None,
             ascent,
             descent,
             spaces,
@@ -4140,8 +4347,8 @@ impl<'s, S: Source> Breaker<'s, S> {
         })
     }
 
-    /// The subtrees aligned to the line's top or bottom, on the line from `start` to `end`, that reach past their
-    /// root's own box: a piece of one aligned to the top that is higher than its root's top (a taller child on the
+    /// The subtrees aligned to the line's top or bottom or by what they hold, on the line from `start` to `end`, the first
+    /// where they reach past their root's own box: a piece of one aligned to the top that is higher than its root's top (a taller child on the
     /// root's baseline, a raised one), a piece of one aligned to the bottom that is lower than its root's bottom. The
     /// whole subtree is aligned, not its root's box (CSS 2.1 §10.8.1, the aligned subtree; Chromium aligns the box's
     /// metrics united with its descendants' on the line: `inline/inline_box_state.cc`,
@@ -4150,7 +4357,8 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// span's top at the line's top). `extent` grows to hold them. Most lines have none: nothing is kept then. At most
     /// 16 a line, the others stay aligned by their root's box. One in another is aligned to that one's top or bottom, not
     /// to the line's (`ApplyBaselineShift` leaves it to the nearest box so aligned that it is in; WPT CSS2
-    /// `first-line-pseudo-013`).
+    /// `first-line-pseudo-013`). `middle`, `text-top` and `text-bottom` take the box's metrics so united too: an icon of 32
+    /// in a `middle` span has its middle there, not the span's letters (Chromium 152, probed).
     #[inline(never)]
     fn aligned_subtrees(&self, start: &Cursor<'s, S>, end: &Cursor<'s, S>, extent: &mut Extent) -> Vec<Aligned> {
         // A piece's subtree root, and how far above and below the root's baseline it reaches; whether that is past
@@ -4165,12 +4373,13 @@ impl<'s, S: Source> Breaker<'s, S> {
                 _ => return None,
             };
             let (above, below) = (ascent + place.shift, descent - place.shift);
-            let aligned = |root, top| Aligned { root, top, above, below, within: None, raise: 0.0 };
+            let aligned = |root, to| Aligned { root, to, above, below, within: None, raise: 0.0 };
             match place.anchor {
-                Anchor::Top(own, root) => Some((aligned(root, true), above > own + FIT_EPSILON)),
-                Anchor::Bottom(own, root) => Some((aligned(root, false), below > own + FIT_EPSILON)),
+                Anchor::Top(own, root) => Some((aligned(root, AlignedTo::Top), above > own + FIT_EPSILON)),
+                Anchor::Bottom(own, root) => Some((aligned(root, AlignedTo::Bottom), below > own + FIT_EPSILON)),
                 // (In which, `held_in` says.)
-                Anchor::Within(top, _, root) => Some((Aligned { within: Some(root), ..aligned(root, top) }, true)),
+                Anchor::Within(top, _, root) => Some((Aligned { within: Some(root), ..aligned(root, AlignedTo::side(top)) }, true)),
+                Anchor::Held(_, root) => Some((Aligned { within: Some(root), ..aligned(root, AlignedTo::Parent) }, true)),
                 Anchor::Line => None,
             }
         };
@@ -4204,42 +4413,48 @@ impl<'s, S: Source> Breaker<'s, S> {
             if piece.is_none() {
                 break;
             }
-            if let Some((aligned, _)) = reach(piece)
-                && let Some(known) = found.iter_mut().find(|known| known.root == aligned.root)
-            {
+            let Some((aligned, _)) = reach(piece) else { continue };
+            if let Some(known) = found.iter_mut().find(|known| known.root == aligned.root) {
                 known.above = known.above.max(aligned.above);
                 known.below = known.below.max(aligned.below);
+            } else if aligned.to == AlignedTo::Parent {
+                // (One too many: as if it were on the line's baseline.)
+                *extent = extent.with(aligned.above, aligned.below, Place::LINE);
             }
         }
         if nested {
+            self.align_held(start, &mut found, extent);
             align_within(&mut found);
         }
         // The line is as tall as each of them at least: it grows down for one aligned to its top, up for one
         // aligned to its bottom.
         for aligned in found.iter().filter(|aligned| aligned.within.is_none()) {
             let height = aligned.above + aligned.below;
-            if height.is_finite() && aligned.top {
-                extent.below_top = extent.below_top.max(height);
-            } else if height.is_finite() {
-                extent.above_bottom = extent.above_bottom.max(height);
+            match aligned.to {
+                _ if !height.is_finite() => {}
+                AlignedTo::Top => extent.below_top = extent.below_top.max(height),
+                AlignedTo::Bottom => extent.above_bottom = extent.above_bottom.max(height),
+                AlignedTo::Parent => {}
             }
         }
         found
     }
 
     /// The subtrees the last of `found` is in, each aligned in the next: as tall as their roots' own fonts at least,
-    /// whatever they have on the line that starts at `line`.
+    /// whatever they have on the line that starts at `line`. One aligned to a top or a bottom is in the nearest one so
+    /// aligned, one by what it holds in the nearest of any.
     #[cold]
     #[inline(never)]
     fn held_in(&self, line: &Cursor<'s, S>, found: &mut Vec<Aligned>) {
         let Some(inner) = found.last_mut() else { return };
         inner.within = None;
-        let mut at = self.source.parent(inner.root);
+        let (mut at, mut held) = (self.source.parent(inner.root), inner.to == AlignedTo::Parent);
         while let Some(node) = at.filter(|&node| node != self.run.container) {
             at = self.source.parent(node);
-            let top = match line.vertical_align(node) {
-                VerticalAlign::Top => true,
-                VerticalAlign::Bottom => false,
+            let to = match line.vertical_align(node) {
+                VerticalAlign::Top => AlignedTo::Top,
+                VerticalAlign::Bottom => AlignedTo::Bottom,
+                VerticalAlign::Middle | VerticalAlign::TextTop | VerticalAlign::TextBottom if held => AlignedTo::Parent,
                 _ => continue,
             };
             let Item::Inline { strut, .. } = line.item(node) else { continue };
@@ -4250,7 +4465,48 @@ impl<'s, S: Source> Breaker<'s, S> {
                 return;
             }
             let (above, below) = strut_extent(strut);
-            found.push(Aligned { root: node, top, above, below, within: None, raise: 0.0 });
+            held = to == AlignedTo::Parent;
+            found.push(Aligned { root: node, to, above, below, within: None, raise: 0.0 });
+        }
+    }
+
+    /// Where the subtrees of the line that starts at `line` aligned by what they hold are, the innermost first, and how far
+    /// what each is in reaches with it: another of `found`, or the line, whose `extent` grows.
+    #[cold]
+    #[inline(never)]
+    fn align_held(&self, line: &Cursor<'s, S>, found: &mut [Aligned], extent: &mut Extent) {
+        // (One in another comes after it, or just before it with `held_in`: by how many it is in.)
+        let depth = |found: &[Aligned], mut at: Aligned| {
+            let mut depth = 0;
+            while let Some(outer) = at.within.and_then(|outer| found.iter().find(|known| known.root == outer))
+                && depth < found.len()
+            {
+                (at, depth) = (*outer, depth + 1);
+            }
+            depth
+        };
+        for level in (0..found.len()).rev() {
+            for at in 0..found.len() {
+                let mut held = found[at];
+                if held.to != AlignedTo::Parent || depth(found, held) != level {
+                    continue;
+                }
+                if let Item::Inline { strut: Some(strut), .. } = line.item(held.root)
+                    && !self.source.hollow(held.root)
+                {
+                    held.above = held.above.max(strut.baseline);
+                    held.below = held.below.max(strut.height - strut.baseline);
+                }
+                let parent = self.source.parent(held.root).map_or(line.root, |parent| line.context_of(parent));
+                let place = align(parent, held.root, line.vertical_align(held.root), held.above, held.below, 0.0);
+                held.raise = place.shift;
+                found[at] = held;
+                let (above, below) = (held.above + held.raise, held.below - held.raise);
+                match held.within.and_then(|outer| found.iter_mut().find(|known| known.root == outer)) {
+                    Some(outer) => (outer.above, outer.below) = (outer.above.max(above), outer.below.max(below)),
+                    None => (extent.ascent, extent.descent) = (extent.ascent.max(above), extent.descent.max(below)),
+                }
+            }
         }
     }
 
@@ -4283,16 +4539,18 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
     }
 
-    /// Whether only the edges of inline boxes and collapsible white space come from `from` to the end of the run or a forced break.
-    fn closes_the_run(&self, from: &Cursor<'s, S>) -> bool {
+    /// Whether only the edges of inline boxes and collapsible white space come from `from` to the end of the run, a forced
+    /// break or a block, and whether it is a break.
+    fn closes_the_run(&self, from: &Cursor<'s, S>) -> Option<bool> {
         let mut cursor = from.clone();
         let mut closes = false;
         loop {
             match cursor.next() {
                 Some(Piece::Open { .. } | Piece::Close { .. }) => closes = true,
                 Some(Piece::Space { kept: false, .. } | Piece::Opportunity { .. }) => {}
-                None | Some(Piece::Break { .. }) => return closes,
-                _ => return false,
+                None | Some(Piece::Block { .. }) => return closes.then_some(false),
+                Some(Piece::Break { .. }) => return closes.then_some(true),
+                _ => return None,
             }
         }
     }
@@ -4369,10 +4627,77 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
     }
 
+    /// Whether what comes from `from`, edges to the end of the run, a forced break or a block, starts with end edges that have
+    /// no room in `room`, or has none before the break: no line breaks at the space before that.
+    #[cold]
+    #[inline(never)]
+    fn ends_past(&self, from: &Cursor<'s, S>, room: f64) -> bool {
+        let over = |width: f64| width > room + text::UNIT + FIT_EPSILON;
+        let (count, width, _, mut rest) = self.closes(from);
+        if count > 0 && over(width) {
+            return true;
+        }
+        let mut edges = width;
+        loop {
+            match rest.next() {
+                Some(Piece::Open { width, .. } | Piece::Close { width, .. }) => edges += width,
+                Some(Piece::Space { .. } | Piece::Opportunity { .. }) => {}
+                Some(Piece::Break { .. }) => return over(edges),
+                _ => return false,
+            }
+        }
+    }
+
+    /// What ends a line that breaks at `from`: the edges up to the last end edge before anything else, whatever their room.
+    /// A box that opens there and holds something goes with it (Blink's `LineBreaker::Rewind`, then the tags as items that
+    /// trail, less the last open ones, `RewindTrailingOpenTags`; Chromium 152, probed). As `closes`.
+    fn trails(&self, from: &Cursor<'s, S>) -> (usize, f64, Extent, Cursor<'s, S>) {
+        let (count, width, extent, cursor) = self.closes(from);
+        if !matches!(cursor.queued[0], Some(Piece::Open { mark: false, .. })) {
+            return (count, width, extent, cursor);
+        }
+        self.trailing_boxes(count, width, extent, cursor)
+    }
+
+    /// `trails`, past the first box that opens there.
+    #[inline(never)]
+    fn trailing_boxes(&self, count: usize, width: f64, extent: Extent, cursor: Cursor<'s, S>) -> (usize, f64, Extent, Cursor<'s, S>) {
+        let mut ended = (count, width, extent, cursor.clone());
+        let (mut count, mut width, mut extent, mut cursor) = (count, width, extent, cursor);
+        loop {
+            let piece = cursor.next();
+            count += 1;
+            match piece {
+                Some(Piece::Open { width: edge, ascent, descent, place, mark: false, .. }) => {
+                    width += edge;
+                    extent = extent.join(Extent::NONE.with(ascent, descent, place));
+                }
+                Some(Piece::Close { width: edge, ascent, descent, place, .. }) => {
+                    width += edge;
+                    extent = extent.join(Extent::NONE.with(ascent, descent, place));
+                    let mark = cursor.mark();
+                    if let Some(piece) = cursor.next() {
+                        cursor.unread(piece, mark);
+                    }
+                    ended = (count, width, extent, cursor.clone());
+                }
+                Some(Piece::Space { width: 0.0, .. } | Piece::Opportunity { .. }) => {}
+                _ => return ended,
+            }
+        }
+    }
+
     /// Put `pieces` pieces from `from` at `x` in `line`, `snap` the text item open before them (the rounding of the
     /// items that end among them goes before what follows each).
     fn emit(&self, from: &Cursor<'s, S>, pieces: usize, x: f64, line: LineBox<'_>, sink: &mut dyn Sink, snap: Snap) {
         self.emit_hyphenated(from, pieces, x, line, sink, snap, 0.0, 0.0);
+    }
+
+    /// Whether an absolute box's place is among the `pieces` from `from`.
+    #[inline(never)]
+    fn places(&self, from: &Cursor<'s, S>, pieces: usize) -> bool {
+        let mut cursor = from.clone();
+        (0..pieces).any(|_| matches!(cursor.next(), Some(Piece::Open { mark: true, .. })))
     }
 
     /// Whether a line `line_width` wide breaks after the segment that ends at `after`, `reach` from its start: what comes
@@ -5073,8 +5398,9 @@ impl<'s, S: Source> Breaker<'s, S> {
         // The first line starts `indent` in (`text-indent`); the others at the start.
         let mut next = self.line_at(&start, true, &mut top, self.indent, limit_width);
         let mut indent = self.indent;
-        // The bottom margin of the block on the line before, which the next block's top margin collapses with.
-        let mut block_bottom: Option<f64> = None;
+        // What the next block's top margin collapses with: the bottom margin of the block on the line before, and all those
+        // of the blocks they collapse through (the largest positive one, the most negative one).
+        let mut pending: Option<[f64; 2]> = None;
         // How far the annotations of the line before reach under it, or below zero the room under its content.
         let (annotated, columned) = (self.source.annotated(), self.source.columned());
         let mut before = 0.0;
@@ -5089,7 +5415,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             if line.end.first {
                 line.end = self.after_first_line(self.first_line_holds(&line));
             }
-            let mut broken_in = line_width.min(limit_width).max(0.0);
+            let mut broken_in = line.narrowed.unwrap_or(line_width.min(limit_width).max(0.0));
             let mut fitted = None;
             if fits {
                 let fit = match together {
@@ -5104,7 +5430,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 {
                     // (The next line starts where this one was broken, as its own size has it.)
                     line = Line { end: line.end, forced: line.forced, clear: line.clear, ..own };
-                    broken_in = width;
+                    broken_in = line.narrowed.unwrap_or(width);
                     fitted = Some(breaker);
                 }
             }
@@ -5114,10 +5440,12 @@ impl<'s, S: Source> Breaker<'s, S> {
             // Blocks in inline boxes one after the other are block siblings: their margins collapse (CSS 2.1 §8.3.1;
             // Chromium 158 carries the margin strut from one to the next, WPT CSS2
             // `block-in-inlines-in-different-spans-margin-collapse`: 40 and 30 make a 40 px gap).
-            if let (Some(BlockLine { margins: [margin, _], clear: Clear::None, .. }), Some(before)) = (line.block, block_bottom) {
-                top -= before + margin - collapse(before, margin);
-            }
-            block_bottom = line.block.map(|block| block.margins[1]);
+            pending = line.block.map(|BlockLine { margins: [margin, bottom], through, clear, .. }| {
+                let before = pending.filter(|_| clear == Clear::None).unwrap_or([0.0; 2]);
+                let joined = [before[0].max(margin), before[1].min(margin)];
+                top -= before[0] + before[1] + margin - (joined[0] + joined[1]);
+                if through { joined } else { [bottom.max(0.0), bottom.min(0.0)] }
+            });
             let mut under = 0.0f64;
             if annotated {
                 let [over, after] = reader.reach(&line, forced_start, broken_in, indent);
@@ -5264,14 +5592,23 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// The widest piece that cannot be broken (the run's min-content width). End edges after a space count with the
     /// piece before the space, as the line they end (Edge 158: `<span style="padding-right: 30px">ab </span>cd` is as
     /// wide as "ab" and 30).
+    ///
+    /// The end edges after a text a line may break at the end of count with the widest of its words that start a line, not
+    /// with its last one (Blink's `LineBreaker::HandleTextForFastMinContent` takes them as one item; Chromium 152, probed:
+    /// `<a style="padding-right: 20px">wide words in it</a>` is as wide as "words" and 20; negative ones too).
     pub(crate) fn widest_segment(&self) -> f64 {
         let mut cursor = self.start();
+        // The text whose words alone on their lines are being read, the widest, and what cloned edges add to it.
+        let mut words: Option<(u32, f64, f64)> = None;
+        let settle = |words: &mut Option<(u32, f64, f64)>| words.take().map_or(0.0, |(_, widest, edges)| widest + edges);
         // Whether something that ends a first line of its own style was read, and how far that line goes.
         let (mut left, mut tally) = (false, Tally::default());
         let mut widest = 0.0f64;
         // The last piece's width, while only white space came after it.
         let mut last: Option<f64> = None;
         let mut spaced = false;
+        // The text the first white space after it is of.
+        let mut space_of = u32::MAX;
         // Kept spaces that offer no break (`white-space: pre`) before what comes next.
         let mut lead = 0.0;
         // What the boxes that have their edges on each line add to a piece alone on one, which goes from there to there.
@@ -5285,7 +5622,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 cursor = self.after_first_line(tally);
             }
             let mark = cursor.mark();
-            let Some(piece) = cursor.next() else { return widest };
+            let Some(piece) = cursor.next() else { return widest.max(settle(&mut words)) };
             if cursor.first && !matches!(piece, Piece::Word { .. } | Piece::Atomic { .. } | Piece::Open { .. } | Piece::Close { .. }) {
                 tally.count(&piece);
             }
@@ -5297,6 +5634,14 @@ impl<'s, S: Source> Breaker<'s, S> {
                     if let (true, Some(last)) = (spaced, last) {
                         let (closes, edges, _, after) = self.closes(&from);
                         if closes > 0 {
+                            let last = match words.take() {
+                                Some((node, widest, _)) if node == space_of => widest,
+                                Some((_, wide, cloned)) => {
+                                    widest = widest.max(wide + cloned);
+                                    last
+                                }
+                                None => last,
+                            };
                             widest = widest.max(last + edges + ends(&after));
                             ended = Some(last + edges);
                             if from.first {
@@ -5316,13 +5661,34 @@ impl<'s, S: Source> Breaker<'s, S> {
                     if from.first {
                         self.tally(&from, segment.after.given, &mut tally);
                     }
-                    let mut width = segment.width - segment.gap + segment.snap.gap() + std::mem::take(&mut indent) + std::mem::take(&mut lead);
+                    let before = std::mem::take(&mut indent) + std::mem::take(&mut lead);
+                    let alone = if before == 0.0 { self.text_alone(&from, segment.pieces) } else { None };
+                    let mut width = segment.width - segment.gap + segment.snap.gap() + before;
                     // (A line no wider than it breaks at its soft hyphen, whatever follows.)
                     if let Some(node) = segment.soft {
                         width += self.hyphen_at(node, &segment.after, width, width);
                     }
                     width += starts(&from);
-                    widest = widest.max(width + ends(&segment.after));
+                    let cloned = ends(&segment.after);
+                    if words.is_some_and(|(node, ..)| alone.is_none_or(|(of, _)| of != node)) {
+                        widest = widest.max(settle(&mut words));
+                    }
+                    match alone {
+                        Some((node, 0.0)) => words = Some((node, words.map_or(width, |(_, wide, _)| wide.max(width)), cloned)),
+                        Some((_, edges)) => {
+                            // (A line does not break at the end of a text that white space comes after.)
+                            let joined = matches!(segment.after.clone().next(), Some(Piece::Space { .. }));
+                            let wide = match words {
+                                Some((_, wide, _)) if !joined => {
+                                    words = None;
+                                    wide.max(width - edges)
+                                }
+                                _ => width - edges,
+                            };
+                            widest = widest.max(settle(&mut words)).max(wide + edges + cloned);
+                        }
+                        None => widest = widest.max(width + cloned),
+                    }
                     last = if segment.pieces == 0 {
                         ended
                     } else {
@@ -5335,17 +5701,49 @@ impl<'s, S: Source> Breaker<'s, S> {
                     lead += if tabs.is_empty() { width } else { self.tabs_width(node, tabs, lead) };
                     widest = widest.max(lead);
                 }
-                Piece::Space { .. } => spaced = true,
+                Piece::Space { node, .. } => {
+                    if !spaced {
+                        space_of = node;
+                    }
+                    spaced = true;
+                }
                 Piece::Opportunity { .. } => {}
                 // A block in an inline box is a line by itself, no narrower than its own min-content width (Hacker News'
                 // icon, `<a><img style="display: block">` in a cell 18 wide, lost its border).
                 Piece::Block { width, .. } => {
-                    widest = widest.max(width);
+                    widest = widest.max(width).max(settle(&mut words));
                     (last, lead, left) = (None, 0.0, true);
                 }
-                _ => (last, lead, left) = (None, 0.0, true),
+                _ => {
+                    widest = widest.max(settle(&mut words));
+                    (last, lead, left) = (None, 0.0, true);
+                }
             }
         }
+    }
+
+    /// The text the words of the segment of `pieces` from `from` are of, when nothing that takes room is before them, and the
+    /// end edges after them.
+    fn text_alone(&self, from: &Cursor<'s, S>, pieces: usize) -> Option<(u32, f64)> {
+        let mut next = from.clone();
+        let mut found: Option<(u32, f64)> = None;
+        for _ in 0..pieces {
+            match next.next()? {
+                Piece::Word { node, .. } => match found {
+                    None => found = Some((node, 0.0)),
+                    Some((text, 0.0)) if text == node => {}
+                    _ => return None,
+                },
+                Piece::Open { width: 0.0, .. } => {}
+                Piece::Close { width, .. } => match &mut found {
+                    Some((_, edges)) => *edges += width,
+                    None if width == 0.0 => {}
+                    None => return None,
+                },
+                _ => return None,
+            }
+        }
+        found
     }
 }
 

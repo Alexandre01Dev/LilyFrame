@@ -412,9 +412,10 @@ impl Style {
     pub fn word_spacing(&self) -> f64 {
         self.f64_at(920)
     }
-    /// No text-indent (document ABI 38: a box sent without a font has no lines of its own to indent).
+    /// No text-indent (document ABI 38: a box sent without a font has no lines of its own to indent), nor white space.
     pub fn clear_text_indent(&mut self) {
         self.set_length(904, Length::Auto);
+        self.set_u32(568, 0);
     }
     /// `overflow-x` (`LF_UI_OVERFLOW_*`): the word's low byte (document ABI 48: its bits 8 to 11 are `overflow-y`).
     pub fn overflow(&self) -> u32 {

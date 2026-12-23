@@ -217,10 +217,12 @@ fn safe_is_or_ed_into_the_four_alignments() {
          #d { justify-content: safe left } #e { justify-content: safe right }
          #x { align-items: safe; align-content: safe stretch; justify-content: safe space-between }
          #y { align-items: safe left; align-self: safe auto; justify-content: safe }
+         .o { align-content: unsafe end } #p { place-content: unsafe center }
          #z { place-content: safe center } #w { place-items: safe center } #w > div { place-self: unsafe end safe start }",
         "<div class=f id=a>a</div><div class=f id=b>b</div><div class=f id=c><div id=c1>c</div><p id=c2>p</p></div>
          <div class=f id=d>d</div><div class=f id=e>e</div><div class=f id=x><div id=x1>x</div></div><div class=f id=y><div id=y1>y</div></div>
-         <div class=f id=z>z</div><div class=f id=w><div id=w1>w</div></div><div class=f id=n>n</div>",
+         <div class=f id=z>z</div><div class=f id=w><div id=w1>w</div></div><div class=f id=n>n</div>
+         <div class=o id=o>o</div><div id=p>p</div><div class=o id=q style='align-content: safe end'>q</div>",
     );
     compiled(&p);
     let s = |name: &str| *node(&p, name).style;
@@ -231,6 +233,10 @@ fn safe_is_or_ed_into_the_four_alignments() {
     assert_eq!(s("b").align_items, UiAlign::Center);
     assert_eq!(s("b").align_content, UiAlignContent::FlexEnd);
     assert_eq!(s("b").justify_content, UiJustifyContent::FlexStart);
+    // (But for the content of a block, which is safe unless it says otherwise.)
+    assert_eq!(s("o").align_content.0, UiAlignContent::FlexEnd.0 | UiAlign::Unsafe.0);
+    assert_eq!(s("p").align_content.0, UiAlignContent::Center.0 | UiAlign::Unsafe.0);
+    assert_eq!(s("q").align_content.0, UiAlignContent::FlexEnd.0 | safe);
     assert_eq!(s("c1").align_self.0, UiAlign::FlexEnd.0 | safe);
     assert_eq!(s("c2").align_self.0, UiAlign::FlexStart.0 | safe);
     // left and right on justify-content, safe kept.

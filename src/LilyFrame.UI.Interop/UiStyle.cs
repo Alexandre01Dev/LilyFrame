@@ -515,6 +515,10 @@ public enum UiAlignContent : uint
     LastBaseline = 8,
     /// <summary>CSS <c>safe</c> (document ABI 48, <c>LF_UI_ALIGN_SAFE</c>), or-ed into the value.</summary>
     Safe = 0x100,
+
+    /// <summary>CSS <c>unsafe</c> on a block container (document ABI 52, <c>LF_UI_ALIGN_UNSAFE</c>), or-ed into the value:
+    /// a content higher than it goes over its start.</summary>
+    Unsafe = 0x200,
 }
 
 /// <summary>CSS <c>float</c> (<c>LF_UI_FLOAT_*</c>, document ABI 21), patched with <see cref="UiStyleFields.Position"/>:

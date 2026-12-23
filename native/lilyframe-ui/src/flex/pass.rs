@@ -55,6 +55,8 @@ const CONTENT: u8 = 1 << 2;
 /// than from its style: a block box sized by its parent (a stretched flex item) gives it to its children's
 /// percentages.
 const KNOWN_HEIGHT: u8 = 1 << 3;
+/// [`MEASURED`] among an intrinsic size's flags.
+const MEASURED_SIZE: u8 = 1 << 7;
 /// The `known_height` of a content size measured with the box's own height indefinite for its children's percentages,
 /// whatever its style says (NaN: no inner height; its own key).
 const OWN_HEIGHT_INDEFINITE: Option<f64> = Some(f64::NAN);
@@ -70,8 +72,11 @@ const INDEFINITE_HEIGHT: u16 = 1 << 10;
 /// Layout cache keys with this bit are for a box laid out with the lines a clamp had left or with lines its container
 /// trims, which `Workspace::held_layouts` holds.
 const HELD: u16 = 1 << 11;
+/// Layout cache keys with this bit are for a box that is only measured and holds blocks not laid out among their floats
+/// (`Pass::measuring_blocks`).
+const MEASURED: u16 = 1 << 12;
 /// The flags of a layout cache key: none is a bit of its lengths' byte.
-const _: () = assert!((COLLAPSE | ROOT | INDEFINITE_HEIGHT | HELD) & 0xff == 0);
+const _: () = assert!((COLLAPSE | ROOT | INDEFINITE_HEIGHT | HELD | MEASURED) & 0xff == 0);
 
 /// Of which boxes the containing block is met between a box being measured and the scroll container whose overflow is
 /// measured, that container included (`Pass::reach`): those boxes scroll with it.
@@ -899,6 +904,11 @@ pub(crate) struct Workspace {
     /// The containing blocks known in the run whose records are made, by entry: of its inline boxes a block splits, around
     /// the entry it is at (`known_box_bounds`).
     split_bounds: Vec<(usize, Option<((f64, f64), (f64, f64))>)>,
+    /// The blocks in a run's inline boxes its container has laid out among its floats: each one's node and the record of
+    /// the anonymous block it is in, in document order, for the run's next layout (`float::RunFlow`).
+    line_blocks: Vec<(u32, u32)>,
+    /// Those anonymous blocks, by how many are laid out one in another: variants, each used again.
+    line_wrappers: Vec<u32>,
     run_lines: Vec<[f64; 3]>,
     /// Each of those lines' baseline, from the run's top.
     run_baselines: Vec<f64>,
@@ -1026,6 +1036,7 @@ impl Workspace {
         self.records.clear();
         self.record_children.clear();
         self.variants.clear();
+        self.line_wrappers.clear();
         self.layout_entries.clear();
         self.intrinsic_entries.clear();
         self.collapses.clear();
@@ -1535,6 +1546,10 @@ impl Workspace {
             fallbacks: 0,
             annotated_run: false,
             cloned_run: false,
+            split_run: false,
+            run_flow: float::RunFlow::default(),
+            wrapping: (0, false),
+            measuring_blocks: (false, false),
             rooms_above: 0,
             basis: None,
             clamp: None,
@@ -1589,6 +1604,7 @@ impl Workspace {
         self.anchor_trying = 0;
         self.nested_floats.clear();
         self.split_bounds.clear();
+        self.line_blocks.clear();
         self.run_lines.clear();
         self.run_baselines.clear();
         self.run_places.clear();
@@ -1955,6 +1971,16 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     annotated_run: bool,
     /// Whether an inline box of the run last prepared has its edges on each of its lines.
     cloned_run: bool,
+    /// Whether an inline box of the run last prepared holds a block.
+    split_run: bool,
+    /// How the blocks in the inline boxes of the run being laid out are laid out.
+    run_flow: float::RunFlow,
+    /// How many of their anonymous blocks this layout is in, and whether one is being laid out again.
+    wrapping: (usize, bool),
+    /// Whether the box being laid out is a block in an inline box only measured, before it is laid out among the floats of its
+    /// container, and whether what it holds was not laid out as it will be then: the blocks in its own inline boxes are not
+    /// laid out among floats, nor those that avoid floats at all, so that a level of them costs what is in it.
+    measuring_blocks: (bool, bool),
     /// How many blocks found room for their first line's annotations in the margins above them, which a layout's key
     /// does not hold: neither they nor the blocks around them are kept, up to their formatting context.
     rooms_above: u32,
@@ -2627,8 +2653,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let style = self.style(node);
         style.text_box & text_box::BOTH != 0
             || style.line_clamp > 0
+            || self.source.first_child(self.source_of(node)).is_some_and(|child| self.marks_item(child))
             || self.holds_floats(node, depth)
             || self.margins_in(node, depth) > 1
+    }
+
+    /// Whether `child`, first in its box, is the hidden node of a list item's outside marker (`contain::SPACED`).
+    fn marks_item(&self, child: u32) -> bool {
+        let style = self.own_style(child);
+        style.display == Display::None && style.contain & contain::SPACED != 0
+    }
+
+    /// How far the line of the outside marker of `item` reaches over its baseline, from its hidden node.
+    fn marker_line(&self, item: u32, child: u32) -> Option<f64> {
+        let strut = self.measurer.as_deref()?.strut(NodeId(child))?;
+        Some(self.line_mode(item).metrics(strut.metrics?, strut.area).baseline)
     }
 
     /// How many boxes with a margin above or below there are in the block formatting context that `node`, a block
@@ -2990,9 +3029,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             present |= ROOT;
         }
         // A block laid out among floats of its parent's context, or one that places floats there, is laid out each
-        // time (`float.rs`).
-        let around = matches!(self.shared, Some((shared, space, _))
-            if shared == node && self.ws.exclusions.len() > space.base);
+        // time (`float.rs`). (One of a run's lines was measured before in a context of its own, as high as its floats.)
+        let around = match self.shared {
+            Some((shared, space, _)) if shared == node => {
+                self.ws.exclusions.len() > space.base || self.wrapping.0 > 0 && self.holds_floats(node, 0)
+            }
+            _ => false,
+        };
         // A box in a line clamp's formatting context ends where its lines run out, and is one line a run high after; any
         // other is laid out without the clamp.
         let clamp = self.clamp;
@@ -3037,6 +3080,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             return Ok(self.ws.layout_entries[cached as usize].record);
         }
+        if !around
+            && self.measuring_blocks.0
+            && let Some(cached) = self.lookup_layout(node, bits, present | MEASURED, held, band)
+        {
+            if present & HELD != 0 {
+                self.take_held(node, cached);
+            }
+            if held.0.is_none() {
+                self.clamp = clamp;
+            }
+            self.measuring_blocks.1 = true;
+            return Ok(self.ws.layout_entries[cached as usize].record);
+        }
+        let measured = std::mem::replace(&mut self.measuring_blocks.1, false);
         let fallbacks = self.fallbacks;
         let rooms_above = self.rooms_above;
         let handed = matches!(self.shared, Some((shared, ..)) if shared == node);
@@ -3062,6 +3119,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if held.0.is_none() {
             self.clamp = clamp;
         }
+        if self.measuring_blocks.1 {
+            present |= MEASURED;
+        }
+        self.measuring_blocks.1 |= measured;
         if around || result.flags & FLOATS != 0 {
             return Ok(record);
         }
@@ -5130,7 +5191,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         )
     }
 
-    fn lookup_intrinsic(&self, node: u32, flags: u8, bits: [u64; 2], present: u8) -> Option<f64> {
+    fn lookup_intrinsic(&mut self, node: u32, flags: u8, bits: [u64; 2], present: u8) -> Option<f64> {
         // A subgrid's sizes follow its parent's placement, which the key does not hold.
         if self.subgridded(node) {
             return None;
@@ -5138,8 +5199,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut entry = self.heads(node).intrinsic;
         while entry != NONE {
             let candidate = &self.ws.intrinsic_entries[entry as usize];
-            if candidate.flags == flags && candidate.present == present && candidate.key == bits {
-                return Some(candidate.value);
+            let measured = candidate.flags & MEASURED_SIZE != 0;
+            if candidate.flags & !MEASURED_SIZE == flags
+                && candidate.present == present
+                && candidate.key == bits
+                && (!measured || self.measuring_blocks.0)
+            {
+                let value = candidate.value;
+                self.measuring_blocks.1 |= measured;
+                return Some(value);
             }
             entry = candidate.next;
         }
@@ -5165,7 +5233,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.ws.intrinsic_entries.push(IntrinsicEntry {
             key: bits,
             present,
-            flags,
+            flags: if self.measuring_blocks.1 { flags | MEASURED_SIZE } else { flags },
             value,
             next,
         })?;
@@ -8183,6 +8251,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut raised = 0.0;
         // The layout root's first block-level child in its flow is the root element.
         let mut root_element_seen = false;
+        // The line of its outside marker when that is no part of its own lines (how far it reaches over its baseline), until
+        // a child has a line for it; and where the static position of the marker's box is, if out of the flow.
+        let mut marker: Option<(f64, Option<usize>)> = None;
         // The room its body fills (`Pass::filled`): its own less its margins, border, padding and scrollbar.
         let outer_filled = std::mem::replace(
             &mut self.filled,
@@ -8192,6 +8263,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let child = self.ws.children[child_base + index];
             self.push_static(node, child, index >= run_end, (static_y, content_left, inner_width))?;
             if index < run_end || !self.in_flow(child) {
+                // (Before them, what `::first-line` gives the item.)
+                if index < 2 && marker.is_none() && columns.is_none() && self.marks_item(child) {
+                    marker = self.marker_line(node, child).map(|over| (over, None));
+                } else if index < 3
+                    && let Some((_, out)) = &mut marker
+                    && self.own_style(child).contain & contain::SPACED != 0
+                {
+                    *out = Some(statics + index);
+                }
                 continue;
             }
             if self.floating(child) {
@@ -8238,6 +8318,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let outer_ends = std::mem::replace(&mut self.ends_trimmed, ends_run);
                 let outer_end = self.clamp_end;
                 self.clamp_end.followed |= followed(end);
+                let line_blocks = self.ws.line_blocks.len();
+                let outer_flow = std::mem::replace(&mut self.run_flow, float::RunFlow { base: line_blocks, around: None });
                 let mut lines = self.lay_out_run(
                     node,
                     depth,
@@ -8379,13 +8461,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     // `floats-137`: a word a first float pushes two lines down takes the floats after it there);
                     // a bounded number of times in one run, then by the last lines broken.
                     let mut refreshes = 0u32;
+                    // The blocks in its inline boxes are laid out among the floats before them, and what follows one goes
+                    // down or up with its end; lines of text are broken again after what changes them.
+                    let blocks = self.ws.float_anchors[anchors..].iter().filter(|anchor| float::line_block(anchor.0).is_some()).count();
+                    let texts = lines.count > blocks;
+                    let (mut moved, mut changed) = (0.0, false);
                     for at in anchors..anchors + count {
+                        let block = float::line_block(self.ws.float_anchors[at].0);
                         if at > anchors
                             && refreshes < float::ANCHOR_REFRESHES
                             && self.ws.float_anchors[at].1.is_some()
-                            && self.ws.float_anchors[at].1 != self.ws.float_anchors[at - 1].1
+                            && if block.is_some() { changed && texts } else { self.ws.float_anchors[at].1 != self.ws.float_anchors[at - 1].1 }
                         {
                             refreshes += 1;
+                            (moved, changed) = (0.0, false);
                             self.ws.float_anchors.truncate(anchors);
                             self.ws.run_statics.truncate(statics_mark);
                             self.lay_out_run(
@@ -8403,6 +8492,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             }
                         }
                         let (member, anchor, cleared) = self.ws.float_anchors[at];
+                        if let Some(block) = block {
+                            if self.measuring_blocks.0 {
+                                self.measuring_blocks.1 = true;
+                                continue;
+                            }
+                            let Some([line, height, margin]) = anchor else { continue };
+                            let floats = self.ws.exclusions.len();
+                            let (record, taller) = self.lay_out_line_block(
+                                (node, block),
+                                depth,
+                                (inner_width, inner_height),
+                                content_left,
+                                (run_top + line + moved, height, margin),
+                            )?;
+                            push(&mut self.ws.line_blocks, (block, record))?;
+                            moved += taller;
+                            changed |= taller != 0.0 || self.ws.exclusions.len() > floats;
+                            continue;
+                        }
+                        changed = true;
+                        let anchor = anchor.map(|[top, bottom, used]| [top + moved, bottom + moved, used]);
                         // A float inside an inline box: placed the same way, its record kept for the run's boxes.
                         if member & float::NESTED_FLOAT != 0 {
                             let node = member & !float::NESTED_FLOAT;
@@ -8441,9 +8551,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     )?;
                     self.ws.float_anchors.truncate(anchors);
                     // With floats, a block at the run's end keeps its bottom margin in the run.
-                    self.ws.run_block_margins[1] = None;
+                    if count > blocks {
+                        self.ws.run_block_margins[1] = None;
+                    }
                 }
                 self.ws.nested_floats.truncate(nested);
+                self.ws.line_blocks.truncate(line_blocks);
+                self.run_flow = outer_flow;
                 for entry in &mut self.ws.run_statics[statics_mark..] {
                     entry.1 += run_top;
                 }
@@ -8915,6 +9029,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     attempt = child_top;
                     continue;
                 }
+                // An outside marker is on the first line of the item's boxes, which goes down where the marker reaches higher
+                // over it (Blink's `UnpositionedListMarker::AddToBox`; Chromium 152, probed: `<li><p>` in a smaller font).
+                if first_baseline.is_none()
+                    && let Some((over, out)) = marker
+                    && let Some(line) = laid_out.first_baseline()
+                {
+                    let pushed = (over - line).max(0.0);
+                    child_top += pushed;
+                    offset += pushed;
+                    if let Some(out) = out {
+                        self.ws.statics[out] = child_top + line - over;
+                    }
+                }
                 let mut x = content_left + child_margin.left + justified + shift;
                 // Blocks stack from the right in the root element's writing mode: it starts at the right edge of
                 // the initial containing block, and overflows to the left.
@@ -9173,7 +9300,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             content: 0.0,
         };
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
-        // space, never above the content box (safe); distributed values fall back to start or center.
+        // space, never above the content box but where `unsafe` says so; distributed values fall back to start or center.
         let slack = height
             - content_end(if own_bottom || dropped {
                 0.0
@@ -9199,7 +9326,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             _ => 0.0,
         };
-        if shift > 0.0 {
+        if shift > 0.0 || shift < 0.0 && style.align_content_unsafe {
             for index in 0..child_count {
                 let child = self.ws.children[child_base + index];
                 let placed = self.ws.results[result_base + index];

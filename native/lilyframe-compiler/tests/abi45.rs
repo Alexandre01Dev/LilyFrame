@@ -201,14 +201,16 @@ fn a_radius_past_the_cores_coordinates_is_its_largest() {
     let p = page(
         "div { width: 64px; height: 64px }
          #a { border-radius: 2147483647px } #b { border-radius: 5000000000px / 3e12px }
-         #c { border-top-left-radius: 2147483647px 10px } #d { border-radius: 12px }",
-        "<div id=a></div><div id=b></div><div id=c></div><div id=d></div>",
+         #c { border-top-left-radius: 2147483647px 10px } #d { border-radius: 12px }
+         #e { border-radius: calc(infinity * 1px) }",
+        "<div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div>",
     );
     let corners = |k: UiCorners| [k.top_left, k.top_right, k.bottom_right, k.bottom_left];
     assert_eq!(corners(node(&p, "a").style.radii), [1e9; 4]);
     assert_eq!((corners(node(&p, "b").style.radii), corners(node(&p, "b").style.radii_y)), ([1e9; 4], [0.0; 4]), "both axes 1e9: circular");
     assert_eq!((corners(node(&p, "c").style.radii), corners(node(&p, "c").style.radii_y)), ([1e9, 0.0, 0.0, 0.0], [10.0, 0.0, 0.0, 0.0]));
     assert_eq!(corners(node(&p, "d").style.radii), [12.0; 4]);
+    assert_eq!(corners(node(&p, "e").style.radii), [33554428.0; 4]);
 }
 
 #[test]

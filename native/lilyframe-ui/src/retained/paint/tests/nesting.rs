@@ -29,7 +29,9 @@ const RUBY: Level = 1 << 19;
 const SHORT: Level = 1 << 20;
 const COLUMNS: Level = 1 << 21;
 const FITS: Level = 1 << 22;
-const NAMES: [(Level, &str); 23] = [
+const TALL: Level = 1 << 23;
+const CLEAR: Level = 1 << 24;
+const NAMES: [(Level, &str); 25] = [
     (SPAN, "in an inline box"),
     (MARGINS, "margins"),
     (CLAMP, "one clamp around them all"),
@@ -53,6 +55,8 @@ const NAMES: [(Level, &str); 23] = [
     (SHORT, "a clamp of one line around them all"),
     (COLUMNS, "two columns 40 high filled in turn"),
     (FITS, "lines grown to their room"),
+    (TALL, "a float beside them all"),
+    (CLEAR, "clear"),
 ];
 
 fn name(level: Level) -> String {
@@ -86,6 +90,12 @@ fn laid_out(depth: usize, level: Level) -> (usize, usize) {
     outer.layout.line_clamp = if level & SHORT != 0 { 1 } else if level & CLAMP != 0 { 1000 } else { 0 };
     outer.layout.text_box = if level & TRIMS != 0 { text_box::BOTH } else { 0 };
     operations.push(insert(Some(0), outer));
+    if level & TALL != 0 {
+        let mut style = sized(30.0, 5000.0);
+        style.layout.display = Display::Block;
+        style.layout.float = Float::Right;
+        operations.push(insert(Some(1), style));
+    }
     let mut at = 1;
     for _ in 0..depth {
         let mut add = |parent: usize, style: Style| {
@@ -126,6 +136,9 @@ fn laid_out(depth: usize, level: Level) -> (usize, usize) {
         let layout = &mut own.layout;
         layout.line_clamp = if level & CLAMPS != 0 { 1000 } else { 0 };
         layout.text_box = if level & TRIMS != 0 { text_box::BOTH } else { 0 };
+        if level & CLEAR != 0 {
+            layout.clear = crate::flex::Clear::Left;
+        }
         if level & PERCENT != 0 {
             layout.height = Length::Percent(50.0);
         }
@@ -225,6 +238,22 @@ fn boxes_are_laid_out_a_bounded_number_of_times_at_any_depth() {
             }
         }
         assert!(found.is_empty(), "{} of them:\n{}", found.len(), found.join("\n"));
+    });
+    if let Err(panic) = worker.unwrap().join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// A block in an inline box is laid out beside its container's floats after it was measured: what it holds is measured
+/// once with it, not laid out among floats again at each level (four times the levels, four times the layouts).
+#[test]
+fn blocks_in_inline_boxes_among_floats_cost_no_more_the_deeper_they_are() {
+    let worker = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+        for with in [0, MARGINS, TRIMS, MARGINS | TRIMS, CLEAR | TRIMS, LETTER, LETTER | TRIMS, COLUMNS, COLUMNS | TRIMS, SCROLL] {
+            let level = SPAN | FLOATS | with;
+            let [(few, less), (many, more)] = [8, 32].map(|depth| laid_out(depth, level));
+            assert!(more * few <= 5 * less * many / 4, "{}: {less} layouts of {few} boxes, {more} of {many}", name(level));
+        }
     });
     if let Err(panic) = worker.unwrap().join() {
         std::panic::resume_unwind(panic);

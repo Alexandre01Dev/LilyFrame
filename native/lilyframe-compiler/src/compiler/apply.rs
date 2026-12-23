@@ -413,6 +413,10 @@ impl Compilation {
         }
         let mut cased = value;
         value = lower_invariant(&cased);
+        // (The tags of a font's axes and features tell capitals from small letters: `"FILL" 1, "GRAD" 0`.)
+        if value != cased && matches!(property.as_str(), "font-variation-settings" | "font-feature-settings") {
+            value = lower_but_strings(&cased);
+        }
         // A gradient CSS refuses: the declaration dropped, or unset when a variable was put in it.
         if value.contains("gradient(") && crate::gradient_grammar::refused(&value) {
             if !substituted {
@@ -574,7 +578,7 @@ impl Compilation {
         if self.apply_in_place {
             if self.apply_one_resolved(c, parent, property, resolved) {
                 if property == "font-size" {
-                    font_size_kind(c, value);
+                    font_size_kind(c, parent, value);
                 }
             } else {
                 self.apply_refused = true;
@@ -584,7 +588,7 @@ impl Compilation {
         let mut attempt = c.clone();
         if self.apply_one_resolved(&mut attempt, parent, property, resolved) {
             if property == "font-size" {
-                font_size_kind(&mut attempt, value);
+                font_size_kind(&mut attempt, parent, value);
             }
             *c = attempt;
         } else {
@@ -1204,8 +1208,11 @@ impl Compilation {
                 set!(c.style.align_self, align(if value == "anchor-center" { "center" } else { value }, true))
             }
             "align-content" => {
+                let stays = value.starts_with("unsafe ");
                 let (safe, value) = overflow_position(value);
-                c.safe = if safe { c.safe | SAFE_CONTENT } else { c.safe & !SAFE_CONTENT };
+                c.safe = c.safe & !(SAFE_CONTENT | crate::computed::UNSAFE_CONTENT)
+                    | if safe { SAFE_CONTENT } else { 0 }
+                    | if stays { crate::computed::UNSAFE_CONTENT } else { 0 };
                 let r = match value {
                     "flex-start" | "flow-start" | "start" => Some(UiAlignContent::FlexStart),
                     "flex-end" | "flow-end" | "end" => Some(UiAlignContent::FlexEnd),
@@ -2051,6 +2058,22 @@ fn overflow_position(value: &str) -> (bool, &str) {
     }
 }
 
+/// A value in lower case but for what its quotes hold.
+fn lower_but_strings(value: &str) -> String {
+    let mut quote = None;
+    value
+        .chars()
+        .map(|ch| {
+            match quote {
+                Some(open) if ch == open => quote = None,
+                None if matches!(ch, '"' | '\'') => quote = Some(ch),
+                _ => {}
+            }
+            if quote.is_none() { ch.to_ascii_lowercase() } else { ch }
+        })
+        .collect()
+}
+
 /// Records an inherited text property; text then refuses what is not its initial value.
 fn text(c: &mut Computed, property: &str, value: &str, initial: &[&str]) -> bool {
     let map = Rc::make_mut(&mut c.text_other);
@@ -2088,8 +2111,10 @@ fn drop_anchor(c: &mut Computed, property: &str) {
     }
 }
 
-/// A font size's kind, from the value as written; a keyword's size in its family.
-fn font_size_kind(c: &mut Computed, value: &str) {
+/// A font size's kind, from the value as written; a keyword's size in its family. One relative to its parent's is given
+/// absolutely when that one is, a math function's always (Blink's `StyleBuilderConverterBase::ConvertFontSize`): `code
+/// { font-size: 90% }` in a page of 14 px is 12.6 px, not 13/16 of that.
+fn font_size_kind(c: &mut Computed, parent: &Computed, value: &str) {
     if let Some(k) = FONT_SIZE_KEYWORDS.iter().position(|w| *w == value) {
         let keyword = k as i32 + 1;
         c.font_size_keyword = keyword;
@@ -2097,9 +2122,9 @@ fn font_size_kind(c: &mut Computed, value: &str) {
         c.font_size = keyword_font_size(keyword, is_monospace(&c.font_family)) * c.zoom as f64;
         return;
     }
-    let relative = value == "smaller" || value == "larger" || value.contains('%') || has_relative_unit(value);
+    let relative = value == "smaller" || value == "larger" || !value.contains('(') && (value.contains('%') || has_relative_unit(value));
     c.font_size_keyword = 0;
-    c.font_size_absolute = !relative;
+    c.font_size_absolute = !relative || parent.font_size_absolute;
 }
 
 /// A change of generic family between monospace and another resizes what was not given absolutely, as Blink does.
@@ -2822,7 +2847,8 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "align-content" => {
             s.align_content = from.align_content;
             c.set_logical(LOGICAL_CONTENT, source.has(LOGICAL_CONTENT));
-            c.safe = (c.safe & !SAFE_CONTENT) | (source.safe & SAFE_CONTENT);
+            let of_content = SAFE_CONTENT | crate::computed::UNSAFE_CONTENT;
+            c.safe = (c.safe & !of_content) | (source.safe & of_content);
         }
         "justify-items" => {
             s.justify_items = from.justify_items;

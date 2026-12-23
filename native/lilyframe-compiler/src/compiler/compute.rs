@@ -1605,7 +1605,10 @@ impl Compilation {
         let fallback = format!("{family}{}{}", if weight >= 600 { " bold" } else { "" }, if italic { " italic" } else { "" });
         let Some(faces) = &self.options.font_faces else { return (fallback, weight, italic) };
         // (A site's face is its family's alone: "Some Light" at 400 is not "Some" at 300.)
-        let own = |n: &str| faces.contains(n) && crate::site::site_family(n).is_none_or(|f| f == family);
+        // (Nor is a family whose own name ends in a weight the shorter one's: Chromium 152 on macOS draws Arial at 900 in its
+        // bold. DirectWrite does have Arial Black among Arial's.)
+        let apart = |n: &str| n != family && self.options.weight_matching == super::WeightMatching::Css && crate::site::names_a_family(n);
+        let own = |n: &str| faces.contains(n) && crate::site::site_family(n).is_none_or(|f| f == family) && !apart(n);
         let of = |italic: bool| -> Vec<(String, i32)> { WEIGHT_NAMES.iter().map(|&(s, w)| (name(s, italic), w)).filter(|(n, _)| own(n)).collect() };
         // (A face whose font no source gives is matched all the same: a browser then takes the list's next family,
         // `family_draws`, not another of this one's weights.)
@@ -2058,7 +2061,7 @@ impl Compilation {
         let webkit_scrollbar = pseudo.read_by_element.then(|| webkit_scrollbar_width(&pseudo, sink)).flatten();
         let page_scrollbar = pseudo.iter().any(|(name, _)| *name == "-webkit-scrollbar");
         // HTML's presentational attributes: after the browser's style, under the page's.
-        let hints = self.hints(element);
+        let hints = declarations.hinted(self.hints(element));
         let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
         // The pass's cache (`MatchedCache`): an element matched as one before it, under a parent of the same values,
         // computes what that one computed. Not for what sets the root's font size or the viewport's overscroll, not for
@@ -2095,6 +2098,10 @@ impl Compilation {
         }
         let mut c = Computed::inherit(parent);
         c.lang = lang;
+        // (Of what a <details> holds, only its summary is an item: `Compilation::details_content`.)
+        if c.parent_display.as_deref().is_some_and(|display| matches!(display, "flex" | "inline-flex" | "grid" | "inline-grid")) && self.in_details_content(element) {
+            c.parent_display = Some("block".into());
+        }
         // (What only this element's declarations say is not drawn or not compiled, kept apart: a computation that says
         // anything is not cached, nor one that reads the viewport or warns.)
         let (outer_sink, outer_not_drawn) = (sink, not_drawn);
@@ -2139,6 +2146,18 @@ impl Compilation {
         }
         if let Some(declared) = self.content_declared.take() {
             c.content_image = self.element_image(&declared, &list, &c);
+        }
+        // An input's button in the theme's look, neither its border nor its background the page's, has its font's own lines
+        // whatever its line-height (Chromium 152); a <button> has those it is given.
+        if self.dom[element].tag == "input"
+            && super::build::is_button(&self.dom, element)
+            && !matches!(c.appearance.as_str(), "none" | "button")
+            && !declarations.iter().any(|d| {
+                let property = d.declaration.property.as_str();
+                (property.starts_with("border") || property.starts_with("background")) && !d.source.starts_with("the browser's defaults")
+            })
+        {
+            (c.line_height, c.line_height_kind) = (0.0, crate::computed::LineHeightKind::Normal);
         }
         if layered {
             layered_position(&mut c);

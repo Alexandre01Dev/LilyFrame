@@ -28,11 +28,16 @@ pub struct Counter {
 
 /// A list item's marker, built but not placed (`Compilation::place_marker`).
 pub(crate) struct Marker {
-    pub(crate) node: NodeId,
+    /// None: an outside one of no text (`::marker { content: "" }`), which only holds a line in an item without content.
+    pub(crate) node: Option<NodeId>,
     /// Whether it ends with a space, with which those after it collapse.
     spaced: bool,
     /// The height of its line.
     line: f64,
+    /// Its picture is higher than its font's letters: its line is as high as that.
+    tall: bool,
+    /// Its values.
+    values: Computed,
 }
 
 /// A counter's maker when it is a pseudo-element (`Counter::maker`).
@@ -137,7 +142,8 @@ impl Compilation {
         let mut images = ContentPictures::new();
         let text = if late && counted { Some(String::new()) } else { self.content(element, &p, &value, &mut sink, Some(&mut images)) };
         // A table with no content (a clearfix's " "): a box of its own formatting context, shrunk to nothing.
-        let empty_table = displays_table(&declarations) && collapse(text.as_deref().unwrap_or("")).is_empty() && images.is_empty();
+        // (Not one whose text is only known later: a counter or a quote, after the element's children.)
+        let empty_table = !(late && counted) && displays_table(&declarations) && collapse(text.as_deref().unwrap_or("")).is_empty() && images.is_empty();
         if empty_table {
             p.display = "flow-root".into();
         }
@@ -306,8 +312,12 @@ impl Compilation {
     }
 
     /// A generated box's content: its `text` with its `images` where they are in it, each a box of its size on the baseline
-    /// (Chromium's anonymous image; the C# host's 72060ac9).
+    /// (Chromium's anonymous image; the C# host's 72060ac9). Those images are in its lines, never items of a flex or a grid
+    /// box's: there, with the text beside them, they are one item, a block of lines (Chromium 152, probed: a 32 px icon in
+    /// `::before { display: flex; content: url(…) }` makes it 37 high in Arial 16/20, as it makes a line).
     pub(super) fn add_generated_content(&mut self, node: NodeId, text: &str, images: &[(usize, ContentPicture)], which: &str, p: &Computed, sink: &mut HashSet<String>) {
+        let of = node;
+        let node = if !images.is_empty() && matches!(self.tree[of].style.display, UiDisplay::Flex | UiDisplay::Grid) { self.generated_lines(of, p) } else { of };
         let mut from = 0;
         for (at, source) in images {
             self.add_generated_text(node, &text[from..*at], p, sink);
@@ -323,6 +333,23 @@ impl Compilation {
         }
         self.add_generated_text(node, &text[from..], p, sink);
         self.generated_table_content(node);
+    }
+
+    /// An anonymous block in the generated box `of`, for lines of its font.
+    fn generated_lines(&mut self, of: NodeId, p: &Computed) -> NodeId {
+        let style = &self.tree[of].style;
+        let mut lines = Node::new(UiStyle {
+            display: UiDisplay::Block,
+            text_align: style.text_align,
+            text_direction: style.text_direction,
+            writing_mode: style.writing_mode,
+            ..UiStyle::initial()
+        });
+        self.own_line(&mut lines, p);
+        lines.selectable = false;
+        let lines = self.tree.add_node(lines);
+        self.tree.add(of, &[lines]);
+        lines
     }
 
     /// The size of a picture of a `content` in a box of these values, None for a file not found. (An image that gives none is
@@ -797,11 +824,12 @@ impl Compilation {
         let face = self.face_of(&p);
         let size = p.font_size;
         let line = self.line_height_of(&face, &p);
+        let ascent = |this: &Self| this.options.font_ascent.as_ref().and_then(|f| f(&face, size)).unwrap_or(size * 0.9);
         let boxed = |this: &mut Self, node: NodeId, spaced: bool| {
             if spaced {
                 this.tree[node].style.contain |= UiContain::Spaced;
             }
-            Some(Marker { node: this.marker_line(node, c, &p, inside), spaced, line })
+            this.marker_line(node, c, &p, inside)
         };
         // An image (list-style-image, 1cd87641), at its natural size on the baseline, 7 px before the content edge outside,
         // 7 px before the text inside (Edge 158); its type's marker while its size is not known.
@@ -812,23 +840,27 @@ impl Compilation {
         {
             let node = self.image_marker(&address, (w, h), 7.0, inside, rtl, p.group_opacity());
             self.turn_marker(node, &p, true);
-            return boxed(self, node, !inside);
+            let node = boxed(self, node, !inside);
+            let tall = h > ascent(self);
+            return Some(Marker { node: Some(node), spaced: !inside, line, tall, values: p });
         }
         if content.is_none()
             && let Some(open) = self.disclosure(&ty)
         {
             let node = self.disclosure_marker(open, &p, inside, rtl);
             self.turn_marker(node, &p, true);
-            return boxed(self, node, true);
+            let node = boxed(self, node, true);
+            return Some(Marker { node: Some(node), spaced: true, line, tall: false, values: p });
         }
         if content.is_none() && matches!(ty.as_str(), "disc" | "circle" | "square") {
             let scale = lilyframe_truetype::screen_scale();
-            let ascent = (self.options.font_ascent.as_ref().and_then(|f| f(&face, size)).unwrap_or(size * 0.9) * scale).round() as i32;
+            let ascent = (ascent(self) * scale).round() as i32;
             let color = super::build::fade(p.color, p.group_opacity());
             let room = inside.then(|| (size * scale * 64.0).floor() / 64.0);
             let node = self.shape_marker(&ty, ascent, room, rtl, color);
             self.turn_marker(node, &p, false);
-            return boxed(self, node, true);
+            let node = boxed(self, node, true);
+            return Some(Marker { node: Some(node), spaced: true, line, tall: false, values: p });
         }
         let (content, images) = content.unzip();
         let images = images.unwrap_or_default();
@@ -847,7 +879,7 @@ impl Compilation {
             return None;
         };
         if text.is_empty() && images.is_empty() && !inside {
-            return None;
+            return Some(Marker { node: None, spaced: true, line, tall: false, values: p });
         }
         // Its figures of one width (Blink's html.css), unless its rules say.
         let face = if tabular && text.bytes().any(|b| b.is_ascii_digit()) {
@@ -864,13 +896,13 @@ impl Compilation {
             self.turn_marker(node, &p, false);
             self.tree[node].style.contain |= UiContain::Spaced;
         }
-        Some(Marker { node, spaced: !flows, line })
+        Some(Marker { node: Some(node), spaced: !flows, line, tall: !images.is_empty(), values: p })
     }
 
     /// A marker's box, made for upright lines, on the turned ones of a vertical writing mode: its sizes across, its
     /// margins on the sides its line's start, end, over and under are. `upright`: a picture, which does not turn: the
     /// room it takes on the line is its height.
-    fn turn_marker(&mut self, node: NodeId, p: &Computed, upright: bool) {
+    pub(super) fn turn_marker(&mut self, node: NodeId, p: &Computed, upright: bool) {
         let mode = super::finish::writing_mode_of(&p.writing_mode);
         if mode == UiWritingMode::HorizontalTb {
             return;
@@ -1014,7 +1046,7 @@ impl Compilation {
 
     /// A `disclosure-open` or `disclosure-closed` marker (a summary's) as Chromium draws it (`disclosure_picture`): on the
     /// baseline, 0.4em before the text inside, 8 px before the content edge outside.
-    fn disclosure_marker(&mut self, open: bool, p: &Computed, inside: bool, rtl: bool) -> NodeId {
+    pub(super) fn disclosure_marker(&mut self, open: bool, p: &Computed, inside: bool, rtl: bool) -> NodeId {
         let side = disclosure_side(p);
         let gap = if inside { whole_64ths(p.font_size * 0.4) } else { 8.0 };
         self.image_marker(&disclosure_picture(open, p), (side, side), gap, inside, rtl, p.group_opacity())
@@ -1048,6 +1080,16 @@ impl Compilation {
         image.alpha = alpha;
         node.background = Some(Box::new(image));
         self.tree.add_node(node)
+    }
+
+    /// Whether an item's `::marker` rules give it a content with a counter in it, or one a variable may bring.
+    pub(crate) fn marker_counts(&self, element: ElementId) -> bool {
+        self.pseudo_of.get(&element).is_some_and(|all| {
+            all.iter().any(|d| {
+                let d = (d.0 == "marker").then_some(&d.1.declaration).filter(|d| d.property == "content");
+                d.is_some_and(|d| super::apply::has_substitution(&d.value) || d.value.to_ascii_lowercase().contains("counter"))
+            })
+        })
     }
 
     /// An item's `::marker` rules applied over `p`: its content's text and images (`content`; None for normal), or None
@@ -1152,13 +1194,35 @@ impl Compilation {
     /// The marker of `item` in its first line: before the first box of the item's lines, or of its first block's when the
     /// line is there (`li > p`, a nested list), white space at the line's start left before it and out of its first text;
     /// inside, before the first in-flow box of the item itself (a block after it then comes on a line of its own).
-    /// An outside one makes its line higher above its baseline only (Blink's `UnpositionedListMarker::AddToBox`); where
-    /// that line is not a block's lines (a flex, a grid or a table box first), or there is none, it is at the item's top,
-    /// the item as high as it at least when it has no line. The C# `PlaceMarker`.
+    /// An outside one makes its line higher above its baseline only (Blink's `UnpositionedListMarker::AddToBox`); in a
+    /// block's of the item it takes no room, and the core puts that block as low as the marker's line asks
+    /// (`hidden_marker`). Where that line is not a block's lines (a flex, a grid or a table box first), or there is none, it
+    /// is out of the flow, on that line or at the item's top, the item as high as it at least when it has no line. The C#
+    /// `PlaceMarker`.
     pub(crate) fn place_marker(&mut self, marker: &Marker, item: NodeId, children: &mut Vec<NodeId>, inside: bool) {
         let lines = children.iter().any(|&n| self.has_line(n));
-        let Marker { node: marker, spaced, line } = *marker;
+        let Marker { node: marker, spaced, line, tall, ref values } = *marker;
+        let Some(marker) = marker else {
+            // (Chromium 152: an empty `<li>`, or one of floats, is a line of its own font high; one with a block as high as it.)
+            let block = |&n: &NodeId| in_line_flow(&self.tree[n]) && !no_box(&self.tree[n]) && (!on_line(&self.tree[n]) || self.holds_block(n));
+            if !lines && !children.iter().any(block) {
+                let mut node = Node::new(UiStyle {
+                    display: UiDisplay::InlineBlock,
+                    width: UiLength::Zero,
+                    height: UiLength::Zero,
+                    contain: UiContain::Spaced,
+                    ..UiStyle::initial()
+                });
+                node.name = Some(shared_name("::marker"));
+                node.selectable = false;
+                let node = self.tree.add_node(node);
+                children.insert(self.line_start(children), node);
+            }
+            return;
+        };
         let mut owner: Option<NodeId> = None;
+        // Whether the line is in a block of the item's (Some(false): in an inline box of its lines).
+        let mut apart: Option<bool> = None;
         loop {
             let list: Vec<NodeId> = match owner {
                 None => children.clone(),
@@ -1176,6 +1240,7 @@ impl Compilation {
             // A block without lines there (a picture) has no line to take it.
             match first.filter(|_| !inside).and_then(|f| self.block_starting_inline(f)) {
                 Some(Ok(block)) => {
+                    apart.get_or_insert(false);
                     owner = Some(block);
                     continue;
                 }
@@ -1193,21 +1258,40 @@ impl Compilation {
                         trim_line_start(&mut self.tree[there[0]]);
                     }
                 }
-                if !inside && lines && !self.tree[marker].children.is_empty() {
+                if !inside && !self.tree[marker].children.is_empty() {
                     *super::build::block_size(&mut self.tree[marker].style) = UiLength::Zero;
                 }
                 self.insert_child(owner, at, marker, children);
+                if apart == Some(true) && !inside && !tall {
+                    // Its room over the line goes, the item has it.
+                    let margin = &mut self.tree[marker].style.margin;
+                    let over = match super::finish::writing_mode_of(&values.writing_mode) {
+                        UiWritingMode::HorizontalTb => &mut margin.top,
+                        UiWritingMode::SidewaysLr => &mut margin.left,
+                        _ => &mut margin.right,
+                    };
+                    *over = UiLength::Points(-line);
+                    let hidden = self.hidden_marker(values);
+                    children.insert(0, hidden);
+                }
                 return;
             }
             if !lines || !first.is_some_and(|f| plain_block(&self.tree[f])) {
                 break;
             }
+            apart.get_or_insert(true);
             owner = first;
         }
         // Out of the flow, at its static position.
+        let on_line = lines && !tall && apart != Some(false);
+        let marker = if on_line && self.tree[marker].children.is_empty() { self.lined_marker(marker, values) } else { marker };
         self.tree[marker].style.position = UiPosition::Absolute;
         let held = children.iter().any(|&n| in_line_flow(&self.tree[n]) && !no_box(&self.tree[n]));
         children.insert(0, marker);
+        if on_line {
+            let hidden = self.hidden_marker(values);
+            children.insert(0, hidden);
+        }
         let style = &mut self.tree[item].style;
         let free = |length: UiLength| length == UiLength::Auto || length == UiLength::Zero;
         if lines || style.max_height != UiLength::Auto {
@@ -1229,6 +1313,33 @@ impl Compilation {
                 style.min_height = UiLength::Points(least);
             }
         }
+    }
+
+    /// The line of an item's outside marker for the core, when the marker is not in the item's own lines: a node without a
+    /// box, first in the item, of the marker's font.
+    fn hidden_marker(&mut self, p: &Computed) -> NodeId {
+        let mut node = Node::new(UiStyle { display: UiDisplay::None, contain: UiContain::Spaced, ..UiStyle::initial() });
+        self.own_line(&mut node, p);
+        node.selectable = false;
+        self.tree.add_node(node)
+    }
+
+    /// A symbol's or an image's marker out of the flow, on a line of its font as in its item's lines.
+    fn lined_marker(&mut self, symbol: NodeId, p: &Computed) -> NodeId {
+        let mut node = Node::new(UiStyle {
+            display: UiDisplay::Block,
+            width: UiLength::Zero,
+            contain: UiContain::Spaced,
+            writing_mode: super::finish::writing_mode_of(&p.writing_mode),
+            ..UiStyle::initial()
+        });
+        node.name = Some(shared_name("::marker"));
+        self.own_line(&mut node, p);
+        node.selectable = false;
+        self.tree[symbol].name = Some(shared_name("::marker symbol"));
+        let line = self.tree.add_node(node);
+        self.tree.add(line, &[symbol]);
+        line
     }
 
     /// The block that begins inline box `node` (through the inline boxes that begin it), nothing else on a line before
