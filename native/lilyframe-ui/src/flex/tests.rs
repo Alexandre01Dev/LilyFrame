@@ -6969,3 +6969,33 @@ fn a_contained_scrollers_bars_go_by_its_contained_size() {
         assert_eq!((laid.width, laid.height), expected, "{overflow:?} {intrinsic:?} {min_height:?}");
     }
 }
+
+/// A replaced box's keyword limits (Edge 159, probed around a canvas of 100 x 40 or 50 x 50): its content's own size, a
+/// minimum over a maximum, and in the min-content width of its container whatever percentage it has (Edge 158 left it out:
+/// WPT css-sizing `replaced-percent-min-width-max-content`, `replaced-aspect-ratio-stretch-fit-003`,
+/// `keyword-sizes-for-intrinsic-contributions-002`).
+#[test]
+fn a_replaced_boxs_keyword_limits_are_its_contents() {
+    let half = Length::Percent(50.0);
+    let laid = |outer: Style, item: Style, natural: (f64, f64)| {
+        let mut tree = FlexTree::new(Style { display: Display::Block, width: p(500.0), ..Style::default() });
+        let outer = tree.add(NodeId::ROOT, outer).unwrap();
+        let picture = tree.add_measured(outer, Style { aspect_ratio: Some(natural.0 / natural.1), replaced: true, ..item }).unwrap();
+        tree.set_replaced(picture).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), Some(&mut Picture(natural.0, natural.1))).unwrap();
+        let (outer, picture) = (bounds(&layout, outer), bounds(&layout, picture));
+        (outer.width, picture.width, picture.height)
+    };
+    for display in [Display::Block, Display::Flex] {
+        let outer = Style { display, width: Length::MinContent, align_items: Align::FlexStart, ..Style::default() };
+        for keyword in [Length::MinContent, Length::MaxContent, Length::FitContent] {
+            let item = Style { display: Display::Block, min_width: keyword, ..Style::default() };
+            assert_eq!(laid(outer, Style { width: half, ..item }, (100.0, 40.0)), (100.0, 100.0, 40.0), "{display:?} width {keyword:?}");
+            assert_eq!(laid(outer, Style { max_width: half, ..item }, (100.0, 40.0)), (100.0, 100.0, 40.0), "{display:?} max-width {keyword:?}");
+        }
+        let plain = Style { display: Display::Block, width: half, ..Style::default() };
+        assert_eq!(laid(outer, plain, (100.0, 40.0)), (0.0, 0.0, 0.0), "{display:?}");
+        let tall = Style { display: Display::Block, height: p(100.0), max_height: Length::MaxContent, ..Style::default() };
+        assert_eq!(laid(outer, tall, (50.0, 50.0)), (50.0, 50.0, 50.0), "{display:?} max-height");
+    }
+}

@@ -23052,11 +23052,11 @@ fn a_fit_content_minimum_is_min_content_in_a_min_content_contribution() {
     assert_eq!((rects[2].2, rects[3].2), (30.0, 30.0));
 }
 
-/// A replaced box with a percentage width contributes its keyword minimum width as if its content were nothing to a
-/// min-content size (Edge 158, WPT css-sizing `replaced-percent-min-width-max-content`: a canvas with `width: 50%;
-/// height: 100px; min-width: max-content` leaves its `width: min-content` block 0 wide, and is itself 100 wide).
+/// A replaced box with a percentage width contributes its keyword minimum width, its content's, to a min-content size
+/// (Edge 159, WPT css-sizing `replaced-percent-min-width-max-content`: a canvas with `width: 50%; height: 100px;
+/// min-width: max-content` makes its `width: min-content` block 100 wide, as itself; Edge 158 left the block 0 wide).
 #[test]
-fn a_compressible_replaced_box_s_keyword_minimum_contributes_nothing() {
+fn a_compressible_replaced_box_s_keyword_minimum_contributes_its_content() {
     let (mut document, _) = document();
     let mut root = sized(1000.0, 600.0);
     root.layout.display = Display::Block;
@@ -23070,7 +23070,7 @@ fn a_compressible_replaced_box_s_keyword_minimum_contributes_nothing() {
     canvas.layout.aspect_ratio = Some(1.0);
     let ids = apply(&mut document, &[insert(None, root), insert(Some(0), narrow), insert(Some(1), canvas)], "");
     let rects = rects_of(&document, &ids);
-    assert_eq!((rects[1].2, rects[2].2), (0.0, 100.0));
+    assert_eq!((rects[1].2, rects[2].2), (100.0, 100.0));
 }
 
 /// A wrapping row's max-content width is never below its widest item's min-content contribution (Edge 158, WPT

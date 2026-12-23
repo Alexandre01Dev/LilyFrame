@@ -2834,6 +2834,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (cb_width, cb_height): (Option<f64>, Option<f64>),
         (extra_width, extra_height): (f64, f64),
         limit_width: Option<f64>,
+        keywords: Option<(Option<f64>, Option<f64>)>,
     ) -> Result<(Option<f64>, Option<f64>, bool), PassError> {
         // A box with a ratio that its content sizes (shrink-to-fit: a float, an absolute or inline-level box, the item
         // of a flex column or a grid that does not stretch it) has its fit-content width first, so that its automatic
@@ -2874,13 +2875,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         extra_height,
                         extra_width,
                     );
-                    width = Some(clamp_dimension(
-                        limits.clamp(value),
-                        &style,
-                        true,
-                        cb_width,
-                        extra_width,
-                    ));
+                    let limited = clamp_dimension(limits.clamp(value), &style, true, cb_width, extra_width);
+                    // (Its keyword limits last, before its height comes of it: a keyword minimum wins over a maximum.)
+                    width = Some(keywords.map_or(limited, |keywords| within(limited, keywords)));
                 }
                 (None, Some(value))
                     if self.flexed != node && dimension(style.height, cb_height, extra_height, &style).is_none() =>
@@ -3199,6 +3196,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (cb_width, cb_height),
             (extra_width, extra_height),
             limit_width,
+            limits,
         )?;
         if let Some(value) = width {
             width = Some(clamp_dimension(value, &style, true, cb_width, extra_width));
@@ -3787,10 +3785,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut content = self.measure(node, request)?;
         // The request the content was last measured with.
         let mut asked = request;
-        let measured_width = width.unwrap_or(content.width + inset_width);
+        let natural_width = content.width + inset_width;
         let mut measured_height = height.unwrap_or(content.height + inset_height);
+        // (A width given is within its limits already, the keyword ones too: `compute_core`.)
         let mut measured_width =
-            clamp_dimension(measured_width, style, true, cb_width, extra_width);
+            width.unwrap_or_else(|| clamp_dimension(natural_width, style, true, cb_width, extra_width));
         if let (Some(ratio), None, None) = (style.aspect_ratio, width, height) {
             let limits =
                 transferred_limits(style, true, ratio, cb_height, extra_height, extra_width);
@@ -4696,11 +4695,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             result = calculated(own, result, None, edges, &style);
         }
         result = clamp_dimension(result, &style, row, reference, edges);
-        // Not a compressible replaced box's min-content contribution: its keyword minimum is resolved as if its
-        // content were its borders and padding alone, and its maximum is not read (Chromium
-        // `ComputeMinAndMaxContentContributionForReplaced`, `layout/length_utils.cc`; Edge 158, WPT css-sizing
-        // `replaced-percent-min-width-max-content`: a canvas with `width: 50%; min-width: max-content` contributes 0).
-        if row && !compressible && (style.min_width.is_keyword() || style.max_width.is_keyword()) {
+        // A compressible replaced box's keyword minimum is its content's own width all the same (Edge 159, WPT css-sizing
+        // `replaced-percent-min-width-max-content`: a canvas with `width: 50%; min-width: max-content` contributes its
+        // 100; Edge 158 made it 0).
+        let keywords = !compressible || self.source.is_replaced(self.source_of(node));
+        if row && keywords && (style.min_width.is_keyword() || style.max_width.is_keyword()) {
             // Without a room, `fit-content` is min-content for the min-content contribution and max-content for
             // the max-content one (Chromium `ComputeMinAndMaxContentContributionInternal`,
             // `FitContentMode::kMinContribution`; Edge 158, WPT css-sizing
@@ -4928,6 +4927,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 &style,
             )
             .map(|other| clamp_dimension(other, &style, !row, other_reference, extra_other));
+            // (A replaced one's height within its content keyword limits too.)
+            let other = match other {
+                Some(height) if row => {
+                    let extra = extra_of(&style, true, self.edge_basis(node, cb_width));
+                    Some(self.replaced_keyword_height(node, &style, None, height, cb_width, (extra, extra_other))?)
+                }
+                other => other,
+            };
             // A block size is measured within the inline space the leaf has: its containing block's width, less
             // its margins and within its own maximum, as Chromium lays text out before sizing its container.
             let limit = if row {
