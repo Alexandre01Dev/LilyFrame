@@ -344,6 +344,21 @@ fn initial_letter_goes_on_a_first_letter_that_does_not_float() {
     assert_eq!(node(&p, "j").style.float, UiFloat::None);
 }
 
+/// Whatever its lines, a letter is no larger than Chromium's largest font, and what places it is a number.
+#[test]
+fn an_initial_letter_has_a_largest_size() {
+    for lines in ["#p { line-height: 100000px }", "#p { line-height: 1e30px }", "#p { line-height: 1e30 }", "#p { font-size: 1e30px }", "#p { font-size: 1e300px; line-height: 1e300 }", "#p { font-size: 0 }"] {
+        for size in ["3", "1000 1", "1000 255"] {
+            let p = page(&format!("{lines} #p::first-letter {{ initial-letter: {size} }}"), "<p id=p>Hello</p>");
+            let at = p.tree.descendants_and_self(named(&p, "p")).into_iter().find(|&n| p.tree[n].name.as_deref() == Some("::first-letter")).unwrap();
+            let (style, text) = (&p.tree[at].style, &p.tree[p.tree[at].children[0]].text_style);
+            assert!(f64::from(text.font_size) <= 10_000.0, "{lines} {size}: {}", text.font_size);
+            let placed = [style.margin.top.value, style.width.value, style.text_indent.value, text.line_height as _];
+            assert!(placed.iter().all(|v| v.is_finite()), "{lines} {size}: {placed:?}");
+        }
+    }
+}
+
 /// The letter's capitals go from the cap height of its first line to the baseline of its last, its own font-size and
 /// line-height left aside (Chromium 152, WPT css-inline `initial-letter-drop-initial`: 80 px beside 20 px lines of 24, in a
 /// font whose capitals are 0.8 em).

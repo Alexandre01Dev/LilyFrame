@@ -22,6 +22,8 @@ pub(crate) struct FirstLines {
     pub(super) texts: HashMap<NodeId, String>,
     /// The boxes of first letters made in them, each with its element and the text it was taken from.
     pub(super) letters: HashMap<NodeId, (ElementId, NodeId)>,
+    /// Those texts.
+    pub(super) cut: HashSet<NodeId>,
 }
 
 /// What styles a block's first line.
@@ -85,7 +87,7 @@ impl Compilation {
         let lines = &mut self.first_lines;
         lines.depth -= 1;
         if lines.depth == 0 {
-            (lines.texts, lines.letters) = Default::default();
+            (lines.texts, lines.letters, lines.cut) = Default::default();
         }
     }
 
@@ -313,7 +315,7 @@ impl Compilation {
         }
         // What was taken off the text's start: its first letter, the spaces after a marker.
         let space = |t: Option<&str>| t.is_some_and(|t| t.starts_with([' ', '\t', '\n', '\r', '\x0C']));
-        if self.first_lines.letters.values().any(|letter| letter.1 == text) {
+        if self.first_lines.cut.contains(&text) {
             self.cut_first_letter(&leaves);
         } else if !space(self.tree[first].text.as_deref()) && space(Some(&source)) {
             trim_line_start(&mut self.tree[leaves[0]]);

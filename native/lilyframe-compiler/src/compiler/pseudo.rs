@@ -1354,6 +1354,9 @@ impl Compilation {
     /// 152). It is as wide as its outlines, without the room its font leaves beside them. The core lowers the line itself
     /// (document ABI 52, float_side's bits 8 to 31).
     fn set_initial_letter(&mut self, p: &mut Computed, style: &mut UiStyle, block: &Computed, (size, sink): (u16, u8), letter: &str) {
+        // Blink's largest font size (`FontSizeFunctions`), and its largest length.
+        const LARGEST: f64 = 10_000.0;
+        const LONGEST: f64 = 33_554_431.0;
         let face = self.face_of(block);
         let em = |face: &str, size: f64| crate::site::content_area(face, size).unwrap_or((size * 0.8, size * 0.2));
         let (ascent, descent) = em(&face, block.font_size);
@@ -1361,12 +1364,13 @@ impl Compilation {
             LineHeightKind::Normal => self.options.font_metrics.clone().and_then(|m| m(&face, block.font_size)).map_or(ascent + descent, |f| f.1),
             LineHeightKind::Number => block.line_height * block.font_size,
             LineHeightKind::Length => block.line_height,
-        };
+        }
+        .min(LONGEST);
         let capitals = |face: &str| crate::site::cap_height(face).filter(|&cap| cap > 0.0).unwrap_or(0.8);
         let rows = f64::from(size) / 64.0;
         let tall = (rows - 1.0) * line + capitals(&face) * block.font_size;
         let own = self.face_of(p);
-        p.font_size = tall / capitals(&own);
+        p.font_size = (tall / capitals(&own)).min(LARGEST);
         let (over, under) = em(&own, p.font_size);
         (p.line_height_kind, p.line_height) = (LineHeightKind::Length, over + under);
         // (Half the leading as the core rounds it, `text::line_metrics`.)
@@ -1492,6 +1496,7 @@ impl Compilation {
         if self.first_lines.depth > 0 {
             let text = if runs[..] == [leaf] { leaf } else { owner? };
             self.first_lines.letters.insert(boxed, (element, text));
+            self.first_lines.cut.insert(text);
         }
         // A floated letter in the block itself (a float in an inline box keeps no line beside it), an inline one in its
         // text's box.
