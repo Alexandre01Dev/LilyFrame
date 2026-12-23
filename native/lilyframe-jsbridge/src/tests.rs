@@ -719,6 +719,12 @@ fn addresses_are_read_against_the_first_base_with_an_href() {
     cases_as_chromium(include_str!("tests/base_element.js"), include_str!("tests/base_element.txt"));
 }
 
+/// An image taken from a document to another (an iframe's, a template's, DOMParser's): what it asks for, and what it says of it.
+#[test]
+fn a_moved_image_asks_for_its_new_document() {
+    cases_as_chromium(include_str!("tests/moved_images.js"), include_str!("tests/moved_images.txt"));
+}
+
 /// A template the page's own markup has: its contents, made from what the host gives, are as inert.
 #[test]
 fn security_the_contents_of_a_template_in_the_page_are_inert() {

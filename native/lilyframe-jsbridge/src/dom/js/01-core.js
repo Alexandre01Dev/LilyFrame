@@ -1175,7 +1175,7 @@
     if (old === doc) return;
     const brings = N.adopt(id, doc);
     rangesAdopted(old);
-    if (brings & (BRINGS_IMG | BRINGS_PICTURE)) picturesBrought(id, brings);
+    if (brings & (BRINGS_IMG | BRINGS_PICTURE)) picturesBrought(id, brings, old);
     if (brings & BRINGS_MEDIA) mediaBrought(id);
     // (Rows cloned from a template come here by the thousand: their nodes are gone through only when one may have
     // something of its own to see to.)
@@ -1186,7 +1186,7 @@
       const sr = shadowOf.get(d);
       if (sr) {
         const inside = N.adopt(sr, doc);
-        picturesBrought(sr, inside);
+        picturesBrought(sr, inside, old);
         if (inside & BRINGS_MEDIA) mediaBrought(sr);
       }
       adoptedSteps(d, old, doc);

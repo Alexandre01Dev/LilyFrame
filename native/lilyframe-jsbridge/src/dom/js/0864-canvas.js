@@ -1005,8 +1005,8 @@
         // (Whether it may be read back: every URL its src and srcset name of the page's origin, whichever was chosen; or,
         // asked with a crossorigin attribute, an image CORS let through (its record's `cors`: 03-html.js), as Blink's
         // CORS-same-origin image.)
-        if (imageRequests.has(id)) return null;
-        const state = imageStates.get(id);
+        const images = imagesOf(id), state = images.states.get(id);
+        if (images.requests.has(id)) return null;
         if (!state) return null;
         const rec = state.rec;
         if (!rec) {

@@ -1464,6 +1464,15 @@
   let imageRequestCount = 0;
   const imageNaturals = new Map(); // img id -> [naturalWidth, naturalHeight]
   const imageStates = new Map(); // img id -> { url, rec, failed, waiters }
+  // An img's requests are its document's: made by the realm that holds it, which keeps their state, whichever realm's
+  // methods are used on the img (one made in an iframe, moved to the page, then given its src: it never loaded, the
+  // iframe's realm finding it in no document of its own). Found by the realm's wrapper maker (shared.realms), so that
+  // nothing more keeps a removed iframe's realm; this realm's own when the document's is gone or it is of no window.
+  const ownImages = { requests: imageRequests, naturals: imageNaturals, states: imageStates, update: updateOwnImage, choose: chooseOwnImage, leave: leaveOwnImage };
+  makeWrapper.images = ownImages;
+  const documentImages = (doc) => (shared.realmCount > 1 && shared.realms.get(doc)?.images) || ownImages;
+  const imagesOf = (id) => documentImages(N.owner(id));
+  const updateImageData = (id) => imagesOf(id).update(id);
   const imageResources = new Map(); // absolute URL -> its record (the list of available images: last used last)
   const MAX_IMAGE_RESOURCES = 256;
   const MAX_IMAGE_RESOURCE_BYTES = 64 * 1024 * 1024; // the bytes the records keep ('bytes'), at most
@@ -1875,10 +1884,11 @@
   }
   // An img whose choice may be another one now (its sizes, its picture or a source of it changed): the image asked
   // again when it is; its density alone, when only that is.
-  function chooseImageAgain(id) {
+  const chooseImageAgain = (id) => imagesOf(id).choose(id);
+  function chooseOwnImage(id) {
     const state = imageStates.get(id);
     const [url, density] = chosenImage(id);
-    if ((state ? state.raw : '') !== url.trim()) return updateImageData(id);
+    if ((state ? state.raw : '') !== url.trim()) return updateOwnImage(id);
     if (!state || state.density === density) return;
     state.density = density;
     if (imageNaturals.has(id)) imageNaturals.set(id, naturalsOf(state.rec, density));
@@ -1909,21 +1919,25 @@
     imageStates.delete(id);
     if (before) for (const [, reject] of before.waiters) reject(decodeRefused());
   }
+  // It goes to another document: one on its way ends with no event.
+  function leaveOwnImage(id) {
+    imageRequests.delete(id);
+    forgetImage(id);
+  }
   const imagesIn = (root) => (isHtml(root, 'img') ? [root, ...N.elements(root, 1, 'img')] : N.elements(root, 1, 'img'));
   // A subtree (not its shadow trees) that came from another document, or is a copy: its images are asked for in this one,
   // and let go of in a document without a window (a template's contents), which asks for nothing; the pictures of its
-  // styles and svg images are asked for too. `brings`: which of them it has.
-  function picturesBrought(root, brings) {
+  // styles and svg images are asked for too. `brings`: which of them it has; `old`: the document it came from, 0 for a copy.
+  function picturesBrought(root, brings, old = 0) {
     if (brings & BRINGS_IMG) for (const img of imagesIn(root)) {
-      imageRequests.delete(img); // (one on its way ends with no event)
-      forgetImage(img);
+      if (old) documentImages(old).leave(img);
       updateImageData(img);
     }
     if (!(brings & BRINGS_PICTURE) || N.owner(root) !== N.main()) return;
     if (N.kind(root) === 1) { loadStyleImages(root); loadSvgImage(root); }
     for (const e of N.query(root, '[style*="url("], image', true)) { loadStyleImages(e); loadSvgImage(e); }
   }
-  function updateImageData(id) {
+  function updateOwnImage(id) {
     const doc = N.owner(id);
     if (doc !== N.main() && !isFrameDocument(doc)) return;
     const src = N.getAttr(id, 'src');
@@ -1950,6 +1964,8 @@
     const settle = (rec) => {
       if (imageRequests.get(id) !== n) return;
       imageRequests.delete(id);
+      // (Moved out of an iframe's page that is gone, whose realm nobody told: asked for again by its new document's.)
+      if (N.owner(id) !== doc) return;
       state.rec = rec;
       state.failed = !rec && href !== '';
       if (rec && (rec.w || rec.h)) imageNaturals.set(id, naturalsOf(rec, state.density));
@@ -2082,16 +2098,16 @@
         const n = parseNonNegative(getA(id, p) ?? '');
         if (n !== null && n !== undefined) return n;
         if (!l && isConnected(id)) return Math.round(boxOf(id)[p]);
-        return imageNaturals.get(id)?.[p === 'width' ? 0 : 1] ?? 0;
+        return imagesOf(id).naturals.get(id)?.[p === 'width' ? 0 : 1] ?? 0;
       },
       set(v) { setA(this[ID], p, String(Number(v) >>> 0)); },
       enumerable: true, configurable: true,
     });
     Object.defineProperties(c.prototype, {
-      naturalWidth: { get() { return imageNaturals.get(this[ID])?.[0] ?? 0; }, configurable: true },
-      naturalHeight: { get() { return imageNaturals.get(this[ID])?.[1] ?? 0; }, configurable: true },
-      complete: { get() { return !imageRequests.has(this[ID]); }, configurable: true },
-      currentSrc: { get() { return imageStates.get(this[ID])?.url ?? ''; }, configurable: true },
+      naturalWidth: { get() { return imagesOf(this[ID]).naturals.get(this[ID])?.[0] ?? 0; }, configurable: true },
+      naturalHeight: { get() { return imagesOf(this[ID]).naturals.get(this[ID])?.[1] ?? 0; }, configurable: true },
+      complete: { get() { return !imagesOf(this[ID]).requests.has(this[ID]); }, configurable: true },
+      currentSrc: { get() { return imagesOf(this[ID]).states.get(this[ID])?.url ?? ''; }, configurable: true },
       x: { get() { return Math.round(boxOf(this[ID]).x); }, configurable: true },
       y: { get() { return Math.round(boxOf(this[ID]).y); }, configurable: true },
     });
@@ -2100,10 +2116,8 @@
     c.prototype.decode = function () {
       const id = this[ID];
       return new Promise((resolve, reject) => {
-        const doc = N.owner(id);
-        if (doc !== N.main() && !isFrameDocument(doc)) return reject(decodeRefused());
-        const state = imageStates.get(id);
-        if (state && imageRequests.has(id)) state.waiters.push([resolve, reject]);
+        const images = imagesOf(id), state = images.states.get(id);
+        if (state && images.requests.has(id)) state.waiters.push([resolve, reject]);
         else settleDecode(state, resolve, reject);
       });
     };
