@@ -5918,6 +5918,7 @@ fn an_absolute_box_fits_in_its_containing_block_from_its_static_position() {
             tree.add(
                 NodeId::ROOT,
                 block(Style {
+                    position: Position::Static,
                     width: p(100.0),
                     margin: EdgeLengths { left: p(100.0), ..EdgeLengths::all(p(0.0)) },
                     ..Style::default()
@@ -5944,8 +5945,10 @@ fn an_absolute_box_fits_in_its_containing_block_from_its_static_position() {
                 .unwrap();
         }
         let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        // (From the containing block's border box: a box's bounds are from its parent's.)
+        let parent = bounds(&layout, parent);
         let rect = bounds(&layout, absolute);
-        (rect.x, rect.y, rect.width, rect.height)
+        (rect.x + parent.x, rect.y + parent.y, rect.width, rect.height)
     };
     assert_eq!(lay_out(Justify::Normal, 5, 0.0, false, false), (100.0, 0.0, 250.0, 10.0));
     assert_eq!(lay_out(Justify::End, 5, 0.0, false, false), (0.0, 0.0, 200.0, 20.0));

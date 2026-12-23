@@ -18901,6 +18901,32 @@ fn a_container_s_own_absolute_child_s_static_position_is_in_the_column_its_conte
     let ids = apply(&mut page, &operations, "");
     let rects = rects_of(&page, &ids);
     assert_eq!(rects[1..], [(0.0, 0.0, 100.0, 50.0), (0.0, 0.0, 100.0, 50.0), (50.0, 50.0, 10.0, 10.0)], "{rects:?}");
+    // After a column flex container 50 high whose second item a forced break pushes on to the second column, where the
+    // container ends: 50 down the first column, not after its items in the second (Chromium 152; WPT css-break
+    // `flexbox/single-line-column-flex-fragmentation-032`).
+    let mut flex = column_block(Some(50.0));
+    flex.layout.display = Display::Flex;
+    flex.layout.direction = FlexDirection::Column;
+    let mut pushed = static_block(50.0, 10.0);
+    pushed.multicol = Some(Multicol { flags: multicol_flags::BREAK_BEFORE, ..Multicol::default() });
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut two = static_block(100.0, 100.0);
+    two.layout.column_gap = Length::Points(0.0);
+    two.layout.position = Position::Relative;
+    two.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), two),
+        insert(Some(1), flex),
+        insert(Some(2), static_block(50.0, 5.0)),
+        insert(Some(2), pushed),
+        insert(Some(1), absolute(10.0, None)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[2..], [(0.0, 0.0, 50.0, 50.0), (0.0, 0.0, 50.0, 5.0), (50.0, 0.0, 50.0, 10.0), (0.0, 50.0, 10.0, 10.0)], "{rects:?}");
 }
 
 /// A split box's own height past its content is broken between the columns as an empty block's is (Blink fragments a
@@ -19275,6 +19301,8 @@ fn items_out_of_their_order_are_broken_in_the_order_they_stack_in() {
     let mut column = column_block(None);
     column.layout.display = Display::Flex;
     column.layout.direction = FlexDirection::Column;
+    // (`normal`, as on a page: its items stretch across the column.)
+    column.layout.align_items = Align::Normal;
     let mut upward = column.clone();
     upward.layout.direction = FlexDirection::ColumnReverse;
     let cases = [
