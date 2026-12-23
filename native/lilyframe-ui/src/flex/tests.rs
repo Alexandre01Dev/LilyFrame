@@ -3032,6 +3032,62 @@ fn a_fixed_box_is_placed_in_the_scrolled_window() {
     assert_eq!([lay_out(1, still, &centered), lay_out(1, [0.0, 105.0], &centered)], [(100.0, 20.0), (-5.0, 20.0)]);
 }
 
+/// Anchored boxes in every direction (`Anchoring::framed`): a rule and an area are physical, what overflows goes past the end
+/// of the containing block's flow when that scrolls, and centering moves back from its start. In the page, whose flow is
+/// its root element's, and in a block of it (Chromium 152, probed, in a window 1000 square).
+#[test]
+fn anchored_boxes_are_placed_in_their_block_s_flow() {
+    type Change<'a> = &'a dyn Fn(&mut Style, &mut Anchoring);
+    let lay_out = |mode: WritingMode, text_direction: Direction, in_page: bool, change: Change| {
+        let (width, height) = (p(1000.0), p(1000.0));
+        let flow = Style { display: Display::Block, writing_mode: mode, text_direction, width, height, ..Style::default() };
+        let mut tree = FlexTree::new(Style { display: Display::Block, overflow: Overflow::Hidden, width, height, ..Style::default() });
+        let position = if in_page { Position::Static } else { Position::Relative };
+        let overflow = if in_page { Overflow::Visible } else { Overflow::Hidden };
+        let around = tree.add(NodeId::ROOT, block(Style { position, overflow, ..flow })).unwrap();
+        let inset = EdgeLengths { left: p(480.0), top: p(480.0), right: Length::Auto, bottom: Length::Auto };
+        let anchor = Style { position: Position::Absolute, inset, width: p(40.0), height: p(40.0), ..flow };
+        let anchor = tree.add(around, block(anchor)).unwrap();
+        tree.set_anchoring(anchor, anchor_named(&[1])).unwrap();
+        let mut style = block(Style { position: Position::Absolute, inset: EdgeLengths::all(Length::Auto), width: p(600.0), height: p(10.0), ..flow });
+        let mut anchoring = Anchoring::default();
+        anchoring.set_target(1);
+        change(&mut style, &mut anchoring);
+        let positioned = tree.add(around, style).unwrap();
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let rect = bounds(&compute_layout(&tree, Constraints::default(), None).unwrap(), positioned);
+        (rect.x, rect.y)
+    };
+    let area = |tracks: [u8; 2]| move |style: &mut Style, anchoring: &mut Anchoring| {
+        if tracks[0] == 2 {
+            (style.width, style.height) = (p(10.0), p(600.0));
+        }
+        assert!(anchoring.set_zone(AnchorZone { tracks, autos: 15, ways: 3 }));
+    };
+    let beside = |style: &mut Style, anchoring: &mut Anchoring| {
+        (style.width, style.height) = (p(20.0), p(20.0));
+        for property in [0, 1] {
+            assert!(anchoring.add_rule(AnchorRule { property, name: 0, along: 1.0, offset: 5.0 }));
+        }
+    };
+    let centered = |style: &mut Style, anchoring: &mut Anchoring| {
+        (style.width, style.height) = (p(1200.0), p(1200.0));
+        for property in [6, 7] {
+            assert!(anchoring.add_rule(AnchorRule { property, name: 0, along: 0.5, offset: 0.0 }));
+        }
+    };
+    let changes: [Change; 6] = [&area([1, 2]), &area([4, 2]), &area([2, 1]), &area([2, 4]), &beside, &centered];
+    for in_page in [true, false] {
+        let places = |mode, direction| changes.map(|change| lay_out(mode, direction, in_page, change));
+        let (tb, rl, lr) = (WritingMode::HorizontalTb, WritingMode::VerticalRl, WritingMode::VerticalLr);
+        let beside = (525.0, 525.0);
+        assert_eq!(places(tb, Direction::Ltr), [(0.0, 495.0), (520.0, 495.0), (495.0, 0.0), (495.0, 520.0), beside, (0.0, 0.0)]);
+        assert_eq!(places(tb, Direction::Rtl), [(-120.0, 495.0), (400.0, 495.0), (495.0, 0.0), (495.0, 520.0), beside, (-200.0, 0.0)]);
+        assert_eq!(places(rl, Direction::Ltr), [(-120.0, 495.0), (400.0, 495.0), (495.0, 0.0), (495.0, 520.0), beside, (-200.0, 0.0)]);
+        assert_eq!(places(lr, Direction::Rtl), [(0.0, 495.0), (520.0, 495.0), (495.0, -120.0), (495.0, 400.0), beside, (0.0, -200.0)]);
+    }
+}
+
 /// A box larger than what is left beside its anchor is moved back inside its containing block, but on the side a scroll
 /// container scrolls to (Chromium 152, probed).
 #[test]

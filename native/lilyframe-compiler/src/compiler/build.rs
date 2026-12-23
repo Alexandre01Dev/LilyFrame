@@ -575,9 +575,9 @@ impl Compilation {
         style.baseline_flags.0 |= super::finish::baseline_flags_of(&self.dom, element, &c).0;
         // `position-area`: its insets and self-alignment in the area of its containing block its anchor cuts out.
         let tried = self.position_tries(element, &c, parent, &style);
-        let mut anchor = super::finish::position_area(&c, &mut style);
+        let mut anchor = super::finish::position_area(&c, parent, &mut style);
         if let Some(anchor) = &mut anchor {
-            super::finish::position_fallbacks(std::rc::Rc::make_mut(anchor), &style, tried);
+            super::finish::position_fallbacks(std::rc::Rc::make_mut(anchor), parent, &style, tried);
         }
         if top_layer != 0 {
             super::finish::layered_insets(&mut style, anchor.as_deref());

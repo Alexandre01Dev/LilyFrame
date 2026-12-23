@@ -129,6 +129,64 @@ pub struct Anchoring {
     scroll: [f64; 2],
 }
 
+/// Where the frame's edges, sizes and lengths are among a record's, which are physical (`Anchoring::framed`).
+struct Framing {
+    /// By physical inset (left, top, right, bottom), the frame's.
+    inset: [u8; 4],
+    /// The physical x and y axes run the other way.
+    reversed: [bool; 2],
+    vertical: bool,
+}
+
+impl Framing {
+    fn of(frame: frame::Frame) -> Self {
+        let own = frame::logical_edges(Edges { left: 0.0, top: 1.0, right: 2.0, bottom: 3.0 }, frame);
+        let mut inset = [0; 4];
+        for (slot, physical) in [own.left, own.top, own.right, own.bottom].into_iter().enumerate() {
+            inset[physical as usize] = slot as u8;
+        }
+        let (inline, block) = (frame.inline_reversed(), frame.block_reversed());
+        let vertical = frame.is_vertical();
+        Self { inset, reversed: if vertical { [block, inline] } else { [inline, block] }, vertical }
+    }
+
+    fn rule(&self, rule: AnchorRule) -> AnchorRule {
+        let (property, along) = match rule.property {
+            inset @ 0..=3 => (self.inset[inset as usize], if self.reversed[inset as usize & 1] { 1.0 - rule.along } else { rule.along }),
+            // (A size, of the anchor's width when `along` is 0, else of its height.)
+            size @ 4..=5 if self.vertical => (9 - size, if rule.along == 0.0 { 1.0 } else { 0.0 }),
+            // (`anchor-center` is of `justify-self` and `align-self`: the frame's axes already.)
+            other => (other, rule.along),
+        };
+        AnchorRule { property, along, ..rule }
+    }
+
+    fn zone(&self, zone: AnchorZone) -> AnchorZone {
+        let mut tracks = zone.tracks;
+        for (tracks, reversed) in tracks.iter_mut().zip(self.reversed) {
+            if reversed {
+                *tracks = *tracks & 2 | *tracks >> 2 | (*tracks & 1) << 2;
+            }
+        }
+        let mut ways = zone.ways;
+        if self.vertical {
+            tracks.swap(0, 1);
+            ways = ways & 3 | (ways & 4) << 1 | (ways & 8) >> 1;
+        }
+        let autos = (0..4).map(|slot| (zone.autos >> slot & 1) << self.inset[slot]).sum();
+        AnchorZone { tracks, autos, ways }
+    }
+
+    fn length(&self, slot: usize) -> usize {
+        match slot {
+            0..=3 => usize::from(self.inset[slot]),
+            4 | 5 if self.vertical => 9 - slot,
+            4 | 5 => slot,
+            margin => 6 + usize::from(self.inset[margin - 6]),
+        }
+    }
+}
+
 /// Among a fallback's flips, never in a record: the next of the record's tries.
 const TRY: u8 = 0x80;
 
@@ -140,6 +198,27 @@ pub enum AnchorRecordError {
 }
 
 impl Anchoring {
+    /// The same in the terms of `frame` (`frame.rs`): its insets, its sizes, its margins and its area's tracks.
+    fn framed(&self, frame: frame::Frame) -> Self {
+        let mut framed = self.clone();
+        if frame == frame::Frame::HORIZONTAL {
+            return framed;
+        }
+        let to = Framing::of(frame);
+        framed.rules = framed.rules.map(|rule| to.rule(rule));
+        framed.zone = to.zone(self.zone);
+        framed.scroll = turned(self.scroll, frame);
+        for tried in framed.tries.as_mut().map(std::sync::Arc::make_mut).into_iter().flatten() {
+            tried.rules = tried.rules.map(|rule| to.rule(rule));
+            tried.zone = to.zone(tried.zone);
+            let lengths = tried.lengths;
+            for (slot, length) in lengths.into_iter().enumerate() {
+                tried.lengths[to.length(slot)] = length;
+            }
+        }
+        framed
+    }
+
     pub fn names(&self) -> &[u32] {
         &self.names[..self.name_count as usize]
     }
@@ -565,6 +644,26 @@ fn about(map: &Matrix, x: f64, y: f64) -> Matrix {
     map
 }
 
+/// How far something moves right and down, along the axes of `frame`; and back.
+fn turned([right, down]: [f64; 2], frame: frame::Frame) -> [f64; 2] {
+    let (inline, block) = if frame.is_vertical() { (down, right) } else { (right, down) };
+    [if frame.inline_reversed() { -inline } else { inline }, if frame.block_reversed() { -block } else { block }]
+}
+
+fn turned_back([inline, block]: [f64; 2], frame: frame::Frame) -> [f64; 2] {
+    let (inline, block) = (if frame.inline_reversed() { -inline } else { inline }, if frame.block_reversed() { -block } else { block });
+    if frame.is_vertical() { [block, inline] } else { [inline, block] }
+}
+
+/// The page's own block (the window), whose content goes the root element's way (the principal writing mode, CSS Writing
+/// Modes 3 §8), `frame`, while the pass has it as `horizontal-tb`: where its padding box is, and its size, in physical terms.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PageBlock {
+    frame: frame::Frame,
+    origin: (f64, f64),
+    size: (f64, f64),
+}
+
 /// `Pass::scrollable_block`'s answer.
 type ScrollableBlock = ((f64, f64), (f64, f64), [f64; 4]);
 
@@ -614,6 +713,9 @@ pub(crate) struct AnchorStep {
     /// Its parent's border box.
     x: f64,
     y: f64,
+    /// And that one's size and frame.
+    size: (f64, f64),
+    frame: frame::Frame,
     /// The transformations around it (`Workspace::anchor_maps`).
     around: Option<u32>,
     /// The scroll of the containers around it: for a box in flow, and for an absolute one (up to its containing block).
@@ -646,7 +748,7 @@ pub(crate) struct PlacedAbsolute {
     result_base: u32,
     child: u32,
     record: u32,
-    origin: (f64, f64),
+    parent: Option<[f64; 4]>,
 }
 
 /// Where an absolute box is laid out, for its anchors: its containing block's node, the base of that block's
@@ -665,10 +767,9 @@ pub(super) struct AnchorSite {
 }
 
 impl<S: LayoutSource> Pass<'_, '_, '_, S> {
-    /// An absolute box's anchoring when anchors place it (`Anchoring::places`), in a pass of one frame (with writing
-    /// modes, its insets stay its style's: the host's resolution, `View::resolve_anchors`, stands).
+    /// An absolute box's anchoring when anchors place it (`Anchoring::places`).
     pub(super) fn placing_anchoring(&self, node: u32) -> Option<Anchoring> {
-        if !self.source.has_anchors() || !self.uniform || node & VARIANT != 0 {
+        if !self.source.has_anchors() || node & VARIANT != 0 {
             return None;
         }
         self.source.anchoring(node).filter(|anchoring| anchoring.places()).cloned()
@@ -696,13 +797,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 for index in 0..site.count {
                     let record = self.ws.results[(site.result_base + index) as usize];
                     if record != NONE {
-                        self.add_anchor_boxes(at, index, record, (0.0, 0.0))?;
+                        self.add_anchor_boxes(at, index, record, None)?;
                     }
                 }
                 for index in 0..self.ws.anchor_placed.len() {
                     let placed = self.ws.anchor_placed[index];
                     if placed.cb == site.cb && placed.result_base == site.result_base {
-                        self.add_anchor_boxes(at, placed.child, placed.record, placed.origin)?;
+                        self.add_anchor_boxes(at, placed.child, placed.record, placed.parent)?;
                     }
                 }
                 at
@@ -726,22 +827,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Adds to the scope `at` the anchor boxes of the box `record` (in its containing block's child `child`; its
-    /// parent's border box at `origin` of the containing block's) and of the boxes laid out in it, in tree order; not
+    /// parent's border box, in the containing block's, `parent`; None for the block itself) and of the boxes laid out in it, in tree order; not
     /// the absolute boxes it leaves to the containing block (`PENDING`, placed later). Each record once: no longer
     /// than the records. A box is where the transformations on it and around it, below the containing block, draw it:
     /// the rectangle around its corners through all of them (Chromium 152, probed: two turns of 45° give the box of one
     /// of 90°, not the box of a box; the containing block's own transformation draws the anchored box too, and does not
     /// count). It is where it is laid out, beside how far the scroll containers below that block have scrolled it
     /// (`UiDocument::set_scroll`).
-    fn add_anchor_boxes(&mut self, at: usize, child: u32, record: u32, origin: (f64, f64)) -> Result<(), PassError> {
+    fn add_anchor_boxes(&mut self, at: usize, child: u32, record: u32, parent: Option<[f64; 4]>) -> Result<(), PassError> {
         // (A failed push fails the pass: the walk's stack, taken, is not given back then.)
         let mut stack = std::mem::take(&mut self.ws.anchor_walk);
         stack.clear();
         self.ws.anchor_maps.clear();
-        push(&mut stack, AnchorStep { record, x: origin.0, y: origin.1, around: None, flow: [0.0; 2], held: [0.0; 2], fixed: false })?;
+        // The walk is in physical terms, each record in its parent's frame; what it finds, in the pass's: from the containing
+        // block's own corner there, whose size does not matter as it is turned back about the same one.
+        let (x, y, width, height) = frame::physical_rect(parent.unwrap_or_default().into(), self.frame, (0.0, 0.0));
+        let above = parent.filter(|_| !self.uniform).and_then(|_| self.source.parent(self.source_of(self.ws.records[record as usize].node)));
+        let frame = above.map_or(self.frame, |above| self.frame_of(above));
+        push(&mut stack, AnchorStep { record, x, y, size: (width, height), frame, around: None, flow: [0.0; 2], held: [0.0; 2], fixed: false })?;
         let mut budget = self.ws.records.len();
         let mut found = self.ws.anchor_scopes[at].found;
-        while let Some(AnchorStep { record, x, y, around, flow, held, fixed }) = stack.pop() {
+        while let Some(AnchorStep { record, x, y, size, frame, around, flow, held, fixed }) = stack.pop() {
             if budget == 0 {
                 break;
             }
@@ -763,14 +869,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let AnchorScope { cb, result_base, .. } = self.ws.anchor_scopes[at];
             let moved = self.ws.anchor_scrolled.iter().rev().find(|moved| (moved.cb, moved.result_base, moved.node) == (cb, result_base, laid.node));
             // (It is placed where its anchor's scroll moved it.)
-            let back = moved.map_or([0.0; 2], |moved| moved.scroll);
-            if let Some(moved) = moved {
-                scroll = [scroll[0] + moved.scroll[0], scroll[1] + moved.scroll[1]];
-            }
-            let (x, y) = (x + laid.x + back[0], y + laid.y + back[1]);
-            let rect = [x, y, laid.width, laid.height];
+            let back = moved.map_or([0.0; 2], |moved| turned_back(moved.scroll, self.frame));
+            scroll = [scroll[0] + back[0], scroll[1] + back[1]];
+            let (left, top, width, height) = frame::physical_rect((laid.x, laid.y, laid.width, laid.height), frame, size);
+            let (x, y) = (x + left + back[0], y + top + back[1]);
+            let rect = [x, y, width, height];
             let before = around.map(|at: u32| self.ws.anchor_maps[at as usize]);
-            let own = self.source.drawing(source, laid.width, laid.height);
+            let own = self.source.drawing(source, width, height);
             let (map, content) = match (before, own) {
                 (None, None) => (None, None),
                 // (It keeps no depth: what is in it is flat on it.)
@@ -792,7 +897,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 _ => around,
             };
             if let Some(anchoring) = self.source.anchoring(source) {
-                let rect = map.map_or(rect, |map| drawn(&map, rect));
+                let [x, y, width, height] = map.map_or(rect, |map| drawn(&map, rect));
+                let rect = frame::logical_rect((x, y, width, height), self.frame, (0.0, 0.0)).into();
+                let scroll = turned(scroll, self.frame);
                 for &name in anchoring.names() {
                     let order = (u64::from(child) << 32) | u64::from(found);
                     found = found.saturating_add(1);
@@ -804,10 +911,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // (An absolute box whose containing block is around the scroll container stays.)
             let holds = position != Position::Static || self.source.contains_positioned(source);
             let held = if holds { flow } else { held };
+            let frame = if self.uniform { frame } else { self.frame_of(laid.node) };
             // (Last first: they come off the stack in order.)
             for index in (0..laid.child_count).rev() {
                 let record = self.ws.record_children[(laid.children + index) as usize];
-                push(&mut stack, AnchorStep { record, x, y, around: inside, flow, held, fixed })?;
+                push(&mut stack, AnchorStep { record, x, y, size: (width, height), frame, around: inside, flow, held, fixed })?;
             }
         }
         self.ws.anchor_scopes[at].found = found;
@@ -815,19 +923,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(())
     }
 
-    /// An absolute box `record` placed in the containing block at `site` (its parent's border box at `origin` of the
-    /// block's): its anchor boxes join the block's, for the boxes placed after it (chains of anchors laid out in one
+    /// An absolute box `record` placed in the containing block at `site` (its parent's border box, in the
+    /// block's, `parent`): its anchor boxes join the block's, for the boxes placed after it (chains of anchors laid out in one
     /// pass). Before the block's are found, only those its results will not hold when they are (`placed` false: a
     /// box below one of its children, which their copies hold once the child is resolved, `settle_anchor_boxes`).
-    pub(super) fn note_anchor_box(&mut self, site: AnchorSite, record: u32, origin: (f64, f64), placed: bool) -> Result<(), PassError> {
-        if !self.source.has_anchors() || !self.uniform {
+    pub(super) fn note_anchor_box(&mut self, site: AnchorSite, record: u32, parent: Option<[f64; 4]>, placed: bool) -> Result<(), PassError> {
+        if !self.source.has_anchors() {
             return Ok(());
         }
         match self.anchor_scope_of(site.cb, site.result_base) {
-            Some(at) => self.add_anchor_boxes(at, site.child, record, origin),
+            Some(at) => self.add_anchor_boxes(at, site.child, record, parent),
             None if placed => Ok(()),
             None => {
-                let placed = PlacedAbsolute { cb: site.cb, result_base: site.result_base, child: site.child, record, origin };
+                let placed = PlacedAbsolute { cb: site.cb, result_base: site.result_base, child: site.child, record, parent };
                 push(&mut self.ws.anchor_placed, placed)
             }
         }
@@ -868,9 +976,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // (Those added since the last sort: fewer than the square root of the others.)
         let later = self.ws.anchor_boxes[sorted..].iter().filter(|anchor| anchor.name == name);
         let found = later.fold(found, |found, anchor| if found.is_some_and(|found| found.order > anchor.order) { found } else { Some(anchor) })?;
-        let [x, y, width, height] = found.rect;
+        let ([x, y, width, height], mut scroll) = (found.rect, found.scroll);
+        let (x, y, width, height) = match self.page {
+            Some(PageBlock { frame, origin, size }) => {
+                scroll = turned(scroll, frame);
+                frame::logical_rect((x - origin.0, y - origin.1, width, height), frame, size)
+            }
+            None => (x, y, width, height),
+        };
         let window = if found.fixed { [0.0; 2] } else { window };
-        Some(([x - origin.0, y - origin.1, width, height], [found.scroll[0] + window[0], found.scroll[1] + window[1]]))
+        Some(([x - origin.0, y - origin.1, width, height], [scroll[0] + window[0], scroll[1] + window[1]]))
     }
 
     /// What an option of `anchoring` (its fallback's `flips`, none for its own rules) gives its box's insets and sizes
@@ -880,7 +995,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     fn anchor_values(&self, child: u32, anchoring: &Anchoring, option: usize, start: (usize, usize), origin: (f64, f64), cb: (f64, f64), in_area: bool) -> AnchorValues {
         let (flips, tried) = anchoring.option(option);
         let mut values = AnchorValues { flips, ..AnchorValues::default() };
-        let style = self.own_style(child);
+        let style = self.style(child);
         let (mut rules, mut target) = (anchoring.rules(), anchoring.target());
         if let Some(tried) = tried {
             (rules, target) = (&tried.rules[..tried.rule_count as usize], (tried.target != 0).then_some(tried.target));
@@ -1006,7 +1121,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// its margin box inside its inset-modified containing block (CSS Anchor Positioning 1 §5.2: an option that
     /// overflows it fails), its insets the option's or its style's, `cb` its containing block's padding box.
     fn anchor_option_fits(&self, child: u32, values: &AnchorValues, (record, x, y, margins): (u32, f64, f64, Edges), cb: (f64, f64)) -> bool {
-        let style = self.own_style(child);
+        let style = self.style(child);
         let inset = |property: usize, own: Length, reference: f64| values.values[property].unwrap_or_else(|| own.resolve(Some(reference)));
         let laid = self.ws.records[record as usize];
         let (left, right) = (inset(0, style.inset.left, cb.0).unwrap_or(0.0), inset(2, style.inset.right, cb.0).unwrap_or(0.0));
@@ -1145,6 +1260,64 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (from, size, past)
     }
 
+    /// The frame of the page's block when it is not the pass's: that of the root element (`PageBlock`).
+    fn principal(&self, cb: u32) -> Option<frame::Frame> {
+        if self.uniform || cb != self.root || self.frame != frame::Frame::HORIZONTAL || !scroll_container(&self.style(cb)) {
+            return None;
+        }
+        let root = self.source.first_child(self.root)?;
+        Some(self.frame_of(root)).filter(|&frame| frame != self.frame)
+    }
+
+    /// Lays out the anchored absolute box `child` in its containing block (`anchored_box_in`), in that one's terms: its
+    /// record, its border box's position in the block and its used margins, in the pass's; and in which axes it stays at its
+    /// static position.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn anchored_box(
+        &mut self,
+        child: u32,
+        depth: usize,
+        cb: (f64, f64),
+        parent_style: &Style,
+        static_frame: StaticFrame,
+        site: AnchorSite,
+        anchoring: Anchoring,
+    ) -> Result<(u32, f64, f64, Edges, (bool, bool)), PassError> {
+        let start = self.anchor_scope(site)?;
+        let Some(frame) = self.principal(site.cb) else {
+            let page = self.page.take();
+            let laid = self.anchored_box_in(child, depth, cb, parent_style, static_frame, site, &anchoring.framed(self.frame), start, None);
+            self.page = page;
+            return laid;
+        };
+        let vertical = frame.is_vertical();
+        // (The page goes on from its start, whichever side that is.)
+        let (_, size, past) = self.scrollable_block(site, cb);
+        let past = swapped_if(vertical, (past[0].max(past[2]), past[1].max(past[3])));
+        let scrollable = ((0.0, 0.0), swapped_if(vertical, size), [0.0, 0.0, past.0, past.1]);
+        let (x, y, width, height) = frame::logical_rect((static_frame.x, static_frame.y, static_frame.width, static_frame.height), frame, cb);
+        let static_frame = StaticFrame {
+            x,
+            y,
+            width,
+            height,
+            // (Along the root element's axes, `turned_absolute` puts it where its parent's flow has it.)
+            block_y: static_frame.block_y.filter(|_| !vertical),
+            inline_x: None,
+            rooms: static_frame.rooms.map(|rooms| swapped_if(vertical, rooms)),
+        };
+        let turned_site = AnchorSite { origin: (0.0, 0.0), padding: frame::logical_edges(site.padding, frame), size: swapped_if(vertical, site.size), ..site };
+        let outer = std::mem::replace(&mut self.frame, frame);
+        let page = self.page.replace(PageBlock { frame, origin: site.origin, size: cb });
+        let laid = self.anchored_box_in(child, depth, swapped_if(vertical, cb), parent_style, static_frame, turned_site, &anchoring.framed(frame), start, Some(scrollable));
+        (self.frame, self.page) = (outer, page);
+        let (record, x, y, margins, statics) = laid?;
+        let laid = self.ws.records[record as usize];
+        let (x, y, ..) = frame::physical_rect((x, y, laid.width, laid.height), frame, cb);
+        let record = self.turned_record(record, frame, outer)?;
+        Ok((record, x, y, frame::physical_edges(margins, frame), swapped_if(vertical, statics)))
+    }
+
     /// Lays out the anchored absolute box `child` as `absolute_box` does, in each of its options in turn until one fits
     /// (`anchor_option_fits`), else in its own rules (CSS Anchor Positioning 1 §5.2: with no option that fits, the box
     /// keeps its base style); its anchors read from the boxes laid out in its containing block (`anchor_scope`).
@@ -1154,7 +1327,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// base rules, inside `MAX_TRIED_NESTING` anchored boxes already laying out theirs: each layout of a box lays its
     /// subtree out again, so boxes with fallbacks inside one another would multiply (four to the power of their depth).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn anchored_box(
+    fn anchored_box_in(
         &mut self,
         child: u32,
         depth: usize,
@@ -1162,12 +1335,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         parent_style: &Style,
         frame: StaticFrame,
         site: AnchorSite,
-        anchoring: Anchoring,
-    ) -> Result<(u32, f64, f64, Edges), PassError> {
-        let start = self.anchor_scope(site)?;
+        anchoring: &Anchoring,
+        start: (usize, usize),
+        mut scrollable: Option<ScrollableBlock>,
+    ) -> Result<(u32, f64, f64, Edges, (bool, bool)), PassError> {
         let port = (cb_width, cb_height);
-        // (Asked for by the first option with a default anchor.)
-        let mut scrollable = None;
         let tries = !anchoring.fallbacks().is_empty() && self.ws.anchor_trying < MAX_TRIED_NESTING;
         self.ws.anchor_trying += tries as usize;
         let mut first = None;
@@ -1237,7 +1409,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let origin = (site.origin.0 + from.0, site.origin.1 + from.1);
             // (Its anchors are where they are laid out; `origin` is where the box is, scrolled.)
             let origin = (origin.0 + scroll[0], origin.1 + scroll[1]);
-            let mut values = self.anchor_values(child, &anchoring, option, start, origin, cb, zone.is_some());
+            let mut values = self.anchor_values(child, anchoring, option, start, origin, cb, zone.is_some());
             (values.outer, values.in_area) = (outer, zone.is_some());
             #[cfg(test)]
             {
@@ -1250,21 +1422,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     break;
                 }
             };
+            // In which axes it is at its static position all the same.
+            let own = self.style(child);
+            let set = |slot: usize, own: Length| values.values[slot].map_or(!own.is_auto(), |inset| inset.is_some());
+            let statics = (!set(0, own.inset.left) && !set(2, own.inset.right), !set(1, own.inset.top) && !set(3, own.inset.bottom));
             let laid = (laid.0, laid.1 + from.0, laid.2 + from.1, laid.3);
             let in_seen = (laid.0, laid.1 - seen.0.0, laid.2 - seen.0.1, laid.3);
             if !tries || self.anchor_option_fits(child, &values, in_seen, seen.1) {
-                laid_out = Ok(Some((laid, scroll)));
+                laid_out = Ok(Some((laid, scroll, statics)));
                 break;
             }
-            first.get_or_insert((laid, scroll));
+            first.get_or_insert((laid, scroll, statics));
         }
         self.ws.anchor_trying -= tries as usize;
         // (Else its first layout's record: a record never changes once made.)
-        let (laid, scroll) = laid_out?.or(first).unwrap_or_default();
+        let (laid, scroll, statics) = laid_out?.or(first).unwrap_or_default();
         if scroll != [0.0; 2] {
+            // (In the containing block's terms as the pass has them.)
+            let scroll = if self.page.is_some() { turned_back(scroll, self.frame) } else { scroll };
             push(&mut self.ws.anchor_scrolled, ScrolledAbsolute { cb: site.cb, result_base: site.result_base, node: child, scroll })?;
         }
-        Ok(laid)
+        Ok((laid.0, laid.1, laid.2, laid.3, statics))
     }
 }
 

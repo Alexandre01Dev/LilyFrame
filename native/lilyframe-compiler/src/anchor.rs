@@ -234,7 +234,7 @@ pub fn declaration(property: &str, value: &str) -> Option<Anchored> {
         },
         "position-area" => match value {
             "none" => Some(Anchored::Area(None)),
-            v => area(v, false).map(|_| Anchored::Area(Some(v.split_whitespace().collect::<Vec<_>>().join(" ")))),
+            v => area(v, Flow::default(), Flow::default()).map(|_| Anchored::Area(Some(v.split_whitespace().collect::<Vec<_>>().join(" ")))),
         },
         "position-try-fallbacks" | "position-try" => {
             if value == "none" {
@@ -270,48 +270,114 @@ pub fn declaration(property: &str, value: &str) -> Option<Anchored> {
     }
 }
 
-/// A `position-area`'s tracks in a horizontal-tb containing block (`rtl` its direction): the columns, then the rows it
-/// spans, each a mask of 1 (left, top), 2 (center) and 4 (right, bottom). One keyword of one axis spans all of the
-/// other, one of either axis (`center`, `start`...) is both; of two such, the first is the block axis's. None when it
-/// is not one.
-pub fn area(value: &str, rtl: bool) -> Option<[u8; 2]> {
-    let (start, end) = if rtl { (4u8, 1u8) } else { (1, 4) };
-    // A keyword's axis (0 x, 1 y, 2 either) and its tracks along x and along y.
-    let keyword = |word: &str| -> Option<(usize, u8, u8)> {
-        let word = word.strip_prefix("self-").unwrap_or(word);
-        let (span, word) = match word.strip_prefix("span-") {
-            Some(rest) => (true, rest.strip_prefix("self-").unwrap_or(rest)),
-            None => (false, word),
+/// Which way a box's lines and blocks go: its writing mode and its direction (CSS Writing Modes 4 §6.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Flow {
+    /// Its lines are vertical.
+    pub vertical: bool,
+    /// They run to the left, or up; its blocks to the left.
+    pub inline_reversed: bool,
+    pub block_reversed: bool,
+}
+
+impl Flow {
+    pub fn of(writing_mode: &str, direction: &str) -> Self {
+        Self {
+            vertical: writing_mode != "horizontal-tb",
+            inline_reversed: (writing_mode == "sideways-lr") != (direction == "rtl"),
+            block_reversed: matches!(writing_mode, "vertical-rl" | "sideways-rl"),
+        }
+    }
+
+    /// Whether the axis x (0) or y (1) runs to the left or up.
+    fn reversed(self, axis: usize) -> bool {
+        if (axis == 1) == self.vertical { self.inline_reversed } else { self.block_reversed }
+    }
+}
+
+/// A `position-area`'s tracks in a containing block of flow `around`, for a box of flow `own` (what the `self-` keywords are
+/// of): the columns, then the rows it spans, each a mask of 1 (left, top), 2 (center) and 4 (right, bottom). One keyword of
+/// one axis spans all of the other, one of either axis (`center`, `start`...) is both; of two such, the first is the block
+/// axis's. None when it is not one.
+pub fn area(value: &str, around: Flow, own: Flow) -> Option<[u8; 2]> {
+    // A keyword's axis (0 x, 1 y, 2 either), its tracks along x and along y, and the flow it is of.
+    let keyword = |word: &str| -> Option<(usize, u8, u8, Flow)> {
+        let (span, word) = word.strip_prefix("span-").map_or((false, word), |rest| (true, rest));
+        let (flow, word) = match word.strip_prefix("self-") {
+            Some(rest) => (own, rest),
+            None => match word {
+                "x-self-start" => (own, "x-start"),
+                "x-self-end" => (own, "x-end"),
+                "y-self-start" => (own, "y-start"),
+                "y-self-end" => (own, "y-end"),
+                "inline-self-start" => (own, "inline-start"),
+                "inline-self-end" => (own, "inline-end"),
+                "block-self-start" => (own, "block-start"),
+                "block-self-end" => (own, "block-end"),
+                word => (around, word),
+            },
         };
         let with = |track: u8| if span { track | 2 } else { track };
+        // The first or last tracks of an axis in that flow.
+        let side = |axis: usize, end: bool| with(if flow.reversed(axis) != end { 4 } else { 1 });
+        let (inline, block) = if flow.vertical { (1, 0) } else { (0, 1) };
+        let one = |axis: usize, end: bool| if axis == 0 { (0, side(0, end), 0, flow) } else { (1, 0, side(1, end), flow) };
         Some(match word {
-            "all" if span => (2, 7, 7),
-            "center" if !span => (2, 2, 2),
-            "left" => (0, with(1), 0),
-            "right" => (0, with(4), 0),
-            "x-start" | "inline-start" => (0, with(start), 0),
-            "x-end" | "inline-end" => (0, with(end), 0),
-            "top" | "y-start" | "block-start" => (1, 0, with(1)),
-            "bottom" | "y-end" | "block-end" => (1, 0, with(4)),
-            "start" => (2, with(start), with(1)),
-            "end" => (2, with(end), with(4)),
+            "all" if span => (2, 7, 7, flow),
+            "center" if !span => (2, 2, 2, flow),
+            "left" => (0, with(1), 0, flow),
+            "right" => (0, with(4), 0, flow),
+            "top" => (1, 0, with(1), flow),
+            "bottom" => (1, 0, with(4), flow),
+            "x-start" => one(0, false),
+            "x-end" => one(0, true),
+            "y-start" => one(1, false),
+            "y-end" => one(1, true),
+            "inline-start" => one(inline, false),
+            "inline-end" => one(inline, true),
+            "block-start" => one(block, false),
+            "block-end" => one(block, true),
+            "start" => (2, side(0, false), side(1, false), flow),
+            "end" => (2, side(0, true), side(1, true), flow),
             _ => return None,
         })
     };
     let words: Vec<&str> = value.split_whitespace().collect();
     match words[..] {
         [one] => Some(match keyword(one)? {
-            (0, x, _) => [x, 7],
-            (1, _, y) => [7, y],
-            (_, x, y) => [x, y],
+            (0, x, _, _) => [x, 7],
+            (1, _, y, _) => [7, y],
+            (_, x, y, _) => [x, y],
         }),
         [first, second] => match (keyword(first)?, keyword(second)?) {
-            ((0, x, _), (1 | 2, _, y)) | ((1 | 2, _, y), (0, x, _)) => Some([x, y]),
-            ((1, _, y), (2, x, _)) | ((2, x, _), (1, _, y)) => Some([x, y]),
-            ((2, _, y), (2, x, _)) => Some([x, y]),
+            ((0, x, ..), (1 | 2, _, y, _)) | ((1 | 2, _, y, _), (0, x, ..)) => Some([x, y]),
+            ((1, _, y, _), (2, x, ..)) | ((2, x, ..), (1, _, y, _)) => Some([x, y]),
+            // (The block axis's first: the columns, in a vertical flow.)
+            ((2, first_x, first_y, flow), (2, x, y, _)) => Some(if flow.vertical { [first_x, y] } else { [x, first_y] }),
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// What `AnchorRule::along` holds of an edge or a size named by a flow (`start`, `self-block`) until that flow is known
+/// (`AnchorRule::resolve`): past any percentage, the place of its name.
+const LOGICAL: f64 = 1e6;
+
+fn logical_along(word: &str, words: &[&str; 4]) -> Option<f64> {
+    words.iter().position(|w| *w == word).map(|at| LOGICAL + at as f64)
+}
+
+impl AnchorRule {
+    /// The edge or the size a flow names made physical: `around` its containing block's, `own` the box's (`self-`).
+    pub fn resolve(&mut self, around: Flow, own: Flow) {
+        if self.along < LOGICAL {
+            return;
+        }
+        let at = (self.along - LOGICAL) as u8;
+        let (flow, second) = (if at & 2 != 0 { own } else { around }, at & 1 != 0);
+        let far = if self.property < 4 { flow.reversed(usize::from(self.property & 1)) != second } else { flow.vertical != second };
+        self.along = f64::from(u8::from(far));
     }
 }
 
@@ -358,9 +424,9 @@ fn rule(property: u8, value: &str) -> Option<(AnchorRule, String)> {
     let along = if size {
         match keyword {
             None => f64::from(u8::from(vertical)),
-            Some("width" | "inline" | "self-inline") => 0.0,
-            Some("height" | "block" | "self-block") => 1.0,
-            _ => return None,
+            Some("width") => 0.0,
+            Some("height") => 1.0,
+            Some(logical) => logical_along(logical, &["inline", "block", "self-inline", "self-block"])?,
         }
     } else {
         let start = property < 2;
@@ -369,8 +435,7 @@ fn rule(property: u8, value: &str) -> Option<(AnchorRule, String)> {
             "right" if !vertical => 1.0,
             "top" if vertical => 0.0,
             "bottom" if vertical => 1.0,
-            "start" | "self-start" => 0.0,
-            "end" | "self-end" => 1.0,
+            edge @ ("start" | "end" | "self-start" | "self-end") => logical_along(edge, &["start", "end", "self-start", "self-end"])?,
             "center" => 0.5,
             "inside" => f64::from(u8::from(!start)),
             "outside" => f64::from(u8::from(start)),
@@ -435,26 +500,48 @@ mod tests {
         assert_eq!(AnchorSpec::from_bytes(&spec.to_bytes()), None);
     }
 
+    /// `start` and its like are of the containing block's flow, `self-start` and its like of the box's.
+    #[test]
+    fn a_rule_s_logical_edge_is_of_a_flow() {
+        let (ltr, rtl, vertical) = (Flow::default(), Flow::of("horizontal-tb", "rtl"), Flow::of("vertical-rl", "ltr"));
+        let along = |property: &str, value: &str, around: Flow, own: Flow| {
+            let Some(Anchored::Rule(mut rule, _)) = declaration(property, value) else { panic!("{value}") };
+            rule.resolve(around, own);
+            rule.along
+        };
+        assert_eq!([along("left", "anchor(start)", ltr, rtl), along("left", "anchor(start)", rtl, ltr), along("left", "anchor(self-start)", ltr, rtl)], [0.0, 1.0, 1.0]);
+        assert_eq!([along("left", "anchor(end)", vertical, ltr), along("top", "anchor(end)", vertical, ltr), along("top", "anchor(20%)", vertical, ltr)], [0.0, 1.0, 0.2]);
+        assert_eq!([along("width", "anchor-size(inline)", vertical, ltr), along("width", "anchor-size(self-inline)", vertical, ltr), along("height", "anchor-size(block)", ltr, ltr)], [1.0, 0.0, 1.0]);
+    }
+
     /// `position-area`'s keywords, as Chromium 158 reads them (WPT css-anchor-position `position-area-align-justify`).
     #[test]
     fn an_area_spans_tracks_of_both_axes() {
-        assert_eq!(area("top left", false), Some([1, 1]));
-        assert_eq!(area("left top", false), Some([1, 1]));
-        assert_eq!(area("top center", false), Some([2, 1]));
-        assert_eq!(area("top span-left", false), Some([3, 1]));
-        assert_eq!(area("span-bottom right", false), Some([4, 6]));
-        assert_eq!(area("span-all", false), Some([7, 7]));
-        assert_eq!(area("center", false), Some([2, 2]));
+        let (ltr, rtl) = (Flow::default(), Flow::of("horizontal-tb", "rtl"));
+        // In a vertical flow, the block axis's keyword (the first of two of either) is the columns'; `self-` is the box's.
+        let vertical = Flow::of("vertical-rl", "ltr");
+        assert_eq!(area("start end", vertical, ltr), Some([4, 4]));
+        assert_eq!(area("block-start", vertical, ltr), Some([4, 7]));
+        assert_eq!(area("inline-end", vertical, ltr), Some([7, 4]));
+        assert_eq!(area("self-block-start x-start", vertical, ltr), Some([4, 1]));
+        assert_eq!(area("y-end", Flow::of("vertical-lr", "rtl"), ltr), Some([7, 1]));
+        assert_eq!(area("top left", ltr, ltr), Some([1, 1]));
+        assert_eq!(area("left top", ltr, ltr), Some([1, 1]));
+        assert_eq!(area("top center", ltr, ltr), Some([2, 1]));
+        assert_eq!(area("top span-left", ltr, ltr), Some([3, 1]));
+        assert_eq!(area("span-bottom right", ltr, ltr), Some([4, 6]));
+        assert_eq!(area("span-all", ltr, ltr), Some([7, 7]));
+        assert_eq!(area("center", ltr, ltr), Some([2, 2]));
         // One keyword of one axis: all of the other.
-        assert_eq!(area("bottom", false), Some([7, 4]));
-        assert_eq!(area("span-x-start", true), Some([6, 7]));
+        assert_eq!(area("bottom", ltr, ltr), Some([7, 4]));
+        assert_eq!(area("span-x-start", rtl, rtl), Some([6, 7]));
         // Logical: block axis first, the inline start on the right in rtl.
-        assert_eq!(area("start end", false), Some([4, 1]));
-        assert_eq!(area("block-end inline-start", true), Some([4, 4]));
-        assert_eq!(area("start", true), Some([4, 1]));
-        assert_eq!(area("span-self-start span-self-end", false), Some([6, 3]));
+        assert_eq!(area("start end", ltr, ltr), Some([4, 1]));
+        assert_eq!(area("block-end inline-start", rtl, rtl), Some([4, 4]));
+        assert_eq!(area("start", rtl, rtl), Some([4, 1]));
+        assert_eq!(area("span-self-start span-self-end", ltr, ltr), Some([6, 3]));
         for invalid in ["left right", "top bottom", "span-center", "all", "top left center", "", "middle"] {
-            assert_eq!(area(invalid, false), None, "{invalid}");
+            assert_eq!(area(invalid, ltr, ltr), None, "{invalid}");
         }
         let Some(Anchored::Area(Some(kept))) = declaration("position-area", "top   span-left") else { panic!() };
         assert_eq!(kept, "top span-left");

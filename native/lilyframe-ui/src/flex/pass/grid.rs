@@ -4026,7 +4026,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             };
             let (record, x, y, margins) = match self.placing_anchoring(child) {
                 Some(anchoring) => {
-                    self.anchored_box(child, depth, (area[0].1, area[1].1), &style, static_frame, site, anchoring)?
+                    let (record, x, y, margins, _) = self.anchored_box(child, depth, (area[0].1, area[1].1), &style, static_frame, site, anchoring)?;
+                    (record, x, y, margins)
                 }
                 None => self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?,
             };
@@ -4038,7 +4039,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 ..laid_out
             })?;
             self.ws.results[result_base + index] = placed;
-            self.note_anchor_box(site, placed, (0.0, 0.0), true)?;
+            self.note_anchor_box(site, placed, None, true)?;
         }
         Ok(())
     }

@@ -1493,6 +1493,7 @@ The layout cache: a changed record forgets the cached layouts of its node and of
 placed by its containing block, an ancestor of every anchor it may read, so a containing block answered from the cache is
 one below which nothing an anchor reads changed (`an_anchored_box_follows_its_anchor_through_the_layout_cache`).
 
-A pass with writing modes (a node `vertical-*` or right to left) leaves the anchored boxes' insets to the style, as a page
-without records does: there the host's own resolution after layout stands. A document without records reads none: one
+A record is in physical terms, whatever the writing modes, but for its alignments and its centers (rules 6 and 7), which are
+`justify-self`'s and `align-self`'s: the pass turns it into those of the containing block (`Anchoring::framed`). The page's own
+block goes the root element's way (`Pass::principal`). A document without records reads none: one
 test per absolute box. Document ABIs 1 to 51 are refused.

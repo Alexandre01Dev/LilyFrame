@@ -510,14 +510,10 @@ pub struct Document {
     /// paints.
     restore: Option<(Vec<(usize, f64, f64)>, Option<(f64, f64)>)>,
     /// The anchor records the core holds (`sync_anchors`), by node; the numbers anchor names are sent as; and what they
-    /// were made for (the view's subtrees' version, `frames_sent`, the window's scroll when one is a fixed box's).
+    /// were made for (the view's subtrees' version, the window's scroll when one is a fixed box's).
     anchor_records: HashMap<NodeId, Vec<u8>>,
     anchor_names: HashMap<String, u32>,
-    anchors_for: Option<(u64, bool, Option<[f64; 2]>)>,
-    /// A style the core was given had a writing mode or a direction of its own: from then on the core leaves anchored
-    /// boxes to their styles (`flex::pass::anchor`, as it reads styles in frames for good), and the view resolves
-    /// them (`View::resolve_anchors`).
-    frames_sent: bool,
+    anchors_for: Option<(u64, Option<[f64; 2]>)>,
 }
 
 /// A document holding this many times fewer nodes than it once held, past `AFRESH_MIN` nodes, is made again from
@@ -645,7 +641,6 @@ impl Document {
             anchor_records: HashMap::new(),
             anchor_names: HashMap::new(),
             anchors_for: None,
-            frames_sent: false,
         })
     }
 
@@ -929,7 +924,6 @@ impl Document {
     fn style_of(&mut self, page: &Page, n: usize) -> Style {
         let node: &Node = &page.nodes[n];
         let mut style: Style = (*node.style).clone();
-        self.note_frame(&style);
         style.set_u32(752, node.cursor.keyword as u32 + 1);
         let image = if node.cursor.images.is_empty() { 0 } else { self.cursor_image_id(&node.cursor.clone()) };
         let node = &page.nodes[n];
@@ -1599,22 +1593,9 @@ impl Document {
         Ok(())
     }
 
-    /// A style sent to the core (all of it or some of its fields): `frames_sent` once it has a direction (the word at
-    /// 636) or a writing mode (at 772) of its own.
-    fn note_frame(&mut self, style: &Style) {
-        self.frames_sent |= style.u32_at(636) != 0 || style.u32_at(772) != 0;
-    }
-
-    /// Whether the core reads styles in frames (a style it was given had a writing mode or a direction of its own): it
-    /// then leaves anchored boxes to their styles (`frames_sent`).
-    pub(crate) fn frames_sent(&self) -> bool {
-        self.frames_sent
-    }
-
-    /// Whether the anchor records were made for this version of the view's subtrees and this `frames_sent`, the window
-    /// scrolled so.
+    /// Whether the anchor records were made for this version of the view's subtrees, the window scrolled so.
     pub(crate) fn anchors_current(&self, version: u64, scroll: [f64; 2]) -> bool {
-        self.anchors_for.is_some_and(|(at, frames, scrolled)| (at, frames) == (version, self.frames_sent) && scrolled.is_none_or(|by| by == scroll))
+        self.anchors_for.is_some_and(|(at, scrolled)| at == version && scrolled.is_none_or(|by| by == scroll))
     }
 
     /// Gives the core the anchor records of `nodes` (each a page node with an anchor spec, and whether the core places
@@ -1622,7 +1603,7 @@ impl Document {
     /// for other nodes are taken away. `window`: those fixed in the window, in order, and how far it is scrolled. What changed is sent, and laid out by the next `layout`. Returns whether a
     /// record changed.
     pub(crate) fn sync_anchors(&mut self, page: &Page, nodes: &[(usize, bool)], window: (&[usize], [f64; 2]), version: u64) -> bool {
-        self.anchors_for = Some((version, self.frames_sent, (!window.0.is_empty()).then_some(window.1)));
+        self.anchors_for = Some((version, (!window.0.is_empty()).then_some(window.1)));
         let (mut records, used) = self.anchor_records_of(page, nodes, window);
         // The names no record uses forgotten once they are many (a script naming its anchors anew each frame): all
         // numbered again, every record made again with them (those whose bytes stay the same mean the same).
@@ -1799,7 +1780,6 @@ impl Document {
         } else {
             (*page.nodes[n].style).clone()
         };
-        self.note_frame(&style);
         if let Some(rgba) = p.rgba {
             style.set_rgba(rgba);
         }

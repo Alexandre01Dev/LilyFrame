@@ -598,17 +598,22 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
 
 /// The insets of a box of the top layer: an axis with none of its own (nor any its `anchor` gives it) at the page's
 /// start, where Blink's static position of such a box is, not after the page's last box.
-/// `position-area` (CSS Anchor Positioning 1 §3) on an absolutely positioned box with a default anchor, in a
-/// horizontal-tb containing block: the area of its containing block the anchor's edges cut out is where its insets
+/// `position-area` (CSS Anchor Positioning 1 §3) on an absolutely positioned box with a default anchor: the area of its containing block the anchor's edges cut out is where its insets
 /// start from, an `auto` one 0, each edge on the anchor a rule (`anchor::AnchorRule`), and its `normal` self-alignment
 /// goes toward the anchor: `end` in the tracks before it, `start` in those after it, `center` in its own; across all
 /// three it is centered on the anchor (between two rules at its center when its size is definite).
 /// As Chromium 158 (WPT css-anchor-position `position-area-align-justify`: in a 300 square, an anchor at 100 to 200
 /// on both axes and insets 10 15 20 25, a box 10 square at `top span-left` is at 175, 70). An axis whose insets read an
 /// anchor already keeps them. Returns the element's spec, its area made rules.
-pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc<crate::anchor::AnchorSpec>> {
+pub(super) fn position_area(c: &Computed, parent: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc<crate::anchor::AnchorSpec>> {
     let mut spec = c.anchor.clone()?;
-    let applies = matches!(c.position.as_str(), "absolute" | "fixed") && spec.target.is_some() && c.writing_mode == "horizontal-tb";
+    // (The containing block's flow is told from the parent's: the compiler does not know which box that block is.)
+    let flow = |c: &Computed| crate::anchor::Flow::of(&c.writing_mode, &c.direction);
+    let (around, own_flow) = (flow(parent), flow(c));
+    if !spec.rules.is_empty() {
+        std::rc::Rc::make_mut(&mut spec).rules.iter_mut().for_each(|rule| rule.resolve(around, own_flow));
+    }
+    let applies = matches!(c.position.as_str(), "absolute" | "fixed") && spec.target.is_some();
     let Some(value) = spec.area.clone() else {
         if applies && c.self_sides & (ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER) != 0 {
             anchor_center(c, std::rc::Rc::make_mut(&mut spec));
@@ -616,7 +621,7 @@ pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc
         return Some(spec);
     };
     let rtl = c.direction == "rtl";
-    let tracks = crate::anchor::area(&value, rtl).filter(|_| applies);
+    let tracks = crate::anchor::area(&value, around, own_flow).filter(|_| applies);
     let own = std::rc::Rc::make_mut(&mut spec);
     own.area = None;
     let Some(tracks) = tracks else { return Some(spec) };
@@ -733,7 +738,7 @@ impl super::Compilation {
 
 /// An element's fallbacks as its record holds them: its flips, and each @position-try rule as what it changes of `style`,
 /// the element's own (`Compilation::position_tries`).
-pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, style: &UiStyle, tried: Vec<Option<(Computed, UiStyle)>>) {
+pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, parent: &Computed, style: &UiStyle, tried: Vec<Option<(Computed, UiStyle)>>) {
     use crate::anchor::{AnchorTry, TRY};
     let mut tried = tried.into_iter();
     for (name, flips) in std::mem::take(&mut spec.declared) {
@@ -742,7 +747,7 @@ pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, style: &U
             spec.fallbacks.push(flips);
         }
         let Some((c, mut of)) = found else { continue };
-        let own = position_area(&c, &mut of).map(|own| (*own).clone()).unwrap_or_default();
+        let own = position_area(&c, parent, &mut of).map(|own| (*own).clone()).unwrap_or_default();
         let pairs = [
             (style.inset.left, of.inset.left),
             (style.inset.top, of.inset.top),

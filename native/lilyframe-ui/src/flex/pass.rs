@@ -1411,6 +1411,7 @@ impl Workspace {
             annotated: source.annotated(),
             frame: frame::Frame::HORIZONTAL,
             uniform: !source.writing_modes(),
+            page: None,
             viewport: (available.width, available.height),
             icb: (available.width, available.height),
             fallbacks: 0,
@@ -1803,6 +1804,8 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     frame: frame::Frame,
     /// No node has a writing mode of its own: styles are read as they are.
     uniform: bool,
+    /// The page's block in the root element's terms, while an anchored box of it is laid out (`anchor::PageBlock`).
+    page: Option<anchor::PageBlock>,
     /// The available size the pass was given (physical): an orthogonal box's room where its containing block gives
     /// none.
     viewport: (Option<f64>, Option<f64>),
@@ -1980,7 +1983,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if fallback {
             self.fallbacks = self.fallbacks.wrapping_add(1);
         }
-        let laid = result?;
+        self.turned_record(result?, inner, outer)
+    }
+
+    /// A box laid out in the terms of `inner` as a record in those of `outer`.
+    fn turned_record(&mut self, laid: u32, inner: frame::Frame, outer: frame::Frame) -> Result<u32, PassError> {
+        let swap = outer.is_vertical() != inner.is_vertical();
+        let same_block = outer.mode == inner.mode;
         let record = self.ws.records[laid as usize];
         let (width, height) = swapped_if(swap, (record.width, record.height));
         if same_block {
@@ -9090,7 +9099,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 size: (cb_width, cb_height),
             };
             let (record, x, y, margins) = match self.placing_anchoring(child) {
-                Some(anchoring) => self.anchored_box(child, depth, (cb_width, cb_height), &parent_style, frame, site, anchoring)?,
+                Some(anchoring) => {
+                    let (record, x, y, margins, _) = self.anchored_box(child, depth, (cb_width, cb_height), &parent_style, frame, site, anchoring)?;
+                    (record, x, y, margins)
+                }
                 None => self.absolute_box(child, depth, cb_width, cb_height, &parent_style, frame)?,
             };
             let laid_out = self.ws.records[record as usize];
@@ -9101,7 +9113,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 ..laid_out
             })?;
             self.ws.results[result_base + index] = placed;
-            self.note_anchor_box(site, placed, (0.0, 0.0), true)?;
+            self.note_anchor_box(site, placed, None, true)?;
         }
         // Without escaping boxes to resolve after these (`resolve_escaping`), its anchor boxes are done with.
         if !contains {
@@ -9499,10 +9511,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     size: cb.size,
                 };
                 let anchored = if site.cb == NONE { None } else { self.placing_anchoring(child_record.node) };
+                let mut statics = None;
                 let (laid, box_x, box_y, margins) = match anchored {
                     Some(anchoring) => {
                         let size = (cb.width, cb.height);
-                        self.anchored_box(child_record.node, depth, size, &parent_style, frame, site, anchoring)?
+                        let (record, x, y, margins, at_static) = self.anchored_box(child_record.node, depth, size, &parent_style, frame, site, anchoring)?;
+                        statics = Some(at_static);
+                        (record, x, y, margins)
                     }
                     None => self.absolute_box(child_record.node, depth, cb.width, cb.height, &parent_style, frame)?,
                 };
@@ -9514,11 +9529,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     ..laid_out
                 };
                 let mut placed = self.push_record(match own {
-                    Some(own) => self.turned_absolute(in_cb, &parent, &child_record, own),
+                    Some(own) => self.turned_absolute(in_cb, &parent, &child_record, own, statics),
                     None => in_cb,
                 })?;
                 if site.cb != NONE {
-                    self.note_anchor_box(site, placed, (x, y), false)?;
+                    self.note_anchor_box(site, placed, Some([x, y, parent.width, parent.height]), false)?;
                 }
                 // At the root, the fixed boxes this box (laid out just now) left pending are laid out too.
                 if outer.root && laid_out.flags & ESCAPING != 0 {
@@ -9631,7 +9646,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     ) -> (f64, f64) {
         let place = |size: f64| {
             let laid = BoxRecord { x: 0.0, y: 0.0, width: size, height: size, margins: Edges::default(), ..*pending };
-            let (x, y, ..) = self.turned_child(parent, &self.turned_absolute(laid, parent, pending, own), own);
+            let (x, y, ..) = self.turned_child(parent, &self.turned_absolute(laid, parent, pending, own, None), own);
             (at.0 + x, at.1 + y)
         };
         let (point, other) = (place(0.0), place(1.0));
@@ -9652,8 +9667,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         parent: &BoxRecord,
         pending: &BoxRecord,
         own: frame::Frame,
+        statics: Option<(bool, bool)>,
     ) -> BoxRecord {
         let outer = self.frame;
+        // (An anchored box's insets are those its anchors give it: `anchored_box` tells, in the pass's frame.)
+        let static_axes = statics.map_or_else(
+            || self.static_axes(laid.node, own),
+            |statics| swapped_if(outer.is_vertical() != own.is_vertical(), statics),
+        );
         let (mut x, mut y, width, height) = frame::reframe_rect(
             (laid.x, laid.y, laid.width, laid.height),
             outer,
@@ -9663,7 +9684,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let margins = frame::reframe(laid.margins, outer, own);
         let parent_style = self.own_style(parent.node);
         if parent_style.display.is_block() {
-            let (inline, block) = self.static_axes(laid.node, own);
+            let (inline, block) = static_axes;
             let child_style = self.style(laid.node);
             let place = LinePlace::of(pending);
             if inline && let Some(place) = place {
@@ -9684,7 +9705,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // grid's frame, then turned into the containing block's; Edge 158, WPT css-grid
             // `abspos/grid-abspos-staticpos-justify-self-rtl-003`: `justify-self: start` in a right-to-left grid at its
             // right edge). `laid`'s static offsets are already the grid's logical ones: turning them mirrors them.
-            let (inline, block) = self.static_axes(laid.node, own);
+            let (inline, block) = static_axes;
             let border = frame::logical_edges(parent_style.border, own);
             let padding = frame::reframe(parent.padding, outer, own);
             let (parent_inline, parent_block) = swapped_if(own.is_vertical(), self.physical_size(parent));

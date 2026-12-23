@@ -3808,16 +3808,15 @@ impl View {
         }
         let Some((_, anchored)) = &self.anchored else { return false };
         // The core places an absolute box by its anchors where its containing block lays it out (`flex::pass::anchor`),
-        // in a document without writing modes (`Document::frames_sent`): its record is sent, and the page laid out again
+        // (`core_places`): its record is sent, and the page laid out again
         // when one changed (`Document::sync_anchors`). The view resolves the others (`view_anchored`), found with them.
         let (mut sent, mut taken) = (false, Vec::new());
         // (A fixed box's anchors move with the window's scroll.)
         let scroll = [self.scroll_x as f64, self.scroll_y as f64];
         if self.core_anchors && !self.doc.anchors_current(self.subtrees_version, scroll) {
-            let core = !self.doc.frames_sent();
             let named = anchor_names(&self.page, &self.anchor_nodes);
             let placed: Vec<(usize, bool)> =
-                self.anchor_nodes.iter().map(|&n| (n, core && core_places(&self.page, n, &named))).collect();
+                self.anchor_nodes.iter().map(|&n| (n, core_places(&self.page, n, &named))).collect();
             let fixed: Vec<usize> = placed.iter().filter(|(n, core)| *core && fixed_in_window(&self.page, *n)).map(|p| p.0).collect();
             let before = std::mem::take(&mut self.view_anchored);
             self.view_anchored = anchored.iter().copied().filter(|n| placed.binary_search(&(*n, true)).is_err()).collect();
@@ -8969,12 +8968,10 @@ mod anchor_tests {
         assert_eq!(drawn(view, "r").0, 310.0);
     }
 
-    /// The core places an absolute anchored box (`Document::sync_anchors`: its record sent, the page laid out again),
-    /// the view a fixed one (the window's scroll moves it against its anchor), and all of them in a page whose styles
-    /// have a direction or a writing mode (`Document::frames_sent`: the core leaves them to their styles there). An
-    /// anchor moved by a restyle moves the box the core places.
+    /// The core places the anchored boxes (`Document::sync_anchors`: their records sent, the page laid out again), absolute
+    /// or fixed, in a page whose styles have a direction too. An anchor moved by a restyle moves its box.
     #[test]
-    fn the_core_places_absolute_anchored_boxes_and_the_view_the_others() {
+    fn the_core_places_absolute_and_fixed_anchored_boxes() {
         let lay_out = |rtl: bool| {
             let page = format!(
                 "<!doctype html><html><head><style>body {{ margin: 0 }} {}\
@@ -8997,11 +8994,11 @@ mod anchor_tests {
                 let (laid, _) = view.doc.read_box(named(view, id)).unwrap();
                 (laid.x, laid.y)
             };
-            let boxes = (at(&mut view, "t"), at(&mut view, "f"), view.doc.frames_sent());
+            let boxes = (at(&mut view, "t"), at(&mut view, "f"), view.view_anchored.is_empty());
             (view, boxes)
         };
         let (mut view, boxes) = lay_out(false);
-        assert_eq!(boxes, ((140.0, 50.0), (40.0, 50.0), false));
+        assert_eq!(boxes, ((140.0, 50.0), (40.0, 50.0), true));
         assert_eq!(lay_out(true).1, ((140.0, 50.0), (40.0, 50.0), true));
         // The anchor 20 lower: the box the core places with it, the page laid out as shown once more.
         let b = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("b")).unwrap();
@@ -9013,12 +9010,12 @@ mod anchor_tests {
         assert_eq!((laid.x, laid.y), (140.0, 70.0));
     }
 
-    /// A fixed box centered on its anchor (`anchor-center`, rule properties 6 and 7) is the view's: placed as Chromium 152
+    /// A fixed box centered on its anchor (`anchor-center`, rule properties 6 and 7) is placed as Chromium 152
     /// places it (probed, wptfix/tw/acf.html: an anchor 100 × 30 at 200, 0; boxes 40 × 60 at 230, then 0 `safe`, -15
     /// `unsafe`, 0 by default, moved back inside the viewport; one with `left: 240px; top: 100px` at 240, 100, kept
     /// inside its inset-modified containing block), and placed once: the insets it was given stay its own.
     #[test]
-    fn the_view_centers_a_fixed_box_on_its_anchor() {
+    fn a_fixed_box_is_centered_on_its_anchor() {
         let page = "<!doctype html><html><head><style>body { margin: 0 }\
             #a { position: fixed; left: 200px; top: 0; width: 100px; height: 30px; anchor-name: --a }\
             .f { position: fixed; position-anchor: --a; width: 40px; height: 60px; justify-self: anchor-center }\
@@ -9045,13 +9042,12 @@ mod anchor_tests {
         assert_eq!(placed(view), [(230.0, 0.0), (230.0, -15.0), (230.0, 0.0), (240.0, 100.0)]);
     }
 
-    /// Boxes centered on their anchors (`justify-self: anchor-center`) in right-to-left containing blocks are the view's
-    /// (a pass with writing modes leaves anchors to the host: `Document::frames_sent`), placed as Chromium 152 places
+    /// Boxes centered on their anchors (`justify-self: anchor-center`) in right-to-left containing blocks are placed as Chromium 152 places
     /// them (probed: wptfix/probe/ac1.html and ac3.html): in relative blocks 100 square, an anchor 50 square at `left:
     /// 40px; top: 40px` (90 to 140), a box below it with content 180 wide: `max-width: 60px` at 40, 80 wide at 20, 140
     /// wide at -40, 50 wide between insets 10 and 60 at 50, 30 wide with a left margin of 10 at 70.
     #[test]
-    fn the_view_centers_boxes_in_a_right_to_left_block_on_their_anchors() {
+    fn boxes_in_a_right_to_left_block_are_centered_on_their_anchors() {
         let boxes = ["max-width: 60px", "width: 80px", "width: 140px", "left: 10px; right: 60px; width: 50px", "width: 30px; margin-left: 10px"];
         let mut page = "<!doctype html><html><head><style>body { margin: 0 }\
             .c { position: relative; width: 100px; height: 100px; margin-bottom: 10px; direction: rtl }\
