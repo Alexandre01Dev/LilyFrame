@@ -239,6 +239,9 @@ impl Compilation {
         let below_one = group_opacity.is_some();
         let best_effort = self.options.best_effort;
         let mut style = self.finish(p, c, false, &format!("::{which}"), sink, best_effort);
+        if !super::finish::transformable(&style) {
+            style.transform = UiTransform::default();
+        }
         style.line_height_unit = super::build::line_height_unit(p.line_height_kind);
         let p = &*p;
         let backdrop = self.backdrop(p, not_drawn);
@@ -289,6 +292,9 @@ impl Compilation {
         node.shape = super::finish::shape_of(p, self.options.image_rows.as_ref(), false);
         // Its group opacity and its filter, as an element's (the audit's diagnosis of VsCompiled's edges).
         node.group_opacity = group_opacity;
+        // What it is to depth, as an element's (a card's sides made of its ::before and ::after).
+        node.transform_source = super::build::transform_source_of(p, &node.style).filter(|t| !t.is_flat());
+        node.depth = super::finish::depth_of(p, &node.style, below_one);
         node.filter = super::build::filter_of(p);
         // Its backdrop-filter and background-clip, as an element's (FrogLight's clip_backdrop_blend read them on
         // elements only: a pseudo-element's were dropped).
@@ -1262,6 +1268,7 @@ impl Compilation {
         // Not floated, it is an inline box of the line (its display is not its own to choose).
         if style.float == UiFloat::None {
             style.display = UiDisplay::Inline;
+            style.transform = UiTransform::default();
         }
         let backdrop = self.backdrop(&p, not_drawn);
         self.finish_paint(&mut style, &p, not_drawn, backdrop.is_some());

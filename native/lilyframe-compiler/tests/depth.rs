@@ -44,6 +44,31 @@ fn a_box_says_how_those_it_holds_are_seen() {
 }
 
 #[test]
+fn a_box_broken_into_lines_is_not_transformed() {
+    let css = "@keyframes turn { to { transform: rotate(1turn) } } .t { transform: rotate(30deg); translate: 10px; animation: turn 1s } \
+        #item, #atom { display: inline } #atom { display: inline-block } #flex { display: flex }";
+    let p = page(css, "<p>one <span class=t id=line>two <b>three</b></span> <span class=t id=atom>four</span> <img class=t id=image src=a.png width=9 height=9></p><div id=flex><span class=t id=item>five</span></div>\
+        <table><colgroup class=t id=columns><col class=t id=column></colgroup><tr class=t id=row><td class=t id=cell>six</td></tr></table>");
+    let turned = |name: &str| {
+        let n = node(&p, name);
+        let animated = n.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|a| a[0].fields & lilyframe_compiler::motion::field::TRANSFORM != 0);
+        assert_eq!((animated, n.transform_source.is_some()), (!n.style.transform.is_none(), animated), "{name}");
+        animated
+    };
+    assert_eq!(["line", "columns", "column"].map(turned), [false; 3]);
+    assert_eq!(["atom", "image", "item", "row", "cell"].map(turned), [true; 5]);
+}
+
+#[test]
+fn a_generated_box_is_seen_in_depth_too() {
+    let css = "#a::before { content: \"x\"; display: block; transform: rotateX(20deg); backface-visibility: hidden } #a::after { content: \"y\"; transform: rotateX(20deg) }";
+    let p = page(css, "<div id=a></div>");
+    let (before, after) = (node(&p, "::before"), node(&p, "::after"));
+    assert!(before.depth.as_ref().is_some_and(|d| d.hides_back) && before.transform_source.as_ref().is_some_and(|t| t.factors().is_some()));
+    assert!(after.style.transform.is_none() && after.transform_source.is_none());
+}
+
+#[test]
 fn a_box_drawn_as_one_picture_flattens_what_it_holds() {
     let preserves = |style: &str| depth(&format!("transform-style: preserve-3d; {style}")).is_some_and(|d| d.preserves);
     for kept in ["", "overflow: clip", "opacity: 1", "will-change: transform", "clip: rect(1px, 2px, 3px, 4px)", "position: relative"] {

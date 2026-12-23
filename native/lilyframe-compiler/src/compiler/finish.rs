@@ -853,6 +853,12 @@ pub fn inline_box_only(s: &mut UiStyle) {
     }
 }
 
+/// Whether a transformation applies to its box (CSS Transforms 1 §2.1, a transformable element): not to a box broken into
+/// lines, nor to a table's columns.
+pub(super) fn transformable(s: &UiStyle) -> bool {
+    !matches!(s.display, UiDisplay::Inline | UiDisplay::TableColumn | UiDisplay::TableColumnGroup)
+}
+
 /// `start` and `end` follow the writing mode, `flex-start` and `flex-end` the flex lines: a logical keyword on a
 /// reversed axis is the other flex one (start on row-reverse is flex-end) (CSS Box Alignment 3 §6.1). Left and right
 /// are line-left and line-right on a row's main axis, the inline one: in a right-to-left row, left is the end (and in a

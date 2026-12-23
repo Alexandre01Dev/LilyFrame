@@ -554,6 +554,12 @@ impl Compilation {
         // command where Chromium paints it, at which the host draws the ring (document ABI 43, LF_UI_PAINT_FLAG_OUTLINE).
         let outline = if inside { None } else { outline_of(&c, &style) };
         style.paint_flags = if outline.is_some() { UiPaintFlags::Outline } else { UiPaintFlags::None };
+        if !super::finish::transformable(&style) {
+            style.transform = UiTransform::default();
+            for animation in animations.iter_mut().flatten() {
+                animation.fields &= !crate::motion::field::TRANSFORM;
+            }
+        }
         // A stacking context the core does not see (document ABI 45): beside the outline, under the background's field.
         if !inside && super::finish::stacking_context(&c, &style, group_opacity.is_some()) {
             style.paint_flags = UiPaintFlags(style.paint_flags.0 | UiPaintFlags::StackingContext.0);
@@ -2630,7 +2636,7 @@ fn node_motion(c: &Computed, animations: Option<Vec<crate::motion::Animation>>, 
 }
 
 /// Its transformation's functions, for a transition of it, when it draws one (`s.transform`, as `finish` folds them).
-fn transform_source_of(c: &Computed, s: &UiStyle) -> Option<Box<super::transform::TransformSource>> {
+pub(super) fn transform_source_of(c: &Computed, s: &UiStyle) -> Option<Box<super::transform::TransformSource>> {
     c.motion
         .as_deref()
         .filter(|_| !s.transform.is_none())
@@ -3504,6 +3510,7 @@ impl Compilation {
             (before.visible, before.collapsed) = h.base;
         }
         let tag = self.dom[element].tag.clone();
+        let transformable = self.node_of.get(&element).is_none_or(|node| super::finish::transformable(&self.tree[node].style));
         let mut effect = ScriptEffect::default();
         // The properties the keyframes name, in their order, and the fields each writes.
         let properties = keyframe_properties(keyframes);
@@ -3550,6 +3557,9 @@ impl Compilation {
             if frames.last().is_none_or(|f| f.offset < 1.0) {
                 let last = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[]);
                 frames.push(last);
+            }
+            if !transformable {
+                fields &= !field::TRANSFORM;
             }
             if fields == field::NONE {
                 continue;
