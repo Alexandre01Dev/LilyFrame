@@ -22,6 +22,34 @@ whether it can be quoted. Bad results are kept beside the good ones. The tests (
 
 ## Memory
 
+Against Brave 158.1 and the system's WebKit (macOS 27.0) in a bare window, on real pages and the real network, 2026-12-23,
+00:57 to 01:24, on mains. For each page and each round the browser starts with a new profile on that one page; 15 seconds
+later, every process of it is measured (`footprint`: what macOS counts against a process) and added up, then it is closed.
+Three rounds, the three browsers in turn, windows of 1280 x 800. Ours is the build of `3522f9e3`; its total includes the
+page process kept ready for the next tab (22 to 31 MB, given back after 20 seconds without input). MB, median of the three
+[each round]:
+
+| Page | Ours | Brave | WebKit |
+|---|---|---|---|
+| example.com | 107 [108, 106, 107] | 180 [180, 182, 179] | **71** [70, 71, 76] |
+| en.wikipedia.org/wiki/Frog | 209 [180, 209, 232] | 275 [275, 278, 272] | **142** [141, 142, 153] |
+| react.dev | 196 [196, 156, 196] | 284 [284, 283, 287] | **117** [115, 117, 119] |
+| github.com/facebook/react | 175 [171, 209, 175] | 362 [362, 360, 367] | **174** [172, 174, 176] |
+| news.ycombinator.com | 112 [112, 112, 140] | 155 [179, 155, 154] | **76** [76, 76, 76] |
+| developer.mozilla.org | 133 [156, 132, 133] | 218 [219, 218, 217] | **103** [102, 103, 104] |
+| speedtest.net, at rest | **257** [257, 256, 257] | 324 [324, 315, 325] | 307 [307, 307, 311] |
+| youtube.com, home | **250** [213, 259, 250] | 351 [341, 351, 378] | 310 [291, 314, 310] |
+
+Quote: **yes**, with the date and what each column is. We use 21 to 52 % less than Brave on the eight pages. Against
+WebKit we use less on the two heavy ones, as much on GitHub's, and 29 to 80 MB more on the five light ones. WebKit's column
+is a window with a web view and nothing around it: no address bar, no tabs, no settings; it is not Safari.
+
+What ours is made of, on example.com: the program that drives the browser 25, its window 27, the page 33, the page
+process kept ready 22. The aims set for the project are half reached: a light page is 7 MB over 100 as long as the spare
+page process is there, and speedtest.net is at 257 at rest, its peak not measured again on this build.
+
+The figures below are older ones.
+
 The sum of `footprint` (what macOS counts against a process) over all the processes of the browser, 21 s after it
 started on one tab. Our total includes the page process kept ready for the next tab (27 to 36 MB). One run each,
 2026-12-22, 17:53 to 17:56.
@@ -56,9 +84,8 @@ V8's own memory on a YouTube film's page after three scrolls of the wheel, two r
 The page's own objects are what fills the heap, in both: nothing was left to win in V8's settings. Quote: **no** (two
 runs).
 
-The aims set for the project are not reached: 100 MB for light pages, 200 MB at the peak of a speed test.
-
-Against other browsers, on the same machine but on other days and with other builds of ours:
+Against other browsers, on the same machine but on other days and with other builds of ours, before the table of
+2026-12-23 above, which replaces it:
 
 | Page (MB) | Chromium 152 | WebKit, a bare window |
 |---|---|---|
@@ -70,13 +97,63 @@ Against other browsers, on the same machine but on other days and with other bui
 | speedtest.net, at rest | 453 | 426 |
 | youtube.com, home | not measured | 510 |
 
-Quote: **with its date**. WebKit's column is a window with a web view and nothing around it, so it is not Safari. We use
-less than Chromium on every page measured. We use more than bare WebKit on example.com, Wikipedia, react.dev and Hacker
-News.
+Quote: **no**, the newer table instead.
 
 ## The first picture of a page
 
-Against Brave, on real pages and the real network, 2026-12-22, 20:19 to 20:29. Both browsers start with a new profile
+Against Brave 158 and the system's WebKit (macOS 27.0) in a bare window, on real pages and the real network, 2026-12-23,
+00:43 to 00:56, on mains. Each starts with a new profile and opens seven pages one after the other in one tab (first
+visit), then all of them again (second visit); each page is left 5 seconds; three rounds, the three in turn, windows of
+1280 x 800. Ours is the build of `3522f9e3`. Milliseconds from the address being asked, median of the three [least to
+greatest]:
+
+| Page | Ours, HTML come | Ours, first picture | Brave, HTML come | Brave, first paint | WebKit, HTML come | WebKit, first paint |
+|---|---|---|---|---|---|---|
+| **First visit** | | | | | | |
+| en.wikipedia.org/wiki/Frog | 272 | **419** [363 to 455] | 527 | 820 [759 to 880] | 231 | 571 [464 to 625] |
+| react.dev | 110 | **312** [266 to 316] | 181 | 402 [357 to 448] | 183 | 379 [269 to 382] |
+| github.com/facebook/react | 865 | 1072 [1069 to 1082] | 438 | **963** [723 to 1203] | 788 | 1048 [853 to 1557] |
+| www.lemonde.fr | 230 | 429 [402 to 439] | 187 | **370** [360 to 379] | 179 | 410 [391 to 508] |
+| www.apple.com | 170 | 356 [354 to 386] | 197 | 516 [385 to 647] | 166 | **262** [205 to 327] |
+| developer.mozilla.org | 171 | 342 [332 to 357] | 216 | 421 [399 to 443] | 151 | **267** [224 to 287] |
+| news.ycombinator.com | 586 | 784 [751 to 822] | 584 | 813 [803 to 823] | 522 | **732** [702 to 1067] |
+| **Second visit** | | | | | | |
+| en.wikipedia.org/wiki/Frog | 62 | **83** [71 to 208] | 54 | 285 [183 to 387] | 48 | 216 [211 to 224] |
+| react.dev | 45 | 161 [138 to 190] | 46 | **150** [140 to 159] | 63 | 171 [154 to 191] |
+| github.com/facebook/react | 75 | **109** [96 to 129] | 77 | 290 [280 to 299] | 83 | 179 [176 to 210] |
+| www.lemonde.fr | 64 | **148** [85 to 275] | 69 | 318 [219 to 416] | 61 | 200 [199 to 202] |
+| www.apple.com | 10 | **79** [66 to 92] | 17 | 153 [115 to 191] | 29 | 101 [82 to 167] |
+| developer.mozilla.org | 7 | **32** [28 to 41] | 9 | 122 [119 to 126] | 14 | 47 [46 to 59] |
+| news.ycombinator.com | 174 | 201 [181 to 242] | 175 | 260 [251 to 270] | 174 | **191** [182 to 219] |
+
+The network is most of a first visit and differs from one visit to the next. The part each is answerable for, from the
+HTML's arrival to the first picture (difference of the two medians above, first visit):
+
+| Page (ms) | Ours | Brave | WebKit |
+|---|---|---|---|
+| en.wikipedia.org/wiki/Frog | **147** | 293 | 340 |
+| react.dev | 202 | 221 | **196** |
+| github.com/facebook/react | **207** | 525 | 260 |
+| www.lemonde.fr | 199 | **183** | 231 |
+| www.apple.com | 186 | 319 | **96** |
+| developer.mozilla.org | 171 | 205 | **116** |
+| news.ycombinator.com | **198** | 229 | 210 |
+
+How to read it:
+
+- Ours ends at the frame given to the window; the two others end at the page's own `first-contentful-paint`. None counts
+  the time the screen takes. Brave has its ad blocker, as it is installed. WebKit's window has nothing around it: it is
+  not Safari, and does less than the two browsers.
+- On a second visit ours first shows the picture kept from the last one, when the HTML and its files are the same. The
+  page that answers the user takes its place at 409 (Wikipedia), 161 (react.dev), 206 (GitHub), 275 (Le Monde), 129
+  (Apple), 99 (MDN) and 223 (Hacker News): later than WebKit's first paint on the seven pages but react.dev, later than
+  Brave's on Wikipedia and react.dev.
+- Three rounds are few: a difference under 50 ms says nothing.
+
+Quote: **with its date**. On a first visit we are ahead of Brave on five pages of seven, and of WebKit on two; the evening
+before, with the build of `5a06d1ec`, Brave was ahead on five.
+
+The evening before, against Brave only, 2026-12-22, 20:19 to 20:29. Both browsers start with a new profile
 and open the pages one after the other in one tab (first visit), then all of them again (second visit); three rounds,
 the two browsers in turn, windows of 1280 x 800. Ours is the build of `5a06d1ec`. Milliseconds, median of the three
 [least to greatest]:
@@ -222,6 +299,24 @@ News, within what one round differs from the next. Laying a page out did not cha
 their top and 2,400 px lower, differ from those of the build before no more than two drawings of one build do (0.35 % of
 the points at most, the scroll bar fading). Quote: **yes**.
 
+Did the layout work of the same night (frames in columns, fixed boxes, baselines: `37842a76`) slow these pages down? No.
+The same nine saved pages, the build before it and the build with it in turn, five rounds, on mains, the median in
+milliseconds. The machine had other work (a load of about 4.5), so the two columns compare with each other only:
+
+| Page | First opening | Second opening | Laying it out again |
+|---|---|---|---|
+| fr.wikipedia.org/wiki/France | 491, 502 | 411, 412 | 317.5, 314.3 |
+| en.wikipedia.org/wiki/Frog | 246, 225 | 157, 159 | 110.5, 109.5 |
+| www.lemonde.fr | 110, 104 | 79.9, 79.2 | 32.1, 32.3 |
+| github.com/facebook/react | 84, 80 | 70.6, 70.1 | 25.0, 25.3 |
+| youtube.com, no film listed | 66, 63 | 61.9, 63.0 | 1.4, 1.3 |
+| react.dev | 56, 58 | 35.4, 35.5 | 22.4, 22.1 |
+| www.apple.com | 48, 49 | 47.2, 46.4 | 9.0, 8.9 |
+| developer.mozilla.org, CSS | 35, 34 | 24.1, 24.0 | 18.8, 18.9 |
+| news.ycombinator.com | 10.8, 10.5 | 9.1, 9.1 | 9.5, 9.5 |
+
+The instructions of the second opening differ by less than 1 %. Quote: **no** (it only shows that nothing was lost).
+
 **Corrected on 2026-12-22.** An earlier version of this table gave far smaller times for react.dev, GitHub, Apple, MDN,
 Le Monde and Hacker News (22 ms for react.dev, 22 ms for GitHub). Those saved pages had been opened without their style
 sheets: `/x.css` was looked for at the root of the folder of the whole recording, not of the site it came from. The
@@ -350,6 +445,26 @@ A page nothing moves in, in five tabs open at once (Wikipedia, react.dev, GitHub
 process in per cent of one core over 20 s, 2026-12-22: three of the five took 12.8 to 13.1 % each in the build of
 `5a06d1ec` with rounds 8 to 11, and take 0.0 to 0.1 % in `644d9c49`; the window's process 0.1 to 0.3 %. A page out of
 sight now sleeps until something of it is due. Quote: **with its date** (one run of each build).
+
+A YouTube film's page left alone after three scrolls of the wheel. V8 leaves garbage behind when the page stops, and it was
+collected in one stop, again and again. It is now collected in small steps, and only when there is enough of it
+(`81c01870`, `0b6fcfec`, 2026-12-23). Three runs of each build in turn, on mains, the median:
+
+| | Before | After |
+|---|---|---|
+| Longest stop of the page | 298 ms | **23 ms** |
+| Stops over 8 ms in 30 s | 11 | **2** |
+| All the stops together in 30 s | 3.0 s | **0.05 s** |
+| The page's process over 20 s of rest | 8.3 s of a core (about 40 %) | **2.7 s** (about 13 %) |
+| Memory 10 s after the last scroll | 505 MB | 505 MB |
+| Memory 30 s after | 525 MB | **500 MB** |
+
+Two limits. A page whose `requestAnimationFrame` never stops is never at rest, and gets none of this. A page with a CSS
+animation without end is collected about every 45 s, in a stop whose length has not been measured. Quote: **yes** for the
+stops and the processor, **no** for the memory (5 % of one page).
+
+A tab behind another gives back its whole surface (`83a30c5d`, 2026-12-22): 15 MB, then 0, for react.dev. Quote: **with
+its date** (one page).
 
 ## Scripts, WebGL, films, network
 
