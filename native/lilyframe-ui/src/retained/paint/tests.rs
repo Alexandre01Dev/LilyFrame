@@ -19470,6 +19470,167 @@ fn columns_in_a_vertical_writing_mode_break_between_lines() {
     assert_eq!(lines, Some(([-40.0, 60.0, 100.0, 50.0], vec![LineShift { from: 3, dx: -60.0, dy: -60.0 }])));
 }
 
+/// The painter sets a vertical block's lines in the columns the layout broke them into: each line through its matrix
+/// (`Turn`), from where the frame of its lines starts along them, the later ones moved to their columns. Six lines 20
+/// wide in a `vertical-rl` container 40 wide and 300 high, three columns 92 high, 12 apart, filled in turn: two a
+/// column, from the top, at 0, 104 and 208; in a right-to-left direction from the bottom, the first two ending at 300,
+/// the next at 196 and 92 (before, they were set from the top of the first column: ending at 92, 196 and 300). Each
+/// column's first line is on the right, its second 20 left of it.
+#[test]
+fn a_vertical_block_s_lines_are_painted_in_their_columns() {
+    use crate::flex::{Direction, Multicol, WritingMode, multicol_flags};
+    let lay_out = |rtl: bool| {
+        let (mut page, font) = document();
+        let mut text = String::new();
+        let framed = |mut style: Style| {
+            style.layout.writing_mode = WritingMode::VerticalRl;
+            if rtl {
+                style.layout.text_direction = Direction::Rtl;
+            }
+            style
+        };
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = framed(static_block(40.0, 300.0));
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let (block, leaf) = column_paragraph(font, &mut text, 6);
+        let mut block = framed(block);
+        block.layout.width = Length::Auto;
+        let ids = apply(
+            &mut page,
+            &[insert(None, root), insert(Some(0), container), insert(Some(1), block), insert(Some(2), framed(leaf))],
+            &text,
+        );
+        // Each line on the page: its start and end along the column, its right edge (`[0, 1, -1, 0, e, f]`).
+        let mut matrix = [0.0; 6];
+        let mut lines = Vec::new();
+        for command in &page.display_list().commands {
+            match *command {
+                PaintCommand::PushTransform { matrix: pushed, .. } => matrix = pushed,
+                PaintCommand::Text { node, line, .. } if node == ids[3] => {
+                    assert_eq!(matrix[..4], [0.0, 1.0, -1.0, 0.0], "{matrix:?}");
+                    lines.push((line.x + matrix[5], line.x + line.width + matrix[5], matrix[4] - line.y));
+                }
+                _ => {}
+            }
+        }
+        lines
+    };
+    for rtl in [false, true] {
+        let lines = lay_out(rtl);
+        assert_eq!(lines.len(), 6, "rtl {rtl}: {lines:?}");
+        let along: Vec<f64> = lines.iter().map(|&(start, end, _)| if rtl { end } else { start }).collect();
+        let wanted = if rtl { [300.0, 300.0, 196.0, 196.0, 92.0, 92.0] } else { [0.0, 0.0, 104.0, 104.0, 208.0, 208.0] };
+        assert_eq!(along, wanted, "rtl {rtl}: {lines:?}");
+        let right = lines[0].2;
+        let across: Vec<f64> = lines.iter().map(|line| line.2 - right).collect();
+        assert_eq!(across, [0.0, -20.0, 0.0, -20.0, 0.0, -20.0], "rtl {rtl}: {lines:?}");
+    }
+}
+
+/// A vertical container's column rules run across the page, between columns that follow one another down it (up in a
+/// right-to-left direction), as long as the columns' block size: a `vertical-rl` container 60 wide and 300 high,
+/// three columns 92 high, 12 apart, filled in turn by six blocks 30 wide, two a column, has rules 2 high centred at
+/// 98 and 202, from its left edge to its right (at 202 then 98 in a right-to-left one; `vertical-lr` the same).
+#[test]
+fn column_rules_in_a_vertical_writing_mode_run_across_the_page() {
+    use crate::flex::{Direction, Multicol, WritingMode, column_rule, multicol_flags};
+    for (mode, rtl, middles) in [
+        (WritingMode::VerticalRl, false, [98.0, 202.0]),
+        (WritingMode::VerticalRl, true, [202.0, 98.0]),
+        (WritingMode::VerticalLr, false, [98.0, 202.0]),
+    ] {
+        let (mut page, _) = document();
+        let framed = |mut style: Style| {
+            style.layout.writing_mode = mode;
+            if rtl {
+                style.layout.text_direction = Direction::Rtl;
+            }
+            style
+        };
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = framed(static_block(60.0, 300.0));
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol {
+            count: 3,
+            flags: multicol_flags::FILL_AUTO,
+            rule_width: 2.0,
+            rule_rgba: 0xff00_00ff,
+            rule_style: column_rule::SOLID,
+            ..Multicol::default()
+        });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        for _ in 0..6 {
+            let mut block = framed(static_block(30.0, 0.0));
+            block.layout.height = Length::Auto;
+            operations.push(insert(Some(1), block));
+        }
+        let ids = apply(&mut page, &operations, "");
+        let rules: Vec<(f64, f64, f64, f64)> = page
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::ColumnRule { node, rect, .. } if node == ids[1] => Some((rect.x, rect.y, rect.width, rect.height)),
+                _ => None,
+            })
+            .collect();
+        let wanted: Vec<_> = middles.iter().map(|&middle| (0.0, middle - 1.0, 60.0, 2.0)).collect();
+        assert_eq!(rules, wanted, "{mode:?}, rtl {rtl}");
+    }
+}
+
+/// A box the columns of a vertical writing mode split is cut at its left and right edges, those its block direction
+/// crosses (`box-decoration-break: slice`): in `vertical-rl`, its block-start border on the right of its first
+/// fragment, its block-end one on the left of its last, the top and bottom ones in both. The blocks of the vertical
+/// split test, the second with a border of 5 (its border box 60 wide still): its fragments 40 wide on the left of
+/// the first column and 20 on the right of the second; in `vertical-lr` mirrored, the sides too.
+#[test]
+fn a_box_split_by_vertical_columns_is_cut_at_its_left_and_right_edges() {
+    use crate::flex::{Multicol, WritingMode, multicol_flags};
+    for (mode, wanted) in [
+        (WritingMode::VerticalRl, [((0.0, 0.0, 40.0, 50.0), (0.0, 5.0)), ((80.0, 60.0, 20.0, 50.0), (5.0, 0.0))]),
+        (WritingMode::VerticalLr, [((60.0, 0.0, 40.0, 50.0), (5.0, 0.0)), ((0.0, 60.0, 20.0, 50.0), (0.0, 5.0))]),
+    ] {
+        let (mut page, _) = document();
+        let framed = |mut style: Style| {
+            style.layout.writing_mode = mode;
+            style
+        };
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = framed(static_block(100.0, 110.0));
+        container.layout.column_gap = Length::Points(10.0);
+        container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let block = |size: f64| {
+            let mut block = framed(static_block(size, 0.0));
+            block.layout.height = Length::Auto;
+            block
+        };
+        let mut decorated = block(50.0);
+        decorated.layout.border = Edges { left: 5.0, top: 5.0, right: 5.0, bottom: 5.0 };
+        (decorated.rgba, decorated.border_rgba) = (0xcccc_ccff, INK);
+        let operations =
+            [insert(None, root), insert(Some(0), container), insert(Some(1), block(60.0)), insert(Some(1), decorated), insert(Some(1), block(30.0))];
+        let ids = apply(&mut page, &operations, "");
+        let borders: Vec<_> = page
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Border { node, rect, widths, .. } if node == ids[3] => {
+                    assert_eq!((widths.top, widths.bottom), (5.0, 5.0), "{mode:?}");
+                    Some(((rect.x, rect.y, rect.width, rect.height), (widths.left, widths.right)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(borders, wanted, "{mode:?}");
+    }
+}
+
 /// A flex line pushed on to the next column is at its top from its highest item, not from its first one, which its
 /// alignment may put lower (Chromium 152; WPT css-break `flexbox/multi-line-row-flex-fragmentation-030`): in two
 /// columns 50 wide and 100 high, a wrapping row container 50 wide whose first line is an item 50 × 60 and whose second,
