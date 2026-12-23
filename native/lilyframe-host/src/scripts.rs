@@ -2209,8 +2209,10 @@ impl Scripts {
             schemes.push_str(r#","network":true"#);
             scripts.data.borrow_mut().browser = Some(socket);
         }
+        // (Its time goes on while a script runs, from the first one; a capture's virtual clock does not.)
+        let clock = if view.script_clock().is_none() { ",\"liveClock\":true" } else { "" };
         let load = format!(
-            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},{}],\"colorScheme\":\"{}\",\"language\":{}{window}{schemes}{},\"document\":{}}}",
+            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},{}],\"colorScheme\":\"{}\",\"language\":{}{clock}{window}{schemes}{},\"document\":{}}}",
             json::quote(&href),
             json::quote(name),
             viewport.0,

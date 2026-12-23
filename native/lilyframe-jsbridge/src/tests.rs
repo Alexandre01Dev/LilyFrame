@@ -4478,6 +4478,32 @@ fn a_frames_clock_goes_on_from_its_first_script() {
     assert_eq!(w.eval("got[0] >= 55 && got[0] < 2000"), "true", "{}", w.eval("String(got)"));
 }
 
+/// The same in a page from its first script on, and in an iframe it makes there, when its host says its clock is live
+/// (`liveClock`): no screen's step is said before its first pump. A timer set at the end of a long script counts from
+/// there: `setTimeout(f, 400)` in `load`, after 2.8 s of scripts, came 16 ms later (Chromium 152: 402). Unsaid (a capture),
+/// the host's clock alone.
+#[test]
+fn a_pages_clock_goes_on_from_its_first_script_when_its_host_says_so() {
+    for live in [true, false] {
+        let w = World::granted("");
+        let page = r##"{"href":"http://site.test/index.html","frameScripts":true,LIVE"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[{"i":3,"t":"script","a":{},"r":"SCRIPT"}]}]}]}}"##;
+        let script = "globalThis.got = []; globalThis.busy = (ms) => { const a = performance.now(), d = Date.now(); while (Date.now() - d < ms); return performance.now() - a; }; \
+            got.push(busy(60)); setTimeout(() => got.push('timer'), 50); \
+            const f = document.createElement('iframe'); f.srcdoc = '<script>parent.got.push(parent.busy.call(null, 1) * 0 + (() => { const a = performance.now(), d = Date.now(); while (Date.now() - d < 60); return performance.now() - a; })())</' + 'script>'; document.body.append(f);";
+        w.call("__lily_load", &page.replace("LIVE", if live { "\"liveClock\":true," } else { "" }).replace("SCRIPT", script));
+        w.call("__lily_run", "");
+        // (The host's clock at its first pump: what the scripts took.)
+        w.call("__lily_pump", "62");
+        assert_eq!(w.eval("got.includes('timer')"), (!live).to_string(), "live {live}: {}", w.eval("String(got)"));
+        for i in 0..40 {
+            w.call("__lily_pump", &format!("{}", 200 + i * 10));
+        }
+        let clocks = w.eval("got.filter((t) => t !== 'timer').map((t) => t >= 55 && t < 2000 ? 'goes on' : t < 1 ? 'stands' : t).join()");
+        assert_eq!(clocks, if live { "goes on,goes on" } else { "stands,stands" }, "live {live}: {}", w.eval("String(got)"));
+        assert_eq!(w.eval("got.includes('timer')"), "true");
+    }
+}
+
 /// C2-ter's probe (the audit of 2026-11-25: under quickjs-ng a worker run while the page called it reached the page's
 /// global through Error.prepareStackTrace and CallSite.getFunction(), then spoke to the host as the page): a worker
 /// looks at its own stack as its script starts, in its message handler, in a timer, and in a loop the page ends with

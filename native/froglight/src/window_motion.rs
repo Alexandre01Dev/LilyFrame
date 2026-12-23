@@ -698,6 +698,14 @@ pub mod mac {
         msg![(); window, "orderOut:", std::ptr::null_mut::<c_void>() => Id];
     }
 
+    /// Ordered out for good, off the screen when this returns whatever this thread does next: it runs that animation, and
+    /// a window whose page took 600 ms over its last events left the screen after 929, once they were over.
+    pub fn order_out_at_once(window: Id) {
+        msg![(); window, "setAnimationBehavior:", 2isize => isize]; // NSWindowAnimationBehaviorNone
+        order_out(window);
+        flush();
+    }
+
     pub fn window_number(window: Id) -> isize {
         msg![isize; window, "windowNumber"]
     }

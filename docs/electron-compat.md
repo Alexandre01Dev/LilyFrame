@@ -879,6 +879,10 @@ main process is the page's network, as Chromium's network service is a renderer'
   and a window or a view that is closed, between `close` and `closed`; `destroy()` runs none, as in Electron.
   - Their scripts have 500 ms together, the page's iframes included; a handler still running then is stopped. A process
     that has not come through them after a second is ended without. The next page is being loaded meanwhile.
+  - A window that closes leaves the screen first, and a view whose page has its own process leaves its window: only
+    that process goes on, seen by nobody. A view's page that its window draws itself (`UNBOUND_ELECTRON_VIEWS=inprocess`,
+    or no process of its own to be had) has them on that window's thread: a handler that works for long holds the whole
+    window for as long, 500 ms at most.
   - Nothing of the page runs after them but the promises they settle: no timer, no frame, no message.
   - A page that listens to none of them is ended at once: its bridge tells the main process of the first listener
     (`last-events`), and nothing is asked of a page that has none.
@@ -903,7 +907,11 @@ main process is the page's network, as Chromium's network service is a renderer'
   fetches and cookies are asked as that frame's: its own address is their initiator, and it gets its own origin's
   cookies. It stays that frame when its page is compiled again, and in the sandbox it was in: until 2026-12-23 the page
   compiled again asked as the window's own page, its cookies included (`test/frame-again.test.cjs`, and in the host
-  `a_page_compiled_again_keeps_its_origin_and_its_iframes_messages`).
+  `a_page_compiled_again_keeps_its_origin_and_its_iframes_messages`). `View::replace_page` names each field of the view it
+  replaces, so that one added later does not compile until it is said whether it goes on; what else it had left out: the
+  cap on MathML's glyphs a page shares with its iframes, the user's grant for their Froglet logic, the films pressed to
+  play, where an iframe is in the pages around it until its next turn, and the iframes gone in the same call of a script,
+  whose worlds V8 ended the process for (`a_page_compiled_again_keeps_its_grants_its_caps_and_its_place`).
   The jar stays one per profile, scoped by host and path (RFC 6265, as Chromium), never by port. A subframe
   has no preload, as in Electron without `nodeIntegrationInSubFrames`, and `executeJavaScript` in it is refused.
   The page navigating, or the iframe going, detaches it.
@@ -1394,6 +1402,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
   `returnValue`) is not obeyed: no question can be shown yet, and a page obeyed without one would hold its window.
   `will-prevent-unload` is not emitted. An iframe taken out of a page that stays, or sent elsewhere in it, has no
   last events, and one in a world of its own does not hear `visibilitychange` when its window is hidden.
+- **`console-message` is not emitted for a page**: what it writes on its console stays in its window's process.
 - **No back and forward list.** `navigationHistory` has Electron's methods over one entry, the page loaded now
   (Chromium's initial entry before any): `canGoBack` and `canGoForward` are false, `goBack`, `goForward`, `goToIndex`
   and `goToOffset` do nothing, `removeEntryAtIndex` never removes the active entry (as Chromium's), and `restore` loads

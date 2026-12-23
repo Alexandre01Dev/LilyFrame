@@ -1563,7 +1563,7 @@ class BrowserWindow extends EventEmitter {
           const wc = child.webContents;
           const host = wc && wc._view === child && wc._win && wc._win._pageHost && !wc._win._destroyed ? wc._win : null;
           if (host) {
-            if (host._hostWindow !== this && host._site) this._hostView(host, host._site);
+            if (host._hostWindow !== this && host._site && !host._closing) this._hostView(host, host._site);
             if (host._hostWindow === this) {
               views.push({ id: host.id, ...box, ...looks(child), clip: inner, visible: shown, background: child._background || null });
               if (shown && !wc.getBackgroundThrottling()) awake = true;
@@ -1986,7 +1986,8 @@ class BrowserWindow extends EventEmitter {
       case 'show':
       case 'hide':
         this._visible = msg.ev === 'show';
-        this.emit(msg.ev);
+        // (One that closes is hidden before its `closed`: Electron says nothing of it.)
+        if (!this._closing) this.emit(msg.ev);
         break;
       case 'menu':
         lazy.menu.dispatchClick(String(msg.id), this);
@@ -2288,8 +2289,10 @@ class BrowserWindow extends EventEmitter {
     const timer = setTimeout(gone, LAST_EVENTS);
     link.once('left', gone);
     link.once('close', gone);
-    this._askToGo();
-    link.sendJson(TO_WINDOW.COMMAND, { op: 'leave' });
+    // (Out of sight first, whatever time they take: the window by its FrogLight, a view's page that runs in its own by the
+    // window that shows it.)
+    if (this._remote && this._hostWindow) this._hostWindow._unhost(this);
+    link.sendJson(TO_WINDOW.COMMAND, { op: 'leave', close: true });
   }
   destroy() {
     if (this._destroyed) return;

@@ -1054,6 +1054,9 @@ impl ViewPages {
                         as_page(page.linked, id, || page.session.asked_to_go(&mut page.view, own));
                     }
                     "leave" => as_page(page.linked, id, || {
+                        if cmd.as_ref().and_then(|c| c.get("close")).and_then(Json::boolean) == Some(true) {
+                            page.session.asked_to_go(&mut page.view, true);
+                        }
                         page.session.page_left(&mut page.view, Instant::now() + crate::electron::LAST_EVENTS);
                         crate::electron::send_event("{\"ev\":\"left\"}");
                     }),

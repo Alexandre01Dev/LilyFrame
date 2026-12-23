@@ -1994,7 +1994,15 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                         }
                     }
                     "leave" => {
+                        let closes = cmd.get("close").and_then(lilyframe_host::json::Json::boolean) == Some(true);
+                        if closes {
+                            // SAFETY: this thread's window; 0 is SW_HIDE.
+                            unsafe { win::ShowWindow(hwnd, 0) };
+                        }
                         if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                            if closes {
+                                s.asked_to_go(w, &mut view, true);
+                            }
                             s.page_left(w, &mut view, Instant::now() + lilyframe_host::electron::LAST_EVENTS);
                         }
                         lilyframe_host::electron::send_event("{\"ev\":\"left\"}");
