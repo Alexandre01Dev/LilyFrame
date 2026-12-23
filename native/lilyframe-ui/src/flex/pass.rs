@@ -219,7 +219,8 @@ pub(crate) const STATIC_END: u8 = 128;
 /// Without [`STATIC_X`] (the bit [`STATIC_END`] takes with it: `column_x`): a [`PENDING`] record of a block-level box
 /// that the columns placed in the column its static position is in (`multicol::place_pieces`): its `x` is how far
 /// right of its parent's border-box left (the union of its fragments) that column puts it, which its static inline
-/// position adds, and its `width` its parent's border-box width in a column, its static frame's.
+/// position adds, and its `width` its parent's border-box width in a column, its static frame's. A grid's child: the same
+/// of the area its lines name, down too (`keep_fixed_areas`).
 pub(crate) const COLUMN_X: u8 = 128;
 
 /// Whether a record's flags hold [`COLUMN_X`] (not [`STATIC_END`], the same bit with [`STATIC_X`]).
@@ -9722,16 +9723,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // A row's pending boxes are those of its anonymous cells (CSS 2.1 §17.2.1), left where they stand in
                 // their cell.
                 let in_row = parent_style.display == Display::TableRow;
+                let in_area = parent_style.display == Display::Grid && column_x(child_record.flags);
                 let frame = StaticFrame {
                     x: x + border.left + padding.left - cb.left
                         + if in_row || column_x(child_record.flags) { child_record.x } else { 0.0 },
-                    y: y + border.top + padding.top - cb.top,
+                    y: y + border.top + padding.top - cb.top + if in_area { child_record.y } else { 0.0 },
                     width: (if column_x(child_record.flags) { child_record.width } else { parent.width }
                         - border.horizontal()
                         - gutter_width)
                         .max(0.0)
                         - padding.horizontal(),
-                    height: (parent.height - border.vertical() - gutter_height).max(0.0)
+                    height: (if in_area { child_record.height } else { parent.height } - border.vertical() - gutter_height)
+                        .max(0.0)
                         - padding.vertical(),
                     block_y: (parent_style.display.is_block() || in_row)
                         .then_some(y + child_record.y - cb.top),

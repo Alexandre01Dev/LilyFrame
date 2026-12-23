@@ -7037,3 +7037,35 @@ fn a_grid_across_its_container_is_not_measured_at_its_room() {
     let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
     assert_eq!((bounds(&layout, fitted).width, bounds(&layout, grid).width), (50.0, 0.0));
 }
+
+/// A fixed child of a grid that contains absolute boxes starts in the area its lines name, the padding box where they name
+/// none (WPT css-grid `abspos/grid-fixedpos-static-position-not-containing-block`); of any other grid, at its content box.
+#[test]
+fn a_fixed_child_starts_in_its_area_of_a_positioned_grid() {
+    let place = |position: Position, line: GridLine, align: Align| {
+        let mut tree = FlexTree::new(Style { display: Display::Block, width: p(500.0), height: p(500.0), ..Style::default() });
+        let around = |size: f64| EdgeLengths { left: p(size), right: p(size), top: p(size), bottom: p(size) };
+        let grid = Style {
+            display: Display::Grid,
+            position,
+            margin: around(40.0),
+            border: Edges { left: 10.0, right: 10.0, top: 10.0, bottom: 10.0 },
+            padding: around(20.0),
+            align_items: align,
+            ..Style::default()
+        };
+        let grid = tree.add(NodeId::ROOT, grid).unwrap();
+        tree.set_grid_text(grid, "50px 50px\050px 50px").unwrap();
+        let mut fixed = Style { display: Display::Block, position: Position::Fixed, width: p(10.0), height: p(10.0), ..Style::default() };
+        (fixed.grid.column_start, fixed.grid.row_start) = (line, line);
+        let fixed = tree.add(grid, fixed).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        // (From the grid's border box.)
+        (bounds(&layout, fixed).x, bounds(&layout, fixed).y)
+    };
+    let second = GridLine::Line { number: 2, named: false };
+    assert_eq!(place(Position::Relative, second, Align::Stretch), (80.0, 80.0));
+    assert_eq!(place(Position::Relative, second, Align::FlexEnd), (80.0, 140.0));
+    assert_eq!(place(Position::Relative, GridLine::Auto, Align::Stretch), (10.0, 10.0));
+    assert_eq!(place(Position::Static, second, Align::Stretch), (30.0, 30.0));
+}

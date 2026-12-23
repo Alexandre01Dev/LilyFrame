@@ -986,6 +986,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (gutter_width, gutter_height),
             contains,
         )?;
+        if contains {
+            let grid = GridBlock {
+                frame,
+                padding,
+                padding_box: [
+                    (used_width - style.border.horizontal() - gutter_width).max(0.0),
+                    (used_height - style.border.vertical() - gutter_height).max(0.0),
+                ],
+            };
+            self.keep_fixed_areas(&grid, (child_base, child_count, result_base), (used_width, used_height));
+        }
         self.finish(depth, child_base, child_count, result_base)?;
         // Absolute descendants whose containing block it is take the areas their lines name: the frame lives until
         // they are laid out.
@@ -4042,6 +4053,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.note_anchor_box(site, placed, (0.0, 0.0), true)?;
         }
         Ok(())
+    }
+
+    /// The fixed children a grid that contains absolute boxes leaves to the root: their static position is in the area
+    /// their lines name, as an absolute one's (Chromium 152, WPT css-grid
+    /// `abspos/grid-fixedpos-static-position-not-containing-block`: in the second row and column, not at the content
+    /// box's start; an `auto` line is the padding edge). Said in the pending record as a column's place is
+    /// ([`COLUMN_X`](super::COLUMN_X)), here in both axes.
+    fn keep_fixed_areas(&mut self, grid: &GridBlock<'s>, (child_base, child_count, result_base): (usize, usize, usize), (width, height): (f64, f64)) {
+        for index in 0..child_count {
+            let pending = self.ws.results[result_base + index];
+            if pending == NONE || self.ws.records[pending as usize].flags & super::PENDING == 0 {
+                continue;
+            }
+            let [(x, across), (y, down)] = self.absolute_area(grid, self.ws.children[child_base + index]);
+            let record = &mut self.ws.records[pending as usize];
+            (record.x, record.y) = (x - grid.padding.left, y - grid.padding.top);
+            (record.width, record.height) =
+                (width - grid.padding_box[0] + grid.padding.horizontal() + across, height - grid.padding_box[1] + grid.padding.vertical() + down);
+            record.flags |= super::COLUMN_X;
+        }
     }
 
     /// The area an absolute box whose containing block is the grid `grid` takes (CSS Grid 1 §9.1), whether a child of
