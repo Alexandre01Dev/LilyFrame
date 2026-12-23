@@ -19306,6 +19306,64 @@ fn a_box_of_a_definite_height_keeps_its_last_child_s_breaks_after_it() {
     assert_eq!(rects[2..], [(0.0, 0.0, 50.0, 50.0), (50.0, 0.0, 50.0, 50.0), (50.0, 0.0, 50.0, 50.0), (50.0, 50.0, 50.0, 50.0)]);
 }
 
+/// A right-to-left container's columns go from its right (Chromium 152, probed): laid out in its frame's terms, from
+/// its inline start, then turned onto the page as every record is (before, the columns placed themselves from the right
+/// and the frame mirrored them again: the first column at the left). A container 110 wide and 100 high in two columns
+/// 50 wide, 10 apart, filled in turn, holding blocks 60, 60 and 30 high: the first in the right column, the second split
+/// there and in the left one (its union the container), the third 20 down there. A block of five lines (inline-blocks
+/// 50 wide, 20 high) in one 60 high: three on the right, two on the left; for the painter, the frame of its lines on the
+/// page, at the right column, and the later lines moved left (mirrored before they move).
+#[test]
+fn a_right_to_left_container_s_columns_go_from_its_right() {
+    use crate::flex::pass::multicol::LineShift;
+    use crate::flex::{Direction, Multicol, contain, multicol_flags};
+    let rtl = |mut style: Style| {
+        style.layout.text_direction = Direction::Rtl;
+        style
+    };
+    let container = |height: f64| {
+        let mut container = rtl(static_block(110.0, height));
+        container.layout.column_gap = Length::Points(10.0);
+        container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        container
+    };
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let (mut page, _) = document();
+    let block = |height: f64| {
+        let mut block = rtl(static_block(0.0, height));
+        block.layout.width = Length::Auto;
+        block
+    };
+    let operations =
+        [insert(None, root.clone()), insert(Some(0), container(100.0)), insert(Some(1), block(60.0)), insert(Some(1), block(60.0)), insert(Some(1), block(30.0))];
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rects_of(&page, &ids)[2..], [(60.0, 0.0, 50.0, 60.0), (0.0, 0.0, 110.0, 100.0), (0.0, 20.0, 50.0, 30.0)]);
+
+    let (mut page, _) = document();
+    let mut inline_block = rtl(static_block(50.0, 20.0));
+    inline_block.layout.display = Display::FlowRoot;
+    inline_block.layout.inline = true;
+    inline_block.layout.contain = contain::SIZE;
+    let mut operations = vec![insert(None, root), insert(Some(0), container(60.0)), insert(Some(1), rtl(column_block(None)))];
+    operations.extend((0..5).map(|_| insert(Some(2), inline_block.clone())));
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(
+        rects_of(&page, &ids)[2..],
+        [
+            (0.0, 0.0, 110.0, 60.0),
+            (60.0, 0.0, 50.0, 20.0),
+            (60.0, 20.0, 50.0, 20.0),
+            (60.0, 40.0, 50.0, 20.0),
+            (0.0, 0.0, 50.0, 20.0),
+            (0.0, 20.0, 50.0, 20.0)
+        ]
+    );
+    let identity = page.slots[ids[2].slot() as usize].node.and_then(|node| node.layout).expect("the block's layout");
+    let lines = page.engine.column_lines(identity.era, identity.children).map(|(frame, shifts)| (frame, shifts.to_vec()));
+    assert_eq!(lines, Some(([60.0, 0.0, 50.0, 100.0], vec![LineShift { from: 3, dx: -60.0, dy: -60.0 }])));
+}
+
 /// Columns in a vertical writing mode split boxes in its block direction, as a horizontal container's split them in
 /// theirs (`Pass::columns_mode`; Chromium 152, probed): a container 100 wide and 110 high in two columns 50 high, 10
 /// apart, filled in turn, holding blocks 60, 60 and 30 wide (their block size). In `vertical-rl` the first is at the
@@ -19349,37 +19407,67 @@ fn columns_in_a_vertical_writing_mode_split_boxes_in_its_block_direction() {
 /// A block's lines in columns of a vertical writing mode are broken between in its block direction, its atomic inlines
 /// moving with their lines (Chromium 152, probed with inline-blocks a line each): in `vertical-rl`, a container 60 wide
 /// and 110 high in two columns 50 high, 10 apart, filled in turn, a block of five lines 20 wide holds three in the first
-/// column from the right and two in the second; the block is the union of its two fragments. The painter's frame of
-/// its lines is turned onto the page: as long as a column is high, as wide as the block's single column.
+/// column from the right and two in the second; the block is the union of its two fragments. In a right-to-left
+/// direction the first column is the lower one. For the painter, which sets the lines in the frame's terms: their frame
+/// on the page (as long as a column is high, as wide as the block's single column, at the first column), the later
+/// lines moved along them by the columns' pitch, back in a right-to-left one (mirrored before they move).
 #[test]
 fn columns_in_a_vertical_writing_mode_break_between_lines() {
-    use crate::flex::{Multicol, WritingMode, contain, multicol_flags};
-    let (mut page, _) = document();
-    let mut root = sized(1000.0, 600.0);
-    root.layout.display = Display::Block;
-    let mut container = static_block(60.0, 110.0);
-    container.layout.writing_mode = WritingMode::VerticalRl;
-    container.layout.column_gap = Length::Points(10.0);
-    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
-    let mut block = column_block(None);
-    block.layout.writing_mode = WritingMode::VerticalRl;
-    let mut inline_block = static_block(20.0, 50.0);
-    inline_block.layout.display = Display::FlowRoot;
-    inline_block.layout.inline = true;
-    inline_block.layout.contain = contain::SIZE;
-    inline_block.layout.writing_mode = WritingMode::VerticalRl;
-    let mut operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), block)];
-    operations.extend((0..5).map(|_| insert(Some(2), inline_block.clone())));
-    let ids = apply(&mut page, &operations, "");
-    let rects = rects_of(&page, &ids);
-    assert_eq!(rects[2], (0.0, 0.0, 60.0, 110.0), "{rects:?}");
+    use crate::flex::pass::multicol::LineShift;
+    use crate::flex::{Direction, Multicol, WritingMode, contain, multicol_flags};
+    let lay_out = |rtl: bool| {
+        let (mut page, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let framed = |mut style: Style| {
+            style.layout.writing_mode = WritingMode::VerticalRl;
+            if rtl {
+                style.layout.text_direction = Direction::Rtl;
+            }
+            style
+        };
+        let mut container = framed(static_block(60.0, 110.0));
+        container.layout.column_gap = Length::Points(10.0);
+        container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let block = framed(column_block(None));
+        let mut inline_block = framed(static_block(20.0, 50.0));
+        inline_block.layout.display = Display::FlowRoot;
+        inline_block.layout.inline = true;
+        inline_block.layout.contain = contain::SIZE;
+        let mut operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), block)];
+        operations.extend((0..5).map(|_| insert(Some(2), inline_block.clone())));
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        let identity = page.slots[ids[2].slot() as usize].node.and_then(|node| node.layout).expect("the block's layout");
+        let lines = page.engine.column_lines(identity.era, identity.children).map(|(frame, shifts)| (frame, shifts.to_vec()));
+        (rects[2..].to_vec(), lines)
+    };
+    let (rects, lines) = lay_out(false);
     assert_eq!(
-        rects[3..],
-        [(40.0, 0.0, 20.0, 50.0), (20.0, 0.0, 20.0, 50.0), (0.0, 0.0, 20.0, 50.0), (40.0, 60.0, 20.0, 50.0), (20.0, 60.0, 20.0, 50.0)]
+        rects,
+        [
+            (0.0, 0.0, 60.0, 110.0),
+            (40.0, 0.0, 20.0, 50.0),
+            (20.0, 0.0, 20.0, 50.0),
+            (0.0, 0.0, 20.0, 50.0),
+            (40.0, 60.0, 20.0, 50.0),
+            (20.0, 60.0, 20.0, 50.0)
+        ]
     );
-    let identity = page.slots[ids[2].slot() as usize].node.and_then(|node| node.layout).expect("the block's layout");
-    let frame = page.engine.column_lines(identity.era, identity.children).map(|(frame, _)| frame);
-    assert_eq!(frame, Some([-40.0, 0.0, 100.0, 50.0]), "{frame:?}");
+    assert_eq!(lines, Some(([-40.0, 0.0, 100.0, 50.0], vec![LineShift { from: 3, dx: 60.0, dy: -60.0 }])));
+    let (rects, lines) = lay_out(true);
+    assert_eq!(
+        rects,
+        [
+            (0.0, 0.0, 60.0, 110.0),
+            (40.0, 60.0, 20.0, 50.0),
+            (20.0, 60.0, 20.0, 50.0),
+            (0.0, 60.0, 20.0, 50.0),
+            (40.0, 0.0, 20.0, 50.0),
+            (20.0, 0.0, 20.0, 50.0)
+        ]
+    );
+    assert_eq!(lines, Some(([-40.0, 60.0, 100.0, 50.0], vec![LineShift { from: 3, dx: -60.0, dy: -60.0 }])));
 }
 
 /// A flex line pushed on to the next column is at its top from its highest item, not from its first one, which its

@@ -27,7 +27,7 @@
 
 use super::*;
 use crate::flex::style::layout_unit;
-use crate::flex::{ColumnWrap, Direction, Multicol, Rect, multicol_flags};
+use crate::flex::{ColumnWrap, Multicol, Rect, multicol_flags};
 
 #[cfg(test)]
 thread_local! {
@@ -230,11 +230,12 @@ pub(crate) struct BoxFragments {
 }
 
 /// A box's fragments in one row of columns, from its border box (the union of all its fragments): `count` of them, the
-/// first `x` from its left, each next one `step` further (less in a right-to-left container), all `width` wide; the
+/// first `x` from its left, each next one `step` further, all `width` wide; the
 /// first from `top`, the last to `bottom`, the other ends at the row's `row_top` and `row_bottom`. The box's
 /// block-start edge is in its first run's first fragment only, its block-end edge in its last run's last
-/// (`box-decoration-break: slice`). In a vertical frame (`turned`: it, and the box's border box there, inline size
-/// then block size) all of it is in the frame's terms, which `fragment` turns onto the page.
+/// (`box-decoration-break: slice`). In a frame other than horizontal-tb left to right (`turned`: it, and the box's
+/// border box there, inline size then block size) all of it is in the frame's terms, which `fragment` turns onto the
+/// page.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FragmentRun {
     pub count: u32,
@@ -261,14 +262,21 @@ impl FragmentRun {
     }
 }
 
-/// A rectangle in a vertical frame's terms (x, y, width, height from a box `size` long in its inline then block
-/// direction, from the box's origin) on the page, from the same box's top left corner (`frame::physical_rect`); a
-/// horizontal frame's as it is (the columns place a right-to-left one's from the right as the painter takes them).
+/// A line's move along its line, from the columns' frame, for the painter: it sets a right-to-left frame's lines
+/// mirrored before they move (`paint::MirrorSink`), so back.
+pub(crate) fn painted_dx(frame: super::frame::Frame, dx: f64) -> f64 {
+    if frame.rtl { -dx } else { dx }
+}
+
+/// A rectangle in a frame's terms (x, y, width, height from a box `size` long in its inline then block direction,
+/// from the box's origin) on the page, from the same box's top left corner, as the painter takes it
+/// (`frame::physical_rect`); horizontal-tb left to right's as it is.
 pub(crate) fn painted(frame: super::frame::Frame, rect: [f64; 4], size: [f64; 2]) -> [f64; 4] {
-    if !frame.is_vertical() {
+    if frame == super::frame::Frame::HORIZONTAL {
         return rect;
     }
-    let (x, y, width, height) = super::frame::physical_rect((rect[0], rect[1], rect[2], rect[3]), frame, (size[1], size[0]));
+    let parent = if frame.is_vertical() { (size[1], size[0]) } else { (size[0], size[1]) };
+    let (x, y, width, height) = super::frame::physical_rect((rect[0], rect[1], rect[2], rect[3]), frame, parent);
     [x, y, width, height]
 }
 
@@ -1608,7 +1616,6 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         columns: Columns,
         lines: &[[f64; 2]],
         breaks: bool,
-        available: f64,
         definite: Option<f64>,
         maximum: Option<f64>,
     ) -> Result<(f64, u16, OwnLines), PassError> {
@@ -1662,15 +1669,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (plan, filled) = self.share_row(node, lists, 0..end, columns.count, (0.0, 0.0, limit), sequential, (Flows::default(), None, &mut []))?;
         let height = sequential.unwrap_or(plan.height);
         let pitch = columns.width + columns.gap;
-        // (A vertical frame's columns are placed in its terms, its direction its own: `frame.rs`.)
-        let rtl = style.text_direction == Direction::Rtl && !self.frame.is_vertical();
-        let shift = |column: u32| {
-            if rtl {
-                (available - columns.width) - f64::from(column) * pitch
-            } else {
-                f64::from(column) * pitch
-            }
-        };
+        // In the container's frame, from its inline start (a right-to-left or vertical frame's turned onto the page
+        // as every record is, and for the painter where made: `painted`).
+        let shift = |column: u32| f64::from(column) * pitch;
         let shifts = if items.len() == lines.len() {
             line_shifts(&placement, &tops, &shift).map_err(|_| failed(self))?
         } else {
@@ -1951,8 +1952,6 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .try_reserve(items.len())
             .map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
         placement.resize(items.len(), (0u32, 0u32));
-        // (A vertical frame's columns are placed in its terms, its direction its own: `frame.rs`.)
-        let rtl = style.text_direction == Direction::Rtl && !self.frame.is_vertical();
         // `column-height` and `column-wrap` (CSS Multi-column 2, Chromium 152), without spanners: columns that high (or
         // as high as the content box's definite height, for `column-wrap: wrap` without one), in rows of `count`
         // columns `row-gap` apart, one under the other, when they wrap (`auto` wraps with a column height; WPT
@@ -1976,14 +1975,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             let filled = if rows > 1 { per_row } else { last };
             let last_row = (rows - 1, last_height);
-            let placed = Placed { columns, rtl, available, content_top, content_left, per_row, row_pitch, last_row };
+            let placed = Placed { columns, content_top, content_left, per_row, row_pitch, last_row };
             let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &[plan], &placed, (&parallels.orders, &mut own_statics))?;
             self.note_own_statics(node, &own_statics)?;
             let baselines = self
                 .column_baselines(&boxes, (&items, &runs), (&placement, &tops), &[plan], &placed)
                 .map_err(|error| self.fail(node, error))?;
             let own = (!own.is_empty())
-                .then(|| OwnRuns { frame: [if rtl { available - columns.width } else { 0.0 }, 0.0, columns.width, height], runs: own });
+                .then(|| OwnRuns { frame: [0.0, 0.0, columns.width, height], runs: own });
             let extent = f64::from(rows) * row_pitch - gap;
             return Ok((extent, u16::try_from(filled).unwrap_or(u16::MAX), entry, own, baselines));
         }
@@ -2098,7 +2097,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             shift_pieces(&mut items, &mut boxes, &shifts);
         }
         let (per_row, row_pitch, last_row) = (u32::MAX, 0.0, (u32::MAX, 0.0));
-        let placed = Placed { columns, rtl, available, content_top, content_left, per_row, row_pitch, last_row };
+        let placed = Placed { columns, content_top, content_left, per_row, row_pitch, last_row };
         let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &rows, &placed, (&parallels.orders, &mut own_statics))?;
         self.note_own_statics(node, &own_statics)?;
         let baselines = self
@@ -2115,7 +2114,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             _ => row_top + plan.height,
         };
         // Its own runs' lines are broken again in its first column (`ColumnLines`, which its record completes).
-        let own = (!own.is_empty()).then(|| OwnRuns { frame: [if rtl { available - columns.width } else { 0.0 }, 0.0, columns.width, height], runs: own });
+        let own = (!own.is_empty()).then(|| OwnRuns { frame: [0.0, 0.0, columns.width, height], runs: own });
         Ok((height, filled, entry, own, baselines))
     }
 
@@ -4030,7 +4029,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         placed: &Placed,
         (orders, own_statics): (&[u32], &mut [OwnStatic]),
     ) -> Result<Vec<ColumnRun>, PassError> {
-        let Placed { columns, rtl, available, content_top, content_left, per_row, row_pitch, last_row } = *placed;
+        let Placed { columns, content_top, content_left, per_row, row_pitch, last_row } = *placed;
         let per_row = per_row.max(1);
         // The layout identities given below (a split box's children's list, a cut empty block's entry) start where
         // the list of children ends; so does an empty record's made before, with nothing in it: one entry first, that
@@ -4043,14 +4042,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let pitch = columns.width + columns.gap;
         // With `column-wrap`, a column goes below the row before at its place in its own row.
         let lift = |column: u32| f64::from(column / per_row) * row_pitch;
-        let shift = |column: u32| {
-            let column = column % per_row;
-            if rtl {
-                (available - columns.width) - f64::from(column) * pitch
-            } else {
-                f64::from(column) * pitch
-            }
-        };
+        // (In the container's frame, from its inline start: `share_own_lines`.)
+        let shift = |column: u32| f64::from(column % per_row) * pitch;
         // The row of piece `item` (rows hold the pieces in order, an empty one none), and of a row's columns.
         let row_at = |item: u32| rows.partition_point(|row| row.end <= item).min(rows.len().saturating_sub(1));
         let flow_in = |row: &RowPlan, column: u32| top_of(&tops[row.tops_start as usize..row.tops_end as usize], column);
@@ -4484,13 +4477,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     self.ws.fragment_runs.push(FragmentRun {
                         count: last - first + 1,
                         x: shift(first) - left,
-                        step: if rtl { -pitch } else { pitch },
+                        step: pitch,
                         width: laid_box.width,
                         top: within(top),
                         bottom: within(bottom),
                         row_top: within(row_top),
                         row_bottom: within(row_bottom),
-                        turned: self.frame.is_vertical().then_some((self.frame, [rect.width, rect.height])),
+                        turned: (self.frame != super::frame::Frame::HORIZONTAL).then_some((self.frame, [rect.width, rect.height])),
                     });
                 }
                 self.ws.box_fragments.try_reserve(1).map_err(|_| allocation_failed())?;
@@ -4554,7 +4547,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     self.ws.column_shifts.try_reserve(1).map_err(|_| allocation_failed())?;
                     self.ws.column_shifts.push(LineShift {
                         from: line as u32,
-                        dx: shift(column) - shift(base),
+                        dx: painted_dx(self.frame, shift(column) - shift(base)),
                         dy: top_in(&row, first) - top_in(&row, column),
                     });
                     previous = Some(column);
@@ -4657,7 +4650,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let extra = line_dy - (delta - top_of(column) - dy);
             if column != previous.0 || extra != previous.1 {
                 self.ws.column_shifts.try_reserve(1).map_err(|_| allocation_failed())?;
-                self.ws.column_shifts.push(LineShift { from: line as u32, dx: line_dx, dy: line_dy });
+                self.ws.column_shifts.push(LineShift { from: line as u32, dx: painted_dx(self.frame, line_dx), dy: line_dy });
                 previous = (column, extra);
             }
         }
@@ -4897,16 +4890,14 @@ struct NestedAbsolutes {
     last: u32,
 }
 
-/// What `Pass::place_pieces` places the pieces with: the columns, the direction, and the container's content box's
-/// top, left and width; with `column-wrap`, how many columns a row holds before the next one goes below it
+/// What `Pass::place_pieces` places the pieces with: the columns, and the container's content box's top and left in
+/// its frame; with `column-wrap`, how many columns a row holds before the next one goes below it
 /// (`u32::MAX`: one row), how far below (its height and the row gap), and the last row's index and the height of its
 /// content (balanced shorter than the row: Chromium 152 ends a box's fragments there, WPT css-multicol
 /// `column-height-014`).
 #[derive(Clone, Copy, Debug)]
 struct Placed {
     columns: Columns,
-    rtl: bool,
-    available: f64,
     content_top: f64,
     content_left: f64,
     per_row: u32,

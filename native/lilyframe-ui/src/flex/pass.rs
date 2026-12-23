@@ -8503,7 +8503,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     columns,
                     &lines,
                     breaks,
-                    available_width,
                     inner_height,
                     maximum,
                 )?;
@@ -8730,7 +8729,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             {
                 return Err(allocation_failed());
             }
-            ws.column_shifts.extend_from_slice(&own.shifts);
+            let frame = self.frame;
+            ws.column_shifts.extend(own.shifts.iter().map(|&shift| multicol::LineShift { dx: multicol::painted_dx(frame, shift.dx), ..shift }));
             // (On the page for the painter, which sets a vertical frame's lines in its terms: `paint::Turn`.)
             let content = [available_width, (height - extra_height - gutter_height).max(0.0)];
             ws.column_lines.push(multicol::ColumnLines {
