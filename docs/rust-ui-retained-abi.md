@@ -1398,6 +1398,16 @@ time the nested one is cut where it reaches a column's end, which gives its firs
 laid out in those rows, which the outer columns move each as a piece. Inside another container's first layout, a
 nested one leaves its second to that container's second: a container k levels down is laid out k + 1 times, not 2^k.
 
+A nested one of automatic height with spanners (`column-span: all`, children of it) goes on in the outer columns in
+segments, as Chromium 152 (probed on 2026-12-23, WPT css-multicol `spanner-fragmentation-000` to `-011`): its content
+between spanners in rows of its own columns, in the room left in each outer column; each spanner across one outer
+column, broken between the outer columns as a block (its margins meeting or kept as in the container's own rows, cut at
+an outer column's end). A forced break before its first spanner or after its last breaks the outer columns before or
+after it; one before or after a spanner between others, there too: the first layout cuts it there. What overflows a
+spanner past the outer column's end goes on in the next one: the first layout cuts it as if that overflow were its
+content. Not yet: rules of such a container (none drawn), spanners deeper than its children, one with absolute boxes
+or column sets inside (laid out as before, in one row).
+
 Two bounds keep that from growing with depth. Each layout of a container that nests others is a pass of its own for
 the boxes in it that hold columns: the layout cache keeps theirs for that layout only, once for each key
 (`LayoutEntry::band`, `Pass::band_stamp`), and everything else as before. And only containers under fewer than three
