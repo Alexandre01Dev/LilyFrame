@@ -1416,7 +1416,11 @@ high, nested ones around a relative block 30 high whose absolute box is 150 high
 two columns 100 high; WPT css-break `out-of-flow-in-multicolumn-021`); not nested, its absolute boxes make it as high
 as they reach. Below what comes before it in the outer column, they are broken in columns as high as the room left
 there (after a block 10 high in columns 100 high, 90): the outer columns' first layout asks for it (`Band`) when they
-reach past that column's end, and the second lays it out in that room.
+reach past that column's end, and the second lays it out in that room. Not yet: such boxes two or more containers
+down, in columns nested in nested ones (whose nearest container has no definite height), are not broken at all, the
+containers as high as they reach; Chromium 152 breaks them in the innermost container's columns as high as the outer
+column's room (probed on 2026-12-23: wptfix/probe/oof/a5.html, in columns 100 high, an absolute box 150 high two and
+three containers down is 100 and 50 high in their columns).
 
 Two bounds keep that from growing with depth. Each layout of a container that nests others is a pass of its own for
 the boxes in it that hold columns: the layout cache keeps theirs for that layout only, once for each key
