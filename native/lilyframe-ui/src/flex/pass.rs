@@ -2692,7 +2692,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let around = matches!(self.shared, Some((shared, space, _))
             if shared == node && self.ws.exclusions.len() > space.base);
         // A subgrid lays out in its parent's tracks, which the key does not hold.
-        // A box in a line clamp's formatting context ends where its lines run out, which the key does not hold.
+        // A box in a line clamp's formatting context ends where its lines run out, and is one line a run high after, which
+        // the key does not hold.
         // So does a box whose content height its keyword height limit is measuring: laid out without those limits.
         // So does a box whose `stretch` sizes fill a room of its own (`Pass::room`), and the body that fills the room
         // its html element gives it (`Pass::filled`).
@@ -2706,7 +2707,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             || (self.annotated
                 && matches!(self.shared, Some((shared, _, Some(above))) if shared == node && above.margins.resolve() < 0.0))
             || self.subgridded(node)
-            || self.clamp.is_some_and(|left| left > 0)
+            || self.clamp.is_some()
             || self.measuring == node
             || self.room.0 == node
             || (self.filled.is_some()
@@ -7641,6 +7642,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut committed = style.border.top + padding.top;
         // Where the line clamp's last line ends in this box, when it is in it.
         let mut clamp_end: Option<f64> = None;
+        // Whether it began past a clamp's last line; the runs and boxes past one that ends in it give it no baseline.
+        let past = self.clamp == Some(0);
         let mut active = MarginSet::ZERO;
         let mut first = MarginSet::ZERO;
         let mut collapsing_first = true;
@@ -7702,6 +7705,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     active.resolve()
                 };
                 let lowered = std::mem::take(&mut lowered);
+                let clamped_before = self.clamp == Some(0);
                 let mut run_top = committed + offset + lowered;
                 let blocks = self.ws.clamped_blocks.len();
                 // The run's floats go where they come: at the top of the line the content before them ends on when
@@ -7937,7 +7941,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     if first_baseline.is_none() {
                         first_baseline = lines.first_baseline.map(|baseline| run_top + baseline);
                     }
-                    if let Some(baseline) = lines.last_baseline {
+                    if let Some(baseline) = lines.last_baseline.filter(|_| past || !clamped_before) {
                         last_baseline = Some(run_top + baseline);
                     }
                     // A block at its ends: its top margin joins its container's when nothing comes before it, its
@@ -8375,7 +8379,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 } else {
                     self.ws.last_baseline(placed_record)
                 };
-                if let Some(last) = last {
+                if let Some(last) = last.filter(|_| past || clamp_before != Some(0)) {
                     last_baseline = Some(child_top + last);
                 }
                 if collapsing_first {

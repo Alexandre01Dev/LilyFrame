@@ -531,6 +531,9 @@ struct RunSink<'a> {
     taken: u32,
     clamped: u32,
     clamped_break: Option<(u32, f64)>,
+    /// With a clamp, the last baseline of the block on the current line, and of the lines up to the clamp's last (NaN: none).
+    block_last: Option<f64>,
+    clamped_last: f64,
 }
 
 impl RunSink<'_> {
@@ -792,6 +795,9 @@ impl inline::Sink for RunSink<'_> {
             block.left = self.clamp;
             self.taken = block.taken;
         }
+        if self.clamp > 0 {
+            self.block_last = self.entry(node).map(|entry| top + entry.last_baseline);
+        }
     }
 
     fn line(&mut self, top: f64, height: f64, baseline: f64) {
@@ -809,6 +815,10 @@ impl inline::Sink for RunSink<'_> {
             self.baselines.push(baseline);
         }
         if self.clamp > 0 {
+            let last = self.block_last.take().unwrap_or(baseline);
+            if !last.is_nan() {
+                self.clamped_last = last;
+            }
             self.clamp = self.clamp.saturating_sub(self.taken);
             self.taken = 1;
             if self.clamp == 0 {
@@ -1632,8 +1642,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             taken: 1,
             clamped: NONE,
             clamped_break: None,
+            block_last: None,
+            clamped_last: f64::NAN,
         };
-        let lines = breaker.lay_out(&mut sink);
+        let mut lines = breaker.lay_out(&mut sink);
+        // The lines past the clamp's last give no baseline (Chromium 152, WPT css-flexbox
+        // `alignment/flex-align-baseline-line-clamp-001`).
+        if sink.clamped != NONE {
+            lines.last_baseline = (!sink.clamped_last.is_nan()).then_some(sink.clamped_last);
+        }
         // The line the clamp ends with an ellipsis: more follows it.
         let clamped = if sink.clamped != NONE && lines.count > sink.clamped as usize + 1 { sink.clamped + 1 } else { 0 };
         // The ellipsis is the box of the forced break that ends the line, when the line has room for both (Chromium 152,
@@ -1653,6 +1670,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let left = sink.clamp;
         let last = sink.clamped;
         ws.run_clamp = (left, last);
+        // It is as high as its lines to the clamp's last one, past the clamp as its first: what comes after it overlaps
+        // the others (Chromium 152, WPT css-overflow `line-clamp/webkit-line-clamp-050`: `<div>Line5<br>Line6</div>` is one
+        // line high).
+        let ends = if self.clamp == Some(0) && width.is_finite() { 0 } else { last as usize };
+        if lines.count > ends.saturating_add(1)
+            && let Some(&[top, height, _]) = ws.run_lines.get(ends)
+        {
+            (lines.height, lines.last_bottom, lines.under) = (top + height, top + height, 0.0);
+        }
         ws.run_places.sort_unstable_by_key(|placed| placed.node);
         // The rooms the lines got, and the line of the ellipsis, go with the container, for the painter; none at all when
         // one could not be kept.
@@ -2628,6 +2654,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let Some(last) = count.checked_sub(1) else {
             return;
         };
+        // (Not of a last line past a clamp's.)
+        let cut = last > 0 && self.clamp == Some(0) || last > self.ws.run_clamp.1 as usize;
         for index in start..self.ws.inline_entries.len() {
             let entry = self.ws.inline_entries[index];
             let extent = self.ws.inline_extents[index];
@@ -2645,7 +2673,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     Some((entry.margins.top, MarginSet::of(entry.margins.top)));
                 self.ws.run_block_clear = clear;
             }
-            if extent.line as usize == last {
+            if extent.line as usize == last && !cut {
                 self.ws.run_block_margins[1] =
                     Some((entry.margins.bottom, MarginSet::of(entry.margins.bottom)));
             }
@@ -2716,8 +2744,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if let (Some(baseline), Some(turned)) = (lines.first_baseline, turn(0)) {
             lines.first_baseline = Some(turned - baseline);
         }
+        let clamped = ws.run_clamp.1 as usize;
         if let (Some(baseline), Some(count)) = (lines.last_baseline, lines.count.checked_sub(1))
-            && let Some(turned) = u32::try_from(count).ok().and_then(turn)
+            && let Some(turned) = u32::try_from(count.min(clamped)).ok().and_then(turn)
         {
             lines.last_baseline = Some(turned - baseline);
         }

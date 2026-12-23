@@ -4331,6 +4331,46 @@ fn a_legend_gives_its_fieldset_no_baseline() {
     }
 }
 
+/// The lines past a line clamp's last one, in its run or after it, give no baseline (Chromium 152, WPT css-flexbox
+/// `alignment/flex-align-baseline-line-clamp-001`): the last one is that of the last line it lets in.
+#[test]
+fn lines_past_a_clamp_give_no_baseline() {
+    use crate::flex::{BaselineSource, InlineBaseline};
+    let block = |font: u32| {
+        let mut block = Style::default();
+        block.layout.display = Display::Block;
+        block.layout.width = Length::Auto;
+        block.layout.height = Length::Auto;
+        block.strut = Some(crate::retained::Strut { font, style: SET });
+        block
+    };
+    for (clamp, ab_top) in [(1, 1.0), (2, 19.0), (3, 37.0), (4, 55.0), (0, 91.0)] {
+        for blocks in [false, true] {
+            let (ab, _) = beside_ab_as(
+                Display::FlowRoot,
+                |font, _| {
+                    let mut style = block(font);
+                    style.layout.line_clamp = clamp;
+                    style.layout.overflow = Overflow::Hidden;
+                    style.layout.inline_baseline = InlineBaseline { source: BaselineSource::Last, ..InlineBaseline::default() };
+                    style
+                },
+                |operations, at, font, text| {
+                    for (index, content) in ["ab cd ef", "gh ij", "kl"].into_iter().enumerate() {
+                        let mut at = at;
+                        if blocks || index == 1 {
+                            operations.push(insert(Some(at), block(font)));
+                            at = operations.len() - 1;
+                        }
+                        operations.push(insert(Some(at), inline_level(text_leaf(Style::default(), font, text, content))));
+                    }
+                },
+            );
+            assert_eq!(ab.1, ab_top, "{clamp} {blocks}");
+        }
+    }
+}
+
 /// A cell's own height is the least its row gets, and its content is aligned in the row by the height that content
 /// takes (CSS 2.1 §17.5.3, as Chromium): three cells 60 high holding one 18 px line, top, middle and bottom aligned,
 /// put it at 0, 21 and 42; collapsed 1 px borders make them 61 high (60 and half of each edge) with the text 1 down
@@ -12701,13 +12741,13 @@ fn line_clamp_lays_out_as_edge_does() {
     assert_eq!(rects[1], (0.0, 0.0, 70.0, 53.0));
     assert_eq!(rects[4], (5.0, 28.0, 60.0, 20.0));
     // A block in an inline box takes as many lines as it holds, and ends after the clamp's last one (Chromium 152, WPT
-    // css-overflow `line-clamp/webkit-line-clamp-038`); the next one lays out past it.
+    // css-overflow `line-clamp/webkit-line-clamp-038`); the next one lays out past it, one line.
     let inline_box = || {
         let mut style = inline_level(block(Length::Auto));
         style.layout.width = Length::Auto;
         style
     };
-    for (lines, clamp, first, second) in [(3, 60.0, 40.0, 40.0), (2, 40.0, 20.0, 40.0), (5, 100.0, 60.0, 20.0), (9, 120.0, 60.0, 40.0)] {
+    for (lines, clamp, first, second) in [(3, 60.0, 40.0, 20.0), (2, 40.0, 20.0, 20.0), (5, 100.0, 60.0, 20.0), (9, 120.0, 60.0, 40.0)] {
         let rects = lay_out(vec![
             insert(None, root),
             insert(Some(0), clamping(lines)),
@@ -12725,6 +12765,41 @@ fn line_clamp_lays_out_as_edge_does() {
         assert_eq!(rects[1], (0.0, 0.0, 60.0, clamp), "{lines}");
         assert_eq!((rects[4], rects[9].3), ((0.0, 20.0, 60.0, first), second), "{lines}");
     }
+    // Past the last line each run is as high as its first, whatever it holds (Chromium 152, WPT css-overflow
+    // `line-clamp/webkit-line-clamp-050`): a block of three after it is as high as one.
+    let rects = lay_out(vec![
+        insert(None, root),
+        insert(Some(0), clamping(1)),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(2), line()),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(4), line()),
+        insert(Some(4), line()),
+        insert(Some(4), line()),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(8), line()),
+        insert(Some(8), line()),
+    ]);
+    assert_eq!([rects[1], rects[2], rects[4], rects[8]], [(0.0, 0.0, 60.0, 20.0), (0.0, 0.0, 60.0, 20.0), (0.0, 20.0, 60.0, 20.0), (0.0, 40.0, 60.0, 20.0)]);
+    // (Its other lines are below it all the same.)
+    assert_eq!([5, 6, 7, 9, 10].map(|line: usize| rects[line].1), [20.0, 40.0, 60.0, 40.0, 60.0]);
+    // The run the clamp ends in is as high as its lines to there: what comes after it is over the others (Chromium 152,
+    // WPT css-flexbox `alignment/flex-align-baseline-line-clamp-001`).
+    let rects = lay_out(vec![
+        insert(None, root),
+        insert(Some(0), clamping(2)),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(6), line()),
+        insert(Some(6), line()),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+    ]);
+    assert_eq!((rects[1].3, rects[6]), (40.0, (0.0, 40.0, 60.0, 20.0)));
+    assert_eq!([2, 3, 4, 5, 7, 8, 9, 10].map(|line: usize| rects[line].1), [0.0, 20.0, 40.0, 60.0, 40.0, 60.0, 60.0, 80.0]);
     // A flex box is no line: 15 + 20 + 20.
     let mut flexed = sized(0.0, 15.0);
     flexed.layout.width = Length::Auto;
