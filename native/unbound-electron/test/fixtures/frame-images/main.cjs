@@ -8,6 +8,7 @@ const path = require('node:path');
 const http = require('node:http');
 const zlib = require('node:zlib');
 const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron');
+const { onLoopbacks } = require('../loopbacks.cjs');
 
 /** A `w` x `h` PNG of one colour, `rgba` four bytes. */
 function png(w, h, rgba) {
@@ -101,7 +102,7 @@ function report(seen) {
   app.quit();
 }
 
-const pages = http.createServer((req, res) => {
+function answer(req, res) {
   const url = new URL(req.url, 'http://x'); // NOSONAR: the base only lets URL parse a request path; nothing is fetched
   const fromOther = String(req.headers.host || '').startsWith('localhost');
   if (!fromOther && url.pathname === '/index.html') {
@@ -114,7 +115,7 @@ const pages = http.createServer((req, res) => {
     res.writeHead(404);
     res.end('missing');
   }
-});
+}
 const images = http.createServer((req, res) => {
   const m = /^\/(cors|plain)\/img\.png$/.exec(new URL(req.url, 'http://x').pathname); // NOSONAR: the base only lets URL parse a request path; nothing is fetched
   if (!m) {
@@ -129,12 +130,11 @@ const images = http.createServer((req, res) => {
 });
 
 app.whenReady().then(() => {
-  pages.listen(0, '::', () =>
+  onLoopbacks(answer).then((port) =>
     images.listen(0, '127.0.0.1', () => {
-      pages.unref();
       images.unref();
-      page = `http://127.0.0.1:${pages.address().port}`;
-      other = `http://localhost:${pages.address().port}`;
+      page = `http://127.0.0.1:${port}`;
+      other = `http://localhost:${port}`;
       img = `http://127.0.0.1:${images.address().port}`;
       ipcMain.on('report', (e, seen) => report(seen));
       const webPreferences = { preload: path.join(__dirname, 'preload.cjs') };

@@ -582,12 +582,12 @@ fn utf8<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> v8::Local<'s, v8::Stri
 ///
 /// A big one (code_cache::MIN_MAPPED), Latin-1 so or ASCII already, is not copied into the heap at all on Unix: V8 reads
 /// it from its file in the code cache's folder, mapped (code_cache::mapped_source), pages the system does not count in
-/// the process's footprint.
-pub(crate) fn source_text<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
-    source_with_hint(scope, text, None)
+/// the process's footprint; one that may not be `kept` (None: code_cache::may_keep) from a file without a name.
+pub(crate) fn source_text<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], kept: Option<crate::code_cache::Site>) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
+    source_with_hint(scope, text, None, kept)
 }
 
-fn source_with_hint<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], _name_hash: Option<u64>) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
+fn source_with_hint<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], _name_hash: Option<u64>, _kept: Option<crate::code_cache::Site>) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
     static ESCAPE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let latin1 = if *ESCAPE.get_or_init(|| std::env::var("LFJS_ESCAPE_SOURCES").map_or(true, |v| v != "0")) {
         crate::latin1::escaped(text)
@@ -601,7 +601,7 @@ fn source_with_hint<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], _name_hash: O
             None => (text.len() >= crate::code_cache::MIN_MAPPED && text.is_ascii()).then_some(text),
         };
         if let Some(bytes) = one_byte
-            && let Some(m) = crate::code_cache::mapped_source(engine_tag(), bytes, _name_hash)
+            && let Some(m) = crate::code_cache::mapped_source(engine_tag(), bytes, _name_hash, _kept)
         {
             // SAFETY: `m` is a mapping of `m.length` Latin-1 bytes that stays until V8 calls `unmap` on it, once.
             match unsafe { v8::String::new_external_onebyte_raw(scope, m.address.cast(), m.length, crate::code_cache::unmap) } {
@@ -1043,28 +1043,34 @@ fn console_detail() -> bool {
 /// the script lives, and the caller's string can go. VS Code's editor and TextMate workers held their sources as 6.6 and
 /// 6.9 MB of large objects. As it is when it is smaller than code_cache::MIN_MAPPED, external already, or holds a lone
 /// surrogate (which UTF-8, source_text's input, cannot carry).
-fn big_source<'s>(scope: &v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>) -> v8::Local<'s, v8::String> {
+fn big_source<'s>(scope: &v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, kept: Option<crate::code_cache::Site>) -> v8::Local<'s, v8::String> {
     if code.length() < crate::code_cache::MIN_MAPPED || code.is_external() {
         return code;
     }
     let mut units = vec![0u16; code.length()];
     code.write_v2(scope, 0, &mut units, v8::WriteFlags::empty());
     match String::from_utf16(&units) {
-        Ok(text) => source_text(scope, text.as_bytes()).0,
+        Ok(text) => source_text(scope, text.as_bytes(), kept).0,
         Err(_) => code,
     }
 }
 
 fn eval_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     if args.length() < 1 {
-        throw_error(scope, "__lily_eval(code, filename, module): no code");
+        throw_error(scope, "__lily_eval(code, filename, module, asked): no code");
         return;
     }
     let Some(code) = args.get(0).to_string(scope) else { return };
-    let code = big_source(scope, code);
     let name = if args.length() > 1 && !args.get(1).is_undefined() { args.get(1).to_rust_string_lossy(scope) } else { "<script>".into() };
     let module = args.length() > 2 && args.get(2).boolean_value(scope);
-    if let Some(value) = evaluate(scope, code, &name, module) {
+    // (What the host was asked for, when the script is not named so: a relative `src`.)
+    let kept = if args.length() > 3 && args.get(3).is_string() {
+        crate::code_cache::may_keep(&args.get(3).to_rust_string_lossy(scope))
+    } else {
+        crate::code_cache::may_keep(&name)
+    };
+    let code = big_source(scope, code, kept);
+    if let Some(value) = evaluate(scope, code, &name, module, kept) {
         rv.set(value);
     }
 }
@@ -1127,8 +1133,8 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
         let k = utf8(scope, b"__lily_realm_secure");
         let secure = v8::Boolean::new(scope, secure);
         g.set(scope, k.into(), secure.into());
-        let (source, _) = source_text(scope, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1]);
-        if evaluate(scope, source, "lily-dom.js", false).is_none() {
+        let (source, _) = source_text(scope, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1], Some(crate::code_cache::EVERY));
+        if evaluate(scope, source, "lily-dom.js", false, Some(crate::code_cache::EVERY)).is_none() {
             return; // its exception goes on to the caller
         }
     }
@@ -1911,12 +1917,12 @@ fn origin<'s>(scope: &v8::PinScope<'s, '_>, name: &str, module: bool) -> v8::Scr
 
 /// A classic script (in the global scope, its declarations shared with the others) or a module, in the current
 /// context; None with an exception pending.
-fn evaluate<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, module: bool) -> Option<v8::Local<'s, v8::Value>> {
+fn evaluate<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, module: bool, kept: Option<crate::code_cache::Site>) -> Option<v8::Local<'s, v8::Value>> {
     if !module {
-        let script = compile_script(scope, code, name)?;
+        let script = compile_script(scope, code, name, kept)?;
         return script.run(scope);
     }
-    let m = compile_module(scope, code, name, None, None)?;
+    let m = compile_module(scope, code, name, None, None, kept)?;
     ask_ahead(scope, m, name);
     m.instantiate_module(scope, resolve_module)?;
     m.evaluate(scope)
@@ -1942,9 +1948,11 @@ pub(crate) fn engine_tag() -> &'static str {
 
 /// The code cache file of a source (the bytes of the text V8 compiles, when the caller has them: a module's UTF-8, or its
 /// Latin-1 once escaped) and what its seal names the source by;
-/// None when the cache is off, the source is too small for one, or `name`s one a page makes up (code_cache::cacheable).
-fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&[u8]>, module: bool, name: &str) -> Option<(std::path::PathBuf, crate::code_cache::SourceId)> {
+/// None when the cache is off, the source is too small for one, `name`s one a page makes up (code_cache::cacheable) or may
+/// not be `kept`.
+fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&[u8]>, module: bool, name: &str, kept: Option<crate::code_cache::Site>) -> Option<(std::path::PathBuf, crate::code_cache::SourceId)> {
     // (A string of fewer UTF-16 units than a third of the threshold cannot have its bytes.)
+    let site = kept?;
     if crate::code_cache::dir().is_none() || code.length() * 3 < crate::code_cache::MIN_SOURCE || !crate::code_cache::cacheable(name) {
         return None;
     }
@@ -1961,7 +1969,7 @@ fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&
             owned.as_bytes()
         }
     };
-    let path = crate::code_cache::path(engine_tag(), b, module)?;
+    let path = crate::code_cache::path(engine_tag(), b, module, site)?;
     let id = crate::code_cache::source_id(&path, b)?;
     Some((path, id))
 }
@@ -1985,10 +1993,10 @@ fn after_compile(scope: &v8::PinScope, file: Option<(std::path::PathBuf, crate::
 }
 
 /// A classic script compiled, from its code cache when it has one V8 takes.
-fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str) -> Option<v8::Local<'s, v8::Script>> {
+fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, kept: Option<crate::code_cache::Site>) -> Option<v8::Local<'s, v8::Script>> {
     use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
     let origin = origin(scope, name, false);
-    let path = cache_file(scope, code, None, false, name);
+    let path = cache_file(scope, code, None, false, name, kept);
     let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), false, id));
     let had = cached.as_ref().map(Vec::len);
     let (script, used) = match &cached {
@@ -2008,7 +2016,7 @@ fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
 }
 
 /// A module compiled, from its code cache when it has one V8 takes (`bytes`: its source's, when the caller has them).
-fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, bytes: Option<&[u8]>, ready: Option<preload::Ready>) -> Option<v8::Local<'s, v8::Module>> {
+fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, bytes: Option<&[u8]>, ready: Option<preload::Ready>, kept: Option<crate::code_cache::Site>) -> Option<v8::Local<'s, v8::Module>> {
     use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
     let origin = origin(scope, name, true);
     let mut times = SourceTimes::start();
@@ -2016,7 +2024,7 @@ fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
         times.lap(0);
         (Some(prepared.file), prepared.cached)
     } else {
-        let path = cache_file(scope, code, bytes, true, name);
+        let path = cache_file(scope, code, bytes, true, name, kept);
         times.lap(0);
         let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), true, id));
         (path, cached)
@@ -2138,13 +2146,15 @@ fn load_module<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<v8::L
         return None;
     };
     times.lap(1);
-    let ready = preload::Pending::take(&mut world(scope).preload, name, source.as_bytes());
-    let (code, latin1) = source_with_hint(scope, source.as_bytes(), ready.as_ref().map(|p| p.hash));
+    let kept = crate::code_cache::may_keep(name);
+    // (The one read ahead is every page's: an app's.)
+    let ready = if kept == Some(crate::code_cache::EVERY) { preload::Pending::take(&mut world(scope).preload, name, source.as_bytes()) } else { None };
+    let (code, latin1) = source_with_hint(scope, source.as_bytes(), ready.as_ref().map(|p| p.hash), kept);
     times.lap(2);
     if source.len() >= crate::code_cache::MIN_SOURCE {
         times.report(name, ["fetched", "made UTF-8", "made V8's text"]);
     }
-    let m = compile_module(scope, code, name, Some(latin1.as_deref().unwrap_or(source.as_bytes())), ready)?;
+    let m = compile_module(scope, code, name, Some(latin1.as_deref().unwrap_or(source.as_bytes())), ready, kept)?;
     ask_ahead(scope, m, name);
     Some(m)
 }
@@ -3806,12 +3816,12 @@ pub(crate) unsafe fn cache_script(js: *mut Lfjs, code: *const c_char, length: us
         // Imports go through source_text even below MIN_MAPPED and are keyed
         // by the bytes it produced. Script elements instead follow eval_call.
         let (text, file) = if imported {
-            let (text, latin1) = source_text(tc, bytes);
-            (text, cache_file(tc, text, Some(latin1.as_deref().unwrap_or(bytes)), true, &name))
+            let (text, latin1) = source_text(tc, bytes, Some(crate::code_cache::EVERY));
+            (text, cache_file(tc, text, Some(latin1.as_deref().unwrap_or(bytes)), true, &name, Some(crate::code_cache::EVERY)))
         } else {
             let text = utf8(tc, bytes);
-            let text = big_source(tc, text);
-            (text, cache_file(tc, text, None, module, &name))
+            let text = big_source(tc, text, Some(crate::code_cache::EVERY));
+            (text, cache_file(tc, text, None, module, &name, Some(crate::code_cache::EVERY)))
         };
         let Some((path, id)) = file else {
             set_text(&mut w.error, b"no code cache for this source");
@@ -3843,8 +3853,9 @@ pub unsafe fn lilyjs_eval(js: *mut Lfjs, code: *const c_char, length: usize, fil
     let code = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), length) };
     let name = if filename.is_null() { "<script>".to_string() } else { unsafe { CStr::from_ptr(filename) }.to_string_lossy().into_owned() };
     entry(js, |w, tc| {
-        let (source, _) = source_text(tc, code);
-        match evaluate(tc, source, &name, module != 0) {
+        let kept = crate::code_cache::may_keep(&name);
+        let (source, _) = source_text(tc, code, kept);
+        match evaluate(tc, source, &name, module != 0, kept) {
             None => take_exception(w, tc),
             Some(value) if module != 0 => {
                 // A module evaluates to a promise (top-level await): its jobs run now, its rejection is the error.

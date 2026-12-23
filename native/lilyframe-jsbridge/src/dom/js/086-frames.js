@@ -158,6 +158,7 @@
         get pathname() { try { return new URL(this.href).pathname; } catch { return ''; } },
         get hash() { try { return new URL(this.href).hash; } catch { return ''; } },
         get search() { try { return new URL(this.href).search; } catch { return ''; } },
+        get ancestorOrigins() { return stringListOf([G.location.origin, ...G.location.ancestorOrigins]); },
         assign(url) { setA(iframe, 'src', String(url)); },
         replace(url) { setA(iframe, 'src', String(url)); },
         reload() { loadFrame(iframe); },

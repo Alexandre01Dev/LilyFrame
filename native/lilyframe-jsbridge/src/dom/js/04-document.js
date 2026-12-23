@@ -321,7 +321,11 @@
     set location(v) { if (this[ID] === N.main()) G.location.href = v; }
     get domain() { try { return new URL(documentURL(this[ID])).hostname; } catch { return ''; } }
     set domain(v) { void v; }
-    get referrer() { return ''; }
+    // (A page's own, as its host said it; a document made in a page, an iframe's, is told of that page.)
+    get referrer() {
+      if (this[ID] === N.main()) return realmParent ? referrerWithin(realmParent, documentURL(this[ID])) : pageReferrer;
+      return isFrameDocument(this[ID]) ? referrerWithin(G, documentURL(this[ID])) : '';
+    }
     get cookie() { return this[ID] === N.main() ? documentCookie() : ''; }
     set cookie(v) { if (this[ID] === N.main()) setDocumentCookie(String(v)); }
     get lastModified() {
