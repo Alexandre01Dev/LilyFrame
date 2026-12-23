@@ -1647,6 +1647,16 @@ impl Compilation {
                     c.style.set_vertical_align(UiVerticalAlign::Length, shift);
                     return true;
                 }
+                // (Its percentage is of the element's own line height, which is applied before.)
+                if let Some((shift, percent)) = crate::values::pixels_and_percent(value) {
+                    let line = match c.line_height_kind {
+                        LineHeightKind::Number => c.line_height * c.font_size,
+                        LineHeightKind::Length => c.line_height,
+                        LineHeightKind::Normal => self.list_line_height(c),
+                    };
+                    c.style.set_vertical_align(UiVerticalAlign::Length, shift + percent / 100.0 * line);
+                    return true;
+                }
                 false
             }
             // Inherited; auto and normal both kern (Edge 158), so only none is recorded (document ABI 39).
