@@ -10847,6 +10847,57 @@ fn an_inline_box_split_by_a_block_is_bounded_by_its_pieces() {
     }
 }
 
+/// A positioned inline box is the containing block of an absolute box deeper in a block it holds, not only of its own
+/// child (Chromium 152, probed; WPT css-position `position-absolute-dynamic-relayout-005`): as wide as the lines from a
+/// block's line, no wider than what comes before a block without height.
+#[test]
+fn an_inline_box_holds_the_absolute_boxes_in_its_blocks() {
+    use crate::flex::{EdgeLengths, Position};
+    use crate::retained::Strut;
+    // (text before the block, its height) -> the `inset: 0` box in it.
+    for (before, height, expected) in [
+        (None, 20.0, (0.0, 0.0, 300.0, 20.0)),
+        (None, 0.0, (0.0, 0.0, 0.0, 0.0)),
+        (Some("cd"), 20.0, (16.0, 1.0, 284.0, 37.0)),
+        (Some("cd"), 0.0, (16.0, 1.0, 16.0, 16.0)),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut container = sized(300.0, 100.0);
+        container.layout.display = Display::Block;
+        container.layout.position = Position::Relative;
+        container.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.position = Position::Relative;
+        span.strut = Some(Strut { font, style: SET });
+        let mut block = sized(0.0, height);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = Length::Auto;
+        let mut absolute = Style::default();
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        let zero = Length::Points(0.0);
+        absolute.layout.inset = EdgeLengths { left: zero, top: zero, right: zero, bottom: zero };
+        let mut operations = vec![insert(None, container)];
+        if before.is_some() {
+            operations.push(insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))));
+        }
+        let inline = operations.len();
+        operations.push(insert(Some(0), span));
+        if let Some(before) = before {
+            operations.push(insert(Some(inline), inline_level(text_leaf(Style::default(), font, &mut text, before))));
+        }
+        let held = operations.len();
+        operations.push(insert(Some(inline), block));
+        operations.push(insert(Some(held), absolute));
+        let ids = apply(&mut document, &operations, &text);
+        assert_eq!(rects_of(&document, &ids)[held + 1], expected, "before: {before:?}, {height} high");
+    }
+}
+
 /// Margins collapse through an empty block in an inline box, as through one among its container's children (Chromium
 /// 152, probed; WPT css-position `position-absolute-dynamic-relayout-006`): between a block's bottom margin and the
 /// next one's top margin, 16 each, the empty one's own margins only count where they are larger; and through a box

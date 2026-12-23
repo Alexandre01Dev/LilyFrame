@@ -9153,7 +9153,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// whose frame is not the containing block's: its border box's size in the containing block's frame and the frame
     /// its record is in (`turned_below`).
     #[allow(clippy::too_many_arguments)]
-    fn resolve_below(
+    pub(super) fn resolve_below(
         &mut self,
         record: u32,
         depth: usize,
