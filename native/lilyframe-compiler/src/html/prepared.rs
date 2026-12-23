@@ -3,12 +3,13 @@
 
 use super::{Comment, DOCUMENT, Dom, Element, MAX_DEPTH, Nodes};
 
-const MAGIC: &[u8] = b"LFDOM\x02";
+/// (3: the tree of the shared parser, `lilyframe_html`; a tree of before is read again from its source.)
+const MAGIC: &[u8] = b"LFDOM\x03";
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_NODES: usize = 262_144;
 const MAX_ATTRIBUTES: usize = 524_288;
 
-/// Preserves even the IDs allocated before the parser inserted an implied parent.
+/// Preserves the IDs, the order the parser made the nodes in.
 /// An empty result means that this page is outside the cache limits.
 pub fn encode(dom: &Dom) -> Vec<u8> {
     let count = dom.nodes.len();
@@ -186,14 +187,8 @@ fn valid_tree(nodes: &Nodes) -> bool {
             stack.push((child, depth + 1));
         }
     }
-    // When inserting an implied head, the parser drops leading whitespace from html's children
-    // but leaves its text nodes in the arena with their original parent. Keep those IDs too.
-    nodes.iter().enumerate().all(|(id, node)| {
-        seen[id]
-            || (node.is_text()
-                && node.text.as_ref().is_some_and(|s| s.chars().all(char::is_whitespace))
-                && node.parent.is_some_and(|p| seen[p] && nodes[p].tag == "html"))
-    })
+    // (The parser leaves no node out of the tree.)
+    seen.into_iter().all(|seen| seen)
 }
 
 #[cfg(test)]

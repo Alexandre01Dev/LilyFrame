@@ -130,7 +130,7 @@ pub fn parse(page: &str) -> Dom {
 /// the open element and left open unless `self_closing` or an HTML void element.
 fn start_element(dom: &mut Dom, open: &mut Vec<Open>, tag: &str, self_closing: bool) {
     let qualified = &tag[..tag.find(char::is_whitespace).unwrap_or(tag.len())];
-    let (parsed, _) = parse_tag(tag, true);
+    let (parsed, _) = parse_tag(tag);
     let parent = open.last().unwrap();
     let mut scope = parent.prefixes.clone();
     for (key, value) in &parsed.attributes {

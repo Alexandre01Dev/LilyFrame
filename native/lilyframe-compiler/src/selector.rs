@@ -2554,7 +2554,7 @@ mod tests {
     fn the_ancestor_filter_holds_every_ancestors_keys_and_is_made_again_for_each_pass() {
         let mut dom = parse_html(
             "<div id=w class='monaco-workbench mac'><section class='part editor'><div class=lines><span id=s1 class=mtk1>a</span>\
-             <span id=s2 class=mtk4>b</span></div></section><svg><g id=g><rect id=r/></g></svg></div>",
+             <span id=s2 class=mtk4>b</span></div></section><svg><g id=g><rect id='r'/></g></svg></div>",
             false,
         );
         let keys_above = |dom: &Dom, e: ElementId| {

@@ -13,6 +13,8 @@ crate-type = ["rlib", "cdylib"]
 lilyframe_truetype = { path = "../lilyframe-truetype" }
 # The CSS colour reader, shared with the SVG engine: no dependency of its own.
 lilyframe_css_color = { path = "../lilyframe-css-color" }
+# The HTML parser, shared with the scripts' bridge: no dependency of its own.
+lilyframe_html = { path = "../lilyframe-html" }
 
 [profile.release]
 panic = "unwind"

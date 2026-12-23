@@ -3,7 +3,6 @@
 //! for the host. Ids are `u32`; 0 is no node.
 
 mod host_ids;
-pub mod entities;
 pub mod ffi;
 mod html5lib;
 #[cfg(test)]
@@ -95,7 +94,6 @@ pub fn earliest(a: Option<std::time::Instant>, b: Option<std::time::Instant>) ->
     }
 }
 pub mod serialize;
-pub mod tokenizer;
 pub mod treebuilder;
 pub mod wtf8;
 
@@ -1415,14 +1413,14 @@ impl Dom {
         self.changed_data(id);
     }
 
-    /// `c` added at the end of a text-like node's data, in place: the parser's characters, one at a time (a text node
-    /// set anew for each was copied whole each time, quadratic in its length: a page's 600 KB inline script took 30 s).
-    pub fn push_data(&mut self, id: Id, c: char) {
+    /// `text` added at the end of a text-like node's data, in place: what the parser adds (a text node set anew for each
+    /// character was copied whole each time, quadratic in its length: a page's 600 KB inline script took 30 s).
+    pub fn push_data(&mut self, id: Id, text: &str) {
         let n = self.nodes[id as usize];
         if !matches!(n.kind, TEXT | CDATA | COMMENT | PROCESSING_INSTRUCTION) {
             return;
         }
-        self.texts[n.data as usize].push(c);
+        self.texts[n.data as usize].push_str(text);
         self.version += 1;
         self.changed_data(id);
     }
