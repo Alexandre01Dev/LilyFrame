@@ -718,6 +718,46 @@ fn edges_before_a_break_stay_with_the_word_before_them() {
     );
 }
 
+/// The end edges after a text are at the end of the widest of its words where a line may break after it, negative margins too, not
+/// of its last word; with the last word where something is joined to it.
+#[test]
+fn end_edges_count_with_the_widest_word_in_a_min_content_width() {
+    check(
+        "narrow",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;margin-left:100px;border-top:1px solid}div{width:min-content}s{text-decoration:none}.l{padding-left:20px}.r{padding-right:20px}.b{padding:0 20px}.i{display:inline-block;width:30px;height:9px}",
+        &[
+            ("<section><div id=a><s id=b class=l>abc de fghijk lm n</s></div></section>", &[[100.0, 1.0, 45.797, 80.0], [100.0, 2.0, 45.797, 77.0]]),
+            ("<section><div id=a><s id=b class=r>abc de fghijk lm n</s></div></section>", &[[100.0, 1.0, 57.359, 60.0], [100.0, 2.0, 50.234, 57.0]]),
+            ("<section><div id=a><s id=b class=b>abc de fghijk lm n</s></div></section>", &[[100.0, 1.0, 57.359, 80.0], [100.0, 2.0, 50.234, 77.0]]),
+            ("<section><div id=a><s id=b class=l>fghijk lm n</s></div></section>", &[[100.0, 1.0, 57.359, 40.0], [100.0, 2.0, 57.359, 37.0]]),
+            ("<section><div id=a><s id=b class=b>abc</s><s id=c class=b> abc</s></div></section>", &[[100.0, 1.0, 85.797, 40.0], [100.0, 2.0, 65.797, 17.0], [100.0, 2.0, 85.797, 37.0]]),
+            ("<section><div id=a><s id=b class=b>abc</s> <s id=c class=b>abc</s></div></section>", &[[100.0, 1.0, 65.797, 40.0], [100.0, 2.0, 65.797, 17.0], [100.0, 22.0, 65.797, 17.0]]),
+            ("<section><div id=a><s id=b class=l>abc-de fghijk lm n</s></div></section>", &[[100.0, 1.0, 51.125, 80.0], [100.0, 2.0, 51.125, 77.0]]),
+            ("<section><div id=a><s id=b class=r>abc fghijk lm</s>pq</div></section>", &[[100.0, 1.0, 54.672, 60.0], [100.0, 2.0, 37.359, 57.0]]),
+            ("<section><div id=a><s id=b class=r>abc fghijk lm</s> pq</div></section>", &[[100.0, 1.0, 37.344, 80.0], [100.0, 2.0, 37.359, 57.0]]),
+            ("<section><div id=a><s id=b class=r>abc fghijk lm </s>pq</div></section>", &[[100.0, 1.0, 57.344, 80.0], [100.0, 2.0, 37.359, 57.0]]),
+            ("<section><div id=a><s id=b class=r>abc fghijk lm</s><i id=c class=i></i></div></section>", &[[100.0, 1.0, 57.344, 80.0], [100.0, 2.0, 37.359, 57.0], [100.0, 67.0, 30.0, 9.0]]),
+            ("<section><div id=a><s id=b class=r>abc fghijk lm</s><br>pq</div></section>", &[[100.0, 1.0, 57.344, 80.0], [100.0, 2.0, 37.359, 57.0]]),
+            ("<section><div id=a><s id=b class=b>abc fghijk lm</s></div></section>", &[[100.0, 1.0, 57.344, 60.0], [100.0, 2.0, 45.797, 57.0]]),
+            ("<section><div id=a><s id=b class=b><b id=c>abc fghijk lm</b></s></div></section>", &[[100.0, 1.0, 62.672, 60.0], [100.0, 2.0, 47.578, 57.0], [100.0, 2.0, 47.578, 57.0]]),
+            ("<section><div id=a><s id=b class=r><s id=c class=r>abc fghijk lm</s></s></div></section>", &[[100.0, 1.0, 77.344, 40.0], [100.0, 2.0, 67.594, 37.0], [100.0, 2.0, 67.594, 37.0]]),
+            ("<section><div id=a><s id=b class=r>abc fghijk <b id=c>no lm</b></s></div></section>", &[[100.0, 1.0, 39.547, 80.0], [100.0, 2.0, 38.672, 77.0], [100.0, 42.0, 19.547, 37.0]]),
+            ("<section><div id=a><s id=b class=r>abc fghijk-lm</s></div></section>", &[[100.0, 1.0, 62.672, 60.0], [100.0, 2.0, 42.688, 57.0]]),
+            ("<section><div id=a><s id=b class=r>abc fghijk&shy;lm</s></div></section>", &[[100.0, 1.0, 62.672, 60.0], [100.0, 2.0, 42.688, 57.0]]),
+            ("<section><div id=a><s id=b class=r style='white-space:pre-wrap'>abc fghijk lm </s></div></section>", &[[100.0, 1.0, 57.344, 60.0], [100.0, 2.0, 41.813, 57.0]]),
+            ("<section><div id=a><s id=b class=r style='white-space:pre-line'>abc fghijk\nlm n</s></div></section>", &[[100.0, 1.0, 37.344, 80.0], [100.0, 2.0, 37.359, 77.0]]),
+            ("<section><div id=a>x <s id=b class=r>abc fghijk lm</s></div></section>", &[[100.0, 1.0, 57.344, 60.0], [100.0, 2.0, 38.25, 57.0]]),
+            ("<section><div id=a>wxyzwxyz<s id=b class=r>abc fghijk lm</s></div></section>", &[[100.0, 1.0, 96.906, 40.0], [100.0, 2.0, 96.906, 37.0]]),
+            ("<section><div id=a><s id=b class=r>abc fghijk lm</s><s id=c class=l> pq</s></div></section>", &[[100.0, 1.0, 56.875, 80.0], [100.0, 2.0, 37.359, 57.0], [100.0, 42.0, 56.891, 37.0]]),
+            ("<section><div id=a><s id=b class=r>abc fghijk lm </s><s id=c class=l>pq</s></div></section>", &[[100.0, 1.0, 57.344, 80.0], [100.0, 2.0, 37.359, 57.0], [100.0, 62.0, 37.797, 17.0]]),
+            ("<section><div id=a><s id=b class=r>abc fghijk lm</s><i id=c class=i></i> <s id=d class=r>abc fghijk lm</s></div></section>", &[[100.0, 1.0, 57.344, 140.0], [100.0, 2.0, 37.359, 57.0], [100.0, 67.0, 30.0, 9.0], [100.0, 82.0, 37.359, 57.0]]),
+            ("<section><div id=a><s id=b style='margin-right:-20px'>abc fghijk lm</s></div></section>", &[[100.0, 1.0, 17.344, 60.0], [100.0, 2.0, 37.359, 57.0]]),
+            ("<section><div id=a><s id=b style='margin-right:-20px'>abc lm fghijk</s></div></section>", &[[100.0, 1.0, 17.344, 60.0], [100.0, 2.0, 37.359, 57.0]]),
+            ("<section><div id=a><n id=b><s id=c class=r>abc fghijk lm</s></n></div></section>", &[[100.0, 1.0, 57.344, 60.0], [100.0, 2.0, 37.359, 57.0], [100.0, 2.0, 37.359, 57.0]]),
+        ],
+    );
+}
+
 /// The start edges after a word and before a space are on the word's line, and take the word along where they have no room; end
 /// edges with no room take the last character of a word alone on its line that may break anywhere.
 #[test]

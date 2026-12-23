@@ -5547,14 +5547,23 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// The widest piece that cannot be broken (the run's min-content width). End edges after a space count with the
     /// piece before the space, as the line they end (Edge 158: `<span style="padding-right: 30px">ab </span>cd` is as
     /// wide as "ab" and 30).
+    ///
+    /// The end edges after a text a line may break at the end of count with the widest of its words that start a line, not
+    /// with its last one (Blink's `LineBreaker::HandleTextForFastMinContent` takes them as one item; Chromium 152, probed:
+    /// `<a style="padding-right: 20px">wide words in it</a>` is as wide as "words" and 20; negative ones too).
     pub(crate) fn widest_segment(&self) -> f64 {
         let mut cursor = self.start();
+        // The text whose words alone on their lines are being read, the widest, and what cloned edges add to it.
+        let mut words: Option<(u32, f64, f64)> = None;
+        let settle = |words: &mut Option<(u32, f64, f64)>| words.take().map_or(0.0, |(_, widest, edges)| widest + edges);
         // Whether something that ends a first line of its own style was read, and how far that line goes.
         let (mut left, mut tally) = (false, Tally::default());
         let mut widest = 0.0f64;
         // The last piece's width, while only white space came after it.
         let mut last: Option<f64> = None;
         let mut spaced = false;
+        // The text the first white space after it is of.
+        let mut space_of = u32::MAX;
         // Kept spaces that offer no break (`white-space: pre`) before what comes next.
         let mut lead = 0.0;
         // What the boxes that have their edges on each line add to a piece alone on one, which goes from there to there.
@@ -5568,7 +5577,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 cursor = self.after_first_line(tally);
             }
             let mark = cursor.mark();
-            let Some(piece) = cursor.next() else { return widest };
+            let Some(piece) = cursor.next() else { return widest.max(settle(&mut words)) };
             if cursor.first && !matches!(piece, Piece::Word { .. } | Piece::Atomic { .. } | Piece::Open { .. } | Piece::Close { .. }) {
                 tally.count(&piece);
             }
@@ -5580,6 +5589,14 @@ impl<'s, S: Source> Breaker<'s, S> {
                     if let (true, Some(last)) = (spaced, last) {
                         let (closes, edges, _, after) = self.closes(&from);
                         if closes > 0 {
+                            let last = match words.take() {
+                                Some((node, widest, _)) if node == space_of => widest,
+                                Some((_, wide, cloned)) => {
+                                    widest = widest.max(wide + cloned);
+                                    last
+                                }
+                                None => last,
+                            };
                             widest = widest.max(last + edges + ends(&after));
                             ended = Some(last + edges);
                             if from.first {
@@ -5599,13 +5616,34 @@ impl<'s, S: Source> Breaker<'s, S> {
                     if from.first {
                         self.tally(&from, segment.after.given, &mut tally);
                     }
-                    let mut width = segment.width - segment.gap + segment.snap.gap() + std::mem::take(&mut indent) + std::mem::take(&mut lead);
+                    let before = std::mem::take(&mut indent) + std::mem::take(&mut lead);
+                    let alone = if before == 0.0 { self.text_alone(&from, segment.pieces) } else { None };
+                    let mut width = segment.width - segment.gap + segment.snap.gap() + before;
                     // (A line no wider than it breaks at its soft hyphen, whatever follows.)
                     if let Some(node) = segment.soft {
                         width += self.hyphen_at(node, &segment.after, width, width);
                     }
                     width += starts(&from);
-                    widest = widest.max(width + ends(&segment.after));
+                    let cloned = ends(&segment.after);
+                    if words.is_some_and(|(node, ..)| alone.is_none_or(|(of, _)| of != node)) {
+                        widest = widest.max(settle(&mut words));
+                    }
+                    match alone {
+                        Some((node, 0.0)) => words = Some((node, words.map_or(width, |(_, wide, _)| wide.max(width)), cloned)),
+                        Some((_, edges)) => {
+                            // (A line does not break at the end of a text that white space comes after.)
+                            let joined = matches!(segment.after.clone().next(), Some(Piece::Space { .. }));
+                            let wide = match words {
+                                Some((_, wide, _)) if !joined => {
+                                    words = None;
+                                    wide.max(width - edges)
+                                }
+                                _ => width - edges,
+                            };
+                            widest = widest.max(settle(&mut words)).max(wide + edges + cloned);
+                        }
+                        None => widest = widest.max(width + cloned),
+                    }
                     last = if segment.pieces == 0 {
                         ended
                     } else {
@@ -5618,17 +5656,49 @@ impl<'s, S: Source> Breaker<'s, S> {
                     lead += if tabs.is_empty() { width } else { self.tabs_width(node, tabs, lead) };
                     widest = widest.max(lead);
                 }
-                Piece::Space { .. } => spaced = true,
+                Piece::Space { node, .. } => {
+                    if !spaced {
+                        space_of = node;
+                    }
+                    spaced = true;
+                }
                 Piece::Opportunity { .. } => {}
                 // A block in an inline box is a line by itself, no narrower than its own min-content width (Hacker News'
                 // icon, `<a><img style="display: block">` in a cell 18 wide, lost its border).
                 Piece::Block { width, .. } => {
-                    widest = widest.max(width);
+                    widest = widest.max(width).max(settle(&mut words));
                     (last, lead, left) = (None, 0.0, true);
                 }
-                _ => (last, lead, left) = (None, 0.0, true),
+                _ => {
+                    widest = widest.max(settle(&mut words));
+                    (last, lead, left) = (None, 0.0, true);
+                }
             }
         }
+    }
+
+    /// The text the words of the segment of `pieces` from `from` are of, when nothing that takes room is before them, and the
+    /// end edges after them.
+    fn text_alone(&self, from: &Cursor<'s, S>, pieces: usize) -> Option<(u32, f64)> {
+        let mut next = from.clone();
+        let mut found: Option<(u32, f64)> = None;
+        for _ in 0..pieces {
+            match next.next()? {
+                Piece::Word { node, .. } => match found {
+                    None => found = Some((node, 0.0)),
+                    Some((text, 0.0)) if text == node => {}
+                    _ => return None,
+                },
+                Piece::Open { width: 0.0, .. } => {}
+                Piece::Close { width, .. } => match &mut found {
+                    Some((_, edges)) => *edges += width,
+                    None if width == 0.0 => {}
+                    None => return None,
+                },
+                _ => return None,
+            }
+        }
+        found
     }
 }
 
