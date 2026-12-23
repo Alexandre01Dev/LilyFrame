@@ -11,7 +11,7 @@ use crate::text::{LineMetrics, TextAlign};
 
 /// What an inline-level node is in its run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum InlineKind {
+pub(crate) enum InlineKind {
     /// A text run or a forced break (the measurer's inline content).
     Text,
     /// An inline box: its children are in the run (an empty one with horizontal margins, borders or padding too).
@@ -27,6 +27,44 @@ pub(super) enum InlineKind {
     First,
 }
 
+/// What a node of a run is, for the layout and for the painter: its style, whether it holds boxes, whether it is a text or a
+/// forced break, and whether its content is measured.
+pub(crate) fn kind_of(style: &Style, holds: impl FnOnce() -> bool, text: impl FnOnce() -> bool, measured: impl FnOnce() -> bool) -> InlineKind {
+    // A float is not on the lines: the container places it (`float.rs`).
+    if style.display == Display::None || style.position.out_of_flow() || style.float != crate::flex::Float::None {
+        return InlineKind::Other;
+    }
+    if !style.inline {
+        // A block-level box in an inline box takes a line of its own, a table too (Chromium 152, WPT css-display
+        // `run-in-contains-table-inside-inline-001`); table parts stay one box on the line (the anonymous
+        // `inline-table` around a cell in an inline box, CSS Tables 3 §3.9).
+        return match style.display {
+            Display::Block | Display::FlowRoot | Display::Flex | Display::Grid | Display::Table => InlineKind::Block,
+            _ => InlineKind::Atomic,
+        };
+    }
+    if style.display != Display::Block {
+        return InlineKind::Atomic;
+    }
+    if holds() {
+        return InlineKind::Box;
+    }
+    if text() {
+        return InlineKind::Text;
+    }
+    if measured() {
+        // Measured content (a replaced element): one unbreakable box.
+        InlineKind::Atomic
+    } else {
+        // An empty inline box: its edges, where the line puts it. `width`, `height` and `aspect-ratio` do not
+        // apply to it (CSS 2.1 §10.2, §10.5: not to non-replaced inline elements; Chromium 158 sizes an inline
+        // box from its font alone, `inline/inline_box_state.cc` `InlineBoxState::ComputeTextMetrics`; Edge 158,
+        // WPT CSS2 `width-applies-to-008`: an empty `display: inline` div with a width and a height of 1in
+        // leaves no box).
+        InlineKind::Box
+    }
+}
+
 /// How a frame's lines hold what is on them (CSS Writing Modes 3 §4.2, §4.3), as Chromium does:
 /// - `central`: in `vertical-rl` and `vertical-lr` the dominant baseline is the central one, half the content area
 ///   on each side and the odd pixel over it (`ComputedStyle::GetFontBaseline`, `FontMetrics::IntAscentInternal`); a
@@ -35,13 +73,13 @@ pub(super) enum InlineKind {
 /// - `flipped`: in `vertical-lr` the line-over side is the block end (`IsFlippedLinesWritingMode`). The lines are
 ///   broken and aligned over side first, as in every other mode, then each is turned over (`flip_lines`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct LineMode {
+pub(crate) struct LineMode {
     central: bool,
     flipped: bool,
 }
 
 impl LineMode {
-    pub(super) fn of(frame: frame::Frame, sideways: bool) -> LineMode {
+    pub(crate) fn of(frame: frame::Frame, sideways: bool) -> LineMode {
         use crate::flex::WritingMode;
         LineMode {
             central: !sideways && matches!(frame.mode, WritingMode::VerticalRl | WritingMode::VerticalLr),
@@ -50,7 +88,7 @@ impl LineMode {
     }
 
     /// A font's content area (over its alphabetic baseline, under it) about the lines' baseline.
-    pub(super) fn area(self, (ascent, descent): (f64, f64)) -> (f64, f64) {
+    pub(crate) fn area(self, (ascent, descent): (f64, f64)) -> (f64, f64) {
         if !self.central {
             return (ascent, descent);
         }
@@ -60,12 +98,17 @@ impl LineMode {
     }
 
     /// Whether the line-over side is the block end.
-    pub(super) fn turned(self) -> bool {
+    pub(crate) fn turned(self) -> bool {
         self.flipped
     }
 
+    /// Whether the lines' baseline is the central one.
+    pub(crate) fn central(self) -> bool {
+        self.central
+    }
+
     /// A font's line box about the lines' baseline; `area` is its content area about the alphabetic one.
-    fn metrics(self, metrics: LineMetrics, area: (f64, f64)) -> LineMetrics {
+    pub(crate) fn metrics(self, metrics: LineMetrics, area: (f64, f64)) -> LineMetrics {
         LineMetrics {
             baseline: metrics.baseline + self.area(area).0 - area.0,
             ..metrics
@@ -80,6 +123,33 @@ impl LineMode {
         }
         let under = (size * 32.0).trunc() / 64.0;
         if under.is_finite() { size - under } else { size }
+    }
+
+    /// Where an atomic inline sits on the line, from its margin box's over side: `own` its own baseline, `height` its border
+    /// box's, `insets` its border and padding over and under, in its container's frame as `style` and `margins` are; `bar` its
+    /// horizontal scrollbar's height.
+    pub(crate) fn atomic_baseline(self, style: &Style, own: Option<f64>, height: f64, margins: Edges, insets: (f64, f64), bar: f64) -> f64 {
+        if !self.central && !self.flipped {
+            // In a horizontal line, as its style says (document ABI 45's `InlineBaseline`: a button's baseline whatever its
+            // overflow, synthesized from the edge it names).
+            return style.inline_baseline.baseline(
+                own,
+                style.baseline_overflow(style.overflow_y()),
+                height,
+                (margins.top, margins.bottom),
+                (insets.0, insets.1 + bar),
+            );
+        }
+        // In a vertical line, its middle when it has none; where the line-over side is the block end, its own is that far
+        // from its other edge (Chromium's `LogicalBoxFragment::BaselineMetrics`).
+        match own {
+            Some(baseline) if !style.baseline_overflow(style.overflow).scrollable() => {
+                if self.flipped { margins.bottom + height - baseline } else { margins.top + baseline }
+            }
+            _ if self.central => self.synthesized(height + margins.vertical()),
+            // (The edge its style names, from its other side.)
+            _ => style.inline_baseline.baseline(None, Overflow::Visible, height, (margins.bottom, margins.top), (insets.1, insets.0)),
+        }
     }
 }
 
@@ -1124,48 +1194,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if self.first_line_node(node) {
             return InlineKind::First;
         }
-        // A float is not on the lines: the container places it (`float.rs`).
-        if style.display == Display::None
-            || style.position.out_of_flow()
-            || style.float != crate::flex::Float::None
-        {
-            return InlineKind::Other;
-        }
-        if !style.inline {
-            // A block-level box in an inline box takes a line of its own, a table too (Chromium 152, WPT css-display
-            // `run-in-contains-table-inside-inline-001`); table parts stay one box on the line (the anonymous
-            // `inline-table` around a cell in an inline box, CSS Tables 3 §3.9).
-            return match style.display {
-                Display::Block | Display::FlowRoot | Display::Flex | Display::Grid | Display::Table => {
-                    InlineKind::Block
-                }
-                _ => InlineKind::Atomic,
-            };
-        }
-        if style.display != Display::Block {
-            return InlineKind::Atomic;
-        }
-        if self.source.first_child(node).is_some() {
-            return InlineKind::Box;
-        }
-        if self
-            .measurer
-            .as_deref()
-            .is_some_and(|measurer| measurer.inline_content(NodeId(node)).is_some())
-        {
-            return InlineKind::Text;
-        }
-        if self.source.is_measured(node) {
-            // Measured content (a replaced element): one unbreakable box.
-            InlineKind::Atomic
-        } else {
-            // An empty inline box: its edges, where the line puts it. `width`, `height` and `aspect-ratio` do not
-            // apply to it (CSS 2.1 §10.2, §10.5: not to non-replaced inline elements; Chromium 158 sizes an inline
-            // box from its font alone, `inline/inline_box_state.cc` `InlineBoxState::ComputeTextMetrics`; Edge 158,
-            // WPT CSS2 `width-applies-to-008`: an empty `display: inline` div with a width and a height of 1in
-            // leaves no box).
-            InlineKind::Box
-        }
+        kind_of(
+            style,
+            || self.source.first_child(node).is_some(),
+            || self.measurer.as_deref().is_some_and(|measurer| measurer.inline_content(NodeId(node)).is_some()),
+            || self.source.is_measured(node),
+        )
     }
 
     /// Add `node` and, for an inline box, what is inside it to the run's entries.
@@ -1476,43 +1510,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     } else {
                         self.ws.last_baseline(&laid)
                     };
-                    let baseline = if mode.central || mode.flipped {
-                        // In a vertical line, its middle when it has none (`LineMode`); where the line-over side is
-                        // the block end, its own is that far from its other edge (Chromium's
-                        // `LogicalBoxFragment::BaselineMetrics`).
-                        match own {
-                            Some(baseline) if !style.baseline_overflow(style.overflow).scrollable() => {
-                                if mode.flipped {
-                                    margins.bottom + laid.height - baseline
-                                } else {
-                                    margins.top + baseline
-                                }
-                            }
-                            _ if mode.central => mode.synthesized(height),
-                            // (The edge its style names, from its other side.)
-                            _ => style.inline_baseline.baseline(
-                                None,
-                                Overflow::Visible,
-                                laid.height,
-                                (margins.bottom, margins.top),
-                                (style.border.bottom + laid.padding.bottom, style.border.top + laid.padding.top),
-                            ),
-                        }
-                    } else {
-                        // In a horizontal one, as its style says (document ABI 45's `InlineBaseline`: a button's
-                        // baseline whatever its overflow, synthesized from the edge it names).
-                        let bar = if laid.flags & HORIZONTAL_BAR != 0 { style.scrollbar_width } else { 0.0 };
-                        style.inline_baseline.baseline(
-                            own,
-                            style.baseline_overflow(style.overflow_y()),
-                            laid.height,
-                            (margins.top, margins.bottom),
-                            (
-                                style.border.top + laid.padding.top,
-                                style.border.bottom + laid.padding.bottom + bar,
-                            ),
-                        )
-                    };
+                    let bar = if laid.flags & HORIZONTAL_BAR != 0 { style.scrollbar_width } else { 0.0 };
+                    let insets = (style.border.top + laid.padding.top, style.border.bottom + laid.padding.bottom);
+                    let baseline = mode.atomic_baseline(&style, own, laid.height, margins, insets, bar);
                     // A block's line is the whole line, as tall as its margin box.
                     let width = if block {
                         inner_width.unwrap_or(laid.width + margins.horizontal())

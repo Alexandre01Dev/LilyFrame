@@ -1228,15 +1228,9 @@ impl VerticalAlign {
 }
 
 impl Style {
-    /// Whether a box has a size of its own (a width, a height or an aspect ratio): an inline leaf with one is laid out
     /// The box `aspect_ratio` is of.
     pub(crate) fn ratio_box(&self) -> BoxSizing {
         if self.content_ratio { BoxSizing::ContentBox } else { self.box_sizing }
-    }
-
-    /// as one unbreakable box, as a replaced element is.
-    pub(crate) fn has_size(&self) -> bool {
-        self.width != Length::Auto || self.height != Length::Auto || self.aspect_ratio.is_some()
     }
 
     /// The initial style: a CSS flex container in horizontal LTR.

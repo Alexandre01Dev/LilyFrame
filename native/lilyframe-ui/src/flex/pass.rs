@@ -29,7 +29,7 @@ pub(crate) mod float;
 pub(crate) mod frame;
 mod fragment;
 mod grid;
-mod inline_run;
+pub(crate) mod inline_run;
 mod math;
 pub(crate) mod multicol;
 mod shape;

@@ -23082,3 +23082,201 @@ fn a_first_line_of_its_own_style_is_laid_out_and_painted() {
     apply(&mut document, &[patch(ids[3], fields::CONTENT, smaller)], "ab ");
     assert_eq!(rect_of(&document, 4).0, 20.0);
 }
+
+/// The texts that are not painted where they are laid out: a text's lines reach from one side of its box to the other along
+/// them, and their middle is its box's across them, on the page (through the matrices of vertical lines).
+fn texts_out_of_place(document: &UiDocument, ids: &[NodeId]) -> Vec<String> {
+    let mut found: HashMap<NodeId, ([f64; 4], bool)> = HashMap::new();
+    let mut matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    for command in document.display_list().commands {
+        match command {
+            PaintCommand::PushTransform { matrix: pushed, .. } => matrix = pushed,
+            PaintCommand::PopTransform { .. } => matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            PaintCommand::Text { node, line, .. } => {
+                let [a, b, c, d, e, f] = matrix;
+                let at = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+                let (from, to) = (at(line.x, line.y), at(line.x + line.width, line.y + line.height));
+                let one = found.entry(node).or_insert(([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], a == 0.0));
+                one.0 = [one.0[0].min(from.0.min(to.0)), one.0[1].min(from.1.min(to.1)), one.0[2].max(from.0.max(to.0)), one.0[3].max(from.1.max(to.1))];
+            }
+            _ => {}
+        }
+    }
+    let rects = rects_of(document, ids);
+    let mut out = Vec::new();
+    for (at, id) in ids.iter().enumerate() {
+        let Some(&(painted, turned)) = found.get(id) else { continue };
+        let rect = rects[at];
+        let laid = [rect.0, rect.1, rect.0 + rect.2, rect.1 + rect.3];
+        let (along, across) = if turned { (1, 0) } else { (0, 1) };
+        let middle = |sides: [f64; 4]| (sides[across] + sides[across + 2]) / 2.0;
+        // (A line's leading may be uneven by one point.)
+        if (painted[along], painted[along + 2]) != (laid[along], laid[along + 2]) || (middle(painted) - middle(laid)).abs() > 1.0 {
+            out.push(format!("node {at}: painted {painted:?}, laid out {laid:?}"));
+        }
+    }
+    out
+}
+
+/// A block of text `width` by `height` in that writing mode and direction, and what is on its lines.
+fn page_of_lines(
+    (width, height): (Length, Length),
+    mode: crate::flex::WritingMode,
+    rtl: bool,
+    pieces: impl FnOnce(&mut Vec<Mutation>, u32, &mut String),
+) -> (UiDocument, Vec<NodeId>) {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    (block.layout.width, block.layout.height) = (width, height);
+    block.strut = Some(crate::retained::Strut { font, style: SET });
+    let mut operations = vec![insert(None, root), insert(Some(0), block)];
+    pieces(&mut operations, font, &mut text);
+    for operation in &mut operations[1..] {
+        if let Mutation::Insert { style, .. } = operation {
+            style.layout.writing_mode = mode;
+            if rtl {
+                style.layout.text_direction = crate::flex::Direction::Rtl;
+            }
+        }
+    }
+    let ids = apply(&mut document, &operations, &text);
+    (document, ids)
+}
+
+/// What a line holds is painted where it is laid out in every writing mode and direction: the edges of an inline box on the
+/// sides they are on (a span's `padding-left` was taken for its start in a right-to-left block and in a vertical one, and its
+/// text painted beside its box), an inline-block as long as it is high along a vertical line, texts of two sizes about the
+/// central baseline of vertical lines, the lines after a block inside an inline box.
+#[test]
+fn lines_are_painted_where_they_are_laid_out_in_every_direction() {
+    use crate::flex::WritingMode::*;
+    use crate::retained::Strut;
+    let mut wrong = Vec::new();
+    for mode in [HorizontalTb, VerticalRl, VerticalLr, SidewaysRl, SidewaysLr] {
+        for rtl in [false, true] {
+            let mut check = |case: &str, pieces: &dyn Fn(&mut Vec<Mutation>, u32, &mut String)| {
+                let size = match mode {
+                    HorizontalTb => (Length::Points(60.0), Length::Auto),
+                    _ => (Length::Auto, Length::Points(60.0)),
+                };
+                let (document, ids) = page_of_lines(size, mode, rtl, pieces);
+                wrong.extend(texts_out_of_place(&document, &ids).into_iter().map(|line| format!("{case}, {mode:?}, rtl {rtl}: {line}")));
+            };
+            let span = |font: u32| {
+                let mut style = inline_level(Style::default());
+                style.strut = Some(Strut { font, style: SET });
+                style
+            };
+            let words = |font: u32, text: &mut String, words: &str| inline_level(text_leaf(Style::default(), font, text, words));
+            check("edges", &|operations, font, text| {
+                let mut edged = span(font);
+                let points = |left: f64, top: f64, right: f64, bottom: f64| EdgeLengths {
+                    left: Length::Points(left),
+                    top: Length::Points(top),
+                    right: Length::Points(right),
+                    bottom: Length::Points(bottom),
+                };
+                edged.layout.padding = points(20.0, 13.0, 5.0, 2.0);
+                edged.layout.margin = points(1.0, 3.0, 4.0, 7.0);
+                operations.push(insert(Some(1), edged));
+                operations.push(insert(Some(2), words(font, text, "ab")));
+                operations.push(insert(Some(1), words(font, text, " cd ef gh")));
+            });
+            check("an inline-block", &|operations, font, text| {
+                let mut atomic = inline_level(sized(20.0, 11.0));
+                atomic.layout.display = Display::FlowRoot;
+                atomic.layout.margin.left = Length::Points(3.0);
+                atomic.layout.margin.top = Length::Points(2.0);
+                operations.push(insert(Some(1), words(font, text, "a")));
+                operations.push(insert(Some(1), atomic));
+                operations.push(insert(Some(1), words(font, text, "ab cd ef")));
+            });
+            check("two sizes", &|operations, font, text| {
+                let mut large = words(font, text, "ab");
+                large.text.as_mut().unwrap().style.font_size = 32.0;
+                operations.push(insert(Some(1), words(font, text, "cd ")));
+                operations.push(insert(Some(1), large));
+                operations.push(insert(Some(1), words(font, text, " ef gh ab")));
+            });
+            check("a block in a box", &|operations, font, text| {
+                let block = |size: f64, margin: f64| {
+                    let mut style = sized(size, size);
+                    style.layout.display = Display::Block;
+                    style.layout.margin = padding(Length::Points(margin));
+                    style
+                };
+                let mut outer = block(0.0, 4.0);
+                (outer.layout.width, outer.layout.height) = (Length::Auto, Length::Auto);
+                operations.push(insert(Some(1), span(font)));
+                operations.push(insert(Some(2), words(font, text, "ab")));
+                operations.push(insert(Some(2), outer));
+                operations.push(insert(Some(4), block(10.0, 9.0)));
+                operations.push(insert(Some(2), words(font, text, "cd")));
+            });
+            for boxed in [false, true] {
+                check(if boxed { "a float in a box" } else { "a float" }, &|operations, font, text| {
+                    let mut float = sized(10.0, 10.0);
+                    float.layout.display = Display::Block;
+                    float.layout.float = crate::flex::Float::Right;
+                    let parent = if boxed { operations.push(insert(Some(1), span(font))); 2 } else { 1 };
+                    operations.push(insert(Some(parent), words(font, text, "ab ")));
+                    operations.push(insert(Some(parent), float));
+                    operations.push(insert(Some(parent), words(font, text, "cd ef gh")));
+                });
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} out of place:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// An inline box over two lines has its background on both in a right-to-left block, its start edge (on the right) on the
+/// first and its end edge on the second: nothing was painted on the first line, and the box never ended on the second.
+#[test]
+fn a_right_to_left_highlight_covers_each_of_its_lines() {
+    for (rtl, expected) in [
+        (false, [(0.0, 41.0), (0.0, 19.0)]),
+        // (From the right: 3 and "ab cd"; then "ef gh", left to right, the box's end left of "ef".)
+        (true, [(60.0 - 39.0, 39.0), (60.0 - 41.0, 21.0)]),
+    ] {
+        let size = (Length::Points(60.0), Length::Auto);
+        let (document, ids) = page_of_lines(size, crate::flex::WritingMode::HorizontalTb, rtl, |operations, font, text| {
+            let mut span = inline_level(Style::default());
+            span.strut = Some(crate::retained::Strut { font, style: SET });
+            span.rgba = 0xffff_00ff;
+            span.layout.padding.left = Length::Points(5.0);
+            span.layout.padding.right = Length::Points(3.0);
+            operations.push(insert(Some(1), span));
+            operations.push(insert(Some(2), inline_level(text_leaf(Style::default(), font, text, "ab cd ef"))));
+            operations.push(insert(Some(1), inline_level(text_leaf(Style::default(), font, text, " gh"))));
+        });
+        let fills: Vec<(f64, f64)> = document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, rect, .. } if node == ids[2] => Some((rect.x, rect.width)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills, expected, "rtl {rtl}");
+        assert_eq!(texts_out_of_place(&document, &ids), Vec::<String>::new(), "rtl {rtl}");
+    }
+}
+
+/// Kept spaces are part of their text's lines in a right-to-left block too (a decoration is drawn under them).
+#[test]
+fn right_to_left_lines_keep_their_spaces() {
+    let size = (Length::Points(100.0), Length::Auto);
+    for rtl in [false, true] {
+        let (document, ids) = page_of_lines(size, crate::flex::WritingMode::HorizontalTb, rtl, |operations, font, text| {
+            let mut leaf = inline_level(text_leaf(Style::default(), font, text, "  ab  cd "));
+            leaf.text.as_mut().unwrap().style.white_space = crate::text::WhiteSpace::Pre;
+            operations.push(insert(Some(1), leaf));
+        });
+        assert_eq!(texts_out_of_place(&document, &ids), Vec::<String>::new(), "rtl {rtl}");
+    }
+}
