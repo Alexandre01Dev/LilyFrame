@@ -696,6 +696,17 @@ fn security_the_contents_of_a_template_in_the_page_are_inert() {
     assert_eq!(w.eval("facts.join(' ')"), "true undefined 0 undefined 1 1 object made+connected object");
 }
 
+/// A noscript's content is text where scripts run and elements where they do not: in what is parsed into a template or its
+/// contents and in a document without a window, but not in a template that the page's own markup has. Chromium 152 gives the
+/// same kinds (1 an element, 3 a text): where they differ, a sanitizer reads one tree and the page has another.
+#[test]
+fn security_a_noscripts_content_is_read_as_chromium_reads_it_in_each_document() {
+    as_chromium(
+        include_str!("tests/noscript_kinds.js"),
+        "template 1, element 3, template in markup 3, in contents 1, other document 1, outer 1, adjacent 1, around the template 3, range 1, unsafe 1, shadow in contents 1, moved out 3",
+    );
+}
+
 /// What the engine's version starts with, and what its envelopes' engine field does.
 #[cfg(not(any(feature = "bellard", feature = "v8")))]
 const ENGINE: (&str, &[u8]) = ("0.18", b"0.18.0");
