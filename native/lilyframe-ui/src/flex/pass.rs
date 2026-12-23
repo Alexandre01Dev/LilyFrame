@@ -2856,7 +2856,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     // (An `auto` in a `calc-size()` is the content's height the box is measured for.)
                     let automatic = style.min_height.is_auto() || self.measuring == node && style.min_height.basis() == Some(Length::Auto);
                     // (Size containment leaves no content to give it a minimum: Edge 159, WPT css-contain `contain-size-014`.)
-                    ratio_height = automatic && !scroll_container(&style) && style.contain & contain::BLOCK_SIZE == 0;
+                    ratio_height = automatic && !scrolls_along(&style, false) && style.contain & contain::BLOCK_SIZE == 0;
                 }
                 (None, Some(value)) => {
                     let mut ratio_width = transfer(
@@ -2893,7 +2893,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (cb_width, cb_height): (Option<f64>, Option<f64>),
         extra_width: f64,
     ) -> Result<f64, PassError> {
-        if !style.min_width.is_auto() || scroll_container(style) || self.source.is_replaced(self.source_of(node)) {
+        if !style.min_width.is_auto() || scrolls_along(style, true) || self.source.is_replaced(self.source_of(node)) {
             return Ok(width);
         }
         let minimum =
@@ -3235,7 +3235,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             if content_keyword(style.min_height) {
                 // (An `auto` one is 0, but for a box with a ratio: CSS Sizing 4 §5.1.)
-                let none = style.min_height.basis() == Some(Length::Auto) && (style.aspect_ratio.is_none() || scroll_container(&style));
+                let none = style.min_height.basis() == Some(Length::Auto) && (style.aspect_ratio.is_none() || scrolls_along(&style, false));
                 let content = if none { extra_height } else { content };
                 value = value.max(calculated(style.min_height, content, cb_height, extra_height, &style));
             }
@@ -4138,7 +4138,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     ) -> Result<Option<f64>, PassError> {
         let style = self.style(node);
         let size = match length.basis() {
-            Some(Length::Auto) if limits && (style.aspect_ratio.is_none() || scroll_container(&style)) => Some(extra),
+            Some(Length::Auto) if limits && (style.aspect_ratio.is_none() || scrolls_along(&style, true)) => Some(extra),
             Some(Length::Auto) if limits => {
                 Some(self.intrinsic_content(node, depth, true, true, cb_width, cb_height, None)? + extra + scroll_gutter(&style))
             }
@@ -5643,7 +5643,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // Hidden/auto/scroll are scrollable computed overflow values; visible and clip keep the content-based
         // automatic minimum. This is intentionally not the same as every overflow other than visible.
-        if !minimum.is_auto() || style.scroll_container() {
+        if !minimum.is_auto() || scrolls_along(&style, row) {
             return Ok(extra.max(self.table_item_floor(child, depth, row, cb_width, cb_height, cross)?));
         }
         // In the block axis its content is measured with its own height indefinite for its children's percentages
@@ -6095,7 +6095,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         && child_style.min_height.is_auto()
                         && child_style.aspect_ratio.is_none()
                         && child_style.display != Display::Table
-                        && !scroll_container(&child_style) =>
+                        && !scrolls_along(&child_style, false) =>
                 {
                     let fit = self.ws.records[natural as usize].height;
                     let maximum = dimension(child_style.max_height, percent_main, child_extra, &child_style);
@@ -10378,6 +10378,13 @@ fn scroll_gutter_block(style: &Style) -> f64 {
 /// (Blink: `ComputedStyle::IsScrollContainer`).
 fn scroll_container(style: &Style) -> bool {
     style.scroll_container()
+}
+
+/// Whether a box scrolls along its lines (`row`) or across them: its automatic minimum size there is 0 then, and only
+/// there (CSS Overflow 4 lets `clip` stand beside `hidden`; Edge 159, WPT css-flexbox
+/// `flex-minimum-size-single-axis-scroll-container`).
+fn scrolls_along(style: &Style, row: bool) -> bool {
+    if row { style.overflow.scrollable() } else { style.overflow_y().scrollable() }
 }
 
 /// Styles that keep a block box's top and bottom margins apart: vertical padding or border, or a height or

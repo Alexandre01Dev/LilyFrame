@@ -6177,3 +6177,22 @@ fn balanced_lines_stack_in_reverse() {
     assert_eq!(places(FlexWrap::Balance), [(0.0, 0.0), (35.0, 0.0), (0.0, 35.0), (35.0, 35.0)]);
     assert_eq!(places(FlexWrap::BalanceReverse), [(0.0, 35.0), (35.0, 35.0), (0.0, 0.0), (35.0, 0.0)]);
 }
+
+/// An automatic minimum is 0 along the axis its item scrolls on, and its content's along one it only clips (Edge 159, WPT
+/// css-flexbox `flex-minimum-size-single-axis-scroll-container`).
+#[test]
+fn an_item_that_scrolls_across_its_row_keeps_its_minimum_along_it() {
+    for (direction, x, y, expected) in [
+        (FlexDirection::Row, Overflow::Hidden, Overflow::Clip, 0.0),
+        (FlexDirection::Row, Overflow::Clip, Overflow::Hidden, 100.0),
+        (FlexDirection::Column, Overflow::Clip, Overflow::Hidden, 0.0),
+        (FlexDirection::Column, Overflow::Hidden, Overflow::Clip, 100.0),
+    ] {
+        let row = direction == FlexDirection::Row;
+        let mut tree = FlexTree::new(Style { direction, align_items: Align::FlexStart, ..if row { container(0.0, 200.0) } else { container(200.0, 0.0) } });
+        let item = tree.add(NodeId::ROOT, Style { display: Display::Block, overflow: x, overflow_y: Some(y), ..Style::default() }).unwrap();
+        tree.add(item, Style { display: Display::Block, ..container(100.0, 100.0) }).unwrap();
+        let laid = bounds(&compute_layout(&tree, Constraints::default(), None).unwrap(), item);
+        assert_eq!(if row { laid.width } else { laid.height }, expected, "{direction:?} {x:?} {y:?}");
+    }
+}
