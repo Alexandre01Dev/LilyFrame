@@ -1348,11 +1348,11 @@ impl Compilation {
 
     /// The initial letter `letter` (CSS Inline 3 §7), `p` computed and `style` finished, of `size` lines (in 64ths) sunk by `sink`
     /// at the start of a line of `block`: the font size that makes its capitals as tall as from the cap height of its first
-    /// line to the baseline of its last, its box its font's content area whatever its line height, and as its top margin
-    /// how far that box is below the block's first line. Its capitals start at that line's cap height, its padding and its
-    /// border above it; one sunk by more lines than it is on ends with the last of them, padding and border in (Chromium
-    /// 152). It is as wide as its outlines, without the room its font leaves beside them. The core lowers the line itself
-    /// (document ABI 52, float_side's bits 8 to 31).
+    /// line to the baseline of its last, its box the one of its outlines whatever its line height (its font's content area
+    /// where they are not known), and as its top margin how far that box is below the block's first line. Its capitals start
+    /// at that line's cap height, its padding and its border above it; on lines whose characters are centred (vertical ones),
+    /// its box is centred on the lines it is on instead; one sunk by more lines than it is on ends with the last of them,
+    /// padding and border in (Chromium 152). The core lowers the line itself (document ABI 52, float_side's bits 8 to 31).
     fn set_initial_letter(&mut self, p: &mut Computed, style: &mut UiStyle, block: &Computed, (size, sink): (u16, u8), letter: &str) {
         use crate::values::LONGEST;
         // Blink's largest font size (`FontSizeFunctions`).
@@ -1371,33 +1371,50 @@ impl Compilation {
         let tall = (rows - 1.0) * line + capitals(&face) * block.font_size;
         let own = self.face_of(p);
         p.font_size = (tall / capitals(&own)).min(LARGEST);
-        let (over, under) = em(&own, p.font_size);
-        (p.line_height_kind, p.line_height) = (LineHeightKind::Length, over + under);
         // (Half the leading as the core rounds it, `text::line_metrics`.)
         let scale = lilyframe_truetype::screen_scale();
-        let baseline = ((line - ascent - descent) / 2.0 * scale).floor() / scale + ascent;
+        let baseline_in = |line: f64, ascent: f64, descent: f64| ((line - ascent - descent) / 2.0 * scale).floor() / scale + ascent;
+        let baseline = baseline_in(line, ascent, descent);
+        let shown = super::build::text_transformed(letter, p, || None);
+        let (vertical, turned) = (super::apply::vertical_text(p), super::build::is_turned(style));
+        let upright = vertical && (super::apply::upright_text(p) || shown.chars().any(|c| c >= '\u{1100}'));
+        // Its outlines' box: from its line's start (the under side of `vertical-lr`'s characters, lying on their right), the
+        // text's own line as high as puts it there. (Upright characters of vertical lines go by their heights: left as they are.)
+        let ink = crate::site::ink(&own, &shown, p.font_size).filter(|_| !upright);
+        let mode = super::finish::writing_mode_of(&block.writing_mode);
+        let (mut over, mut under) = em(&own, p.font_size);
+        p.line_height = over + under;
+        if let Some([_, bottom, _, top]) = ink {
+            let (before, after, first, last) = if mode == UiWritingMode::VerticalLr { (-bottom, top, under, over) } else { (top, -bottom, over, under) };
+            let height = 2.0 * before - first + last;
+            if height >= 0.0 {
+                (p.line_height, over) = (height, baseline_in(height, first, last));
+                under = (after + over).max(0.0) - over;
+            }
+        }
+        p.line_height_kind = LineHeightKind::Length;
         let points = |length: UiLength| if length.unit == UiLengthUnit::Points { f64::from(length.value) } else { 0.0 };
         let (padding, border) = (style.padding, style.border);
-        let (edge, start, end) = match super::finish::writing_mode_of(&block.writing_mode) {
+        let (edge, start, end) = match mode {
             UiWritingMode::HorizontalTb => (&mut style.margin.top, points(padding.top) + border.top, points(padding.bottom) + border.bottom),
             UiWritingMode::VerticalLr | UiWritingMode::SidewaysLr => (&mut style.margin.left, points(padding.left) + border.left, points(padding.right) + border.right),
             _ => (&mut style.margin.right, points(padding.right) + border.right, points(padding.left) + border.left),
         };
         let below = if f64::from(sink) > rows.ceil() {
             f64::from(sink) * line - (over + under) - end
+        } else if vertical {
+            (rows.ceil() * line - (over + under) + start - end) / 2.0
         } else {
             (rows - 1.0) * line + baseline - over
         };
         *edge = UiLength::Points((points(*edge) + below - start).clamp(-LONGEST, LONGEST));
         // Its text starts where its outlines do (not after what they have before its start), in a box that ends with them.
-        // (Upright characters of vertical lines go by their heights, left as they are.)
-        let shown = super::build::text_transformed(letter, p, || None);
-        let upright = super::apply::vertical_text(p) && (super::apply::upright_text(p) || shown.chars().any(|c| c >= '\u{1100}'));
         style.text_indent = UiLength::Zero;
-        if !upright && let Some((left, right)) = crate::site::ink(&own, &shown, p.font_size) {
+        if let Some([left, _, right, _]) = ink {
             let left = left.max(0.0);
             let wide = UiLength::Points(((right - left).max(0.0) * 64.0).ceil() / 64.0);
-            *if super::build::is_turned(style) { &mut style.height } else { &mut style.width } = wide;
+            let high = UiLength::Points(over + under);
+            (style.width, style.height) = if turned { (high, wide) } else { (wide, high) };
             style.box_sizing = UiBoxSizing::ContentBox;
             style.text_indent = UiLength::Points(-left);
             p.white_space = "nowrap".into();

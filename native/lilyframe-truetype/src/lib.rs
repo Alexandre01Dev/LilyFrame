@@ -428,10 +428,10 @@ impl<M: Measure> TrueType<M> {
         }
     }
 
-    /// How far from the start of `text`, on one line at `size` pixels in this font (loaded from `path`), its outlines are
-    /// on the left and on the right. None for a font of other outlines, a character without a glyph, or a text that draws
-    /// nothing.
-    pub fn ink(&self, path: &str, text: &str, size: f64) -> Option<(f64, f64)> {
+    /// The box of the outlines of `text`, on one line at `size` pixels in this font (loaded from `path`), from its start on
+    /// its baseline: its left, its bottom (negative below the baseline), its right and its top. None for a font of other
+    /// outlines, a character without a glyph, or a text that draws nothing.
+    pub fn ink(&self, path: &str, text: &str, size: f64) -> Option<[f64; 4]> {
         use std::io::{Read, Seek};
         let (file, face) = split_face(path);
         let mut file = std::fs::File::open(&*os_path(&file)).ok()?;
@@ -440,18 +440,19 @@ impl<M: Measure> TrueType<M> {
             file.read_exact(bytes).ok()
         };
         let unit = size / f64::from(self.units_per_em);
-        let (mut at, mut before, mut sides) = (0.0, None, None::<(f64, f64)>);
+        let (mut at, mut before, mut ink) = (0.0, None, None::<[f64; 4]>);
         for c in text.chars() {
             let glyph = self.glyph(c as u32)?;
             at += before.map_or(0.0, |before| self.glyph_kerning(before, glyph, size));
-            if let Some([left, _, right, _]) = glyph_box(face, glyph, &mut read) {
-                let (left, right) = (at + f64::from(left) * unit, at + f64::from(right) * unit);
-                sides = Some(sides.map_or((left, right), |(least, most)| (least.min(left), most.max(right))));
+            if let Some(outlines) = glyph_box(face, glyph, &mut read) {
+                let [left, bottom, right, top] = outlines.map(|edge| f64::from(edge) * unit);
+                let own = [at + left, bottom, at + right, top];
+                ink = Some(ink.map_or(own, |ink| [ink[0].min(own[0]), ink[1].min(own[1]), ink[2].max(own[2]), ink[3].max(own[3])]));
             }
             at += self.advance(c as u32, size)?;
             before = Some(glyph);
         }
-        sides
+        ink
     }
 
     pub fn parse(font: &[u8]) -> Option<Self> {

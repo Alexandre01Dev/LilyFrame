@@ -1607,8 +1607,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if strut.is_some() { self.starts_content(container, run.first) } else { (false, false, None) };
         let lettered = starts && lettered;
         let indent = match strut {
-            // (An initial letter before it was indented in its place, but in a max-content size.)
-            Some(strut) if starts && (!lettered || width == INFINITY) => strut.indent.resolve(width),
+            // (An initial letter before it was indented in its place, with room for the line's own indent; not in a max-content
+            // size, which counts both.)
+            Some(strut) if lettered && width == INFINITY => 2.0 * strut.indent.resolve(width),
+            Some(strut) if starts && !lettered => strut.indent.resolve(width),
             _ => 0.0,
         };
         let rtl = self.style(container).text_direction == crate::flex::Direction::Rtl;

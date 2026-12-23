@@ -12838,8 +12838,8 @@ fn clamped_lines(
     (document, breaks.into_iter().map(|index| rects[index]).collect())
 }
 
-/// An `initial-letter` (document ABI 52): lines beside it, the white space after it kept, `text-indent` before it; the
-/// first line lower by the lines it is raised, and it goes below the letter of the block before (Chromium 152, WPT
+/// An `initial-letter` (document ABI 52): lines beside it, the white space after it kept, `text-indent` before it and
+/// before the lines beside it; the first line lower by the lines it is raised, and it goes below the letter of the block before (Chromium 152, WPT
 /// css-inline `initial-letter-raise-initial`, `-indentation` and `-short-para-initial-letter-clears`). The font's lines
 /// are 18 px high.
 #[test]
@@ -12890,7 +12890,7 @@ fn an_initial_letter_lowers_and_indents_its_lines() {
     let at = |index: usize| (rects[index].0, rects[index].1);
     assert_eq!((rects[1].1, rects[1].3), (0.0, 36.0));
     // (A text's box is its words', without the space before them.)
-    assert_eq!((at(2), at(3), rects[3].2, at(5)), ((10.0, 2.0), (54.0, 1.0), 16.0, (50.0, 19.0)));
+    assert_eq!((at(2), at(3), rects[3].2, at(5)), ((10.0, 2.0), (64.0, 1.0), 16.0, (60.0, 19.0)));
     // The letter from the bottom of the first one, 42; its line two lines lower.
     assert_eq!((at(7), at(8), at(10), at(12)), ((0.0, 44.0), (40.0, 79.0), (0.0, 97.0), (0.0, 115.0)));
     assert_eq!(rects[6].3, 6.0 + 36.0 + 3.0 * 18.0);
@@ -12900,7 +12900,52 @@ fn an_initial_letter_lowers_and_indents_its_lines() {
     let list = document.display_list();
     assert_eq!(list, document.display_list());
     let first = |character: char| list.glyphs.iter().find(|glyph| glyph.character == character).unwrap().x;
-    assert_eq!((first('a'), first('c'), first('e'), first('k')), (54.0, 50.0, 40.0, 0.0));
+    assert_eq!((first('a'), first('c'), first('e'), first('k')), (64.0, 60.0, 40.0, 0.0));
+}
+
+/// What follows an `initial-letter` higher than its block's lines: a float of its side goes below it, one of the other side
+/// beside it; nothing clears it; a box that avoids floats goes below it, on either side (Chromium 152, WPT css-inline
+/// `initial-letter-float-002` to `-005` and `-popover`).
+#[test]
+fn an_initial_letter_is_no_float_to_what_follows() {
+    use crate::flex::{Clear, Float, InitialLetter, Position};
+    use crate::retained::Strut;
+    let laid_out = |letter_side: Float, after: Vec<Style>| {
+        let (mut document, font) = document();
+        let block = || {
+            let mut block = static_block(200.0, 0.0);
+            block.layout.height = Length::Auto;
+            block.strut = Some(Strut { font, style: SET });
+            block
+        };
+        let mut letter = sized(40.0, 42.0);
+        letter.layout.display = Display::FlowRoot;
+        letter.layout.position = Position::Static;
+        letter.layout.float = letter_side;
+        letter.layout.initial_letter = Some(InitialLetter { size_64ths: 192, sink: 3 });
+        let mut text = String::new();
+        let mut ops = vec![insert(None, static_block(200.0, 200.0)), insert(Some(0), block()), insert(Some(1), letter)];
+        ops.push(insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))));
+        ops.extend(after.into_iter().map(|element| insert(Some(0), element)));
+        let ids = apply(&mut document, &ops, &text);
+        let rects = rects_of(&document, &ids);
+        rects[4..].iter().map(|rect| (rect.0, rect.1)).collect::<Vec<_>>()
+    };
+    let float = |side: Float| {
+        let mut float = sized(20.0, 10.0);
+        float.layout.position = Position::Static;
+        float.layout.float = side;
+        float
+    };
+    assert_eq!(laid_out(Float::Left, vec![float(Float::Right), float(Float::Left)]), [(180.0, 18.0), (0.0, 42.0)]);
+    assert_eq!(laid_out(Float::Right, vec![float(Float::Left), float(Float::Right)]), [(0.0, 18.0), (180.0, 42.0)]);
+    for side in [Float::Left, Float::Right] {
+        let mut clearing = static_block(200.0, 5.0);
+        clearing.layout.clear = Clear::Both;
+        let mut apart = static_block(20.0, 5.0);
+        apart.layout.display = Display::FlowRoot;
+        assert_eq!(laid_out(side, vec![clearing, apart]), [(0.0, 18.0), (0.0, 42.0)]);
+    }
 }
 
 /// The break that ends a clamp's last line is the box of the ellipsis, when more follows and the line has room for both

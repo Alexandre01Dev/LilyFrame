@@ -8362,7 +8362,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     .exclusions
                     .get(above.floats..floats_before)
                     .is_some_and(|floats| {
-                        floats.iter().any(|float| match clear {
+                        floats.iter().filter(|float| !float.letter).any(|float| match clear {
                             Clear::None => false,
                             Clear::Left => !float.right_side,
                             Clear::Right => float.right_side,
@@ -8381,6 +8381,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && (avoids || !chained || above.is_none() || adjoining)
             {
                 attempt = attempt.max(line);
+            }
+            if avoids && let Some(line) = self.letters_bottom(None) {
+                attempt = attempt.max(line - space.y);
             }
             let (left_edge, right_edge) =
                 (space.x + content_left, space.x + content_left + inner_width);
