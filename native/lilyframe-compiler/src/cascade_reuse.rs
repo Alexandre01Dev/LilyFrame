@@ -75,7 +75,7 @@ fn nothing() -> SheetState {
 /// What `now` has after the text of `was`, the same sheet whose text a script made longer; None for another sheet, or
 /// one whose text ended inside a rule, a string or a comment (`state`: the cascade's after `was`).
 pub(super) fn added_text<'a>(was: &SheetInput, now: &'a SheetInput, state: &SheetState) -> Option<&'a str> {
-    if was.css.is_empty() || (was.origin, &was.source, &was.media, was.sheets) != (now.origin, &now.source, &now.media, now.sheets) {
+    if was.css.is_empty() || !was.is_as(now) {
         return None;
     }
     let added = now.css.strip_prefix(&*was.css)?;
@@ -276,7 +276,7 @@ mod tests {
     const MEDIA: Media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
 
     fn sheet(source: &str, css: &str) -> SheetInput {
-        SheetInput { css: css.into(), origin: Origin::Author, source: source.into(), media: None, sheets: 0 }
+        SheetInput { css: css.into(), origin: Origin::Author, source: source.into(), media: None, sheets: 0, owner: None }
     }
 
     /// Everything a cascade says of the page's rules.

@@ -1053,8 +1053,9 @@ pub(crate) fn sheet_inputs(
     mut coming: Option<&mut Vec<String>>,
     known: &mut Vec<u64>,
 ) -> (Vec<SheetInput>, HashSet<String>, Trees) {
-    /// A shadow tree's style sheet: its text (a `<style>`'s, or a linked one's with its address), its media.
-    type InShadow<'a> = (Result<&'a str, (Rc<str>, String)>, Option<&'a str>);
+    /// A shadow tree's style sheet: its text (a `<style>`'s, or a linked one's with its address), its media, and the
+    /// element it is in when that counts (`SheetInput::owner`).
+    type InShadow<'a> = (Result<&'a str, (Rc<str>, String)>, Option<&'a str>, Option<ElementId>);
     /// The style sheets of `tree`, in the order the trees came.
     fn in_tree<'a, 'b>(all: &'b mut Vec<(i32, Vec<InShadow<'a>>)>, place: &mut HashMap<i32, usize>, tree: i32) -> &'b mut Vec<InShadow<'a>> {
         let at = *place.entry(tree).or_insert_with(|| {
@@ -1074,7 +1075,7 @@ pub(crate) fn sheet_inputs(
         if ahead {
             crate::sheets_ahead::begin(&css);
         }
-        SheetInput { css, origin, source: source.to_string(), media, sheets: 0 }
+        SheetInput { css, origin, source: source.to_string(), media, sheets: 0, owner: None }
     };
     let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, DEFAULTS, None)];
     if in_quirks_mode(options, dom) {
@@ -1097,15 +1098,18 @@ pub(crate) fn sheet_inputs(
         if e.shadow != 0 {
             trees.hosts.insert(e.shadow, element);
         }
+        // (At the top of a shadow tree: that tree's root, its host.)
+        let owner = || crate::selector::parent_element(dom, element).filter(|&p| e.tree == 0 || dom[p].tree == e.tree);
+        let owner_in_shadow = |css: &str| if crate::cascade::has_scope(css) { owner() } else { None };
         if e.tag == "style" {
             let ty = e.attr("type").map(|t| t.trim().lower_invariant());
             if ty.as_deref().is_none_or(|t| t.is_empty() || t == "text/css") {
                 let text = e.text.as_deref().unwrap_or_default();
                 if e.tree != 0 {
-                    in_tree(&mut in_shadow, &mut place, e.tree).push((Ok(text), e.attr("media")));
+                    in_tree(&mut in_shadow, &mut place, e.tree).push((Ok(text), e.attr("media"), owner_in_shadow(text)));
                     continue;
                 }
-                inputs.push(input(text, Origin::Author, "<style>", e.attr("media").map(str::to_string)));
+                inputs.push(SheetInput { owner: owner(), ..input(text, Origin::Author, "<style>", e.attr("media").map(str::to_string)) });
             }
         } else if let Some(href) = sheet_link(e).map(str::to_string) {
             if let Some(coming) = coming.as_deref_mut().filter(|_| !linked.contains_key(&href))
@@ -1126,9 +1130,9 @@ pub(crate) fn sheet_inputs(
             match css {
                 Some(css) => {
                     if e.tree != 0 {
-                        in_tree(&mut in_shadow, &mut place, e.tree).push((Err((css, href.clone())), e.attr("media")));
+                        in_tree(&mut in_shadow, &mut place, e.tree).push((Err((css.clone(), href.clone())), e.attr("media"), owner_in_shadow(&css)));
                     } else {
-                        inputs.push(SheetInput { css, origin: Origin::Author, source: href.clone(), media: e.attr("media").map(str::to_string), sheets: 0 });
+                        inputs.push(SheetInput { css, origin: Origin::Author, source: href.clone(), media: e.attr("media").map(str::to_string), sheets: 0, owner: owner() });
                     }
                     still_linked.insert(href);
                 }
@@ -1147,7 +1151,7 @@ pub(crate) fn sheet_inputs(
     hosts.sort_unstable();
     for (host, tree) in hosts {
         for css in &dom[host].adopted {
-            in_tree(&mut in_shadow, &mut place, tree).push((Ok(css), None));
+            in_tree(&mut in_shadow, &mut place, tree).push((Ok(css), None, None));
         }
     }
     // (A sheet every component of a page adopts is one text: hashed once.)
@@ -1156,7 +1160,8 @@ pub(crate) fn sheet_inputs(
     for (i, (tree, sheets)) in in_shadow.iter().enumerate() {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        for (sheet, media) in sheets {
+        for (sheet, media, owner) in sheets {
+            owner.hash(&mut h);
             match sheet {
                 Ok(text) => hashes.entry((text.as_ptr(), text.len())).or_insert_with(|| crate::woff::fnv1a(text.as_bytes())).hash(&mut h),
                 Err((css, href)) => (css, href).hash(&mut h),
@@ -1172,12 +1177,12 @@ pub(crate) fn sheet_inputs(
     new.sort_unstable();
     known.extend(new.into_iter().map(|(_, n)| n));
     for number in known.iter() {
-        for (sheet, media) in &in_shadow[lists[number]].1 {
+        for (sheet, media, owner) in &in_shadow[lists[number]].1 {
             let (css, source) = match sheet {
                 Ok(text) => (Rc::from(*text), "<style>".to_string()),
                 Err((css, href)) => (css.clone(), href.clone()),
             };
-            inputs.push(SheetInput { css, origin: Origin::Author, source, media: media.map(str::to_string), sheets: *number });
+            inputs.push(SheetInput { css, origin: Origin::Author, source, media: media.map(str::to_string), sheets: *number, owner: *owner });
         }
     }
     (inputs, unsupported, trees)

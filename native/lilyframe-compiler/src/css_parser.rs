@@ -56,12 +56,14 @@ pub const NESTING_BUDGET_PER_BYTE: usize = 16;
 struct Budget {
     left: usize,
     refused: bool,
+    /// The length of the preludes of the @scope rules around: each selector in them is kept with what those name.
+    scopes: usize,
     run: Vec<Declaration>,
 }
 
 impl Budget {
     fn for_sheet(css: &str) -> Budget {
-        Budget { left: NESTING_BUDGET_BASE.saturating_add(css.len().saturating_mul(NESTING_BUDGET_PER_BYTE)), refused: false, run: Vec::new() }
+        Budget { left: NESTING_BUDGET_BASE.saturating_add(css.len().saturating_mul(NESTING_BUDGET_PER_BYTE)), refused: false, scopes: 0, run: Vec::new() }
     }
 
     /// Takes `bytes` if they are left; false (and nothing taken) otherwise.
@@ -177,7 +179,7 @@ fn parse_rules_to(s: &str, i: &mut usize, to: usize, nested: bool, depth: usize,
         *i = end;
         // CSS nesting (CSS Nesting 1): the rules in its block flattened after it; at the top level, & is :root.
         let selectors = if nested { selectors } else { top_level(&selectors) };
-        style_rule(&selectors, body, &mut rules, depth, budget);
+        style_rule(Some(&selectors), body, &mut rules, depth, budget);
     }
     rules
 }
@@ -205,6 +207,13 @@ fn at_rule(s: &str, i: &mut usize, depth: usize, budget: &mut Budget) -> Option<
         if depth + 1 >= MAX_NESTING {
             *i = block_end(s, *i);
             return None;
+        }
+        if name == "scope" {
+            let end = block_end(s, *i);
+            let close = if end > *i && b[end - 1] == b'}' { end - 1 } else { end };
+            let inner = &s[*i..close];
+            *i = end;
+            return scope_rule(None, &prelude, inner, depth, budget);
         }
         let inner = parse_rules(s, i, true, depth + 1, budget);
         return Some(Rule::Block { name, prelude, rules: inner });
@@ -264,10 +273,88 @@ fn descriptors(s: &str, i: &mut usize) -> Vec<Declaration> {
     read
 }
 
-/// A style rule and the rules nested in its block, flattened in order (see the C# `StyleRule`).
-fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize, budget: &mut Budget) {
+/// What `&` is in an @scope rule, and its own declarations are for (CSS Cascade 6 §2.5.2): the scoping root, without
+/// specificity.
+const SCOPING_ROOT: &str = ":where(:scope)";
+
+/// An @scope rule (CSS Cascade 6 §2.5) in a style rule of the selectors `parent` or in none: its prelude, any `&` in it
+/// made absolute, and its rules. None when the prelude is not one: the rule is dropped.
+fn scope_rule(parent: Option<&str>, prelude: &str, body: &str, depth: usize, budget: &mut Budget) -> Option<Rule> {
+    let (start, end) = scope_prelude(prelude)?;
+    let own = parent.map_or(SCOPING_ROOT.to_string(), |p| if split(p).len() > 1 { format!(":is({p})") } else { p.to_string() });
+    let mut absolute = String::new();
+    if let Some(start) = start {
+        if !budget.take(start.len() + ampersands(start).len() * own.len()) {
+            return None;
+        }
+        absolute = format!("({})", replace_ampersand(start, &own));
+    }
+    if let Some(end) = end {
+        absolute += &format!("{}to ({})", if absolute.is_empty() { "" } else { " " }, nest_in_scope(end, budget)?);
+    }
+    let mut rules = Vec::new();
+    let around = budget.scopes;
+    budget.scopes += absolute.len();
+    style_rule(None, body, &mut rules, depth + 1, budget);
+    budget.scopes = around;
+    Some(Rule::Block { name: "scope".into(), prelude: absolute, rules })
+}
+
+/// The selectors of an @scope rule's prelude, `(<scope-start>)? [to (<scope-end>)]?`; None for anything else.
+pub fn scope_prelude(prelude: &str) -> Option<(Option<&str>, Option<&str>)> {
+    fn group(s: &str) -> Option<(&str, &str)> {
+        let b = s.as_bytes();
+        let (mut i, mut depth) = (0, 0);
+        while i < b.len() {
+            match b[i] {
+                b'"' | b'\'' => i = string_end(s, i),
+                b'\\' => i += 1,
+                b'(' | b'[' => depth += 1,
+                b')' | b']' if depth > 1 => depth -= 1,
+                b')' => {
+                    let inner = s[1..i].trim();
+                    return (!inner.is_empty()).then(|| (inner, s[i + 1..].trim_start()));
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+    let rest = prelude.trim();
+    let (start, rest) = if rest.starts_with('(') { group(rest).map(|(s, rest)| (Some(s), rest))? } else { (None, rest) };
+    if rest.is_empty() {
+        return Some((start, None));
+    }
+    let after = rest.get(..2).filter(|to| to.eq_ignore_ascii_case("to")).map(|_| rest[2..].trim_start())?;
+    let (end, rest) = after.starts_with('(').then(|| group(after))??;
+    rest.is_empty().then_some((start, Some(end)))
+}
+
+/// The selectors of a rule in an @scope rule, or of its end: `&` is the scoping root, one starting with a combinator is
+/// relative to it, and the others may name what is above it (CSS Cascade 6 §2.5.2). None past the budget.
+fn nest_in_scope(selectors: &str, budget: &mut Budget) -> Option<String> {
+    let selectors = split(selectors);
+    let length = selectors.iter().map(|s| s.len() + 10 + ampersands(s).len() * SCOPING_ROOT.len()).sum();
+    if length > MAX_NESTED_SELECTOR_LEN || !budget.take(length) {
+        return None;
+    }
+    let absolute = |s: &String| {
+        let s = s.trim();
+        let relative = matches!(s.as_bytes().first(), Some(b'>' | b'+' | b'~'));
+        let s = replace_ampersand(s, SCOPING_ROOT);
+        if relative { format!(":scope {s}") } else { s }
+    };
+    Some(selectors.iter().map(absolute).collect::<Vec<_>>().join(", "))
+}
+
+/// A style rule and the rules nested in its block, flattened in order (see the C# `StyleRule`); `parent` its selectors,
+/// None for the block of an @scope rule.
+fn style_rule(parent: Option<&str>, body: &str, into: &mut Vec<Rule>, depth: usize, budget: &mut Budget) {
+    let selectors = parent.unwrap_or(SCOPING_ROOT);
     let b = body.as_bytes();
-    let mut first = true;
+    // (Without a declaration, a style rule is one all the same, for its place in the sheet; an @scope rule is none.)
+    let mut first = parent.is_some();
     // Each run of declarations is a rule with its own copy of the selectors, paid from the budget: past it, dropped.
     // (Gathered in the budget's own room, each rule's then of its exact size.)
     let flush = |first: &mut bool, into: &mut Vec<Rule>, budget: &mut Budget| {
@@ -275,7 +362,8 @@ fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize, b
             return;
         }
         *first = false;
-        if !budget.take(selectors.len()) {
+        let scoped = if budget.scopes == 0 { 0 } else { budget.scopes * (1 + selectors.bytes().filter(|&c| c == b',').count()) };
+        if !budget.take(selectors.len() + scoped) {
             budget.run.clear();
             return;
         }
@@ -293,7 +381,7 @@ fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize, b
             flush(&mut first, into, budget);
             // A block nested too deep: dropped (MAX_NESTING).
             if depth + 1 < MAX_NESTING {
-                nested_rule(selectors, prelude, inner, into, depth, budget);
+                nested_rule(parent, prelude, inner, into, depth, budget);
             }
             continue;
         }
@@ -306,24 +394,33 @@ fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize, b
     flush(&mut first, into, budget);
 }
 
-/// A block nested in a style rule's (`selectors`'): a grouping at-rule holding the same selectors' declarations, another
-/// at-rule, or a nested style rule, its selectors made absolute.
-fn nested_rule(selectors: &str, prelude: &str, inner: &str, into: &mut Vec<Rule>, depth: usize, budget: &mut Budget) {
+/// A block nested in a style rule's (`parent`'s; None an @scope rule's): a grouping at-rule holding the same selectors'
+/// declarations, another at-rule, or a nested style rule, its selectors made absolute.
+fn nested_rule(parent: Option<&str>, prelude: &str, inner: &str, into: &mut Vec<Rule>, depth: usize, budget: &mut Budget) {
     if let Some(rest) = prelude.strip_prefix('@') {
         let at = rest.bytes().position(|c| !is_name_byte(c)).unwrap_or(rest.len());
         let name = rest[..at].lower_invariant();
         let after = rest[at..].trim().to_string();
-        if GROUPING_RULES.contains(&name.as_str()) {
+        if name == "scope" {
+            into.extend(scope_rule(parent, &after, inner, depth, budget));
+        } else if GROUPING_RULES.contains(&name.as_str()) {
             let mut nested = Vec::new();
-            style_rule(selectors, inner, &mut nested, depth + 1, budget);
+            style_rule(parent, inner, &mut nested, depth + 1, budget);
             into.push(Rule::Block { name, prelude: after, rules: nested });
+        } else if parent.is_none() {
+            // (@keyframes, @font-face… as at the top of the sheet: they are not scoped.)
+            into.extend(at_rule(&format!("{name} {after}{{{inner}}}"), &mut 0, depth, budget));
         } else {
             into.push(Rule::At { name, prelude: after });
         }
     } else if !prelude.is_empty() {
         // A list that would be too long, or past the sheet's budget: the rule dropped (MAX_NESTED_SELECTOR_LEN).
-        if let Some(selectors) = nest(selectors, prelude, budget) {
-            style_rule(&selectors, inner, into, depth + 1, budget);
+        let selectors = match parent {
+            Some(parent) => nest(parent, prelude, budget),
+            None => nest_in_scope(prelude, budget),
+        };
+        if let Some(selectors) = selectors {
+            style_rule(Some(&selectors), inner, into, depth + 1, budget);
         }
     }
 }
@@ -808,6 +905,38 @@ mod tests {
     }
 
     #[test]
+    fn scope_rules_are_relative_to_their_root() {
+        fn show(rules: &[Rule], out: &mut Vec<String>) {
+            for rule in rules {
+                match rule {
+                    Rule::Style { selectors, declarations } => out.push(format!("{selectors} {}", declarations.len())),
+                    Rule::Block { name, prelude, rules } => {
+                        out.push(format!("@{name} {prelude}"));
+                        show(rules, out);
+                    }
+                    _ => out.push("at".into()),
+                }
+            }
+        }
+        let read = |css: &str| {
+            let mut out = Vec::new();
+            show(&parse_stylesheet(css).rules, &mut out);
+            out
+        };
+        assert_eq!(read("@scope (.a) to (> .b, .c) { .d {x:y} > .e {x:y} & .f {x:y} :scope {x:y} }"), [
+            "@scope (.a) to (:scope > .b, .c)", ".d 1", ":scope > .e 1", ":where(:scope) .f 1", ":scope 1",
+        ]);
+        assert_eq!(read("@scope { x:y; @media print { x:y; .a { .b {x:y} } } }"), ["@scope ", ":where(:scope) 1", "@media print", ":where(:scope) 1", ".a 0", ".a .b 1"]);
+        // In a style rule: & in the prelude is the rule's, in the block the root.
+        assert_eq!(read(".a, .b { @scope (& > .c) { & {x:y} } }"), [".a, .b 0", "@scope (:is(.a, .b) > .c)", ":where(:scope) 1"]);
+        assert_eq!(read("@scope (.a:not([x=')'])) TO (.b) { @keyframes k { to {x:y} } }"), ["@scope (.a:not([x=')'])) to (.b)", "@keyframes k", "to 1"]);
+        for wrong in ["@scope () {.a{x:y}}", "@scope .a {.a{x:y}}", "@scope (.a) .b {.a{x:y}}", "@scope (.a) to {.a{x:y}}", "@scope (.a) to (.b) c {.a{x:y}}"] {
+            assert!(read(wrong).is_empty(), "{wrong}");
+        }
+        assert_eq!(read("@scope () {.a{x:y}} .z {x:y}"), [".z 1"]);
+    }
+
+    #[test]
     fn nesting_flattens() {
         let sheet = parse_stylesheet("a, b { color: red; &:hover { color: blue } .c { x: y } z: w !important } @media (x) { p { q: r } }");
         let selectors: Vec<String> = sheet
@@ -825,7 +954,7 @@ mod tests {
     }
 
     fn budget_of(left: usize) -> Budget {
-        Budget { left, refused: false, run: Vec::new() }
+        Budget { left, refused: false, scopes: 0, run: Vec::new() }
     }
 
     /// A sheet read in pieces is the sheet read whole, or it says that it cannot be.
@@ -933,7 +1062,7 @@ mod tests {
         let kept = |left: usize| {
             let mut rules = Vec::new();
             let mut budget = budget_of(left);
-            style_rule(".long", "a:b; x{} c:d; y{} e:f", &mut rules, 0, &mut budget);
+            style_rule(Some(".long"), "a:b; x{} c:d; y{} e:f", &mut rules, 0, &mut budget);
             let selectors: Vec<String> = rules
                 .iter()
                 .filter_map(|r| match r {

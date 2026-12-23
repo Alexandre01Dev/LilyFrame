@@ -26,6 +26,8 @@ pub mod kept;
 mod lists;
 #[path = "cascade_reuse.rs"]
 mod reuse;
+#[path = "cascade_scope.rs"]
+mod scope;
 #[path = "cascade_wide.rs"]
 mod wide;
 pub use wide::{Names, Wide};
@@ -217,6 +219,8 @@ struct Entry {
     /// Whether the selector has a `:has()` anywhere: told as it is made, its parts at hand (`has_may_see` read them all
     /// again at the first change of a page, 25 ms of GitHub's).
     has: bool,
+    /// The @scope it is in, which few rules are.
+    scoped: Option<Box<scope::Scoped>>,
     /// `content_hash`, once asked: the state rules of a cascade made again for a style sheet change are found in it by
     /// their content (each of VS Code's pane toggles hashed every state rule's declarations, 1.7 ms a toggle).
     hashed: std::cell::Cell<Option<u64>>,
@@ -279,8 +283,26 @@ impl Entry {
         self.sheets == EVERY_TREE || self.trees(within).iter().any(|t| t.1 == self.sheets)
     }
 
+    /// `matches`, and for a rule of an @scope how far above the element the root it matches with is (`Found::up`).
+    fn matches_from(&self, dom: &Dom, element: ElementId, within: &Within, why: &mut Option<String>) -> (Match, u16) {
+        let Some(scoped) = &self.scoped else { return (self.matches(dom, element, within, why), scope::UNSCOPED) };
+        if self.sheets == EVERY_TREE {
+            return scoped.matches(std::iter::once(selector::ANY_TREE), dom, element, why);
+        }
+        scoped.matches(self.trees(within).iter().filter(|t| t.1 == self.sheets).map(|t| t.0), dom, element, why)
+    }
+
+    /// What its @scope names, the first compound of its selector: of a root or a limit, above its subject or the subject
+    /// itself.
+    fn scope_names(&self) -> Option<&selector::Compound> {
+        self.scoped.as_ref().and_then(|s| s.scope.names.as_ref()).and_then(|_| self.selector.compounds.first())
+    }
+
     /// Whether the rule's selector matches the element, in one of the trees that have its style sheets.
     fn matches(&self, dom: &Dom, element: ElementId, within: &Within, why: &mut Option<String>) -> Match {
+        if self.scoped.is_some() {
+            return self.matches_from(dom, element, within, why).0;
+        }
         if self.sheets == EVERY_TREE {
             return selector::matches(dom, &self.selector, element, why);
         }
@@ -313,10 +335,10 @@ impl Entry {
     }
 
     /// The rule's declarations as the inspector's edits have them, for the cascade to weigh: in `found`, or in
-    /// `generated` with its pseudo-element's name.
-    fn push_edited(&self, order: i32, edited: &[(i32, Rc<Declaration>)], found: &mut Vec<Found>, generated: &mut Vec<(crate::atom::Atom, Found)>) {
+    /// `generated` with its pseudo-element's name; `up` as `matches_from` gave it.
+    fn push_edited(&self, order: i32, up: u16, edited: &[(i32, Rc<Declaration>)], found: &mut Vec<Found>, generated: &mut Vec<(crate::atom::Atom, Found)>) {
         for (i, declaration) in edited {
-            let item = self.found(order, *i as usize, declaration);
+            let item = Found { up, ..self.found(order, *i as usize, declaration) };
             if let Some(name) = self.selector.pseudo_element() {
                 generated.push((name.into(), item));
                 continue;
@@ -338,6 +360,7 @@ impl Entry {
         Found {
             rank,
             context: self.context(),
+            up: scope::UNSCOPED,
             layer: self.layer.clone(),
             reverse: declaration.important,
             specificity: self.selector.specificity,
@@ -359,7 +382,7 @@ impl std::fmt::Display for RuleSource<'_> {
 pub type Loader = Rc<dyn Fn(&str) -> Option<String>>;
 
 /// A stylesheet as a compilation adds it (`Cascade::add`'s arguments, without a layer).
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct SheetInput {
     pub css: Rc<str>,
     pub origin: Origin,
@@ -367,6 +390,28 @@ pub struct SheetInput {
     pub media: Option<String>,
     /// The shadow trees it is of (`Trees::sheets`); 0 for the document's.
     pub sheets: u64,
+    /// The element its own (`<style>`, `<link>`) is in, the root of an @scope that names none (CSS Cascade 6 §2.5.1);
+    /// None for one of no element, or at the top of a shadow tree.
+    pub owner: Option<ElementId>,
+}
+
+impl SheetInput {
+    /// Whether it gives the same rules as `other` but for their text.
+    fn is_as(&self, other: &SheetInput) -> bool {
+        (self.origin, &self.source, &self.media, self.sheets) == (other.origin, &other.source, &other.media, other.sheets)
+            && (self.owner == other.owner || !has_scope(&self.css) && !has_scope(&other.css))
+    }
+}
+
+impl PartialEq for SheetInput {
+    fn eq(&self, other: &SheetInput) -> bool {
+        self.css == other.css && self.is_as(other)
+    }
+}
+
+/// Whether a style sheet may have an @scope rule, whose root is told by where the sheet is.
+pub(crate) fn has_scope(css: &str) -> bool {
+    css.match_indices('@').any(|(i, _)| css.as_bytes()[i..].get(..6).is_some_and(|w| w.eq_ignore_ascii_case(b"@scope")))
 }
 
 /// Shared declaration values while flattening one sheet. The computed-style cache identifies a rule declaration
@@ -590,8 +635,11 @@ pub struct Cascade {
     pub trees: Rc<Trees>,
     /// The selectors of the sheet being added that another core read (`sheets_ahead`).
     selectors_read: crate::sheets_ahead::Selectors,
-    /// The ones being added (`SheetInput::sheets`).
+    /// The ones being added (`SheetInput::sheets`), and the element they are in (`SheetInput::owner`).
     adding: u64,
+    owner: Option<ElementId>,
+    /// The @scope rule whose rules are being added.
+    scope: Option<Rc<scope::Scope>>,
     /// The query containers, by element, as their styles are computed (ancestors first): what an @container rule asks.
     pub containers: HashMap<ElementId, ContainerBox>,
     /// The container a query is being answered for (`container_holds`): its width and height stand for the viewport's.
@@ -1076,12 +1124,16 @@ fn add_positional(p: &mut ByPlace, entry: &Entry, i: usize) -> ControlFlow<()> {
         places.push((keys, places_at(s, i)));
     }
     let subject = i == s.compounds.len() - 1;
+    let of_scope = i == 0 && entry.scope_names().is_some();
     // (A sibling combinator after it: the sibling it reaches is the compound past that combinator, itself taken by its
     // own turn. Whatever comes after a descendant or child combinator is in its subtree.)
     if subject || selector::reaches_down(s.combinators[i]) {
         for (keys, turned) in &places {
             for p in turned_by(p, *turned).filter(|p| !p.subtree.all) {
                 add_place(p, entry, i, keys, subject);
+                if of_scope {
+                    add_place(p, entry, i, keys, true);
+                }
             }
         }
     }
@@ -1324,6 +1376,7 @@ fn content_hash_of(entry: &Entry) -> u64 {
     entry.layer.hash(&mut h);
     entry.conditions.hash(&mut h);
     entry.unknown.hash(&mut h);
+    entry.scoped.as_ref().map(|s| s.scope.hash).hash(&mut h);
     format!("{:?}", entry.selector.specificity).hash(&mut h);
     entry.selector.compounds.len().hash(&mut h);
     for d in entry.declarations.iter() {
@@ -1421,6 +1474,8 @@ struct Found {
     rank: i32,
     /// `Entry::context`.
     context: i8,
+    /// How many elements above it the scoping root of its rule is (`scope`): the nearest wins.
+    up: u16,
     layer: Rc<[i32]>,
     reverse: bool,
     specificity: Specificity,
@@ -1436,6 +1491,7 @@ impl Found {
         Found {
             rank: if important { 4 } else { 2 },
             context: 0,
+            up: scope::UNSCOPED,
             layer: unlayered(),
             reverse: important,
             specificity: Specificity::default(),
@@ -1455,7 +1511,7 @@ fn precedence(a: &Found, b: &Found) -> Ordering {
     if c != Ordering::Equal {
         return if a.reverse { c.reverse() } else { c };
     }
-    a.specificity.cmp(&b.specificity).then(a.order.cmp(&b.order)).then(a.index.cmp(&b.index))
+    a.specificity.cmp(&b.specificity).then(b.up.cmp(&a.up)).then(a.order.cmp(&b.order)).then(a.index.cmp(&b.index))
 }
 
 /// An element's declarations sorted (`precedence`) with `revert`, `revert-layer` and the `all` shorthand resolved
@@ -1580,6 +1636,8 @@ impl Cascade {
             trees: Rc::default(),
             selectors_read: Default::default(),
             adding: DOCUMENT_SHEETS,
+            owner: None,
+            scope: None,
             containers: HashMap::default(),
             query_box: std::cell::Cell::new(None),
             container_rules: false,
@@ -1638,14 +1696,14 @@ impl Cascade {
 
     /// Adds the rules of `css`, the stylesheet's `i` or the end of it.
     fn add_text(&mut self, i: &SheetInput, css: &str) {
-        self.adding = i.sheets;
+        (self.adding, self.owner) = (i.sheets, i.owner);
         let had = std::mem::replace(&mut self.container_rules, false);
         self.add(css, i.origin, &i.source, i.media.as_deref(), None);
         if self.container_rules {
             self.add_other(reuse::Other::Container);
         }
         self.container_rules |= had;
-        self.adding = DOCUMENT_SHEETS;
+        (self.adding, self.owner) = (DOCUMENT_SHEETS, None);
     }
 
     /// Adds the stylesheets `inputs` in order (`add` for each), to a cascade that has none yet. With a seed, the ones
@@ -1935,13 +1993,18 @@ impl Cascade {
                 }
                 // (A shadow tree's are not kept: they would be matched in every tree.)
                 Rule::Block { name, rules, .. } if name == "starting-style" => {
-                    if self.adding == DOCUMENT_SHEETS {
+                    if self.adding == DOCUMENT_SHEETS && self.scope.is_none() {
                         self.add_starting(&rules);
                     }
                 }
-                Rule::Block { name, rules, .. } if name == "scope" => {
-                    let why = unknown.map(str::to_string).unwrap_or_else(|| format!("@{name}"));
-                    self.flatten(rules, origin, sheet, layer, layer_name, Some(&why));
+                Rule::Block { name, prelude, rules } if name == "scope" => {
+                    let Some(scope) = scope::Scope::new(&prelude, self.owner, self.scope.clone()) else {
+                        self.warnings.push(format!("rule dropped: @scope {prelude}"));
+                        continue;
+                    };
+                    let outer = self.scope.replace(Rc::new(scope));
+                    self.flatten(rules, origin, sheet, layer, layer_name, unknown);
+                    self.scope = outer;
                 }
                 Rule::Block { name, prelude, rules } if name == "keyframes" || name == "-webkit-keyframes" => self.add_keyframes(&prelude, &rules),
                 Rule::Block { .. } => {}
@@ -2167,12 +2230,26 @@ impl Cascade {
         });
         for selector in list.selectors {
             self.orders.push(at);
+            let ancestor_keys = selector::ancestor_keys(&selector);
+            let mut subject = selector.subject_in();
+            let (scoped, selector) = match &self.scope {
+                None => (None, selector),
+                Some(scope) => {
+                    // (Its root the host: `:scope` is an element of its own tree, or that host.)
+                    if subject == SubjectIn::Tree && self.adding != DOCUMENT_SHEETS && scope.may_be_host() && selector::is_of_scope(&selector) {
+                        subject = SubjectIn::Host;
+                    }
+                    let (scoped, named) = scope::Scoped::new(scope, selector);
+                    (Some(Box::new(scoped)), named)
+                }
+            };
             self.entries.push(Rc::new(Entry {
                 rule: rule.clone(),
-                ancestor_keys: selector::ancestor_keys(&selector),
+                ancestor_keys,
                 has: selector::uses_has(&selector),
-                subject: selector.subject_in(),
+                subject,
                 selector,
+                scoped,
                 hashed: std::cell::Cell::new(None),
                 kind: std::cell::OnceCell::new(),
             }));
@@ -2265,6 +2342,7 @@ impl Cascade {
             return self.served(&declared, pseudo, inline_style);
         }
         let mut rules: Vec<u32> = Vec::new();
+        let mut ups: Vec<(u32, u16)> = Vec::new();
         let mut found: Vec<Found> = Vec::new();
         let mut generated: Vec<(crate::atom::Atom, Found)> = Vec::new();
         let mut exhausted = false;
@@ -2290,7 +2368,7 @@ impl Cascade {
             }
             let entry = &self.entries[candidate];
             let mut why = None;
-            let m = entry.matches(dom, element, &within, &mut why);
+            let (m, up) = entry.matches_from(dom, element, &within, &mut why);
             if m == Match::No {
                 continue;
             }
@@ -2302,15 +2380,18 @@ impl Cascade {
             }
             let Some(edits) = edits.as_deref() else {
                 rules.push(candidate as u32);
+                if up != scope::UNSCOPED {
+                    ups.push((candidate as u32, up));
+                }
                 continue;
             };
             let order = self.orders[candidate];
-            entry.push_edited(order, &inspect::applied(&entry.declarations, Some(edits), order, &entry.selectors, &entry.sheet), &mut found, &mut generated);
+            entry.push_edited(order, up, &inspect::applied(&entry.declarations, Some(edits), order, &entry.selectors, &entry.sheet), &mut found, &mut generated);
         }
         if edits.is_some() {
             return (self.own_edited(found, inline_style), Cascade::generated_edited(generated));
         }
-        let (declared, pseudo) = self.weighed(&rules);
+        let (declared, pseudo) = self.weighed_scoped(&rules, &ups);
         if !exhausted && !cur_state.any_state {
             self.matched_rules.insert(element, (cur_state, declared.clone(), pseudo.clone()));
         }
@@ -3000,16 +3081,19 @@ impl Cascade {
     }
 
     /// The subjects' compounds of the rules (among `rules`, those naming it somewhere) naming one id, class, attribute or
-    /// pseudo-class in their subject: by their types, and by their keys; every element for a subject naming it in a
-    /// selector list with a combinator or a sibling count.
+    /// pseudo-class in their subject, or in their @scope (whose root or limit the subject may be): by their types, and by
+    /// their keys; every element for a subject naming it in a selector list with a combinator or a sibling count.
     fn subjects_naming(&self, kind: u8, name: &str, rules: &[u32]) -> (Invalidation, Invalidation) {
         let (mut by_type, mut by_keys) = (Invalidation::default(), Invalidation::default());
         let mut found = Vec::new();
         for &i in rules {
-            let Some(subject) = self.entries[i as usize].selector.compounds.last() else { continue };
+            let entry = &self.entries[i as usize];
+            let Some(subject) = entry.selector.compounds.last() else { continue };
             found.clear();
             let mut unbounded = false;
-            compound_features(subject, &mut found, &mut unbounded);
+            for compound in entry.scope_names().into_iter().chain([subject]) {
+                compound_features(compound, &mut found, &mut unbounded);
+            }
             if !found.iter().any(|(k, n)| *k == kind && &**n == name) {
                 continue;
             }
@@ -4418,7 +4502,7 @@ mod tests {
             css.into()
         };
         let sheets: Vec<Rc<str>> = (0..9).map(of).chain([Rc::from("p { color: red }")]).collect();
-        let input = |css: &Rc<str>| SheetInput { css: css.clone(), origin: Origin::Author, source: "s.css".into(), media: None, sheets: 0 };
+        let input = |css: &Rc<str>| SheetInput { css: css.clone(), origin: Origin::Author, source: "s.css".into(), media: None, sheets: 0, owner: None };
         let made = |ahead: bool| {
             if ahead {
                 sheets.iter().for_each(crate::sheets_ahead::begin);
@@ -4453,7 +4537,7 @@ mod tests {
                 css.push_str(&format!("@layer s{i}l{k}.inner {{ .x{i}-{k} {{ color: red }} }} "));
             }
             css.push_str(&format!("@layer {{ .anon{i} {{ color: blue }} }} p:bogus{i} {{ color: red }} ns{i}|p {{ color: green }} nsdup|q {{ color: green }}"));
-            SheetInput { css: css.into(), origin: Origin::Author, source: format!("s{i}.css"), media: None, sheets: 0 }
+            SheetInput { css: css.into(), origin: Origin::Author, source: format!("s{i}.css"), media: None, sheets: 0, owner: None }
         };
         let (n, layers) = (60, 20);
         let inputs: Vec<SheetInput> = (0..n).map(|i| sheet(i, layers)).collect();
@@ -4505,7 +4589,7 @@ mod tests {
         let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
         let n = 300;
         let inputs: Vec<SheetInput> = (0..n)
-            .map(|i| SheetInput { css: format!("p:bogus{i} {{ color: red }} .x{i} {{ color: blue }} ns{i}|p {{ color: green }}").into(), origin: Origin::Author, source: format!("s{i}.css"), media: None, sheets: 0 })
+            .map(|i| SheetInput { css: format!("p:bogus{i} {{ color: red }} .x{i} {{ color: blue }} ns{i}|p {{ color: green }}").into(), origin: Origin::Author, source: format!("s{i}.css"), media: None, sheets: 0, owner: None })
             .collect();
         let seed = RefCell::new(CascadeSeed::default());
         let mut first = Cascade::new(media, None);
@@ -4519,7 +4603,7 @@ mod tests {
         assert!(snapshot.states.iter().zip(&seed.borrow().states).all(|(a, b)| Rc::ptr_eq(a, b)));
         // The last stylesheet changed: the cascade made again from the seed has the warnings a whole one has.
         let mut changed = inputs.clone();
-        changed[n - 1] = SheetInput { css: "p:other { color: red }".into(), origin: Origin::Author, source: "last.css".into(), media: None, sheets: 0 };
+        changed[n - 1] = SheetInput { css: "p:other { color: red }".into(), origin: Origin::Author, source: "last.css".into(), media: None, sheets: 0, owner: None };
         let mut again = Cascade::new(media, None);
         again.add_all(changed.clone(), Some(&seed));
         let mut whole = Cascade::new(media, None);
@@ -4543,7 +4627,7 @@ mod tests {
     #[test]
     fn a_cascade_made_again_from_its_seed_keeps_the_keyframes_of_the_stylesheets_it_shares() {
         let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
-        let sheet = |source: &str, css: &str| SheetInput { css: css.into(), origin: Origin::Author, source: source.into(), media: None, sheets: 0 };
+        let sheet = |source: &str, css: &str| SheetInput { css: css.into(), origin: Origin::Author, source: source.into(), media: None, sheets: 0, owner: None };
         let inputs = vec![
             sheet("a.css", "@keyframes slide { from { transform: translateX(40px) } to { transform: translateX(680px) } } .dot { animation: slide 2s }"),
             sheet("b.css", "@keyframes fade { from { opacity: 0 } to { opacity: 1 } } @keyframes slide { to { left: 10px } }"),
@@ -4573,7 +4657,7 @@ mod tests {
     #[test]
     fn a_cascade_made_again_from_its_seed_keeps_the_property_starting_and_counter_style_rules() {
         let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
-        let sheet = |source: &str, css: &str| SheetInput { css: css.into(), origin: Origin::Author, source: source.into(), media: None, sheets: 0 };
+        let sheet = |source: &str, css: &str| SheetInput { css: css.into(), origin: Origin::Author, source: source.into(), media: None, sheets: 0, owner: None };
         let inputs = vec![
             sheet("a.css", "@property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg } .a { color: red }"),
             sheet(
@@ -4941,12 +5025,12 @@ mod tests {
         let text = c.entries[5].source().to_string();
         assert_eq!(text, format!("{long}: .r5"));
         // A rule the compiler cannot evaluate names its sheet and its selectors.
-        let dom = parse("<p id=p>t</p>", false);
+        let dom = parse("<select id=p></select>", false);
         let mut c = Cascade::new(media, None);
-        c.add("@scope (body) { p { color: red } }", Origin::Author, "b.css", None, None);
+        c.add("select:valid { color: red }", Origin::Author, "b.css", None, None);
         let mut pseudo = Vec::new();
         c.cascade(&dom, dom.find_by_id(DOCUMENT, "p").unwrap(), None, &mut pseudo);
-        assert!(c.unsupported.iter().any(|u| u.ends_with("(b.css: p)")), "{:?}", c.unsupported);
+        assert!(c.unsupported.iter().any(|u| u.ends_with("(b.css: select:valid)")), "{:?}", c.unsupported);
     }
 
     /// The cache of matched rules keeps a rule's place and a declaration's index (`matched_rules`). Should it name a

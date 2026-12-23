@@ -7,6 +7,11 @@
 use super::*;
 use crate::atom::Atom;
 
+/// How far above the element the root is that `rule` matches with, `ups` being sorted; None for a rule of no @scope.
+fn up_of(ups: &[(u32, u16)], rule: u32) -> Option<u16> {
+    ups.binary_search_by_key(&rule, |up| up.0).ok().map(|at| ups[at].1)
+}
+
 /// Past so many lists, those known are let go.
 const MOST: usize = 8_192;
 
@@ -172,6 +177,12 @@ impl Cascade {
 
     /// What these rules (in order, each once) declare: for the element they match, and for its pseudo-elements.
     pub(super) fn weighed(&mut self, rules: &[u32]) -> (Rc<Declared>, OfPseudo) {
+        self.weighed_scoped(rules, &[])
+    }
+
+    /// `weighed`, for those of an @scope (`ups`) with how far above the element the root each matches with is
+    /// (`Found::up`).
+    pub(super) fn weighed_scoped(&mut self, rules: &[u32], ups: &[(u32, u16)]) -> (Rc<Declared>, OfPseudo) {
         let (mut own, mut generated) = (Vec::with_capacity(rules.len()), Vec::new());
         for &rule in rules {
             let entry = &self.entries[rule as usize];
@@ -180,22 +191,33 @@ impl Cascade {
             }
             if entry.selector.pseudo_element().is_some() { &mut generated } else { &mut own }.push(rule);
         }
+        let ups = &{
+            let mut by_rule = ups.to_vec();
+            by_rule.sort_unstable();
+            by_rule
+        }[..];
+        // (Lists of the same rules with other roots are others: past the end of the rules, no rule's place.)
+        let keyed = |rules: &[u32]| -> Box<[u32]> {
+            let ups = rules.iter().filter_map(|&rule| Some([u32::MAX, rule, u32::from(up_of(ups, rule)?)]));
+            rules.iter().copied().chain(ups.flatten()).collect()
+        };
+        let (own_key, generated_key) = if ups.is_empty() { (None, None) } else { (Some(keyed(&own)), Some(keyed(&generated))) };
         if self.weighed.own.len().max(self.weighed.generated.len()) >= MOST {
             self.weighed.clear();
         }
-        let declared = match self.weighed.own.get(&own[..]) {
+        let declared = match self.weighed.own.get(own_key.as_deref().unwrap_or(&own)) {
             Some(known) => known.clone(),
             None => {
-                let new = Rc::new(self.weigh(&mut own.clone()));
-                self.weighed.own.insert(own.into(), new.clone());
+                let new = Rc::new(self.weigh(&mut own.clone(), ups));
+                self.weighed.own.insert(own_key.unwrap_or_else(|| own.into()), new.clone());
                 new
             }
         };
-        let of_pseudo = match self.weighed.generated.get(&generated[..]) {
+        let of_pseudo = match self.weighed.generated.get(generated_key.as_deref().unwrap_or(&generated)) {
             Some(known) => known.clone(),
             None => {
-                let new = Rc::new(self.weigh_generated(&generated));
-                self.weighed.generated.insert(generated.into(), new.clone());
+                let new = Rc::new(self.weigh_generated(&generated, ups));
+                self.weighed.generated.insert(generated_key.unwrap_or_else(|| generated.into()), new.clone());
                 new
             }
         };
@@ -204,15 +226,18 @@ impl Cascade {
 
     /// The rules' declarations sorted (`precedence`), which these rules are: those of one have the same place among the
     /// others', but the important ones.
-    fn weigh(&self, rules: &mut Vec<u32>) -> Declared {
+    fn weigh(&self, rules: &mut Vec<u32>, ups: &[(u32, u16)]) -> Declared {
         let entry = |rule: u32| &*self.entries[rule as usize];
         let browser = |rule: u32| entry(rule).origin == Origin::UserAgent;
         let layered = |a: u32, b: u32| {
             let (a, b) = (entry(a), entry(b));
             a.context().cmp(&b.context()).then_with(|| if Rc::ptr_eq(&a.layer, &b.layer) { Ordering::Equal } else { compare_layers(&a.layer, &b.layer) })
         };
+        let up = |rule: u32| up_of(ups, rule).unwrap_or(scope::UNSCOPED);
         let among = |a: u32, b: u32| {
-            entry(a).selector.specificity.cmp(&entry(b).selector.specificity).then_with(|| self.orders[a as usize].cmp(&self.orders[b as usize]))
+            let specific = entry(a).selector.specificity.cmp(&entry(b).selector.specificity);
+            let nearer = if ups.is_empty() { specific } else { specific.then_with(|| up(b).cmp(&up(a))) };
+            nearer.then_with(|| self.orders[a as usize].cmp(&self.orders[b as usize]))
         };
         rules.sort_by(|&a, &b| browser(b).cmp(&browser(a)).then_with(|| layered(a, b)).then_with(|| among(a, b)));
         // (One rule by two of its selectors, `a, .b` on a link of that class, at the same place: once is enough.)
@@ -249,11 +274,11 @@ impl Cascade {
         Declared { at: at.into(), normal, author, resets: resetting, kept: RefCell::default() }
     }
 
-    fn weigh_generated(&self, rules: &[u32]) -> Generated {
+    fn weigh_generated(&self, rules: &[u32], ups: &[(u32, u16)]) -> Generated {
         if rules.is_empty() {
             return Generated::default();
         }
-        let declared = self.weigh(&mut rules.to_vec());
+        let declared = self.weigh(&mut rules.to_vec(), ups);
         let mut last: Option<(u32, Atom)> = None;
         let mut name = |rule: u32| match &last {
             Some((of, name)) if *of == rule => name.clone(),
@@ -305,10 +330,14 @@ impl Cascade {
         let source = self.inline_styles.source();
         let cascaded = |d: &Rc<Declaration>| Cascaded { declaration: d.clone(), source: source.clone() };
         let all = if declared.resets || inline.iter().any(|d| resets(d)) {
-            let mut found: Vec<Found> = declared.at.iter().map(|&(rule, i)| self.found_at(rule, i)).collect();
-            found.extend(inline.iter().enumerate().map(|(i, d)| Found::inline(i, cascaded(d))));
-            found.sort_by(precedence);
-            resolved(found)
+            // (Each list is in order (`weigh`): the style attribute's go between.)
+            let of_rules = |at: &[(u32, u32)]| at.iter().map(|&(rule, i)| self.found_at(rule, i)).collect::<Vec<_>>();
+            let of_style = |important: bool| {
+                let of = inline.iter().enumerate().filter(move |(_, d)| d.important == important);
+                of.map(|(i, d)| Found::inline(i, cascaded(d))).collect::<Vec<_>>()
+            };
+            let (normal, author) = (declared.normal, declared.author);
+            resolved([of_rules(&declared.at[..normal]), of_style(false), of_rules(&declared.at[normal..author]), of_style(true), of_rules(&declared.at[author..])].concat())
         } else {
             let mut all = Vec::with_capacity(sheets.len() + inline.len());
             all.extend_from_slice(&sheets[..declared.normal]);

@@ -572,7 +572,7 @@ impl Rules {
             if !holds {
                 continue;
             }
-            let decided = e.unknown.is_none() && (e.sheets == EVERY_TREE || e.sheets == DOCUMENT_SHEETS);
+            let decided = e.unknown.is_none() && e.scoped.is_none() && (e.sheets == EVERY_TREE || e.sheets == DOCUMENT_SHEETS);
             let contained = e.conditions.iter().any(|c| c.starts_with(CONTAINER_MARK));
             // (Read into a copy: a selector that is not kept leaves nothing of itself.)
             if !decided || contained || !out.reads_too(&e.selector) {
@@ -767,7 +767,7 @@ impl Cascade {
         }
     }
 
-    /// The rules of `of` that match the element, added to `out`; None past the budget, and `sure`
+    /// The rules of `of` that match the element, added to `out`; None past the budget or for one of an @scope, and `sure`
     /// false when one could not be decided.
     pub(super) fn match_these(
         &mut self,
@@ -794,6 +794,10 @@ impl Cascade {
             let m = entry.matches(dom, element, &within, &mut why);
             if m == Match::No {
                 continue;
+            }
+            // (Among a scope's rules the nearest root wins: each element weighs them on its own.)
+            if m == Match::Yes && entry.scoped.is_some() {
+                return None;
             }
             if m == Match::Unknown || entry.unknown.is_some() {
                 let reason = why.or_else(|| entry.unknown.as_deref().map(str::to_string)).unwrap_or_default();

@@ -67,7 +67,7 @@ pub fn set_alike(on: bool) {
 
 fn kind(entry: &Entry) -> &Kind {
     entry.kind.get_or_init(|| {
-        if entry.unknown.is_some() || (entry.sheets != EVERY_TREE && entry.sheets != DOCUMENT_SHEETS) {
+        if entry.unknown.is_some() || entry.scoped.is_some() || (entry.sheets != EVERY_TREE && entry.sheets != DOCUMENT_SHEETS) {
             Kind::Other
         } else if !in_container(entry) && plain_selector(&entry.selector) {
             Kind::Plain
@@ -109,7 +109,7 @@ fn eased(selector: &Complex) -> Option<Complex> {
     // (`:is(.dark .button:hover)`: `:is(.dark .button)`.)
     let part = |p: &Simple| match p {
         p if plain_part(p) => Some(p.clone()),
-        Simple::Pseudo(p) => p.easing(eased).map(|p| Simple::Pseudo(Box::new(p))),
+        Simple::Pseudo(p) => p.easing(eased).map(|p| Simple::Pseudo(p.into())),
         _ => None,
     };
     let compounds = selector.compounds.iter().enumerate().filter(|(i, _)| !beside(*i)).map(|(_, c)| selector::Compound {

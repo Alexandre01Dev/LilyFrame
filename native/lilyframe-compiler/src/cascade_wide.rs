@@ -32,7 +32,7 @@ impl Wide {
     /// author writes only (a shadow tree's goes through hosts and slots).
     pub(super) fn of(entry: &Rc<Entry>, from: Option<u32>) -> Option<Wide> {
         let plain = entry.selector.combinators.iter().all(|c| matches!(c, b' ' | b'>' | b'+' | b'~'));
-        (entry.sheets <= NO_SHEETS && plain).then(|| Wide { entry: entry.clone(), from })
+        (entry.sheets <= NO_SHEETS && plain && entry.scoped.is_none()).then(|| Wide { entry: entry.clone(), from })
     }
 
     pub(super) fn is(&self, other: &Wide) -> bool {

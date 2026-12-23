@@ -82,7 +82,8 @@ pub enum Simple {
     Id(Name),
     Class(Name),
     Attribute(Box<AttributeSelector>),
-    Pseudo(Box<PseudoClass>),
+    /// (Shared: the names of an @scope rule are in the selector of each rule in it.)
+    Pseudo(Arc<PseudoClass>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -534,6 +535,67 @@ pub const ANY_TREE: i32 = i32::MIN;
 thread_local! {
     /// The tree the rule being matched is of (`Element::tree`: 0 the document's), or `ANY_TREE`.
     static TREE: Cell<i32> = const { Cell::new(ANY_TREE) };
+    /// The scoping root `:scope` is while a rule of an @scope is matched (CSS Cascade 6 §2.5.3); None: the document's root.
+    static SCOPE: Cell<Option<ElementId>> = const { Cell::new(None) };
+}
+
+/// `matches` in the tree `tree` (`ANY_TREE`: in any) with `:scope` as the element `root` (None: the document's root).
+pub fn matches_scoped(tree: i32, root: Option<ElementId>, dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>) -> Match {
+    let outer = SCOPE.with(|s| s.replace(root));
+    let m = in_tree(tree, || matches(dom, selector, element, unknown));
+    SCOPE.with(|s| s.set(outer));
+    m
+}
+
+/// `element` when it is in the tree `tree` or its host, and the elements above it that are, the nearest first: those an
+/// @scope rule of the tree's style sheets may have as its scoping roots for `element`.
+pub fn inclusive_ancestors(dom: &Dom, element: ElementId, tree: i32) -> impl Iterator<Item = ElementId> + '_ {
+    std::iter::successors(Some(element), |&e| parent_element(dom, e)).filter(move |&e| tree == ANY_TREE || dom[e].tree == tree || is_host(dom, e, tree))
+}
+
+/// The names in these lists' selectors, for what is told from the names of a rule's selector (its reach, its states): one
+/// compound that names them all, those of a selector whose siblings count with it whole. None when they name nothing.
+pub fn naming(lists: &[&SelectorList]) -> Option<Compound> {
+    let is_scope = |p: &Simple| matches!(p, Simple::Pseudo(p) if p.name == "scope");
+    let mut selectors = Vec::new();
+    for complex in lists.iter().flat_map(|l| &l.selectors) {
+        if complex.combinators.iter().all(|&c| reaches_down(c)) {
+            for compound in &complex.compounds {
+                let parts: Box<[Simple]> = compound.parts.iter().filter(|p| !is_scope(p) && !matches!(p, Simple::Type(_))).cloned().collect();
+                if !parts.is_empty() {
+                    let compounds = Box::new([Compound { parts, pseudo_element: None }]);
+                    selectors.push(Complex { compounds, combinators: Box::new([]), specificity: Specificity::default() });
+                }
+            }
+        } else {
+            selectors.push(complex.clone());
+        }
+    }
+    let named = !selectors.is_empty();
+    let of = PseudoClass::new("is".into(), Some(SelectorList { selectors }), None, String::new());
+    named.then(|| Compound { parts: Box::new([Simple::Pseudo(Arc::new(of))]), pseudo_element: None })
+}
+
+/// Whether what the selector matches is the scoping root itself (`:scope`).
+pub fn is_of_scope(selector: &Complex) -> bool {
+    selector.compounds.last().is_some_and(|c| {
+        c.parts.iter().any(|part| match part {
+            Simple::Pseudo(p) => p.name == "scope" || matches!(p.name.as_str(), "is" | "where") && p.selectors.iter().flat_map(|l| &l.selectors).any(is_of_scope),
+            _ => false,
+        })
+    })
+}
+
+/// Whether the compound is on the scoping root by naming it (`:scope`): the host has that feature too.
+fn names_scope(compound: &Compound, element: ElementId) -> bool {
+    SCOPE.with(Cell::get) == Some(element)
+        && compound.parts.iter().any(|part| match part {
+            Simple::Pseudo(p) if p.name == "scope" => true,
+            Simple::Pseudo(p) if matches!(p.name.as_str(), "is" | "where" | "matches") => {
+                p.selectors.iter().flat_map(|l| &l.selectors).any(|c| c.compounds.last().is_some_and(|c| names_scope(c, element)))
+            }
+            _ => false,
+        })
 }
 
 /// `f` run with `tree` as the tree matched in.
@@ -549,6 +611,14 @@ fn in_tree<T>(tree: i32, f: impl FnOnce() -> T) -> T {
 /// `:host` alone.
 pub fn matches_in(tree: i32, dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>) -> Match {
     in_tree(tree, || matches(dom, selector, element, unknown))
+}
+
+/// `f`, what it matches being none of the rule's subject (an @scope's roots and limits): a `:has()` asked there is wide.
+pub fn around_subject<T>(f: impl FnOnce() -> T) -> T {
+    let subject = IN_SUBJECT.with(|s| s.replace(false));
+    let out = f();
+    IN_SUBJECT.with(|s| s.set(subject));
+    out
 }
 
 /// Whether `element` is the host of the tree matched in: it has no feature there but being that (`match_host`).
@@ -639,7 +709,7 @@ fn part_host(dom: &Dom, element: ElementId, names: &str) -> Option<ElementId> {
 /// A compound on the host of the tree matched in, which has no feature there (CSS Scoping 1 §3.2.1): `:host`, the
 /// arguments of `:host()` and `:host-context()` matched as the host's own tree sees it, and the lists naming them.
 fn match_host(dom: &Dom, compound: &Compound, element: ElementId, unknown: &mut Option<String>) -> Match {
-    if !names_host(compound) {
+    if !names_host(compound) && !names_scope(compound, element) {
         return Match::No;
     }
     let mut result = Match::Yes;
@@ -648,6 +718,7 @@ fn match_host(dom: &Dom, compound: &Compound, element: ElementId, unknown: &mut 
             Simple::Type(name) => of(&**name == "*"),
             Simple::Pseudo(p) => match (p.name.as_str(), &p.selectors) {
                 ("host", None) => Match::Yes,
+                ("scope", None) => of(SCOPE.with(Cell::get) == Some(element)),
                 ("host", Some(list)) => in_tree(dom[element].tree, || match_list_steps(dom, list, element, unknown)),
                 ("host-context", Some(list)) => {
                     let (mut found, mut at) = (Match::No, Some(element));
@@ -1474,7 +1545,10 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
             };
         }
         Known::Any => return match_list_steps(dom, pseudo.selectors.as_ref().unwrap(), element, unknown),
-        Known::Root => return of(parent_element(dom, element).is_none()),
+        Known::Root => {
+            let scope = if name == "scope" { SCOPE.with(Cell::get) } else { None };
+            return of(scope.map_or_else(|| parent_element(dom, element).is_none(), |root| root == element));
+        }
         Known::Other => {}
     }
     let e = &dom[element];
@@ -1844,7 +1918,7 @@ fn parse_through_shadow(s: &str, i: &mut usize) -> Result<Option<(u8, Compound)>
             return invalid(format!("::part({argument})"));
         }
         let part = PseudoClass::new(name, None, None, argument.to_string());
-        (PART, vec![Simple::Pseudo(Box::new(part))])
+        (PART, vec![Simple::Pseudo(Arc::new(part))])
     };
     let mut pseudo_element = None;
     if s.as_bytes().get(*i) == Some(&b':') && !through_shadow(s, *i) {
@@ -1945,7 +2019,7 @@ fn parse_compound_in(s: &str, i: &mut usize, parts: &mut Vec<Simple>) -> Result<
                 }
                 continue;
             }
-            parts.push(Simple::Pseudo(Box::new(parse_pseudo_class(&pname, argument)?)));
+            parts.push(Simple::Pseudo(Arc::new(parse_pseudo_class(&pname, argument)?)));
         } else if c == b'&' {
             return unsupported("a nesting selector &");
         } else if c == b'|' {
@@ -2149,7 +2223,7 @@ fn relative_selectors(argument: &str) -> Result<SelectorList, ParseError> {
 
 fn has_anchor() -> Compound {
     Compound {
-        parts: vec![Simple::Pseudo(Box::new(PseudoClass::new(HAS_ANCHOR_NAME.to_string(), None, None, String::new())))].into_boxed_slice(),
+        parts: vec![Simple::Pseudo(Arc::new(PseudoClass::new(HAS_ANCHOR_NAME.to_string(), None, None, String::new())))].into_boxed_slice(),
         pseudo_element: None,
     }
 }
