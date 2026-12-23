@@ -3631,8 +3631,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             height = Some(forced);
         }
+        // An item stretched across a row, or in its grid area, is no higher either (Edge 159, probed: 16 high in a row of 100;
+        // WPT css-sizing `keyword-sizes-on-flex-item-001`). (Along a column, its flexing has bounded it.)
+        let stretched = forced_height.is_some()
+            && (content_keyword(style.max_height) || content_keyword(style.min_height))
+            && !(style.display == Display::Grid && self.subgridded_axes(node)[1])
+            && self.source.parent(self.source_of(node)).is_some_and(|parent| {
+                let parent = self.style(parent);
+                parent.display == Display::Grid || parent.display == Display::Flex && is_row(&parent)
+            });
         if let Some(value) = height
-            && (forced_height.is_none() || style.position.out_of_flow())
+            && (forced_height.is_none() || stretched || style.position.out_of_flow())
             && (content_keyword(style.min_height) || content_keyword(style.max_height))
             && style.display != Display::Table
             && self.measuring != node
@@ -4987,6 +4996,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let outer = self.frame;
             let inner = self.frame_of(node);
             let saved = self.basis;
+            // Along this frame's lines it contributes its block size, as wide along its own as its content is within its
+            // room: laid out so, where that width is its content's to say, for the percentages in it are of it (Edge 159,
+            // probed: `margin-right: 50%` in a vertical box 20 high, of a min-content one, is 10; WPT css-sizing
+            // `ortho-writing-mode-001`).
+            if row && inner.is_vertical() != outer.is_vertical() && !self.is_measured(node) {
+                let own = self.style(node);
+                if own.width.is_auto() && own.height.is_auto() && !own.replaced && own.aspect_ratio.is_none() && !matches!(own.display, Display::None | Display::Table) {
+                    let record = self.across(node, depth, (cb_width, cb_height), (None, None), (None, None), false, false)?;
+                    return Ok(self.ws.records[record as usize].width);
+                }
+            }
             self.frame = inner;
             let result = if inner.is_vertical() != outer.is_vertical() {
                 self.basis = Some((node, cb_width));

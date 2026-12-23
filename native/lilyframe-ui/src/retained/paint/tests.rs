@@ -27115,3 +27115,27 @@ fn baselines_are_shared_through_two_subgrids() {
         assert_eq!((rects[2 + levels].1, rects[3 + levels].1), (20.0, 0.0), "{levels} subgrids");
     }
 }
+
+/// A patch of every field leaves none of the old style's: the flags that go with a field (`safe`, `unsafe`, a gutter, a
+/// line count…) were decoded, and left as they were when only the style changed.
+#[test]
+fn a_patch_of_every_field_carries_all_that_goes_with_them() {
+    use crate::flex::{AlignContent, FlexWrap, Overflow, ScrollbarGutter};
+    let (mut document, _) = document();
+    let mut root = sized(300.0, 300.0);
+    root.layout.display = Display::Block;
+    let plain = static_block(50.0, 20.0);
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), plain)], "");
+    let mut full = plain;
+    let layout = &mut full.layout;
+    (layout.align_items_safe, layout.align_self_safe, layout.align_self_unsafe) = (true, true, true);
+    (layout.align_content, layout.align_content_safe, layout.align_content_unsafe) = (AlignContent::Center, true, true);
+    (layout.justify_content_safe, layout.justify_self_unsafe) = (true, true);
+    (layout.wrap, layout.flex_line_count) = (FlexWrap::Wrap, 3);
+    (layout.overflow, layout.scrollbar_width) = (Overflow::Auto, 15.0);
+    layout.scrollbar_gutter = ScrollbarGutter { stable: true, both_edges: true };
+    for style in [full, plain] {
+        apply(&mut document, &[patch(ids[1], fields::ALL, style)], "");
+        assert_eq!(document.style_of(ids[1]).unwrap().layout, style.layout);
+    }
+}

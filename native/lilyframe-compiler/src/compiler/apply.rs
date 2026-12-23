@@ -3,7 +3,7 @@
 
 use super::facts::{kept_as_written, Facts, Says, Traits, Turn};
 use super::{lower_invariant, Compilation, INHERITED, INVALID_PREFIX};
-use crate::computed::{Computed, CustomProperties, CustomValue, CustomValues, Taint, LineHeightKind, LOGICAL_CONTENT, RATIO_GIVEN, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY, SAFE_SELF};
+use crate::computed::{Computed, UNSAFE_CONTENT, CustomProperties, CustomValue, CustomValues, Taint, LineHeightKind, LOGICAL_CONTENT, RATIO_GIVEN, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY, SAFE_SELF};
 use crate::css_parser::Declaration;
 use crate::node::GridLine;
 use crate::number::parse_double;
@@ -1206,9 +1206,9 @@ impl Compilation {
             "align-content" => {
                 let stays = value.starts_with("unsafe ");
                 let (safe, value) = overflow_position(value);
-                c.safe = c.safe & !(SAFE_CONTENT | crate::computed::UNSAFE_CONTENT)
+                c.safe = c.safe & !(SAFE_CONTENT | UNSAFE_CONTENT)
                     | if safe { SAFE_CONTENT } else { 0 }
-                    | if stays { crate::computed::UNSAFE_CONTENT } else { 0 };
+                    | if stays { UNSAFE_CONTENT } else { 0 };
                 let r = match value {
                     "flex-start" | "flow-start" | "start" => Some(UiAlignContent::FlexStart),
                     "flex-end" | "flow-end" | "end" => Some(UiAlignContent::FlexEnd),
@@ -2852,7 +2852,7 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "align-content" => {
             s.align_content = from.align_content;
             c.set_logical(LOGICAL_CONTENT, source.has(LOGICAL_CONTENT));
-            let of_content = SAFE_CONTENT | crate::computed::UNSAFE_CONTENT;
+            let of_content = SAFE_CONTENT | UNSAFE_CONTENT;
             c.safe = (c.safe & !of_content) | (source.safe & of_content);
         }
         "justify-items" => {
