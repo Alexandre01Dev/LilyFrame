@@ -6151,3 +6151,16 @@ fn an_item_across_its_rows_lines_is_no_less_than_its_block_size() {
         assert_eq!(bounds(&layout, item).width, expected, "{display:?}");
     }
 }
+
+/// A compressible field's percentage counts for nothing in its automatic minimum, the length beside it does (Edge 159, WPT
+/// css-flexbox `flex-item-compressible-001`).
+#[test]
+fn a_compressible_field_keeps_the_length_beside_its_percentage() {
+    for (width, expected) in [(Length::Percent(100.0), 100.0), (Length::Calc { px: 140.0, percent: 100.0, nonnegative: true }, 140.0)] {
+        let mut tree = FlexTree::new(container(300.0, 40.0));
+        tree.add(NodeId::ROOT, Style { basis: p(200.0), shrink: 0.0, ..Style::default() }).unwrap();
+        let item = tree.add(NodeId::ROOT, Style { width, compressible: true, ..Style::default() }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, item).width, expected, "{width:?}");
+    }
+}

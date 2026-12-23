@@ -4816,9 +4816,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let style = self.style(node);
         // A compressible form control with a percentage width has no min-content width of its own, whatever its
         // `contain-intrinsic-width` (Blink: the minimum of a text field's, a text area's or a menu list's intrinsic
-        // widths is 0 then): a flex item's content size suggestion is its border and padding.
+        // widths is 0 then): a flex item's content size suggestion is its border and padding, and the length beside the
+        // percentage (Edge 159, WPT css-flexbox `flex-item-compressible-001`: `width: calc(140px + 100%)` is at least 140).
         if row && minimum && style.compressible && style.width.has_percent() {
-            return Ok(0.0);
+            let extra = extra_of(&style, true, self.edge_basis(node, cb_width));
+            let length = dimension(style.width, Some(0.0), extra, &style).unwrap_or(extra);
+            return Ok((length - extra).max(0.0));
         }
         // Size containment: the content is as if there were none (or as `contain-intrinsic-size` says).
         if let Some(size) = contained(&style, row) {
