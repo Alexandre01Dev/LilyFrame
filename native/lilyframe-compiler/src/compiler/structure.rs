@@ -2049,6 +2049,8 @@ impl Compilation {
             self.coming.remove(&e);
             self.order_of.remove(&e);
             self.viewport_elements.remove(&e);
+            self.container_units.remove(&e);
+            self.measured.remove(&e);
             self.built.remove(&e);
             self.math_built.remove(&e);
             self.math_core.borrow_mut().remove(&e);

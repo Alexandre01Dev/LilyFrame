@@ -1973,6 +1973,14 @@ impl Page {
         self.take_restyled(restyled)
     }
 
+    /// A page compiled in the process: what its containers hold, styled for the sizes they were laid out at
+    /// (`LiveStates::restyle_contained`).
+    pub(crate) fn restyle_contained(&mut self, first: bool) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let restyled = live.restyle_contained(first);
+        self.take_restyled(restyled)
+    }
+
     /// A page compiled in the process, for a screen of another density: what that restyles.
     pub fn set_pixel_ratio(&mut self, ratio: f64) -> Vec<Changed> {
         let Some(live) = self.live.as_mut() else { return Vec::new() };

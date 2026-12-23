@@ -19,6 +19,13 @@ pub struct RestylePass {
     pub(super) restyled: HashSet<ElementId>,
     pub(super) visited: HashSet<ElementId>,
     pub(super) inherit_changed: HashSet<ElementId>,
+    /// The containers whose size is another to what they hold (`Compilation::container_computed`), and what they hold as
+    /// it is met: built again, however deep.
+    pub(super) contained: HashSet<ElementId>,
+    /// Whether each element sized in container query units is among `restyled`.
+    pub(super) units_restyled: bool,
+    /// What the @container queries asked of their new sizes took to read (`Cascade::container_flips`).
+    pub(super) queries_read: usize,
     pub(super) before: HashMap<ElementId, Computed>,
     /// The element each fresh node was built for (a structural change adopts some: `structure.rs`).
     pub(super) fresh: HashMap<NodeId, ElementId>,
@@ -140,7 +147,12 @@ impl Compilation {
         // (Built already by this change, and met again as an element around it is built for it, `rebuild_top`, or as the
         // numbers after it are counted, `count_on`: its node holds what was built, when the tree still has it.)
         let built = pass.at_once && pass.visited.contains(&element);
-        let again = !built && pass.restyled.contains(&element) || !built && parent.is_some_and(|p| pass.inherit_changed.contains(&p)) || old.is_none();
+        let contained = !built && !pass.contained.is_empty() && parent.is_some_and(|p| pass.contained.contains(&p));
+        let again = !built && pass.restyled.contains(&element) || !built && parent.is_some_and(|p| pass.inherit_changed.contains(&p)) || old.is_none() || contained;
+        if contained {
+            self.pass.as_mut().unwrap().contained.insert(element);
+            self.cascade.forget_matched(element);
+        }
         if built && !old.is_some_and(|n| self.tree[n].parent.is_some_and(|p| self.tree[p].children.contains(&n))) {
             self.pass.as_mut().unwrap().lost = true;
         }
@@ -568,7 +580,7 @@ impl Compilation {
 
     /// Each element built again in the current state and viewport (`rebuild_once`); then, in quirks mode, the tables
     /// when that changed the body's colour: they take it whatever is between (`quirks::BODY_COLOR`).
-    fn rebuild(&mut self, restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
+    pub(super) fn rebuild(&mut self, restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
         let count = self.rebuild_once(restyled, patched);
         if !std::mem::take(&mut self.body_recoloured) {
             return count;
@@ -588,7 +600,8 @@ impl Compilation {
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         let _late = crate::site::LatePictures::during(true);
-        self.pass = Some(RestylePass { restyled, ..Default::default() });
+        let units_restyled = self.container_units.is_subset(&restyled);
+        self.pass = Some(RestylePass { restyled, units_restyled, ..Default::default() });
         self.start_math_pass(!self.restructures);
         super::apply::start_substitutions();
         // The nodes built for the pass go after the page's, and are dropped once it is patched.
@@ -1406,7 +1419,7 @@ impl CompiledPage {
 
     /// `f` on the page's compilation, in a pass of the matching's budget (`kind` naming it); None without one, or when
     /// the page is refused (`refused`: it restyles no more).
-    fn with_compilation<T>(&mut self, kind: &'static str, f: impl FnOnce(&mut Compilation) -> T) -> Option<T> {
+    pub(super) fn with_compilation<T>(&mut self, kind: &'static str, f: impl FnOnce(&mut Compilation) -> T) -> Option<T> {
         let c = self.compilation.as_mut()?;
         if c.refused().is_some() {
             return None;

@@ -74,13 +74,17 @@ which border-shape ignores).
 Then: container queries (CSS Conditional 5). container-type (inline-size, size: size containment and no layout
 containment, so no stacking context), container-name, container; @container `[<name>] <condition>` with width,
 height, inline-size, block-size, aspect-ratio, orientation (ranges, min-/max-, and/or/not); the units cqw, cqh, cqi,
-cqb, cqmin, cqmax. Answered at compile time: a container's content box is read from its style and its ancestors'
-(`Compilation::query_box`: px, percentages of the containing block from the viewport down, auto as a block in flow
-takes the width less its margins, borders and padding, min/max-width; a size container's auto height 0), and every
-element of a page with @container rules is compiled again as the viewport changes. Limits: a flex or grid item, a
-float, an absolutely positioned or an inline-block container with an auto width is taken as wide as a block would be
-(no layout runs before the styles); a query's em is the container's font size, rem 16 px; a height query on an
-inline-size container is false (not unknown, so `not` does not turn it true); logical features as in horizontal-tb.
+cqb, cqmin, cqmax. Answered at compile time from a first size: a container's content box as its style and its
+ancestors' give it (`Compilation::query_box`: px, percentages of the containing block from the viewport down, auto as a
+block in flow takes the width less its margins, borders and padding, min/max-width; a size container's auto height 0),
+and every element of a page with @container rules is compiled again as the viewport changes. Then from the laid-out one
+(`compiler/containers.rs`): after a layout that moved boxes the host gives the size of each container's content box
+(`View::lay_out`); one of another size than what it holds is styled for (1/64 px and more, a flex or grid item, a float…)
+has that styled again, only what asks its size, and the page is laid out again, 8 rounds at most in one layout; a
+container that took them all keeps its last styles until it has a size it did not go through. What was never laid out at
+its container's size starts no transition. A page without a container, or whose first sizes are right, is laid out once.
+Limits: a query's em is the container's font size, rem 16 px; a height query on an inline-size container is false (not
+unknown, so `not` does not turn it true); logical features as in horizontal-tb.
 
 Then: color-scheme (inherited; normal, light, dark, only) and light-dark() in any value, var() results included,
 picked by the element's used scheme (dark offered and preferred, or dark alone); an element that used one is restyled

@@ -529,6 +529,8 @@ pub struct View {
     /// A page compiled in the process that a resize could not restyle in place (it adds or removes boxes): to be
     /// compiled again for the window's size.
     pub recompile_wanted: bool,
+    /// What is restyled was in no layout before: it goes to its styles without a transition (`measure_containers`).
+    restyled_at_rest: bool,
     /// Whether the page's refusal was said (`Page::refusal`: it is then drawn no more).
     refusal_said: bool,
     /// The window of a site shown as an installed app (`open_app`): its display mode, and with a Window Controls
@@ -1255,6 +1257,7 @@ impl View {
             states_less_motion: lilyframe_compiler::motion_preference::reduced_motion(),
             states_height: -1.0,
             recompile_wanted: false,
+            restyled_at_rest: false,
             refusal_said: false,
             app_window: None,
             document_title: None,
@@ -1638,6 +1641,9 @@ impl View {
         let now = self.motion_now();
         for c in changes {
             let n = c.node;
+            if self.restyled_at_rest && !self.transitions.moves(n) {
+                continue;
+            }
             let mut before = c.before;
             self.intercept_visibility(now, n, &mut before, c.before_visibility);
             self.intercept_shadows(now, n, c.before_shadows.as_deref().map(Vec::as_slice));
@@ -3095,7 +3101,7 @@ impl View {
         for n in nodes {
             let Some((values, opacity, source, visibility)) = drawn.get(&n) else { continue };
             // (A node the page no longer has moves over nothing.)
-            if n >= self.page.nodes.len() {
+            if n >= self.page.nodes.len() || self.restyled_at_rest && !self.transitions.moves(n) {
                 continue;
             }
             let mut values = *values;
@@ -3326,12 +3332,73 @@ impl View {
     /// elements read from their anchors (`resolve_anchors`), its boxes at their places along their offset paths
     /// (`resolve_motion_paths`). What a page's boxes are once it is shown.
     pub fn lay_out_as_shown(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
-        self.doc.layout(&self.page, viewport_w, viewport_h)?;
+        self.lay_out(viewport_w, viewport_h)?;
         if self.resolve_anchors(viewport_w, viewport_h) {
-            self.doc.layout(&self.page, viewport_w, viewport_h)?;
+            self.lay_out(viewport_w, viewport_h)?;
         }
         if self.resolve_motion_paths(viewport_w, viewport_h) {
             self.doc.layout(&self.page, viewport_w, viewport_h)?;
+        }
+        Ok(())
+    }
+
+    /// The page laid out at this size, what its query containers hold styled for the sizes they are laid out at (CSS
+    /// Conditional 5 §2).
+    pub(crate) fn lay_out(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
+        self.doc.layout(&self.page, viewport_w, viewport_h)?;
+        if self.page.live().is_some_and(|l| l.containers_unmeasured(self.doc.geometry_revision())) {
+            return self.measure_containers(viewport_w, viewport_h);
+        }
+        Ok(())
+    }
+
+    /// The containers measured, and what those of another size than it was styled for hold styled and laid out again,
+    /// until none is (one inside another, whose own size what changed around it gives) or `CONTAINER_ROUNDS` times. What
+    /// a container measured for the first time holds starts no transition: no frame had it.
+    #[cold]
+    fn measure_containers(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
+        for round in 0..=lilyframe_compiler::compiler::CONTAINER_ROUNDS {
+            let Some(live) = self.page.live_mut() else { break };
+            let containers = live.containers();
+            let (mut sizes, mut at) = (Vec::with_capacity(containers.len()), 0);
+            self.doc.read_places(containers.iter().map(|&(place, _)| Some(place)), |b| {
+                // (One without a box, or a line's, has no size to give.)
+                if let Some(b) = b.filter(|b| b.flags & core::BOX_INLINE == 0) {
+                    sizes.push((containers[at], b.client_width, b.client_height));
+                }
+                at += 1;
+            });
+            let mut content = Vec::with_capacity(sizes.len());
+            for ((place, node), mut width, mut height) in sizes {
+                if self.page.nodes[place].style.padding().iter().any(|&p| p != crate::style::Length::Points(0.0))
+                    && let Some((b, _)) = self.doc.read_box(place)
+                {
+                    let [left, top, right, bottom] = b.padding;
+                    (width, height) = ((width - left - right).max(0.0), (height - top - bottom).max(0.0));
+                }
+                content.push((node, width, height));
+            }
+            let Some(live) = self.page.live_mut() else { break };
+            let [first, others] = live.measure_containers(&content, round);
+            if !first && !others {
+                break;
+            }
+            let unapplied = self.page.unapplied();
+            for (moved, first) in [(first, true), (others, false)] {
+                if moved {
+                    self.restyled_at_rest = first;
+                    let changes = self.page.restyle_contained(first);
+                    self.restyled(changes);
+                    self.restructured();
+                }
+            }
+            self.restyled_at_rest = false;
+            self.recompile_wanted |= self.page.unapplied() > unapplied;
+            self.doc.layout(&self.page, viewport_w, viewport_h)?;
+        }
+        let geometry = self.doc.geometry_revision();
+        if let Some(live) = self.page.live_mut() {
+            live.containers_measured(geometry);
         }
         Ok(())
     }
@@ -3547,7 +3614,7 @@ impl View {
         let (w, h) = (self.bounds.w as f64, self.bounds.h as f64);
         let laid_out = {
             let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"reflow: layout");
-            w > 0.0 && h > 0.0 && self.doc.layout(&self.page, w, h).is_ok()
+            w > 0.0 && h > 0.0 && self.lay_out(w, h).is_ok()
         };
         if !laid_out {
             return;
@@ -3590,7 +3657,7 @@ impl View {
     pub fn prepare_plan(&mut self, width: f64, height: f64) -> Result<(), CoreError> {
         let Some(store) = self.initial_plan.take() else { return Ok(()) };
         self.bounds = Rect::new(0.0, 0.0, width as f32, height as f32);
-        self.doc.layout(&self.page, width, height)?;
+        self.lay_out(width, height)?;
         self.doc.refresh_scene()?;
         self.follow_paint_window();
         self.doc.refresh_paint()?;
@@ -3775,7 +3842,7 @@ impl View {
         let mark = if self.frames == 0 { crate::trace::mark } else { |_: &str| {} };
         mark("page's styles fitted to its window");
         let owed = self.doc.owes_layout();
-        if let Err(e) = self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64) {
+        if let Err(e) = self.lay_out(bounds.w as f64, bounds.h as f64) {
             // (Changes the core took in cannot be laid out: the page as a whole, compiled again, may be.)
             self.recompile_wanted |= owed;
             return Err(e);
@@ -3785,11 +3852,11 @@ impl View {
         }
         if self.options.states && self.page.has_states && self.apply_states() {
             self.refused(list)?;
-            self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+            self.lay_out(bounds.w as f64, bounds.h as f64)?;
         }
         // Anchor positioning: the insets and sizes read from anchors, now laid out; the page laid out again with them.
         if self.resolve_anchors(bounds.w as f64, bounds.h as f64) {
-            self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+            self.lay_out(bounds.w as f64, bounds.h as f64)?;
         }
         if self.resolve_motion_paths(bounds.w as f64, bounds.h as f64) {
             self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
@@ -3815,7 +3882,7 @@ impl View {
         self.doc.refresh_scene()?;
         // Elements asleep that come near the screen woken before it is drawn (`dormant`).
         if self.wake_near() {
-            self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+            self.lay_out(bounds.w as f64, bounds.h as f64)?;
             self.restore_dormant_scrolls();
             self.doc.refresh_scene()?;
         }

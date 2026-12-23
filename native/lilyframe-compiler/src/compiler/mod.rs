@@ -8,6 +8,7 @@ pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod combine;
 mod compute;
+mod containers;
 #[doc(hidden)]
 pub use compute::{matched_hits, set_matched_cache};
 pub(crate) mod counter_styles;
@@ -33,6 +34,7 @@ mod structure;
 mod text_case;
 mod text_items;
 
+pub use containers::CONTAINER_ROUNDS;
 pub use resolved::UsedBox;
 pub use structure::{DomChanges, Restructured, ASLEEP, REFUSED};
 pub mod transform;
@@ -333,7 +335,7 @@ impl CompiledPage {
     /// including linked sheets and selectors nested in functional pseudos.
     pub fn can_defer_styles(&mut self) -> bool {
         self.root.is_some() && self.unsupported.is_empty() && self.compilation.as_mut().is_some_and(|c| {
-            !c.cascade.has_states() && !c.cascade.has_container_queries() && !c.cascade.has_starting_style()
+            !c.cascade.has_states() && !c.cascade.has_container_queries() && c.container_units.is_empty() && !c.cascade.has_starting_style()
                 && c.cascade.keyframes.is_empty() && c.cascade.font_faces.is_empty()
                 && c.cascade.registered.is_empty() && c.cascade.unsupported.is_empty()
         })
@@ -626,6 +628,13 @@ pub struct Compilation {
     pub(crate) viewport_width: f64,
     pub(crate) viewport_height: f64,
     pub(crate) viewport_elements: HashSet<ElementId>,
+    /// The elements sized in container query units: styled again as their containers are laid out at other sizes.
+    pub(crate) container_units: HashSet<ElementId>,
+    /// The containers the layouts measured (`containers`).
+    pub(crate) measured: HashMap<ElementId, containers::Measured>,
+    /// Those of them the last layout gave another size than what they hold is styled for, first those no layout before
+    /// it measured; each with whether an @container condition then answers otherwise.
+    pub(crate) moved_containers: [HashMap<ElementId, bool>; 2],
     pub(crate) counters: Vec<pseudo::Counter>,
     pub(crate) elements_by_id: Option<HashMap<String, ElementId>>,
     pub(crate) uses_viewport: bool,
@@ -833,6 +842,9 @@ impl Compilation {
             counters_stale: HashMap::new(),
             reading_late: false,
             viewport_elements: HashSet::new(),
+            container_units: HashSet::new(),
+            measured: HashMap::new(),
+            moved_containers: Default::default(),
             current_element: None,
             reads_attributes: false,
             content_declared: None,

@@ -20,6 +20,8 @@ use crate::record::{Node, NodeKind, Record};
 /// exact): the page in that state or at that width is the one compiled there.
 pub struct LiveStates {
     page: CompiledPage,
+    /// The document's geometry its containers were last measured in (`View::lay_out`).
+    containers_at: Option<u64>,
     /// Until the first change a prepared static page only needs its DOM,
     /// element places and the inputs for rebuilding the live compilation.
     deferred: Option<Box<Deferred>>,
@@ -162,6 +164,7 @@ impl LiveStates {
         page.set_holds_visibility(true);
         LiveStates {
             page,
+            containers_at: None,
             deferred: None,
             at,
             epoch,
@@ -351,6 +354,38 @@ impl LiveStates {
         }
         let before = self.page.restructured();
         let (_, patched) = self.page.resize(width, height);
+        self.restyled(before, patched)
+    }
+
+    /// Whether something of the page asks the size of a query container (`CompiledPage::holds_containers`).
+    pub fn holds_containers(&self) -> bool {
+        self.page.holds_containers()
+    }
+
+    /// Whether its containers are to be measured in the document's geometry as it is now: not once they were
+    /// (`containers_measured`), until boxes move.
+    pub fn containers_unmeasured(&self, geometry: u64) -> bool {
+        self.holds_containers() && self.containers_at != Some(geometry)
+    }
+
+    pub fn containers_measured(&mut self, geometry: u64) {
+        self.containers_at = Some(geometry);
+    }
+
+    /// The page's query containers: each one's place and node.
+    pub fn containers(&self) -> Vec<(usize, NodeId)> {
+        self.page.containers().into_iter().filter_map(|n| self.at.place(n).map(|p| (p, n))).collect()
+    }
+
+    /// The sizes they were laid out at (`CompiledPage::measure_containers`).
+    pub fn measure_containers(&mut self, sizes: &[(NodeId, f64, f64)], round: u8) -> [bool; 2] {
+        self.page.measure_containers(sizes, round)
+    }
+
+    /// What they hold styled for those sizes (`CompiledPage::restyle_contained`); the records of the nodes that changed.
+    pub fn restyle_contained(&mut self, first: bool) -> Restyled {
+        let before = self.page.restructured();
+        let (_, patched) = self.page.restyle_contained(first);
         self.restyled(before, patched)
     }
 

@@ -831,6 +831,7 @@ impl Compilation {
         let math_font = self.options.math_font.clone();
         let root = self.root_text.clone();
         let mut uses = false;
+        let mut by_container = false;
         let out = replace_unit_numbers(value, &mut |n, unit| {
             let n = parse_double(n)?;
             let face_of = || face.get_or_init(|| self.face_of(c)).clone();
@@ -908,6 +909,7 @@ impl Compilation {
                     // CSS Conditional 5 §3: a percentage of its nearest container's size (an inline-size one answers
                     // the width only), else of the small viewport's.
                     uses = true;
+                    by_container = true;
                     let (w, h) = self.query_size(matches!(unit, "cqh" | "cqb" | "cqmin" | "cqmax"));
                     Some(n / 100.0 * match unit {
                         "cqw" | "cqi" => w,
@@ -933,6 +935,9 @@ impl Compilation {
         });
         if uses {
             self.viewport_px(0.0);
+        }
+        if by_container {
+            self.container_units.extend(self.current_element);
         }
         out
     }

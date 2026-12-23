@@ -135,7 +135,11 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     lap("compiled by the host");
     let node_of: HashMap<i32, i32> = bundle.dom.as_ref().map(|d| d.map.iter().copied().collect()).unwrap_or_default();
     let mut opened = lilyframe_host::open_bundle(bundle, None)?;
+    let serial = opened.view.page_serial;
     opened.view.lay_out_as_shown(VIEWPORT, VIEWPORT).map_err(|e| format!("the core refused the page: {}", e.0))?;
+    // (What its query containers hold may have other boxes once they are laid out: the elements' nodes as they are then.)
+    let moved: Option<HashMap<ElementId, usize>> =
+        (opened.view.page_serial != serial).then(|| opened.view.page.live().map(|l| l.element_places().into_iter().collect())).flatten();
     opened.view.doc.refresh_scene().map_err(|e| format!("the core gave no scene: {}", e.0))?;
 
     lap("laid out");
@@ -149,8 +153,11 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     walk(dom, body, -1, &mut order, &attached);
     // The box where it is drawn, through the transformations: what the references' getBoundingClientRect gives.
     let mut box_of = |e: ElementId| -> Option<[f64; 4]> {
-        let node = *node_of.get(&live.js_id(e)?)?;
-        let (b, _) = opened.view.doc.read_box(usize::try_from(node).ok()?)?;
+        let node = match &moved {
+            Some(places) => *places.get(&e)?,
+            None => usize::try_from(*node_of.get(&live.js_id(e)?)?).ok()?,
+        };
+        let (b, _) = opened.view.doc.read_box(node)?;
         Some([b.drawn_x, b.drawn_y, b.drawn_width, b.drawn_height])
     };
     let origin = box_of(body);

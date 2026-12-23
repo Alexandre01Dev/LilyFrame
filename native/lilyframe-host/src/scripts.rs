@@ -526,6 +526,7 @@ pub fn reflow_records(records: &mut Vec<Record>) -> bool {
         scripts.apply(view, &records);
     }
     view.reflow();
+    scripts.sync_view_rebase(view);
     true
 }
 
@@ -630,7 +631,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             scripts.apply_text(view, arg);
         }
         view.reflow();
+        scripts.sync_view_rebase(view);
         return Some("1".into());
+    }
+    if matches!(op, "layout" | "layouts" | "window.size") {
+        // A native resize handler can read a client size before making any changes, in which case there are no records to
+        // force a reflow. (What its query containers hold may then have moved.)
+        view.ensure_viewport_layout();
+        unsafe { &*scripts }.sync_view_rebase(view);
+    } else if op == "computed" && view.page.live().is_some_and(|l| l.holds_containers()) {
+        // (Its style may ask the size of a container: known once laid out.)
+        view.reflow();
+        unsafe { &*scripts }.sync_view_rebase(view);
     }
     let mut data = data.borrow_mut();
     // What the host granted is the page's: an iframe's realm or a worker asks with none of it (`with_calling_realm`).
@@ -697,7 +709,6 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // a box, 0 for one of the second list that neither scrolls nor is fixed, 1 for one of the first drawn wholly
             // out of the band, else [x, y, width, height, flags, border left, top, right, bottom, client width, height,
             // drawn x, y, width, height], as `layout` gives them.
-            view.ensure_viewport_layout();
             let mut parts = arg.split(';');
             let (whole, around) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
             let band: Option<[f64; 4]> = parts.next().and_then(|b| {
@@ -746,9 +757,6 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(out)
         }
         "layout" => {
-            // A native resize handler can read a client size before making any
-            // changes, in which case there are no records to force a reflow.
-            view.ensure_viewport_layout();
             // The CSSOM View's boxes (ABI 26): [x, y, width, height, flags (1 scrolls, 2 fixed, 4 inline), margin, border,
             // padding (left, top, right, bottom each), client width and height, scroll width and height, scroll x and y,
             // the offset parent's id (-1 for none), offset x and y, then (ABI 46) the drawn box's x, y, width and height,
@@ -790,7 +798,6 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // The window's as its scroller has it: [client width, client height (less its classic scrollbars), its
             // content's width, height]: what the root element's (the body's in quirks mode) clientWidth and scrollHeight
             // give, whatever their own boxes are (CSSOM View §6).
-            view.ensure_viewport_layout();
             let ([w, h], [wide, high]) = view.scroller_size();
             Some(format!("[{w},{h},{wide},{high}]"))
         }

@@ -1917,12 +1917,10 @@ impl Compilation {
         }
         if c.container_type != 0 {
             let (width, height) = self.query_box(element, &c);
-            self.cascade.containers.insert(
-                element,
-                crate::cascade::ContainerBox { kind: c.container_type, names: c.container_names.clone(), width, height, font_size: c.font_size },
-            );
-        } else {
-            self.cascade.containers.remove(&element);
+            let now = crate::cascade::ContainerBox { kind: c.container_type, names: c.container_names.clone(), width, height, font_size: c.font_size };
+            self.container_computed(element, Some(now));
+        } else if !self.cascade.containers.is_empty() {
+            self.container_computed(element, None);
         }
         if self.uses_viewport && self.options.states {
             self.viewport_elements.insert(element);
@@ -1979,7 +1977,8 @@ impl Compilation {
     /// layout: a width in pixels, or a percentage of its containing block's (its parent's content box, from the
     /// viewport down, including grid tracks when their sizes are known), or auto
     /// (the width less margins, borders and padding), within min-width and max-width. Its height: a size
-    /// container's auto height is 0 (size containment); otherwise as its style gives it, NaN where unknown.
+    /// container's auto height is 0 (size containment); otherwise as its style gives it, NaN where unknown. A container
+    /// a layout found of another size has that one (`container_size`), and what it holds is sized from there.
     pub(crate) fn query_box(&self, element: ElementId, c: &Computed) -> (f64, f64) {
         let mut chain = Vec::new();
         let mut e = self.dom[element].parent;
@@ -1988,19 +1987,19 @@ impl Compilation {
                 break;
             }
             if let Some(pc) = self.computed.get(&p) {
-                chain.push(Rc::clone(pc));
+                chain.push((p, Rc::clone(pc)));
             }
             e = self.dom[p].parent;
         }
         let (mut w, mut h) = (self.viewport_width, self.viewport_height);
-        for (i, pc) in chain.iter().enumerate().rev() {
-            (w, h) = content_box(pc, w, h, pc.container_type == 2);
-            let child = if i == 0 { c } else { &chain[i - 1] };
+        for (i, (p, pc)) in chain.iter().enumerate().rev() {
+            (w, h) = self.container_size(*p, content_box(pc, w, h, pc.container_type == 2));
+            let child = if i == 0 { c } else { &chain[i - 1].1 };
             if let Some(area) = super::grid::query_area_width(pc, child, w) {
                 w = area;
             }
         }
-        content_box(c, w, h, c.container_type == 2)
+        self.container_size(element, content_box(c, w, h, c.container_type == 2))
     }
 
     /// The size the container query units of the element being computed are of (CSS Conditional 5 §3): its nearest

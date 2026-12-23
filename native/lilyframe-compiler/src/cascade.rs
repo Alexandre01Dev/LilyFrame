@@ -681,6 +681,8 @@ pub struct Cascade {
     stateful: Option<Rc<RuleIndex>>,
     conditional: Option<Rc<RuleIndex>>,
     all_conditions: Option<Vec<String>>,
+    /// The @container conditions of the rules, each once, a name and a query; empty until asked (`container_flips`).
+    container_queries: std::cell::OnceCell<Box<[(Box<str>, Box<str>)]>>,
     /// The compounds of the state rules that name a state before a combinator (`.nav:hover .item`, `tr:hover td`,
     /// `a:focus + span`), and whether a sibling combinator follows: only an element one of them matches reaches beyond
     /// itself when its state changes; None until first asked.
@@ -1664,6 +1666,7 @@ impl Cascade {
             stateful: None,
             conditional: None,
             all_conditions: None,
+            container_queries: std::cell::OnceCell::new(),
             state_ancestors: None,
             state_reach_unbounded: false,
             state_reach: HashMap::default(),
@@ -2266,6 +2269,7 @@ impl Cascade {
         self.stateful = None;
         self.conditional = None;
         self.all_conditions = None;
+        self.container_queries = std::cell::OnceCell::new();
         self.invalidation_index = None;
         self.has_names = None;
         self.scroll_parts = None;
@@ -2650,15 +2654,38 @@ impl Cascade {
             if query.is_empty() {
                 continue;
             }
-            let height = if b.kind == 2 { b.height } else { f64::NAN };
-            self.query_box.set(Some((b.width, height, b.font_size)));
-            let holds = self.condition(query, 0).unwrap_or(Some(false)) == Some(true);
-            self.query_box.set(None);
-            if !holds {
+            if !self.container_answers(b, query) {
                 return false;
             }
         }
         true
+    }
+
+    /// Whether an @container query holds for this container.
+    fn container_answers(&self, b: &ContainerBox, query: &str) -> bool {
+        let height = if b.kind == 2 { b.height } else { f64::NAN };
+        self.query_box.set(Some((b.width, height, b.font_size)));
+        let holds = self.condition(query, 0).unwrap_or(Some(false)) == Some(true);
+        self.query_box.set(None);
+        holds
+    }
+
+    /// Whether an @container query that may be asked of this container answers otherwise `after` than `before`. `read`:
+    /// what the queries asked in the same pass took to read; past `MOST_READ` the answer is yes, without asking.
+    pub fn container_flips(&self, before: &ContainerBox, after: &ContainerBox, read: &mut usize) -> bool {
+        const MOST_READ: usize = 8 << 20;
+        let queries = self.container_queries.get_or_init(|| {
+            let mut seen: HashSet<&str> = HashSet::default();
+            let conditions = self.entries.iter().filter(|e| e.contained).flat_map(|e| e.conditions.iter());
+            let each = conditions.filter_map(|c| c.strip_prefix(CONTAINER_MARK).filter(|rest| seen.insert(rest))?.split_once(CONTAINER_MARK));
+            each.filter(|(_, query)| !query.is_empty()).map(|(name, query)| (name.into(), query.into())).collect()
+        });
+        let names = before.names.as_deref().unwrap_or_default();
+        queries.iter().any(|(name, query)| {
+            *read += 8 + names.len() + query.len();
+            *read > MOST_READ
+                || (name.is_empty() || names.iter().any(|n| **n == **name)) && self.container_answers(before, query) != self.container_answers(after, query)
+        })
     }
 
     /// A size feature of a container query (CSS Conditional 5 §3.2) against `query_box`: width, height, inline-size,
@@ -3014,6 +3041,11 @@ impl Cascade {
     /// Forgets what was found about `element` for its states (its attributes changed: what it matches may have).
     pub fn forget(&mut self, element: ElementId) {
         self.state_reach.remove(&element);
+        self.forget_matched(element);
+    }
+
+    /// Forgets the rules it matched alone: a container above it has another size, which an @container rule asks.
+    pub fn forget_matched(&mut self, element: ElementId) {
         self.matched_rules.remove(&element);
     }
 
