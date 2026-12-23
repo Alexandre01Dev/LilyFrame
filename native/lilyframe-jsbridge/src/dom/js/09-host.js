@@ -6,7 +6,7 @@
   /* global currentScript:writable, connectedSteps:writable, childrenChanged:writable, attributeSteps:writable */
   /* global documentWrite:writable, pointerCaptureChanged:writable, pointerCapture:writable, execClipboard:writable */
   /* global historyIndex:writable, viewport:writable, colorScheme:writable, reportedTitle:writable */
-  /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, pageLanguages:writable, readyState:writable, clock:writable */
+  /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, pageLanguages:writable, readyState:writable, clock:writable, clockLive:writable */
   /* global timeOrigin:writable, userClipboardKey:writable, pageHidden:writable, frameDue:writable, opaqueOrigin:writable */
 
   const mainDocument = N.main();
@@ -2753,6 +2753,7 @@
       hostLoaded = true;
       readyState = 'complete';
       clock = 0;
+      if (m.liveClock) runClock();
     },
     __lily_load(text) {
       const m = JSON.parse(text);
@@ -2816,6 +2817,7 @@
       hostLoaded = true;
       readyState = 'loading';
       clock = 0;
+      if (m.liveClock) runClock();
       delete documents.get(mainDocument).encoding;
       pageModel = m.document ?? null;
       pageSource = typeof m.html === 'string' ? m.html : null;

@@ -484,13 +484,11 @@
     frameApply(frameMapGet, documents, [doc]).readyState = 'complete';
     // (the message written here, of primitives: no toJSON is asked of anything)
     entries.__lily_load('{"href":' + frameJson('' + url) + ',"html":' + frameJson('' + (html ?? '')) + ',"viewport":[' + frameJson(+viewport[0]) + ',' +
-      frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + '],"frameScripts":' + frameJson(!!frameScripts) + '}');
-    // (On a screen, its time goes on while its first scripts run too, before its first pump.)
+      frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + '],"liveClock":' + frameJson(!!clockLive) + ',"frameScripts":' + frameJson(!!frameScripts) + '}');
+    // (Its time goes on while its first scripts run too, before its first pump.)
     if (pageHidden) entries.__lily_visibility('hidden');
-    if (frameStep) {
-      entries.__lily_frame_step('' + frameStep);
-      entries.__lily_clock('' + liveNow());
-    }
+    if (frameStep) entries.__lily_frame_step('' + frameStep);
+    if (frameStep || clockLive) entries.__lily_clock('' + liveNow());
     entries.__lily_run();
     if (atOnce) {
       fireEvent(wrap(iframe), new Event('load'));
@@ -520,12 +518,10 @@
     frameDefine(realm, 'frameElement', { __proto__: null, value: wrap(iframe), configurable: true, writable: true });
     frameDefine(realm, 'name', { __proto__: null, value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
     entries.__lily_adopt('{"href":' + frameJson('' + url) + ',"name":' + frameJson('' + (N.getAttr(iframe, 'name') ?? '')) + ',"viewport":[' +
-      frameJson(+viewport[0]) + ',' + frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + ']}');
+      frameJson(+viewport[0]) + ',' + frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + '],"liveClock":' + frameJson(!!clockLive) + '}');
     if (pageHidden) entries.__lily_visibility('hidden');
-    if (frameStep) {
-      entries.__lily_frame_step('' + frameStep);
-      entries.__lily_clock('' + liveNow());
-    }
+    if (frameStep) entries.__lily_frame_step('' + frameStep);
+    if (frameStep || clockLive) entries.__lily_clock('' + liveNow());
     return realm;
   }
   {

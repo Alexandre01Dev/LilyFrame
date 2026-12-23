@@ -23,14 +23,17 @@
   // an audit): the host's clock alone.
   const realNow = Date.now;
   let clockAt = 0;
-  // A worker's realm, on a thread of its own: always the real time (workers.rs's `now`), with no screen to say a step.
-  // Its performance.now() stood still while its script ran, 5 µs a read aside: a proof of work given 20 ms (a captcha's)
-  // went on for the 4,000 reads that make them, whatever each of its slices cost.
+  // Said without a screen's step. A worker's realm, on a thread of its own: always the real time (workers.rs's `now`). Its
+  // performance.now() stood still while its script ran, 5 µs a read aside: a proof of work given 20 ms (a captcha's) went
+  // on for the 4,000 reads that make them, whatever each of its slices cost. And a page from its load on (`liveClock`),
+  // for the step comes with its first pump: until then the clock of its first scripts stood still, `load` included, and a
+  // timer of 400 ms set after 2.8 s of them came 16 ms later (Chromium 152: 402).
   let clockLive = false;
   function setClock(now) {
     if (now > clock) clock = now;
     clockAt = realNow();
   }
+  const runClock = () => { clockLive = true; setClock(clock); };
   function liveNow() {
     if (!(frameStep || clockLive) || !clockAt) return clock;
     const since = realNow() - clockAt;

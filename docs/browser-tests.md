@@ -248,6 +248,13 @@ script, a picture, an iframe and a lazy one; what counts is all the server was a
 
 "Before" is one run with V8, "now" one with each engine.
 
+### The time of a page's first scripts
+
+A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first
+frame: a timer of 400 ms set in `load` after 2.8 s of scripts came 16 ms later, where Chromium 152 gives 402. Tests:
+`a_pages_clock_goes_on_from_its_first_script_when_its_host_says_so` (bridge, both engines) and
+`first_scripts_clock.rs` (host). A capture on a virtual clock is as before.
+
 ## Equal to itself
 
 Several shortcuts are only allowed because a test shows that they change nothing:
