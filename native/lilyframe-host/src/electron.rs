@@ -126,8 +126,9 @@ struct Link {
     /// The requests for such files sent before the page asked for them (`scheme_file_ahead`), by address: their ids.
     ahead: Mutex<HashMap<String, u64>>,
     /// The addresses a thread waits for the file of (`scheme_file`): another one, reading the same page beside it, takes
-    /// its answer rather than ask again.
-    asking: Mutex<HashSet<String>>,
+    /// its answer rather than ask again. Whether a view waits for one as a picture (`picture_file`). Held, before `files`
+    /// and `ahead`, by whoever looks whether an address was asked and asks it: two that look at once are not both first.
+    asking: Mutex<HashMap<String, bool>>,
     asked: Condvar,
     /// Ends the connection (a page's, when the window drops the page); None for streams that cannot say.
     closer: Option<Closer>,
@@ -789,8 +790,12 @@ struct Asking<'a> {
 
 impl Drop for Asking<'_> {
     fn drop(&mut self) {
-        self.link.asking.lock().unwrap_or_else(|e| e.into_inner()).remove(self.url);
+        let awaited = self.link.asking.lock().unwrap_or_else(|e| e.into_inner()).remove(self.url);
         self.link.asked.notify_all();
+        if awaited == Some(true) {
+            PICTURES_COME.fetch_add(1, Ordering::Relaxed);
+            crate::plugins::wake();
+        }
     }
 }
 
@@ -802,8 +807,8 @@ impl Link {
             if let Some(known) = self.files.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
                 return Err(known.clone());
             }
-            if !asking.contains(url) {
-                asking.insert(url.to_owned());
+            if !asking.contains_key(url) {
+                asking.insert(url.to_owned(), false);
                 return Ok(Asking { link: self, url });
             }
             asking = self.asked.wait(asking).unwrap_or_else(|e| e.into_inner());
@@ -861,11 +866,10 @@ pub fn scheme_file_ahead(url: &str) {
         return;
     }
     let Some(link) = link() else { return };
-    if link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(url) {
-        return;
-    }
-    // (Another thread waits for it.)
-    if link.asking.lock().unwrap_or_else(|e| e.into_inner()).contains(url) {
+    // (Kept until it is asked: another thread, its own request sent between, would take that one from `ahead`, and this
+    // one would find none and ask again.)
+    let asking = link.asking.lock().unwrap_or_else(|e| e.into_inner());
+    if asking.contains_key(url) || link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(url) {
         return;
     }
     let mut ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner());
@@ -907,14 +911,25 @@ pub fn picture_file(url: &str) -> PictureAnswer {
         return PictureAnswer::Known(scheme_file(url));
     }
     let Some(link) = link() else { return PictureAnswer::Known(None) };
+    picture_of(&link, url)
+}
+
+/// `picture_file` of an address the main process answers, on `link`.
+fn picture_of(link: &Link, url: &str) -> PictureAnswer {
+    // (Kept to the end, as in `scheme_file_ahead`: an answer taken is known before another thread looks for it.)
+    let mut asking = link.asking.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(known) = link.files.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
         return PictureAnswer::Known(known.clone());
+    }
+    if let Some(awaited) = asking.get_mut(url) {
+        *awaited = true;
+        return PictureAnswer::Coming;
     }
     let mut ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner());
     let id = match ahead.get(url) {
         Some(&id) => id,
         None => {
-            let Some(id) = send_request(&link, &protocol_request(url), false) else { return PictureAnswer::Known(None) };
+            let Some(id) = send_request(link, &protocol_request(url), false) else { return PictureAnswer::Known(None) };
             ahead.insert(url.to_owned(), id);
             id
         }
@@ -931,7 +946,7 @@ pub fn picture_file(url: &str) -> PictureAnswer {
     ahead.remove(url);
     drop(ahead);
     let file = file_of(&answer);
-    remember_file(&link, url, file.clone());
+    remember_file(link, url, file.clone());
     PictureAnswer::Known(file)
 }
 
@@ -939,6 +954,10 @@ pub fn picture_file(url: &str) -> PictureAnswer {
 /// (`scheme_file_ahead`), or will not any more.
 pub fn picture_come(url: &str) -> bool {
     let Some(link) = link() else { return true };
+    let asking = link.asking.lock().unwrap_or_else(|e| e.into_inner());
+    if asking.contains_key(url) {
+        return false;
+    }
     if link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(url) {
         return true;
     }
@@ -2082,7 +2101,8 @@ mod tests {
     }
 
     /// Two threads that read one page (its top and the whole of it) ask once for a file both want, and both have it,
-    /// whichever waits for it; a file refused is asked again by neither.
+    /// whichever waits for it; a file refused is asked again by neither. Forty more they ask at the same moment, one of
+    /// them ahead while another takes the answer.
     #[cfg(unix)]
     #[test]
     fn two_threads_ask_once_for_the_same_file() {
@@ -2096,9 +2116,11 @@ mod tests {
             while let Ok(Some((kind, body))) = read_frame(&mut main) {
                 assert_eq!(kind, REQUEST);
                 asked += 1;
-                // (Time for the other threads to want it too, on a machine that is busy with something else.)
-                std::thread::sleep(std::time::Duration::from_millis(400));
                 let text = String::from_utf8(body[8..].to_vec()).unwrap();
+                // (Time for the other threads to want it too, on a machine that is busy with something else.)
+                if !text.contains("/m") {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                }
                 let mut reply = body[..8].to_vec();
                 reply.extend_from_slice(if text.contains("a.css") { br#"{"path":"/spool/a.css"}"# } else { b"{}" });
                 write_frame(&mut main, REPLY, &reply).unwrap();
@@ -2106,8 +2128,15 @@ mod tests {
             asked
         });
         connect_page_streams(9305, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let together = std::sync::Barrier::new(4);
         let read = || {
             with_page(9305, || {
+                for n in 0..40 {
+                    together.wait();
+                    let url = format!("https://page.test/m{n}.js");
+                    scheme_file_ahead(&url);
+                    assert_eq!(scheme_file(&url), None);
+                }
                 scheme_file_ahead("https://page.test/a.css");
                 (scheme_file("https://page.test/a.css"), scheme_file("https://page.test/none.css"))
             })
@@ -2119,7 +2148,49 @@ mod tests {
         for (sheet, none) in files {
             assert_eq!((sheet.as_deref(), none), (Some("/spool/a.css"), None));
         }
-        assert_eq!(main.join().unwrap(), 2, "each file asked once");
+        assert_eq!(main.join().unwrap(), 42, "each file asked once");
         drop_page(9305);
+    }
+
+    /// A picture another thread asks the file of is not asked again for the view that shows its page before its pictures:
+    /// it is to come, and the view is told once it has.
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_another_thread_asks_for_is_awaited() {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let (seen, answer) = (std::sync::Barrier::new(2), std::sync::Barrier::new(2));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
+                write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            });
+            connect_page_streams(9306, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        });
+        std::thread::scope(|scope| {
+            let main = scope.spawn(|| {
+                let (kind, body) = read_frame(&mut main).unwrap().unwrap();
+                assert_eq!(kind, REQUEST);
+                seen.wait();
+                answer.wait();
+                write_frame(&mut main, REPLY, &[&body[..8], br#"{"path":"/spool/p.png"}"#].concat()).unwrap();
+                main.set_read_timeout(Some(std::time::Duration::from_millis(500))).unwrap();
+                read_frame(&mut main).ok().flatten().is_none()
+            });
+            let url = "https://page.test/p.png";
+            let other = scope.spawn(|| with_page(9306, || scheme_file(url)));
+            with_page(9306, || {
+                seen.wait();
+                let link = link().unwrap();
+                assert!(picture_of(&link, url) == PictureAnswer::Coming && !picture_come(url));
+                let told = pictures_come();
+                answer.wait();
+                assert_eq!(other.join().unwrap().as_deref(), Some("/spool/p.png"));
+                assert!(picture_come(url) && pictures_come() > told);
+                assert!(picture_of(&link, url) == PictureAnswer::Known(Some("/spool/p.png".into())));
+            });
+            assert!(main.join().unwrap(), "asked once");
+        });
+        drop_page(9306);
     }
 }
