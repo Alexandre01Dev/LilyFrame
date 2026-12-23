@@ -2714,6 +2714,8 @@
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
         frameCrossOrigin = frameWorld && !!m.crossOrigin;
+        if (typeof m.referrer === 'string') pageReferrer = m.referrer;
+        if (Array.isArray(m.ancestors)) pageAncestors = m.ancestors.filter((o) => typeof o === 'string');
         // (An opaque origin's page: no storage, no cookies, no caches. Its `caches` (0868-cache-storage.js) is
         // replaced by what Chromium gives it, a SecurityError to read, as it is in Chromium.)
         opaqueOrigin = m.opaque === true;

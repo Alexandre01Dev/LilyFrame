@@ -2116,7 +2116,7 @@ impl Scripts {
             // compares them; the frame's world reaches it as HTML's cross-origin WindowProxy then, 09-host.js.)
             // (And whether this one is opaque, a sandbox's without allow-same-origin or a data: page's: no storage, no
             // cookies, none of its address's origin, `load_fields`.)
-            load_fields(frame, &view.origin, view.parent_origin.as_deref()),
+            load_fields(frame, &view.origin, view.parent_origin.as_deref()) + &place_fields(frame, view),
             dom.document
         );
         scripts.call(world, view, "__lily_load", &load);
@@ -3394,6 +3394,21 @@ fn load_fields(frame: bool, origin: &str, parent_origin: Option<&str>) -> String
     let opaque = origin.is_empty();
     let cross = opaque || parent_origin != Some(origin);
     format!(",\"frame\":true,\"crossOrigin\":{cross}{}", if opaque { ",\"opaque\":true" } else { "" })
+}
+
+/// What `__lily_load` says of where a page came from (`document.referrer`; the window's page's, the main process says) and
+/// of the pages around it (`location.ancestorOrigins`).
+fn place_fields(frame: bool, view: &View) -> String {
+    let referrer = if frame { view.referrer.clone() } else { crate::electron::page_referrer() };
+    let mut out = String::new();
+    if !referrer.is_empty() {
+        out.push_str(&format!(",\"referrer\":{}", json::quote(&referrer)));
+    }
+    if !view.ancestors.is_empty() {
+        let origins: Vec<String> = view.ancestors.iter().map(|o| json::quote(o)).collect();
+        out.push_str(&format!(",\"ancestors\":[{}]", origins.join(",")));
+    }
+    out
 }
 
 /// Whether a page's `cookie.get` and `cookie.set` are refused because its origin is opaque (an iframe's page whose

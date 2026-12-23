@@ -927,7 +927,11 @@ async function respondOnce(url, init = {}, redirects = 0) {
       } catch {}
       requestHeaders['Accept-Language'] = network.acceptLanguage(locale);
     }
-    referrer = init.referrer !== undefined ? (init.referrer ? network.referrerFor(init.referrer, url) || '' : '') : network.referrerFor(initiator, url) || '';
+    // (The document's own policy, unless the request has one; a document of an opaque origin says nothing of itself.)
+    const document = mode === 'navigate' ? null : (context && context.frame) || wc;
+    const policy = init.referrerPolicy || (context && context.coming ? context.referrerPolicy : document && document._referrerPolicy) || '';
+    const from = init.referrer !== undefined ? init.referrer : context && context.opaque ? '' : initiator;
+    referrer = (from && network.referrerFor(from, url, policy)) || '';
     if (referrer) requestHeaders['Referer'] = referrer;
     // (A font's and a module's say it to their page's own site too, as Blink's.)
     const says = cors || (!!subresource && mode === 'cors') || (fromPage && upper !== 'GET' && upper !== 'HEAD');
@@ -998,7 +1002,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
     }
     // (Its chain of addresses goes with it: Sec-Fetch-Site is the furthest of them from the initiator.)
     const urlChain = [...(Array.isArray(init.urlChain) ? init.urlChain : []), url];
-    const answer = await respond(to, { ...init, ...next, id: details.id, urlChain }, redirects + 1);
+    // (What it said it came from is what it goes on saying, or less.)
+    const answer = await respond(to, { ...init, ...(isWeb ? { referrer } : {}), ...next, id: details.id, urlChain }, redirects + 1);
     if (answer && !answer.blocked && !answer.failed) answer.redirected = true;
     return answer;
   };
@@ -1187,6 +1192,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
   if (answer.stream && fromPage) answer.ended = (e) => (e ? web._notify('errorOccurred', { ...details, fromCache: false, error: `net::${network.netError(e).code}` }) : web._notify('completed', done));
   else web._notify('completed', done);
   answer.url = url;
+  answer.referrer = referrer;
   return answer;
 }
 
@@ -1224,7 +1230,8 @@ async function resolveToFile(url, context = null, told = {}) {
  * A window's page from the web (`loadURL('https://…')`): requested as a browser navigates (through the window's
  * session: its webRequest listeners, its interception of the scheme, its cookies), its redirects followed, its body
  * written where a mirror of its own has its address. { file, folder (that mirror's, `options.folder` or a new one:
- * `dropDocument` once the page is gone; none for a file of the disk), url (the address it ended at), status, statusText }, or
+ * `dropDocument` once the page is gone; none for a file of the disk), url (the address it ended at), status, statusText,
+ * referrer (what its last request said it came from: its `document.referrer`) }, or
  * { failed: { errno, code } } (Chromium's: `ERR_NAME_NOT_RESOLVED`, -105). An answer of any status is the page, as
  * Chromium shows a server's 404 page. `options`: { method, headers, body, referrer, onRedirect(url, status),
  * resourceType ('mainFrame', or 'subFrame' for an iframe's document, whose WebFrameMain is the context's `frame`),
@@ -1240,6 +1247,7 @@ async function loadPage(url, context = {}, options = {}) {
       headers: options.headers || {},
       body: options.body == null ? null : options.body,
       referrer: options.referrer || '',
+      referrerPolicy: options.referrerPolicy || '',
       // (A navigation: mode navigate, its destination the document or the iframe it is for; a reload's cache;
       // Sec-Fetch-User only for one the user's gesture started.)
       mode: 'navigate',
@@ -1259,13 +1267,14 @@ async function loadPage(url, context = {}, options = {}) {
   if (answer.blocked) return { failed: network.failure('BLOCKED_BY_CLIENT') };
   if (answer.failed) return { failed: answer.failed };
   const at = answer.url || url;
-  if (answer.file) return { file: answer.file, url: at, status: 200, statusText: 'OK', headers: {} };
+  const referrer = answer.referrer || '';
+  if (answer.file) return { file: answer.file, url: at, status: 200, statusText: 'OK', headers: {}, referrer };
   const folder = options.folder || documentFolder();
   const nameless = staysOffDisk(answer, context);
   const file = spool(at, answer.bytes, { within: folder, nameless });
   if (file && nameless && options.resourceType !== 'subFrame') unnamed.set(file, null);
   if (!file) return { failed: network.failure('FAILED') };
-  return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {} };
+  return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {}, referrer };
 }
 
 /** The session that options name (`webPreferences`, a request's): `session`, else `partition`, else the default one

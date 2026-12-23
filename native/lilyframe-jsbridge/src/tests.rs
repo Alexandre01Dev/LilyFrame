@@ -17,6 +17,7 @@ mod memory_grant;
 
 /// Web Animations (0867-animations.js).
 mod web_animations;
+mod where_from;
 
 /// The console's text as V8 writes it, and LFJS_CONSOLE_DETAIL (07-window.js, 01-core.js's textOf).
 mod console;

@@ -809,6 +809,10 @@ pub struct View {
     pub(crate) origin: String,
     /// An iframe's page's: the origin of the page around it (its `parent.postMessage`'s target is checked against it).
     pub(crate) parent_origin: Option<String>,
+    /// An iframe's page's: the origins of the pages around it, the nearest first (HTML's `location.ancestorOrigins`).
+    pub(crate) ancestors: Vec<String>,
+    /// The address its request named as the page it came from (`document.referrer`), empty without one.
+    pub(crate) referrer: String,
     /// Who it asks the main process as (an Electron app's window; the window's page by default), said for every turn of its
     /// scripts and every frame it is drawn in (`electron::asked_by`).
     pub(crate) asker: crate::electron::Asker,
@@ -1526,6 +1530,8 @@ impl View {
             siblings: None,
             origin: "null".to_owned(),
             parent_origin: None,
+            ancestors: Vec::new(),
+            referrer: String::new(),
             asker: Default::default(),
             sandboxed: Default::default(),
             screen_bounds: Rect::default(),

@@ -88,6 +88,8 @@ pub struct Init {
     /// The page's user agent (its webContents' as the main process says it: the one set on it, its session's, or
     /// `app.userAgentFallback`), navigator's in the page; none from an older main process.
     pub user_agent: Option<String>,
+    /// What the request of a page from the web said it came from (its Referer): its `document.referrer`.
+    pub referrer: String,
     /// The app's locale (`app.getLocale()`), navigator's language in the page; none from an older main process.
     pub locale: Option<String>,
     /// The page's site's folder, as the compiler names it: what it may leave on the disk is known by it (keep.rs).
@@ -281,6 +283,8 @@ pub struct LoadedFrame {
     pub base: String,
     /// The answer's HTTP status.
     pub status: u16,
+    /// What its request said of the page it is in (its Referer), its `document.referrer`.
+    pub referrer: String,
 }
 
 /// The document of an iframe at `url` (an address of the web) of a page from the web, named `name`, loaded by the main
@@ -294,13 +298,13 @@ pub struct LoadedFrame {
 ///
 /// It is asked for, and comes later (`ComingFrame::take`), the page around it shown and running meanwhile, as Chromium's
 /// is: waited for, an advertisement's server kept the whole of Le Monde's front page from the screen for 230 ms.
-pub fn ask_frame(url: &str, name: &str, opaque: bool) -> Result<ComingFrame, String> {
+pub fn ask_frame(url: &str, name: &str, opaque: bool, policy: u8) -> Result<ComingFrame, String> {
     if !network_page() {
         return Err("not a page from the web".into());
     }
     let parent = current_frame().map_or(0, |f| f.id);
     let link = link().ok_or("no main process")?;
-    let id = send_request(&link, &frame_load_request(url, name, parent, opaque, apart()), false).ok_or("the main process is gone")?;
+    let id = send_request(&link, &frame_load_request(url, name, parent, opaque, apart(), policy), false).ok_or("the main process is gone")?;
     Ok(ComingFrame { link, id, taken: false })
 }
 
@@ -368,13 +372,17 @@ fn frame_gone_event(id: u64) -> String {
 
 /// What `ask_frame` asks of the main process.
 /// `apart`: the page it is in is of an opaque origin its frame does not say (`Asker::apart`), so another site's to it.
-fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool, apart: bool) -> String {
+/// `policy`: what its iframe or its page's markup lets the request say of that page (`REFERRER_POLICIES`, from 1; 0: what
+/// the page's answer said, which the main process has).
+fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool, apart: bool, policy: u8) -> String {
+    let policy = lilyframe_compiler::node::REFERRER_POLICIES.get(usize::from(policy).wrapping_sub(1));
     format!(
-        "{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}{}{}}}",
+        "{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}{}{}{}}}",
         crate::json::quote(url),
         crate::json::quote(name),
         if opaque { ",\"opaque\":true" } else { "" },
-        if apart { ",\"apart\":true" } else { "" }
+        if apart { ",\"apart\":true" } else { "" },
+        policy.map(|p| format!(",\"policy\":\"{p}\"")).unwrap_or_default()
     )
 }
 
@@ -392,7 +400,7 @@ fn loaded_frame(answer: &str) -> Result<LoadedFrame, String> {
         lilyframe_compiler::site::set_scheme_site(files, &text("base")?);
     }
     let frame = WebFrame { id, url: text("url")?, root: page_on_disk(json.get("disk"), true) };
-    Ok(LoadedFrame { frame, file: text("file")?, root: text("root")?, base: text("base")?, status })
+    Ok(LoadedFrame { frame, file: text("file")?, root: text("root")?, base: text("base")?, status, referrer: json.get("referrer").and_then(|v| v.str()).unwrap_or_default().to_owned() })
 }
 
 /// An iframe the main process loaded (`ask_frame`) has its document up, its scripts run: Electron's
@@ -414,6 +422,11 @@ pub fn active() -> bool {
 /// What the main process said when the window (or the page `with_page` names) connected.
 pub fn init() -> Option<Init> {
     link().map(|l| l.init.clone())
+}
+
+/// `document.referrer` of this window's page (or the page `with_page` names), as the main process said it.
+pub fn page_referrer() -> String {
+    link().map(|l| l.init.referrer.clone()).unwrap_or_default()
 }
 
 /// The preload the main process gave this window (or the page `with_page` names), if any.
@@ -612,13 +625,14 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 }
                 let root = page_on_disk(json.get("disk"), network);
                 let no_web_security = json.get("noWebSecurity").and_then(|n| n.boolean()).unwrap_or(false);
+                let referrer = json.get("referrer").and_then(|r| r.str()).unwrap_or_default().to_owned();
                 let user_agent = json.get("userAgent").and_then(|u| u.str()).filter(|u| !u.trim().is_empty()).map(str::to_owned);
                 let locale = json.get("locale").and_then(|l| l.str()).and_then(crate::language::tag);
                 // (The app's `nativeTheme.themeSource`, when it is not the system's.)
                 if let Some(dark) = json.get("colorScheme").and_then(|s| s.str()).and_then(color_scheme) {
                     crate::set_color_scheme(dark);
                 }
-                break Init { text, preload, url, standard_schemes, secure_schemes, network, no_web_security, user_agent, locale, root };
+                break Init { text, preload, url, standard_schemes, secure_schemes, network, no_web_security, user_agent, referrer, locale, root };
             }
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
             None => return Err("electron: the main process closed the connection before INIT".into()),
@@ -1616,11 +1630,13 @@ mod tests {
     #[test]
     fn a_frame_load_says_when_the_frames_origin_is_opaque() {
         assert_eq!(
-            frame_load_request("https://other.example/f?a=\"b\"", "challenge", 7, true, false),
+            frame_load_request("https://other.example/f?a=\"b\"", "challenge", 7, true, false, 0),
             r#"{"t":"frame-load","url":"https://other.example/f?a=\"b\"","name":"challenge","parent":7,"opaque":true}"#
         );
-        assert_eq!(frame_load_request("https://other.example/", "", 0, false, false), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0}"#);
-        assert_eq!(frame_load_request("https://other.example/", "", 0, false, true), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0,"apart":true}"#);
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, false, 0), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0}"#);
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, true, 0), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0,"apart":true}"#);
+        let policy = lilyframe_compiler::node::referrer_policy(" Same-Origin");
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, false, policy), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0,"policy":"same-origin"}"#);
         assert!(crate::frames::is_opaque(Some(true)) && crate::frames::is_opaque(None), "a record that does not say: opaque");
         assert!(!crate::frames::is_opaque(Some(false)));
     }
@@ -1992,7 +2008,7 @@ mod tests {
             assert_eq!(gone[1], (EVENT, br#"{"ev":"frame-gone","frame":3}"#.to_vec()));
         });
         connect_page_streams(9311, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
-        let ask = |n: u32| with_page(9311, || ask_frame(&format!("https://other.test/f{n}"), "", false)).expect("sent");
+        let ask = |n: u32| with_page(9311, || ask_frame(&format!("https://other.test/f{n}"), "", false, 0)).expect("sent");
         let (mut first, second, third) = (ask(1), ask(2), ask(3));
         assert!(!first.came() && first.take().is_none(), "not come yet, and nobody waited");
         drop(second);

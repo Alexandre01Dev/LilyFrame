@@ -20,6 +20,8 @@ const { buildPreload } = require('../preload.cjs');
 const { NodePreload, nodePreloads } = require('../node-preload.cjs');
 const { mayKeep } = require('./compile-cache.cjs');
 const { Early } = require('./early.cjs');
+// (Loaded with the first page from the web: a local app's window needs none of Node's HTTP.)
+const network = () => require('./network.cjs');
 const { DomStorage } = require('./dom-storage.cjs');
 const { IpcMain, ipcMain } = require('./ipc.cjs');
 const ports = require('./ports.cjs');
@@ -999,7 +1001,11 @@ class BrowserWindow extends EventEmitter {
     const cache = how.cache || (posted ? 'validate' : null);
     // (What the page names is asked for as it comes, its window to take each answer: early.cjs.)
     const folder = lazy.protocol.documentFolder();
-    this._early = new Early((address, _kind, page) => resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page, coming: page, document: folder }));
+    // (Asked by that page, whose answer's policy is the one that holds: the window still has the one's before it.)
+    const early = new Early((address, _kind, page) =>
+      resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page, coming: page, referrerPolicy: network().referrerPolicyOf(early.headers), document: folder }),
+    );
+    this._early = early;
     const loaded = await lazy.protocol.loadPage(
       url,
       { webContents: wc, ...(how.initiator ? { initiator: how.initiator } : {}) },
@@ -1010,6 +1016,7 @@ class BrowserWindow extends EventEmitter {
         body: posted,
         headers,
         referrer: httpReferrer || '',
+        referrerPolicy: how.referrerPolicy || '',
         cache,
         signal: leaving.signal,
         onRedirect: (to) => {
@@ -1051,6 +1058,9 @@ class BrowserWindow extends EventEmitter {
     wc._url = loaded.url;
     // (What a reload asks again: the navigation's initiator and referrer, as Chromium's NavigationEntry keeps them.)
     wc._entry = { initiator: how.initiator, referrer: httpReferrer || '' };
+    // (Its `document.referrer`, and what its answer lets its own requests say of it.)
+    wc._referrer = loaded.referrer || '';
+    wc._referrerPolicy = network().referrerPolicyOf(loaded.headers);
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
     emitNative(wc, 'did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
@@ -1328,6 +1338,8 @@ class BrowserWindow extends EventEmitter {
       ...(this._site && lazy.protocol.isNameless(this._site.file) ? { hold: this._site.file } : {}),
       // (A page from the web: its other files, fetches and cookies are this process's to answer, as its network.)
       network: !!(this._site && this._site.network),
+      // (Where that page's request said it came from.)
+      ...(this._site && this._site.network && wc._referrer ? { referrer: wc._referrer } : {}),
       // (webPreferences.webSecurity: false, which the app alone sets: its page reads other origins' answers without CORS.)
       ...(this._prefs.webSecurity === false ? { noWebSecurity: true } : {}),
       // (The schemes registered as privileged: a standard one's addresses have an origin of their own in the page, as
@@ -1670,6 +1682,10 @@ class BrowserWindow extends EventEmitter {
       { webContents: wc, frame, initiator: parent.url },
       {
         resourceType: 'subFrame',
+        // (It says whose page shows it, as every browser's does: a game's or a player's server that is told nothing takes its
+        // page for stolen and answers another. A page of an opaque origin says nothing of itself.)
+        referrer: parent._opaque || msg.apart === true ? '' : parent.url,
+        referrerPolicy: network().REFERRER_POLICIES.has(msg.policy) ? msg.policy : (parent === wc.mainFrame ? wc : parent)._referrerPolicy || '',
         onRedirect: (to) => {
           if (gone()) return false;
           const e = Object.assign(cancelable(), details(to));
@@ -1691,6 +1707,7 @@ class BrowserWindow extends EventEmitter {
       return;
     }
     frame._url = loaded.url;
+    frame._referrerPolicy = network().referrerPolicyOf(loaded.headers);
     // (The folder that stands for its origin in the spool, as a page from the web's: its relative addresses its own.)
     const mirror = lazy.protocol.spoolSite(loaded.url, loaded.folder);
     let root, base, files;
@@ -1704,7 +1721,7 @@ class BrowserWindow extends EventEmitter {
     }
     emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, false, frame.processId, frame.routingId);
     const keeps = wc.session._keeps;
-    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, disk: { root, folder: loaded.folder, keeps, site: lazy.protocol.cacheSite(wc._url, loaded.url), ...(keeps && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
+    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, referrer: loaded.referrer || '', disk: { root, folder: loaded.folder, keeps, site: lazy.protocol.cacheSite(wc._url, loaded.url), ...(keeps && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
   }
   /**
    * The page of the web asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
@@ -1734,7 +1751,7 @@ class BrowserWindow extends EventEmitter {
     const e = Object.assign(cancelable(), details);
     emitNative(wc, 'will-navigate', e, url, false, true, frame.processId, frame.routingId);
     if (frameEvent.defaultPrevented || e.defaultPrevented) return;
-    this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url }).catch((err) => {
+    this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url, referrerPolicy: wc._referrerPolicy }).catch((err) => {
       if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
     });
   }

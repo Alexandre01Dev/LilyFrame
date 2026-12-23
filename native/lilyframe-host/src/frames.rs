@@ -634,7 +634,7 @@ impl View {
             && let Some(address) = web_address(iframe)
         {
             if f.coming.is_none() {
-                match crate::electron::ask_frame(&address, iframe.name.as_deref().unwrap_or(""), is_opaque(f.opaque)) {
+                match crate::electron::ask_frame(&address, iframe.name.as_deref().unwrap_or(""), is_opaque(f.opaque), iframe.referrer_policy) {
                     Ok(coming) => f.coming = Some(coming),
                     Err(e) => f.error = Some(format!("{address}: {e}")),
                 }
@@ -719,6 +719,15 @@ impl View {
                     view.origin = self.origin.clone();
                 }
                 view.parent_origin = Some(self.origin.clone());
+                // (What it is told of the pages around it: `document.referrer`, `location.ancestorOrigins`. Told nothing, a
+                // game asked for by its own site's page took itself for stolen and did not start.)
+                view.ancestors = std::iter::once(serialized(&self.origin).to_owned()).chain(self.ancestors.iter().cloned()).collect();
+                view.referrer = match &f.web {
+                    Some(web) => web.referrer.clone(),
+                    // (A srcdoc's, a data: URL's: the page around it, as another origin's page is told of it.)
+                    None if crate::electron::network_page() && self.origin.contains("://") => format!("{}/", self.origin),
+                    None => String::new(),
+                };
                 (view.asker, view.sandboxed) = (asker, f.sandboxed);
                 // (Its scripts, started below, find the page's other iframes from their first line.)
                 view.siblings = self.frame_serials.get(&n).map(|&serial| (serial, self.frame_list.clone()));

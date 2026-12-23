@@ -880,6 +880,14 @@ pub fn frame_page(root: &str, directory: &str, href: &str) -> (Option<String>, O
     let web = |a: &str| ["http:", "https:"].iter().any(|s| a.get(..s.len()).is_some_and(|start| start.eq_ignore_ascii_case(s)));
     let origin = |a: &str| a.split('/').take(3).collect::<Vec<_>>().join("/");
     match resolve_to(root, directory, href) {
+        // (A page from the web: its iframe's document is asked for as one, by its address as written, by who shows it. Asked
+        // here for its file, it was fetched twice, the first time as a file of the page around it, the second at the name
+        // that file had been given, `/embed~5f3a…?v=1`; and an address answered 404 showed nothing.)
+        Some(Resolved::Address(address)) if asks_ahead() && web(&address) => {
+            let fragment = href.trim().find('#').map_or("", |i| &href.trim()[i..]);
+            let whole = if address.contains('#') { address } else { format!("{address}{fragment}") };
+            (None, Some(whole))
+        }
         Some(Resolved::Address(address)) => match scheme_file(&address).filter(there) {
             Some(file) if web(&address) && scheme_site_address(&full_path(&file)).map(|at| origin(&at)) != Some(origin(&address)) => (None, Some(address)),
             file => (file, None),
