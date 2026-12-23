@@ -1,0 +1,59 @@
+// An application in Froglet that shows two pages with no window: the page of every binding, and a page whose own logic is
+// Froglet too. Each picture is written as a BMP file.
+// ../check.sh builds the library's copy and the page's logic, then runs this from its folder.
+import lilyframe.embed.{View, Picture, PageEvent, version, GRANT_NATIVE_LOGIC};
+import bitmap.saveBitmap;
+
+extern "c" {
+    fun getenv(name: String): String?
+}
+
+fun heard(view: View) {
+    for (said in view.events()) {
+        match (said) {
+            PageEvent.Loaded(title) => print("loaded: ${title}"),
+            PageEvent.LoadFailed(why) => print("not loaded: ${why}"),
+            PageEvent.Message(json) => print("message: ${json}"),
+            PageEvent.Console(level, line) => print("console: ${line}"),
+            _ => {}
+        }
+    }
+}
+
+fun saved(view: View, path: String) {
+    Picture picture = Picture();
+    view.pixels(picture);
+    saveBitmap(picture, path);
+    print("${path}: ${picture.width} by ${picture.height}");
+}
+
+fun main() {
+    String here = getenv("PWD") ?? ""; // (the library takes absolute paths)
+    print("lilyframe_embed ${version()}");
+    using var view = View(480, 400, 2.0) {
+        view.loadFolder("${here}/../../page");
+        view.post("{\"host\": \"a Froglet program\"}");
+        view.settle();
+        view.click(100.0, 130.0);
+        view.click(200.0, 180.0);
+        view.type("Zoé");
+        view.settle();
+        heard(view);
+        saved(view, "out/page.bmp");
+    }
+    // The page's logic is native code its folder was built with: it runs because this application says so.
+    using var ours = View(480, 260, 2.0, false, GRANT_NATIVE_LOGIC) {
+        ours.loadFolder("${here}/../page");
+        ours.settle();
+        ours.click(70.0, 130.0);
+        ours.post("{\"channel\": \"say\", \"payload\": \"Hello from the application.\"}");
+        ours.settle();
+        heard(ours);
+        saved(ours, "out/froglet-page.bmp");
+    }
+    try {
+        View(0, 10);
+    } catch (e: Error) {
+        print("${e.code}: ${e.message}");
+    }
+}
