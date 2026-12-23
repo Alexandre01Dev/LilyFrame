@@ -1150,7 +1150,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// space, not before it: the box is where its margin edge starts (`InlineLayoutAlgorithm::PlaceOutOfFlowObjects`
     /// takes the out-of-flow item's own offset, `child.rect.offset.inline_offset`, which is the end of the text item
     /// before it, trailing space included; the open tag after it adds its margin, border and padding further on).
-    /// Only the next few entries are looked at.
+    /// A space that the text after the box starts with is that text's own: the box is before it (Chromium 152:
+    /// `ab<i style="position: absolute"></i> cd`, right after "ab"). Only the next few entries are looked at.
     fn static_after_space(&self, after: usize, len: usize, line: u32, reach: f64) -> f64 {
         const LOOKAHEAD: usize = 16;
         // The start edges of the inline boxes that open between the box and the next text.
@@ -1175,7 +1176,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // On that line only, and after the content before: its left edge less the edges opened before it is
                 // where the space before them ends (where the content before ends when there is none).
                 let start = extent.left - edges;
-                return if extent.first_line == line && extent.line == line && start > reach {
+                return if extent.first_line == line && extent.line == line && start > reach && !self.space_after(after, next) {
                     start
                 } else {
                     reach
@@ -1183,6 +1184,32 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
         }
         reach
+    }
+
+    /// Whether the space between the content before the entry `after` of a run and the text `next` is after `after`: the
+    /// first text from there starts with one, which the text before does not end with (a space collapses into the one
+    /// before it, unless both are kept).
+    fn space_after(&self, after: usize, next: usize) -> bool {
+        let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
+        let Some(measurer) = self.measurer.as_deref() else { return false };
+        // Whether a text of the run starts with a space, ends with one and keeps its spaces; None for one that is empty.
+        let ends = |index: usize| match measurer.inline_content(NodeId(self.ws.inline_entries[index].node)) {
+            Some(InlineContent::Text { text, style, .. }) if !text.is_empty() => {
+                Some((text.starts_with(space), text.ends_with(space), style.white_space.keeps_spaces()))
+            }
+            _ => None,
+        };
+        let is_text = |index: &usize| self.ws.inline_entries[*index].kind == InlineKind::Text;
+        let Some((true, _, kept)) = (after..=next).filter(is_text).find_map(ends) else {
+            return false;
+        };
+        const LOOKBEHIND: usize = 16;
+        let before = (after.saturating_sub(LOOKBEHIND)..after).rev().find_map(|index| match self.ws.inline_entries[index].kind {
+            InlineKind::Text => ends(index).map(|(_, spaced, _)| spaced),
+            InlineKind::Atomic | InlineKind::Block => Some(false),
+            _ => None,
+        });
+        kept || !before.unwrap_or(false)
     }
 
     /// Where the lines of the run have the absolute box `node`, when the bidi algorithm orders the one it is on, and

@@ -16612,12 +16612,14 @@ fn an_absolute_box_in_an_inline_box_has_its_static_position_after_its_line_conte
 /// "fg" starts. When that span opens with padding, the padding comes after the space and the box stays at 44, where
 /// the text item before it ends (Chromium `inline/inline_layout_algorithm.cc`,
 /// `InlineLayoutAlgorithm::PlaceOutOfFlowObjects`: the out-of-flow item's own inline offset); after "de" with no space
-/// it is where "de" ends, 40, whatever the padding after it.
+/// it is where "de" ends, 40, whatever the padding after it. A space that the text after the box starts with is after the
+/// box (Chromium 152), but where one before it takes it in.
 #[test]
 fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
     use crate::flex::Position;
     use crate::retained::Strut;
-    for (before, padding, x) in [("de ", 0.0, 44.0), ("de ", 6.0, 44.0), ("de", 6.0, 40.0)] {
+    let cases = [("de ", 0.0, "fg", 44.0), ("de ", 6.0, "fg", 44.0), ("de", 6.0, "fg", 40.0), ("de", 0.0, " fg", 40.0), ("de ", 0.0, " fg", 44.0)];
+    for (before, padding, after, x) in cases {
         let (mut document, font) = document();
         let mut text = String::new();
         let mut block = sized(400.0, 0.0);
@@ -16643,12 +16645,12 @@ fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
                 insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, before))),
                 insert(Some(2), absolute),
                 insert(Some(2), nested),
-                insert(Some(5), inline_level(text_leaf(Style::default(), font, &mut text, "fg"))),
+                insert(Some(5), inline_level(text_leaf(Style::default(), font, &mut text, after))),
             ],
             &text,
         );
         let rects = rects_of(&document, &ids);
-        assert_eq!(rects[4].0, x, "{before:?}, padding: {padding}");
+        assert_eq!(rects[4].0, x, "{before:?}, padding: {padding}, {after:?}");
     }
 }
 
@@ -24494,12 +24496,11 @@ fn an_absolute_box_in_an_inline_box_is_laid_out_in_its_containing_block() {
         let rect = absolute_in_a_span(false, absolute(inline, [auto, auto, at(0.0), at(1.0)]));
         assert_eq!(rect, (340.0, 43.0, 10.0, 10.0), "inline: {inline}");
     }
-    // Without insets, its static position either way: after "gh" and the space of " ij" on the third line when it is
-    // inline-level (as an absolute box after a text's end), below that line at the block's start when it is
-    // block-level.
+    // Without insets, its static position either way: after "gh" on the third line, before the space of " ij" (Chromium
+    // 152), when it is inline-level, below that line at the block's start when it is block-level.
     for relative_span in [false, true] {
         let rect = absolute_in_a_span(relative_span, absolute(true, [auto; 4]));
-        assert_eq!(rect, (70.0, 36.0, 10.0, 10.0), "relative span: {relative_span}");
+        assert_eq!(rect, (66.0, 36.0, 10.0, 10.0), "relative span: {relative_span}");
         let rect = absolute_in_a_span(relative_span, absolute(false, [auto; 4]));
         assert_eq!(rect, (50.0, 54.0, 10.0, 10.0), "relative span: {relative_span}");
     }

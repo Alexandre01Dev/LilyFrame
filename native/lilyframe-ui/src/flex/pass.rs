@@ -9945,19 +9945,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let (inline, block) = self.static_axes(laid.node, own);
             let border = frame::logical_edges(parent_style.border, own);
             let padding = frame::reframe(parent.padding, outer, own);
-            let (parent_inline, parent_block) = swapped_if(own.is_vertical(), self.physical_size(parent));
+            // (Or in the area its lines name: `keep_fixed_areas`.)
+            let in_area = parent_style.display == Display::Grid && column_x(pending.flags);
+            let ((from_x, from_y), (parent_inline, parent_block)) = if in_area {
+                ((pending.x, pending.y), (pending.width, pending.height))
+            } else {
+                ((0.0, 0.0), swapped_if(own.is_vertical(), self.physical_size(parent)))
+            };
             let grid_style = self.style(parent.node);
             let child_style = self.style(laid.node);
             if inline {
                 let room = parent_inline - border.horizontal() - padding.horizontal();
                 x = border.left
                     + padding.left
+                    + from_x
                     + static_position(&grid_style, &child_style, true, room, width, margins);
             }
             if block {
                 let room = parent_block - border.vertical() - padding.vertical();
                 y = border.top
                     + padding.top
+                    + from_y
                     + static_position(&grid_style, &child_style, false, room, height, margins);
             }
         }
