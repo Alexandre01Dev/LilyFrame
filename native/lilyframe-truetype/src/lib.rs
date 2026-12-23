@@ -351,16 +351,16 @@ fn face_tables(file: &mut (impl std::io::Read + std::io::Seek), length: u64, fac
     }
     let header = part(at, 12)?;
     let records = part(at + 12, 16 * u64::from(u16_at(&header, 4)?))?;
-    let read: &[&[u8; 4]] = &[b"head", b"hhea", b"hmtx", b"OS/2", b"name", b"GPOS", b"kerx", b"kern", b"cmap", b"GSUB", b"morx", b"EBLC", b"gasp", b"vhea", b"vmtx"];
-    let read = if classic { read } else { &read[..11] };
+    let read: &[&[u8; 4]] = &[b"head", b"hhea", b"hmtx", b"OS/2", b"name", b"GPOS", b"kerx", b"kern", b"cmap", b"GSUB", b"morx", b"vhea", b"vmtx", b"sbix", b"EBLC", b"gasp"];
+    let read = if classic { read } else { &read[..14] };
     // (Of two records of a name the last, as `parse_face` takes them; one past the file's end is a table it has not.)
     let tables: Vec<(&[u8], u64, u64)> = read
         .iter()
         .filter_map(|tag| records.chunks_exact(16).rfind(|record| record[..4] == tag[..]))
         .filter_map(|record| Some((&record[..4], u64::from(u32_at(record, 8)?), u64::from(u32_at(record, 12)?))))
         .filter(|(_, from, count)| from + count <= length)
-        // (Only whether it has one is asked of `morx`.)
-        .map(|(tag, from, count)| (tag, from, if tag == b"morx" { count.min(8) } else { count }))
+        // (Only whether it has one is asked of these.)
+        .map(|(tag, from, count)| (tag, from, if matches!(tag, b"morx" | b"vmtx" | b"sbix") { count.min(8) } else { count }))
         .collect();
     let directory = 12 + 16 * tables.len() as u64;
     if directory + tables.iter().map(|(_, _, count)| count).sum::<u64>() > length {
@@ -1823,6 +1823,19 @@ mod tests {
         for (file, size, chrome) in fonts {
             let Some(font) = TrueType::load(file) else { continue };
             assert_eq!(height(&font, size), chrome, "{file} at {size}");
+        }
+    }
+
+    /// A file read in parts says of its lines what the whole file says: that it has vertical advances, that it is the
+    /// system's emoji font (its size and its lines come from that).
+    #[test]
+    fn a_file_read_in_parts_has_the_whole_one_s_lines() {
+        for file in ["/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/Supplemental/Arial.ttf"] {
+            let (Some(font), Ok(whole)) = (TrueType::load(file), std::fs::read(file)) else { continue };
+            assert_eq!(format!("{:?}", font.vertical), format!("{:?}", TrueType::parse(&whole).unwrap().vertical), "{file}");
+        }
+        if let Some(emoji) = TrueType::load("/System/Library/Fonts/Apple Color Emoji.ttc") {
+            assert!(emoji.vertical.emoji && emoji.vertical.advances);
         }
     }
 
