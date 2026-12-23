@@ -6100,3 +6100,18 @@ fn a_stretched_box_across_its_containers_lines_keeps_their_margins() {
         assert_eq!((laid.width, laid.height), expected, "{outer:?} {inner:?} {width:?} {height:?}");
     }
 }
+
+/// A block of automatic height in a cell does not hand the cell's height to the percentages in it, as a quirks page's
+/// other blocks do (Edge 159, WPT css-tables `percentages-grandchildren-quirks-mode-001`).
+#[test]
+fn a_cells_height_stops_at_its_children() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (display, expected) in [(Display::TableCell, 0.0), (Display::Block, 100.0)] {
+        let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+        let outer = tree.add(NodeId::ROOT, Style { display, height: p(100.0), ..Style::default() }).unwrap();
+        let mid = tree.add(outer, Style { width: p(100.0), margin_trim: margin_trim::PASSES, ..block }).unwrap();
+        let inner = tree.add(mid, Style { height: Length::Percent(100.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, inner).height, expected, "{display:?}");
+    }
+}

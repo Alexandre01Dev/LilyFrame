@@ -7547,7 +7547,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // Children resolve their percentages against it, unless it is indefinite for them (§9.8).
         let passed = passes_height(&style) && (height.is_none() || indefinite_height);
         let inner_height = if style.anonymous || passed && style.margin_trim & margin_trim::FILLS == 0 {
-            cb_height
+        // (A cell's height goes to its own children alone: Edge 159, WPT css-tables
+        // `percentages-grandchildren-quirks-mode-001`.)
+        let from_cell = !style.anonymous
+            && passed
+            && self.source.parent(self.source_of(node)).is_some_and(|parent| self.own_style(parent).display == Display::TableCell);
+            cb_height.filter(|_| !from_cell)
         } else if passed {
             fill_room.map(|room| {
                 (room - style.margin.resolve(self.edge_basis(node, cb_width)).vertical() - extra_height - gutter_height)
