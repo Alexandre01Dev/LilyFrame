@@ -489,9 +489,12 @@ enum Corner {
     Whole,
 }
 
-fn corner_way(list: &mut DrawList, hole: Rect, c: Curve) -> Corner {
+fn corner_way(list: &mut DrawList, hole: Rect, part: Rect, c: Curve) -> Corner {
     if list.cut_shapes && !list.has_matrix() {
         Corner::Cut(curve(hole, c))
+    } else if list.raw_clips.is_none() && !list.reaches(part, 1.0, (1.0, 1.0)) {
+        // (Out of sight: no mask of the frame's spent on it. A list to be scrolled as it is may bring it in.)
+        Corner::Whole
     } else if list.take_mask() {
         Corner::Masked
     } else {
@@ -592,7 +595,7 @@ pub fn paint_outer_xy(
                 // The rounded shape kept whole, drawn through each part around the box (in a corner's square, outside its
                 // curve only).
                 for &(k, corner) in around_parts(rect, radii, radii_y, shape).as_slice() {
-                    let way = corner.map_or(Corner::Whole, |c| corner_way(list, rect, c));
+                    let way = corner.map_or(Corner::Whole, |c| corner_way(list, rect, k, c));
                     if let Corner::Cut(cut) = way {
                         let (fx, fy) = if r == ry { (fit_corners(r, shape.w, shape.h), fit_corners(r, shape.w, shape.h)) } else { fit_corners_xy(r, ry, shape.w, shape.h) };
                         list.cut_shape_xy(shape, rgba, fx, fy, cut, k, None);
@@ -651,7 +654,7 @@ pub fn paint_outer_xy(
         nine(list, &t, x, y, target_width, target_height, d, rgba, Some(bands.as_slice()), None);
         for &(part, corner) in parts.as_slice() {
             let Some(c) = corner else { continue };
-            match corner_way(list, rect, c) {
+            match corner_way(list, rect, part, c) {
                 Corner::Cut(cut) => nine(list, &t, x, y, target_width, target_height, d, rgba, Some(&[part]), Some(cut)),
                 Corner::Masked => {
                     list.push_clip(part);

@@ -1301,18 +1301,23 @@ impl DrawList {
         let straight = self.current_matrix < 0;
         // (A matrix that only moves what is drawn leaves it to the renderer's cut: `round_clips`.)
         let unturned = !self.is_turned();
-        let needs = |l: &Rounded| {
+        // (What a clip out of sight holds draws nothing: a row of turned pictures, most of them past the window's edge, spent
+        // the masks of those in it. react.dev's.)
+        let held = self.raw_clips.is_some();
+        let seen = |clips: &[Rect], l: &Rounded| held || usize::try_from(l.clip).ok().and_then(|at| clips.get(at)).is_none_or(|c| !c.is_empty());
+        let needs = |clips: &[Rect], l: &Rounded| {
             !(l.shader && unturned)
+                && seen(clips, l)
                 && bounds.is_none_or(|b| l.squares.iter().any(|s| s.w > 0.0 && s.h > 0.0 && overlaps(s, &b)) && !(straight && l.matrix < 0 && l.holds(&b)))
         };
         while let Some(&Some(id)) = self.open.last() {
-            if self.rounded.iter().find(|l| l.id == id).is_some_and(|l| needs(l)) {
+            if self.rounded.iter().find(|l| l.id == id).is_some_and(|l| needs(&self.clips, l)) {
                 break;
             }
             self.close_top_mask();
         }
         for level in 0..self.rounded.len() {
-            if !self.rounded[level].open && needs(&self.rounded[level]) {
+            if !self.rounded[level].open && needs(&self.clips, &self.rounded[level]) {
                 if trace_masks() {
                     let l = &self.rounded[level];
                     eprintln!(
@@ -2259,6 +2264,25 @@ mod tests {
         assert!(!marks(&list).contains('M'), "{}", marks(&list));
         let fill = list.items.iter().find(|i| i.kind == ItemKind::Rect).unwrap();
         assert_eq!(list.clip_rounds[fill.clip as usize], ClipRound { rect: dot, radii: [8.0; 4] });
+    }
+
+    /// What a clip out of the window holds takes no mask: a row of forty turned pictures, one of them in sight.
+    #[test]
+    fn a_rounded_clip_out_of_sight_takes_no_mask() {
+        let mut list = DrawList::new();
+        list.push_clip(Rect::new(0.0, 0.0, 200.0, 200.0));
+        for i in (0..40).rev() {
+            let at = Rect::new(20.0 + 300.0 * i as f32, 40.0, 100.0, 100.0);
+            list.push_matrix([0.99, 0.05, -0.05, 0.99, 0.0, 0.0]);
+            let rounded = list.push_rounded_clip(at, [20.0; 4], 1.0);
+            list.image(1, at, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);
+            list.pop_rounded_clip(rounded);
+            list.pop_matrix();
+        }
+        list.pop_clip();
+        list.close_masks();
+        assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::LayerMask).count(), 1, "the one in sight");
+        assert_eq!(list.mask_budget, MAX_ROUNDED_MASKS - 1);
     }
 
     #[test]
