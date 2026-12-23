@@ -448,6 +448,14 @@ impl Compilation {
                 return;
             }
         }
+        // (Its own properties' CSS-wide keywords: none of them is inherited. `revert`: no browser style sets one.)
+        if crate::anchor::names_one(&property) && WIDE_KEYWORDS.contains(&value.as_str()) {
+            let from = if value == "inherit" { parent.anchor.clone() } else { None };
+            if c.anchor.is_some() || from.is_some() {
+                crate::anchor::copy(&property, from.as_deref().unwrap_or(&crate::anchor::AnchorSpec::default()), Rc::make_mut(c.anchor.get_or_insert_default()));
+            }
+            return;
+        }
         // Anchor positioning: kept as the element's spec; an inset or size read from an anchor compiles its fallback.
         let anchored = if crate::anchor::names_one(&property)
             || (value.contains("anchor") && crate::anchor::anchored_property(&property).is_some())

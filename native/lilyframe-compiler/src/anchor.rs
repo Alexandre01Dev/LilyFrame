@@ -295,6 +295,17 @@ pub fn names_one(property: &str) -> bool {
     matches!(property, "anchor-name" | "position-anchor" | "position-area" | "position-try-fallbacks" | "position-try" | "position-visibility")
 }
 
+/// Gives `to` what `from` has of one of these properties ([`names_one`]).
+pub fn copy(property: &str, from: &AnchorSpec, to: &mut AnchorSpec) {
+    match property {
+        "anchor-name" => to.names = from.names.clone(),
+        "position-anchor" => to.target = from.target.clone(),
+        "position-area" => to.area = from.area.clone(),
+        "position-visibility" => to.visibility = from.visibility & 3,
+        _ => to.declared = from.declared.clone(),
+    }
+}
+
 /// The properties whose values may read an anchor, by number; a rule's are the first six.
 pub fn anchored_property(property: &str) -> Option<u8> {
     Some(match property {

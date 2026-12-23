@@ -17,6 +17,26 @@ fn top_of(css: &str) -> UiLength {
     compiled(css).tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a").style.inset.top
 }
 
+/// The CSS-wide keywords of anchor positioning's own properties: none is inherited, `inherit` takes the parent's (Chromium
+/// 152: a box with `position-anchor: initial` over a name is at its fallback, one with `inherit` at its parent's anchor).
+#[test]
+fn the_anchor_properties_take_the_css_wide_keywords() {
+    let own = "position-anchor: --a; anchor-name: --n; position-visibility: always; position-try-fallbacks: flip-block; left: anchor(right)";
+    let spec = |parent: &str, child: &str| {
+        let p = compiled(&format!("body {{ {parent} }} #a {{ position: absolute; {child} }}"));
+        p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).unwrap().anchor.as_deref().cloned().unwrap_or_default()
+    };
+    let set = spec("", own);
+    assert_eq!((set.names.len(), set.target.as_deref(), set.visibility, set.fallbacks.len()), (1, Some("--a"), 1, 1));
+    for wide in ["initial", "unset", "revert"] {
+        let reset = spec("", &format!("{own}; position-anchor: {wide}; anchor-name: {wide}; position-visibility: {wide}; position-try-fallbacks: {wide}"));
+        assert_eq!((reset.names.len(), reset.target, reset.visibility, reset.fallbacks.len()), (0, None, 0, 0), "{wide}");
+        assert_eq!(reset.rules.len(), 1);
+    }
+    let taken = spec(own, "position-anchor: inherit; position-visibility: inherit; left: 0");
+    assert_eq!((taken.names.len(), taken.target.as_deref(), taken.visibility), (0, Some("--a"), 1));
+}
+
 #[test]
 fn an_anchored_inset_compiles_its_fallback_and_keeps_its_rule() {
     assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(bottom) }"), UiLength::Auto);
