@@ -25952,3 +25952,40 @@ fn a_patch_of_every_field_carries_all_that_goes_with_them() {
         assert_eq!(document.style_of(ids[1]).unwrap().layout, style.layout);
     }
 }
+
+/// In an inline-block, a block container that scrolls gives its bottom margin edge as the baseline, a flex or a grid
+/// container its own (Edge 159, probed on 540 cases; WPT css-align `baseline-of-scrollable-004`); a text area, which is laid
+/// out as a flex container here, is a block container to it.
+#[test]
+fn a_scrolling_flex_or_grid_container_keeps_its_baseline_in_an_inline_block() {
+    use crate::flex::Overflow;
+    let atom = |mut style: Style| {
+        (style.layout.display, style.layout.inline) = (Display::FlowRoot, true);
+        style
+    };
+    for (display, overflow, control, expected) in [
+        (Display::Block, Overflow::Hidden, false, 30.0),
+        (Display::FlowRoot, Overflow::Auto, false, 30.0),
+        (Display::Flex, Overflow::Hidden, false, 10.0),
+        (Display::Grid, Overflow::Hidden, false, 10.0),
+        (Display::Flex, Overflow::Auto, false, 10.0),
+        (Display::Flex, Overflow::Visible, false, 10.0),
+        (Display::Flex, Overflow::Auto, true, 30.0),
+    ] {
+        let mut root = sized(200.0, 200.0);
+        root.layout.display = Display::Block;
+        let mut scroller = Style::default();
+        let layout = &mut scroller.layout;
+        (layout.display, layout.overflow, layout.compressible) = (display, overflow, control);
+        layout.margin = EdgeLengths { bottom: Length::Points(20.0), ..padding(Length::Points(0.0)) };
+        let (mut document, _) = document();
+        // A box 1 high on the line, then the inline-block, whose scroller holds one 10 high.
+        let ids = apply(
+            &mut document,
+            &[insert(None, root), insert(Some(0), atom(static_block(3.0, 1.0))), insert(Some(0), atom(Style::default())), insert(Some(2), scroller), insert(Some(3), static_block(10.0, 10.0))],
+            "",
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].1 + 1.0 - rects[2].1, expected, "{display:?} {overflow:?} {control}");
+    }
+}

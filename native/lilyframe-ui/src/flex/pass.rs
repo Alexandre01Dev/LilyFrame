@@ -2626,7 +2626,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// A block child's part in an inline-block's baseline (Chromium's, for CSS 2.1 §10.8.1), from the child's top:
-    /// a scroll container's bottom margin edge (a replaced leaf's excepted, and a box whose baseline ignores its
+    /// a scrolling block container's bottom margin edge (a replaced leaf's excepted, and a box whose baseline ignores its
     /// overflow, a button's: Blink's `ForceInlineBaselineSynthesis`); a block container's or a text leaf's last
     /// baseline; a flex container's or a table's first.
     fn inline_block_part(&self, child: u32, placed: &BoxRecord) -> Option<f64> {
@@ -2646,8 +2646,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     .is_some()
             });
         // The block axis's overflow counts (Blink: `PhysicalBoxFragment::ForceInlineBaselineSynthesis`,
-        // `IsOverflowValueScrollableBlock`).
+        // `IsOverflowValueScrollableBlock`), a block container's alone: a flex or a grid container keeps its own baseline
+        // (Edge 159, probed on 540 cases; WPT css-align `baseline-of-scrollable-004`). A text area or a list box is a block
+        // container to it, whatever lays its text out here.
         if style.overflow_y().scrollable()
+            && (style.compressible || !matches!(style.display, Display::Flex | Display::Grid))
             && !style.inline_baseline.ignores_overflow
             && (!measured || text)
         {
