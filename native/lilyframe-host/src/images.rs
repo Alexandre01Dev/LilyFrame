@@ -398,27 +398,68 @@ pub fn live_image_size(src: &str) -> Option<(f64, f64)> {
 }
 
 /// The pixels a page's pictures may have together to be read for the shapes of its floats, drawn or decoded where its
-/// styles are computed: four SVG images of the largest size drawn (`svg_of_its_size`). A float has none past them.
+/// styles are computed: four SVG images 4,000 pixels a side. A float has none past them, until some are no longer asked for
+/// (`ShapePictures::room`).
 const PAGE_SHAPE_PIXELS: u64 = 1 << 26;
+
+/// What is kept of a picture in the same pixels: for itself, and for each of its rows (16 MB of rows in all).
+const KEPT_PICTURE: u64 = 4096;
+const KEPT_ROW: u64 = 32;
+
+/// How long a picture is held to be in use after a style asked for it: what a page asks to be read in that time is bounded.
+const SHAPE_IN_USE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What a picture covers, as it was read.
+struct SeenPicture {
+    /// Its file's length and time.
+    stamp: Option<(u64, std::time::SystemTime)>,
+    rows: Option<lilyframe_compiler::clip_path::ImageRows>,
+    /// Of `PAGE_SHAPE_PIXELS`.
+    cost: u64,
+    asked: std::time::Instant,
+    /// When there was no room to read it.
+    refused: Option<std::time::Instant>,
+}
 
 /// The pictures a page's floats take their shapes from.
 #[derive(Default)]
 pub struct ShapePictures {
-    /// What each covers, by its address (its length and two hashes) and the alpha asked, with its file's stamp.
-    #[allow(clippy::type_complexity)]
-    seen: RefCell<HashMap<([u64; 3], u64), (Option<(u64, std::time::SystemTime)>, Option<lilyframe_compiler::clip_path::ImageRows>)>>,
+    /// What each covers, by its address (its length and two hashes) and the alpha asked.
+    seen: RefCell<HashMap<([u64; 3], u64), SeenPicture>>,
     hashes: [std::collections::hash_map::RandomState; 2],
-    /// Of `PAGE_SHAPE_PIXELS`.
+    /// Of `PAGE_SHAPE_PIXELS`, and when those no longer asked for were last let go.
     spent: std::cell::Cell<u64>,
+    swept: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 impl ShapePictures {
+    /// Takes `pixels` of the page's, those of the pictures no style asked for lately given back when they are needed: no
+    /// more often than such a picture may be let go, so that a page has at most `PAGE_SHAPE_PIXELS` read in that time.
+    fn room(&self, pixels: u64, now: std::time::Instant) -> Option<()> {
+        let fits = || self.spent.get().checked_add(pixels).filter(|&spent| spent <= PAGE_SHAPE_PIXELS);
+        if fits().is_none() && !self.swept.get().is_some_and(|last| now.duration_since(last) < SHAPE_IN_USE) {
+            self.swept.set(Some(now));
+            self.seen.borrow_mut().retain(|_, picture| {
+                let used = now.duration_since(picture.asked) < SHAPE_IN_USE;
+                if !used {
+                    self.spent.set(self.spent.get() - picture.cost);
+                }
+                used
+            });
+        }
+        fits().map(|spent| self.spent.set(spent))
+    }
+
     /// What a picture covers above an alpha (`shape-image-threshold`), for a float's `shape-outside`: one of the page's own
     /// only, a data: URL or a file of its site's folder `root` (another origin's is kept outside it, a redirect's too: CSS
     /// Shapes 1 §3.2 asks it with CORS, which the store does not know of), its data: URLs alone in an iframe (`frame`), whose
     /// origin is not known here. As the picture shows, turned by its EXIF orientation; at most as many rows as the core reads,
     /// each then all that several of the picture's cover.
     pub fn rows(&self, address: &str, threshold: f64, root: &str, frame: bool) -> Option<lilyframe_compiler::clip_path::ImageRows> {
+        self.rows_at(std::time::Instant::now(), address, threshold, root, frame)
+    }
+
+    fn rows_at(&self, now: std::time::Instant, address: &str, threshold: f64, root: &str, frame: bool) -> Option<lilyframe_compiler::clip_path::ImageRows> {
         use std::hash::BuildHasher;
         const MOST_ROWS: usize = 4096;
         let data = address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
@@ -429,15 +470,25 @@ impl ShapePictures {
         // (By its length and two hashes: a data: URL may be long, and is asked again at each style of its float.)
         let [a, b] = &self.hashes;
         let key = ([address.len() as u64, a.hash_one(address), b.hash_one(address)], threshold.to_bits());
-        if let Some((_, rows)) = self.seen.borrow().get(&key).filter(|(was, _)| *was == stamp) {
-            return rows.clone();
+        if let Some(seen) = self.seen.borrow_mut().get_mut(&key) {
+            let again = seen.refused.is_some_and(|then| now.duration_since(then) >= SHAPE_IN_USE);
+            if seen.stamp == stamp && !again {
+                seen.asked = now;
+                return seen.rows.clone();
+            }
         }
+        // (Another picture in its place, or one there was no room for.)
+        if let Some(was) = self.seen.borrow_mut().remove(&key) {
+            self.spent.set(self.spent.get() - was.cost);
+        }
+        let (cost, full) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
         let spend = |pixels: u64| {
-            let spent = self.spent.get().saturating_add(pixels);
-            (spent <= PAGE_SHAPE_PIXELS).then(|| self.spent.set(spent))
+            let room = self.room(pixels, now);
+            full.set(full.get() || room.is_none());
+            room.map(|()| cost.set(cost.get() + pixels))
         };
         // (A picture that is none counts as well: what is kept of it.)
-        spend(4096)?;
+        spend(KEPT_PICTURE)?;
         let read = || {
             let bytes = lilyframe_compiler::site::read_image(address)?;
             if let Some((width, height)) = crate::decode::size(&bytes) {
@@ -454,6 +505,7 @@ impl ShapePictures {
                 return None;
             }
             let count = h.min(MOST_ROWS);
+            spend(count as u64 * KEPT_ROW)?;
             let mut rows = vec![[1.0f32, 0.0]; count];
             for (y, pixels) in rgba.chunks_exact(w * 4).take(h).enumerate() {
                 let over = |pixel: &[u8]| f64::from(pixel[3]) > (threshold * 255.0).round();
@@ -466,7 +518,11 @@ impl ShapePictures {
             Some(lilyframe_compiler::clip_path::ImageRows { size: (f64::from(width), f64::from(height)), rows: rows.into() })
         };
         let rows = read();
-        self.seen.borrow_mut().insert(key, (stamp, rows.clone()));
+        if full.get() {
+            self.spent.set(self.spent.get() - (cost.get() - KEPT_PICTURE));
+            cost.set(KEPT_PICTURE);
+        }
+        self.seen.borrow_mut().insert(key, SeenPicture { stamp, rows: rows.clone(), cost: cost.get(), asked: now, refused: full.get().then_some(now) });
         rows
     }
 }
@@ -2325,9 +2381,10 @@ mod tests {
     #[test]
     fn a_page_draws_so_many_pixels_for_its_floats_shapes() {
         let pictures = super::ShapePictures::default();
+        let clock = std::cell::Cell::new(std::time::Instant::now());
         let of = |side: u32, what: usize| {
             let text = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='{side}' height='{side}'><rect width='{what}' height='9'/></svg>");
-            pictures.rows(&text, 0.0, "/nowhere", true)
+            pictures.rows_at(clock.get(), &text, 0.0, "/nowhere", true)
         };
         let large = (1..=5).filter(|&what| of(4000, what).is_some()).count();
         assert_eq!(large, 4);
@@ -2338,10 +2395,34 @@ mod tests {
         assert!((1..=100).all(|what| of(100, what).is_some()));
         // Each picture that is none has its cost too: what is kept of them is bounded.
         for what in 0..20_000 {
-            pictures.rows(&format!("data:image/png,{what}"), 0.0, "/nowhere", true);
+            pictures.rows_at(clock.get(), &format!("data:image/png,{what}"), 0.0, "/nowhere", true);
         }
-        assert!(pictures.seen.borrow().len() <= (super::PAGE_SHAPE_PIXELS / 4096) as usize);
+        assert!(pictures.seen.borrow().len() <= (super::PAGE_SHAPE_PIXELS / super::KEPT_PICTURE) as usize);
         assert!(of(100, 101).is_none() && of(100, 1).is_some());
+        // Those it asks for no longer give theirs back: it may show others, as many again, those still asked for kept.
+        let later = |seconds: f32| clock.set(clock.get() + super::SHAPE_IN_USE.mul_f32(seconds));
+        for round in 1..=3 {
+            later(0.6);
+            assert!(of(4000, 1).is_some());
+            later(0.6);
+            let more: Vec<bool> = (1..=5).map(|what| of(4000, 10 * round + what).is_some()).collect();
+            assert_eq!(more, [true, true, true, false, false]);
+            assert!(of(4000, 1).is_some());
+        }
+        // One there was no room for is read once there is.
+        later(1.2);
+        assert!(of(4000, 35).is_some());
+        later(1.2);
+        assert!((1..=4).all(|what| of(4096, what).is_none() == (what == 4)));
+        assert!(pictures.spent.get() <= super::PAGE_SHAPE_PIXELS);
+        // What is kept of narrow ones is bounded as well: a tall one keeps as many rows as a large one.
+        let pictures = super::ShapePictures::default();
+        for what in 0..600 {
+            let text = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='1' height='4096'><rect y='{what}' width='1' height='9'/></svg>");
+            pictures.rows_at(clock.get(), &text, 0.0, "/nowhere", true);
+        }
+        let rows: usize = pictures.seen.borrow().values().filter_map(|picture| Some(picture.rows.as_ref()?.rows.len())).sum();
+        assert!(rows <= (super::PAGE_SHAPE_PIXELS / super::KEPT_ROW) as usize && rows > 1 << 20, "{rows}");
     }
 
     #[test]
