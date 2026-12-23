@@ -1238,7 +1238,7 @@
   function runScriptElement(id, module, errorNow) {
     const previous = currentScript;
     currentScript = module || shadowRoots.has(N.root(id)) ? null : wrap(id);
-    let code, name;
+    let code, name, asked;
     const src = N.getAttr(id, 'src');
     if (src !== null) {
       name = src;
@@ -1248,10 +1248,10 @@
       } else {
         // (A page from the web's by its address; as written, it is one of the folder the page is kept in.)
         const first = networkPage ? comingName(src) : src;
-        code = hostCall('script.load', first);
+        code = hostCall('script.load', asked = first);
         const address = code === undefined || code === null ? scriptAddress(src) : null;
         const again = address === null ? null : networkPage ? src : sitePath(address);
-        if (again !== null && again !== first) code = hostCall('script.load', again);
+        if (again !== null && again !== first) code = hostCall('script.load', asked = again);
       }
       if (code === undefined || code === null) {
         hostCall('console', ['error', `Failed to load the script ${src}.`]);
@@ -1271,7 +1271,8 @@
       if (address !== null) name = moduleName(address);
     }
     try {
-      const evaluation = evalScript(code, name, module);
+      // (`asked`: whose answer it is, whatever `src` the page gave it.)
+      const evaluation = evalScript(code, name, module, asked);
       // A module evaluates to a promise: its rejection is the module script's error.
       if (module && evaluation && typeof evaluation.then === 'function') evaluation.then(undefined, reportException);
     } catch (e) { reportException(e); }

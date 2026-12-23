@@ -1608,6 +1608,64 @@ fn a_page_s_inline_scripts_and_timers_strings_get_no_cache_file() {
     assert!(cache_files_of(&source, false).is_empty(), "an inline script was written to the cache");
 }
 
+/// A script the host's rule does not have kept (`lfjs_keep_rule`: its answer said `no-store`, its page is private) leaves
+/// neither its code nor its text in the cache's folder, and runs all the same; the one asked by another address than its
+/// name is judged by that address; another is kept, and read back.
+#[test]
+fn what_the_host_does_not_have_kept_leaves_nothing_in_the_cache() {
+    unsafe extern "C" fn rule(name: *const u8, length: usize) -> c_int {
+        // SAFETY: the bridge gives the name's bytes.
+        let name = unsafe { std::slice::from_raw_parts(name, length) };
+        c_int::from(!name.starts_with(b"https://unkept.test/") && name != b"/app/asked.js")
+    }
+    // (One rule a process: the other tests' names are all kept.)
+    unsafe { lfjs_keep_rule(rule) };
+    let source = |what: &str| {
+        let mut source = format!("var {what} = 0;\n");
+        for i in 0..20000 {
+            source.push_str(&format!("{what} += {i};\n"));
+        }
+        source + &format!("String({what})")
+    };
+    let texts = |source: &str| {
+        let end = format!("-{}-t.bin", source.len());
+        let hash = format!("latin1-{:016x}", crate::code_cache::fnv1a(source.as_bytes()));
+        std::fs::read_dir(test_code_cache()).map_or(0, |all| all.flatten().filter(|e| e.file_name().to_string_lossy() == format!("{hash}{end}")).count())
+    };
+    let run = |source: &str, name: &std::ffi::CStr| {
+        let w = World::new();
+        assert_eq!(unsafe { lfjs_eval(w.js, source.as_ptr().cast(), source.len(), name.as_ptr(), 0) }, LFJS_OK, "{}", w.error());
+        assert_eq!(w.text(), "199990000");
+    };
+    let (unkept, kept) = (source("unkept"), source("kept"));
+    for _ in 0..2 {
+        run(&unkept, c"https://unkept.test/a.js");
+        assert_eq!((cache_files_of(&unkept, false).len(), texts(&unkept)), (0, 0));
+    }
+    run(&kept, c"https://kept.test/a.js");
+    assert_eq!(cache_files_of(&kept, false).len(), 1);
+    #[cfg(all(unix, feature = "v8"))]
+    assert_eq!(texts(&kept), 1);
+    run(&kept, c"https://kept.test/a.js");
+    #[cfg(feature = "v8")]
+    {
+        // A page's script is named as its `src` is written, and asked by another name.
+        let asked = source("asked");
+        let mut w = World::new();
+        w.host.web_scripts.insert("/app/asked.js".into(), (asked.clone(), false));
+        w.call("__lily_load", &PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1));
+        w.call("__lily_run", "");
+        w.eval("const s = document.createElement('script'); s.src = 'asked.js'; document.body.appendChild(s)");
+        w.call("__lily_pump", "1000");
+        assert_eq!(w.eval("String(asked)"), "199990000");
+        drop(w);
+        assert_eq!((cache_files_of(&asked, false).len(), texts(&asked)), (0, 0));
+    }
+    for file in cache_files_of(&kept, false) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
 #[test]
 fn a_pump_gives_the_host_its_turn_after_its_slice_and_an_idle_callbacks_time_runs_out() {
     let w = World::new();

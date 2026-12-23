@@ -259,8 +259,9 @@ const kept = new Set();
  *  open it (a view's page drawn by its window), its file written again (`nameAgain`). */
 const nameless = new Map();
 const unnamed = new Map();
+const sessionOf = (context) => (context && (context.webContents || context).session) || session.defaultSession;
 const staysOffDisk = (answer, context) =>
-  HELD.test(String(headerOf(answer.headers, 'content-type'))) && (answer.noStore || !((context.webContents || context).session || session.defaultSession)._restFiles);
+  HELD.test(String(headerOf(answer.headers, 'content-type'))) && (answer.noStore || !sessionOf(context)._restFiles);
 const HELD = /^\s*(?:text\/|image\/|application\/(?:x-)?(?:javascript|ecmascript|json)\b)/i;
 const isNameless = (file) => nameless.has(file);
 function dropName(file) {
@@ -513,6 +514,7 @@ class Session extends EventEmitter {
     this.storagePath = null;
     this.isPersistent = () => partition === '' || /^(persist|path):/.test(String(partition));
     this._saysRestFiles = null;
+    this._refusesCache = false;
   }
   static fromPartition(partition = '') {
     const key = String(partition);
@@ -582,6 +584,7 @@ class Session extends EventEmitter {
   /** unbound-electron's own (http-cache.cjs): `{ folder, maxBytes }`, or null for none. */
   setHttpCache(options) {
     this._http.set(options);
+    this._refusesCache = !options;
   }
   clearCache() {
     this._preflights.clear();
@@ -608,6 +611,12 @@ class Session extends EventEmitter {
    *  (`setHttpCache`): never in memory, nor in a private window whose profile is a folder that goes with it. */
   setRestFiles(allowed) {
     this._saysRestFiles = !!allowed;
+  }
+  /** Whether what its pages bring may stay on the disk once they are gone, in the caches all pages share (their fonts
+   *  decoded, their scripts compiled): not for a session in memory, nor one told to keep no answer (`setHttpCache(null)`)
+   *  or nothing at rest. An app that says nothing has them, as Chromium has its own. */
+  get _keeps() {
+    return this.isPersistent() && !this._refusesCache && this._saysRestFiles !== false;
   }
   get _restFiles() {
     return this._saysRestFiles ?? (this.isPersistent() && !!this._http._on);
@@ -1117,8 +1126,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
 
 /** The file `url` (of a custom scheme) is for a window (`context` as respond's), as its handler says: its path (a
  * spooled one for bytes, with the files of the context's `document`, a folder, or in the mirror every page shares), or
- * null. */
-async function resolveToFile(url, context = null) {
+ * null. `told.keep`: whether what is made of it may be kept (`_keeps`), by what its own answer says of storing it. */
+async function resolveToFile(url, context = null, told = {}) {
   let answer;
   try {
     answer = await respond(url, { context });
@@ -1127,6 +1136,7 @@ async function resolveToFile(url, context = null) {
     return null;
   }
   if (!answer || answer.blocked || answer.failed) return null;
+  told.keep = sessionOf(context)._keeps && !answer.noStore && mayKeep(answer.headers);
   if (answer.file) return answer.file;
   if (answer.status < 200 || answer.status > 299) return null;
   // (Its page gone meanwhile: written, it would stay.)

@@ -789,13 +789,13 @@ fn file_source<'s>(scope: &mut v8::PinScope<'s, '_>, path: &str, function: bool)
         bytes[0] = b'/';
         bytes[1] = b'/';
     }
-    let (code, latin1) = crate::v8world::source_text(scope, &bytes);
+    let (code, latin1) = crate::v8world::source_text(scope, &bytes, true);
     Ok((code, latin1.unwrap_or(bytes)))
 }
 
 fn text_source<'s>(scope: &mut v8::PinScope<'s, '_>, v: v8::Local<v8::Value>) -> (v8::Local<'s, v8::String>, Vec<u8>) {
     let text = v.to_rust_string_lossy(scope);
-    let (code, latin1) = crate::v8world::source_text(scope, text.as_bytes());
+    let (code, latin1) = crate::v8world::source_text(scope, text.as_bytes(), true);
     (code, latin1.unwrap_or_else(|| text.into_bytes()))
 }
 

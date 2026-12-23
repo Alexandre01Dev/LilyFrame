@@ -948,11 +948,11 @@ pub fn file_url_path(address: &str) -> Option<String> {
 
 /// The font file an `@font-face` source names in the site (a path from its root or the page's folder, or a `file:`
 /// URL into it), as the host reads it (`woff::font_file`: a WOFF 1.0 decoded to its sfnt in the cache); a data: URL's
-/// font, written in that cache (`woff::font_bytes`); None for a source outside the site, missing, or that the host cannot
+/// font, written in that cache (`woff::font_in`); None for a source outside the site, missing, or that the host cannot
 /// read.
 pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String> {
     if is_data(address) {
-        return data_font(address);
+        return data_font(root, address);
     }
     if let Some(name) = address.strip_prefix("local(").and_then(|n| n.strip_suffix(')')) {
         return local_face(name);
@@ -967,7 +967,7 @@ pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String>
     if !crate::held::is_file(&file) {
         return None;
     }
-    crate::woff::font_file(&file)
+    crate::woff::font_file(root, &file)
 }
 
 /// The file of a face of the machine by its full or its PostScript name ("Arial Bold", "Arial-BoldMT", "Roboto-Regular"),
@@ -992,13 +992,14 @@ fn is_data_url(address: &str) -> bool {
     address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
 }
 
-/// The font a data: URL holds, as a file (`woff::font_bytes`), decoded once an address (kept by its length and hash: an
-/// address is the whole font).
-fn data_font(address: &str) -> Option<String> {
-    type Seen = std::collections::HashMap<(usize, u64), Option<String>>;
+/// The font a data: URL of the page at `root` holds, as a file (`woff::font_in`), decoded once an address (kept by its
+/// length and hash: an address is the whole font) and a folder.
+fn data_font(root: &str, address: &str) -> Option<String> {
+    type Seen = std::collections::HashMap<(String, usize, u64), Option<String>>;
     static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
     let address = address.trim();
-    let id = (address.len(), crate::woff::fnv1a(address.as_bytes()));
+    let folder = crate::keep::font_folder(root, None)?;
+    let id = (folder.clone(), address.len(), crate::woff::fnv1a(address.as_bytes()));
     let seen = SEEN.get_or_init(Default::default);
     let known = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
     if let Some(file) = known
@@ -1006,7 +1007,7 @@ fn data_font(address: &str) -> Option<String> {
     {
         return file;
     }
-    let file = read_image(address).and_then(|bytes| crate::woff::font_bytes(&bytes));
+    let file = read_image(address).and_then(|bytes| crate::woff::font_in(&bytes, folder));
     seen.lock().unwrap_or_else(|e| e.into_inner()).insert(id, file.clone());
     file
 }
@@ -1900,11 +1901,16 @@ pub fn web_page() {
     WEB_PAGE.store(true, std::sync::atomic::Ordering::Release);
 }
 
+/// Whether it does (`web_page`).
+pub fn is_web_page() -> bool {
+    WEB_PAGE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Whether Windows' faces that macOS lacks are stood in for: not for a page of the web, nor with
 /// `LILYFRAME_STAND_IN_FONTS=0` (a copy of one, packaged as an application).
 fn stand_ins_wanted() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
-    !WEB_PAGE.load(std::sync::atomic::Ordering::Acquire)
+    !is_web_page()
         && !*OFF.get_or_init(|| std::env::var("LILYFRAME_STAND_IN_FONTS").is_ok_and(|v| v == "0"))
 }
 

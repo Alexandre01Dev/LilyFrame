@@ -1304,6 +1304,7 @@ class BrowserWindow extends EventEmitter {
       // (Whether the pictures of a page at rest may be put away in a file: nothing of a session in memory, nor of a page
       // its server sends `no-store`.)
       restFiles: this._restFiles,
+      disk: this._disk(),
       preload: text,
       show: this._visible,
       title: this._title,
@@ -1544,6 +1545,14 @@ class BrowserWindow extends EventEmitter {
         break;
     }
   }
+  /** What the page shown may leave on the disk: whether the caches all pages share are its too (`keeps`), and the folder
+   *  removed with it, for what may not be in them (a page of the web's has one; made for another of a session that keeps
+   *  nothing). */
+  _disk() {
+    const { session, _documents: documents } = this.webContents;
+    if (!documents.length && !session._keeps) documents.push(lazy.protocol.documentFolder());
+    return { root: this._site && this._site.site, folder: documents[0] || null, keeps: session._keeps };
+  }
   _request(msg, answer) {
     const wc = this.webContents;
     // (Asked by an iframe the window loaded through this process (`frame-load`): as that frame's, its address the
@@ -1565,9 +1574,9 @@ class BrowserWindow extends EventEmitter {
       case 'protocol':
         // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type.)
         ((!frame && this._early && this._early.take(String(msg.url), initiator)) ||
-          resolvePage(String(msg.url), { webContents: wc, resourceType: resourceTypeOf(String(msg.url)), initiator, document: (frame && frame._document) || wc._documents[0], ...by })
+          resolvePage(String(msg.url), { webContents: wc, resourceType: resourceTypeOf(String(msg.url)), initiator, document: (frame && frame._document) || (this._site && this._site.network && wc._documents[0]), ...by })
         ).then(
-          (r) => answer(JSON.stringify(r ? { path: r.file, ...(lazy.protocol.isNameless(r.file) ? { hold: true } : {}) } : { error: 'not found' })),
+          (r) => answer(JSON.stringify(r ? { path: r.file, keep: !!r.keep, ...(lazy.protocol.isNameless(r.file) ? { hold: true } : {}) } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),
         );
         break;
@@ -1676,7 +1685,7 @@ class BrowserWindow extends EventEmitter {
       base = new URL('.', loaded.url).href.replace(/\/$/, '');
     }
     emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, false, frame.processId, frame.routingId);
-    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
+    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, disk: { root, folder: loaded.folder, keeps: wc.session._keeps }, ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
   }
   /**
    * The page of the web asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
@@ -2534,11 +2543,13 @@ async function resolvePage(url, context = null) {
     return null;
   }
   let file = null;
+  const told = { keep: true };
   if (parsed.protocol === 'file:') {
     file = fileURLToPath(parsed);
   } else {
-    file = await lazy.protocol.resolveToFile(url, context);
+    file = await lazy.protocol.resolveToFile(url, context, told);
   }
+  const { keep } = told;
   if (!file || !fs.existsSync(file)) return null;
   const query = parsed.search || '';
   const hash = parsed.hash || '';
@@ -2548,7 +2559,7 @@ async function resolvePage(url, context = null) {
     const mirror = lazy.protocol.spoolSite(url);
     if (mirror && isInside(file, mirror.root)) {
       const page = path.relative(mirror.root, file).split(path.sep).join('/') + query + hash;
-      return { site: mirror.root, page, file, schemeSite: { root: mirror.root, base: mirror.base } };
+      return { site: mirror.root, page, file, keep, schemeSite: { root: mirror.root, base: mirror.base } };
     }
   }
   // The folder served: UNBOUND_ELECTRON_SITE, else the app's folder when the page is in it (an Electron page reads the
@@ -2557,7 +2568,7 @@ async function resolvePage(url, context = null) {
   let site = process.env.UNBOUND_ELECTRON_SITE ? path.resolve(process.env.UNBOUND_ELECTRON_SITE) : null;
   if (!site || !isInside(file, site)) site = isInside(file, appPath) ? appPath : path.dirname(file);
   const page = path.relative(site, file).split(path.sep).join('/') + query + hash;
-  return { site, page, file };
+  return { site, page, file, keep };
 }
 
 /** The page of the web a window loaded (protocol.loadPage's answer) as resolvePage gives a page: the spool's mirror of its site. */

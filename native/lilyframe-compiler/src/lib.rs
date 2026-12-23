@@ -32,6 +32,7 @@ pub mod gradient;
 mod gradient_grammar;
 pub mod held;
 pub mod html;
+pub mod keep;
 pub mod math_font;
 pub mod math_operators;
 mod math_operators_data;

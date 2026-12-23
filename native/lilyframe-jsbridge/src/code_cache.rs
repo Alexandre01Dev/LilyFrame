@@ -66,6 +66,22 @@ pub fn cacheable(name: &str) -> bool {
         || name.starts_with("blob:"))
 }
 
+/// The host's rule (`lfjs_keep_rule`): whether what the script `name`d so holds may be kept on the disk, by what its
+/// answer said (a page's own script, inline, by no answer of its own). Without one, everything may.
+pub type KeepRule = unsafe extern "C" fn(name: *const u8, length: usize) -> std::ffi::c_int;
+static KEEP: std::sync::OnceLock<KeepRule> = std::sync::OnceLock::new();
+
+pub fn set_keep_rule(rule: KeepRule) {
+    let _ = KEEP.set(rule);
+}
+
+/// Whether the host's rule has what the script `name` holds kept: neither its code's cache read or written nor its text
+/// mapped from the cache's folder otherwise.
+pub fn may_keep(name: &str) -> bool {
+    // SAFETY: the host's function, given `name`'s bytes.
+    KEEP.get().is_none_or(|rule| unsafe { rule(name.as_ptr(), name.len()) } != 0)
+}
+
 /// Whether LFJS_TRACE_CODE_CACHE asks for a line on each hit, miss and write.
 pub fn tracing() -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -537,14 +553,18 @@ pub const MIN_MAPPED: usize = 256 * 1024;
 /// byte before it is used, and the files are only ever replaced whole (renamed over), so one already mapped keeps the
 /// text it had. None (the caller copies the text into the heap, as before) when the cache is off or its folder is not
 /// the user's own, the text is smaller than `MIN_MAPPED`, LFJS_MAP_SOURCES=0, or the file could not be written or mapped.
-/// The files count in the folder's quota as the cache's own do (a use marks one used).
+/// The files count in the folder's quota as the cache's own do (a use marks one used). A text that may not be `kept` is
+/// mapped from a file of its own whose name is taken away before it is written (`nameless`).
 #[cfg(all(unix, feature = "v8"))]
-pub fn mapped_source(engine: &str, text: &[u8], name_hash: Option<u64>) -> Option<Mapped> {
+pub fn mapped_source(engine: &str, text: &[u8], name_hash: Option<u64>, kept: bool) -> Option<Mapped> {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if text.len() < MIN_MAPPED || !*ON.get_or_init(|| std::env::var("LFJS_MAP_SOURCES").map_or(true, |v| v != "0")) {
         return None;
     }
     let dir = dir()?;
+    if !kept {
+        return nameless(text);
+    }
     if !crate::private_dir::claim(&dir) {
         return None;
     }
@@ -569,6 +589,18 @@ pub fn mapped_source(engine: &str, text: &[u8], name_hash: Option<u64>) -> Optio
     Mapped::of(&path, text)
 }
 
+/// `text` mapped from a file of the temporary folder made for it alone, which has no name by the time it is written.
+#[cfg(all(unix, feature = "v8"))]
+fn nameless(text: &[u8]) -> Option<Mapped> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(crate::private_dir::temporary_name("lilyframe-source"));
+    let mut file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).custom_flags(libc::O_CLOEXEC).open(&path).ok()?;
+    std::fs::remove_file(&path).ok()?;
+    file.write_all(text).ok()?;
+    Mapped::over(&file, text)
+}
+
 /// A read-only mapping of a whole file, unmapped by `unmap` (V8's destructor of the external string it holds).
 #[cfg(all(unix, feature = "v8"))]
 pub struct Mapped {
@@ -580,9 +612,15 @@ pub struct Mapped {
 impl Mapped {
     /// The file mapped when it is a plain file of this user's holding exactly `text`.
     fn of(path: &Path, text: &[u8]) -> Option<Mapped> {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        use std::os::unix::io::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
         let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path).ok()?;
+        Self::over(&file, text)
+    }
+
+    /// The same, of an open file.
+    fn over(file: &std::fs::File, text: &[u8]) -> Option<Mapped> {
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::io::AsRawFd;
         let m = file.metadata().ok()?;
         // SAFETY: geteuid has no preconditions.
         if !m.is_file() || m.len() != text.len() as u64 || m.uid() != unsafe { libc::geteuid() } {
@@ -763,7 +801,7 @@ unsafe fn give_path(p: &Path, path: *mut std::ffi::c_char, capacity: usize) -> s
 }
 
 /// A source's cache file for lilyjs.c: 0 when there is none to use or write (the cache off, a small source, a script
-/// whose `name` is not `cacheable`), 1 when the file is there, 2 when it is to be written; its UTF-8 path (NUL-ended)
+/// whose `name` is not `cacheable`, or that the host's rule does not have kept), 1 when the file is there, 2 when it is to be written; its UTF-8 path (NUL-ended)
 /// in `path`.
 ///
 /// # Safety
@@ -771,7 +809,12 @@ unsafe fn give_path(p: &Path, path: *mut std::ffi::c_char, capacity: usize) -> s
 #[cfg(lfjs_quickjs)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lilyjs_cache_file(code: *const std::ffi::c_char, length: usize, module: std::ffi::c_int, name: *const std::ffi::c_char, path: *mut std::ffi::c_char, capacity: usize) -> std::ffi::c_int {
-    if name.is_null() || !cacheable(&unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy()) {
+    if name.is_null() {
+        return 0;
+    }
+    // SAFETY: NUL-terminated, per the caller.
+    let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy();
+    if !cacheable(&name) || !may_keep(&name) {
         return 0;
     }
     let source = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), length) };

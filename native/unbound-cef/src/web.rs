@@ -198,6 +198,8 @@ pub fn launch(browser: &Arc<Inner>, browser_id: i32, doc: &Document, width: i32,
         // (The spool's folder stands for the page's origin: its other files are asked of this library.)
         "schemeSite": { "root": doc.site.to_string_lossy(), "base": doc.base },
         "network": true,
+        // (What it may leave on the disk; the folder is for its fonts that may not be kept in the cache every page shares.)
+        "disk": { "root": doc.site.to_string_lossy(), "folder": host.spool.join(".pages").join(window.to_string()).to_string_lossy() },
         "appName": "unbound-cef",
         // (navigator.userAgent: the one the page's requests carry.)
         "userAgent": crate::process::user_agent(),
@@ -444,7 +446,11 @@ fn protocol(url: &str) -> Result<Value, String> {
         return Err(format!("{} {}", fetched.status, fetched.reason));
     }
     keep(&file, &fetched.body)?;
-    Ok(json!({ "path": file.to_string_lossy() }))
+    // (Whether what it holds may stay on the disk past the page: a font decoded, a script's compiled code.)
+    let no_store = fetched.headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("cache-control") && v.split([',', ' ', '\t']).any(|part| part.eq_ignore_ascii_case("no-store"))
+    });
+    Ok(json!({ "path": file.to_string_lossy(), "keep": !no_store }))
 }
 
 /// A `protocol-fetch` request (`r`: url, method, headers, body), made from the page at `page`: its status, its
