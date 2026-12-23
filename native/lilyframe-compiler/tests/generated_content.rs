@@ -155,6 +155,36 @@ fn style_containment_keeps_counters_and_quotes_in() {
     assert_eq!(quotes("style"), "\u{201c}<x>");
 }
 
+/// `quotes: auto` writes the marks of the language around the element (Chromium 152, each read in a font where no two are as
+/// wide; WPT css-content `quotes-004` to `-023`).
+#[test]
+fn a_quotation_has_the_marks_of_its_language() {
+    for (languages, marks) in [
+        ("en es es-ES es-419 pt pt-BR hy ko zh zh-TW zh-Hans ti bs zz x-nl", "“”‘’"),
+        ("fr fr-BE", "«»«»"),
+        ("fr-CH am fa fa-AF az-Cyrl", "«»‹›"),
+        ("fr-CA", "«»”“"),
+        ("nb nn no", "«»‘’"),
+        ("ru uk", "«»„“"),
+        ("ca el it it-CH es-US pt-PT pt_PT pt-AO", "«»“”"),
+        ("nl NL nl_BE ti-ER", "‘’‘’"),
+        ("ar ur ar-MA", "”“’‘"),
+        ("fi he sv", "””’’"),
+        ("cs de de-CH et hr sk sl bs-Cyrl", "„“‚‘"),
+        ("bg lt", "„“„“"),
+        ("pl ro", "„”«»"),
+        ("hu", "„”»«"),
+        ("sr sr-Latn", "„”’’"),
+        ("ja zh-Hant zh-Hant-HK", "「」『』"),
+    ] {
+        let marks: Vec<char> = marks.chars().collect();
+        let shown = format!("{}{}{}{}", marks[0], marks[2], marks[3], marks[1]);
+        for language in languages.split(' ') {
+            assert_eq!(text(&page("", &format!("<div lang={language}><q><q></q></q></div>"))), shown, "{language}");
+        }
+    }
+}
+
 #[test]
 fn an_escaped_line_break_in_a_string_is_no_text() {
     let p = page("#a::before { content: \"one\\\n   two\\00000a\n   three\" }", "<div id=\"a\"></div>");

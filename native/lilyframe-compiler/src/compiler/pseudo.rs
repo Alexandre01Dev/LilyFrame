@@ -1793,35 +1793,29 @@ fn disclosure_picture(open: bool, p: &Computed) -> String {
     format!("data:image/svg+xml,{}", super::compute::escape_data_string(&picture))
 }
 
-/// The quotation marks of `quotes: auto` in a language (a BCP 47 tag), an outer quotation's and an inner one's: the
-/// CLDR's, as Blink has them (`layout_quote.cc`); English's for a language it does not list.
+/// The quotation marks of `quotes: auto` in a language (a BCP 47 tag), an outer quotation's and an inner one's, as Chromium
+/// 152's ICU data has them (read for every code of two letters, and the regions of those that have marks): English's for a
+/// language not here.
 fn language_quotes(language: &str) -> [char; 4] {
     let lower = lower_invariant(language).replace('_', "-");
-    match lower.as_str() {
-        "de-ch" | "fr-ch" | "it-ch" => return ['«', '»', '‹', '›'],
-        "pt-pt" => return ['«', '»', '“', '”'],
-        _ if lower.starts_with("zh-hant") || matches!(lower.as_str(), "zh-tw" | "zh-hk" | "zh-mo") => return ['「', '」', '『', '』'],
-        _ => {}
-    }
-    match lower.split('-').next().unwrap_or("") {
-        "ja" => ['「', '」', '『', '』'],
-        "fr" | "hy" | "nn" | "sg" => ['«', '»', '«', '»'],
-        "am" | "br" | "dyo" | "fa" | "gsw" | "rm" | "tzm" | "ti" => ['«', '»', '‹', '›'],
-        "az" | "bas" | "el" | "es" | "ewo" | "it" | "shi" | "zgh" => ['«', '»', '“', '”'],
-        "mg" | "bm" | "dua" | "nmg" | "rn" => ['«', '»', '“', '”'],
-        "nb" | "no" => ['«', '»', '‘', '’'],
-        "be" | "ru" | "uk" | "sah" => ['«', '»', '„', '“'],
-        "ca" => ['«', '»', '“', '”'],
-        "cs" | "de" | "dsb" | "hr" | "hsb" | "is" | "lb" | "mk" | "sk" | "sl" | "et" => ['„', '“', '‚', '‘'],
-        "bg" | "lt" => ['„', '“', '„', '“'],
-        "agq" | "ff" | "sq" | "sr" => ['„', '”', '‚', '’'],
-        "pl" | "ro" => ['„', '”', '«', '»'],
-        "hu" => ['„', '”', '»', '«'],
-        "ka" => ['„', '“', '«', '»'],
-        "fi" | "sv" | "lg" | "sn" => ['”', '”', '’', '’'],
-        "ar" | "ur" => ['”', '“', '’', '‘'],
-        "he" => ['”', '”', '’', '’'],
-        "cy" => ['‘', '’', '“', '”'],
+    let mut tags = lower.split('-');
+    match (tags.next().unwrap_or(""), tags.next().unwrap_or("")) {
+        ("am" | "fa", _) | ("fr", "ch") | ("az", "cyrl") => ['«', '»', '‹', '›'],
+        ("fr", "ca") => ['«', '»', '”', '“'],
+        ("fr", _) => ['«', '»', '«', '»'],
+        ("nb" | "nn" | "no", _) => ['«', '»', '‘', '’'],
+        ("ru" | "uk", _) => ['«', '»', '„', '“'],
+        ("ca" | "el" | "it", _) | ("es", "us") => ['«', '»', '“', '”'],
+        ("pt", "ao" | "ch" | "cv" | "gq" | "gw" | "lu" | "mo" | "mz" | "pt" | "st" | "tl") => ['«', '»', '“', '”'],
+        ("nl", _) | ("ti", "er") => ['‘', '’', '‘', '’'],
+        ("ar" | "ur", _) => ['”', '“', '’', '‘'],
+        ("fi" | "he" | "sv", _) => ['”', '”', '’', '’'],
+        ("cs" | "de" | "et" | "hr" | "sk" | "sl", _) | ("bs", "cyrl") => ['„', '“', '‚', '‘'],
+        ("bg" | "lt", _) => ['„', '“', '„', '“'],
+        ("pl" | "ro", _) => ['„', '”', '«', '»'],
+        ("hu", _) => ['„', '”', '»', '«'],
+        ("sr", _) => ['„', '”', '’', '’'],
+        ("ja", _) | ("zh", "hant") => ['「', '」', '『', '』'],
         _ => ['“', '”', '‘', '’'],
     }
 }
