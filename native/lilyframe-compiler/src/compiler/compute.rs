@@ -1967,9 +1967,6 @@ impl Compilation {
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
         let (declarations, pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
-        if pseudo.read_by_element {
-            check_pseudo_elements(&pseudo, sink);
-        }
         let webkit_scrollbar = pseudo.read_by_element.then(|| webkit_scrollbar_width(&pseudo, sink)).flatten();
         // HTML's presentational attributes: after the browser's style, under the page's.
         let hints = self.hints(element);
@@ -2390,16 +2387,6 @@ pub(crate) fn layered_position(c: &mut Computed) {
     }
     if c.display == "contents" {
         c.display = "block".into();
-    }
-}
-
-/// What of the pseudo-elements' styles is not compiled.
-fn check_pseudo_elements(pseudo: &[(Atom, Cascaded)], sink: &mut HashSet<String>) {
-    for (name, cascaded) in pseudo {
-        let d = &cascaded.declaration;
-        if name == "first-line" && !super::IGNORED.contains(&d.property.as_str()) {
-            sink.insert(format!("::{name} styles"));
-        }
     }
 }
 

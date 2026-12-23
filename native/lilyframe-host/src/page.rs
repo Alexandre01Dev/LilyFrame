@@ -2304,6 +2304,27 @@ impl Page {
         self.rest.get(&node).unwrap_or(&self.nodes[node])
     }
 
+    /// The text a leaf shows on the first line of its block (`Style::first_line`), where another style draws it: the leaf
+    /// beside it that has it on the other lines. None for any other node.
+    pub fn stands_for(&self, leaf: usize) -> Option<usize> {
+        let node = &self.nodes[leaf];
+        let (there, run) = if node.style.first_line() {
+            (leaf, None)
+        } else {
+            let around = node.parent.filter(|&p| self.nodes[p].style.first_line())?;
+            (around, self.nodes[around].children.iter().position(|&n| n == leaf))
+        };
+        let siblings = &self.nodes[self.nodes[there].parent?].children;
+        let text = siblings[siblings.iter().position(|&n| n == there)?.checked_sub(1)?];
+        // (Cut in runs for the fonts that draw it: in the same ones.)
+        let runs = &self.nodes[text].children;
+        match run {
+            None => self.nodes[text].text.is_some().then_some(text),
+            Some(at) if runs.len() == self.nodes[there].children.len() => runs.get(at).copied(),
+            Some(_) => None,
+        }
+    }
+
     /// The node a state is looked up by: a text leaf stands for its element (its parent), as the compiler maps it.
     fn element(&self, node: usize) -> usize {
         if self.nodes[node].text.is_some() { self.nodes[node].parent.unwrap_or(node) } else { node }

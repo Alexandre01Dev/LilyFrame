@@ -1137,6 +1137,9 @@ impl Compilation {
                     && collapses(&self.tree[f])
                 {
                     trim_line_start(&mut self.tree[f]);
+                    if let Some(there) = self.stood_in(f, &list).filter(|_| !self.first_lined.is_empty()) {
+                        trim_line_start(&mut self.tree[there[0]]);
+                    }
                 }
                 if !inside && lines && !self.tree[marker].children.is_empty() {
                     *super::build::block_size(&mut self.tree[marker].style) = UiLength::Zero;
@@ -1199,6 +1202,9 @@ impl Compilation {
     /// What the first child built of `open` in its lines must be built for: this element's own marker or first letter, or
     /// one of an element above whose first line it is in (`entered`). No once one of its boxes begins the line.
     pub(super) fn starts_line(&self, open: &super::build::Open, entered: FirstLine) -> FirstLine {
+        if open.lined || entered == FirstLine::Line && entered.goes_in(&self.tree[open.node]) {
+            return if open.children.iter().any(|&n| self.ends_first_line(n)) { FirstLine::No } else { FirstLine::Line };
+        }
         let line = if self.has_first_letter(open.element) || entered == FirstLine::Letter && entered.goes_in(&self.tree[open.node]) {
             FirstLine::Letter
         } else if open.list_item && !open.c.marker_inside() || entered.goes_in(&self.tree[open.node]) {
@@ -1213,14 +1219,28 @@ impl Compilation {
     /// children were built (`place_marker`, `first_letter`), it is no part of what the node's own element builds.
     /// So is a ruby's annotation, and the text beside a ruby: from the block whose lines they are on (`ruby.rs`). And the table's parts a
     /// `display: contents` box holds: from the element around it whose box took them (`move_table_parts`).
+    /// So is what is on the first line of an element with `::first-line` rules (`first_line_owner`).
     pub(super) fn line_owner(&self, node: NodeId) -> Option<ElementId> {
+        if self.first_lined.is_empty() {
+            return self.start_owner(node);
+        }
+        // (Each may be in the other's.)
+        let (mut owner, mut at) = (None, node);
+        while let Some(above) = self.first_line_owner(at).or_else(|| self.start_owner(at)) {
+            let Some(n) = self.node_of.get(&above).filter(|&n| n != at) else { return owner.or(Some(above)) };
+            (owner, at) = (Some(above), n);
+        }
+        owner
+    }
+
+    fn start_owner(&self, node: NodeId) -> Option<ElementId> {
         if self.tree[node].table_parts != TableParts::None {
             let mut at = self.element_of.get(&node)?;
             while let Some(around) = self.dom[at].parent.and_then(|p| self.with_node(p)) {
                 at = around;
                 let node = self.node_of.of(at);
                 if self.tree[node].table_parts == TableParts::None {
-                    return Some(self.line_owner(node).unwrap_or(at));
+                    return Some(self.start_owner(node).unwrap_or(at));
                 }
             }
         }
@@ -1228,10 +1248,10 @@ impl Compilation {
         if self.line_starts.is_empty() {
             return ruby;
         }
-        self.first_line_owner(ruby.map_or(node, |block| self.node_of.of(block))).or(ruby)
+        self.letter_owner(ruby.map_or(node, |block| self.node_of.of(block))).or(ruby)
     }
 
-    fn first_line_owner(&self, node: NodeId) -> Option<ElementId> {
+    fn letter_owner(&self, node: NodeId) -> Option<ElementId> {
         let first_of = |n: NodeId| {
             let kids: Vec<NodeId> = self.tree[n].children.iter().copied().filter(|&k| self.tree[k].name.as_deref() != Some("::marker")).collect();
             let start = self.line_start(&kids);
@@ -1271,10 +1291,15 @@ impl Compilation {
         self.tree[n].name.as_deref() == Some("::first-letter")
     }
 
+    pub(super) fn first_letter_rules(&self, element: ElementId) -> Vec<Declaration> {
+        let all = self.pseudo_of.get(&element).into_iter().flat_map(|all| all.iter());
+        all.filter(|d| d.0 == "first-letter").map(|d| (*d.1.declaration).clone()).collect()
+    }
+
     /// A `::first-letter` box holding `letter`, styled by its `declarations` over what it inherits from `c` (a float or
     /// an `initial-letter` makes it a drop cap, else it is inline); whether it floats. `block`: the values of the block
     /// whose line it starts. Its reasons go to `sink` and `not_drawn`.
-    fn first_letter_box(&mut self, c: &Computed, block: &Computed, declarations: Vec<Declaration>, letter: &str, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> (NodeId, bool) {
+    pub(super) fn first_letter_box(&mut self, c: &Computed, block: &Computed, declarations: Vec<Declaration>, letter: &str, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> (NodeId, bool) {
         let mut p = Computed::inherit(c);
         let expanded = expand(declarations.into_iter().map(Rc::new), sink, &mut self.warnings);
         self.apply_declarations(&mut p, c, &expanded, sink, not_drawn, false);
@@ -1415,13 +1440,7 @@ impl Compilation {
         children: &mut Vec<NodeId>,
         built: &[super::CompiledElement],
     ) -> Option<Vec<String>> {
-        let declarations: Vec<Declaration> = self
-            .pseudo_of
-            .get(&element)?
-            .iter()
-            .filter(|d| d.0 == "first-letter")
-            .map(|d| (*d.1.declaration).clone())
-            .collect();
+        let declarations = self.first_letter_rules(element);
         let container =
             matches!(self.tree[node].style.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::InlineBlock | UiDisplay::TableCell | UiDisplay::TableCaption);
         if declarations.is_empty() || !container {
@@ -1433,15 +1452,20 @@ impl Compilation {
             Some(o) if self.tree[o].name.as_deref() == Some("#text-runs") => self.tree[o].children[at..].to_vec(),
             _ => vec![leaf],
         };
-        let whole: String = runs.iter().filter_map(|&run| self.tree[run].text.as_deref()).collect();
-        // The spaces before it, where they are kept, go in its box.
-        let text = if collapses(&self.tree[leaf]) {
-            let kept: &[char] = if keeps_breaks(&self.tree[leaf]) { &[' ', '\t'] } else { &[' ', '\t', '\n', '\r', '\x0C'] };
-            whole.trim_start_matches(kept)
-        } else {
-            &whole[..]
-        };
-        let end = first_letter_end(text, keeps_breaks(&self.tree[leaf]))?;
+        let letter = self.cut_first_letter(&runs)?;
+        // (And from what stands for the text on the first line of a block in this one.)
+        let mut there = None;
+        if !self.first_lined.is_empty() {
+            let text = if runs[..] == [leaf] { leaf } else { owner? };
+            let siblings = match self.tree[text].parent {
+                Some(p) => &self.tree[p].children,
+                None => &*children,
+            };
+            there = self.stood_in(text, siblings);
+            if let Some(there) = &there {
+                self.cut_first_letter(there);
+            }
+        }
         self.current_element = Some(element);
         let mut sink = HashSet::new();
         let mut not_drawn = HashSet::new();
@@ -1457,17 +1481,10 @@ impl Compilation {
         };
         let line_of = line_of.and_then(|n| built.iter().find(|e| e.node == n)).and_then(|e| self.computed.get(&e.element).cloned());
         let (boxed, floated) =
-            self.first_letter_box(around.as_deref().unwrap_or(c), line_of.as_deref().unwrap_or(c), declarations, &text[..end], &mut sink, &mut not_drawn);
-        let mut taken = whole.len() - text.len() + end;
-        for run in runs {
-            let own = self.tree[run].text.as_deref().unwrap_or("");
-            let here = taken.min(own.len());
-            let rest = own[here..].to_string();
-            self.tree[run].text = Some(rest);
-            taken -= here;
-            if taken == 0 {
-                break;
-            }
+            self.first_letter_box(around.as_deref().unwrap_or(c), line_of.as_deref().unwrap_or(c), declarations, &letter, &mut sink, &mut not_drawn);
+        if self.first_lines.depth > 0 {
+            let text = if runs[..] == [leaf] { leaf } else { owner? };
+            self.first_lines.letters.insert(boxed, (element, text));
         }
         // A floated letter in the block itself (a float in an inline box keeps no line beside it), an inline one in its
         // text's box.
@@ -1481,7 +1498,8 @@ impl Compilation {
             match owner {
                 None => children.retain(|&n| n != leaf),
                 Some(o) => {
-                    self.tree[o].children.retain(|&n| n != leaf);
+                    let there = there.filter(|there| there.len() == 1).map(|there| there[0]);
+                    self.tree[o].children.retain(|&n| n != leaf && Some(n) != there);
                     self.tree[leaf].parent = None;
                 }
             }
@@ -1490,6 +1508,32 @@ impl Compilation {
         let mut reasons: Vec<String> = sink.into_iter().map(|reason| format!("{reason} (::first-letter)")).collect();
         reasons.sort();
         Some(reasons)
+    }
+
+    /// The first letter of a text cut in `runs` taken out of it, with the spaces before it where they are kept.
+    pub(super) fn cut_first_letter(&mut self, runs: &[NodeId]) -> Option<String> {
+        let leaf = &self.tree[*runs.first()?];
+        let breaks = keeps_breaks(leaf);
+        let whole: String = runs.iter().filter_map(|&run| self.tree[run].text.as_deref()).collect();
+        let text = if collapses(leaf) {
+            let kept: &[char] = if breaks { &[' ', '\t'] } else { &[' ', '\t', '\n', '\r', '\x0C'] };
+            whole.trim_start_matches(kept)
+        } else {
+            &whole[..]
+        };
+        let end = first_letter_end(text, breaks)?;
+        let mut taken = whole.len() - text.len() + end;
+        for &run in runs {
+            let own = self.tree[run].text.as_deref().unwrap_or("");
+            let here = taken.min(own.len());
+            let rest = own[here..].to_string();
+            self.tree[run].text = Some(rest);
+            taken -= here;
+            if taken == 0 {
+                break;
+            }
+        }
+        Some(text[..end].to_string())
     }
 
     /// counter(name[, style]) or counters(name, "separator"[, style]): the counters in scope; None when not readable.
@@ -1688,7 +1732,7 @@ pub(super) fn in_line_flow(n: &Node) -> bool {
 }
 
 /// Whether a box is on a line: a text, a line break or an inline-level box.
-fn on_line(n: &Node) -> bool {
+pub(super) fn on_line(n: &Node) -> bool {
     n.text.is_some()
         || n.line_break
         || matches!(n.style.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex | UiDisplay::InlineGrid | UiDisplay::InlineTable)
@@ -1719,7 +1763,7 @@ fn holds_boxes(n: &Node) -> bool {
 }
 
 /// A text leaf's white space at its line's start removed.
-fn trim_line_start(leaf: &mut Node) {
+pub(super) fn trim_line_start(leaf: &mut Node) {
     if let Some(text) = leaf.text.as_mut() {
         let trimmed = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0C']);
         if trimmed.len() != text.len() {
@@ -1737,7 +1781,7 @@ struct FirstText {
 }
 
 /// Whether a text's line breaks are kept.
-fn keeps_breaks(leaf: &Node) -> bool {
+pub(super) fn keeps_breaks(leaf: &Node) -> bool {
     !matches!(leaf.style.white_space, UiWhiteSpace::Normal | UiWhiteSpace::NoWrap)
 }
 

@@ -59,13 +59,14 @@ pub struct RestylePass {
 }
 
 /// What an element's build is to find where its first line starts, in the children built for it: nothing, a place for a
-/// list item's marker (through blocks), or a first letter (through inline boxes too).
+/// list item's marker (through blocks), a first letter (through inline boxes too), or all that may be on that line.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum FirstLine {
     #[default]
     No,
     Marker,
     Letter,
+    Line,
 }
 
 impl FirstLine {
@@ -74,7 +75,7 @@ impl FirstLine {
         match self {
             FirstLine::No => false,
             FirstLine::Marker => super::pseudo::plain_block(n) || super::pseudo::no_box(n),
-            FirstLine::Letter => super::pseudo::plain_block(n) || super::pseudo::plain_inline(n) || super::pseudo::no_box(n),
+            FirstLine::Letter | FirstLine::Line => super::pseudo::plain_block(n) || super::pseudo::plain_inline(n) || super::pseudo::no_box(n),
         }
     }
 }

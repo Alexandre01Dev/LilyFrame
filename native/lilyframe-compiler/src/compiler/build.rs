@@ -114,6 +114,7 @@ impl Compilation {
         }
         let node = match self.build_entered(element, parent, is_root, hidden, elements) {
             Ok((mut open, mut around)) => {
+                let lined = open.lined.then_some(open.element_at);
                 for k in 0..open.children_ids.len() {
                     if self.enter_child(&mut open, &mut around, k) {
                         let hidden = open.inside || around.unrendered;
@@ -121,7 +122,11 @@ impl Compilation {
                         self.leave_child(&mut open, &mut around, built);
                     }
                 }
-                self.build_close(open, elements)
+                let node = self.build_close(open, elements);
+                if let Some(at) = lined {
+                    self.first_line(element, node, &elements[at..]);
+                }
+                node
             }
             Err(node) => node,
         };
@@ -150,12 +155,16 @@ impl Compilation {
     /// The element entered, its children still to build; or its node, when it has none to build (kept, a formula).
     #[inline(never)]
     fn build_entered(&mut self, element: ElementId, parent: &Computed, is_root: bool, hidden: bool, elements: &mut Vec<CompiledElement>) -> Result<(Box<Open>, Around), NodeId> {
+        let lines = self.first_lines.depth;
         let opened = self.build_open(element, parent, is_root, hidden, elements);
         self.note_coming(element);
         if let Ok(open) = &opened
             && self.tree[open.node].style.display != UiDisplay::Inline
         {
             self.said = Said::Nothing;
+        }
+        if opened.is_err() {
+            self.first_lines.depth = lines;
         }
         let open = match opened {
             Ok(open) => open,
@@ -227,7 +236,9 @@ impl Compilation {
 
     /// Whether the last child built begins the first line, which those after it are then not on.
     fn line_begun(&self, open: &Open, around: &mut Around) {
-        if around.line != FirstLine::No && open.children.last().is_some_and(|&n| self.has_line(n)) {
+        if around.line != FirstLine::No
+            && open.children.last().is_some_and(|&n| if around.line == FirstLine::Line { self.ends_first_line(n) } else { self.has_line(n) })
+        {
             around.line = FirstLine::No;
         }
     }
@@ -753,6 +764,8 @@ impl Compilation {
                 "object" => is_replaced(&self.dom, element),
                 _ => is_image && fallback.is_none() && self.pseudo_of.contains_key(&element) && self.image_reached(element),
             };
+        let lined = !bare && self.styles_first_line(element, self.tree[node].style.display);
+        self.first_lines.depth += usize::from(lined);
         let before = if bare { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
         let after = if bare { None } else { self.generated(element, "after", &c, &mut own, &mut paint) };
         let after_counters = self.pending_after.take();
@@ -874,7 +887,7 @@ impl Compilation {
                 children.push(self.text_leaf(&t, &c));
             }
         }
-        Ok(Box::new(Open { element, c, children_ids, children, inside, hidden, runs, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, node, ordinal, own, throwaway_own }))
+        Ok(Box::new(Open { element, c, children_ids, children, inside, hidden, runs, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, lined, node, ordinal, own, throwaway_own }))
     }
 
     /// A drop-down list's box: its chosen option's text on one line; its options are elements without a box.
@@ -1189,7 +1202,12 @@ impl Compilation {
     /// The element's own work once its children are built (see `build`).
     #[inline(never)]
     fn build_close(&mut self, open: Box<Open>, elements: &mut Vec<CompiledElement>) -> NodeId {
-        let Open { element, c, children_ids, mut children, inside, hidden, runs: _, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, node, ordinal, mut own, throwaway_own: _ } = *open;
+        let Open { element, c, children_ids, mut children, inside, hidden, runs: _, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, lined, node, ordinal, mut own, throwaway_own: _ } = *open;
+        if lined {
+            self.first_lined.insert(element);
+        } else if !self.first_lined.is_empty() {
+            self.first_lined.remove(&element);
+        }
         if list_item && !c.marker_inside() || self.has_first_letter(element) {
             self.line_starts.insert(element);
         } else {
@@ -1210,7 +1228,7 @@ impl Compilation {
             table_white_space(&self.tree, &mut children, preserves_breaks(&c.white_space));
         }
         if self.arabic && children.len() > 1 {
-            self.join_texts(&children);
+            self.join_texts(&children, false);
         }
         if !preserves {
             let inline = self.tree[node].style.display == UiDisplay::Inline;
@@ -1473,6 +1491,7 @@ impl Compilation {
         // Where its words may be hyphenated (`hyphens`): nowhere (nor with `word-break: auto-phrase`, CSS Text 4 §5.2),
         // or where the platform says beside the soft hyphens.
         let phrases = c.text_other.get("word-break").is_some_and(|v| v == "auto-phrase");
+        let source = (split && self.first_lines.depth > 0).then(|| text.to_string());
         let hyphenated: Option<String> = match c.text_other.get("hyphens").map(String::as_str) {
             _ if phrases => text.contains('\u{AD}').then(|| text.replace('\u{AD}', "")),
             Some("none") if text.contains('\u{AD}') => Some(text.replace('\u{AD}', "")),
@@ -1619,10 +1638,17 @@ impl Compilation {
                 .map(|(part, part_face, small)| self.tree.add_node(make(&part, part_face.or_else(|| ts.face.clone()), small)))
                 .collect();
             self.tree.add(id, &children);
+            if let Some(source) = source {
+                self.first_lines.texts.insert(id, source);
+            }
             return id;
         }
         let face = ts.face.clone();
-        self.tree.add_node(make(&text, face, false))
+        let id = self.tree.add_node(make(&text, face, false));
+        if let Some(source) = source {
+            self.first_lines.texts.insert(id, source);
+        }
+        id
     }
 
     /// An element of opacity under 1, or whose opacity an animation moves, is one picture faded as a whole (CSS Color 4
@@ -2475,6 +2501,8 @@ pub(super) struct Open {
     pub after_counters: Option<(NodeId, Computed, Option<String>)>,
     pub element_at: usize,
     pub list_item: bool,
+    /// Whether its first line has a style (`first_line.rs`).
+    pub lined: bool,
     pub node: NodeId,
     pub ordinal: Option<i32>,
     pub own: HashSet<String>,

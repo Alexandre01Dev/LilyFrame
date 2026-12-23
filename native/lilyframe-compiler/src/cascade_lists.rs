@@ -112,7 +112,7 @@ pub struct Generated {
     list: Box<[(Atom, Cascaded)]>,
     /// As `Sheets::hash`.
     pub(crate) hash: u64,
-    /// Whether one is of a pseudo-element the element's own values read: its selection, its scrollbars, its first line.
+    /// Whether one is of a pseudo-element the element's own values read: its selection, its scrollbars.
     pub(crate) read_by_element: bool,
 }
 
@@ -122,7 +122,7 @@ pub type OfPseudo = Rc<Generated>;
 impl Generated {
     fn new(list: Vec<(Atom, Cascaded)>) -> Generated {
         let hash = identity(list.iter().map(|(_, c)| &c.declaration));
-        let read_by_element = list.iter().any(|(name, _)| matches!(name.as_str(), "selection" | "first-line") || name.starts_with("-webkit-scrollbar"));
+        let read_by_element = list.iter().any(|(name, _)| name == "selection" || name.starts_with("-webkit-scrollbar"));
         Generated { list: list.into(), hash, read_by_element }
     }
 }

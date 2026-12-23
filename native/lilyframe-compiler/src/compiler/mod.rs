@@ -16,6 +16,7 @@ mod density;
 pub mod emphasis;
 mod facts;
 mod finish;
+mod first_line;
 mod grid;
 mod hints;
 mod joins;
@@ -589,6 +590,10 @@ pub struct Compilation {
     pub(crate) said: Said,
     pub(crate) annotations: HashMap<NodeId, ruby::Annotation>,
     pub(crate) columns: HashMap<NodeId, ruby::Column>,
+    /// The elements whose first line had a style when they were last built, and what those being built hold for it
+    /// (`first_line.rs`).
+    pub(crate) first_lined: std::collections::HashSet<ElementId>,
+    pub(crate) first_lines: first_line::FirstLines,
     /// Whether the boxes asked about have a line in them (`Compilation::has_line`), while elements are built: a box built
     /// keeps what it holds until they are.
     pub(crate) lines: std::cell::RefCell<Option<HashMap<NodeId, bool>>>,
@@ -832,6 +837,8 @@ impl Compilation {
             said: Said::Nothing,
             annotations: Default::default(),
             columns: Default::default(),
+            first_lined: Default::default(),
+            first_lines: Default::default(),
             lines: Default::default(),
             scroll_scopes: Vec::new(),
             beside: HashMap::new(),

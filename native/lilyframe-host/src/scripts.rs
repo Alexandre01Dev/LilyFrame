@@ -1733,7 +1733,7 @@ fn text_leaves(page: &crate::page::Page, node: usize) -> Vec<usize> {
     let mut out = Vec::new();
     let mut stack = vec![node];
     while let Some(n) = stack.pop() {
-        let Some(node) = page.nodes.get(n) else { continue };
+        let Some(node) = page.nodes.get(n).filter(|node| !node.style.first_line()) else { continue };
         if node.text.is_some() {
             out.push(n);
         }

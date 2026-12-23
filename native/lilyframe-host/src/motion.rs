@@ -1432,6 +1432,11 @@ struct Scripted {
     dirty: bool,
 }
 
+/// Whether a node is a text of its element's look (not of its first line's, which `::first-line` changes).
+fn own_text(page: &Page, n: usize) -> bool {
+    page.nodes[n].text.is_some() && !page.nodes[n].style.first_line()
+}
+
 /// The node's held values, from its own at the first write of the frame.
 fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, n: usize) -> &'a mut Held {
     let h = held.entry(n).or_default();
@@ -1508,7 +1513,7 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
             leaf |= mask_bit(FONT_SIZE) | mask_bit(LETTER_SPACING) | mask_bit(LINE_HEIGHT);
         }
         if leaf != 0 {
-            for &c in page.nodes[p.node].children.iter().filter(|&&c| page.nodes[c].text.is_some()) {
+            for &c in page.nodes[p.node].children.iter().filter(|&&c| own_text(page, c)) {
                 *frame.driven.entry(c).or_default() |= leaf;
             }
         }
@@ -1564,7 +1569,7 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
             }
         }
     }
-    let leaves = move || page.nodes[p.node].children.iter().copied().filter(move |&c| page.nodes[c].text.is_some());
+    let leaves = move || page.nodes[p.node].children.iter().copied().filter(move |&c| own_text(page, c));
     if a.fields & afield::TEXT_RGBA != 0 {
         for c in leaves() {
             let t = hold(held, frame, page, c);

@@ -719,6 +719,8 @@ pub struct Cascade {
     has_names: Option<(usize, usize, HashSet<(u8, selector::Name)>)>,
     /// Whether a rule styles a part of a scroll container (`has_scroll_parts`), for as many rules.
     scroll_parts: Option<(usize, bool)>,
+    /// Whether a rule styles a first line (`has_first_line`), for as many rules.
+    first_line: Option<(usize, bool)>,
     /// What a change of each reaches, found once asked.
     invalidation_cache: [HashMap<selector::Name, Rc<Invalidation>>; 4],
     /// The subjects' compounds of the rules naming each in their subject (`changes_own_rules`): by their types, and by
@@ -1700,6 +1702,7 @@ impl Cascade {
             invalidation_index: None,
             has_names: None,
             scroll_parts: None,
+            first_line: None,
             invalidation_cache: Default::default(),
             subject_cache: Default::default(),
             positional: None,
@@ -2302,6 +2305,7 @@ impl Cascade {
         self.invalidation_index = None;
         self.has_names = None;
         self.scroll_parts = None;
+        self.first_line = None;
         self.invalidation_cache = Default::default();
         self.subject_cache = Default::default();
         self.positional = None;
@@ -3117,6 +3121,19 @@ impl Cascade {
             _ => {
                 let has = self.entries.iter().any(|e| e.selector.pseudo_element().is_some_and(|name| name.starts_with("scroll-")));
                 self.scroll_parts = Some((count, has));
+                has
+            }
+        }
+    }
+
+    /// Whether a rule is for `::first-line`.
+    pub fn has_first_line(&mut self) -> bool {
+        let count = self.entries.len();
+        match self.first_line {
+            Some((of, has)) if of == count => has,
+            _ => {
+                let has = self.entries.iter().any(|e| e.selector.pseudo_element() == Some("first-line"));
+                self.first_line = Some((count, has));
                 has
             }
         }

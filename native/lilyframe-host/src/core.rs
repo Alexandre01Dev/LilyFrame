@@ -82,6 +82,8 @@ pub const PAINT_FLAG_OUTLINE: u32 = 1;
 /// `LF_UI_PAINT_FLAG_STACKING_CONTEXT` (document ABI 45): a stacking context the core does not see (`isolation`, ...),
 /// which the compilers mark.
 pub const PAINT_FLAG_STACKING_CONTEXT: u32 = 2;
+/// `LF_UI_CONTAIN_FIRST_LINE` (document ABI 52): with `display: none`, a node of its block's first line alone.
+pub const CONTAIN_FIRST_LINE: u32 = 1 << 6;
 
 pub const KEY_FOCUS_NEXT: u32 = 4;
 pub const KEY_FOCUS_PREVIOUS: u32 = 5;
