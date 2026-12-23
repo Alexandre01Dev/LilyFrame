@@ -418,6 +418,9 @@ impl Compilation {
         if self.fills_viewport(element, is_root, &c, &style) {
             style.margin_trim |= UiMarginTrim::Fills;
         }
+        if self.dom[element].has_attr("contenteditable") && edits(&self.dom, Some(element)) && !edits(&self.dom, self.dom[element].parent) {
+            style.margin_trim |= UiMarginTrim::LineIfEmpty;
+        }
         let mut animations = match &before_finish {
             Some(before) => self.animations_of(element, before, parent, is_root, &tag, animated_opacity, &mut paint),
             None => None,
@@ -1786,17 +1789,7 @@ impl Compilation {
     }
 
     fn strut_with_face(c: &Computed, face: Option<String>) -> TextStyle {
-        let line_height = match c.line_height_kind {
-            LineHeightKind::Number => c.line_height,
-            LineHeightKind::Length => {
-                if c.font_size > 0.0 {
-                    c.line_height / c.font_size
-                } else {
-                    0.0
-                }
-            }
-            LineHeightKind::Normal => 0.0,
-        };
+        let line_height = line_height_ratio(c);
         // font-size: 0 is a strut of size 0 (document ABI 40), its font the face's 1 px one (the host's document).
         TextStyle {
             font_size: c.font_size,
@@ -2434,12 +2427,27 @@ fn field_focus(focused: &Computed, c: &Computed) -> FieldFocus {
     }
 }
 
-/// A text's line height as a multiple of its font size (0 for normal).
+/// Whether what `element` holds is edited: by its own `contenteditable`, or by the nearest one around it that says (HTML
+/// §6.8.1).
+fn edits(dom: &crate::html::Dom, mut element: Option<ElementId>) -> bool {
+    while let Some(id) = element {
+        match dom[id].attr("contenteditable").map(|value| value.to_ascii_lowercase()).as_deref() {
+            Some("" | "true" | "plaintext-only") => return true,
+            Some("false") => return false,
+            _ => element = dom[id].parent,
+        }
+    }
+    false
+}
+
+/// A text's line height as a multiple of its font size (0 for normal); a length on a text of size 0, as it is: its lines
+/// are that high (Chromium 152; its `line_height_unit` says a length).
 fn line_height_ratio(c: &Computed) -> f64 {
     match c.line_height_kind {
         LineHeightKind::Number => c.line_height,
         LineHeightKind::Length if c.font_size > 0.0 => c.line_height / c.font_size,
-        LineHeightKind::Length | LineHeightKind::Normal => 0.0,
+        LineHeightKind::Length => c.line_height,
+        LineHeightKind::Normal => 0.0,
     }
 }
 

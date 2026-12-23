@@ -1085,6 +1085,9 @@ pub mod margin_trim {
     /// Not CSS `margin-trim`: a table cell of a quirks-mode document, whose height counts its padding and its borders
     /// (Quirks Mode §3.8), whatever its `box-sizing`.
     pub const WHOLE_HEIGHT: u8 = 1 << 6;
+    /// Not CSS `margin-trim`: an editing host (`contenteditable`), with an auto height at least one of its lines high when
+    /// nothing in flow is in it (Chromium 152, `LayoutBlock::HasLineIfEmpty`).
+    pub const LINE_IF_EMPTY: u8 = 1 << 7;
 }
 
 /// CSS `vertical-align` (CSS 2.1 §10.8.1): an inline-level box's baseline raised (positive) or lowered from its

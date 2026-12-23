@@ -625,6 +625,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_MARGIN_PASSES (1u << 5)
 /* And a table cell of such a document: its height counts its padding and its borders (Quirks Mode 3.8). */
 #define LF_UI_MARGIN_WHOLE_HEIGHT (1u << 6)
+/* And an editing host (contenteditable) of auto height: at least one of its lines high when nothing in flow is in it. */
+#define LF_UI_MARGIN_LINE_IF_EMPTY (1u << 7)
 /* The same word's CSS text-box-trim and text-box-edge (document ABI 52). TRIM_*: the block's first line starts, its last
  * one ends, at the edge the block that has the line says; _CAP and _EX: over its text the font's cap height (lf_ui_font_metrics)
  * or x-height, not its ascent; _ALPHABETIC: under it the baseline, not its descent. */

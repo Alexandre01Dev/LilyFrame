@@ -927,12 +927,14 @@ impl Document {
         };
         // A line height the page gave as a length sent as a length (document ABI 11's LF_UI_LINE_HEIGHT_LENGTH), not as its
         // ratio to the font size: the core rounds a length to 1/64 px and a number as Chromium's float percent, as Edge does
-        // (the ratio the text style carries multiplied back; the C# host's 529e75d5, `LineHeightAsLength`).
+        // (the ratio the text style carries multiplied back; the C# host's 529e75d5, `LineHeightAsLength`). A text of size 0
+        // carries the length itself.
         let as_length = |style: &mut Style, unit: u32| -> bool {
             if unit != LINE_HEIGHT_LENGTH {
                 return false;
             }
-            let length = style.f64_at(520) * style.f64_at(512);
+            let size = style.f64_at(512);
+            let length = style.f64_at(520) * if size == 0.0 { 1.0 } else { size };
             style.set_f64(520, length);
             style.set_u32(576, LINE_HEIGHT_LENGTH);
             true

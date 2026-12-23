@@ -2323,15 +2323,16 @@ fn margin_trim_round_trips_through_the_abi() {
     assert_eq!(raw_style(&style), raw);
     // The quirks-mode fill beside them (`LF_UI_MARGIN_FILLS`, ABI 51).
     let fills = RawStyle {
-        margin_trim: u32::from(margin_trim::BLOCK_START | margin_trim::FILLS | margin_trim::PASSES | margin_trim::WHOLE_HEIGHT),
+        margin_trim: u32::from(!(margin_trim::BLOCK_END | margin_trim::INLINE_START | margin_trim::INLINE_END)),
         ..raw
     };
     let style = decode_style(&fills, FIELD_ALL, semantic_fields::ALL).unwrap();
-    assert_eq!(style.layout.margin_trim, margin_trim::BLOCK_START | margin_trim::FILLS | margin_trim::PASSES | margin_trim::WHOLE_HEIGHT);
+    let quirks = margin_trim::FILLS | margin_trim::PASSES | margin_trim::WHOLE_HEIGHT;
+    assert_eq!(style.layout.margin_trim, margin_trim::BLOCK_START | quirks | margin_trim::LINE_IF_EMPTY);
     assert_eq!(raw_style(&style), fills);
     for malformed in [
         RawStyle {
-            margin_trim: 128,
+            margin_trim: 1 << 16,
             ..raw
         },
         RawStyle {

@@ -3855,6 +3855,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.clamp = outer;
             record?
         };
+        if style.margin_trim & margin_trim::LINE_IF_EMPTY != 0
+            && let Some(height) = self.empty_line_height(node, style, sizes, record)
+        {
+            let sizes = Sizing { height: Some(height), indefinite_height: true, ..sizes };
+            return self.lay_out_box(node, depth, style, sizes, limit_width, limit_height, collapse);
+        }
         // (An error ends the pass: nothing reads it after.)
         self.span_width = outer_span;
         let record_mut = &mut self.ws.records[record as usize];
@@ -3865,6 +3871,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             record_mut.flags |= HORIZONTAL_BAR;
         }
         Ok(record)
+    }
+
+    /// The height of an editing host (`margin_trim::LINE_IF_EMPTY`) of auto height that nothing in flow is in, laid out
+    /// lower than one of its lines: that line's, within its own limits.
+    fn empty_line_height(&self, node: u32, style: &Style, sizes: Sizing, record: u32) -> Option<f64> {
+        if sizes.height.is_some() || style.display == Display::Table {
+            return None;
+        }
+        let strut = self.measurer.as_deref()?.strut(NodeId(self.source_of(node)))?;
+        let line = strut.metrics?.height + sizes.extra_height + sizes.gutter_height;
+        let line = clamp_dimension(line, style, false, sizes.cb_height, sizes.extra_height);
+        let laid = self.ws.records[record as usize];
+        let start = laid.children as usize;
+        let empty = self.ws.record_children[start..start + laid.child_count as usize].iter().all(|&child| {
+            let child = self.own_style(self.ws.records[child as usize].node);
+            child.position.out_of_flow() || child.float != Float::None || child.display == Display::None
+        });
+        (empty && laid.height < line).then_some(line)
     }
 
     /// An `mtable` (MathML Core §3.5.1): its middle on the math axis, its baseline the axis height below it. Any other
@@ -5388,7 +5412,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             style.min_height
         };
         if let Some(explicit) = dimension(minimum, reference, extra, &style) {
-            return Ok(explicit.max(self.table_item_floor(child, depth, row, cb_width, cb_height)?));
+            return Ok(explicit.max(self.table_item_floor(child, depth, row, cb_width, cb_height, cross)?));
         }
         // A replaced item its container stretches: its content size is what its ratio gives the stretched cross size,
         // which can be less than its natural size (CSS Flexbox §9.8 and §4.5; Chromium measures the item in a space
@@ -5434,7 +5458,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // Hidden/auto/scroll are scrollable computed overflow values; visible and clip keep the content-based
         // automatic minimum. This is intentionally not the same as every overflow other than visible.
         if !minimum.is_auto() || style.scroll_container() {
-            return Ok(extra.max(self.table_item_floor(child, depth, row, cb_width, cb_height)?));
+            return Ok(extra.max(self.table_item_floor(child, depth, row, cb_width, cb_height, cross)?));
         }
         // In the block axis its content is measured with its own height indefinite for its children's percentages
         // (Chromium: a `height: 100%` child of an item `height: 200px; flex-basis: 100px` in a column makes no
@@ -5469,6 +5493,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     base, depth, cb_width, cb_height, cross, None, cb_width, None, false, false,
                 )?;
                 self.ws.records[record as usize].height
+            }
+            None if !row && style.display == Display::Table => {
+                self.table_rows_height(child, depth, cb_width, cb_height, cross)?
             }
             None => self.intrinsic_content(child, depth, row, true, cb_width, cb_height, own)? + extra,
         };
@@ -5558,15 +5585,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             extra,
             f64::min(f64::min(content, specified.unwrap_or(INFINITY)), maximum),
         )
-        .max(self.table_item_floor(child, depth, row, cb_width, cb_height)?))
+        .max(self.table_item_floor(child, depth, row, cb_width, cb_height, cross)?))
     }
 
     /// A table item's min-content size, which no minimum lets it shrink below (Chromium, `ComputeMinMaxInlineSizes`
     /// and `ComputeMinMaxBlockSizes`, length_utils.cc: a table's minimum encompasses its min-intrinsic size; Edge
     /// 158, WPT css-flexbox `table-as-item-fixed-min-width-3`: `min-width: 50px` around 100 of content keeps 100 in
-    /// a row of 100 shared with an item of 100); 0 for any other item. In the block axis, only for a table without a
-    /// height of its own: its content's measure counts that height, which Chromium's does not
-    /// (`table-as-item-min-content-height-1.tentative`: `min-height: 0` around 50 of content keeps 50).
+    /// a row of 100 shared with an item of 100); 0 for any other item. In the block axis its own height does not count
+    /// (`table-as-item-min-content-height-1.tentative`: `min-height: 0` around 50 of content keeps 50; Chromium 152,
+    /// `table-as-item-specified-height-003`: `height: 300px` around 10 in a column of 100 is 100 high).
     #[inline(never)]
     fn table_item_floor(
         &mut self,
@@ -5575,16 +5602,31 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         row: bool,
         cb_width: Option<f64>,
         cb_height: Option<f64>,
+        cross: Option<f64>,
     ) -> Result<f64, PassError> {
         let style = self.style(child);
         if style.display != Display::Table {
             return Ok(0.0);
         }
-        let extra = extra_of(&style, row, cb_width);
-        if !row && dimension(style.height, cb_height, extra, &style).is_some_and(|own| own > extra) {
-            return Ok(0.0);
+        if !row {
+            return self.table_rows_height(child, depth, cb_width, cb_height, cross);
         }
+        let extra = extra_of(&style, row, cb_width);
         Ok(self.intrinsic_content(child, depth, row, true, cb_width, cb_height, None)? + extra)
+    }
+
+    /// How high a table in a column is with its own height, minimum and maximum left out: its rows and captions.
+    fn table_rows_height(
+        &mut self,
+        child: u32,
+        depth: usize,
+        cb_width: Option<f64>,
+        cb_height: Option<f64>,
+        cross: Option<f64>,
+    ) -> Result<f64, PassError> {
+        let base = self.basis_node(child, false, true)?;
+        let record = self.compute(base, depth, cb_width, cb_height, cross, None, cb_width, None, false, false)?;
+        Ok(self.ws.records[record as usize].height)
     }
 
     /// The block size of a laid-out table's captions, their margins with them: what a definite flex base size, the

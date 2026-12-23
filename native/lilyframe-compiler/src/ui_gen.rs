@@ -114,6 +114,8 @@ impl UiMarginTrim {
     /// Additive in document ABI 52: a block through which percentage heights go up.
     pub const Passes: Self = Self(32);
     pub const WholeHeight: Self = Self(64);
+    /// Additive in document ABI 52: an editing host, a line high with nothing in it.
+    pub const LineIfEmpty: Self = Self(128);
 }
 impl core::ops::BitOr for UiMarginTrim { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
 impl core::ops::BitOrAssign for UiMarginTrim { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }

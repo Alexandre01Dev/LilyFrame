@@ -58,3 +58,22 @@ fn a_font_size_of_zero_is_sent_as_it_is() {
     assert_eq!(text(&p, "kept").text_style.font_size, 14.0);
     assert_eq!(tagged(&p, "div").strut.as_ref().map(|s| s.font_size), Some(0.0));
 }
+
+/// A text of size 0 keeps the line height it was given as a length (Chromium 152: the line is 30 high), stored as it is;
+/// a number of it is nothing.
+#[test]
+fn a_length_is_the_line_height_of_a_text_of_size_zero_too() {
+    for (css, expected) in [("line-height: 30px", 30.0), ("line-height: 2", 2.0)] {
+        let p = page(&format!("p {{ font-size: 0; {css} }}"), "<p>small</p>");
+        assert_eq!(text(&p, "small").text_style.line_height, expected, "{css}");
+    }
+}
+
+/// The outermost element edited is a line high when it is empty: not the ones in it, nor one that says it is not.
+#[test]
+fn an_editing_host_is_marked_and_what_is_in_it_is_not() {
+    use lilyframe_compiler::ui::UiMarginTrim;
+    let p = page("", "<p contenteditable></p><ul contenteditable=true><li contenteditable></li></ul><h1 contenteditable=false></h1><h2 contenteditable=PlainText-Only></h2><h3 contenteditable=x></h3>");
+    let marked = |tag: &str| tagged(&p, tag).style.margin_trim.has(UiMarginTrim::LineIfEmpty);
+    assert_eq!(["p", "ul", "li", "h1", "h2", "h3"].map(marked), [true, true, false, false, true, false]);
+}

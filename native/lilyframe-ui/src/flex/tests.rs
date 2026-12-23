@@ -5947,3 +5947,26 @@ fn a_collapsing_table_s_padding_makes_no_room() {
         assert_eq!((bounds(&layout, float).width, bounds(&layout, table).width), (wanted, wanted), "{width:?}");
     }
 }
+
+/// A table in a flex column (Chromium 152): its automatic minimum is its rows, never its own height, and it is never
+/// shorter than them.
+#[test]
+fn a_table_shrinks_in_a_column_down_to_its_rows() {
+    for (height, min_height, shrink, expected) in [
+        (p(100.0), Length::Auto, 1.0, 40.0),
+        (p(100.0), p(70.0), 1.0, 70.0),
+        (p(100.0), Length::Auto, 0.0, 100.0),
+        (p(30.0), Length::Auto, 1.0, 40.0),
+        (Length::Auto, p(0.0), 1.0, 40.0),
+    ] {
+        let mut tree = FlexTree::new(Style { direction: FlexDirection::Column, ..container(200.0, 20.0) });
+        let table = tree
+            .add(NodeId::ROOT, Style { display: Display::Table, height, min_height, shrink, ..Style::default() })
+            .unwrap();
+        let row = tree.add(table, Style { display: Display::TableRow, ..Style::default() }).unwrap();
+        let cell = tree.add(row, Style { display: Display::TableCell, ..Style::default() }).unwrap();
+        tree.add(cell, block(leaf(10.0, 40.0, Style::default()))).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, table).height, expected, "{height:?} {min_height:?} {shrink}");
+    }
+}

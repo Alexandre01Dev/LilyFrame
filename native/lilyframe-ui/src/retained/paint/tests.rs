@@ -22521,3 +22521,38 @@ fn grid_tracks_take_math_functions() {
         assert_eq!(found, items, "{columns} in {width}");
     }
 }
+
+/// An editing host of auto height (`margin_trim::LINE_IF_EMPTY`) is one of its lines high with nothing in flow in it,
+/// as a block, a flex container or a grid, its maximum kept; not with a box in it, nor without the bit (Chromium 152).
+#[test]
+fn an_empty_editing_host_is_a_line_high() {
+    use crate::flex::{Position, margin_trim};
+    use crate::retained::Strut;
+    let height = |display: Display, bit: u8, max: Option<f64>, child: Option<Position>| {
+        let (mut document, font) = document();
+        let mut host = sized(100.0, 0.0);
+        host.layout.display = display;
+        host.layout.height = Length::Auto;
+        host.layout.padding.top = Length::Points(3.0);
+        host.layout.max_height = length(max);
+        host.layout.margin_trim = bit;
+        host.strut = Some(Strut { font, style: SET });
+        let mut operations = vec![insert(None, formatting_context()), insert(Some(0), host)];
+        if let Some(position) = child {
+            let mut inner = sized(5.0, 5.0);
+            inner.layout.display = Display::Block;
+            inner.layout.position = position;
+            operations.push(insert(Some(1), inner));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1].3
+    };
+    let bit = margin_trim::LINE_IF_EMPTY;
+    for display in [Display::Block, Display::FlowRoot, Display::Flex, Display::Grid] {
+        assert_eq!(height(display, bit, None, None), 21.0, "{display:?}");
+        assert_eq!(height(display, bit, Some(10.0), None), 10.0, "{display:?}");
+        assert_eq!(height(display, bit, None, Some(Position::Absolute)), 21.0, "{display:?}");
+        assert_eq!(height(display, bit, None, Some(Position::Static)), 8.0, "{display:?}");
+        assert_eq!(height(display, 0, None, None), 3.0, "{display:?}");
+    }
+}
