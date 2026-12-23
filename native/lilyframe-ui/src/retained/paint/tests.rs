@@ -5115,6 +5115,21 @@ fn the_ends_of_a_blocks_lines_are_trimmed() {
     };
     assert_eq!((after_a_break(0), after_a_break(END), after_a_break(BOTH)), ((18.0, 18.0), (17.0, 17.0), (16.0, 16.0)));
 
+    // An item of a column, or a block in one: no higher for its minimum than its lines are once trimmed.
+    let in_column = |item: u8, line: u8| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut column = block(font, 0);
+        column.layout.display = Display::Flex;
+        column.layout.direction = FlexDirection::Column;
+        let word = inline_level(text_leaf(Style::default(), font, &mut text, "a"));
+        let blocks = [insert(None, column), insert(Some(0), block(font, item)), insert(Some(1), block(font, line)), insert(Some(2), word)];
+        let ids = apply(&mut document, &blocks, &text);
+        let rects = rects_of(&document, &ids);
+        (rects[0].3, rects[1].3, rects[2].3)
+    };
+    assert_eq!((in_column(0, 0), in_column(BOTH, 0), in_column(0, BOTH)), ((18.0, 18.0, 18.0), (16.0, 16.0, 16.0), (16.0, 16.0, 16.0)));
+
     // A break that clears floats: the end is trimmed as far as they reach.
     let cleared = |float: f64| {
         let (mut document, font) = document();

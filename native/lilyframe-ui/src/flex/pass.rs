@@ -2432,9 +2432,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// Whether the height of `node`, a block container, is its layout's and not a sum of its children's: it holds floats,
-    /// or blocks whose margins can meet (two list items `margin: 12px 0` are 12 apart, not 24), or its lines are clamped.
+    /// or blocks whose margins can meet (two list items `margin: 12px 0` are 12 apart, not 24), or its lines are trimmed or
+    /// clamped.
     fn sums_wrong(&mut self, node: u32, depth: usize) -> bool {
-        self.style(node).line_clamp > 0 || self.holds_floats(node, depth) || self.margins_in(node, depth) > 1
+        let style = self.style(node);
+        style.text_box & text_box::BOTH != 0
+            || style.line_clamp > 0
+            || self.holds_floats(node, depth)
+            || self.margins_in(node, depth) > 1
     }
 
     /// How many boxes with a margin above or below there are in the block formatting context that `node`, a block
