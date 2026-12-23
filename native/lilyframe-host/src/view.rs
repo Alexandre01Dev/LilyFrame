@@ -1149,6 +1149,9 @@ impl View {
         // style sheets come, was of no origin, its messages said "null", those for its address were dropped, and a sandboxed
         // iframe was told its place.)
         (self.origin, self.parent_origin, self.frame_withheld) = (std::mem::take(&mut old.origin), old.parent_origin.take(), old.frame_withheld);
+        // (And who it asks the main process as, in whose sandbox: another site's iframe compiled again asked as the window's
+        // page, and read that page's site with its cookies.)
+        (self.asker, self.sandboxed) = (std::mem::take(&mut old.asker), old.sandboxed);
         (self.siblings, self.frame_list, self.frame_serials) = (old.siblings.take(), old.frame_list.clone(), std::mem::take(&mut old.frame_serials));
         (self.frame_posts, self.frame_messages) = (std::mem::take(&mut old.frame_posts), std::mem::take(&mut old.frame_messages));
         (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
@@ -8967,6 +8970,23 @@ mod anchor_tests {
         assert_eq!(lilyframe_truetype::screen_scale(), 1.25);
         drop(outer);
         assert_eq!(measure(), (1.0, 1.0, 1.0));
+    }
+
+    /// An iframe's page compiled again asks the network as it did, and is in the sandbox it was in: it is no page of the
+    /// window's.
+    #[test]
+    fn a_page_compiled_again_asks_as_itself() {
+        let dir = std::env::temp_dir().join(format!("lf-asks-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><p>x</p>").unwrap();
+        let open = || crate::open_site(&dir.to_string_lossy(), "index.html", 200.0, 100.0, None).unwrap().view;
+        let (mut view, again) = (open(), open());
+        std::fs::remove_dir_all(&dir).ok();
+        let asker = crate::electron::Asker { apart: true, ..Default::default() };
+        let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true };
+        (view.asker, view.sandboxed, view.origin) = (asker.clone(), sandboxed, "https://other.example".into());
+        view.replace_page(again.page, &[]).unwrap();
+        assert_eq!((&view.asker, view.sandboxed, view.origin.as_str()), (&asker, sandboxed, "https://other.example"));
     }
 
     /// The pointer finds what is painted under it in boxes on whole device pixels (`Style::settles`), one in another, scrolled
