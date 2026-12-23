@@ -27,7 +27,7 @@
 
 use super::*;
 use crate::flex::style::layout_unit;
-use crate::flex::{ColumnWrap, Multicol, Rect, multicol_flags};
+use crate::flex::{ColumnWrap, Multicol, Rect, multicol_flags, text_box};
 
 #[cfg(test)]
 thread_local! {
@@ -109,6 +109,11 @@ pub(crate) struct ColumnItem {
     /// Their block-end border and padding when the piece is not one of theirs (theirs is their last fragment's):
     /// every fragment of theirs ends with them, so the piece's column holds them after it.
     pub clone_tail: f64,
+    /// What `text-box-trim` takes over a line that is its column's first and under one that ends a column, off `clone_head`
+    /// and `clone_tail` (`Pass::trim_costs`).
+    pub trims: [f64; 2],
+    /// The line is its block's first one, trimmed there already: its top is above the block's by `trims[0]`.
+    pub trimmed: bool,
 }
 
 /// A split box's height past its content (`rest_of`, or the end of a box of a definite height: `end_piece`), its box's
@@ -391,11 +396,25 @@ impl ColumnItem {
             tail: true,
             clone_head: 0.0,
             clone_tail: 0.0,
+            trims: [0.0; 2],
+            trimmed: false,
         }
     }
 
     fn bottom(&self) -> f64 {
         self.top + self.height
+    }
+
+    /// What of the line is above its block, trimmed there.
+    fn trimmed_already(&self) -> f64 {
+        if self.trimmed { self.trims[0] } else { 0.0 }
+    }
+
+    /// Trims the line by `over` when it is first in its column (or is already: `trimmed`), and by `under` when it ends one.
+    fn trim(&mut self, over: f64, under: f64) {
+        self.trims = [over, under];
+        self.clone_head -= over;
+        self.clone_tail -= under;
     }
 }
 
@@ -1148,6 +1167,8 @@ fn rest_piece() -> ColumnItem {
         tail: false,
         clone_head: 0.0,
         clone_tail: 0.0,
+        trims: [0.0; 2],
+        trimmed: false,
     }
 }
 
@@ -1287,7 +1308,7 @@ fn forced_runs(items: &[ColumnItem]) -> Result<Vec<f64>, FlexError> {
             runs.push(end.max(lowest) - start_top);
             lowest = f64::NEG_INFINITY;
             if !last {
-                start_top = items[index].top;
+                start_top = items[index].top + items[index].trimmed_already();
             }
         }
     }
@@ -1338,7 +1359,7 @@ fn balanced_height_flows(
         .map(|item| match (item.flags & TALL_AVOID != 0, item.sliceable) {
             (true, _) => limit.map_or(item.height, |limit| limit.max(item.height)),
             (false, true) => 0.0,
-            (false, false) => item.height,
+            (false, false) => item.height - item.trimmed_already(),
         })
         .fold(0.0, f64::max);
     // An absolute box's pieces end the run its top is in no higher than their lowest bottom.
@@ -1659,8 +1680,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Blink holds in an anonymous block and breaks between its lines as any block's (`column_layout_algorithm.cc`,
     /// `block_layout_algorithm.cc` @158.0.8127.100). A piece a line when `breaks` (`run_breaks_between_lines`), else
     /// the run whole; filled and balanced as blocks' pieces are (`share_row`: the same passes and bounds), `orphans`
-    /// and `widows` kept. Returns the columns' height, how many hold content, and what the painter breaks and moves the
-    /// lines with (`OwnLines`).
+    /// and `widows` kept. `trims`: what `text-box-trim` takes over and under each line, none on a container that has none; `own`
+    /// its own (`trim_costs`), `ends` what its first and last lines have. Returns the columns' height, how many hold content,
+    /// and what the painter breaks and moves the lines with (`OwnLines`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn share_own_lines(
         &mut self,
@@ -1668,7 +1690,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         style: &Style,
         multicol: Multicol,
         columns: Columns,
-        lines: &[[f64; 2]],
+        (lines, trims, [own, ends]): (&[[f64; 2]], &[[f64; 2]], [u8; 2]),
         breaks: bool,
         definite: Option<f64>,
         maximum: Option<f64>,
@@ -1693,6 +1715,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             tail: false,
             clone_head: 0.0,
             clone_tail: 0.0,
+            trims: [0.0; 2],
+            trimmed: false,
         };
         if breaks && count >= 2 {
             items.try_reserve(lines.len()).map_err(|_| failed(self))?;
@@ -1702,6 +1726,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         } else if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
             items.try_reserve(1).map_err(|_| failed(self))?;
             items.push(piece(first[0], (last[0] + last[1] - first[0]).max(0.0), 0, 0));
+        }
+        let mut under = 0.0;
+        if let (Some(&[over, _]), Some(&[_, last])) = (trims.first(), trims.last()) {
+            let end = items.len() - 1;
+            for (index, item) in items.iter_mut().enumerate() {
+                let bits = [if index == 0 { ends } else { own }, if index == end { 0 } else { own }];
+                let own = if index == 0 { [over, trims[0][1]] } else { trims[index] };
+                item.trim(if bits[0] & text_box::START != 0 { own[0] } else { 0.0 }, if bits[1] & text_box::END != 0 { own[1] } else { 0.0 });
+                item.trimmed = index == 0;
+            }
+            if ends & text_box::END != 0 {
+                under = last;
+                items[end].height -= under;
+            }
         }
         let mut placement = Vec::new();
         placement.try_reserve(items.len()).map_err(|_| failed(self))?;
@@ -1713,7 +1751,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // gives without `balance_columns` (column_layout_algorithm.cc @158.0.8127.100). Before 4aab748 such a
         // container was one column, so this is what it gave (WPT css-break `widows-orphans-017`, lost while its lines
         // were balanced). So are a container's blocks (`share_row`; `column-height` has its own path, `share_wrapped`).
-        let content = lines.last().map_or(0.0, |last| (last[0] + last[1]).max(0.0));
+        let content = lines.last().map_or(0.0, |last| (last[0] + last[1] - under).max(0.0));
         let sequential = multicol.fills_sequentially().then(|| match definite {
             Some(definite) => definite.max(0.0),
             None => maximum.map_or(content, |maximum| content.min(maximum.max(0.0))),
@@ -1879,7 +1917,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// the content box's definite height (then the columns are that tall when `column-fill: auto`, at most that tall
     /// when balanced), `maximum` its maximum. Its own runs between blocks broken between their lines come back with the
     /// frame the painter breaks them again in ([`OwnRuns`]). Its own absolute children's static positions (theirs in
-    /// `Workspace::statics` from `statics`) go to their columns ([`OwnStatic`]).
+    /// `Workspace::statics` from `statics`) go to their columns ([`OwnStatic`]). `ends`: what `text-box-trim` its first and
+    /// last lines have.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn share_columns(
         &mut self,
@@ -1891,6 +1930,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (content_top, content_left, available): (f64, f64, f64),
         definite: Option<f64>,
         maximum: Option<f64>,
+        ends: u8,
     ) -> Result<(f64, u16, Option<usize>, Option<OwnRuns>, [Option<f64>; 2]), PassError> {
         let mut boxes: Vec<ColumnBox> = Vec::new();
         let mut items: Vec<ColumnItem> = Vec::new();
@@ -1925,6 +1965,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut own_statics: Vec<OwnStatic> = Vec::new();
         // Boxes of no height split around the content that overflows them (`Pass::fragmentation`).
         let mut split_empty = true;
+        self.trims_columns = style.text_box & text_box::BOTH != 0;
         loop {
             let mut budget = FLOAT_BAND_BUDGET.saturating_add(child_count.saturating_mul(4));
             // Its own runs between its blocks, still pending (`Pass::keep_run`), in the order of their children.
@@ -1999,7 +2040,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (boxes.clear(), items.clear(), breaks.clear(), runs.clear(), absolutes.clear(), own_statics.clear());
             parallels = Parallels::default();
         }
+        self.trims_columns = false;
         self.clone_costs(&boxes, &mut items);
+        self.trim_costs((node, [style.text_box & text_box::BOTH, ends]), content_top, &boxes, &runs, &mut items);
         self.repeat_costs(&mut boxes, &mut items, bound);
         let mut placement = Vec::new();
         placement
@@ -2324,6 +2367,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             return Ok(None);
         }
         self.clone_costs(&own_boxes, &mut own_items);
+        self.trim_costs((NONE, [0; 2]), content_top, &own_boxes, &own_runs, &mut own_items);
         let mut at = laid_box.parent;
         while at != NONE {
             let within = boxes[at as usize];
@@ -2973,13 +3017,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// The line boxes a block whose content is one run kept inside columns (`keep_lines`; at least two, or one in a
-    /// block taller than it, whose own height Blink breaks: WPT css-multicol `multicol-span-all-children-height-001`),
+    /// block taller than it, whose own height Blink breaks: WPT css-multicol `multicol-span-all-children-height-001`; or one
+    /// that the columns trim),
     /// when its run holds only text and inline boxes (an atomic inline is painted from its own box, which would have to
     /// move with its line, and a float or an absolute box would stay where the single column put it).
     fn lines_of(&self, record: &BoxRecord) -> Option<u32> {
         let at = self.ws.line_sets.partition_point(|set| set.children < record.children);
         let set = self.ws.line_sets.get(at).copied().filter(|set| set.children == record.children && set.count >= 1)?;
         if set.count == 1
+            && (!self.trims_columns || self.floating(record.node))
             && let Some(&[top, height, _]) = self.ws.line_boxes.get(set.start as usize)
             && record.height - self.tail_of(record) <= top + height + 1e-9
         {
@@ -3101,6 +3147,127 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         pieces.len() >= usize::from(broken) + 1 && (broken || items[pieces.start].sliceable)
     }
 
+    /// What `text-box-trim` takes at the columns' ends (CSS Inline 3 §5.1, CSS Fragmentation 3 §5.4), less than nothing among
+    /// the costs of a break (`clone_costs`): in a multi-column container that trims (`node`, its own trims, and those its first
+    /// and last lines have) and in a `clone` box that does, over the first line of each column, and under the last line of one
+    /// when it does not fit there whole (Chromium 152, probed; WPT css-inline `text-box-trim-multicol-001` to `-014`: the
+    /// second of two lines 60 high ends a column 130 high as it is, the third is trimmed in one 150 high). The trim a slice
+    /// box says is at its own ends only, whatever the box around it says of that side. A line that its block trims, its
+    /// first or its last one, is as high as what is left of it. Nothing on a page where no box in columns trims.
+    fn trim_costs(&self, (node, [own, ends]): (u32, [u8; 2]), content_top: f64, boxes: &[ColumnBox], runs: &[RunPiece], items: &mut [ColumnItem]) {
+        let record = |laid_box: &ColumnBox| &self.ws.records[laid_box.record as usize];
+        let says = |laid_box: &ColumnBox| if laid_box.inline || laid_box.spanner { 0 } else { self.style(record(laid_box).node).text_box & text_box::BOTH };
+        if own | ends == 0 && !boxes.iter().any(|laid_box| says(laid_box) != 0) {
+            return;
+        }
+        // Whose trims the lines of each box have at the columns' ends, over and under them: a box's, or the container's.
+        const HOLDER: u32 = NONE - 1;
+        const SIDES: [u8; 2] = [text_box::START, text_box::END];
+        let holder = SIDES.map(|side| if own & side != 0 { HOLDER } else { NONE });
+        let mut whose: Vec<[u32; 2]> = Vec::new();
+        if whose.try_reserve_exact(boxes.len()).is_err() {
+            return;
+        }
+        for (index, laid_box) in boxes.iter().enumerate() {
+            let laid = record(laid_box);
+            let mut given = match boxes.get(laid_box.parent as usize) {
+                _ if laid_box.inline || laid_box.spanner || self.floating(laid.node) => [NONE; 2],
+                None => holder,
+                Some(parent) if matches!(self.own_style(record(parent).node).display, Display::Block | Display::FlowRoot) => whose[laid_box.parent as usize],
+                Some(_) => [NONE; 2],
+            };
+            let (said, cloned) = (says(laid_box), self.clone_breaks(laid_box, items));
+            for (side, room) in [self.head_of(laid), self.tail_of(laid)].into_iter().enumerate() {
+                if said & SIDES[side] != 0 {
+                    given[side] = if cloned { index as u32 } else { NONE };
+                } else if cloned && room > 0.0 {
+                    given[side] = NONE;
+                }
+            }
+            whose.push(given);
+        }
+        let last_item = items.len();
+        let mut trim = |parent: u32, node: u32, (base, count): (u32, u32), start: u32| {
+            let lines = self.ws.line_boxes.get(start as usize..start as usize + count as usize).unwrap_or(&[]);
+            let within = boxes.get(parent as usize);
+            let ([over_of, under_of], pieces, top, end) = match within {
+                Some(within) => {
+                    let laid = record(within);
+                    let end = within.y + within.height - self.tail_of(laid) - content_top;
+                    (whose[parent as usize], within.first as usize..within.last as usize, within.y + self.head_of(laid) - content_top, Some(end))
+                }
+                None => (holder, 0..last_item, 0.0, None),
+            };
+            let origin = |whose: u32| match whose {
+                NONE => None,
+                HOLDER => Some(0..last_item),
+                at => Some(boxes[at as usize].first as usize..boxes[at as usize].last as usize),
+            };
+            let (over_of, under_of) = (origin(over_of), origin(under_of));
+            let mut strut = self.line_strut(node, base as usize == pieces.start);
+            for (line, &[line_top, height, baseline]) in lines.iter().enumerate() {
+                if line == 1 && base as usize == pieces.start {
+                    strut = self.line_strut(node, false);
+                }
+                let index = base as usize + line;
+                let (Some(strut), Some(item)) = (&strut, items.get_mut(index)) else {
+                    return;
+                };
+                if baseline.is_nan() {
+                    continue;
+                }
+                let [over, under] = self.line_trims(node, strut, [line_top, height, baseline]);
+                let near = |a: f64, b: f64| (a - b).abs() < 1.0 / 32.0;
+                // Its block's first line, trimmed already; else the first of a column in what trims there, when nothing of
+                // the boxes that start with it is over it.
+                let trimmed = index == pieces.start && over != 0.0 && near(top - item.top, over);
+                let mut starts = trimmed || over_of.as_ref().is_some_and(|of| index > of.start);
+                let mut at = parent;
+                while starts && !trimmed && let Some(around) = boxes.get(at as usize).filter(|around| around.first as usize == index) {
+                    starts = self.head_of(record(around)) == 0.0;
+                    at = around.parent;
+                }
+                let last = match end {
+                    Some(end) => line + 1 == lines.len() && under != 0.0 && near(item.bottom() - under, end),
+                    None => index + 1 == last_item && ends & text_box::END != 0,
+                };
+                let ends = !last && under_of.as_ref().is_some_and(|of| index + 1 < of.end);
+                item.trim(if starts { over } else { 0.0 }, if ends { under } else { 0.0 });
+                item.trimmed = trimmed;
+                if last {
+                    item.height -= under;
+                }
+            }
+        };
+        for (index, laid_box) in boxes.iter().enumerate().filter(|(_, laid_box)| laid_box.lines != NONE) {
+            if let Some(set) = self.ws.line_sets.get(laid_box.lines as usize) {
+                trim(index as u32, record(laid_box).node, (laid_box.first, set.count), set.start);
+            }
+        }
+        for run in runs {
+            let holds = boxes.get(run.parent as usize).map_or(node, |parent| record(parent).node);
+            trim(run.parent, holds, (run.first, run.count), run.lines);
+        }
+    }
+
+    /// What `text-box-trim` takes over and under a line of `node` (its top, height and baseline), whose font is `strut`.
+    fn line_trims(&self, node: u32, strut: &crate::flex::Strut, [top, height, baseline]: [f64; 3]) -> [f64; 2] {
+        let (over, under) = self.text_edges(node, strut);
+        [baseline - over - top, top + height - baseline - under]
+    }
+
+    /// The same of each line of the run `node` just laid out, all it holds (`share_own_lines`).
+    pub(super) fn run_trims(&self, node: u32) -> Vec<[f64; 2]> {
+        let (Some(first), Some(others)) = (self.line_strut(node, true), self.line_strut(node, false)) else {
+            return Vec::new();
+        };
+        let trims = |(line, &[top, height, _]): (usize, &[f64; 3])| match self.ws.run_baselines.get(line) {
+            Some(&baseline) if !baseline.is_nan() => self.line_trims(node, if line == 0 { &first } else { &others }, [top, height, baseline]),
+            _ => [0.0; 2],
+        };
+        self.ws.run_lines.iter().enumerate().map(trims).collect()
+    }
+
     /// The block-start and block-end border and padding of the `clone` boxes around `laid_box`: where its fragments
     /// after its first start, below their row's top, and where those before its last end, above their row's bottom.
     /// Its first piece's costs less its own (none at all on a page without `clone`).
@@ -3108,11 +3275,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let Some(item) = items.get(laid_box.first as usize).filter(|_| laid_box.last > laid_box.first) else {
             return (0.0, 0.0);
         };
-        if item.clone_head == 0.0 && item.clone_tail == 0.0 {
+        if item.clone_head == 0.0 && item.clone_tail == 0.0 && item.trims == [0.0; 2] {
             return (0.0, 0.0);
         }
         let (head, tail) = self.own_clone(laid_box, items);
-        ((item.clone_head - head).max(0.0), (item.clone_tail - tail).max(0.0))
+        ((item.clone_head + item.trims[0] - head).max(0.0), (item.clone_tail + item.trims[1] - tail).max(0.0))
     }
 
     /// What the repeated header and footer of a table cost (CSS Tables 3 §5.5, as Blink 158's `TableLayoutAlgorithm`
@@ -3471,6 +3638,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 tail: false,
                 clone_head: 0.0,
                 clone_tail: 0.0,
+                trims: [0.0; 2],
+                trimmed: false,
             });
         }
         // The line a block offset is on: the first that ends below it.
@@ -3732,6 +3901,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         tail: false,
                         clone_head: 0.0,
                         clone_tail: 0.0,
+                        trims: [0.0; 2],
+                        trimmed: false,
                     });
                 }
                 if pass.own_style(laid.node).overflow_y() == Overflow::Clip {
@@ -3788,6 +3959,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     tail: false,
                     clone_head: 0.0,
                     clone_tail: 0.0,
+                    trims: [0.0; 2],
+                    trimmed: false,
                 });
                 before.set(0);
                 boxes[index].last = items.len() as u32;
@@ -3876,6 +4049,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         tail: false,
                         clone_head: 0.0,
                         clone_tail: 0.0,
+                        trims: [0.0; 2],
+                        trimmed: false,
                     });
                     let end = boxes.len() as u32;
                     let closed = &mut boxes[index];
@@ -4142,6 +4317,29 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let top = layout_unit(content_top + row.row_top + lift(column));
             (top, top + if column / per_row == last_row.0 { last_row.1 } else { row.height })
         };
+        // What of a box `text-box-trim` takes: over its first line when that starts a column, under its last one when it
+        // ends one it does not fit in whole (`trim_costs`).
+        let trimmed = |laid_box: &ColumnBox| {
+            if laid_box.inline || laid_box.last <= laid_box.first || laid_box.last as usize > items.len() {
+                return [0.0; 2];
+            }
+            let (first, last) = (laid_box.first as usize, laid_box.last as usize - 1);
+            let (item, end) = (&items[first], &items[last]);
+            let mut taken = [0.0; 2];
+            if item.trims[0] != 0.0 && !item.trimmed {
+                let row = &rows[row_at(laid_box.first)];
+                if laid_box.first > row.first && (flow_in(row, placement[first].0) - (item.top - item.clone_head)).abs() < 1e-6 {
+                    taken[0] = item.trims[0];
+                }
+            }
+            if end.trims[1] != 0.0 && (laid_box.y + laid_box.height - content_top - end.bottom()).abs() < 1e-6 {
+                let row = &rows[row_at(last as u32)];
+                if end.bottom() + end.clone_tail + end.trims[1] - flow_in(row, placement[last].1) > row.height + 1e-6 {
+                    taken[1] = end.trims[1];
+                }
+            }
+            taken
+        };
         // Each box's new border box, from the container's border-box origin, and its runs of fragments: (row, first
         // column, last column, last piece) in `spans[runs[box].0..runs[box].1]`.
         let mut rects: Vec<Rect> = Vec::new();
@@ -4244,6 +4442,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // `box-decoration-break-clone-001`: a child 140 high in a box of 15 at both ends, 70 in each column).
             let (above, below) = self.clone_around(laid_box, items);
             let (own_head, own_tail) = self.own_clone(laid_box, items);
+            let [over, under] = trimmed(laid_box);
             let own_end = (row_first == row_last).then(|| {
                 let row = &rows[row_first];
                 let (start, end) = (placement[first as usize].0, placement[last as usize - 1].1);
@@ -4264,7 +4463,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let (mut left, mut piece) = (laid.height, first as usize);
                 for column in start..=end {
                     let top = if column == start {
-                        y_in(row, start, laid_box.y)
+                        y_in(row, start, laid_box.y) + over
                     } else if above > 0.0 {
                         row_top + above
                     } else {
@@ -4353,9 +4552,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let row = &rows[index as usize];
                 rects.push(Rect {
                     x: layout_unit(laid_box.x + shift(column)),
-                    y: y_in(row, column, laid_box.y),
+                    y: y_in(row, column, laid_box.y) + over,
                     width: laid.width,
-                    height: laid.height,
+                    height: laid.height - over - under,
                 });
                 continue;
             }
@@ -4368,12 +4567,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let (row_top, row_bottom) = row_box(row, start);
                 let (a, b) = (shift(start), shift(end));
                 (left, right) = (left.min(a.min(b)), right.max(a.max(b)));
-                let first_top = if at == 0 { y_in(row, start, laid_box.y) } else { row_top };
+                let first_top = if at == 0 { y_in(row, start, laid_box.y) + over } else { row_top };
                 // A part that a row's end cuts (column-wrap) ends there.
                 let last_bottom = if piece == NONE {
                     row_bottom
                 } else if Some(index) == last_span {
-                    own_end.map_or_else(|| y_in(row, end, laid_box.y + laid_box.height), |(_, bottom)| bottom)
+                    own_end.map_or_else(|| y_in(row, end, laid_box.y + laid_box.height) - under, |(_, bottom)| bottom)
                 } else {
                     piece_end(row, end, piece)
                 };
@@ -4436,6 +4635,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let current = boxes[index].record;
             let own = &spans[runs[index].0 as usize..runs[index].1 as usize];
             let several = own.len() > 1 || own.first().is_some_and(|&(_, start, end, _)| end > start);
+            let [over, under] = trimmed(&boxes[index]);
+            // (Its lines are not where its new top would have them.)
+            let moved = several || over != 0.0 && !own.is_empty();
             if parent == NONE {
                 // A child of the container: its placed copy (moved by its relative offset: `relative_shift`).
                 let (dx, dy) = if boxes[index].spanner { (0.0, 0.0) } else { boxes[index].span_shift };
@@ -4445,7 +4647,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if boxes[index].lines != NONE {
                 // A block split between its lines (in one row: a spanner is never among its lines): its lines are
                 // broken again in its first fragment and moved.
-                if several {
+                if moved {
                     let (row, first, _, _) = own[0];
                     let row = &rows[row as usize];
                     let top_of = |column: u32| top_in(row, column);
@@ -4501,7 +4703,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 let record = &mut self.ws.records[current as usize];
                 record.children = start as u32;
-                if boxes[index].holds_runs && several {
+                if boxes[index].holds_runs && moved {
                     // Its runs' lines are broken again in its first column, as wide as its content box (`ColumnRun`).
                     let laid = self.ws.records[current as usize];
                     let border = self.own_style(laid.node).border;
@@ -4552,9 +4754,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // (Within the border and padding of the `clone` boxes around it.)
                     let (row_top, row_bottom) =
                         if above > 0.0 || below > 0.0 { (row_top + above, row_bottom - below) } else { (row_top, row_bottom) };
-                    let top = if at == 0 { y_in(row, first, laid_box.y) } else { row_top };
+                    let top = if at == 0 { y_in(row, first, laid_box.y) + over } else { row_top };
                     let bottom = if at + 1 == own.len() {
-                        y_in(row, last, laid_box.y + laid_box.height)
+                        y_in(row, last, laid_box.y + laid_box.height) - under
                     } else if piece == NONE {
                         row_bottom
                     } else {
@@ -4581,7 +4783,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
         }
         let row_of = |item: u32| rows[row_at(item)];
-        self.place_runs(boxes, pieces, &rects, (&spans, &runs), placement, (&shift, &row_of, &top_in, &y_in), content_top)
+        self.place_runs((boxes, &|laid_box| trimmed(laid_box)[0] != 0.0), pieces, &rects, (&spans, &runs), placement, (&shift, &row_of, &top_in, &y_in), content_top)
     }
 
     /// Where the runs between blocks went (`runs`, from `Pass::push_run`), for the painter: a [`ColumnRun`] for each
@@ -4589,11 +4791,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// (in `Workspace::column_runs`, by the layout identity it was given; boxes split in one column are drawn as they
     /// were laid out). Each run's coordinates start where the single column put them, moved to its first line's
     /// column, from its block's content box's top; then each line moves by its column's shift and top less the first
-    /// line's. Each line once.
+    /// line's. Each line once. (So does a run of a box the columns trimmed over its first line, `trimmed`.)
     #[allow(clippy::too_many_arguments)]
     fn place_runs(
         &mut self,
-        boxes: &[ColumnBox],
+        (boxes, trimmed): (&[ColumnBox], &dyn Fn(&ColumnBox) -> bool),
         runs: &mut [RunPiece],
         rects: &[Rect],
         (spans, spans_of): (&[(u32, u32, u32, u32)], &[(u32, u32)]),
@@ -4612,7 +4814,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let parent = run.parent as usize;
                 let fragments = &spans[spans_of[parent].0 as usize..spans_of[parent].1 as usize];
                 let several = fragments.len() > 1 || fragments.first().is_some_and(|&(_, start, end, _)| end > start);
-                if !boxes[parent].split || !several {
+                if !boxes[parent].split || fragments.is_empty() || !several && !trimmed(&boxes[parent]) {
                     continue;
                 }
                 let laid = self.ws.records[boxes[parent].record as usize];
@@ -5114,6 +5316,8 @@ mod tests {
             tail: false,
             clone_head: 0.0,
             clone_tail: 0.0,
+            trims: [0.0; 2],
+            trimmed: false,
         }
     }
 

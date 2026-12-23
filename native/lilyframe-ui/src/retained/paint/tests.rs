@@ -13028,20 +13028,32 @@ enum Clamped<'a> {
 
 /// A clamp of two lines of 18 around `content`, its lines trimmed as `trims` says.
 fn clamp_of_two(trims: u8, content: &[Clamped]) -> (UiDocument, Vec<NodeId>) {
+    held(content, |index, block| {
+        if index == 0 {
+            block.layout.display = Display::FlowRoot;
+            block.layout.line_clamp = 2;
+            block.layout.text_box = trims;
+        }
+    })
+}
+
+/// A block of 200 around `content`, in lines of 18, each of its blocks given (with the index of its node, 0 for itself) to
+/// `set`.
+fn held(content: &[Clamped], set: impl Fn(usize, &mut Style)) -> (UiDocument, Vec<NodeId>) {
     use crate::retained::Strut;
     let (mut document, font) = document();
     let mut text = String::new();
-    let block = || {
+    let block = |index: usize| {
         let mut block = static_block(200.0, 0.0);
+        if index > 0 {
+            block.layout.width = Length::Auto;
+        }
         block.layout.height = Length::Auto;
         block.strut = Some(Strut { font, style: SET });
+        set(index, &mut block);
         block
     };
-    let mut clamping = block();
-    clamping.layout.display = Display::FlowRoot;
-    clamping.layout.line_clamp = 2;
-    clamping.layout.text_box = trims;
-    let mut ops = vec![insert(None, clamping)];
+    let mut ops = vec![insert(None, block(0))];
     let mut queue = std::collections::VecDeque::from([(0, content)]);
     while let Some((parent, content)) = queue.pop_front() {
         for (index, of) in content.iter().enumerate() {
@@ -13056,10 +13068,10 @@ fn clamp_of_two(trims: u8, content: &[Clamped]) -> (UiDocument, Vec<NodeId>) {
                 }
                 Clamped::Block(inner) => {
                     queue.push_back((ops.len(), inner));
-                    ops.push(insert(Some(parent), block()));
+                    ops.push(insert(Some(parent), block(ops.len())));
                 }
                 Clamped::Float => {
-                    let mut float = block();
+                    let mut float = block(ops.len());
                     float.layout.float = flex::Float::Left;
                     (float.layout.width, float.layout.height) = (Length::Points(5.0), Length::Points(5.0));
                     ops.push(insert(Some(parent), float));
@@ -13069,13 +13081,78 @@ fn clamp_of_two(trims: u8, content: &[Clamped]) -> (UiDocument, Vec<NodeId>) {
                     around.strut = Some(Strut { font, style: SET });
                     ops.push(insert(Some(parent), around));
                     queue.push_back((ops.len(), inner));
-                    ops.push(insert(Some(ops.len() - 1), block()));
+                    ops.push(insert(Some(ops.len() - 1), block(ops.len())));
                 }
             }
         }
     }
     let ids = apply(&mut document, &ops, &text);
     (document, ids)
+}
+
+/// `text-box-trim` in columns (CSS Inline 3 §5.1; Chromium 152, probed; WPT css-inline `text-box-trim-multicol-001` to
+/// `-014`): a container's trims the first line of each column, and the last one of a column when it does not fit whole; a
+/// box's, at its own ends only, unless it clones its edges in each fragment. Lines of 18, their text from 1 to 17, in columns
+/// of 60, 70 apart.
+#[test]
+fn a_container_s_trims_are_each_column_s() {
+    use crate::flex::multicol_flags::{DECORATION_CLONE, FILL_AUTO};
+    use crate::flex::text_box::{BOTH, END, START};
+    use crate::flex::Multicol;
+    use Clamped::*;
+    const SIX: &[Clamped] = &[Line, Line, Line, Line, Line, Line];
+    let trimmed = [vec![0.0, 18.0, 36.0], vec![0.0, 18.0, 36.0]];
+    // (The container's trims, the block's, which clones its edges or not; the columns' height, theirs balanced without one;
+    // what they hold: the top of the text of each line of each column.)
+    for (trims, (own, clones), height, content, columns) in [
+        (0, (0, false), Some(53.0), SIX, vec![vec![1.0, 19.0], vec![1.0, 19.0], vec![1.0, 19.0]]),
+        (BOTH, (0, false), Some(52.0), SIX, trimmed.to_vec()),
+        (BOTH, (0, false), Some(51.0), SIX, vec![vec![0.0, 18.0], vec![0.0, 18.0], vec![0.0, 18.0]]),
+        (START, (0, false), Some(53.0), SIX, trimmed.to_vec()),
+        (END, (0, false), Some(53.0), SIX, vec![vec![1.0, 19.0, 37.0], vec![1.0, 19.0, 37.0]]),
+        (BOTH, (0, false), None, SIX, vec![vec![0.0, 18.0], vec![0.0, 18.0], vec![0.0, 18.0]]),
+        (BOTH, (0, false), None, &[Line, Line, Line, Line, Line, Line, Line], vec![vec![0.0, 18.0, 36.0], vec![0.0, 18.0, 36.0], vec![0.0]]),
+        (BOTH, (0, false), Some(52.0), &[Block(SIX)], trimmed.to_vec()),
+        (BOTH, (0, false), Some(52.0), &[Block(&[Line]), Block(&[Line]), Block(&[Line]), Block(&[Line]), Block(&[Line]), Block(&[Line])], trimmed.to_vec()),
+        (BOTH, (0, false), Some(52.0), &[Block(&[Line, Line]), Line, Line, Block(&[Line]), Line], trimmed.to_vec()),
+        (0, (BOTH, false), Some(52.5), &[Block(SIX)], vec![vec![0.0, 18.0], vec![1.0, 19.0], vec![1.0, 19.0]]),
+        (0, (BOTH, true), Some(52.0), &[Block(SIX)], trimmed.to_vec()),
+        (BOTH, (START, false), Some(52.0), &[Block(SIX)], vec![vec![0.0, 18.0, 36.0], vec![1.0, 19.0], vec![1.0]]),
+        (BOTH, (END, false), Some(53.0), &[Block(SIX)], vec![vec![0.0, 18.0, 36.0], vec![0.0, 18.0, 36.0]]),
+    ] {
+        let (document, ids) = held(content, |index, block| match index {
+            0 => {
+                block.layout.text_box = trims;
+                block.layout.height = height.map_or(Length::Auto, Length::Points);
+                block.layout.column_gap = Length::Points(10.0);
+                (block.layout.orphans, block.layout.widows) = (1, 1);
+                block.multicol = Some(Multicol { count: 3, flags: if height.is_some() { FILL_AUTO } else { 0 }, ..Multicol::default() });
+            }
+            _ => {
+                block.layout.text_box = own;
+                (block.layout.orphans, block.layout.widows) = (1, 1);
+                block.multicol = clones.then(|| Multicol { flags: DECORATION_CLONE, ..Multicol::default() });
+            }
+        });
+        let rects = rects_of(&document, &ids);
+        // (Where they are drawn: a text's box is not in the columns its block is broken in.)
+        let texts = ids.iter().zip(&rects).filter(|(_, rect)| rect.2 > 0.0 && rect.3 == 16.0);
+        let first = texts.clone().next().unwrap();
+        let over = drawn_lines(&document, *first.0)[0].1 - first.1.1;
+        let mut texts: Vec<_> = texts.flat_map(|(&id, _)| drawn_lines(&document, id)).map(|(x, y)| (x, y - over)).collect();
+        let expected: Vec<_> = columns.iter().enumerate().flat_map(|(column, tops)| tops.iter().map(move |&top| (70.0 * column as f64, top))).collect();
+        texts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(texts, expected, "{trims} {own} {clones} {height:?}");
+        // The blocks are as high as what is left of their lines.
+        let blocks: Vec<_> = rects[1..].iter().filter(|rect| rect.3 != 16.0).copied().collect();
+        if content.len() == 6 && blocks.len() == 6 {
+            assert_eq!(blocks[..4], [(0.0, 0.0, 60.0, 17.0), (0.0, 17.0, 60.0, 18.0), (0.0, 35.0, 60.0, 17.0), (70.0, 0.0, 60.0, 17.0)]);
+        }
+        if height.is_none() {
+            // (A third of the lines trimmed as they are in one column, to the next 64th; or three of them.)
+            assert_eq!(rects[0].3, if content.len() == 6 { 35.34375 } else { 52.0 });
+        }
+    }
 }
 
 /// The last line of a clamp has an ellipsis when more follows it in the clamp, in whichever block it is: an empty block too,

@@ -1429,6 +1429,7 @@ impl Workspace {
             under_room: (NONE, 0.0),
             annotated: source.annotated(),
             line_trims: [NONE; 2],
+            trims_columns: false,
             clamp_end: inline_run::ClampEnd::default(),
             ends_trimmed: NONE,
             clamp_run: 0,
@@ -1816,6 +1817,8 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The same of the blocks in the inline boxes of the run being laid out: the one on its first line and the one on its
     /// last ([`NONE`]: it is not trimmed, or not a block's).
     line_trims: [u32; 2],
+    /// The columns being shared out trim their lines (`Pass::trim_costs`).
+    trims_columns: bool,
     /// What the line that ends the line clamp being laid out (`clamp`) depends on.
     clamp_end: inline_run::ClampEnd,
     /// The box whose run being laid out has its last line trimmed.
@@ -7798,10 +7801,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // its columns (`multicol.rs`, document ABI 44).
         let columns = self.columns_of(node, &style, inner_width, (child_base, child_count));
         // Its content is one run of lines, which its columns share out (`multicol::share_own_lines`): the lines the
-        // run got, and whether the columns may break between them.
+        // run got, what may be trimmed of each, and whether the columns may break between them.
         let own_run = columns.is_some_and(|(_, run)| run);
         let columns = columns.map(|(columns, _)| columns);
-        let mut own_lines: Option<(Vec<[f64; 2]>, bool)> = None;
+        let mut own_lines: Option<(Vec<[f64; 2]>, Vec<[f64; 2]>, bool)> = None;
         let mut own_moved: Option<multicol::OwnLines> = None;
         let mut own_runs: Option<multicol::OwnRuns> = None;
         self.columns_depth += u32::from(columns.is_some());
@@ -7842,14 +7845,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let runs_at_entry = self.ws.pending_runs.len();
         self.floats = space;
         // The lines trimmed (CSS Inline 3 §5.1): by this box's own `text-box-trim`, or by a container's with no border nor
-        // padding of this box between them. Not in columns, which would each have theirs.
+        // padding of this box between them. (In columns, each has its own besides: `trim_costs`.)
         let (trim_first, trim_last) = {
             let given = if self.trims.0 == node { std::mem::replace(&mut self.trims, (NONE, 0)).1 } else { 0 };
             let bare_start = padding.top == 0.0 && style.border.top == 0.0;
             let bare_end = padding.bottom == 0.0 && style.border.bottom == 0.0;
-            let trims = |bit: u8, bare: bool| {
-                columns.is_none() && (style.text_box & bit != 0 || (bare && given & bit != 0))
-            };
+            let trims = |bit: u8, bare: bool| style.text_box & bit != 0 || (bare && given & bit != 0);
             (trims(text_box::START, bare_start), trims(text_box::END, bare_end))
         };
         // The children its first and last lines are in: the first and last ones in its flow, lines or none in them.
@@ -8213,7 +8214,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     kept.extend(self.ws.run_lines.iter().map(|&[top, height, _]| [run_top + top - content_top, height]));
                     let breaks =
                         self.run_breaks_between_lines(&self.ws.results[result_base + index..result_base + end]);
-                    own_lines = Some((kept, breaks));
+                    let trims = if trim_first || trim_last || style.text_box & text_box::BOTH != 0 { self.run_trims(node) } else { Vec::new() };
+                    own_lines = Some((kept, trims, breaks));
                 }
                 // The run's lines count against a line clamp: the last one it lets in ends this box there.
                 if self.clamp.is_some_and(|left| left > 0) && lines.count > 0 {
@@ -8764,14 +8766,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let content_top = style.border.top + padding.top;
             let maximum = dimension(style.max_height, cb_height, extra_height, &style)
                 .map(|maximum| (maximum - extra_height - gutter_height).max(0.0));
+            // (What `text-box-trim` its first and its last line have.)
+            let ends = if first_in_flow.is_some() { text_box::START } else { 0 } | if last_in_flow.is_some() { text_box::END } else { 0 };
             let (columns_height, filled, entry) = if own_run {
-                let (lines, breaks) = own_lines.take().unwrap_or_default();
+                let (lines, trims, breaks) = own_lines.take().unwrap_or_default();
                 let (height, filled, own) = self.share_own_lines(
                     node,
                     &style,
                     multicol,
                     columns,
-                    &lines,
+                    (&lines, &trims, [style.text_box, ends]),
                     breaks,
                     inner_height,
                     maximum,
@@ -8794,6 +8798,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     (content_top, content_left, available_width),
                     inner_height,
                     maximum,
+                    ends,
                 )?;
                 // Its baselines are its columns' (`Pass::column_baselines`).
                 if first.is_some() || last.is_some() {
