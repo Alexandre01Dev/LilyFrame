@@ -125,3 +125,14 @@ fn an_image_with_a_file_or_a_lazy_one_stays_an_image() {
     assert_eq!(image(&p, "i").1, Some((120.0, 80.0)));
     assert!(image(&p, "i").4.is_empty());
 }
+
+#[test]
+fn an_image_with_no_src_and_no_text_stays_a_replaced_box() {
+    // Edge 159: nothing was asked for, so nothing failed; its sizes count, 0 for the one it has not.
+    for body in [r#"<img id="i" style="height: 200px">"#, r#"<img id="i" alt="" style="height: 200px">"#] {
+        let p = page(body, true);
+        let (display, natural, _, height, kids) = image(&p, "i");
+        assert_eq!((display, kids.as_str()), (UiDisplay::InlineBlock, ""), "{body}");
+        assert_eq!((natural, height), (Some((0.0, 0.0)), UiLength::Points(200.0)), "{body}");
+    }
+}

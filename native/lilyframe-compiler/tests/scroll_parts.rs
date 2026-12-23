@@ -101,3 +101,23 @@ fn a_change_makes_the_boxes_beside_an_element_again() {
     changed(&mut page, DomChanges { parents: [s].into_iter().collect(), ..Default::default() });
     assert_eq!(markers(&page), ["a", "b", "c"]);
 }
+
+/// The root element's group and the body's (Chromium 152, probed, the markers' places read from its pixels): the root
+/// always has one, the body when its own overflow scrolls; the markers are in the root's when the viewport takes the
+/// body's overflow, in the body's otherwise.
+#[test]
+fn a_body_whose_overflow_the_viewport_takes_keeps_its_group_without_markers() {
+    let markers_in = |css: &str| {
+        let css = format!("html, body {{ scroll-marker-group: before }} p::scroll-marker {{ content: attr(id) }} {css}");
+        let p = page(&css, "<p id=\"a\"></p>");
+        let root = p.tree.nodes.iter().position(|n| n.parent.is_none()).unwrap();
+        let groups = p.tree.descendants_and_self(root).into_iter().filter(|&n| p.tree[n].name.as_deref() == Some("::scroll-marker-group"));
+        groups.map(|n| p.tree[n].children.len()).collect::<Vec<_>>()
+    };
+    assert_eq!(markers_in("body { overflow: hidden }"), [1, 0]);
+    assert_eq!(markers_in("body { overflow: hidden; contain: paint }"), [0, 1]);
+    for root in ["overflow: hidden", "overflow: clip", "contain: paint"] {
+        assert_eq!(markers_in(&format!("html {{ {root} }} body {{ overflow: hidden }}")), [0, 1], "{root}");
+        assert_eq!(markers_in(&format!("html {{ {root} }}")), [1], "{root}");
+    }
+}

@@ -2463,10 +2463,13 @@ macro_rules! paste_lfdom {
     (child_count) => { dom::lfdom_child_count };
     (template_content) => { dom::lfdom_template_content };
     (quirks) => { dom::lfdom_quirks };
+    (inert) => { dom::lfdom_inert };
+    (inert_of) => { dom::lfdom_inert_of };
+    (brings) => { dom::lfdom_brings };
     (name_key) => { dom::lfdom_name_key };
 }
 
-link!(parent, first, last, prev, next, owner, kind, ns, root, index, child_count, template_content, quirks, name_key);
+link!(parent, first, last, prev, next, owner, kind, ns, root, index, child_count, template_content, quirks, inert, inert_of, brings, name_key);
 
 /// The functions a page's scripts call the most, from a node's number (or nothing) to a number: V8's optimised code calls
 /// each straight, with its arguments in registers, and one called otherwise (`$slow`) takes the DOM it was made with
@@ -2704,9 +2707,9 @@ fn clone(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     rv.set_uint32(copy);
 }
 
-fn adopt(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+fn adopt(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let (id, doc) = (u(scope, &args, 0), u(scope, &args, 1));
-    unsafe { dom::lfdom_adopt(dom_of(scope), id, doc) };
+    rv.set_uint32(unsafe { dom::lfdom_adopt(dom_of(scope), id, doc) });
 }
 
 fn parse_fragment(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
@@ -3084,7 +3087,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "setHtmlDocument" => set_html_document, "setShadow" => set_shadow, "adoptSheets" => adopt_sheets, "resend" => resend,
         "sheetText" => sheet_text, "parent" => parent, "first" => first,
         "last" => last, "prev" => prev, "next" => next, "owner" => owner, "kind" => kind, "ns" => ns, "root" => root,
-        "index" => index, "childCount" => child_count, "templateContent" => template_content, "quirks" => quirks,
+        "index" => index, "childCount" => child_count, "templateContent" => template_content, "quirks" => quirks, "inert" => inert, "inertOf" => inert_of, "brings" => brings,
         "nameKey" => name_key,
         "main" => main_fn, "contains" => contains, "compare" => compare, "childAt" => child_at, "string" => string,
         "setData" => set_data, "setTextContent" => set_text_content, "attrCount" => attr_count, "attrAt" => attr_at,

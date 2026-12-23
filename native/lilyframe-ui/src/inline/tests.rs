@@ -1197,11 +1197,13 @@ fn kerned() -> &'static Font {
         let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0)];
         glyphs.extend(('A'..='Z').map(|letter| (letter as u32, 8.0)));
         glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
+        glyphs.push(('т' as u32, 8.0));
         let metrics = font().metrics();
         let pairs = [
             (' ' as u32, 'A' as u32, -0.5),
             ('P' as u32, 'A' as u32, -1.5),
             ('a' as u32, ' ' as u32, -0.25),
+            ('т' as u32, 'A' as u32, -1.0),
         ];
         Font::kerned(metrics, &glyphs, &pairs).unwrap()
     })
@@ -1298,6 +1300,32 @@ fn a_run_kerns_across_its_spaces() {
         ]
     );
     assert_eq!(lines.widest, 8.0 - 0.25 + 4.0 - 0.5 + 8.0);
+}
+
+/// Nothing kerns from a letter of one script to one of another, and white space is of the script of the letter before it,
+/// in its own text or an earlier one (Chromium 152: `Привет W` has none of the pair of a space and a `W` in Times).
+#[test]
+fn nothing_kerns_from_one_script_to_another() {
+    let space = -0.25 - 0.5;
+    for (texts, width) in [
+        (&["a A"][..], 20.0 + space),
+        (&["т A"], 20.0),
+        (&["т", " A"], 20.0),
+        (&["т ", "A"], 20.0),
+        (&["a т A"], 32.0 - 0.25),
+        (&["т a A"], 32.0 + space),
+        (&["тA"], 16.0),
+        (&["т", "A"], 16.0),
+        (&["т", "PA"], 24.0 - 1.5),
+    ] {
+        let mut tree = Tree::new();
+        for text in texts {
+            let span = tree.add(0, Node::Inline);
+            tree.add(span, Node::Kerned(text));
+        }
+        let (lines, _) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        assert_eq!(lines.widest, width, "{texts:?}");
+    }
 }
 
 /// `text-indent` moves the first line's start in, its room with it, the others at the start (CSS Text 3 §8.1, as Edge

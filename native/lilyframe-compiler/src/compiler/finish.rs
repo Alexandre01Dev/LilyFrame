@@ -1,7 +1,7 @@
 //! The style the core lays out, once every declaration is in (the C# `Finish` and `LogicalAlignment`).
 
 use super::Compilation;
-use crate::computed::{ALIGN_ITEMS_SIDE, ALIGN_SELF_SIDE, JUSTIFY_ITEMS_SIDE, JUSTIFY_SELF_SIDE, Computed, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
+use crate::computed::{ALIGN_ANCHOR_CENTER, ALIGN_ITEMS_SIDE, ALIGN_SELF_SIDE, JUSTIFY_ANCHOR_CENTER, JUSTIFY_ITEMS_SIDE, JUSTIFY_SELF_SIDE, Computed, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
 use crate::ui::*;
 use std::collections::HashSet;
 
@@ -323,6 +323,14 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             }
         }
     };
+    let left_to_right_over = match c.unicode_bidi {
+        UiTextFlags::UnicodeBidiBidiOverride | UiTextFlags::UnicodeBidiIsolateOverride => c.direction == "ltr",
+        UiTextFlags::None => parent.left_to_right_over && matches!(display, "inline" | "contents"),
+        _ => false,
+    };
+    if c.left_to_right_over != left_to_right_over {
+        c.left_to_right_over = left_to_right_over;
+    }
     if c.ruby_inside != ruby_inside {
         c.ruby_inside = ruby_inside;
     }
@@ -337,10 +345,17 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // `<center>` and the align attribute (`text-align: -webkit-center`) place the blocks too, not their lines alone: a
     // child without margins on the line goes as if they were auto (Blink's ComputeMarginsForInlineDirection). One with
     // margins of its own keeps them (Blink centres its margin box; a cell no wider than it, Hacker News' vote arrows,
-    // shows the same). A table takes none of it into its cells (StyleAdjuster).
+    // shows the same). A table takes none of it into its cells (StyleAdjuster). A child justified otherwise than `normal`,
+    // by its `justify-self` or its parent's `justify-items`, goes where that puts it (Chromium 152, probed: `stretch`,
+    // `start`, `left` or `center` win over `-webkit-right`; WPT css-align `blocks/justify-self-text-align`).
+    let justify = match UiJustify(s.justify_self.0 & 0xff) {
+        UiJustify::Auto => UiJustify(parent.style.justify_items.0 & 0xff),
+        own => own,
+    };
     if !blockify
         && matches!(s.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Flex | UiDisplay::Grid | UiDisplay::Table)
         && [s.margin.left, s.margin.right].iter().all(|m| *m == UiLength::Zero || *m == UiLength::Points(0.0))
+        && matches!(justify, UiJustify::Auto | UiJustify::Normal)
     {
         match parent.text_align.as_str() {
             "-webkit-center" => (s.margin.left, s.margin.right) = (UiLength::Auto, UiLength::Auto),
@@ -552,8 +567,15 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     if s.contain.has(UiContain::Size) && !atomic && (!size_containable(&s) || c.ruby == super::ruby::TEXT) {
         s.contain.0 &= !UiContain::Size.0;
     }
+    // Nor a preferred ratio to a table's inner boxes (CSS Sizing 4 §5.1; Edge 159, WPT css-sizing
+    // `aspect-ratio/table-element-001`), whose computed value stays.
+    let ratio = s.aspect_ratio;
+    if (UiDisplay::TableRowGroup.0..=UiDisplay::TableCell.0).contains(&s.display.0) || matches!(s.display, UiDisplay::TableColumn | UiDisplay::TableColumnGroup) {
+        s.aspect_ratio = 0.0;
+    }
     let declared = c.style.inset;
     c.style = s.into();
+    c.style.aspect_ratio = ratio;
     // (A static box's insets move nothing, and are its computed values all the same: `inherit` copies them.)
     if s.position == UiPosition::Static && declared != s.inset {
         c.style.inset = declared;
@@ -580,15 +602,20 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
 /// horizontal-tb containing block: the area of its containing block the anchor's edges cut out is where its insets
 /// start from, an `auto` one 0, each edge on the anchor a rule (`anchor::AnchorRule`), and its `normal` self-alignment
 /// goes toward the anchor: `end` in the tracks before it, `start` in those after it, `center` in its own; across all
-/// three it is centered on the anchor (`anchor-center`: between two rules at its center when its size is definite).
+/// three it is centered on the anchor (between two rules at its center when its size is definite).
 /// As Chromium 158 (WPT css-anchor-position `position-area-align-justify`: in a 300 square, an anchor at 100 to 200
 /// on both axes and insets 10 15 20 25, a box 10 square at `top span-left` is at 175, 70). An axis whose insets read an
 /// anchor already keeps them. Returns the element's spec, its area made rules.
 pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc<crate::anchor::AnchorSpec>> {
     let mut spec = c.anchor.clone()?;
-    let Some(value) = spec.area.clone() else { return Some(spec) };
-    let rtl = c.direction == "rtl";
     let applies = matches!(c.position.as_str(), "absolute" | "fixed") && spec.target.is_some() && c.writing_mode == "horizontal-tb";
+    let Some(value) = spec.area.clone() else {
+        if applies && c.self_sides & (ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER) != 0 {
+            anchor_center(c, std::rc::Rc::make_mut(&mut spec));
+        }
+        return Some(spec);
+    };
+    let rtl = c.direction == "rtl";
     let tracks = crate::anchor::area(&value, rtl).filter(|_| applies);
     let own = std::rc::Rc::make_mut(&mut spec);
     own.area = None;
@@ -646,7 +673,25 @@ pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc
             };
         }
     }
+    if c.self_sides & (ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER) != 0 {
+        anchor_center(c, own);
+    }
     Some(spec)
+}
+
+/// `anchor-center` (CSS Anchor Positioning 1 §4.1) on an absolutely positioned box with a default anchor, in a
+/// horizontal-tb containing block: in each axis it aligns, a rule for the layout to center it on the anchor's center
+/// (6 in x, 7 in y: `flex::Pass::anchor_centered`), whatever its size and insets (its self-alignment is `center`
+/// already); not where `position-area` centers it across all three tracks already. Without a default anchor it stays
+/// `center` (Chromium 152).
+fn anchor_center(c: &Computed, own: &mut crate::anchor::AnchorSpec) {
+    for (axis, bit) in [(0u8, JUSTIFY_ANCHOR_CENTER), (1, ALIGN_ANCHOR_CENTER)] {
+        let centered = |property: u8| own.rules.iter().any(|rule| rule.property == property && rule.along == 0.5);
+        if c.self_sides & bit == 0 || centered(axis) && centered(axis + 2) || own.rules.iter().any(|rule| rule.property == axis + 6) {
+            continue;
+        }
+        own.rules.push(crate::anchor::AnchorRule { property: axis + 6, name: None, along: 0.5, offset: 0.0 });
+    }
 }
 
 pub(super) fn layered_insets(s: &mut UiStyle, anchor: Option<&crate::anchor::AnchorSpec>) {

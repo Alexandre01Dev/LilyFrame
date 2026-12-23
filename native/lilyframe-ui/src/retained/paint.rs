@@ -1260,25 +1260,31 @@ impl UiDocument {
         let last_run = fragments.len().saturating_sub(1);
         // `box-decoration-break: clone`: every fragment has all its edges and corners (CSS Fragmentation 3 §5.4).
         let clone = style.multicol.is_some_and(|multicol| multicol.flags & crate::flex::multicol_flags::DECORATION_CLONE != 0);
+        // In a vertical writing mode the breaks cut its left and right edges: whether its block start is on the right.
+        let across = fragments.first().and_then(|run| run.turned).map(|(frame, _)| frame.mode).filter(|mode| mode.is_vertical()).map(|mode| {
+            !matches!(mode, crate::flex::WritingMode::VerticalLr | crate::flex::WritingMode::SidewaysLr)
+        });
         for (at, run) in fragments.iter().enumerate() {
             out.fragments = out.fragments.saturating_sub(run.count as usize);
             for index in 0..run.count {
                 let [x, y, width, height] = run.fragment(index);
                 let first = clone || at == 0 && index == 0;
                 let last = clone || at == last_run && index + 1 == run.count;
-                self.paint_fragment(node, style, [x, y, width, height], (first, last), border_box, radii, (fills, borders), out);
+                let ends = (first, last, across);
+                self.paint_fragment(node, style, [x, y, width, height], ends, border_box, radii, (fills, borders), out);
             }
         }
     }
 
-    /// One fragment of `paint_fragments`: its border box from the box's, whether it is the box's first and last.
+    /// One fragment of `paint_fragments`: its border box from the box's, whether it is the box's first and last, and
+    /// in a vertical writing mode whether its block start is on the right (`across`: its left and right edges cut).
     #[allow(clippy::too_many_arguments)]
     fn paint_fragment<S: PaintSink>(
         &self,
         node: NodeId,
         style: &Style,
         [x, y, width, height]: [f64; 4],
-        (first, last): (bool, bool),
+        (first, last, across): (bool, bool, Option<bool>),
         border_box: PaintRect,
         radii: Radii,
         (fills, borders): (bool, bool),
@@ -1289,17 +1295,33 @@ impl UiDocument {
             if rect.is_empty() {
                 return;
             }
-            let radii = clamped(radii.keep(first, first, last, last), rect);
+            let border = style.layout.border;
+            let (kept, widths) = match across {
+                None => (
+                    radii.keep(first, first, last, last),
+                    Edges {
+                        top: if first { border.top } else { 0.0 },
+                        bottom: if last { border.bottom } else { 0.0 },
+                        ..border
+                    },
+                ),
+                Some(start_right) => {
+                    let (left, right) = if start_right { (last, first) } else { (first, last) };
+                    (
+                        radii.keep(left, right, right, left),
+                        Edges {
+                            left: if left { border.left } else { 0.0 },
+                            right: if right { border.right } else { 0.0 },
+                            ..border
+                        },
+                    )
+                }
+            };
+            let radii = clamped(kept, rect);
             if fills {
                 out.command(PaintCommand::Fill { node, rect, radii, rgba: style.rgba });
             }
             if borders {
-                let border = style.layout.border;
-                let widths = Edges {
-                    top: if first { border.top } else { 0.0 },
-                    bottom: if last { border.bottom } else { 0.0 },
-                    ..border
-                };
                 out.command(PaintCommand::Border { node, rect, radii, widths, rgba: style.border_rgba });
             }
         }
@@ -1318,7 +1340,12 @@ impl UiDocument {
         out: &mut Counting<'_, S>,
     ) {
         let style = &self.styles[slot as usize];
-        let width = content.width;
+        // In a vertical writing mode the columns follow one another along its lines, down the page (up in
+        // `sideways-lr`), their rules across it, from the block start (on the right in `vertical-rl` and
+        // `sideways-rl`); a row's top and height are in its block direction.
+        let mode = style.layout.writing_mode;
+        let vertical = mode.is_vertical();
+        let width = if vertical { content.height } else { content.width };
         let columns = crate::flex::pass::multicol::columns_for(multicol, &style.layout, width);
         let pitch = columns.width + columns.gap;
         if !(pitch > 0.0 && pitch.is_finite()) {
@@ -1332,22 +1359,29 @@ impl UiDocument {
             .node
             .and_then(|node| node.layout)
             .and_then(|identity| self.engine.column_rows(identity.era, identity.children, identity.child_count));
-        let whole = [[0.0, content.height, f64::from(used)]];
+        let whole = [[0.0, if vertical { content.width } else { content.height }, f64::from(used)]];
         for &[top, height, filled] in rows.unwrap_or(&whole) {
             // Within the list's budget (`Counting::rules`): past it, a container draws its first rules only.
             let rules = ((filled as usize).saturating_sub(1)).min(out.rules);
             out.rules -= rules;
             for gap_index in 1..=rules {
                 let middle = gap_index as f64 * pitch - columns.gap / 2.0;
-                let x = if rtl { content.x + width - middle } else { content.x + middle };
+                let rect = if vertical {
+                    use crate::flex::WritingMode;
+                    let up = rtl != (mode == WritingMode::SidewaysLr);
+                    let y = if up { content.y + width - middle } else { content.y + middle };
+                    let x = match mode {
+                        WritingMode::VerticalLr | WritingMode::SidewaysLr => content.x + top,
+                        _ => content.x + content.width - top - height,
+                    };
+                    PaintRect { x, y: y - multicol.rule_width / 2.0, width: height, height: multicol.rule_width }
+                } else {
+                    let x = if rtl { content.x + width - middle } else { content.x + middle };
+                    PaintRect { x: x - multicol.rule_width / 2.0, y: content.y + top, width: multicol.rule_width, height }
+                };
                 out.command(PaintCommand::ColumnRule {
                     node,
-                    rect: PaintRect {
-                        x: x - multicol.rule_width / 2.0,
-                        y: content.y + top,
-                        width: multicol.rule_width,
-                        height,
-                    },
+                    rect,
                     rgba: multicol.rule_rgba,
                     style: multicol.rule_style,
                 });
@@ -1675,8 +1709,10 @@ impl UiDocument {
                 }
                 None => (shifts, None),
             };
-            // Turned, the run is set in its frame (`Turn`).
+            // Turned, the run is set in its frame (`Turn`); a block the columns broke between its lines from where the
+            // frame of its lines starts along them (a right-to-left one's first column at its end).
             let (left, anchor) = match turn {
+                Some(turn) if moved.is_some() => (turn.start_of(content_box), None),
                 Some(_) => (0.0, None),
                 None => (content_box.x, anchor),
             };
@@ -1991,6 +2027,10 @@ impl inline::Source for PaintSource<'_> {
         inline::Source::embedding(self, container).is_some_and(|(bidi, rtl)| rtl && bidi.overrides())
     }
 
+    fn right_to_left(&self, container: u32) -> bool {
+        self.document.styles.get(container as usize).is_some_and(|style| style.layout.text_direction == crate::flex::Direction::Rtl)
+    }
+
     fn hollow(&self, node: u32) -> bool {
         self.document.styles.get(node as usize).and_then(|style| style.strut).is_some_and(|strut| strut.style.hollow)
     }
@@ -2182,6 +2222,14 @@ impl Turn {
         };
         let m = self.caller;
         [m.sx * a, m.sy * b, m.sx * c, m.sy * d, m.sx * e + m.tx, m.sy * f + m.ty]
+    }
+
+    /// Where `frame`, a part of the content box on the page, starts along the lines, from where the box does.
+    fn start_of(self, frame: PaintRect) -> f64 {
+        match self.mode {
+            crate::flex::WritingMode::SidewaysLr => (self.y + self.height) - (frame.y + frame.height),
+            _ => frame.y - self.y,
+        }
     }
 
     /// An offset on the page (`Shifts::at`) in the run's frame: along the lines, across them.

@@ -303,7 +303,13 @@ impl Compilation {
         }
         let r = c.zoom as f64 / parent.zoom as f64;
         c.rezoom_inherited(r);
-        Some(parent.rezoomed(r))
+        // (Not a shape's: Chromium 152 copies `shape-outside`, `shape-margin` and `clip-path` as they are, probed; WPT
+        // css-viewport `zoom/shape-outside-inset`.)
+        let mut copied = parent.rezoomed(r);
+        copied.shape_outside.clone_from(&parent.shape_outside);
+        copied.shape_margin = parent.shape_margin;
+        copied.clip_path.clone_from(&parent.clip_path);
+        Some(copied)
     }
 
     /// A font shorthand's longhands with its var() substituted from the element's custom properties; invalid at
@@ -1126,8 +1132,8 @@ impl Compilation {
                 let (safe, value) = overflow_position(value);
                 c.safe = if safe { c.safe | SAFE_JUSTIFY } else { c.safe & !SAFE_JUSTIFY };
                 let r = match value {
-                    "flex-start" | "start" | "normal" | "left" | "stretch" => Some(UiJustifyContent::FlexStart),
-                    "flex-end" | "end" | "right" => Some(UiJustifyContent::FlexEnd),
+                    "flex-start" | "flow-start" | "start" | "normal" | "left" | "stretch" => Some(UiJustifyContent::FlexStart),
+                    "flex-end" | "flow-end" | "end" | "right" => Some(UiJustifyContent::FlexEnd),
                     "center" => Some(UiJustifyContent::Center),
                     "space-between" => Some(UiJustifyContent::SpaceBetween),
                     "space-around" => Some(UiJustifyContent::SpaceAround),
@@ -1154,14 +1160,17 @@ impl Compilation {
                     | if stays { crate::computed::UNSAFE_SELF } else { 0 };
                 c.set_logical(LOGICAL_SELF, matches!(value, "start" | "end" | "self-start" | "self-end"));
                 c.set_side(crate::computed::ALIGN_SELF_SIDE, matches!(value, "self-start" | "self-end"));
-                set!(c.style.align_self, align(value, true))
+                c.set_side(crate::computed::ALIGN_ANCHOR_CENTER, value == "anchor-center");
+                // (`anchor-center` is `center` without a default anchor: Chromium 152, WPT css-align
+                // `abspos/align-self-static-position-008`.)
+                set!(c.style.align_self, align(if value == "anchor-center" { "center" } else { value }, true))
             }
             "align-content" => {
                 let (safe, value) = overflow_position(value);
                 c.safe = if safe { c.safe | SAFE_CONTENT } else { c.safe & !SAFE_CONTENT };
                 let r = match value {
-                    "flex-start" | "start" => Some(UiAlignContent::FlexStart),
-                    "flex-end" | "end" => Some(UiAlignContent::FlexEnd),
+                    "flex-start" | "flow-start" | "start" => Some(UiAlignContent::FlexStart),
+                    "flex-end" | "flow-end" | "end" => Some(UiAlignContent::FlexEnd),
                     "center" => Some(UiAlignContent::Center),
                     "stretch" | "normal" => Some(UiAlignContent::Stretch),
                     "space-between" => Some(UiAlignContent::SpaceBetween),
@@ -1203,7 +1212,17 @@ impl Compilation {
             }
             "justify-self" => {
                 c.justify_self_side = side_of(value);
+                let anchor_center = value.ends_with("anchor-center");
                 c.set_side(crate::computed::JUSTIFY_SELF_SIDE, value.ends_with("self-start") || value.ends_with("self-end"));
+                c.set_side(crate::computed::JUSTIFY_ANCHOR_CENTER, anchor_center);
+                // (As `align-self`'s: WPT css-align `abspos/justify-self-static-position-001`.)
+                let centered;
+                let value = if anchor_center {
+                    centered = format!("{}center", &value[..value.len() - "anchor-center".len()]);
+                    centered.as_str()
+                } else {
+                    value
+                };
                 set!(c.style.justify_self, justify(value, true))
             }
             "order" => set!(c.style.order, signed_int(value)),
@@ -2670,6 +2689,7 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             s.align_self = from.align_self;
             c.set_logical(LOGICAL_SELF, source.has(LOGICAL_SELF));
             c.set_side(crate::computed::ALIGN_SELF_SIDE, source.self_sides & crate::computed::ALIGN_SELF_SIDE != 0);
+            c.set_side(crate::computed::ALIGN_ANCHOR_CENTER, source.self_sides & crate::computed::ALIGN_ANCHOR_CENTER != 0);
             let of_self = SAFE_SELF | crate::computed::UNSAFE_SELF;
             c.safe = (c.safe & !of_self) | (source.safe & of_self);
         }
@@ -2687,6 +2707,7 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             s.justify_self = from.justify_self;
             c.justify_self_side = source.justify_self_side;
             c.set_side(crate::computed::JUSTIFY_SELF_SIDE, source.self_sides & crate::computed::JUSTIFY_SELF_SIDE != 0);
+            c.set_side(crate::computed::JUSTIFY_ANCHOR_CENTER, source.self_sides & crate::computed::JUSTIFY_ANCHOR_CENTER != 0);
         }
         "contain-intrinsic-width" => s.contain_intrinsic_width = from.contain_intrinsic_width,
         "contain-intrinsic-height" => s.contain_intrinsic_height = from.contain_intrinsic_height,

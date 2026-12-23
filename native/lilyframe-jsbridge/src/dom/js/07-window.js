@@ -4,6 +4,7 @@
   /* global allowConstruct:writable, createElementFor:writable, constructCustom:writable, customPrototype:writable */
   /* global formAssociatedCustom:writable, attributeChangedReaction:writable, connectedSteps:writable */
   /* global disconnectedSteps:writable, movedSteps:writable, adoptedSteps:writable, cloningHooked:writable */
+  /* global adoptedHooked:writable */
   /* global cloningSteps:writable, followHyperlink:writable, sheetOf:writable, attributeSteps:writable */
 
   const runMicrotasks = G.__lily_microtasks;
@@ -1938,6 +1939,7 @@
   // ---- Custom elements. ----
 
   const definitions = new Map(); // name -> definition
+  let adoptedCallbacks = false; // one of them has an adoptedCallback
   const definitionsByConstructor = new Map();
   const ceStates = new Map(); // element id -> { state, definition }
   const whenDefinedPromises = new Map();
@@ -1974,6 +1976,7 @@
           adoptedCallback: callback('adoptedCallback'), attributeChangedCallback: callback('attributeChangedCallback'),
           connectedMoveCallback: callback('connectedMoveCallback'),
         };
+        if (callbacks.adoptedCallback) adoptedCallbacks = true;
         let observed = [];
         if (callbacks.attributeChangedCallback) {
           const o = constructor.observedAttributes;
@@ -2176,6 +2179,8 @@
       }
     };
     const previousAdopted = adoptedSteps;
+    const previousAdoptedHooked = adoptedHooked;
+    adoptedHooked = () => previousAdoptedHooked() || adoptedCallbacks;
     adoptedSteps = (id, oldDoc, newDoc) => {
       previousAdopted(id, oldDoc, newDoc);
       const s = ceStates.get(id);

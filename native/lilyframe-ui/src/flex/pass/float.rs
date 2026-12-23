@@ -113,6 +113,10 @@ fn opening(
             let Some((first, last)) =
                 shapes.reach(exclusion.shape, top - exclusion.top, top + height - exclusion.top)
             else {
+                // (Above or below the shape, the lines have as much room as beside it: see below.)
+                if !exclusion.right_side {
+                    to = to.max(exclusion.right);
+                }
                 continue;
             };
             // What of it is in the float's margin box (CSS Shapes 1 §3: it gives the lines more room, never less).
