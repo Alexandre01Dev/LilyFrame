@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(sizeof(lf_ui_node) == 48 && _Alignof(lf_ui_node) == 8, "node size/alignment");
@@ -494,6 +495,28 @@ static int check_document(void *module)
     }
     uint8_t unknown[22];
     anchor_rule(unknown, 8);
+    /* A try (an @position-try rule): its flips, default anchor and alignment, one length (left: 3px) and no rule; cut
+     * anywhere it refuses the record; at most LF_UI_MAX_ANCHOR_FALLBACKS of them. */
+    uint8_t tried[28 * (LF_UI_MAX_ANCHOR_FALLBACKS + 1u)];
+    memset(tried, 0, sizeof tried);
+    for (uint32_t index = 0; index <= LF_UI_MAX_ANCHOR_FALLBACKS; index++) {
+        const double left = 3.0;
+        tried[28 * index] = 5;
+        tried[28 * index + 8] = 1;
+        tried[28 * index + 10] = 1;
+        memcpy(tried + 28 * index + 11, &left, sizeof left);
+    }
+    int cut_tries_refused = set_anchors != NULL;
+    for (uint32_t length = 1; cut_tries_refused && length < 28; length++) {
+        /* In a buffer of its length, so that a read past it is one past the allocation. */
+        uint8_t *cut = malloc(length);
+        if (cut == NULL) {
+            goto done;
+        }
+        memcpy(cut, tried, length);
+        cut_tries_refused = set_anchors(document, text_id, cut, length) == LF_UI_MALFORMED_OPERATION;
+        free(cut);
+    }
     lf_ui_node_id stale = text_id;
     stale.generation += 1;
     const uint64_t revision = result.document_revision;
@@ -502,6 +525,9 @@ static int check_document(void *module)
         || set_anchors(document, text_id, ruled, 22u * LF_UI_MAX_ANCHOR_RULES) != LF_UI_OK
         || set_anchors(document, text_id, ruled, (uint32_t)ruled_length) != LF_UI_INVALID_COUNT
         || set_anchors(document, text_id, unknown, sizeof unknown) != LF_UI_MALFORMED_OPERATION
+        || !cut_tries_refused
+        || set_anchors(document, text_id, tried, 28u * LF_UI_MAX_ANCHOR_FALLBACKS) != LF_UI_OK
+        || set_anchors(document, text_id, tried, sizeof tried) != LF_UI_INVALID_COUNT
         || set_anchors(document, text_id, named, LF_UI_MAX_ANCHOR_RECORD + 1u) != LF_UI_INVALID_COUNT
         || set_anchors(document, stale, named, 6) != LF_UI_STALE_ID
         || set_anchors(document, text_id, named, 6) != LF_UI_OK

@@ -1456,8 +1456,9 @@ inline-level box its baseline is read from, whatever its overflow; neither, its 
 `lf_ui_document_set_anchors(document, node, record, length)` (C# `RustUiDocument.SetAnchors`) gives a node its anchor
 record (CSS Anchor Positioning 1): the names it is an anchor by (`anchor-name`, interned by the host as numbers), its
 default anchor (`position-anchor`), its rules (an inset or a size read from an anchor's box: the compiler's
-`AnchorSpec`) and its fallbacks (`position-try-fallbacks` flips). The record format is in `lilyframe_ui.h`; at most 8
-names, 6 rules (one per property) and 16 fallbacks. It is read whole before anything is kept: one cut short, with an
+`AnchorSpec`) and its fallbacks (`position-try-fallbacks`: flips, and `@position-try` rules, each with the lengths,
+alignment, default anchor and rules it gives). The record format is in `lilyframe_ui.h`; at most 8 names, 8 rules (one per
+property), 16 fallbacks of both kinds and 8192 bytes. It is read whole before anything is kept: one cut short, with an
 unknown tag or a value out of range is `LF_UI_MALFORMED_OPERATION`, one past the bounds `LF_UI_INVALID_COUNT`, and the node
 keeps the record it had; a stale identifier is `LF_UI_STALE_ID`. An empty record takes it away; a removed node's record
 goes with it at the commit that removes it. The next batch, even of no operation, lays the document out again.
@@ -1470,6 +1471,8 @@ a size the anchor's border box's, taken as the `width` or `height` property woul
 keeps the style's value (the declaration's fallback). With fallbacks, the box is laid out in its own rules, then in
 each flip of them, until its margin box stays in its inset-modified containing block; with none that fits, in its own.
 Absolute boxes placed earlier in the same containing block are anchors for the later ones (chains in one layout).
+A box whose default anchor is found in a scroll container's padding box, or in the root's, has all the in-flow content as
+its containing block (`Pass::scrollable_block`).
 
 The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
 `stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is
