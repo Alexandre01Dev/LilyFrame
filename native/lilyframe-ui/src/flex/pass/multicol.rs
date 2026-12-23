@@ -3002,13 +3002,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let Some(child) = children.get(next as usize).map(|&child| self.ws.records[child as usize]) else {
             return 0.0;
         };
+        // (None before a child out of the flow; and each of many of them would look for the item before them all.)
+        let item = |laid: &BoxRecord| self.in_flow(laid.node) && !self.placeholder(laid) && !self.not_rendered(laid);
+        if !item(&child) {
+            return 0.0;
+        }
         match (style.direction, style.wrap) {
             (FlexDirection::Column, FlexWrap::NoWrap) => {
                 let before = children[..next as usize]
                     .iter()
                     .rev()
                     .map(|&index| &self.ws.records[index as usize])
-                    .find(|laid| self.in_flow(laid.node) && !self.placeholder(laid) && !self.not_rendered(laid));
+                    .find(|laid| item(laid));
                 let end = match before {
                     Some(laid) => {
                         let content = matches!(style.height, Length::Points(_))
@@ -5382,9 +5387,6 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 }
 
-/// A box's run of fragments in a row of columns (`(row, first column, last column, last piece)`) in parts, one for
-/// each row of `per_row` columns it reaches (`column-wrap`, `Pass::place_pieces`): the last keeps its piece, the
-/// others end at their row's end (`NONE`). One part without wrapping (`per_row` [`u32::MAX`]).
 /// Adds a fragment of a box `width` wide (left and right column offsets, top, bottom) to the union of those before it,
 /// as Blink's union of a box's fragments (`gfx::RectF::Union`, in `getBoundingClientRect`): an empty one adds nothing,
 /// but stands for the union while all before it are empty, so that the union of empty fragments is the last.
@@ -5397,6 +5399,9 @@ fn union_of(union: &mut Option<[f64; 4]>, part: [f64; 4], width: f64) {
     });
 }
 
+/// A box's run of fragments in a row of columns (`(row, first column, last column, last piece)`) in parts, one for
+/// each row of `per_row` columns it reaches (`column-wrap`, `Pass::place_pieces`): the last keeps its piece, the
+/// others end at their row's end (`NONE`). One part without wrapping (`per_row` [`u32::MAX`]).
 fn wrapped(span: (u32, u32, u32, u32), per_row: u32) -> impl Iterator<Item = (u32, u32, u32, u32)> {
     let (row, start, end, piece) = span;
     let (first, last) = (start / per_row, end / per_row);
