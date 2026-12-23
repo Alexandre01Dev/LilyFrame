@@ -508,7 +508,7 @@ impl Compilation {
             let rem = if is_root_element { 16.0 } else { self.root_font_size };
             let lined = if matches!(property, "font-size" | "line-height") { parent } else { &*c };
             let lengths = self.resolve_units_lh(value, reference, rem, c, lined);
-            let math = resolve_math(&lengths);
+            let math = if lengths.contains('%') && is_box_length(property) { resolve_box_math(&lengths) } else { resolve_math(&lengths) };
             // (Only what a math function gave: a negative length written as such is no valid declaration.)
             units = if math != lengths { crate::validity::clamp_resolved_math(property, &math).unwrap_or(math) } else { math };
             &units
@@ -1933,6 +1933,13 @@ fn text(c: &mut Computed, property: &str, value: &str, initial: &[&str]) -> bool
         map.insert(property.to_string(), value.to_string());
     }
     true
+}
+
+/// The properties of a box's lengths, whose percentages are of its container.
+fn is_box_length(property: &str) -> bool {
+    matches!(property, "width" | "height" | "left" | "top" | "right" | "bottom" | "inset" | "flex" | "flex-basis" | "gap" | "row-gap" | "column-gap")
+        || ["min-", "max-"].iter().any(|p| property.strip_prefix(p).is_some_and(|side| matches!(side, "width" | "height")))
+        || ["margin", "padding"].iter().any(|p| property.strip_prefix(p).is_some_and(|side| matches!(side, "" | "-left" | "-top" | "-right" | "-bottom")))
 }
 
 /// A font size's kind, from the value as written; a keyword's size in its family.

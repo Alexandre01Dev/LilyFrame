@@ -271,7 +271,9 @@ fn nested_math_stops_at_blinks_depth_and_drops_the_declaration() {
         // A chain of operations Blink keeps: pixels and percentages that cancel (99 terms read, 100 not), percentages
         // from max() (a comparison of percentages is not simplified), 0px and percentages.
         let cancelling = |k: usize| format!("calc(1px{}{})", " + 1% - 1%".repeat((k - 1) / 2), if k % 2 == 0 { " + 1%" } else { "" });
-        assert_eq!(width_of(&cancelling(99)), UiLength::Points(1.0));
+        // (Its percentages come to nothing, and it is one all the same.)
+        let sum = width_of(&cancelling(99));
+        assert_eq!((sum.value, sum.calc_percent()), (1.0, f32::MIN_POSITIVE));
         assert_eq!(width_of(&cancelling(100)), UiLength::Points(50.0));
         assert_eq!(width_of(&joined("max(1%, 2%)", 99)), UiLength::Percent(198.0));
         assert_eq!(width_of(&joined("max(1%, 2%)", 100)), UiLength::Points(50.0));

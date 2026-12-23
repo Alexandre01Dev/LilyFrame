@@ -440,6 +440,8 @@ pub fn calc_length(value: &str) -> Option<UiLength> {
     if ![px, percent, v.least.map_or(0.0, bound), v.most.map_or(0.0, bound)].iter().all(|n| n.is_finite()) {
         return None;
     }
+    // (A percentage of 0 is one still: the core knows it by a part that is not 0.)
+    let percent = if percent == 0.0 && v.is_of_percentage() { NO_PERCENT } else { percent };
     match (v.least, v.most) {
         (None, None) => Some(UiLength::Calc(px, percent)),
         (None, Some(most)) => Some(UiLength::Min(px + 0.0, percent, bound(most))),
@@ -447,6 +449,9 @@ pub fn calc_length(value: &str) -> Option<UiLength> {
         (Some(least), Some(most)) => (px == 0.0).then(|| UiLength::Clamp(bound(least), percent, bound(most))),
     }
 }
+
+/// The percentage of a `calc()` whose percentages come to 0 (`calc(40px + 0%)`): too small to count.
+pub const NO_PERCENT: f32 = f32::MIN_POSITIVE;
 
 /// `calc-size()` (CSS Values 5 §10.4) with its units in pixels: of a length, that calculation; of a size keyword, the
 /// core's `LF_UI_LENGTH_SIZE` (document ABI 52). None for what it does not hold (a function of `size` but one min() or
@@ -790,6 +795,17 @@ fn closing_parenthesis(b: &[u8], open: usize) -> usize {
 
 /// Evaluates the math functions of `value` that reduce to one pixel or percentage value.
 pub fn resolve_math(value: &str) -> String {
+    reduce_math(value, false)
+}
+
+/// `resolve_math` for a box's size, its limits, an inset, a margin, padding, a gap or a flex basis: a sum whose percentage
+/// comes to none (`calc(40px + 0%)`) is a percentage's all the same, for what is `auto` where that has nothing to be of
+/// (Blink's `PixelsAndPercent::has_explicit_percent`).
+pub fn resolve_box_math(value: &str) -> String {
+    reduce_math(value, true)
+}
+
+fn reduce_math(value: &str, of_box: bool) -> String {
     if !value.contains('(') {
         return value.to_string();
     }
@@ -808,7 +824,12 @@ pub fn resolve_math(value: &str) -> String {
         }
         let expression = &value[at..end + 1];
         let evaluated = MathParser { text: expression, i: 0, depth: 0 }.parse();
-        match evaluated.and_then(|e| e.to_css()) {
+        let evaluated = evaluated.and_then(|e| match e.px {
+            _ if !of_box || !e.is_of_percentage() || e.percent != 0.0 || e.is_bounded() => e.to_css(),
+            0.0 => Some("0%".into()),
+            _ => None,
+        });
+        match evaluated {
             Some(css) => result.push_str(&css),
             None => result.push_str(expression),
         }
@@ -858,6 +879,11 @@ enum MathKind {
 impl MathValue {
     fn is_number(&self) -> bool {
         self.has_number && !self.angle && self.px == 0.0 && self.percent == 0.0
+    }
+
+    /// Made from a percentage, though it may come to 0.
+    fn is_of_percentage(&self) -> bool {
+        self.operation || self.percentage
     }
 
     /// Kept from some pixels by a min(), max() or clamp() of a percentage.
@@ -1571,6 +1597,17 @@ mod tests {
         assert_eq!(resolve_math("calc(10px + 2 * 5px) auto min(50%, 20%)"), "20px auto 20%");
         assert_eq!(resolve_math("clamp(1px, 5px, 3px)"), "3px");
         assert_eq!(resolve_math("calc(1px + 10%)"), "calc(1px + 10%)");
+        // Percentages that come to 0: pixels, but for what a percentage of nothing makes `auto`.
+        for (value, plain, of_box) in [
+            ("calc(40px + 10% - 20% / 2)", "40px", "calc(40px + 10% - 20% / 2)"),
+            ("calc(0px + 0%)", "0px", "0%"),
+            ("calc(1px + 2px)", "3px", "3px"),
+            ("calc(50%)", "50%", "50%"),
+        ] {
+            assert_eq!((resolve_math(value), resolve_box_math(value)), (plain.to_string(), of_box.to_string()), "{value}");
+        }
+        assert_eq!(calc_length("calc(40px + 0%)"), Some(UiLength::Calc(40.0, NO_PERCENT)));
+        assert_eq!(calc_length("calc(40px)"), Some(UiLength::Calc(40.0, 0.0)));
         let f = font_shorthand("italic bold 12px/1.5 \"Helvetica Neue\", Arial").unwrap();
         assert_eq!((f.pre, f.size, f.line_height, f.family), ("italic bold ", "12px", Some("1.5"), "\"Helvetica Neue\", Arial"));
         let mut seen = Vec::new();

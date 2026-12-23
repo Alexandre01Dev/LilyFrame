@@ -900,6 +900,7 @@ fn points_and_percent(points: f64, percent: f64) -> String {
     if points == 0.0 {
         return format!("{}%", css_number(percent));
     }
+    let percent = if percent as f32 == crate::values::NO_PERCENT { 0.0 } else { percent };
     format!("calc({}% {} {})", css_number(percent), if points < 0.0 { '-' } else { '+' }, px(points.abs()))
 }
 
