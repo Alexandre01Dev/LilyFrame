@@ -1,6 +1,6 @@
 // An application in Froglet that shows two pages with no window: the page of every binding, and a page whose own logic is
 // Froglet too. Each picture is written as a BMP file.
-// ../check.sh builds the library's copy and the page's logic, then runs this from its folder.
+// ../check.sh builds the library's copy and the page's logic, then runs this from its folder. (bound.flet is the shorter way.)
 import lilyframe.embed.{View, Picture, PageEvent, version, GRANT_NATIVE_LOGIC};
 import bitmap.saveBitmap;
 
@@ -57,3 +57,5 @@ fun main() {
         print("${e.code}: ${e.message}");
     }
 }
+
+main();

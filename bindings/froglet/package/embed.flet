@@ -1,5 +1,5 @@
 // A LilyFrame page inside a Froglet program: `View`, over the C API of lilyframe_embed.h (lilyframe_embed_raw.flet,
-// written by frog bind). Froglet gives a structure to C as a list of UInt32, one a field of 4 bytes and two for one of 8,
+// kept in step with the header). Froglet gives a structure to C as a list of UInt32, one a field of 4 bytes and two for one of 8,
 // the low half first: every structure of the header is made of such fields, at the offsets it documents.
 import lilyframe_embed_raw.*;
 
@@ -27,7 +27,10 @@ export enum PageEvent {
     Clipboard(String),
     Caret(Bool, Float, Float, Float, Float), // shown, x, y, width, height
     Console(Int, String),                    // 0 log, 1 warning, 2 error
-    Dead(String)
+    Dead(String),
+    Value(String, String),                   // the page changed a value: its name and its JSON
+    Call(String, String, Int),               // the page calls the program: a name, the arguments' JSON, what `answer` takes
+    Diagnostic(Int, String)                  // what a page's build says: 1 warning, 2 error, and JSON with its file and line
 }
 
 /// One picture: `pixels[y * width + x]`, a pixel a UInt32 whose bytes in memory are R, G, B, A.
@@ -136,10 +139,11 @@ export class View : Disposable {
     var text: List<UInt32>;
     var wake: List<Float>;
 
-    init(width: Int, height: Int, scale: Float = 1.0, transparent: Bool = false, grants: Int = 0) {
+    /// `watch`: development, what `open` opened is there again when its files are saved, its values kept.
+    init(width: Int, height: Int, scale: Float = 1.0, transparent: Bool = false, grants: Int = 0, watch: Bool = false) {
         List<UInt32> options = words(OPTIONS_WORDS);
         put(options, 0, OPTIONS_WORDS * 4);
-        put(options, 1, if (transparent) LFE_VIEW_TRANSPARENT else 0);
+        put(options, 1, (if (transparent) LFE_VIEW_TRANSPARENT else 0) + (if (watch) LFE_VIEW_WATCH else 0));
         put(options, 2, width);
         put(options, 3, height);
         put(options, 4, floatBits(scale));
@@ -152,6 +156,61 @@ export class View : Disposable {
         this.said = words(EVENT_WORDS);
         this.text = words(256);
         this.wake = [0.0];
+    }
+
+    /// A page or a script of the program's own: hud.fletx, rules.flet, menu.html, or a folder. An absolute path.
+    fun open(path: String) {
+        checked(lfe_view_open(this.id, path), "The page was not taken");
+        checked(lfe_view_wait(this.id, LFE_WAIT_LOADED, 60000), "The page was not opened");
+    }
+
+    /// Gives the page a value, in JSON: a record is an object, an enum its name.
+    fun set(name: String, json: String) {
+        checked(lfe_view_set(this.id, name, json, json.utf8Length), "The value was not taken");
+    }
+
+    fun setInt(name: String, value: Int) {
+        checked(lfe_view_set_int(this.id, name, value), "The value was not taken");
+    }
+
+    fun setText(name: String, value: String) {
+        checked(lfe_view_set_text(this.id, name, value, value.utf8Length), "The value was not taken");
+    }
+
+    /// A value of the page's, in JSON.
+    fun get(name: String): String {
+        List<UInt32> length = [0];
+        Int status = lfe_view_get(this.id, name, ref this.text, this.text.length * 4, ref length);
+        if (status == LFE_BUFFER_TOO_SMALL) {
+            this.text = words(length[0] / 4 + 1);
+            status = lfe_view_get(this.id, name, ref this.text, this.text.length * 4, ref length);
+        }
+        checked(status, "The value could not be read");
+        return textOf(this.text, length[0]);
+    }
+
+    /// Calls a function of the page's, `arguments` a JSON array, and waits for its answer in JSON.
+    fun call(name: String, arguments: String = "[]"): String {
+        List<UInt32> call = [0];
+        List<UInt32> length = [0];
+        checked(lfe_view_call(this.id, name, arguments, arguments.utf8Length, ref call), "The page was not called");
+        Int status = lfe_view_result(this.id, call[0], 5000, ref this.text, this.text.length * 4, ref length);
+        if (status == LFE_BUFFER_TOO_SMALL) {
+            this.text = words(length[0] / 4 + 1);
+            status = lfe_view_result(this.id, call[0], 5000, ref this.text, this.text.length * 4, ref length);
+        }
+        checked(status, "The page's function failed");
+        return textOf(this.text, length[0]);
+    }
+
+    /// Answers a `PageEvent.Call` in JSON.
+    fun answer(ask: Int, json: String) {
+        checked(lfe_view_answer(this.id, ask, json, json.utf8Length, null), "The answer was not taken");
+    }
+
+    /// A MOSS token ("color.accent") or a CSS custom property ("--accent"), while the page runs.
+    fun setStyle(name: String, value: String) {
+        checked(lfe_view_style(this.id, name, value), "The style was not taken");
     }
 
     /// Its folder is the site: the page reads nothing above it.
@@ -259,6 +318,13 @@ export class View : Disposable {
         if (kind == LFE_EVENT_CLIPBOARD) { return PageEvent.Clipboard(text); }
         if (kind == LFE_EVENT_CONSOLE) { return PageEvent.Console(value, text); }
         if (kind == LFE_EVENT_DEAD) { return PageEvent.Dead(text); }
+        if (kind == LFE_EVENT_DIAGNOSTIC) { return PageEvent.Diagnostic(value, text); }
+        if (kind == LFE_EVENT_VALUE || kind == LFE_EVENT_CALL) {
+            Int equals = text.indexOf("=");
+            String name = text.substring(0, equals);
+            String json = text.substring(equals + 1);
+            return if (kind == LFE_EVENT_VALUE) PageEvent.Value(name, json) else PageEvent.Call(name, json, value);
+        }
         if (kind == LFE_EVENT_CARET) {
             return PageEvent.Caret(value == 1, floatOf(this.said[3]), floatOf(this.said[4]), floatOf(this.said[5]), floatOf(this.said[6]));
         }

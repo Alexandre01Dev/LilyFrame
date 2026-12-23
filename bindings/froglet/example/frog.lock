@@ -1,17 +1,14 @@
 {
   "formatVersion": 2,
-  "requires": {
-    "lilyframe.embed": "path:../package"
-  },
   "packages": {
     "lilyframe.embed": {
-      "version": "0.1.0",
-      "froglet": "0.1",
-      "capabilities": [
-        "ffi"
-      ],
+      "capabilities": ["ffi"],
       "dependencies": {},
-      "path": "../package"
+      "path": "../package",
+      "version": "0.1.0"
     }
+  },
+  "requires": {
+    "lilyframe.embed": "path:../package"
   }
 }

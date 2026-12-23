@@ -11,18 +11,23 @@ export extern "lilyframe_embed" {
     const LFE_BUTTON_LEFT: UInt32 = 0
     const LFE_BUTTON_MIDDLE: UInt32 = 2
     const LFE_BUTTON_RIGHT: UInt32 = 1
+    const LFE_CALL_FAILED: UInt32 = 14
+    const LFE_EVENT_CALL: UInt32 = 14
     const LFE_EVENT_CARET: UInt32 = 10
     const LFE_EVENT_CLIPBOARD: UInt32 = 9
     const LFE_EVENT_CONSOLE: UInt32 = 11
     const LFE_EVENT_CURSOR: UInt32 = 5
     const LFE_EVENT_DEAD: UInt32 = 12
+    const LFE_EVENT_DIAGNOSTIC: UInt32 = 16
     const LFE_EVENT_FRAME: UInt32 = 1
     const LFE_EVENT_LOADED: UInt32 = 2
     const LFE_EVENT_LOAD_FAILED: UInt32 = 3
     const LFE_EVENT_MESSAGE: UInt32 = 6
     const LFE_EVENT_NAVIGATE: UInt32 = 7
     const LFE_EVENT_OPEN: UInt32 = 8
+    const LFE_EVENT_RETURN: UInt32 = 15
     const LFE_EVENT_TITLE: UInt32 = 4
+    const LFE_EVENT_VALUE: UInt32 = 13
     const LFE_FORMAT_BGRA: UInt32 = 0
     const LFE_FORMAT_RGBA: UInt32 = 1
     const LFE_GRANT_CLIPBOARD_WRITE: UInt32 = 2
@@ -61,6 +66,7 @@ export extern "lilyframe_embed" {
     const LFE_VIEW_NO_SCRIPTS: UInt32 = 2
     const LFE_VIEW_THREADED: UInt32 = 4
     const LFE_VIEW_TRANSPARENT: UInt32 = 1
+    const LFE_VIEW_WATCH: UInt32 = 8
     const LFE_WAIT_IDLE: UInt32 = 2
     const LFE_WAIT_LOADED: UInt32 = 1
     const LFE_WHEEL_NOTCHES: UInt32 = 0
@@ -76,6 +82,8 @@ export extern "lilyframe_embed" {
     fun lfe_version(): String?
     fun lfe_view_acquire(view: UInt64, ref frame: List<UInt32>): UInt32
     fun lfe_view_alpha_at(view: UInt64, x: Float32, y: Float32, ref alpha: List<UInt32>): UInt32
+    fun lfe_view_answer(view: UInt64, ask: UInt32, json: String?, length: UInt32, error: String?): UInt32
+    fun lfe_view_call(view: UInt64, function: String?, arguments: String?, length: UInt32, ref call: List<UInt32>): UInt32
     fun lfe_view_clipboard(view: UInt64, text: String?, length: UInt32): UInt32
     fun lfe_view_color_scheme(view: UInt64, scheme: UInt32): UInt32
     fun lfe_view_compose(view: UInt64, text: String?, length: UInt32, start: UInt32, end: UInt32): UInt32
@@ -84,27 +92,25 @@ export extern "lilyframe_embed" {
     fun lfe_view_destroy(view: UInt64): UInt32
     fun lfe_view_fill(view: UInt64, ref target: List<UInt32>, ref frame: List<UInt32>): UInt32
     fun lfe_view_focus(view: UInt64, focused: UInt32): UInt32
+    fun lfe_view_get(view: UInt64, name: String?, ref json: List<UInt32>, capacity: UInt32, ref length: List<UInt32>): UInt32
     fun lfe_view_key(view: UInt64, action: UInt32, key: UInt32, mods: UInt32, text: String?): UInt32
     fun lfe_view_load_file(view: UInt64, path: String?): UInt32
     fun lfe_view_load_folder(view: UInt64, folder: String?, page: String?): UInt32
     fun lfe_view_load_html(view: UInt64, html: String?, length: UInt32): UInt32
+    fun lfe_view_open(view: UInt64, path: String?): UInt32
     fun lfe_view_pointer(view: UInt64, kind: UInt32, x: Float32, y: Float32, button: UInt32, mods: UInt32): UInt32
     fun lfe_view_poll(view: UInt64, ref event_: List<UInt32>, ref text: List<UInt32>, capacity: UInt32): UInt32
     fun lfe_view_post(view: UInt64, json: String?, length: UInt32): UInt32
     fun lfe_view_release(token: UInt64): UInt32
     fun lfe_view_resize(view: UInt64, width: UInt32, height: UInt32, scale: Float32): UInt32
+    fun lfe_view_result(view: UInt64, call: UInt32, milliseconds: UInt32, ref json: List<UInt32>, capacity: UInt32, ref length: List<UInt32>): UInt32
+    fun lfe_view_set(view: UInt64, name: String?, json: String?, length: UInt32): UInt32
+    fun lfe_view_set_int(view: UInt64, name: String?, value: Int64): UInt32
+    fun lfe_view_set_text(view: UInt64, name: String?, text: String?, length: UInt32): UInt32
+    fun lfe_view_style(view: UInt64, name: String?, value: String?): UInt32
     fun lfe_view_text(view: UInt64, text: String?, length: UInt32): UInt32
     fun lfe_view_update(view: UInt64, ref wake: List<Float>): UInt32
     fun lfe_view_visible(view: UInt64, visible: UInt32): UInt32
     fun lfe_view_wait(view: UInt64, what: UInt32, milliseconds: UInt32): UInt32
     fun lfe_view_wheel(view: UInt64, x: Float32, y: Float32, dx: Float32, dy: Float32, unit_: UInt32, mods: UInt32): UInt32
-
-    // skipped: lfe_event: a struct no bound function takes or returns by value
-    // skipped: lfe_frame: its field 'device' is of type 'void *', not a number or a bool (a record holds scalars only)
-    // skipped: lfe_library_options: its field 'scripts_library' is of type 'const char *', not a number or a bool (a record holds scalars only)
-    // skipped: lfe_machine: a struct no bound function takes or returns by value
-    // skipped: lfe_rect: a struct no bound function takes or returns by value
-    // skipped: lfe_target: its field 'context' is of type 'void *', not a number or a bool (a record holds scalars only)
-    // skipped: lfe_view_options: its field 'wake' is of type 'lfe_wake', not a number or a bool (a record holds scalars only)
-    // 2 macros have no body (include guards and flags): nothing to bind.
 }
