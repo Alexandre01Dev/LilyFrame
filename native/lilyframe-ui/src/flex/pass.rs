@@ -3966,7 +3966,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cb_height: Option<f64>,
         extra: f64,
     ) -> Result<u32, PassError> {
-        if self.is_measured(node) {
+        // (A grid was laid out in its own already: `grid_without_items`.)
+        if self.is_measured(node) || style.display == Display::Grid {
             return Ok(record);
         }
         let laid = self.ws.records[record as usize];
@@ -4787,6 +4788,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // Size containment: the content is as if there were none (or as `contain-intrinsic-size` says).
         if let Some(size) = contained(&style, row) {
+            if row && style.display == Display::Grid && !matches!(style.contain_intrinsic_width, Length::Points(_)) {
+                return self.contained_grid_width(node, depth, minimum, (cb_width, cb_height));
+            }
             return Ok(size);
         }
         if self.is_measured(node) {
