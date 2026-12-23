@@ -115,11 +115,25 @@ impl Compilation {
                 };
                 let z = c.zoom as f64;
                 // (At its line's start and end, whichever way the line goes.)
-                let (start, end) = if (c.direction == "rtl") != (s.writing_mode == UiWritingMode::SidewaysLr) { (16.0 * z, 4.0 * z) } else { (4.0 * z, 16.0 * z) };
+                let (mut start, mut end) = if (c.direction == "rtl") != (s.writing_mode == UiWritingMode::SidewaysLr) { (16.0 * z, 4.0 * z) } else { (4.0 * z, 16.0 * z) };
+                let (mut above, mut below) = (z, z);
                 let turned = super::build::is_turned(s);
+                // (A `contain-intrinsic-size` is of all that is inside the author's padding, this room too: Chromium 152.)
+                let axes = [
+                    (UiContain::InlineSize, &mut s.contain_intrinsic_width, &mut start, &mut end),
+                    (UiContain::BlockSize, &mut s.contain_intrinsic_height, &mut above, &mut below),
+                ];
+                for (axis, size, first, last) in axes {
+                    if !turned && s.contain.has(axis) && size.unit == UiLengthUnit::Points {
+                        let given = super::build::points(*size).max(0.0);
+                        *first = first.min(given);
+                        *last = last.min(given - *first);
+                        *size = UiLength::Points(given - *first - *last);
+                    }
+                }
                 let UiEdgeLengths { left, top, right, bottom } = &mut s.padding;
                 let [first, last, over, under] = if turned { [top, bottom, left, right] } else { [left, right, top, bottom] };
-                for (side, extra) in [(first, start), (last, end), (over, z), (under, z)] {
+                for (side, extra) in [(first, start), (last, end), (over, above), (under, below)] {
                     *side = add(*side, extra);
                 }
             }

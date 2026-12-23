@@ -138,6 +138,15 @@ fn the_page_s_own_containment_wins() {
     let both = &node(&p, "both").style;
     assert_eq!(both.contain, UiContain(UiContain::Size.0 | UiContain::Compressible.0));
     assert_eq!(both.contain_intrinsic_width, UiLength::Points(40.0));
+    // Of a list, with the room of its arrow (Chromium 152: 102 px wide with its border for 100).
+    let listed = page("", "<select id=list style=\"contain: size; contain-intrinsic-size: 100px 50px\"><option>Sixteen letters.</option></select>");
+    let list = &node(&listed, "list").style;
+    assert_eq!((list.contain_intrinsic_width, list.contain_intrinsic_height), (UiLength::Points(80.0), UiLength::Points(48.0)));
+    // None of that room is left where the size given is 0 (WPT contain-intrinsic-size-032).
+    let listed = page("select { padding: 0 }", "<select id=list style=\"contain: size; contain-intrinsic-size: 0px\"><option>a</option></select>");
+    let list = &node(&listed, "list").style;
+    assert_eq!((list.contain_intrinsic_width, list.contain_intrinsic_height), (UiLength::Points(0.0), UiLength::Points(0.0)));
+    assert!([list.padding.left, list.padding.right, list.padding.top, list.padding.bottom].iter().all(|p| p.value == 0.0), "{:?}", list.padding);
     // Size-contained with no size of the page's: as if it had no option.
     let empty = &node(&p, "empty").style;
     assert_eq!((empty.contain, empty.contain_intrinsic_width), (SIZED, UiLength::Points(0.0)));
