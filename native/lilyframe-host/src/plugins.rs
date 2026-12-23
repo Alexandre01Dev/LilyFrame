@@ -212,9 +212,28 @@ fn paths_json(paths: &[PathBuf]) -> String {
     format!("[{}]", quoted.join(","))
 }
 
+/// The folders a plugin is to refuse, as it is told them: each as the system resolves it and, on Windows, without `\\?\`
+/// too (`\\host\share\x` for `\\?\UNC\host\share\x`), so that a plugin that compares a path as it was given it finds it as one
+/// that resolves it first does. (The folders it may read or change are told as resolved alone.)
+fn refused_folders(folders: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for folder in folders {
+        let text = folder.to_string_lossy();
+        let plain = match text.strip_prefix(r"\\?\UNC\") {
+            Some(share) => PathBuf::from(format!(r"\\{share}")),
+            None => crate::froglet::plain(&folder),
+        };
+        for way in [folder.clone(), plain] {
+            if !out.contains(&way) {
+                out.push(way);
+            }
+        }
+    }
+    out
+}
+
 /// The folder of a world's site as a plugin is told it: resolved, as the system writes it (without Windows' `\\?\`, which
-/// many of its programs do not take in a path). The folders of the lists beside it keep it, as what a plugin resolves to
-/// compare with them has it.
+/// many of its programs do not take in a path).
 fn site_folder(root: &str) -> String {
     let os = lilyframe_compiler::site::os_path(root);
     let resolved = std::fs::canonicalize(os.as_ref()).unwrap_or_else(|_| PathBuf::from(os.as_ref()));
@@ -230,7 +249,7 @@ pub fn init_world(site_root: Option<&str>, read_roots: &[PathBuf], write_roots: 
     let mut deny: Vec<PathBuf> = crate::files::protected_folders();
     deny.extend(crate::files::program_folders());
     deny.extend(code_roots.iter().cloned());
-    let deny_json = paths_json(&deny);
+    let deny_json = paths_json(&refused_folders(deny));
 
     let list = reg.lock().unwrap_or_else(|e| e.into_inner());
     for plugin in list.iter() {
@@ -385,5 +404,15 @@ mod tests {
         assert_eq!(cfg!(windows), resolved.to_string_lossy().starts_with(r"\\?\"), "what the system gives has it on Windows alone");
         std::fs::remove_dir_all(&folder).ok();
         assert_eq!(site_folder("no-such-folder-of-a-site"), "no-such-folder-of-a-site");
+    }
+
+    /// What it is to refuse is told both ways, once each.
+    #[test]
+    fn a_plugin_is_told_what_to_refuse_with_and_without_the_prefix() {
+        let told = |folders: &[&str]| -> Vec<String> {
+            refused_folders(folders.iter().map(PathBuf::from).collect()).iter().map(|p| p.to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(told(&[r"\\?\C:\a", r"C:\b", r"\\?\C:\a"]), [r"\\?\C:\a", r"C:\a", r"C:\b"]);
+        assert_eq!(told(&[r"\\?\UNC\host\share\a", "/home/a"]), [r"\\?\UNC\host\share\a", r"\\host\share\a", "/home/a"]);
     }
 }

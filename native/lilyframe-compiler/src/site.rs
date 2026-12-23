@@ -126,6 +126,60 @@ pub fn components_within(root: &std::path::Path, path: &std::path::Path) -> bool
     p.len() >= r.len() && r.iter().zip(&p).all(|(a, b)| eq(a, b))
 }
 
+/// Whether `path` is one of the folders `refused`, which nothing may reach, or in one, whichever way each is written: with
+/// Windows' `\\?\` before a drive or a share, `/` for `\`, `.` and `..`, in a case of its own, with a final dot or space or a
+/// stream's name (what the system leaves out of a folder's). For a list of what is refused, where `components_within`, which
+/// takes `C:` and `\\?\C:` for two drives, would let through what it does not know. True for a path that says nothing by
+/// itself (a relative one, a device's, a `..` elsewhere than on Windows, which a link may lead anywhere), and for a folder of
+/// the list that does. Nothing is resolved here: links and short names are the caller's (`confine`, `resolve_deepest`).
+pub fn refused_within<'a>(refused: impl IntoIterator<Item = &'a std::path::PathBuf>, path: &std::path::Path) -> bool {
+    let Some(path) = plain_names(path) else { return true };
+    refused.into_iter().any(|folder| plain_names(folder).is_none_or(|folder| path.starts_with(&folder)))
+}
+
+/// An absolute path's names as `refused_within` compares them, its drive (`c:`), its volume or its share (`\\host\share`)
+/// first; None for any other path.
+fn plain_names(path: &std::path::Path) -> Option<Vec<String>> {
+    let text = path.to_string_lossy();
+    if !cfg!(windows) {
+        let names = text.strip_prefix('/')?.split('/').filter(|n| !matches!(*n, "" | "."));
+        return names.map(|n| (n != "..").then(|| n.to_owned())).collect();
+    }
+    let text = text.replace('/', "\\").lower_invariant();
+    let verbatim = text.strip_prefix(r"\\?\").or_else(|| text.strip_prefix(r"\??\"));
+    let share = match verbatim {
+        Some(v) => v.strip_prefix(r"unc\"),
+        None => text.strip_prefix(r"\\"),
+    };
+    let (root, rest) = if let Some(share) = share {
+        // (`\\.\x` is a device's.)
+        let (host, rest) = share.split_once('\\').filter(|(host, _)| !matches!(*host, "" | "." | "?"))?;
+        let (name, rest) = rest.split_once('\\').unwrap_or((rest, ""));
+        (format!(r"\\{host}\{name}"), rest)
+    } else {
+        let whole = verbatim.unwrap_or(&text);
+        let (drive, rest) = whole.split_once('\\')?;
+        let letter = drive.len() == 2 && drive.as_bytes()[0].is_ascii_alphabetic() && drive.ends_with(':');
+        if !letter && !(verbatim.is_some() && drive.starts_with("volume{")) {
+            return None;
+        }
+        (drive.to_owned(), rest)
+    };
+    let mut names = vec![root];
+    for name in rest.split('\\') {
+        if name == ".." {
+            names.truncate((names.len() - 1).max(1));
+            continue;
+        }
+        // (`x:stream` and `x::$INDEX_ALLOCATION` are the folder `x`'s; `.` is nothing.)
+        let plain = name.split(':').next().unwrap_or("").trim_end_matches(['.', ' ']);
+        if !plain.is_empty() {
+            names.push(plain.to_owned());
+        }
+    }
+    Some(names)
+}
+
 /// The most links a path may go through (Windows' and Linux's own limit).
 const MAX_LINKS: usize = 40;
 
@@ -3088,6 +3142,59 @@ mod tests {
             assert_eq!(load(&outside).as_deref(), Some(""), "{outside}");
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A folder refused is refused however it is named: with and without Windows' verbatim prefix, on a drive or a share,
+    /// in capitals, through `..`, and when the path says nothing.
+    #[test]
+    fn what_is_refused_is_refused_however_it_is_written() {
+        use super::refused_within;
+        use std::path::{Path, PathBuf};
+        let refused = |folder: &str, path: &str| refused_within(&[PathBuf::from(folder)], Path::new(path));
+        if cfg!(windows) {
+            let ways = [
+                r"C:\Users\me\LilyFrame",
+                r"\\?\C:\Users\me\LilyFrame",
+                r"\\?\c:\USERS\ME\LILYFRAME",
+                r"\??\C:\Users\me\LilyFrame",
+                "C:/Users/me/LilyFrame/",
+                "//?/C:/Users/me/LilyFrame",
+                r"C:\Users\me\other\..\LilyFrame",
+                r"C:\..\Users\.\me\\LilyFrame",
+                r"C:\Users\me\LilyFrame.",
+                r"C:\Users\me\LilyFrame ",
+                r"C:\Users\me\LilyFrame::$INDEX_ALLOCATION",
+            ];
+            for folder in ways {
+                for path in ways {
+                    assert!(refused(folder, path), "{path} in {folder}");
+                    assert!(refused(folder, &format!(r"{path}\js\key")), "in {path}, of {folder}");
+                }
+                for out in [r"C:\Users\me\LilyFrame2", r"\\?\C:\Users\me", r"D:\Users\me\LilyFrame", r"C:\Users\me\LilyFrame\..\x", r"\\C\Users\me\LilyFrame"] {
+                    assert!(!refused(folder, out), "{out} not in {folder}");
+                }
+            }
+            let shares = [r"\\host\share\LilyFrame", r"\\?\UNC\host\share\LilyFrame", r"\\?\unc\HOST\Share\lilyframe", "//host/share/x/../LilyFrame", r"\\host\share\..\LilyFrame"];
+            for folder in shares {
+                for path in shares {
+                    assert!(refused(folder, path), "{path} in {folder}");
+                }
+                assert!(!refused(folder, r"\\host\other\LilyFrame") && !refused(folder, r"\\other\share\LilyFrame") && !refused(folder, r"C:\share\LilyFrame"));
+            }
+            assert!(refused(r"\\?\Volume{1}\x", r"\\?\volume{1}\X\y") && !refused(r"\\?\Volume{1}\x", r"\\?\Volume{2}\x"));
+            for nothing in ["", "x", r"..\x", r"C:x", r"\x", r"\\.\C:\x", r"\\?\GLOBALROOT\Device\x", r"\\", r"\\host"] {
+                assert!(refused(r"C:\y", nothing), "{nothing:?} says nothing");
+                assert!(refused(nothing, r"C:\y"), "{nothing:?} in the list says nothing");
+            }
+        } else {
+            for path in ["/home/me/lilyframe", "/home/me/lilyframe/js/key", "/home//me/./lilyframe/", "/home/me/x/../lilyframe", "", "x", "../x"] {
+                assert!(refused("/home/me/lilyframe", path), "{path:?}");
+            }
+            for out in ["/home/me/lilyframe2", "/home/me", "/home/me/LilyFrame"] {
+                assert!(!refused("/home/me/lilyframe", out), "{out}");
+            }
+        }
+        assert!(!refused_within(&[], Path::new(if cfg!(windows) { r"C:\x" } else { "/x" })));
     }
 
     /// M2 and the video audit (2026-11-25): an address of the site stays in the site, by component: `site-secret` and
