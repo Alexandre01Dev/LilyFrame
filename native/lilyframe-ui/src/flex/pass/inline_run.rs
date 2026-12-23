@@ -2667,13 +2667,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     ) -> Result<u32, PassError> {
         let entry = self.ws.inline_entries[index];
         let (end, height) = (self.ws.inline_extents[index].end_placed, self.ws.inline_extents[index].high);
-        let geometry = self.inline_containing_block(index).and_then(|at| {
-            let (start, end) = self.known_box_bounds(at, top, inner_width, baselines)?;
-            Some((
-                self.ws.inline_entries[at].node,
-                (left + start.0, top + start.1),
-                (left + end.0, top + end.1),
-            ))
+        let geometry = self.inline_containing_block(index).map(|at| {
+            let (start, end) = self.inline_padding_box(at, (left, top), inner_width, baselines);
+            (self.ws.inline_entries[at].node, start, end)
         });
         let place = super::LinePlace { x, end, height };
         let Some((outer, start, end)) = geometry else {
@@ -2723,17 +2719,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         })
     }
 
-    /// The record of the block or the atomic inline at entry `index`, its absolute descendants that a positioned inline
-    /// box of the run around it is the containing block of laid out in that box, as its own children are
-    /// (`absolute_in_inline_box`; Chromium 152, probed: `width: 80%` in a block in a relative span is of the span, not
-    /// of the block around; WPT css-position `position-absolute-dynamic-relayout-005`).
+    /// The record of the block, the atomic inline or the float at entry `index`, its border box at `(x, y)`, its absolute
+    /// descendants that a positioned inline box of the run around it is the containing block of laid out in that box, as
+    /// its own children are (`absolute_in_inline_box`; Chromium 152, probed: `width: 80%` in a block in a relative span is
+    /// of the span, not of the block around; WPT css-position `position-absolute-dynamic-relayout-005`, of a float CSS2
+    /// `abspos-float-with-inline-container`).
     #[inline(never)]
     fn held_by_inline_box(
         &mut self,
         index: usize,
         record: u32,
+        (x, y): (f64, f64),
         depth: usize,
-        (left, top): (f64, f64),
+        corner: (f64, f64),
         (inner_width, baselines): (Option<f64>, &[f64]),
     ) -> Result<u32, PassError> {
         if record == NONE || self.ws.records[record as usize].flags & super::ESCAPING == 0 {
@@ -2742,15 +2740,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let Some(at) = self.inline_containing_block(index) else {
             return Ok(record);
         };
-        let Some((start, end)) = self.known_box_bounds(at, top, inner_width, baselines) else {
-            return Ok(record);
-        };
-        let rect = self.ws.inline_rects[index];
+        let (start, end) = self.inline_padding_box(at, corner, inner_width, baselines);
         let cb = super::ContainingBlock {
             width: (end.0 - start.0).max(0.0),
             height: (end.1 - start.1).max(0.0),
-            left: left + start.0,
-            top: top + start.1,
+            left: start.0,
+            top: start.1,
             root: self.contains_fixed(self.ws.inline_entries[at].node),
             // (Its anchors are the host's to resolve, as for the inline box's own children: `absolute_in_inline_box`.)
             scope: (NONE, 0, 0),
@@ -2758,7 +2753,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             padding: Edges::default(),
             size: (0.0, 0.0),
         };
-        self.resolve_below(record, depth, cb, rect.x, rect.y, None, None)
+        self.resolve_below(record, depth, cb, x, y, None, None)
+    }
+
+    /// The padding box of the inline box at entry `at` as a containing block, in the container's box, the run laid out
+    /// from `(left, top)`: its corners. Of a box on no line (an empty one, or among collapsed white space), of no size where
+    /// an empty line would start (Chromium 152, probed: `right: 3px` in `<span style="position: relative"><b></b></span>`
+    /// alone is 3 before the start of the line; WPT CSS2 `toogle-abspos-on-relpos-inline-child`).
+    fn inline_padding_box(&mut self, at: usize, (left, top): (f64, f64), inner_width: Option<f64>, baselines: &[f64]) -> ((f64, f64), (f64, f64)) {
+        match self.known_box_bounds(at, top, inner_width, baselines) {
+            Some((start, end)) => ((left + start.0, top + start.1), (left + end.0, top + end.1)),
+            None => {
+                let rect = self.ws.inline_rects[at];
+                ((rect.x, rect.y), (rect.x, rect.y))
+            }
+        }
     }
 
     /// The inline box (an entry) that is the containing block of the absolute box at entry `index`, if one is between
@@ -2807,11 +2816,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// The padding box of the inline box at entry `at` as a containing block, from the run's corner: from its first
-    /// fragment's start padding edge to its last one's end padding edge. None when it is on no line (an empty box
-    /// among collapsed white space: the absolute box stays at its static position, Edge 158, WPT css-position
-    /// `nested-inline-abspos-child`, css-inline `empty-span-scroll`). One of the direction the lines are not of goes from
-    /// and to the same fragments' border edges (Chromium 152, probed: a left-to-right box with 2 and 5 of borders among
-    /// right-to-left lines, and the reverse; WPT css-position `static-position/htb-rtl-ltr`).
+    /// fragment's start padding edge to its last one's end padding edge. None when it is on no line. One of the direction
+    /// the lines are not of goes from and to the same fragments' border edges (Chromium 152, probed: a left-to-right box
+    /// with 2 and 5 of borders among right-to-left lines, and the reverse; WPT css-position `static-position/htb-rtl-ltr`).
     ///
     /// A box a block splits has a fragment on the block's line too, as wide as the lines (`inner_width`) and as tall as
     /// the block (Chromium 152, probed; WPT css-position `position-absolute-in-inline-003`): its first fragment is on
@@ -2919,7 +2926,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 InlineKind::Atomic | InlineKind::Block => {
                     let annotation = self.ws.inline_extents[index].annotation;
                     let record = if annotation.is_nan() { entry.record } else { self.annotated_column(entry, annotation)? };
-                    let record = self.held_by_inline_box(index, record, depth, (left, top), (inner_width, baselines))?;
+                    let record = self.held_by_inline_box(index, record, (rect.x, rect.y), depth, (left, top), (inner_width, baselines))?;
                     let laid = self.ws.records[record as usize];
                     if entry.kind == InlineKind::Block && laid.node != entry.node && laid.child_count == 1 {
                         // Laid out among the container's floats: where it is in the anonymous block it is alone in.
@@ -2940,6 +2947,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 {
                     let placed = self.ws.nested_floats[found].1;
                     floats = if found + 1 == floats { found } else { floats };
+                    let BoxRecord { x, y, .. } = self.ws.records[placed as usize];
+                    let placed = self.held_by_inline_box(index, placed, (x, y), depth, (left, top), (inner_width, baselines))?;
                     let laid = self.ws.records[placed as usize];
                     self.push_record(BoxRecord {
                         x: laid.x - origin_x,
@@ -2951,8 +2960,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 InlineKind::Other
                     if entry.parent != NONE
                         && self.own_style(entry.node).position.out_of_flow()
-                        && self.own_style(entry.node).display != Display::None
-                        && self.inline_containing_block(index).is_none_or(|at| self.known_box_bounds(at, top, inner_width, baselines).is_some()) =>
+                        && self.own_style(entry.node).display != Display::None =>
                 {
                     self.absolute_in_inline_box(index, depth, (left, top), (x, y), rect, (inner_width, baselines))?
                 }

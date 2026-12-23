@@ -77,6 +77,54 @@ fn an_inline_box_is_between_its_edges_on_the_line() {
     );
 }
 
+/// A positioned inline box on no line is a containing block all the same, of no size; so is one around a float.
+#[test]
+fn an_empty_inline_box_is_a_containing_block() {
+    check(
+        "absolute",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:400px;margin-left:100px;border-top:1px solid;padding:30px}b{position:absolute;right:3px;top:-5px;width:10px;height:10px}span{position:relative}",
+        &[
+            ("<section><div id=a><span id=b><b id=c></b></span></div></section>", &[[130.0, 31.0, 400.0, 0.0], [130.0, 31.0, 0.0, 0.0], [117.0, 26.0, 10.0, 10.0]]),
+            ("<section><div id=a>abc<span id=b><b id=c></b></span></div></section>", &[[130.0, 31.0, 400.0, 20.0], [155.797, 32.0, 0.0, 17.0], [142.797, 27.0, 10.0, 10.0]]),
+            ("<section><div id=a>abc <span id=b><b id=c></b></span></div></section>", &[[130.0, 31.0, 400.0, 20.0], [155.797, 32.0, 0.0, 17.0], [142.797, 27.0, 10.0, 10.0]]),
+            ("<section><div id=a>abc<br><span id=b><b id=c></b></span></div></section>", &[[130.0, 31.0, 400.0, 20.0], [130.0, 51.0, 0.0, 0.0], [117.0, 46.0, 10.0, 10.0]]),
+            ("<section><div id=a>abc<br> <span id=b> <b id=c></b> </span> </div></section>", &[[130.0, 31.0, 400.0, 20.0], [130.0, 51.0, 0.0, 0.0], [117.0, 46.0, 10.0, 10.0]]),
+            ("<section><div id=a><span id=b><span id=c><b id=d></b></span></span></div></section>", &[[130.0, 31.0, 400.0, 0.0], [130.0, 31.0, 0.0, 0.0], [130.0, 31.0, 0.0, 0.0], [117.0, 26.0, 10.0, 10.0]]),
+            ("<section><div id=a><span id=b><i id=c style=position:static><b id=d></b></i></span></div></section>", &[[130.0, 31.0, 400.0, 0.0], [130.0, 31.0, 0.0, 0.0], [130.0, 31.0, 0.0, 0.0], [117.0, 26.0, 10.0, 10.0]]),
+            ("<section><div id=a><span id=b style=padding-left:5px><b id=c></b></span></div></section>", &[[130.0, 31.0, 400.0, 20.0], [130.0, 32.0, 5.0, 17.0], [122.0, 27.0, 10.0, 10.0]]),
+            ("<section><div id=a><span id=b style='border-left:5px solid'><b id=c></b></span></div></section>", &[[130.0, 31.0, 400.0, 20.0], [130.0, 32.0, 5.0, 17.0], [122.0, 27.0, 10.0, 10.0]]),
+            ("<section><div id=a style=text-align:center><span id=b><b id=c></b></span></div></section>", &[[130.0, 31.0, 400.0, 0.0], [330.0, 31.0, 0.0, 0.0], [317.0, 26.0, 10.0, 10.0]]),
+            ("<section><div id=a style=text-align:center><span id=b style=padding:1px><b id=c></b></span></div></section>", &[[130.0, 31.0, 400.0, 20.0], [329.0, 31.0, 2.0, 19.0], [318.0, 26.0, 10.0, 10.0]]),
+            ("<section><div id=a><p id=b style=margin:0>a</p><span id=c><b id=d></b></span><p id=e style=margin:0>a</p></div></section>", &[[130.0, 31.0, 400.0, 40.0], [130.0, 31.0, 400.0, 20.0], [130.0, 51.0, 0.0, 0.0], [117.0, 46.0, 10.0, 10.0], [130.0, 51.0, 400.0, 20.0]]),
+            ("<section><div id=a><p id=b style='margin:0 0 10px'>a</p><span id=c><b id=d></b></span><p id=e style=margin:0>a</p></div></section>", &[[130.0, 31.0, 400.0, 50.0], [130.0, 31.0, 400.0, 20.0], [130.0, 61.0, 0.0, 0.0], [117.0, 56.0, 10.0, 10.0], [130.0, 61.0, 400.0, 20.0]]),
+            ("<section><div id=a><span id=b><b id=c style=top:auto></b></span></div></section>", &[[130.0, 31.0, 400.0, 0.0], [130.0, 31.0, 0.0, 0.0], [117.0, 31.0, 10.0, 10.0]]),
+            ("<section><div id=a><span id=b><b id=c style=right:auto></b></span></div></section>", &[[130.0, 31.0, 400.0, 0.0], [130.0, 31.0, 0.0, 0.0], [130.0, 26.0, 10.0, 10.0]]),
+            ("<section><div id=a><i id=b style=float:left;width:20px;height:20px></i><span id=c><b id=d></b></span></div></section>", &[[130.0, 31.0, 400.0, 0.0], [130.0, 31.0, 20.0, 20.0], [150.0, 31.0, 0.0, 0.0], [137.0, 26.0, 10.0, 10.0]]),
+            ("<section><div id=a><span id=b style=position:absolute;left:7px><span id=c><b id=d></b></span></span></div></section>", &[[130.0, 31.0, 400.0, 0.0], [7.0, 31.0, 0.0, 0.0], [7.0, 31.0, 0.0, 0.0], [-6.0, 26.0, 10.0, 10.0]]),
+            ("<section><div id=a dir=rtl><span id=b><b id=c></b></span></div></section>", &[[130.0, 31.0, 400.0, 0.0], [530.0, 31.0, 0.0, 0.0], [517.0, 26.0, 10.0, 10.0]]),
+            ("<section><div id=a style=padding-top:7px><span id=b><div id=c style=float:left><b id=d></b></div></span></div></section>", &[[130.0, 31.0, 400.0, 7.0], [130.0, 38.0, 0.0, 0.0], [130.0, 38.0, 0.0, 0.0], [117.0, 33.0, 10.0, 10.0]]),
+            ("<section><div id=a><span id=b><p id=c style=margin:0></p><b id=d></b></span></div></section>", &[[130.0, 31.0, 400.0, 0.0], [130.0, 31.0, 0.0, 0.0], [130.0, 31.0, 400.0, 0.0], [117.0, 26.0, 10.0, 10.0]]),
+            ("<section><div id=a><span id=b><b id=c></b><p id=d style=margin:0>a</p></span></div></section>", &[[130.0, 31.0, 400.0, 20.0], [130.0, 31.0, 400.0, 20.0], [517.0, 26.0, 10.0, 10.0], [130.0, 31.0, 400.0, 20.0]]),
+            ("<section><div id=a><span id=b><p id=c style=margin:0>a</p><b id=d></b></span></div></section>", &[[130.0, 31.0, 400.0, 20.0], [130.0, 31.0, 400.0, 20.0], [130.0, 31.0, 400.0, 20.0], [517.0, 26.0, 10.0, 10.0]]),
+        ],
+    );
+    check(
+        "absolute1",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:400px;margin-left:100px;border-top:1px solid}",
+        &[
+            ("<section><div id=a style='width:50px;height:50px;padding-left:50px;padding-top:50px'> <span id=b style=position:relative> <div id=c style='position:absolute;top:-50px;left:-50px;width:100px;height:100px'></div> </span> </div></section>", &[[100.0, 1.0, 100.0, 100.0], [150.0, 51.0, 0.0, 0.0], [100.0, 1.0, 100.0, 100.0]]),
+            ("<section><div id=a style='width:50px;height:50px;padding-left:50px;padding-top:50px'> <span id=b style=position:relative><div id=c style='position:absolute;top:-50px;left:-50px;width:100px;height:100px'></div></span></div></section>", &[[100.0, 1.0, 100.0, 100.0], [150.0, 51.0, 0.0, 0.0], [100.0, 1.0, 100.0, 100.0]]),
+            ("<section><div id=a style='width:50px;height:50px;padding-left:50px;padding-top:50px'>a <span id=b style=position:relative><div id=c style='position:absolute;top:-50px;left:-50px;width:100px;height:100px'></div></span></div></section>", &[[100.0, 1.0, 100.0, 100.0], [158.906, 52.0, 0.0, 17.0], [108.906, 2.0, 100.0, 100.0]]),
+            ("<section><div id=a style='padding:50px'><span id=b style=position:relative><div id=c style='position:absolute;top:0;right:0;width:10px;height:10px'></div></span></div></section>", &[[100.0, 1.0, 400.0, 100.0], [150.0, 51.0, 0.0, 0.0], [140.0, 51.0, 10.0, 10.0]]),
+            ("<section><div id=a><span id=b style=position:relative;padding-left:100px><div id=c style=float:left><div id=d style='position:absolute;top:0;left:0;right:0;height:100px'></div></div></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 100.0, 17.0], [100.0, 1.0, 0.0, 0.0], [100.0, 2.0, 100.0, 100.0]]),
+            ("<section><div id=a><span id=b style=position:relative;padding-left:100px>abc<div id=c style=float:left><div id=d style='position:absolute;top:0;left:0;right:0;height:100px'></div></div></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 125.797, 17.0], [100.0, 1.0, 0.0, 0.0], [100.0, 2.0, 125.797, 100.0]]),
+            ("<section><div id=a><span id=b style=position:relative;padding-left:100px>abc<div id=c style=display:inline-block><div id=d style='position:absolute;top:0;left:0;right:0;height:100px'></div></div></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 125.797, 17.0], [225.797, 16.0, 0.0, 0.0], [100.0, 2.0, 125.797, 100.0]]),
+            ("<section><div id=a><span id=b style=position:relative>abc<div id=c style=float:left;margin:5px><div id=d style='position:absolute;bottom:0;right:0;width:10px;height:10px'></div><p id=e style=position:relative;margin:0>d<b id=f style=position:absolute;bottom:0>x</b></div></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [118.906, 2.0, 25.797, 17.0], [105.0, 6.0, 8.906, 20.0], [134.703, 9.0, 10.0, 10.0], [105.0, 6.0, 8.906, 20.0], [113.906, 6.0, 8.906, 20.0]]),
+            ("<section><div id=a><span id=b style=position:relative>abc<div id=c style=float:left;margin:5px><div id=d style='position:absolute'>x</div></div></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [110.0, 2.0, 25.797, 17.0], [105.0, 6.0, 0.0, 0.0], [105.0, 6.0, 8.0, 20.0]]),
+        ],
+    );
+}
+
 /// A relative size of an absolute one is absolute: `monospace` alone does not make it smaller.
 #[test]
 fn a_relative_size_of_a_told_one_is_told() {
