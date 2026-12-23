@@ -4137,7 +4137,7 @@ fn text_shadow_of(c: &Computed) -> Option<crate::filter::NodeFilter> {
 }
 
 /// Whether what a box of this display holds are items.
-fn is_container(display: UiDisplay) -> bool {
+pub(super) fn is_container(display: UiDisplay) -> bool {
     matches!(display, UiDisplay::Flex | UiDisplay::InlineFlex | UiDisplay::Grid | UiDisplay::InlineGrid)
 }
 
