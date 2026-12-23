@@ -87,3 +87,4 @@ FrogLight is about 29 % faster to a usable page; the spread is wide on both side
 - **Cookies and browsing data** of the webview: empty.
 - **The scale factor** is 1: sizes are FrogLight's logical pixels.
 - **devtools**: FrogLight's inspector (F12) is there; `open_devtools` does nothing yet.
+- **A Windows build of its last lines**: docs/webview2-runtime.md, "Not built since".

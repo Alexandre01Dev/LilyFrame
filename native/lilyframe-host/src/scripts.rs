@@ -922,7 +922,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 if own.is_some() && !kept_at_its_origin(&address, &file) {
                     return None;
                 }
-                return std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(decode_script);
+                return lilyframe_compiler::held::read(&file).ok().map(decode_script);
             }
             let root = data.site_root.clone()?;
             let file = crate::files::within_site_granted(&root, src, &granted_fs)?;
@@ -1225,7 +1225,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
             if !address.starts_with("file:") && crate::electron::answers(&address) {
                 let file = lilyframe_compiler::site::scheme_file(&address);
-                let exists = file.is_some_and(|f| std::path::Path::new(&*lilyframe_compiler::site::os_path(&f)).is_file());
+                let exists = file.is_some_and(|f| lilyframe_compiler::held::is_file(&f));
                 return Some(if exists { "1".into() } else { "0".into() });
             }
             let root = data.site_root.as_deref()?;
@@ -1341,7 +1341,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                     && kept_at_its_origin(url, &file)
                 {
                     let path = lilyframe_compiler::site::os_path(&file);
-                    if std::path::Path::new(&*path).is_file() {
+                    if lilyframe_compiler::held::is_file(&path) {
                         return Some(crate::files::fetch_path(&path));
                     }
                 }
@@ -1446,7 +1446,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 let body = match (keep.zip(image), body) {
                     (Some((name, url)), Some(body)) if answered_well(&answer) => {
                         let key = crate::images::answered_image_key(&url, true, &view.origin);
-                        match crate::images::keep_answered_image(Some(&name), &key, body, false) {
+                        match crate::images::keep_answered_image(Some(&name), &key, body, false, says_no_store(&answer)) {
                             Ok(size) => {
                                 crate::images::trace_image!("put", &url, "{}: kept as it came, {size}", crate::images::traced(&url));
                                 view.wake_now();
@@ -1698,7 +1698,7 @@ fn keep_opaque(url: &str, name: Option<&str>, answer: &str, body: Option<Vec<u8>
         return None;
     }
     let body = body.or_else(|| json::parse(answer)?.get("body64").and_then(Json::str).and_then(crate::files::base64_decode))?;
-    let size = crate::images::keep_answered_image(name, &crate::images::answered_image_key(url, false, origin), body, true).ok()?;
+    let size = crate::images::keep_answered_image(name, &crate::images::answered_image_key(url, false, origin), body, true, says_no_store(answer)).ok()?;
     crate::images::trace_image!("put", url, "{}: kept as it came, {size}", crate::images::traced(url));
     Some(size)
 }
@@ -1707,6 +1707,15 @@ fn keep_opaque(url: &str, name: Option<&str>, answer: &str, body: Option<Vec<u8>
 /// to. `broken`: an image's that is none, or too large a one, which fires `error` as a failed request does.
 fn opaque_told(broken: bool) -> &'static str {
     if broken { r#"{"status":0,"statusText":"","headers":{},"failed":true}"# } else { r#"{"status":0,"statusText":"","headers":{},"type":"opaque"}"# }
+}
+
+/// Whether the server of an answer said `no-store`: the main process's word (`noStore`: the headers of another origin's
+/// are not told), or its headers'.
+fn says_no_store(answer: &str) -> bool {
+    let Some(answer) = json::parse(answer) else { return true };
+    let said = answer.get("headers").and_then(|h| h.get("cache-control")).and_then(Json::str).unwrap_or("");
+    answer.get("noStore").and_then(Json::boolean) == Some(true)
+        || said.split(|c: char| c == ',' || c.is_ascii_whitespace()).any(|w| w.eq_ignore_ascii_case("no-store"))
 }
 
 /// The image trace's line (`images::trace_images`) for the main process's answer to an image of another origin a
@@ -3440,6 +3449,17 @@ mod tests {
         assert!(super::cookies_refused(true, true, false, "https://page.example"), "a frame the main process did not load");
         assert!(super::cookies_refused(false, false, false, "https://page.example"), "a worker of the page");
         assert!(super::cookies_refused(false, true, true, "https://other.example"), "a worker of a web frame");
+    }
+
+    /// `no-store` is read as the main process says it, or in the answer's own headers; an answer nobody can read says it too.
+    #[test]
+    fn an_answer_that_may_not_be_stored_is_known() {
+        for no in ["{\"noStore\":true,\"headers\":{}}", "{\"headers\":{\"cache-control\":\"private, No-Store\"}}", "not json"] {
+            assert!(super::says_no_store(no), "{no}");
+        }
+        for yes in ["{\"headers\":{}}", "{\"headers\":{\"cache-control\":\"max-age=60, no-cache\"}}", "{\"status\":200}"] {
+            assert!(!super::says_no_store(yes), "{yes}");
+        }
     }
 
     /// An iframe's page of an opaque origin (a sandbox without allow-same-origin, a data: page: `View::origin` "") is

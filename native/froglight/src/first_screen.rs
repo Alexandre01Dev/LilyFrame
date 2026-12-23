@@ -29,7 +29,7 @@ const DOUBLED: u32 = 4;
 /// How many elements the top of the file's page is made of, when the page is long enough for one. (A count of its tags as
 /// they come: no page is read for it.)
 pub fn top(file: &std::path::Path) -> Option<usize> {
-    of(tags(&std::fs::read(file).ok()?))
+    of(tags(&lilyframe_host::held_files::read(file.to_str()?).ok()?))
 }
 
 fn of(tags: usize) -> Option<usize> {

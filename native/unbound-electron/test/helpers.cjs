@@ -20,9 +20,9 @@ const built = (() => {
 
 /**
  * The report `fixture` (an app of test/fixtures) prints on a line starting with `tag` and a space, parsed; the app run
- * by unbound-electron in a hidden FrogLight window, `env` added to its environment, killed after 80 s.
+ * by unbound-electron in a hidden FrogLight window, `env` added to its environment, killed after `most` ms.
  */
-async function appReport(fixture, tag, env) {
+async function appReport(fixture, tag, env, most = 80000) {
   const app = path.join(__dirname, 'fixtures', fixture);
   const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), app], {
     env: { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '["--hidden"]', ...env },
@@ -36,7 +36,7 @@ async function appReport(fixture, tag, env) {
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       resolve('timeout');
-    }, 80000);
+    }, most);
     child.on('exit', (c) => {
       clearTimeout(timer);
       resolve(c);

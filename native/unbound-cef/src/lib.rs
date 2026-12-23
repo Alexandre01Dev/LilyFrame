@@ -34,7 +34,7 @@ pub mod win32;
 pub mod web;
 
 // unbound-webview2's own modules, the same source (not copied): the web over WinHTTP, the link FrogLight speaks to
-// the app's process, the spool that mirrors the web's addresses, the cookie jar.
+// the app's process, the spool that mirrors the web's addresses, the cookie jar, what a page leaves on the disk.
 #[cfg(windows)]
 #[path = "../../unbound-webview2/src/net.rs"]
 mod net;
@@ -47,6 +47,8 @@ mod scheme;
 #[allow(dead_code)]
 #[path = "../../unbound-webview2/src/cookies.rs"]
 mod cookies;
+#[path = "../../unbound-webview2/src/disk.rs"]
+mod disk;
 /// What net.rs traces (`crate::com::trace`, unbound-webview2's), in this library's log.
 #[cfg(windows)]
 mod com {

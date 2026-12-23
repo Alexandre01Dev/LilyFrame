@@ -33,7 +33,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { CookieStore } = require('./cookies.cjs');
-const { CompileCache } = require('./compile-cache.cjs');
+const { CompileCache, mayKeep } = require('./compile-cache.cjs');
 const { HttpCache, PreflightCache } = require('./http-cache.cjs');
 const { DomStorage } = require('./dom-storage.cjs');
 
@@ -210,12 +210,35 @@ async function callbackAnswer(kind, a) {
 }
 
 let spoolRoot = null;
+const SPOOL = 'unbound-electron-schemes-';
 
-/** The process's spool folder (made when first needed, gone when the process ends). */
+/** Removes from `folder` the spools of processes that ended without removing theirs: a folder (not a link) of this user,
+ *  of that name, whose process is there no more. */
+async function dropLeftovers(folder) {
+  for (const name of await fs.promises.readdir(folder)) {
+    const [, pid] = /^unbound-electron-schemes-([1-9]\d*)-[A-Za-z0-9]{6}$/.exec(name) || [];
+    if (!pid || isRunning(Number(pid))) continue;
+    const at = path.join(folder, name);
+    const is = await fs.promises.lstat(at).catch(() => null);
+    if (is && is.isDirectory() && (!process.getuid || is.uid === process.getuid())) await fs.promises.rm(at, { recursive: true, force: true }).catch(() => {});
+  }
+}
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code !== 'ESRCH';
+  }
+}
+
+/** The process's spool folder (made when first needed, gone when the process ends), its user's alone; named after the
+ *  process, for the next one to know it when this one crashed. */
 function spoolFolder() {
   if (spoolRoot) return spoolRoot;
-  spoolRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-electron-schemes-'));
+  spoolRoot = fs.mkdtempSync(path.join(os.tmpdir(), `${SPOOL}${process.pid}-`));
   const root = spoolRoot;
+  setTimeout(() => dropLeftovers(os.tmpdir()).catch(() => {}), 5000).unref();
   process.once('exit', () => {
     try {
       fs.rmSync(root, { recursive: true, force: true });
@@ -225,9 +248,47 @@ function spoolFolder() {
 }
 
 let documents = 0;
-/** A document of the web's own folder in the spool (`spoolSite`'s `within`), and its end, once no page reads it. */
-const documentFolder = () => path.join(spoolFolder(), '.documents', String(++documents));
+/** A document of the web's own folder in the spool (`spoolSite`'s `within`), and its end, once no page reads it. What the
+ *  document names (its sheets, scripts, pictures, fonts) is in it too, apart (`filesOf`), and goes with it: read again
+ *  as long as the page is there (a picture decoded again, a sheet cascaded again), and by no other page. */
+const kept = new Set();
+
+/** The files whose names go once their page holds them (lilyframe-host's cold::hold), and how many answers named each: a
+ *  private page's and those of an answer that says `no-store`. Not a font's nor a film's, which the page opens again by
+ *  their names: theirs go with the page. A window's document is kept in memory then (`unnamed`): another process may
+ *  open it (a view's page drawn by its window), its file written again (`nameAgain`). */
+const nameless = new Map();
+const unnamed = new Map();
+const sessionOf = (context) => (context && (context.webContents || context).session) || session.defaultSession;
+const staysOffDisk = (answer, context) =>
+  HELD.test(String(headerOf(answer.headers, 'content-type'))) && (answer.noStore || !sessionOf(context)._restFiles);
+const HELD = /^\s*(?:text\/|image\/|application\/(?:x-)?(?:javascript|ecmascript|json)\b)/i;
+const isNameless = (file) => nameless.has(file);
+function dropName(file) {
+  const answers = nameless.get(file);
+  if (!answers) return;
+  if (answers > 1) nameless.set(file, answers - 1);
+  else {
+    nameless.delete(file);
+    if (unnamed.has(file)) unnamed.set(file, fs.readFileSync(file));
+    fs.rmSync(file, { force: true });
+  }
+}
+function nameAgain(file) {
+  const bytes = unnamed.get(file);
+  if (!bytes || nameless.has(file)) return;
+  fs.writeFileSync(file, bytes, { mode: 0o600, flag: 'wx' });
+  nameless.set(file, 1);
+}
+function documentFolder() {
+  const folder = path.join(spoolFolder(), '.documents', String(++documents));
+  kept.add(folder);
+  return folder;
+}
+const filesOf = (folder) => folder && path.join(folder, '.files');
 function dropDocument(folder) {
+  kept.delete(folder);
+  for (const names of [nameless, unnamed]) for (const file of names.keys()) if (folder && file.startsWith(folder + path.sep)) names.delete(file);
   if (folder && spoolRoot && path.dirname(folder) === path.join(spoolRoot, '.documents')) fs.rm(folder, { recursive: true, force: true }, () => {});
 }
 
@@ -281,8 +342,11 @@ function spool(url, bytes, options = {}) {
   const file = path.join(site.root, ...names);
   const inside = path.relative(site.root, file);
   const write = (to) => {
-    fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.writeFileSync(to, bytes);
+    fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
+    // (A page may hold the one before it: another file, not that one written over.)
+    if (options.nameless) fs.rmSync(to, { force: true });
+    fs.writeFileSync(to, bytes, { mode: 0o600, flag: options.nameless ? 'wx' : 'w' });
+    if (options.nameless) nameless.set(to, (nameless.get(to) || 0) + 1);
     return to;
   };
   if (inside && !inside.startsWith('..') && !path.isAbsolute(inside)) {
@@ -448,7 +512,9 @@ class Session extends EventEmitter {
     this.netLog = { startLogging: () => Promise.resolve(), stopLogging: () => Promise.resolve(), currentlyLogging: false };
     this.availableSpellCheckerLanguages = [];
     this.storagePath = null;
-    this.isPersistent = () => partition === '' || String(partition).startsWith('persist:');
+    this.isPersistent = () => partition === '' || /^(persist|path):/.test(String(partition));
+    this._saysRestFiles = null;
+    this._refusesCache = false;
   }
   static fromPartition(partition = '') {
     const key = String(partition);
@@ -518,6 +584,7 @@ class Session extends EventEmitter {
   /** unbound-electron's own (http-cache.cjs): `{ folder, maxBytes }`, or null for none. */
   setHttpCache(options) {
     this._http.set(options);
+    this._refusesCache = !options;
   }
   clearCache() {
     this._preflights.clear();
@@ -538,6 +605,21 @@ class Session extends EventEmitter {
   }
   clearCodeCaches() {
     return Promise.resolve();
+  }
+  /** unbound-electron's own: whether the pictures of its pages at rest may be put away in a file with no name (never those
+   *  an answer sends `no-store`, nor any of such a page's). Not said, only when it keeps its answers on a disk already
+   *  (`setHttpCache`): never in memory, nor in a private window whose profile is a folder that goes with it. */
+  setRestFiles(allowed) {
+    this._saysRestFiles = !!allowed;
+  }
+  /** Whether what its pages bring may stay on the disk once they are gone, in the caches all pages share (their fonts
+   *  decoded, their scripts compiled): not for a session in memory, nor one told to keep no answer (`setHttpCache(null)`)
+   *  or nothing at rest. An app that says nothing has them, as Chromium has its own. */
+  get _keeps() {
+    return this.isPersistent() && !this._refusesCache && this._saysRestFiles !== false;
+  }
+  get _restFiles() {
+    return this._saysRestFiles ?? (this.isPersistent() && !!this._http._on);
   }
   /** unbound-electron's own (compile-cache.cjs): `{ folder, maxBytes }`, or null for none. */
   setCompileCache(options) {
@@ -703,17 +785,34 @@ function headerOf(headers, name) {
   return key === undefined ? '' : headers[key];
 }
 
-/** The site a request is made for, by which the HTTP cache keeps its answer: its window's page's (Chromium's network
- *  isolation key), a window's page's own for the page itself. */
-function siteOf(url, wc, resourceType, initiator, coming) {
-  // (`coming`: the page on its way that names it, its window still on the one before.)
-  const page = resourceType === 'mainFrame' ? url : coming || (wc && wc.getURL && wc.getURL()) || initiator || url;
+/** An address's site: its scheme and its registrable domain. */
+function siteAt(address) {
   try {
-    const u = new URL(page);
+    const u = new URL(address);
     return `${u.protocol}//${require('./public-suffix.cjs').domainAndRegistry(u.hostname) || u.host}`;
   } catch {
     return '';
   }
+}
+
+/** The site of the page at `top`, and that of the iframe at `own` in it when it is another. */
+function sitesOf(top, own = top) {
+  return [...new Set([top, own].map(siteAt))].join(' ');
+}
+
+/** The sites a request is made for, by which the HTTP cache keeps its answer (Chromium's network isolation key): its
+ *  window's page's, a window's page's own for the page itself; and the iframe's it is for, or whose document it is. */
+function siteOf(url, context, initiator) {
+  const { webContents: wc, resourceType, frame, coming } = context || {};
+  // (`coming`: the page on its way that names it, its window still on the one before.)
+  const top = resourceType === 'mainFrame' ? url : coming || (wc && wc.getURL && wc.getURL()) || initiator || url;
+  return sitesOf(top, resourceType === 'subFrame' ? url : frame ? initiator : top);
+}
+
+/** Whose entries of the caches all pages share (keep.rs) the page at `top` has, or the iframe at `own` in it: 32
+ *  hexadecimal digits of their sites (`sitesOf`), as the HTTP cache's. */
+function cacheSite(top, own = top) {
+  return require('node:crypto').createHash('sha256').update(sitesOf(top, own)).digest('hex').slice(0, 32);
 }
 
 /** An object of headers without the one named `name` (in any case). */
@@ -887,7 +986,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
       Object.assign(preflightHeaders, network.fetchMetadata(url, { chain: Array.isArray(init.urlChain) ? init.urlChain : [], initiator, mode: 'cors', destination: 'empty' }) || {});
       preflightHeaders['Accept-Encoding'] = network.acceptEncoding(url, preflightHeaders);
       // (One answered a moment ago for this origin and address is not asked again, if it allows this request too.)
-      const key = JSON.stringify([siteOf(url, wc, resourceType, initiator, context && context.coming), pageOrigin, credentials, url]);
+      const key = JSON.stringify([siteOf(url, context, initiator), pageOrigin, credentials, url]);
       const before = ses._preflights.get(key);
       if (!before || network.preflightCheck(url, pageOrigin, credentials, upper, names, before.status, before.headers)) {
         let pre;
@@ -956,7 +1055,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
       };
       const signal = heard ? (init.signal ? AbortSignal.any([init.signal, refused.signal]) : refused.signal) : init.signal || null;
       const asked = { method: upper, headers: requestHeaders, body, cache, signal, stream: init.stream || false, heard: heard || null };
-      answer = await ses._http.send(siteOf(url, wc, resourceType, initiator, context && context.coming), url, asked, network.send);
+      answer = await ses._http.send(siteOf(url, context, initiator), url, asked, network.send);
       // (One that fails before it is read is its reader's to hear of, then.)
       if (answer.stream) answer.stream.on('error', () => {});
     } catch (e) {
@@ -1014,6 +1113,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
   // file (`behind`), which tells the player where they go and the page nothing.)
   const media = destination === 'video' || destination === 'audio';
   const behind = media && !answer.file ? { behind: { status: answer.status, range: String(headerOf(answer.headers, 'content-range') || '') } } : {};
+  const noStore = isWeb && !mayKeep(answer.headers);
   if (cors) {
     const refused = network.corsCheck(url, pageOrigin, credentials, answer.status, answer.headers || {});
     if (refused) return failNetwork(network.failure('FAILED'), refused);
@@ -1032,6 +1132,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
     if (stream && !decoded) readOver(answer);
     answer = { status: 0, statusText: '', headers: {}, bytes, opaque: true, ...behind, ...(stream && decoded ? { stream, length, keep } : {}) };
   }
+  if (noStore) answer.noStore = true;
   web._notify('responseStarted', done);
   // (A page's body that comes as it is read: over once it is, or its failure said (`ended`).)
   if (answer.stream && fromPage) answer.ended = (e) => (e ? web._notify('errorOccurred', { ...details, fromCache: false, error: `net::${network.netError(e).code}` }) : web._notify('completed', done));
@@ -1041,8 +1142,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
 }
 
 /** The file `url` (of a custom scheme) is for a window (`context` as respond's), as its handler says: its path (a
- * spooled one for bytes), or null. */
-async function resolveToFile(url, context = null) {
+ * spooled one for bytes, with the files of the context's `document`, a folder, or in the mirror every page shares), or
+ * null. `told.keep`: whether what is made of it may be kept (`_keeps`), by what its own answer says of storing it. */
+async function resolveToFile(url, context = null, told = {}) {
   let answer;
   try {
     answer = await respond(url, { context });
@@ -1051,19 +1153,23 @@ async function resolveToFile(url, context = null) {
     return null;
   }
   if (!answer || answer.blocked || answer.failed) return null;
+  told.keep = sessionOf(context)._keeps && !answer.noStore && mayKeep(answer.headers);
   if (answer.file) return answer.file;
   if (answer.status < 200 || answer.status > 299) return null;
+  // (Its page gone meanwhile: written, it would stay.)
+  const page = context && context.document;
+  if (page && !kept.has(page)) return null;
   // (A page's subresource, by the type it is asked as: an address with a query is a file of its own (`spool`); a window's
   // page, an iframe's document, and a file asked for no request in particular, at their path's place.)
   const subresource = !!(context && context.resourceType && !['mainFrame', 'subFrame'].includes(context.resourceType));
-  return spool(answer.url || url, answer.bytes, { query: subresource });
+  return spool(answer.url || url, answer.bytes, { query: subresource, within: filesOf(page), nameless: page && staysOffDisk(answer, context) });
 }
 
 /**
  * A window's page from the web (`loadURL('https://…')`): requested as a browser navigates (through the window's
  * session: its webRequest listeners, its interception of the scheme, its cookies), its redirects followed, its body
- * written where a mirror of its own has its address. { file, folder (that mirror's, `dropDocument` once the page is
- * gone; none for a file of the disk), url (the address it ended at), status, statusText }, or
+ * written where a mirror of its own has its address. { file, folder (that mirror's, `options.folder` or a new one:
+ * `dropDocument` once the page is gone; none for a file of the disk), url (the address it ended at), status, statusText }, or
  * { failed: { errno, code } } (Chromium's: `ERR_NAME_NOT_RESOLVED`, -105). An answer of any status is the page, as
  * Chromium shows a server's 404 page. `options`: { method, headers, body, referrer, onRedirect(url, status),
  * resourceType ('mainFrame', or 'subFrame' for an iframe's document, whose WebFrameMain is the context's `frame`),
@@ -1099,10 +1205,19 @@ async function loadPage(url, context = {}, options = {}) {
   if (answer.failed) return { failed: answer.failed };
   const at = answer.url || url;
   if (answer.file) return { file: answer.file, url: at, status: 200, statusText: 'OK', headers: {} };
-  const folder = documentFolder();
-  const file = spool(at, answer.bytes, { within: folder });
+  const folder = options.folder || documentFolder();
+  const nameless = staysOffDisk(answer, context);
+  const file = spool(at, answer.bytes, { within: folder, nameless });
+  if (file && nameless && options.resourceType !== 'subFrame') unnamed.set(file, null);
   if (!file) return { failed: network.failure('FAILED') };
   return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {} };
+}
+
+/** The session that options name (`webPreferences`, a request's): `session`, else `partition`, else the default one
+ *  (web_contents.cc, net-client-request.ts). */
+function sessionNamed({ session: given, partition } = {}) {
+  if (given instanceof Session) return given;
+  return Session.fromPartition(typeof partition === 'string' ? partition : '');
 }
 
 const session = {
@@ -1119,14 +1234,22 @@ module.exports = {
   session,
   Protocol,
   Session,
+  sessionNamed,
   privileged,
   schemesWith,
   spoolSite,
+  cacheSite,
   matchesPattern,
   respond,
   resolveToFile,
   loadPage,
+  documentFolder,
+  filesOf,
   dropDocument,
+  dropLeftovers,
+  isNameless,
+  dropName,
+  nameAgain,
   spool,
   originOf(url) {
     return require('./network.cjs').originOf(url);

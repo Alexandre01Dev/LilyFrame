@@ -389,10 +389,12 @@ fn spawn(world: &World, realm: i32, options: &str) -> Result<String, String> {
     let thread_hub = hub.clone();
     // What it is called by in the window's heap stats (`lfjs_heap_stats`): its name, else its script's file.
     let label = worker_label(parsed.as_ref());
+    // (Whose entries of the code cache its scripts have: its page's.)
+    let site = crate::code_cache::site();
     let spawned = std::thread::Builder::new()
         .name("lily-worker".to_string())
         .stack_size(THREAD_STACK)
-        .spawn(move || run(thread_link, thread_hub, prelude, clock, (memory_limit, family), stack_size, port, label));
+        .spawn(move || run(thread_link, thread_hub, prelude, clock, (memory_limit, family), stack_size, port, label, site));
     match spawned {
         Ok(_) => {
             if tracing() {
@@ -467,7 +469,9 @@ fn run(
     stack_size: usize,
     port: Option<u64>,
     label: String,
+    site: Option<crate::code_cache::Site>,
 ) {
+    crate::code_cache::made_by(site);
     let user = Arc::into_raw(link.clone()) as *mut c_void;
     let waker: Waker = {
         let l = link.clone();

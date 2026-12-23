@@ -1,9 +1,10 @@
 //! The code cache: what a JS engine compiled from a page's script or module, kept on disk so that the next world that
-//! loads the same source (any site, any host) skips parsing and compiling it. V8 keeps its code cache (taken some
+//! loads the same source (of the same site, for a page of the web; any host) skips parsing and compiling it. V8 keeps its code cache (taken some
 //! seconds after the compile, with the functions the page has run meanwhile: v8world.rs); QuickJS its bytecode, in the
 //! envelope sites' bytecode files have (lilyjs.c), read lazily from the mapped file.
 //!
-//! One file per source: `<engine>-<FNV-1a of the source>-<its length>-<m|s>.bin`, in `<cache>/js`, where `<cache>` is
+//! One file per source: `<engine>-<FNV-1a of the source>-<its length>-<m|s>.bin` (`<m|s>.<site>.bin` for what is one
+//! site's: `Site`), in `<cache>/js`, where `<cache>` is
 //! LILYFRAME_CACHE, else LilyFrame's in the local application data (Windows), else ~/.cache/lilyframe (as the site
 //! fonts' and FrogLight's start-up snapshots). Only sources of `MIN_SOURCE` bytes or more (a small one compiles faster
 //! than its file is read), and only those of a resource (`cacheable`): not an inline script, a timer's string or a
@@ -66,6 +67,54 @@ pub fn cacheable(name: &str) -> bool {
         || name.starts_with("blob:"))
 }
 
+/// Whose entries a page's scripts read and write: a page of the web's its site's (an iframe's its own in the page around
+/// it), so that a site cannot tell by how fast a script compiles that another one ran it; every other page the same ones.
+pub type Site = [u8; 16];
+pub const EVERY: Site = [0; 16];
+
+/// The host's rule (`lfjs_keep_rule`): whether what the script `name`d so holds may be kept on the disk, by what its
+/// answer said (a page's own script, inline, by no answer of its own), and whose the entries of the page running on this
+/// thread are. Without one, everything may, as every page's.
+pub type KeptRule = unsafe extern "C" fn(name: *const u8, length: usize) -> std::ffi::c_int;
+pub type SiteRule = unsafe extern "C" fn(site: *mut u8) -> std::ffi::c_int;
+static KEEP: std::sync::OnceLock<(KeptRule, SiteRule)> = std::sync::OnceLock::new();
+
+pub fn set_keep_rule(kept: KeptRule, site: SiteRule) {
+    let _ = KEEP.set((kept, site));
+}
+
+thread_local! {
+    /// On a worker's thread, what `site` was where it was made: the host knows no page there.
+    static MADE_BY: std::cell::Cell<Option<Option<Site>>> = const { std::cell::Cell::new(None) };
+}
+
+/// This thread is a worker's, made by a page whose entries are `site`'s.
+pub fn made_by(site: Option<Site>) {
+    MADE_BY.set(Some(site));
+}
+
+/// Whose entries the scripts that run on this thread have; None when they have none.
+pub fn site() -> Option<Site> {
+    MADE_BY.get().unwrap_or_else(|| {
+        let mut site = EVERY;
+        // SAFETY: the host's function, given 16 bytes.
+        KEEP.get().is_none_or(|(_, of)| unsafe { of(site.as_mut_ptr()) } != 0).then_some(site)
+    })
+}
+
+/// Whose entry what the script `name` holds is, when the host's rule has it kept; None: neither its code's cache read or
+/// written nor its text mapped from the cache's folder.
+pub fn may_keep(name: &str) -> Option<Site> {
+    // SAFETY: the host's function, given `name`'s bytes.
+    let kept = KEEP.get().is_none_or(|(kept, _)| unsafe { kept(name.as_ptr(), name.len()) } != 0);
+    if kept { site() } else { None }
+}
+
+/// The file `path` of a source as `site`'s own.
+fn of_site(path: PathBuf, site: Site) -> PathBuf {
+    if site == EVERY { path } else { path.with_extension(format!("{:032x}.bin", u128::from_be_bytes(site))) }
+}
+
 /// Whether LFJS_TRACE_CODE_CACHE asks for a line on each hit, miss and write.
 pub fn tracing() -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -100,12 +149,12 @@ pub(crate) fn file_and_hash_in(dir: &Path, engine: &str, source: &[u8], module: 
     (dir.join(format!("{engine}-{hash:016x}-{}-{}.bin", source.len(), if module { 'm' } else { 's' })), hash)
 }
 
-/// The cache file of a source, in the cache's folder; None when the cache is off or the source too small.
-pub fn path(engine: &str, source: &[u8], module: bool) -> Option<PathBuf> {
+/// The cache file of a source for `site`, in the cache's folder; None when the cache is off or the source too small.
+pub fn path(engine: &str, source: &[u8], module: bool, site: Site) -> Option<PathBuf> {
     if source.len() < MIN_SOURCE {
         return None;
     }
-    path_in(&dir()?, engine, source, module)
+    Some(of_site(path_in(&dir()?, engine, source, module)?, site))
 }
 
 /// Removes a file the engine or the seal refused.
@@ -537,19 +586,22 @@ pub const MIN_MAPPED: usize = 256 * 1024;
 /// byte before it is used, and the files are only ever replaced whole (renamed over), so one already mapped keeps the
 /// text it had. None (the caller copies the text into the heap, as before) when the cache is off or its folder is not
 /// the user's own, the text is smaller than `MIN_MAPPED`, LFJS_MAP_SOURCES=0, or the file could not be written or mapped.
-/// The files count in the folder's quota as the cache's own do (a use marks one used).
+/// The files count in the folder's quota as the cache's own do (a use marks one used). `kept`: whose file it is
+/// (`may_keep`); a text that may not be kept is mapped from a file of its own whose name is taken away before it is
+/// written (`nameless`).
 #[cfg(all(unix, feature = "v8"))]
-pub fn mapped_source(engine: &str, text: &[u8], name_hash: Option<u64>) -> Option<Mapped> {
+pub fn mapped_source(engine: &str, text: &[u8], name_hash: Option<u64>, kept: Option<Site>) -> Option<Mapped> {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if text.len() < MIN_MAPPED || !*ON.get_or_init(|| std::env::var("LFJS_MAP_SOURCES").map_or(true, |v| v != "0")) {
         return None;
     }
     let dir = dir()?;
+    let Some(site) = kept else { return nameless(text) };
     if !crate::private_dir::claim(&dir) {
         return None;
     }
-    let name = format!("latin1-{:016x}-{}-t.bin", name_hash.unwrap_or_else(|| fnv1a(text)), text.len());
-    let path = dir.join(&name);
+    let path = of_site(dir.join(format!("latin1-{:016x}-{}-t.bin", name_hash.unwrap_or_else(|| fnv1a(text)), text.len())), site);
+    let name = path.file_name()?.to_string_lossy();
     if let Some(m) = Mapped::of(&path, text) {
         mark_used(&path);
         trace("source mapped", &path, text.len());
@@ -569,6 +621,18 @@ pub fn mapped_source(engine: &str, text: &[u8], name_hash: Option<u64>) -> Optio
     Mapped::of(&path, text)
 }
 
+/// `text` mapped from a file of the temporary folder made for it alone, which has no name by the time it is written.
+#[cfg(all(unix, feature = "v8"))]
+fn nameless(text: &[u8]) -> Option<Mapped> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(crate::private_dir::temporary_name("lilyframe-source"));
+    let mut file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).custom_flags(libc::O_CLOEXEC).open(&path).ok()?;
+    std::fs::remove_file(&path).ok()?;
+    file.write_all(text).ok()?;
+    Mapped::over(&file, text)
+}
+
 /// A read-only mapping of a whole file, unmapped by `unmap` (V8's destructor of the external string it holds).
 #[cfg(all(unix, feature = "v8"))]
 pub struct Mapped {
@@ -580,9 +644,15 @@ pub struct Mapped {
 impl Mapped {
     /// The file mapped when it is a plain file of this user's holding exactly `text`.
     fn of(path: &Path, text: &[u8]) -> Option<Mapped> {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        use std::os::unix::io::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
         let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path).ok()?;
+        Self::over(&file, text)
+    }
+
+    /// The same, of an open file.
+    fn over(file: &std::fs::File, text: &[u8]) -> Option<Mapped> {
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::io::AsRawFd;
         let m = file.metadata().ok()?;
         // SAFETY: geteuid has no preconditions.
         if !m.is_file() || m.len() != text.len() as u64 || m.uid() != unsafe { libc::geteuid() } {
@@ -740,7 +810,7 @@ fn quickjs_tag() -> &'static str {
 pub(crate) fn dom_key(strip: u32) -> Option<(PathBuf, String)> {
     let tag = format!("dom{strip}-{}", quickjs_tag());
     let source = &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1];
-    Some((path(&tag, source, false)?, tag))
+    Some((path(&tag, source, false, EVERY)?, tag))
 }
 
 /// A cache file's path for lilyjs.c, UTF-8 and NUL-ended, in `path`: 0 when it does not fit or holds a NUL, else 1
@@ -763,7 +833,7 @@ unsafe fn give_path(p: &Path, path: *mut std::ffi::c_char, capacity: usize) -> s
 }
 
 /// A source's cache file for lilyjs.c: 0 when there is none to use or write (the cache off, a small source, a script
-/// whose `name` is not `cacheable`), 1 when the file is there, 2 when it is to be written; its UTF-8 path (NUL-ended)
+/// whose `name` is not `cacheable`, or that the host's rule does not have kept), 1 when the file is there, 2 when it is to be written; its UTF-8 path (NUL-ended)
 /// in `path`.
 ///
 /// # Safety
@@ -771,11 +841,17 @@ unsafe fn give_path(p: &Path, path: *mut std::ffi::c_char, capacity: usize) -> s
 #[cfg(lfjs_quickjs)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lilyjs_cache_file(code: *const std::ffi::c_char, length: usize, module: std::ffi::c_int, name: *const std::ffi::c_char, path: *mut std::ffi::c_char, capacity: usize) -> std::ffi::c_int {
-    if name.is_null() || !cacheable(&unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy()) {
+    if name.is_null() {
         return 0;
     }
+    // SAFETY: NUL-terminated, per the caller.
+    let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy();
+    if !cacheable(&name) {
+        return 0;
+    }
+    let Some(site) = may_keep(&name) else { return 0 };
     let source = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), length) };
-    let Some(p) = self::path(quickjs_tag(), source, module != 0) else { return 0 };
+    let Some(p) = self::path(quickjs_tag(), source, module != 0, site) else { return 0 };
     // The folder claimed (made the user's own, or set aside) before lilyjs.c maps any file of it.
     if p.parent().and_then(key_of).is_none() {
         return 0;

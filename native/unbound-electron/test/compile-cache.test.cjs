@@ -98,6 +98,7 @@ test('a page loaded again takes up what its last compilation left, but for a for
     assert.deepEqual(r.styles, ['rgb(0, 0, 200)', 'rgb(0, 0, 200)', 'rgb(0, 0, 200)', 'rgb(0, 0, 200)', 'rgb(200, 0, 0)', 'rgb(200, 0, 0)', 'rgb(200, 0, 0)']);
     assert.equal(r.scripts, 8, 'the scripts run on every load');
     assert.equal(r.noStore, null, 'no-store: nothing kept');
+    assert.deepEqual(r.restFiles, ['off', 'on', 'off', 'off', 'off'], 'its pictures put in a file at rest: only once the session keeps answers; not of a no-store page, a session in memory, nor one told not to');
     assert.deepEqual([r.modes.folder, r.modes.files], ['700', ['600']]);
     assert.deepEqual(r.left, []);
   } finally {

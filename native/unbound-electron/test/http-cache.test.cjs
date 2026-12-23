@@ -264,3 +264,44 @@ test('through a session: a sheet kept, its listeners told, one preflight for two
   assert.equal(report.body, 'body');
   assert.ok(report.size > 0 && report.after === 0);
 });
+
+test('through a session: an iframe shares what is kept with a page of its site, not with one of another', () => {
+  const report = probe(`
+    const http = require('node:http'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+    const { session } = require('electron');
+    const internal = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'electron', 'protocol.cjs'))});
+    let asked = 0;
+    const server = http.createServer((req, res) => {
+      asked++;
+      res.writeHead(200, { 'cache-control': 'max-age=60', 'content-type': 'text/html' });
+      res.end('body');
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = 'http://127.0.0.1:' + server.address().port;
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-http-frames-'));
+    const ses = session.fromPartition('path:' + folder);
+    ses.setHttpCache({});
+    const times = async (of, name = '/a.png') => {
+      const before = asked;
+      await internal.respond(base + name, { context: { session: ses, resourceType: 'image', ...of } });
+      await ses._http.settled();
+      return asked - before;
+    };
+    const page = (address) => ({ coming: address, initiator: address });
+    const frame = (top, own) => ({ coming: top, initiator: own, frame: {} });
+    const document = { coming: 'https://a.test/', initiator: 'https://a.test/', frame: {}, resourceType: 'subFrame' };
+    const out = [
+      await times(page('https://a.test/')), await times(page('https://a.test/other')), await times(frame('https://a.test/', 'https://www.a.test/in')),
+      await times(frame('https://a.test/', 'https://b.test/')), await times(frame('https://a.test/', 'https://b.test/again')), await times(page('https://a.test/')),
+      await times(page('https://b.test/')), await times(frame('https://b.test/', 'https://a.test/')),
+      await times(document, '/frame'), await times(document, '/frame'), await times({ ...document, resourceType: 'image' }, '/frame'),
+    ];
+    server.close();
+    fs.rmSync(folder, { recursive: true, force: true });
+    return out;
+  `);
+  assert.equal(report.error, undefined, report.error);
+  // The page and its own site's iframe: once. The other site's iframe: its own, once; that site as a page, and the first
+  // one in it: their own too. An iframe's document: kept for the iframe, not for the page around it.
+  assert.deepEqual(report, [1, 0, 0, 1, 0, 0, 1, 1, 1, 0, 1]);
+});
