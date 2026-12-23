@@ -49,7 +49,6 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | step 12 | 26,858 | 87.1 % |
 | 2026-12-22, batches 13 and 14 | 26,909 | 87.3 % |
 | `attr()`, `if()` and others, measured apart from 13 and 14 | 26,984 | 87.5 % |
-
 | all of them together, in one run (`88e80160`) | 27,035 | 87.7 % |
 | containing blocks, `shape-outside`, `text-box-trim`, controls, images | 27,387 | 88.9 % |
 | containment, absolute boxes of vertical containers | 27,629 | 89.6 % |
