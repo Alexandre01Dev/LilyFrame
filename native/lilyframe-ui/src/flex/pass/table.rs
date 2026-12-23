@@ -1796,17 +1796,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         })
     }
 
-    /// `record` with all its children moved right by `dx`, the absolute ones too: a new record.
-    pub(super) fn shifted_across(&mut self, record: u32, dx: f64) -> Result<u32, PassError> {
+    /// `record` with all its children moved by `dx` and `dy`, the absolute ones too: a new record.
+    pub(super) fn shifted_whole(&mut self, record: u32, dx: f64, dy: f64) -> Result<u32, PassError> {
         let laid = self.ws.records[record as usize];
         let base = self.ws.results.len();
         for index in 0..laid.child_count as usize {
             let mut moved = self.ws.records[self.ws.record_children[laid.children as usize + index] as usize];
             moved.x += dx;
+            moved.y += dy;
             let moved = self.push_record(moved)?;
             push(&mut self.ws.results, moved)?;
         }
-        let shifted = self.with_children(laid, base, laid.child_count as usize)?;
+        let shifted = self.with_children(BoxRecord { baseline: laid.baseline + dy, ..laid }, base, laid.child_count as usize)?;
+        if dy != 0.0 && laid.last != NONE {
+            let last = self.ws.last_baseline(&laid).map(|last| last + dy);
+            self.set_last_baseline(shifted, last)?;
+        }
         self.ws.results.truncate(base);
         Ok(shifted)
     }

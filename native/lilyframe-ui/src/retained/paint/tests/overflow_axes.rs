@@ -158,8 +158,40 @@ fn overflow_axes_stay_physical_in_a_vertical_writing_mode() {
     let (document, ids) = build(&[(None, scroller), (Some(0), child)]);
     assert_eq!(
         boxes(&document, &ids),
-        [[0.0, 0.0, 200.0, 100.0], [170.0, 0.0, 30.0, 100.0]]
+        // (Left of the bar: Edge 159, probed.)
+        [[0.0, 0.0, 200.0, 100.0], [155.0, 0.0, 30.0, 100.0]]
     );
+}
+
+/// The bars are at the right and at the bottom of a box in every writing mode: its first line, or the start of its
+/// lines, on that side is past them; it scrolls right and down to what is there (Edge 159, probed on 480 cases: a 100 x 60 `overflow:
+/// scroll` box with 3 of padding and 2 of border; WPT css-writing-modes `scrollbar-vertical-rl`).
+#[test]
+fn a_vertical_boxs_content_starts_past_its_scrollbars() {
+    use crate::flex::{Direction, WritingMode::*};
+    for (mode, direction, at, x, y) in [
+        (VerticalRl, Direction::Ltr, [-110.0, 5.0], 0.0, 155.0),
+        (VerticalRl, Direction::Rtl, [-110.0, -150.0], 0.0, 0.0),
+        (VerticalLr, Direction::Ltr, [5.0, 5.0], 115.0, 155.0),
+        (VerticalLr, Direction::Rtl, [5.0, -150.0], 115.0, 0.0),
+        (SidewaysLr, Direction::Ltr, [5.0, -150.0], 115.0, 0.0),
+        (SidewaysLr, Direction::Rtl, [5.0, 5.0], 115.0, 155.0),
+    ] {
+        let mut scroller = axes(block(Some(100.0), Some(60.0)), Overflow::Scroll, Overflow::Scroll);
+        let three = Length::Points(3.0);
+        scroller.layout.box_sizing = crate::flex::BoxSizing::ContentBox;
+        scroller.layout.padding = EdgeLengths { left: three, top: three, right: three, bottom: three };
+        scroller.layout.border = Edges { left: 2.0, top: 2.0, right: 2.0, bottom: 2.0 };
+        let mut child = block(Some(200.0), Some(200.0));
+        for style in [&mut scroller, &mut child] {
+            style.layout.writing_mode = mode;
+            style.layout.text_direction = direction;
+        }
+        let (document, ids) = build(&[(None, scroller), (Some(0), child)]);
+        let laid = boxes(&document, &ids);
+        assert_eq!([laid[1][0] - laid[0][0], laid[1][1] - laid[0][1]], at, "{mode:?} {direction:?}");
+        assert_eq!(room(&document, ids[0]), (x, y), "{mode:?} {direction:?}");
+    }
 }
 
 /// A scroll container, so a formatting context of its own, as soon as an axis is `hidden`, `scroll` or `auto`;
@@ -422,12 +454,7 @@ fn overflow_axes_a_scroller_clips_both_axes_and_scrolls_on_those_that_scroll() {
 /// The clipped axis is physical in a vertical writing mode too: in `vertical-rl` boxes, `overflow-x: clip` beside
 /// `overflow-y: visible` lets its content reach the scroller around it down (the inline axis there), not across. A
 /// 100 x 100 `overflow: auto` box, a 50 x 50 clipper and a 300 x 300 box in it: a vertical bar alone, which takes 15
-/// from the width, and 200 to scroll down. The core puts that bar at the block end, on the left in `vertical-rl`, so
-/// the clipper stays at the right edge (as in `overflow_axes_stay_physical_in_a_vertical_writing_mode`); Chromium 158
-/// keeps it on the right (`ComputedStyle::ShouldPlaceBlockDirectionScrollbarOnLogicalLeft` is false in a vertical
-/// writing mode), which would put the clipper at 35: the side of the bar is not this test's matter. The scroll range
-/// across is not checked either: the scroller's range (`retained/scroll.rs`) takes the bar off the right while the
-/// layout took it off the left, so the clipper's right edge (100) shows as 15 to scroll across, where 0 is expected.
+/// from the width at the right, so the clipper is at 35 (Edge 159, probed), and 200 to scroll down, nothing across.
 #[test]
 fn overflow_axes_clip_the_physical_axis_in_a_vertical_writing_mode() {
     use crate::flex::WritingMode;
@@ -441,8 +468,8 @@ fn overflow_axes_clip_the_physical_axis_in_a_vertical_writing_mode() {
         (Some(0), vertical(axes(block(Some(50.0), Some(50.0)), Clip, Visible))),
         (Some(1), vertical(block(Some(300.0), Some(300.0)))),
     ]);
-    assert_eq!(boxes(&document, &ids)[..2], [[0.0, 0.0, 100.0, 100.0], [50.0, 0.0, 50.0, 50.0]]);
-    assert_eq!(room(&document, ids[0]).1, 200.0);
+    assert_eq!(boxes(&document, &ids)[..2], [[0.0, 0.0, 100.0, 100.0], [35.0, 0.0, 50.0, 50.0]]);
+    assert_eq!(room(&document, ids[0]), (0.0, 200.0));
     // The other pair: clipped down, what overflows across (to the left) asks for the horizontal bar.
     let (document, ids) = build(&[
         (None, vertical(axes(block(Some(100.0), Some(100.0)), Auto, Auto))),
