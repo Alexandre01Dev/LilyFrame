@@ -734,7 +734,7 @@ impl Compilation {
     /// `substitute`, with what the value holds of the attributes.
     fn substitute_any(&mut self, value: &str, custom: &CustomProperties, depth: i32, x: &mut Expansion) -> Option<(String, Taint)> {
         let (area, width) = (self.options.titlebar_area, self.viewport_width);
-        let (mut sized, mut attributes) = (false, false);
+        let (mut sized, mut attributes, mut siblings) = (false, false, false);
         let (dom, element, xhtml) = (&self.dom, self.current_element, self.options.xhtml);
         let result = substitute_in(value, custom, depth, x, &mut |from| match from {
             Outside::Environment(name) => {
@@ -746,8 +746,15 @@ impl Compilation {
                 attributes = true;
                 attribute_value(dom, element?, reference, xhtml)
             }
+            Outside::Siblings(what) => {
+                siblings = true;
+                Some((crate::selector::among_siblings(dom, element?)?[what].to_string(), Taint::Clean))
+            }
         });
-        self.reads_attributes |= attributes;
+        self.reads_attributes |= attributes || siblings;
+        if siblings {
+            self.sibling_readers.extend(self.current_element);
+        }
         // The title bar area's width follows the viewport's, and the safe area turns with the screen: the element is
         // restyled with the viewport.
         if sized {
@@ -767,6 +774,7 @@ impl Compilation {
         substitute_in(value, custom, depth, &mut Expansion::default(), &mut |from| match from {
             Outside::Environment(name) => environment(name, area, width).map(|v| (v, Taint::Clean)),
             Outside::Attribute(_) => None,
+            Outside::Siblings(what) => as_written(what),
         })
     }
 
@@ -2032,13 +2040,41 @@ pub fn first_family(families: &str) -> String {
     lower_invariant(families.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']))
 }
 
-/// Whether a value has a `var()`, an `env()` or an `attr()` to substitute.
+/// Whether a value has a `var()`, an `env()`, an `attr()`, a `sibling-index()` or a `sibling-count()` to substitute.
 pub fn has_substitution(value: &str) -> bool {
     if !value.contains('(') {
         return false;
     }
     let lower = value.to_ascii_lowercase();
-    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(")
+    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(") || SIBLINGS.iter().any(|name| lower.contains(name))
+}
+
+/// The functions of an element's place among its siblings (CSS Values 5 §9), as `selector::among_siblings` answers them.
+/// A custom property holds them as they are written: they are of the element that uses it.
+const SIBLINGS: [&str; 2] = ["sibling-index(", "sibling-count("];
+
+fn as_written(sibling: usize) -> Option<(String, Taint)> {
+    Some((format!("{})", SIBLINGS[sibling]), Taint::Clean))
+}
+
+/// `value`, a number in place of each of the `SIBLINGS`: what it is valid as. None without one, or with another function
+/// to substitute.
+pub(crate) fn siblings_counted(value: &str) -> Option<String> {
+    if !SIBLINGS.iter().any(|name| value.contains(name)) || ["var(", "env(", "attr("].iter().any(|name| value.contains(name)) {
+        return None;
+    }
+    let mut rest = value;
+    let mut out = String::with_capacity(value.len());
+    while let Some((at, name)) = SIBLINGS.iter().filter_map(|name| Some((rest.find(name)?, name))).min() {
+        let after = rest[at + name.len()..].trim_start();
+        out.push_str(&rest[..at]);
+        // (An argument is no use of them: the name stays, which no property takes.)
+        let Some(after) = after.strip_prefix(')') else { return Some(String::new()) };
+        out.push('1');
+        rest = after;
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// Whether a value has an `attr()` outside its strings.
@@ -2053,6 +2089,8 @@ enum Outside<'a> {
     Environment(&'a str),
     /// An `attr()`'s first argument: the attribute's name and its type.
     Attribute(&'a str),
+    /// One of the `SIBLINGS`.
+    Siblings(usize),
 }
 
 /// The value an `attr()` (CSS Values 5 §7.7) gives of its first argument: a string without a type, or with
@@ -2310,7 +2348,7 @@ pub(crate) fn spend(bytes: usize) -> bool {
 pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
     substitute_in(value, custom, depth, &mut Expansion::default(), &mut |from| match from {
         Outside::Environment(name) => environment(name, None, 0.0).map(|v| (v, Taint::Clean)),
-        Outside::Attribute(_) => None,
+        Outside::Attribute(_) | Outside::Siblings(_) => None,
     })
     .and_then(for_property)
 }
@@ -2424,7 +2462,7 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut Reader, 
     let mut i = 0;
     // The next var(, env( and attr( ahead, each searched again only once passed: searched from each var() to the end of
     // the value for an env( that is not there, a value of 50 000 var() took 4.7 s instead of 20 ms (quadratic).
-    const NAMES: [&str; 3] = ["var(", "env(", "attr("];
+    const NAMES: [&str; 5] = ["var(", "env(", "attr(", SIBLINGS[0], SIBLINGS[1]];
     let mut next = NAMES.map(|name| if x.attributes_only && name != "attr(" { None } else { function_at(&lower, name, 0) });
     let (mut taint, mut enclosing) = (Taint::Clean, Enclosing::default());
     let shared = |(text, taint): (String, Taint)| (Rc::<str>::from(text), taint);
@@ -2477,6 +2515,8 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut Reader, 
                 (None, None) if !name.contains(|c: char| c.is_ascii_whitespace()) => (Rc::from("\"\""), Taint::Attribute),
                 (None, None) => return None,
             }
+        } else if let Some(sibling) = SIBLINGS.iter().position(|name| *name == function) {
+            shared(env(Outside::Siblings(sibling)).filter(|_| inside.trim().is_empty())?)
         } else if let Some((own, layer)) = custom.find(name) {
             let declared: Declared = (std::ptr::from_ref(layer), name.to_string());
             if x.stack.contains(&declared) {
@@ -3112,7 +3152,10 @@ pub fn computed_where_declared(value: &CustomValue, layer: &CustomProperties) ->
         return Some(value.clone());
     }
     let mut environment = false;
-    let computed = substitute_in(&value.text, layer, 0, &mut Expansion::default(), &mut |_| {
+    let computed = substitute_in(&value.text, layer, 0, &mut Expansion::default(), &mut |from| {
+        if let Outside::Siblings(what) = from {
+            return as_written(what);
+        }
         environment = true;
         None
     });

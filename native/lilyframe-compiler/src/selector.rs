@@ -1321,6 +1321,12 @@ fn place(dom: &Dom, element: ElementId, unknown: &mut Option<String>) -> Option<
     }))
 }
 
+/// What `sibling-index()` and `sibling-count()` are on `element` (CSS Values 5 §9), text not counted; None past the budget.
+pub(crate) fn among_siblings(dom: &Dom, element: ElementId) -> Option<[u32; 2]> {
+    let place = in_pass(|| place(dom, element, &mut None))?;
+    Some(place.map_or([1, 1], |place| [place.before + 1, place.elements]))
+}
+
 /// Walks `element`'s siblings on one side, nearest first: those before it, or with `after` those after it. Each node
 /// walked is a step (text too); `each` is given each element and says whether to go on. False past the budget. The C#
 /// `CssSelectors.WalkSiblings`.

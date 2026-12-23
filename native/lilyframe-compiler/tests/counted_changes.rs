@@ -107,6 +107,18 @@ fn changes_drawn_at_random_match_the_rules_by_place_of_the_page_compiled_whole()
     }
 }
 
+/// Values made of an element's place among its siblings, its own and those its children read in what they inherit.
+#[test]
+fn changes_drawn_at_random_give_the_places_of_the_page_compiled_whole() {
+    let one_by_one = [
+        "p, li, .note { margin-left: calc(1px * sibling-index()); width: calc(100px / sibling-count()) }",
+        ".late, section { --n: calc(1px * sibling-index()) } .late > *, b { letter-spacing: var(--n) } h2::before { content: 'a'; margin-left: calc(1px * sibling-count()) }",
+    ];
+    for css in one_by_one {
+        changes_at_random(css, 25);
+    }
+}
+
 /// Rules whose subject names nothing or a type alone, or that go through siblings, followed from what changed to their
 /// subjects (`Invalidation::wide`): several changes at once, a class above and one below, told and untold.
 #[test]

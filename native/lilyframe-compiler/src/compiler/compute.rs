@@ -1850,6 +1850,9 @@ impl Compilation {
             .map(|lang| lang.trim().into()).or_else(|| parent.lang.clone());
         self.uses_viewport = false;
         self.reads_attributes = false;
+        if !self.sibling_readers.is_empty() {
+            self.sibling_readers.remove(&element);
+        }
         self.current_element = Some(element);
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };

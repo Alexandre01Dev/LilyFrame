@@ -3,7 +3,7 @@
 
 mod apply;
 mod border_image;
-pub(crate) use apply::computed_where_declared;
+pub(crate) use apply::{computed_where_declared, siblings_counted};
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod combine;
@@ -630,6 +630,8 @@ pub struct Compilation {
     pub(crate) viewport_elements: HashSet<ElementId>,
     /// The elements sized in container query units: styled again as their containers are laid out at other sizes.
     pub(crate) container_units: HashSet<ElementId>,
+    /// The elements whose values read `sibling-index()` or `sibling-count()`: styled again as their siblings come and go.
+    pub(crate) sibling_readers: HashSet<ElementId>,
     /// The containers the layouts measured (`containers`).
     pub(crate) measured: HashMap<ElementId, containers::Measured>,
     /// Those of them the last layout gave another size than what they hold is styled for, first those no layout before
@@ -640,7 +642,8 @@ pub struct Compilation {
     pub(crate) uses_viewport: bool,
     /// The element being computed (`compute`): where a container query unit looks for its container.
     pub(crate) current_element: Option<ElementId>,
-    /// Whether what is being computed read an attribute (`attr()`): not another element's then.
+    /// Whether what is being computed read an attribute (`attr()`) or the element's place among its siblings: not another
+    /// element's then.
     pub(crate) reads_attributes: bool,
     /// The last `content` declared to what declarations were just applied to.
     pub(crate) content_declared: Option<Rc<crate::css_parser::Declaration>>,
@@ -845,6 +848,7 @@ impl Compilation {
             reading_late: false,
             viewport_elements: HashSet::new(),
             container_units: HashSet::new(),
+            sibling_readers: HashSet::new(),
             measured: HashMap::new(),
             moved_containers: Default::default(),
             current_element: None,

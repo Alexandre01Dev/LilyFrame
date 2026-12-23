@@ -304,6 +304,9 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if value.is_empty() {
         return false;
     }
+    if value.contains('(') && let Some(counted) = crate::compiler::siblings_counted(value) {
+        return is_valid(property, &counted);
+    }
     // (Most values name no anchor: the scan only for those that may.)
     // Anchor positioning's (CSS Anchor Positioning 1): its functions in the insets and sizes the host resolves.
     if matches!(property, "anchor-name" | "position-anchor" | "position-try-fallbacks" | "position-try") {
