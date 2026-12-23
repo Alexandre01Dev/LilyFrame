@@ -121,6 +121,10 @@ const TALL_AVOID: u32 = 1 << 30;
 /// high with a margin of 1, 100 down columns 200 high, is at the second one's top).
 const MARGIN_FITS: u32 = 1 << 29;
 
+/// A piece of a float (`Pass::collect_pieces`): what overflows a box only by floats keeps, in the columns they reach,
+/// the clearance the single column gave what follows (`Filling::resume_at`).
+const IN_FLOAT: u32 = 1 << 28;
+
 /// A piece's breaks before and after it (`ColumnItem::flags`): forced, or to avoid (`break-before` and `break-after:
 /// avoid` or `avoid-column`, the ones of the boxes it starts or ends).
 const BEFORE: u32 = multicol_flags::BREAK_BEFORE | multicol_flags::AVOID_BREAK_BEFORE;
@@ -394,20 +398,29 @@ pub(crate) struct ParallelSet {
 }
 
 /// The parallel sets among a fill's items (`ParallelSet`), in the order of their first items, their indices counted
-/// from `base`.
+/// from `base`; and where the fill resumes after a box whose content overflows it (`resumes`: the first item after
+/// it, counted as the sets', its end in the single column, `lift` above where the fill's items are, and whether only
+/// floats overflow it).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Flows<'a> {
     pub sets: &'a [ParallelSet],
     pub starts: &'a [u32],
     pub base: u32,
+    pub resumes: &'a [(u32, f64, bool)],
+    pub lift: f64,
 }
 
 impl Flows<'_> {
-    /// The sets whose first items are in `range` (the items of a row of columns), counted from its start.
+    /// The sets whose first items are in `range` (the items of a row of columns), counted from its start; so are the
+    /// resumes.
     fn within(&self, range: std::ops::Range<usize>) -> Flows<'_> {
         let low = self.sets.partition_point(|set| (set.first as usize) < range.start);
         let high = self.sets.partition_point(|set| (set.first as usize) < range.end);
-        Flows { sets: &self.sets[low..high], starts: self.starts, base: range.start as u32 }
+        let (from, to) = (
+            self.resumes.partition_point(|&(item, ..)| (item as usize) < range.start),
+            self.resumes.partition_point(|&(item, ..)| (item as usize) < range.end),
+        );
+        Flows { sets: &self.sets[low..high], starts: self.starts, base: range.start as u32, resumes: &self.resumes[from..to], lift: self.lift }
     }
 }
 
@@ -478,6 +491,9 @@ fn fill_flows(
         shifts,
         shortage: None,
         violating: false,
+        own_tops: Vec::new(),
+        ahead: None,
+        reached: 0,
         #[cfg(test)]
         limit,
         #[cfg(test)]
@@ -486,7 +502,7 @@ fn fill_flows(
     filling.record(Tops { column: 0, top: 0.0, step: 0.0 })?;
     let start = At { column: 0, top: 0.0, start: 0, shift: 0.0, open: 0 };
     let (end, _) = filling.run(0..items.len(), start, 0..flows.sets.len(), false, false)?;
-    Ok((end.column + u32::from(!items.is_empty()), filling.shortage, filling.violating))
+    Ok((end.column.max(filling.reached) + u32::from(!items.is_empty()), filling.shortage, filling.violating))
 }
 
 /// Where a fill is: its column, the column's top in the single column, the column's first item (after a set, its join:
@@ -514,6 +530,11 @@ struct Filling<'a, 'b> {
     violating: bool,
     /// What each item placed so far moved by, with parallel sets (for `OWN_HEIGHT`; empty without).
     moved: Vec<f64>,
+    /// With resumes (`Flows::resumes`): the columns' tops so far, the last column an overflow reached past the one the
+    /// fill went back to (whose tops are known) and whether only floats did, and the last column any piece reached.
+    own_tops: Vec<Tops>,
+    ahead: Option<(u32, bool)>,
+    reached: u32,
     #[cfg(test)]
     limit: usize,
     #[cfg(test)]
@@ -526,7 +547,54 @@ impl Filling<'_, '_> {
             tops.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
             tops.push(segment);
         }
+        if !self.flows.resumes.is_empty() {
+            self.own_tops.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+            self.own_tops.push(segment);
+        }
         Ok(())
+    }
+
+    /// Back to the column a box whose content overflows it ends in, before item `index` that follows it (a resume of
+    /// `Flows::resumes`): Blink goes on with what follows a box from where it ends, its overflow in the columns it
+    /// reaches beside it (WPT css-break `overflowed-block-with-room-after-000`: a block 30 high after a box 70 high
+    /// whose child is 200 high, in columns 100 high, is at 70 in the first, the child in both). The columns after that
+    /// one keep their tops (`ahead`).
+    fn resume_at(&mut self, index: usize, at: &mut At) {
+        let resumes = self.flows.resumes;
+        let Ok(found) = resumes.binary_search_by_key(&(index as u64 + u64::from(self.flows.base)), |&(item, ..)| u64::from(item)) else {
+            return;
+        };
+        let (_, end, floats) = resumes[found];
+        let end = end - self.flows.lift + at.shift;
+        let (mut low, mut high) = (0u32, at.column);
+        while low < high {
+            let middle = low + (high - low).div_ceil(2);
+            if top_of(&self.own_tops, middle) <= end + 1e-9 {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        if low < at.column {
+            let top = top_of(&self.own_tops, low);
+            self.reached = self.reached.max(at.column);
+            self.ahead = Some((self.reached, self.ahead.map_or(floats, |(_, own)| own && floats)));
+            (at.column, at.top) = (low, top);
+            (at.start, at.open) = (index.saturating_sub(1), index.saturating_sub(1));
+        }
+    }
+
+    /// The known top of `column` when an overflow reached it before the fill went back (`resume_at`), and whether only
+    /// floats did.
+    fn known_top(&mut self, column: u32) -> Option<(f64, bool)> {
+        match self.ahead {
+            Some((ahead, floats)) if column <= ahead => Some((top_of(&self.own_tops, column), floats)),
+            Some(_) => {
+                self.ahead = None;
+                None
+            }
+            None => None,
+        }
     }
 
     fn short(&mut self, short: f64) {
@@ -586,11 +654,18 @@ impl Filling<'_, '_> {
             // (Below the block-start border and padding of the `clone` boxes the break is inside.)
             at.top += self.height;
             at.shift = at.top + self.items[target].clone_head - self.items[target].top;
+        } else if let Some((known, floats)) = self.known_top(at.column) {
+            // A column an overflow reached: its top kept, what follows moved up to it; below floats' pieces there when
+            // the single column put it below them (its clearance, which Blink gives it in that column).
+            at.top = known;
+            let up = known + self.items[target].clone_head - self.items[target].top;
+            at.shift = if floats { at.shift.max(up) } else { up };
         } else {
             // (Below the block-start border and padding of the `clone` boxes the break is inside.)
             at.top = self.items[target].top + at.shift - self.items[target].clone_head;
             self.record(Tops { column: at.column, top: at.top, step: 0.0 })?;
         }
+        self.reached = self.reached.max(at.column);
         Ok(())
     }
 
@@ -610,6 +685,9 @@ impl Filling<'_, '_> {
         let mut broke_first = false;
         let mut index = range.start;
         while index < range.end {
+            if !parallel && !self.flows.resumes.is_empty() {
+                self.resume_at(index, &mut at);
+            }
             if sets.start < sets.end && self.flows.sets[sets.start].first as usize - base == index {
                 let set = self.flows.sets[sets.start];
                 let before = if index == range.start { after } else { items[index - 1].flags & multicol_flags::BREAK_AFTER != 0 };
@@ -744,11 +822,23 @@ impl Filling<'_, '_> {
                             // its cuts (its own fragments: `place_pieces`, from its own height).
                             at.top += f64::from(cuts) * height;
                             grown = f64::from(cuts) * (reserve + repeat);
+                        } else if let Some((ahead, _)) = self.ahead.filter(|&(ahead, _)| at.column < ahead) {
+                            // Into columns an overflow reached: their tops kept, past them on from the last.
+                            let known = (at.column + cuts).min(ahead);
+                            let into = top_of(&self.own_tops, known);
+                            let cut = at.top + f64::from(known - at.column) * step;
+                            if at.column + cuts > ahead {
+                                self.ahead = None;
+                                self.record(Tops { column: known + 1, top: into + step, step })?;
+                            }
+                            grown += into - cut;
+                            at.top = into + f64::from(at.column + cuts - known) * step;
                         } else {
                             self.record(Tops { column: at.column + 1, top: at.top + step, step })?;
                             at.top += f64::from(cuts) * step;
                         }
                         at.column += cuts;
+                        self.reached = self.reached.max(at.column);
                         (at.start, at.open) = (index, index);
                     }
                 }
@@ -928,12 +1018,22 @@ fn clip_overflow(items: &mut [ColumnItem], bottom: f64) {
 /// `flexbox/single-line-column-flex-fragmentation-005`: a column flex container 400 high in columns 100 high is in four
 /// of them, whatever its content). None when its content reaches `end`.
 fn rest_of(items: &[ColumnItem], end: f64, margin_inside: bool) -> Option<ColumnItem> {
-    let last = items.last()?;
+    rest_after(items.last(), items.iter().map(ColumnItem::bottom).fold(f64::NEG_INFINITY, f64::max), end, margin_inside)
+}
+
+/// `rest_of`, the lowest bottom of the pieces known, their last `last`.
+fn rest_after(last: Option<&ColumnItem>, lowest: f64, end: f64, margin_inside: bool) -> Option<ColumnItem> {
+    let last = last?;
     let margin = if margin_inside { last.margin_after.max(0.0) } else { 0.0 };
-    let reached = items.iter().map(ColumnItem::bottom).fold(f64::NEG_INFINITY, f64::max).max(last.bottom() + margin);
-    (end > reached + 1e-9).then(|| ColumnItem {
-        top: reached,
-        height: end - reached,
+    let reached = lowest.max(last.bottom() + margin);
+    (end > reached + 1e-9).then(|| ColumnItem { top: reached, height: end - reached, ..rest_piece() })
+}
+
+/// A piece of a box's height past its content (`rest_of`), cut as an empty block is; its top and height to set.
+fn rest_piece() -> ColumnItem {
+    ColumnItem {
+        top: 0.0,
+        height: 0.0,
         margin_after: 0.0,
         flags: 0,
         sliceable: true,
@@ -946,7 +1046,7 @@ fn rest_of(items: &[ColumnItem], end: f64, margin_inside: bool) -> Option<Column
         tail: false,
         clone_head: 0.0,
         clone_tail: 0.0,
-    })
+    }
 }
 
 /// The block size `content` needs when broken into `parts` columns, rounded up to 1/64 px from a float division
@@ -1294,7 +1394,8 @@ fn fill_with_absolutes(
         return fill_flows(items, flows, height, placement, None, None);
     }
     let (mut used, mut shortage, mut violating) = fill_flows(items, flows, height, placement, Some(&mut *scratch), None)?;
-    let last = placement.last().map_or(0, |&(_, last)| last);
+    // (Not always the last piece's column after an overflow: `Filling::resume_at`.)
+    let last = if flows.resumes.is_empty() { placement.last().map_or(0, |&(_, last)| last) } else { used.saturating_sub(1) };
     for flow in absolutes.iter_mut() {
         let (column, column_top, taken) = absolute_start(scratch, last, flow.top, height);
         flow.filled.clear();
@@ -1760,16 +1861,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 index += 1;
             }
             // A box of no height split around content that overflows it, when what follows it starts above that
-            // content's end: kept whole again, as the columns fill their pieces in order and what follows would go on
-            // in the column that content took it to (Blink fills them in parallel: WPT css-break
-            // `abspos-in-offset-relpos`).
+            // content's end and the fill does not go on from the box's end (`Filling::resume_at`: not in a container
+            // broken in parallel): kept whole again, as the fill would put what follows in the column that content
+            // took it to.
             let overlapped = split_empty
                 && boxes.iter().any(|laid_box| {
-                    laid_box.split && laid_box.height <= 0.0 && laid_box.last > laid_box.first && {
-                        let own = &items[laid_box.first as usize..laid_box.last as usize];
-                        let bottom = own.iter().map(ColumnItem::bottom).fold(f64::NEG_INFINITY, f64::max);
-                        items.get(laid_box.last as usize).is_some_and(|next| next.top < bottom - 1e-9)
-                    }
+                    let (first, last) = (laid_box.first as usize, laid_box.last as usize);
+                    laid_box.split
+                        && laid_box.height <= 0.0
+                        && last > first
+                        && parallels.resumes.binary_search_by_key(&laid_box.last, |&(item, ..)| item).is_err()
+                        && items.get(last).is_some_and(|next| {
+                            next.top < items[first..last].iter().map(ColumnItem::bottom).fold(f64::NEG_INFINITY, f64::max) - 1e-9
+                        })
                 });
             let spanned = broken && !absolutes.is_empty() && !breaks.is_empty();
             if !overlapped && !spanned {
@@ -1836,11 +1940,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut start = 0usize;
         // What the fills move each piece by in the single column, with parallel flows (`fill_flows`).
         let mut shifts: Vec<f64> = Vec::new();
-        if !parallels.sets.is_empty() {
+        if !parallels.sets.is_empty() || !parallels.resumes.is_empty() {
             shifts.try_reserve(items.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
             shifts.resize(items.len(), 0.0);
         }
-        let flows = Flows { sets: &parallels.sets, starts: &parallels.starts, base: 0 };
+        let flows = Flows { sets: &parallels.sets, starts: &parallels.starts, base: 0, resumes: &parallels.resumes, lift: 0.0 };
         for &(at, spanner) in &breaks {
             let at = at as usize;
             // The row before it, balanced however its container fills (only the last row is filled in turn).
@@ -1946,8 +2050,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             return Ok(());
         }
         let in_row = &tops[row.tops_start as usize..row.tops_end as usize];
-        // The last column the content reaches; the ones past it go on from its top, `height` apart.
-        let last = placement.last().map_or(0, |&(_, last)| last);
+        // The last column the content reaches (not always the last piece's: `Filling::resume_at`); the ones past it go
+        // on from its top, `height` apart.
+        let last = placement.iter().map(|&(_, last)| last).max().unwrap_or(0);
         // The absolute boxes of the ones broken: walked, not nested, however deep.
         let mut nested: Vec<NestedAbsolutes> = Vec::new();
         for &absolute in absolutes {
@@ -2176,7 +2281,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if range.is_empty() {
             return Ok((plan, 0));
         }
-        let flows = flows.within(range.clone());
+        let flows = Flows { lift: flow_top, ..flows.within(range.clone()) };
         let shifts = shifts.map(|shifts| &mut shifts[range.clone()]);
         let items = &mut items[range.clone()];
         let placement = &mut placement[range];
@@ -2199,8 +2304,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
         tops.extend_from_slice(&row_tops);
         plan.tops_end = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
-        // Placement only grows: the last item's last column is the last column.
-        let filled = placement.last().map_or(0, |&(_, last)| last.saturating_add(1));
+        // Placement only grows, but back after an overflow (`Filling::resume_at`): the last item's last column is the
+        // last column.
+        let last = if flows.resumes.is_empty() { placement.last().map(|&(_, last)| last) } else { placement.iter().map(|&(_, last)| last).max() };
+        let filled = last.map_or(0, |last| last.saturating_add(1));
         Ok((plan, u16::try_from(filled).unwrap_or(u16::MAX)))
     }
 
@@ -3374,7 +3481,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     flags: before.get()
                         | (flags & AFTER)
                         | if fragmentation == Fragmentation::Whole { pass.carried_avoids(&laid) } else { tall_avoid }
-                        | if fragmentation == Fragmentation::Whole && pass.floating(laid.node) { MARGIN_FITS } else { 0 },
+                        | if fragmentation == Fragmentation::Whole && pass.floating(laid.node) { MARGIN_FITS | IN_FLOAT } else { 0 },
                     sliceable: fragmentation == Fragmentation::Slice,
                     head: pass.head_of(&laid),
                     group: NONE,
@@ -3487,7 +3594,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // height past its content before them.
                 let tail = self.tail_of(&laid);
                 let end = boxes[index].y - content_top + laid.height - tail;
-                if let Some(mut rest) = rest_of(&items[boxes[index].first as usize..], end, true) {
+                // The lowest bottom of its pieces, and of those of no float (`IN_FLOAT`).
+                let own = &items[boxes[index].first as usize..];
+                let (lowest, in_flow) = own.iter().fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |(all, laid), item| {
+                    (all.max(item.bottom()), if item.flags & IN_FLOAT == 0 { laid.max(item.bottom()) } else { laid })
+                });
+                // (After a box whose content overflows it, its content ends where that box does: `Filling::resume_at`.)
+                let resumed = parallels
+                    .as_deref()
+                    .and_then(|found| found.resumes.last().filter(|&&(item, ..)| item as usize == items.len()))
+                    .map(|&(_, from, _)| from);
+                let rest = match resumed {
+                    Some(from) => (end > from + 1e-9).then(|| ColumnItem { top: from, height: end - from, ..rest_piece() }),
+                    None => rest_after(own.last(), lowest, end, true),
+                };
+                if let Some(mut rest) = rest {
                     (rest.flags, rest.line) = (OWN_HEIGHT, boxes[index].first);
                     // (Its own bottom margin after it, as after its block-end border and padding.)
                     rest.margin_after = if tail > 0.0 { 0.0 } else { laid.margins.bottom };
@@ -3497,6 +3618,28 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 if tail > 0.0 {
                     items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                     items.push(ColumnItem::tail(end, tail, laid.margins.bottom, 0));
+                }
+                // Content below its border box's end: what follows goes on from that end (`Filling::resume_at`); not
+                // for a container broken in parallel or in one (what follows a set goes on below its lowest flow).
+                let own_end = boxes[index].y - content_top + laid.height;
+                if let Some(found) = parallels.as_deref_mut()
+                    && plan == NONE
+                    && open.iter().all(|own| own.plan == NONE)
+                    && lowest > own_end + 1e-9
+                {
+                    let next = u32::try_from(items.len()).map_err(|_| FlexError::AllocationFailed)?;
+                    // (The outermost box's end, of boxes that end together.)
+                    if found.resumes.last().is_some_and(|&(item, ..)| item == next) {
+                        found.resumes.pop();
+                    }
+                    found.resumes.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                    found.resumes.push((next, own_end, in_flow <= own_end + 1e-9));
+                }
+                // A float's pieces (`IN_FLOAT`).
+                if self.floating(laid.node) {
+                    for item in &mut items[boxes[index].first as usize..] {
+                        item.flags |= IN_FLOAT;
+                    }
                 }
                 let end = boxes.len() as u32;
                 let closed = &mut boxes[index];
@@ -4297,6 +4440,8 @@ struct Parallels {
     sets: Vec<ParallelSet>,
     starts: Vec<u32>,
     marks: Vec<u8>,
+    /// Where the fill resumes after a box whose content overflows it (`Flows::resumes`).
+    resumes: Vec<(u32, f64, bool)>,
     /// The orders of the containers whose children are visited in another order than theirs (`Pass::visual_order`):
     /// for each, the index of each child it visits, in turn.
     orders: Vec<u32>,

@@ -18789,8 +18789,8 @@ fn a_float_alone_in_its_band_moves_between_columns() {
 /// float ends in (Blink's union of fragments skips empty ones but the last; WPT css-break
 /// `float-in-self-collapsing-block-000`): in two columns 50 wide and 100 high, after a block 50 high, a float 100 high
 /// in an empty block is in both columns, the block at the second's top, a block that clears the float below it there.
-/// A block beside the float, which the columns would put after it, keeps them in the first column (as before: Blink
-/// fills them in parallel).
+/// A block beside the float goes on from the empty block's end, 50 down the first column, the float broken beside it
+/// (`Filling::resume_at`).
 #[test]
 fn a_box_of_no_height_is_broken_with_its_float() {
     use crate::flex::{Clear, Float, Multicol, multicol_flags};
@@ -18826,9 +18826,73 @@ fn a_box_of_no_height_is_broken_with_its_float() {
                 [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 50.0, 50.0), (50.0, 0.0, 50.0, 0.0), (0.0, 0.0, 100.0, 100.0), (50.0, 50.0, 50.0, 50.0)]
             );
         } else {
-            assert_eq!(rects[3..], [(0.0, 50.0, 50.0, 0.0), (0.0, 50.0, 50.0, 100.0), (0.0, 50.0, 50.0, 30.0)]);
+            assert_eq!(rects[3..], [(50.0, 0.0, 50.0, 0.0), (0.0, 0.0, 100.0, 100.0), (0.0, 50.0, 50.0, 30.0)]);
         }
     }
+}
+
+/// What follows a box whose content overflows it goes on from where the box ends, the overflow in the columns it
+/// reaches beside it, as Blink fills them (WPT css-break `overflowed-block-with-room-after-000`, `-001`,
+/// `margin-at-break-001`, `abspos-in-offset-relpos`; Chromium 152, probed): in two columns 50 wide and 100 high, after a
+/// box 70 high whose child is 200 high, a block 30 high is 70 down the first column and the next at the second's top;
+/// one 60 high is cut at the first's end; a box whose child's top margin of 60 takes it past the first column's end
+/// (after a child 150 high) is at the second's top, its margin truncated; after a box of no height whose children are
+/// 100 high each, a block is at the first column's top, the box where its last fragment is.
+#[test]
+fn what_follows_an_overflowed_box_goes_on_from_its_end() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(100.0, 100.0);
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let run = |operations: &[Mutation]| {
+        let (mut page, _) = document();
+        let ids = apply(&mut page, operations, "");
+        rects_of(&page, &ids)
+    };
+    let start = [insert(None, root.clone()), insert(Some(0), container.clone()), insert(Some(1), column_block(Some(70.0)))];
+    // Blocks 30 high after it: at 70 in the first column, at the second's top.
+    let mut operations = start.to_vec();
+    operations.extend([insert(Some(2), column_block(Some(200.0))), insert(Some(1), column_block(Some(30.0))), insert(Some(1), column_block(Some(30.0)))]);
+    let rects = run(&operations);
+    assert_eq!(rects[2..], [(0.0, 0.0, 50.0, 70.0), (0.0, 0.0, 100.0, 100.0), (0.0, 70.0, 50.0, 30.0), (50.0, 0.0, 50.0, 30.0)]);
+    // A block 60 high: cut at the first column's end.
+    let mut operations = start.to_vec();
+    operations.extend([insert(Some(2), column_block(Some(200.0))), insert(Some(1), column_block(Some(60.0)))]);
+    let rects = run(&operations);
+    assert_eq!(rects[4], (0.0, 0.0, 100.0, 100.0));
+    // After a box 30 high whose child is 150 high, blocks 50 high: the second cut into the second column, the third
+    // after it there.
+    let mut operations = vec![insert(None, root.clone()), insert(Some(0), container.clone()), insert(Some(1), column_block(Some(30.0)))];
+    operations.extend([insert(Some(2), column_block(Some(150.0)))]);
+    operations.extend((0..3).map(|_| insert(Some(1), column_block(Some(50.0)))));
+    let rects = run(&operations);
+    assert_eq!(rects[4..], [(0.0, 30.0, 50.0, 50.0), (0.0, 0.0, 100.0, 100.0), (50.0, 30.0, 50.0, 50.0)]);
+    // A child's top margin past the first column's end: at the second's top.
+    let mut pushed = column_block(None);
+    pushed.layout.margin.top = Length::Points(60.0);
+    let mut operations = start.to_vec();
+    operations.extend([
+        insert(Some(2), column_block(Some(150.0))),
+        insert(Some(1), column_block(None)),
+        insert(Some(4), pushed),
+        insert(Some(5), column_block(Some(50.0))),
+        insert(Some(5), column_block(Some(50.0))),
+    ]);
+    let rects = run(&operations);
+    assert_eq!(rects[4..], [(50.0, 0.0, 50.0, 100.0), (50.0, 0.0, 50.0, 100.0), (50.0, 0.0, 50.0, 50.0), (50.0, 50.0, 50.0, 50.0)]);
+    // A box of no height: what follows at the first column's top.
+    let operations = [
+        insert(None, root),
+        insert(Some(0), container),
+        insert(Some(1), column_block(Some(0.0))),
+        insert(Some(2), column_block(Some(100.0))),
+        insert(Some(2), column_block(Some(100.0))),
+        insert(Some(1), column_block(Some(75.0))),
+    ];
+    let rects = run(&operations);
+    assert_eq!(rects[2..], [(50.0, 0.0, 50.0, 0.0), (0.0, 0.0, 50.0, 100.0), (50.0, 0.0, 50.0, 100.0), (0.0, 0.0, 50.0, 75.0)]);
 }
 
 /// A float kept whole fits in a column only with its block-end margin, which Blink 158 does not truncate at a break as a
