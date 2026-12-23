@@ -1,6 +1,6 @@
 //! The anonymous items of a flex or a grid container's texts (CSS Flexbox 1 §4, CSS Grid 2 §6): the texts next to each
 //! other are one item, past what makes no box between them (a `display: none` element, a script) and through
-//! `display: contents`. A text alone needs no box of ours: the core lays it out as an item.
+//! `display: contents`. A text alone needs no box of ours but for an indent: the core lays it out as an item.
 use super::build::{anonymous_style, text_align_of};
 use super::Compilation;
 use crate::computed::Computed;
@@ -43,10 +43,14 @@ impl Compilation {
             texts += (is_text(node) || node.line_break || node.style.display == UiDisplay::Contents) as usize;
             passed |= node.line_break || matches!(node.style.display, UiDisplay::None | UiDisplay::Contents);
         }
-        if !passed || texts == 0 {
+        // A text alone is an item in a box of ours when its lines have an indent, which is its container's: the core has
+        // none for a text (Edge 159, probed; WPT css-grid `subgrid/orthogonal-writing-mode-001`).
+        let indent = self.tree[node].style.text_indent;
+        let indented = !contents && indent.unit != UiLength::Auto.unit && indent.value != 0.0;
+        if !(passed || indented) || texts == 0 {
             return;
         }
-        let Some(runs) = self.text_runs(ids, children, preserves) else { return };
+        let Some(runs) = self.text_runs(ids, children, preserves, indented) else { return };
         // From the last, so that the places before stay what they are.
         for run in runs.into_iter().rev() {
             let (first, last) = (run[0].at, run[run.len() - 1].at);
@@ -80,9 +84,9 @@ impl Compilation {
         }
     }
 
-    /// The runs of more than one text among an element's children (of one line break too), each child by its place in
+    /// The runs of more than one text among an element's children (of one line break too, of one text with `alone`), each child by its place in
     /// `nodes`. None when a child's node is not found.
-    fn text_runs(&self, ids: &[ElementId], nodes: &[NodeId], preserves: bool) -> Option<Vec<Vec<Piece>>> {
+    fn text_runs(&self, ids: &[ElementId], nodes: &[NodeId], preserves: bool, alone: bool) -> Option<Vec<Vec<Piece>>> {
         let mut runs = Vec::new();
         let mut run: Vec<Piece> = Vec::new();
         let (mut space, mut at, mut k) = (false, 0, 0);
@@ -90,7 +94,7 @@ impl Compilation {
             let texts = match self.text_among(ids, &mut k, nodes, &mut at, preserves)? {
                 Some(t) => t,
                 None => {
-                    end_run(&mut run, &mut runs);
+                    end_run(&mut run, &mut runs, alone);
                     space = false;
                     continue;
                 }
@@ -103,7 +107,7 @@ impl Compilation {
             run.push(Piece { at: at - 1, spaced: !run.is_empty() && (space || texts.starts), several });
             space = texts.ends;
         }
-        end_run(&mut run, &mut runs);
+        end_run(&mut run, &mut runs, alone);
         Some(runs)
     }
 
@@ -217,9 +221,9 @@ fn is_text(n: &Node) -> bool {
     n.text.is_some() || n.name.as_deref() == Some("#text-runs")
 }
 
-fn end_run(run: &mut Vec<Piece>, runs: &mut Vec<Vec<Piece>>) {
+fn end_run(run: &mut Vec<Piece>, runs: &mut Vec<Vec<Piece>>, alone: bool) {
     let run = std::mem::take(run);
-    if run.len() > 1 || run.first().is_some_and(|piece| piece.several) {
+    if run.len() > 1 || run.first().is_some_and(|piece| alone || piece.several) {
         runs.push(run);
     }
 }

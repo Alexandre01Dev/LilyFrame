@@ -138,6 +138,26 @@ fn a_line_break_takes_its_parents_line() {
     }
 }
 
+#[test]
+fn a_lone_text_of_a_flex_container_follows_its_indent() {
+    let sheet = "<style>.in { text-indent: 10px } .t { display: flex } #h:hover { text-indent: 10px }</style>";
+    for body in ["<div id=e><div class=t>a<i>b</i></div></div>", "<div id=e class=t>a<i>b</i></div>"] {
+        same(&format!("{sheet}{body}"), |dom| attributes(&[set(dom, "e", "style", Some("text-indent: 10px"))]));
+        let set_already = body.replace("id=e", "id=e style='text-indent: 10px'");
+        same(&format!("{sheet}{set_already}"), |dom| attributes(&[set(dom, "e", "style", None)]));
+    }
+    let mut page = page_of(&format!("{sheet}<div id=h class=t>a<i>b</i></div>"));
+    page.set_restructures(true);
+    let host = id(&page.dom, "h");
+    let before = records(&page);
+    let node = page.element_nodes().unwrap().of(host);
+    page.apply_states(Some(node), None, None, false);
+    let hovered = &page.tree[page.element_nodes().unwrap().of(host)];
+    assert_eq!(page.tree[hovered.children[0]].name.as_deref(), Some("#text-item"));
+    page.apply_states(None, None, None, false);
+    assert_eq!(records(&page), before);
+}
+
 fn parents(list: &[ElementId]) -> DomChanges {
     DomChanges { parents: list.iter().copied().collect(), ..Default::default() }
 }
