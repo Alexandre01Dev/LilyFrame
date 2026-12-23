@@ -193,6 +193,10 @@ fn main() {
             let info = std::fs::read_to_string(cache_folder.join("INFO.json")).ok().and_then(|t| lilyframe_host::json::parse(&t));
             // How wide the references' scrollbars are: 0 (chrome-headless-shell, which has none), else Edge's.
             let bar = info.as_ref().and_then(|i| i.get("scrollbar")).and_then(|v| v.num()).map(|w| w.to_string());
+            let engine = engine_used(std::env::var_os("FROG_ENGINE"), lilyframe_compiler::fallback::platform().is_some());
+            if engine == NO_ENGINE {
+                eprintln!("Warning: FROG_ENGINE names no engine that answers: no fallback fonts, the characters a page's own fonts lack are boxes (some 560 pages fail for that alone).");
+            }
             let settings = run::Settings {
                 bar,
                 wpt: wpt.to_string_lossy().into_owned(),
@@ -206,6 +210,7 @@ fn main() {
             let meta = [
                 ("label", args.value("--label").unwrap_or("").to_string()),
                 ("lilyframe", git_head(Path::new(env!("CARGO_MANIFEST_DIR")))),
+                ("engine", engine),
                 ("wpt", git_head(wpt)),
                 ("edge", edge),
                 ("domains", args.value("--domain").unwrap_or("all").to_string()),
@@ -229,5 +234,31 @@ fn main() {
             eprintln!("lilyframe-wpt run|list|report|pages|page, or --before a.json --after b.json (see native/lilyframe-wpt/README.md).");
             std::process::exit(64);
         }
+    }
+}
+
+/// What a pass's result says where no engine gave the fallback fonts.
+const NO_ENGINE: &str = "none (no fallback fonts)";
+
+/// The engine the pass's fallback fonts came from (`FROG_ENGINE`), `answers` whether it has their function: named in the
+/// result, a pass without one being no measure of the pages in other scripts.
+fn engine_used(path: Option<std::ffi::OsString>, answers: bool) -> String {
+    match path.filter(|p| answers && !p.is_empty()) {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => NO_ENGINE.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_names_the_engine_its_fallback_fonts_came_from() {
+        assert_eq!(engine_used(Some("C:/e/engine.dll".into()), true), "C:/e/engine.dll");
+        // Named and not loaded, or without the function, not named, or empty: none.
+        assert_eq!(engine_used(Some("C:/e/engine.dll".into()), false), NO_ENGINE);
+        assert_eq!(engine_used(None, false), NO_ENGINE);
+        assert_eq!(engine_used(Some("".into()), true), NO_ENGINE);
     }
 }
