@@ -64,7 +64,7 @@ impl Compilation {
         // A single-line editor centres the font's ink in its available box.
         // Rounding both a custom line box and its inner leading moves odd-sized
         // fonts up a pixel. An auto-height field still needs the declared line box.
-        if !multiline && super::build::block_size(&mut self.tree[node].style).unit != UiLengthUnit::Auto {
+        if !multiline && (super::build::field_line(c).is_none() || super::build::block_size(&mut self.tree[node].style).unit != UiLengthUnit::Auto) {
             text.line_height_kind = crate::computed::LineHeightKind::Normal;
             text.line_height = 0.0;
         }

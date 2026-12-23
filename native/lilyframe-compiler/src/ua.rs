@@ -80,9 +80,9 @@ h3 { margin-block-start: 1em; margin-block-end: 1em; font-size: 1.17em; font-wei
 h4 { margin-block-start: 1.33em; margin-block-end: 1.33em; font-size: 1em; font-weight: bold; }
 h5 { margin-block-start: 1.67em; margin-block-end: 1.67em; font-size: 0.83em; font-weight: bold; }
 h6 { margin-block-start: 2.33em; margin-block-end: 2.33em; font-size: 0.67em; font-weight: bold; }
-hr { margin: 0.5em auto; border-width: 1px; border-style: inset; overflow: hidden; }
+hr { margin-block: 0.5em; margin-inline: auto; border-width: 1px; border-style: inset; overflow: hidden; }
 iframe { border: 2px inset; }
-fieldset { margin-left: 2px; margin-right: 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove;
+fieldset { margin-inline: 2px; padding-block: 0.35em 0.625em; padding-inline: 0.75em; border: 2px groove;
   min-inline-size: min-content; }
 legend { padding-inline: 2px; }
 legend[align=center i] { justify-self: center; }

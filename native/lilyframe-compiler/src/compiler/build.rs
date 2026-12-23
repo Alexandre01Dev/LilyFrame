@@ -584,6 +584,13 @@ impl Compilation {
         // Where a form control finds its baseline in its line (document ABI 45), as Blink's user agent style sets it,
         // beside its `baseline-source`.
         style.baseline_flags.0 |= super::finish::baseline_flags_of(&self.dom, element, &c).0;
+        // A text area's last line is its value's, one while it is empty, not its placeholder's (Chromium 152, WPT css-inline
+        // `baseline-source-last-textarea-001`).
+        if style.baseline_flags.0 & UiBaselineFlags::SourceLast.0 != 0
+            && field.as_ref().is_some_and(|field| field.kind == FieldKind::TextArea && field.shows_placeholder())
+        {
+            style.baseline_flags.0 ^= UiBaselineFlags::SourceLast.0 | UiBaselineFlags::SourceFirst.0;
+        }
         // `position-area`: its insets and self-alignment in the area of its containing block its anchor cuts out.
         let anchor = super::finish::position_area(&c, &mut style);
         if top_layer != 0 {
@@ -1455,6 +1462,8 @@ impl Compilation {
         let writing_mode = s.writing_mode;
         let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: text_align_of(c), shrink: 0.0, writing_mode, ..anonymous_style() });
         content.style.contain |= UiContain::Anonymous;
+        // (Its lines are trimmed there: Chromium 152, WPT css-inline `text-box-trim-on-button`.)
+        content.style.margin_trim.0 |= u32::from(c.text_box) << 8;
         content.name = Some(shared_name("#button-content"));
         self.own_line(&mut content, c);
         // An empty button has no line box: Blink's HTMLButtonElement::AdjustStyle puts its baseline at the bottom of
@@ -1855,11 +1864,12 @@ impl Compilation {
             None => (round(font_size * 0.525) * size as f64).ceil() + round(font_size * 2.7) - round(font_size * 0.525),
         } + if digits.is_some() { (SPIN_BUTTON_WIDTH * c.zoom as f64).ceil() } else { 0.0 };
         let line = match c.line_height_kind {
-            LineHeightKind::Number => c.line_height * font_size,
-            LineHeightKind::Length => c.line_height,
-            // Its font's own line, as its text is set (macOS's Menlo at 13.333 px: 15, and 15.5 on a Retina screen).
-            LineHeightKind::Normal if cfg!(target_os = "macos") => self.list_line_height(c),
-            LineHeightKind::Normal => round(font_size * 1.125),
+            LineHeightKind::Number if area => c.line_height * font_size,
+            LineHeightKind::Length if area => c.line_height,
+            _ => field_line(c).unwrap_or_else(|| {
+                // Its font's own line, as its text is set (macOS's Menlo at 13.333 px: 15, and 15.5 on a Retina screen).
+                if cfg!(target_os = "macos") { self.list_line_height(c) } else { round(font_size * 1.125) }
+            }),
         };
         // (A field is as high as its text, but where it is size-contained.)
         let height = if area {
@@ -2616,6 +2626,17 @@ fn edits(dom: &crate::html::Dom, mut element: Option<ElementId>) -> bool {
         }
     }
     false
+}
+
+/// The line height a single-line field declares, in pixels; None for its font's own, which it has where it declares one no
+/// higher than its font, in whole pixels (Chromium 152, `InnerEditorElement`; HTML §15.5.4: no lower than normal).
+pub(super) fn field_line(c: &Computed) -> Option<f64> {
+    let line = match c.line_height_kind {
+        LineHeightKind::Number => c.line_height * c.font_size,
+        LineHeightKind::Length => c.line_height,
+        LineHeightKind::Normal => return None,
+    };
+    (line.trunc() > c.font_size).then_some(line)
 }
 
 /// A text's line height as a multiple of its font size (0 for normal); a length on a text of size 0, as it is: its lines
