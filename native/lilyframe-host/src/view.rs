@@ -1698,9 +1698,9 @@ impl View {
     }
 
     /// A node's box where the window shows it, through the transformations and the scrolls (its left, top, width and
-    /// height); None without one.
-    pub fn box_shown(&self, n: usize) -> Option<[f64; 4]> {
-        let (b, _) = self.doc.read_box(n)?;
+    /// height), around its content where it has none of its own (`culled.rs`); None without one.
+    pub fn box_shown(&mut self, n: usize) -> Option<[f64; 4]> {
+        let (b, _) = self.read_box(n)?;
         let up = self.shift(Some(n)) as f64;
         let left = if self.scroll_x == 0.0 || self.fixed.as_ref().is_some_and(|f| f.contains(&n)) { 0.0 } else { self.scroll_x as f64 };
         Some([b.drawn_x - left, b.drawn_y + up, b.drawn_width, b.drawn_height])
