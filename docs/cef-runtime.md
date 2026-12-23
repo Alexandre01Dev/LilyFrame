@@ -4,6 +4,8 @@
 API), to put in place of theirs, as `native/unbound-webview2` does for WebView2. The first target is OBS Studio's
 browser source and docks (`obs-browser.dll`, `obs-browser-page.exe`).
 
+What was written without a Windows build since: docs/webview2-runtime.md, "Not built since".
+
 ## The version it answers to
 
 A CEF app checks, before anything, that the library was made from the same headers as itself: `cef_api_hash(0)`

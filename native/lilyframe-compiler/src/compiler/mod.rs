@@ -1031,7 +1031,7 @@ fn font_preload(e: &crate::html::Element) -> bool {
 
 pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<String, Rc<str>>, scripts: bool) {
     let Some((root, directory)) = options.site.as_ref().filter(|_| crate::site::asks_ahead()) else { return };
-    let mut later: Vec<&str> = Vec::new();
+    let mut later: Vec<(&str, &str)> = Vec::new();
     for element in dom.descendants_and_self(DOCUMENT) {
         let e = &dom[element];
         if let Some(href) = sheet_link(e) {
@@ -1040,16 +1040,18 @@ pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<
             }
         } else if e.tag == "link" && font_preload(e) {
             // (The fonts the page says it is about to draw with.)
-            later.extend(e.attr("href"));
+            later.extend(e.attr("href").map(|href| (href, "")));
         } else if scripts && e.tag == "script" && e.tree == 0 && e.attr("nomodule").is_none() {
             let ty = e.attr("type").map_or(String::new(), |t| t.trim().lower_invariant());
             if matches!(ty.as_str(), "" | "text/javascript" | "application/javascript" | "module") {
-                later.extend(e.attr("src"));
+                let cookies = e.attr("crossorigin").is_some_and(|c| c.trim().eq_ignore_ascii_case("use-credentials"));
+                let mark = if ty != "module" { "" } else if cookies { "module+\n" } else { "module\n" };
+                later.extend(e.attr("src").map(|src| (src, mark)));
             }
         }
     }
-    for src in later {
-        crate::site::resolve_ahead(root, directory, src);
+    for (src, mark) in later {
+        crate::site::script_ahead(root, directory, src, mark);
     }
 }
 

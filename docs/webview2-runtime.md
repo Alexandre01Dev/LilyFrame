@@ -73,6 +73,23 @@ $env:UNBOUND_WEBVIEW2_FROGLIGHT = "C:\...\froglight.exe"                        
   default context menus and script dialogs' settings (kept, not applied), `SetParentWindow` to another window.
 - x86 and ARM64 runtimes: the folder holds `EBWebView\x64` only.
 
+## Not built since
+
+Written on macOS, December 2026, without a Windows machine: to build, and to open an app with, before a Windows release.
+Each piece was type-checked apart with stand-ins for its crate's own types; the real files were never compiled with these
+lines, and none of the three was run.
+
+- `unbound-webview2/src/com.rs`: `may_keep`; `navigate`, which gives `start` the page's answer (`may_keep(&a.headers)`);
+  `start`'s `kept` parameter and the window's INIT (`"disk"`); `request`'s answers (`"keep"`).
+- `unbound-webview2/src/lib.rs`: `mod disk` (its own tests run on macOS).
+- `unbound-tauri/src/lib.rs`: `mod disk`, `may_keep`, `start_window`'s INIT (`"disk"`), `request`'s answers (`"keep"`);
+  the `http` crate was a stand-in.
+- `unbound-cef` for Windows: `web.rs` and `Inner::navigate` with the real WinHTTP (its macOS tests run).
+
+What only an app opened on Windows shows: that INIT's `disk` arrives. Without it a page of the web has no compiled script
+kept, and its fonts are decoded into the shared cache whatever their answers said (`lilyframe_compiler::keep::font_place`).
+To look at: a page with a font answered `no-store`, then the new files of `%LOCALAPPDATA%\LilyFrame`: none.
+
 ## Measured
 
 `node native/unbound-webview2/tools/measure-webview2.cjs --app <exe> --runtime <folder> --runs 7`, 10 December 2026,

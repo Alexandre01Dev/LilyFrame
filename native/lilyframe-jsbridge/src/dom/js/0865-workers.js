@@ -271,7 +271,7 @@
     const pixelsOf = (n) => {
       const w = n.w, h = n.h;
       const px = new S.U8C(bufferOf(n.d));
-      if (!S.isInteger(w) || !S.isInteger(h) || w <= 0 || h <= 0 || px.length !== w * h * 4) throw fail('DataCloneError', 'A malformed message.');
+      if (!S.isInteger(w) || !S.isInteger(h) || w <= 0 || h <= 0 || S.apply(S.byteLength, px, []) !== w * h * 4) throw fail('DataCloneError', 'A malformed message.');
       return px;
     };
     const value = (n, depth) => {
@@ -720,7 +720,7 @@
         // message before the frames the worker sends at the end of its turn.)
         own('postMessage', function postMessage(message, transfer) {
           postMessageArity(arguments.length, 'DedicatedWorkerGlobalScope');
-          if (!closed) { takeCanvases(); postNative(o.port, message, transfer); }
+          if (!closed) { takeCanvases(null); postNative(o.port, message, transfer); }
         });
         // (Its thread ends after this turn.)
         own('close', () => { closed = true; try { hostCall('lily.worker.close'); } catch { /* ending */ } });
@@ -764,14 +764,14 @@
         } catch (e) {
           failed(e);
         }
-        takeCanvases();
+        takeCanvases(null);
         return '';
       },
       // A turn of its event loop, then the frames of the OffscreenCanvases it drew into sent to the canvas elements they
       // show in (0864-canvas.js): a worker has no host of its own to give them to.
       __lily_pump(text) {
         const next = pump(+text || 0);
-        takeCanvases();
+        takeCanvases(null);
         return next;
       },
       // (Its Worker terminated: nothing of this scope is called. Its thread is told to stop, its world freed, and its

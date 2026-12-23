@@ -371,7 +371,7 @@
   // alone) }; a SecurityError for another origin's; nothing drawn yet: 0 x 0.
   function domPixels(st, source, what) {
     const data = imageDataOf(source);
-    if (data) return { px: data.px || new Uint8Array(0), w: data.px ? data.w : 0, h: data.px ? data.h : 0, kind: 3 };
+    if (data) return { __proto__: null, px: data.px || new Uint8Array(0), w: data.px ? data.w : 0, h: data.px ? data.h : 0, kind: 3 };
     let r;
     try {
       r = imageSource(source, what);
@@ -381,14 +381,14 @@
       jsError(st, 0x501);
       return null;
     }
-    if (r === null) return { px: new Uint8Array(0), w: 0, h: 0, kind: 3 };
+    if (r === null) return { __proto__: null, px: new Uint8Array(0), w: 0, h: 0, kind: 3 };
     if (!r.clean) throw fail('SecurityError', `${what}: The image element contains cross-origin data, and may not be loaded.`);
-    if (!r.w || !r.h) return { px: new Uint8Array(0), w: 0, h: 0, kind: 3 };
+    if (!r.w || !r.h) return { __proto__: null, px: new Uint8Array(0), w: 0, h: 0, kind: 3 };
     let px = r.px;
     if (!px) {
       try { px = new Uint8Array(r.w * r.h * 4); } catch { jsError(st, 0x505); return null; }
     }
-    return { px, w: r.w, h: r.h, kind: deps.isBitmap(source) ? 4 : 3 };
+    return { __proto__: null, px, w: r.w, h: r.h, kind: deps.isBitmap(source) ? 4 : 3 };
   }
   // texImage/texSubImage, 2D and 3D: `op` 0 image, 1 sub; the call's own arguments after its fixed ones in `rest`.
   function texCall(st, name, op, dims, target, level, internal, x, y, z, w, h, d, border, format, type, src, srcOffset, viaSource) {
@@ -1385,13 +1385,14 @@
 
   // ---- A context's life: made for a canvas, its pixels given at the end of a call, lost, restored, destroyed. ----
   const shownStates = new Set(); // contexts shown since the last frame's end (cleared then unless preserved)
-  // The drawing buffer's pixels (straight RGBA), made again when its size changed.
+  // The drawing buffer's pixels (straight RGBA), made again when its size changed. (The page's own, which it may read:
+  // WebGL takes no other site's picture, domPixels. 0864-canvas.js, Pixels.)
   function pixelsOf(st) {
     const n = st.w * st.h * 4;
-    if (!st.px || st.px.length !== n) {
+    if (!st.px || st.px.length !== n) { // (pixels: WebGL's own)
       st.px = null;
       if (!n) return null;
-      try { st.px = new Uint8ClampedArray(n); } catch { return null; }
+      try { st.px = new Uint8ClampedArray(n); } catch { return null; } // (pixels: WebGL's own)
     }
     return st.px;
   }
@@ -1399,15 +1400,15 @@
   function canvasPixels(st, px) {
     const [cw, ch] = sizeOf(st.slot);
     if (cw === st.w && ch === st.h) return px;
-    let out;
-    try { out = new Uint8ClampedArray(cw * ch * 4); } catch { return null; }
-    const src = new Uint32Array(px.buffer, px.byteOffset, px.length >> 2);
-    const dst = new Uint32Array(out.buffer);
+    let opx;
+    try { opx = new Uint8ClampedArray(cw * ch * 4); } catch { return null; } // (pixels: WebGL's own)
+    const spx32 = new Uint32Array(px.buffer, px.byteOffset, px.length >> 2); // (pixels: WebGL's own)
+    const opx32 = new Uint32Array(opx.buffer); // (pixels: WebGL's own)
     for (let y = 0; y < ch; y++) {
       const row = Math.min(st.h - 1, Math.floor((y * st.h) / ch)) * st.w;
-      for (let x = 0; x < cw; x++) dst[y * cw + x] = src[row + Math.min(st.w - 1, Math.floor((x * st.w) / cw))];
+      for (let x = 0; x < cw; x++) opx32[y * cw + x] = spx32[row + Math.min(st.w - 1, Math.floor((x * st.w) / cw))];
     }
-    return out;
+    return opx;
   }
   // WebGLContextAttributes, read as Web IDL reads a dictionary (its members in order, each once).
   function attributesOf(o) {
@@ -1447,7 +1448,7 @@
       if (ost) lose(ost, true);
     }
     const gl = Object.create((version === 2 ? WebGL2RenderingContext : WebGLRenderingContext).prototype);
-    const st = { id: r[0], version, ref: new WeakRef(gl), slot, canvas, attrs, lost: false, destroyed: false, lostTold: false, simulated: false,
+    const st = { __proto__: null, id: r[0], version, ref: new WeakRef(gl), slot, canvas, attrs, lost: false, destroyed: false, lostTold: false, simulated: false,
       restoreAllowed: false, restoring: false, gen: 0, objs: new Map(), exts: new Map(), errors: [], w: 0, h: 0, px: null, marked: false,
       colorSpace: 'srgb', unpackColorSpace: 'srgb', fs: new Float32Array(4), is: new Int32Array(4), us: new Uint32Array(4) };
     new Slot(gl, st);

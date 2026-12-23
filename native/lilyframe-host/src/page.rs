@@ -233,6 +233,8 @@ pub struct Iframe {
     /// say: its frame is then told nothing of the page around it, as an opaque one is (an opaque origin learns nothing
     /// of the page that embeds it).
     pub opaque: Option<bool>,
+    /// What its document's request says of the page it is in, when the page says (`REFERRER_POLICIES`, from 1; else 0).
+    pub referrer_policy: u8,
 }
 
 /// A slider's, progress bar's or meter's value, its range and a meter's regions; a colour well's colour in `rgba`
@@ -998,6 +1000,7 @@ impl Node {
                 }
                 let suspend_after = if present & 64 != 0 { Some(r.f64()?) } else { None };
                 let unload_after = if present & 128 != 0 { Some(r.f64()?) } else { None };
+                let referrer_policy = if flags & 128 != 0 { r.u8()? } else { 0 };
                 let [source, file, url, srcdoc, name, title] = strings;
                 self.iframe = Some(Box::new(Iframe {
                     source,
@@ -1014,6 +1017,7 @@ impl Node {
                     suspend_after,
                     unload_after,
                     opaque: (flags & 32 != 0).then_some(flags & 64 != 0),
+                    referrer_policy,
                 }));
             }
             prop::TRANSITIONS => {
@@ -2678,6 +2682,7 @@ mod iframe_record_tests {
             keep_alive: false,
             sandbox_known: false,
             opaque_origin: false,
+            referrer_policy: 5,
         });
         assert_eq!(f.source.as_deref(), Some("frame.html"));
         assert_eq!(f.file.as_deref(), Some("C:\\site\\frame.html"));
@@ -2685,7 +2690,7 @@ mod iframe_record_tests {
         assert_eq!(f.srcdoc.as_deref(), Some("<p>Hello</p>"));
         assert_eq!(f.title.as_deref(), Some("A frame"));
         assert_eq!((f.scripts, f.no_scrolling, f.lazy, f.webview, f.keep_alive), (true, true, false, true, false));
-        assert_eq!((f.suspend_after, f.unload_after), (Some(2.5), None));
+        assert_eq!((f.suspend_after, f.unload_after, f.referrer_policy), (Some(2.5), None, 5));
     }
 
     #[test]

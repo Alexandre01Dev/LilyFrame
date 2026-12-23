@@ -812,13 +812,18 @@ fn write_iframe(b: &mut Writer, f: &crate::node::Iframe) {
             | (f.webview as u8) << 3
             | (f.keep_alive as u8) << 4
             | (f.sandbox_known as u8) << 5
-            | (f.opaque_origin as u8) << 6,
+            | (f.opaque_origin as u8) << 6
+            | ((f.referrer_policy != 0) as u8) << 7,
     );
     for s in strings.into_iter().flatten() {
         b.str(Some(s));
     }
     for v in [f.suspend_after, f.unload_after].into_iter().flatten() {
         b.f64(v);
+    }
+    // (With flag 128 only.)
+    if f.referrer_policy != 0 {
+        b.u8(f.referrer_policy);
     }
 }
 

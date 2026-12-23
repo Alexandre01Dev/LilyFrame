@@ -26,6 +26,7 @@ const REGISTER = JSON.stringify(path.join(ROOT, 'lib', 'register.cjs'));
 const PROTOCOL = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'protocol.cjs'));
 const NETWORK = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'network.cjs'));
 const WINDOWS = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'windows.cjs'));
+const LOOPBACKS = JSON.stringify(path.join(__dirname, 'fixtures', 'loopbacks.cjs'));
 
 /**
  * `body` run in a main process of its own, with `serve(handler)` (an HTTP server on this machine, IPv4 and IPv6: its
@@ -38,10 +39,7 @@ function probe(body, env = {}) {
 require('electron').app.setPath('userData', process.env.REQUEST_HEADERS_USER_DATA);
 process.emitWarning = () => {};
 const http = require('node:http');
-const serve = (handler) => new Promise((resolve) => {
-  const server = http.createServer(handler);
-  server.listen({ port: 0, host: '::', ipv6Only: false }, () => { server.unref(); resolve(server.address().port); });
-});
+const serve = require(${LOOPBACKS}).onLoopbacks;
 const header = (raw, name) => { const out = []; for (let i = 0; i + 1 < raw.length; i += 2) if (raw[i].toLowerCase() === name) out.push(raw[i + 1]); return out; };
 (async () => { ${body} })().then((out) => { process.stdout.write(JSON.stringify(out)); process.exit(0); }, (e) => { process.stdout.write(JSON.stringify({ error: String(e && e.stack || e) })); process.exit(0); });`;
   try {
