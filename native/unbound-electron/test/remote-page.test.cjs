@@ -475,7 +475,7 @@ test('two documents of one path, opened together, are each their own; one that i
     const read = () => pages.map((p) => { try { return fs.readFileSync(p.file, 'utf8'); } catch { return null; } });
     const both = read();
     // (Each at its address: where it is in its own mirror.)
-    const places = pages.map((p) => p.file.slice(internal.spoolSite(p.url, p.folder).root.length));
+    const places = pages.map((p) => p.file.slice(internal.spoolSite(p.url, p.folder).root.length).replaceAll(require('node:path').sep, '/'));
     wc._keepDocument(pages[0].folder);
     wc._keepDocument(pages[1].folder);
     await new Promise((ok) => setTimeout(ok, 200));

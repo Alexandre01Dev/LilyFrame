@@ -31,7 +31,7 @@ test('a page has one name, whatever its fragment, which does not say its address
   const cache = new CompileCache(() => '/profile/compiled');
   cache.set({ maxBytes: 1000 });
   const a = option(cache.args('https://example.com/a?b=1#one', false));
-  assert.deepEqual({ ...a, name: '' }, { folder: '/profile/compiled/pages', max: 1000, name: '', again: false });
+  assert.deepEqual({ ...a, name: '' }, { folder: path.join('/profile/compiled/pages'), max: 1000, name: '', again: false });
   assert.match(a.name, /^[0-9a-f]{40}$/);
   assert.deepEqual(option(cache.args('https://example.com/a?b=1#two', true)), { ...a, again: true });
   assert.notEqual(option(cache.args('https://example.com/a?b=2', false)).name, a.name);
@@ -99,7 +99,8 @@ test('a page loaded again takes up what its last compilation left, but for a for
     assert.equal(r.scripts, 8, 'the scripts run on every load');
     assert.equal(r.noStore, null, 'no-store: nothing kept');
     assert.deepEqual(r.restFiles, ['off', 'on', 'off', 'off', 'off'], 'its pictures put in a file at rest: only once the session keeps answers; not of a no-store page, a session in memory, nor one told not to');
-    assert.deepEqual([r.modes.folder, r.modes.files], ['700', ['600']]);
+    // (Windows has no such rights: its folder's own are private_dir.rs's, tested there.)
+    if (process.platform !== 'win32') assert.deepEqual([r.modes.folder, r.modes.files], ['700', ['600']]);
     assert.deepEqual(r.left, []);
   } finally {
     fs.rmSync(profile, { recursive: true, force: true });

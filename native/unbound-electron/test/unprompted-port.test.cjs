@@ -15,6 +15,7 @@ const ROOT = path.join(__dirname, '..');
 const missing = [!froglightPath() && 'FrogLight', process.platform === 'darwin' && !enginePath() && 'the engine', !bridgePath() && 'the JS bridge'].filter(Boolean);
 // (Generous: this machine's load runs other builds; a message held until something else wakes the page never comes.)
 const PROMPT_MS = 1000;
+// (Two processes' clocks: on Windows each reads its own between two of the system's, a millisecond or so apart.)
 
 async function run(binary, thread) {
   const env = { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNPROMPTED_BINARY: binary ? '1' : '', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '--hidden' };
@@ -41,7 +42,7 @@ for (const thread of [false, true]) {
       assert.equal(seen.timedOut, undefined, `not every message arrived\n${stderr}`);
       for (const where of ['preload', 'page']) {
         assert.equal(seen[where].length, 4, where);
-        for (const lag of seen[where]) assert.ok(lag >= 0 && lag < PROMPT_MS, `${where}: a message ${lag} ms late (${seen[where]})`);
+        for (const lag of seen[where]) assert.ok(lag >= -2 && lag < PROMPT_MS, `${where}: a message ${lag} ms late (${seen[where]})`);
       }
       assert.deepEqual(seen.utility, { pid: thread ? 'undefined' : 'number', exit: 4 }, stderr);
       assert.equal(code, 0, stderr);

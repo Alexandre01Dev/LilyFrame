@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { built, appReport, probe } = require('./helpers.cjs');
+const { built, appReport, probe, noPageHosts } = require('./helpers.cjs');
 
 const FONT = path.join(__dirname, '../../lilyframe-compiler/tests/data/inter-opsz-latin.woff2');
 
@@ -17,26 +17,29 @@ test("a private page, and an answer's that says no-store, leave nothing in the s
     const r = await appReport('page-caches', 'page-caches', { PAGE_CACHES_PROFILE: profile, PAGE_CACHES_FONT: FONT, LILYFRAME_CACHE: path.join(profile, 'caches') }, 200000);
     assert.equal(r.error, undefined, r.error);
     const ran = (n) => [n, true, true];
+    // (A big script's text is mapped from a file on Unix alone: code_cache.rs's `mapped_source`.)
+    const text = process.platform === 'win32' ? 0 : 1;
     const nothing = { js: 0, texts: 0, fonts: 0, touched: 0 };
-    assert.deepEqual([r.kept.ran, r.kept.js, r.kept.texts], [ran(1), 1, 1], 'an ordinary page: its script kept');
+    assert.deepEqual([r.kept.ran, r.kept.js, r.kept.texts], [ran(1), 1, text], 'an ordinary page: its script kept');
     assert.ok(r.kept.fonts >= 1, 'and its font');
     assert.deepEqual([r.again.ran, r.again.js, r.again.texts, r.again.fonts], [ran(1), 0, 0, 0], 'and read back');
-    assert.ok(r.again.touched >= 3, `${r.again.touched} files used again`);
+    assert.ok(r.again.touched >= 2 + text, `${r.again.touched} files used again`);
     // Another site has its own, and so has an iframe of the first one in it: neither is found there already.
     for (const what of ['other', 'around']) {
       const [first, again] = r[what];
-      assert.deepEqual([first.ran, first.js, first.texts, first.fonts >= 1, first.touched], [ran(1), 1, 1, true, 0], `${what}: its own`);
-      assert.deepEqual([again.js, again.texts, again.fonts, again.touched >= 3], [0, 0, 0, true], `${what}: and read back`);
+      assert.deepEqual([first.ran, first.js, first.texts, first.fonts >= 1, first.touched], [ran(1), 1, text, true, 0], `${what}: its own`);
+      assert.deepEqual([again.js, again.texts, again.fonts, again.touched >= 2 + text], [0, 0, 0, true], `${what}: and read back`);
     }
     assert.deepEqual(r.noStore, { ran: ran(1), ...nothing }, 'a script and a font sent no-store');
     // (Its page's inline script is no answer of its own; its script and its font are.)
-    assert.deepEqual([r.ofNoStorePage.ran, r.ofNoStorePage.js, r.ofNoStorePage.texts], [ran(2), 1, 1], 'a page sent no-store');
+    assert.deepEqual([r.ofNoStorePage.ran, r.ofNoStorePage.js, r.ofNoStorePage.texts], [ran(2), 1, text], 'a page sent no-store');
     assert.ok(r.ofNoStorePage.fonts >= 1);
     // (A font in a data: URL as the file that holds it, its sheet or its page.)
     for (const name of ['data', 'dataown']) {
       const [first, again] = r[name];
       assert.ok(first.fonts >= 1, `${name}: kept`);
-      assert.deepEqual([again.fonts, again.touched >= 1], [0, true], `${name}: and read back`);
+      // (One process shows both pages where a view has no page host of its own: it still has the font, and reads no file.)
+      assert.deepEqual([again.fonts, noPageHosts ? true : again.touched >= 1], [0, true], `${name}: and read back`);
     }
     for (const name of ['datasecret', 'dataownsecret']) for (const load of r[name]) assert.deepEqual(load, { ran: ran(1), ...nothing }, name);
     assert.deepEqual(r.memory, { ran: ran(1), ...nothing }, 'a session in memory');

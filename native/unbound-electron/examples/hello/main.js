@@ -6,6 +6,8 @@
 const path = require('node:path');
 const { app, BrowserWindow, ipcMain, dialog, Menu, MessageChannelMain } = require('electron');
 
+// (What the menu bar tells the page is waited for where FrogLight has one.)
+const MENU = process.platform === 'darwin';
 const TEST = process.env.UNBOUND_HELLO_TEST === '1';
 const seen = { events: [] };
 let win = null;
@@ -44,7 +46,7 @@ ipcMain.on('report', (_event, name, value) => {
     // The page went through everything it could alone; what needs the main process too comes now.
     win.webContents.executeJavaScript('document.title').then((title) => {
       seen.executeJavaScript = title;
-      if (!TEST || seen.menu) finish(true);
+      if (!TEST || !MENU || seen.menu) finish(true);
     });
   }
 });

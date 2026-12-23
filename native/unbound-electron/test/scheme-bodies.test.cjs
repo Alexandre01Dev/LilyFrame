@@ -111,7 +111,7 @@ test("a window's page answered with bytes: spooled where its scheme is mirrored,
       notFound: notFound.status,
     };`);
   assert.equal(out.error, undefined, out.error);
-  assert.match(out.page.site, /unbound-electron-schemes-[^/]+\/app-z\/site$/);
+  assert.match(out.page.site, /unbound-electron-schemes-[^/\\]+[/\\]app-z[/\\]site$/);
   assert.equal(out.page.page, 'index.html?v=2#top');
   assert.deepEqual(out.page.schemeSite, { root: out.page.site, base: 'app-z://site' });
   assert.equal(out.page.text, '<p>page</p>');

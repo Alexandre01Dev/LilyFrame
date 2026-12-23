@@ -4,6 +4,8 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
 const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
 
 const ROOT = path.join(__dirname, '..');
@@ -17,6 +19,22 @@ const built = (() => {
     return false;
   }
 })();
+
+/** False where this user may make symbolic links; else why not (Windows asks for a privilege, or its developer mode). */
+const noLinks = (() => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-links-'));
+  try {
+    fs.symlinkSync('there', path.join(dir, 'link'));
+    return false;
+  } catch (e) {
+    return `this user may not make symbolic links here (${e.code})`;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
+/** False where a view's page runs in a page host of its own (lib/electron/windows.cjs's `remoteViews`); else why not. */
+const noPageHosts = process.platform !== 'darwin' && 'a view has a page host of its own on macOS alone';
 
 /**
  * The report `fixture` (an app of test/fixtures) prints on a line starting with `tag` and a space, parsed; the app run
@@ -70,4 +88,4 @@ function bmpPixel(bytes, x, y) {
 /** A colour `#rrggbb` as [r, g, b]. */
 const hex = (h) => [1, 3, 5].map((i) => Number.parseInt(h.slice(i, i + 2), 16));
 
-module.exports = { built, appReport, probe, bmpPixel, hex };
+module.exports = { built, noLinks, noPageHosts, appReport, probe, bmpPixel, hex };
