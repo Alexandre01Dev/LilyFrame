@@ -24,7 +24,8 @@ const INLINE_BLOCK: Level = 1 << 15;
 const SCROLL: Level = 1 << 16;
 const LINES: Level = 1 << 17;
 const MIN_HEIGHT: Level = 1 << 18;
-const NAMES: [(Level, &str); 19] = [
+const RUBY: Level = 1 << 19;
+const NAMES: [(Level, &str); 20] = [
     (SPAN, "in an inline box"),
     (MARGINS, "margins"),
     (CLAMP, "one clamp around them all"),
@@ -44,6 +45,7 @@ const NAMES: [(Level, &str); 19] = [
     (SCROLL, "overflow: auto"),
     (LINES, "a line before and after"),
     (MIN_HEIGHT, "min-height: min-content"),
+    (RUBY, "a ruby annotation over its first line"),
 ];
 
 fn name(level: Level) -> String {
@@ -148,6 +150,19 @@ fn laid_out(depth: usize, level: Level) -> (usize, usize) {
             style.layout.display = Display::FlowRoot;
             style.layout.initial_letter = Some(InitialLetter { size_64ths: 128, sink: 1 });
             add(at, style);
+        }
+        if level & RUBY != 0 {
+            let mut column = block(false);
+            column.layout.display = Display::FlowRoot;
+            column.layout.inline = true;
+            column.layout.width = Length::Points(20.0);
+            column.layout.margin.top = Length::Points(-12.0);
+            column.layout.contain = contain::RUBY_COLUMN;
+            let column = add(at, column);
+            let mut annotation = sized(20.0, 12.0);
+            annotation.layout.display = Display::Block;
+            add(column, annotation);
+            add(column, block_text(font, &mut text, "cd"));
         }
         if level & LINES != 0 {
             add(at, inline_level(text_leaf(Style::default(), font, &mut text, "cd ")));

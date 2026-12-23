@@ -2817,7 +2817,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let around = around
             || self.restricted == node
             || based
-            || self.under_room.0 == node
             // (Margins below zero above a block move its first line into the room over its content.)
             || (self.annotated
                 && matches!(self.shared, Some((shared, _, Some(above))) if shared == node && above.margins.resolve() < 0.0))
@@ -8399,8 +8398,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             // Each try resolves the automatic margins in its own room.
             let given_margin = child_margin;
-            // The room under the last line before it, once its own first line is known to want it.
-            let mut wanted_room = 0.0;
             loop {
                 tries += 1;
                 self.clamp = clamp_before;
@@ -8478,8 +8475,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 if trims != 0 && child_style.display.is_block() {
                     self.trims = (child, trims);
                 }
-                if wanted_room > 0.0 {
-                    self.under_room = (child, wanted_room);
+                // Its first line's annotations may take the room under the line before (`LineRoom::under`). It is given it
+                // at once: laid out without it first, nested blocks would be laid out twice a level.
+                if self.annotated && shares && let Some(under) = under_room.filter(|&under| under > 0.0) {
+                    self.under_room = (child, under);
                 }
                 let record = self.compute(
                     child,
@@ -8498,14 +8497,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 self.under_room = (NONE, 0.0);
                 let record = record?;
                 let line_room = if self.annotated && shares { self.ws.line_room(record) } else { LineRoom::default() };
-                if wanted_room == 0.0
-                    && line_room.moved != 0.0
-                    && let Some(under) = under_room.filter(|&under| under > 0.0)
-                {
-                    self.drop_floats(floats_before);
-                    wanted_room = under;
-                    continue;
-                }
                 let laid_out = self.ws.records[record as usize];
                 let free = room - laid_out.width - child_margin.horizontal();
                 let auto = auto_count(&child_style.margin, true);
