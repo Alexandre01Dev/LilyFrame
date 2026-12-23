@@ -220,8 +220,9 @@ reader `VERSION`, the C# `LilyBundle.Version`); the host still reads 6 to 14. Te
 - `flex-line-count` (`wrap` bits 16 to 31): not inherited, an integer from 1 (`+` taken, no fraction, no exponent; a
   `uint16_t` in Blink, clamped to 65 535), 1 written as 0; `calc()` not taken here.
 - `initial-letter` (`float_side` bits 8 to 23 the size in 64ths of a line, 24 to 31 the sink): on a `::first-letter`
-  that does not float only (Blink's `LayoutBlockFlow::IsInitialLetterBox`; the core refuses it with a float), parsed
-  as `ConsumeInitialLetter`: a number from 1 and a sink, `drop` or omitted the size's whole lines, `raise` 1, or an
+  that does not float only (Blink's `LayoutBlockFlow::IsInitialLetterBox`), sent as a float from document ABI 52 on,
+  its font size, its line height and its top margin set for that size and sink (`set_initial_letter`), parsed
+  as `ConsumeInitialLetter`: a number from 1 and a sink, `drop` or omitted the size rounded up, `raise` 1, or an
   integer from 1; at most 65 535 and 255. Whatever tests whether a box floats reads the low byte (`UiStyle::floats`).
 - Not in 48 (the core's `wip/core-lot49-fields`, unfinished): `text-orientation`, `text-combine-upright`,
   `column-height` / `column-wrap` (`lf_ui_multicol` 40 bytes), `scrollbar-gutter`, `overflow-clip-margin`, the
@@ -414,6 +415,12 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
     `ShadowInterpolationFunctions::ShadowsAreCompatible`), in transitions and keyframes (`ANIMATION_SHADOWS`, 58). Lists
     are padded with transparent zero shadows of the other's inset, colours are premultiplied, and blur stays at 0 or
     more. An inset mismatch does not transition, and in keyframes it is discrete at 0.5. See `motion::mix_shadows`.
+  - An unregistered custom property in keyframes switches at 0.5 of each interval, as a script's discrete properties do
+    (`motion::Discrete`; `ANIMATION_CUSTOM`, 70). The host has the element restyled at a switch only, and keyframes of
+    one that no rule, keyframe or attribute under the element reads record nothing (`Compilation::custom_keys`).
+  - Scroll snapping (CSS Scroll Snap 1; the C# ignores it): `scroll-snap-*`, `scroll-margin` and `scroll-padding` computed to
+    physical sides and recorded where a box snaps or is snapped to (`compiler/snap.rs`; `SCROLL_SNAP`, 71). The host finds
+    where a container rests (`snap.rs`), as Chromium 152 does.
   - `outline-color` (`CSSColorInterpolationType`) in transitions. The host paints it. `outline`, `all` and `opacity` name
     it too.
   - Opacity is clamped to [0,1] after an overshooting easing (Blink's style builder).

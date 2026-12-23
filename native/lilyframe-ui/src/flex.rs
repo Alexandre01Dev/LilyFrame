@@ -138,6 +138,11 @@ pub trait ContentMeasurer {
     fn strut(&self, _node: NodeId) -> Option<Strut> {
         None
     }
+
+    /// How wide the ellipsis of a block container's last clamped line is, in its own font.
+    fn ellipsis(&self, _node: NodeId) -> f64 {
+        0.0
+    }
 }
 
 /// What an inline-level leaf holds, for line layout.
@@ -260,7 +265,8 @@ impl FlexTree {
         Ok(())
     }
 
-    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints an outline or a transformation).
+    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints an outline or a transformation other
+    /// than a translation).
     pub fn set_unbreakable(&mut self, node: NodeId) -> Result<(), FlexError> {
         let node = self
             .nodes

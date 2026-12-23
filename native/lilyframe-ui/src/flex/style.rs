@@ -723,6 +723,20 @@ pub enum FlexWrap {
     /// `flex-wrap: balance` (CSS Flexbox 2): as many lines as `wrap` makes, the items shared among them so that what
     /// they leave is as even as it can be.
     Balance,
+    /// `flex-wrap: wrap-reverse balance`: those lines stacked against the cross direction.
+    BalanceReverse,
+}
+
+impl FlexWrap {
+    /// Whether the lines stack against the cross direction.
+    pub fn is_reverse(self) -> bool {
+        matches!(self, FlexWrap::WrapReverse | FlexWrap::BalanceReverse)
+    }
+
+    /// Whether the items are shared among the lines so that they are even.
+    pub fn balances(self) -> bool {
+        matches!(self, FlexWrap::Balance | FlexWrap::BalanceReverse)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -783,7 +797,8 @@ pub enum AlignContent {
 /// CSS `initial-letter` (CSS Inline 3 §7; Blink 158: `StyleInitialLetter`, core/style/style_initial_letter.cc): a
 /// drop cap `size` lines tall (in 64ths of a line, from 64: one line) whose baseline is on the line number `size`,
 /// the text beside it starting `size - sink` lines lower (`sink` from 1: `drop` is the whole lines of `size`,
-/// `raise` is 1).
+/// `raise` is 1). It is laid out on a float before its container's first line, whose font and top margin the host
+/// gives for that size and sink (document ABI 52); the layout lowers the line, and indents both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InitialLetter {
     pub size_64ths: u16,
@@ -1143,6 +1158,9 @@ pub struct Style {
     /// not there (CSS 2.1 §9.2.1.1; Blink's `CalculateChildPercentageSize` in `length_utils.cc`, whose anonymous
     /// blocks pass on the size they were given).
     pub anonymous: bool,
+    /// The box is painted from a whole device pixel, with all that is in it (`UiDocument::settled`; `LF_UI_CONTAIN_SETTLES`):
+    /// paint containment, content-visibility, `will-change` naming a transformation. Its layout keeps its fraction.
+    pub settles: bool,
     /// CSS Fragmentation 3 §3.3 `orphans` and `widows` of a block container: the fewest of its lines a column ends
     /// with before a break between them (`orphans`) and starts with after one (`widows`), when the columns can keep
     /// them; 2 initially, 0 taken as 1.
@@ -1171,10 +1189,14 @@ pub mod contain {
     /// baseline and the base, and past it; `bottom`, from its baseline to its box's edge that faces the base. Its
     /// `basis`: how far its base's texts reach on the other side (`auto`: as its strut's em).
     pub const RUBY_COLUMN: u8 = 1 << 5;
-    /// The box is painted from a whole device pixel, with all that is in it (`UiDocument::settled`): paint containment,
-    /// content-visibility, `will-change` naming a transformation. Its layout keeps its fraction.
-    pub const SETTLES: u8 = 1 << 6;
-    pub const ALL: u8 = (1 << 7) - 1;
+    /// No containment: a hidden node of its block's first line, whose style `::first-line` changes. A text (or the box
+    /// around its runs) is on that line in place of the one before it; a break gives the one before it its font there;
+    /// a node with neither content nor children, first in its box, gives it its edges and its font there.
+    pub const FIRST_LINE: u8 = 1 << 6;
+    /// No containment: a list item's marker, an atomic inline that the white space after it collapses with, as with a space
+    /// or a line's start.
+    pub const SPACED: u8 = 1 << 7;
+    pub const ALL: u8 = u8::MAX;
 }
 
 /// [`Style::text_box`] bits.
@@ -1253,15 +1275,9 @@ impl VerticalAlign {
 }
 
 impl Style {
-    /// Whether a box has a size of its own (a width, a height or an aspect ratio): an inline leaf with one is laid out
     /// The box `aspect_ratio` is of.
     pub(crate) fn ratio_box(&self) -> BoxSizing {
         if self.content_ratio { BoxSizing::ContentBox } else { self.box_sizing }
-    }
-
-    /// as one unbreakable box, as a replaced element is.
-    pub(crate) fn has_size(&self) -> bool {
-        self.width != Length::Auto || self.height != Length::Auto || self.aspect_ratio.is_some()
     }
 
     /// The initial style: a CSS flex container in horizontal LTR.
@@ -1341,6 +1357,7 @@ impl Style {
         replaced: false,
         compressible: false,
         anonymous: false,
+        settles: false,
         orphans: 2,
         widows: 2,
         inline_baseline: InlineBaseline {

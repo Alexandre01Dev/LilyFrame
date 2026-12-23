@@ -432,6 +432,8 @@ public enum UiFlexWrap : uint
     /// them so that what each line leaves is as even as it can be.
     /// </summary>
     Balance = 3,
+    /// <summary>CSS <c>flex-wrap: wrap-reverse balance</c> (document ABI 52): those lines stacked against the cross direction.</summary>
+    BalanceReverse = 4,
 }
 
 /// <summary>Main-axis distribution of free space (<c>LF_UI_JUSTIFY_*</c>).</summary>
@@ -540,6 +542,12 @@ public enum UiContain : uint
     BlockSize = 2,
     /// <summary><c>contain: size</c> (and <c>strict</c>).</summary>
     Size = 3,
+    /// <summary>No CSS value (<c>LF_UI_CONTAIN_FIRST_LINE</c>, document ABI 52): with <c>display: none</c>, a node its
+    /// block's first line takes in place of the one before it (<c>::first-line</c>).</summary>
+    FirstLine = 64,
+    /// <summary>No CSS value (<c>LF_UI_CONTAIN_SPACED</c>, document ABI 52): an atomic inline that is a list item's marker,
+    /// after which white space collapses as at the line's start.</summary>
+    Spaced = 128,
     /// <summary>No CSS value (<c>LF_UI_CONTAIN_COMPRESSIBLE</c>, document ABI 49): a form control whose inline size does
     /// not come from its content (Blink's text fields, text areas and menu lists). With a percentage in its width, its
     /// min-content width is nothing and its min-content contribution its border and padding (CSS Sizing 3 §5.2.2);

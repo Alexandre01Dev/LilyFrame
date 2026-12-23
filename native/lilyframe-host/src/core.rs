@@ -28,7 +28,7 @@ use crate::style::Style;
 /// Added to it: the `contain` word's `LF_UI_CONTAIN_SETTLES` (`CONTAIN_SETTLES`), a box painted from a whole device pixel.
 pub const DOCUMENT_ABI: u32 = 52;
 /// `LF_UI_CONTAIN_SETTLES`: the box, and what is in it, is painted from a whole device pixel (`View::settled`).
-pub const CONTAIN_SETTLES: u32 = 1 << 6;
+pub const CONTAIN_SETTLES: u32 = 1 << 10;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
 /// `LF_UI_EXTRA_MULTICOL` (document ABI 44): an insert or a patch sets the node's columns.
@@ -85,6 +85,8 @@ pub const PAINT_FLAG_OUTLINE: u32 = 1;
 /// `LF_UI_PAINT_FLAG_STACKING_CONTEXT` (document ABI 45): a stacking context the core does not see (`isolation`, ...),
 /// which the compilers mark.
 pub const PAINT_FLAG_STACKING_CONTEXT: u32 = 2;
+/// `LF_UI_CONTAIN_FIRST_LINE` (document ABI 52): with `display: none`, a node of its block's first line alone.
+pub const CONTAIN_FIRST_LINE: u32 = 1 << 6;
 
 pub const KEY_FOCUS_NEXT: u32 = 4;
 pub const KEY_FOCUS_PREVIOUS: u32 = 5;

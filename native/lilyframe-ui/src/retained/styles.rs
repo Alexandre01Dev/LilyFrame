@@ -301,6 +301,7 @@ impl Fingerprint {
             replaced,
             compressible,
             anonymous,
+            settles,
             orphans,
             widows,
             inline_baseline,
@@ -354,6 +355,7 @@ impl Fingerprint {
                 | u64::from(*replaced) << 1
                 | u64::from(*compressible) << 2
                 | u64::from(*anonymous) << 3
+                | u64::from(*settles) << 4
                 | u64::from(*margin_trim) << 8
                 | u64::from(*contain) << 16
                 | u64::from(*text_box) << 56,

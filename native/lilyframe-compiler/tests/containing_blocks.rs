@@ -4,7 +4,7 @@ use lilyframe_compiler::ui::*;
 const ABSOLUTES: u32 = 4;
 const BOTH: u32 = 4 | 8;
 const NO_BASELINE: u32 = 16;
-const SETTLES: u32 = 64;
+const SETTLES: u32 = 1024;
 
 /// What `#a`, its style this, says it holds, and its display.
 fn held(tag: &str, style: &str) -> (u32, UiDisplay) {

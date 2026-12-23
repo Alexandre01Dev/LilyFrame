@@ -59,6 +59,19 @@ fn the_test_page_compiles_to_a_tree_of_distinct_nodes() {
     assert!(seen.len() > 300, "{} nodes", seen.len());
 }
 
+/// The CSS-wide `initial` is `normal`, and a depth of 0 (Chromium 152, WPT css-fonts
+/// `math-script-level-auto-and-math-style-004`).
+#[test]
+fn the_initial_values_of_math_are_told() {
+    let html = r#"<!DOCTYPE html><div style="font-size: 100px; math-style: compact; math-depth: 2"><div style="math-style: initial">
+        <div id="a" style="font-size: math; math-depth: auto-add">a</div></div><div id="b" style="font-size: math; math-depth: initial">b</div>
+        <div id="c" style="font-size: math; math-depth: auto-add">c</div></div>"#;
+    let page = compile(html, CompileOptions { best_effort: true, ..CompileOptions::default() });
+    let size = |text: &str| page.tree.nodes.iter().find(|n| n.text.as_deref() == Some(text)).expect(text).text_style.font_size;
+    assert_eq!(size("a"), 100.0);
+    assert!(size("b") > 100.0 && size("c") < 100.0, "{} {}", size("b"), size("c"));
+}
+
 #[test]
 fn an_infix_operator_is_spaced_as_blink_rounds_the_em() {
     // 5/18 em on the font size in whole pixels, truncated to a 64th (Edge 158: 3.875 at 14.4px, 4.4375 at 16px).

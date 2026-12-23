@@ -173,6 +173,11 @@ impl Transform {
         fh: 0.0,
     };
 
+    /// It only moves the box, by lengths (no percentage of its size): the same map for any border box, its fragments'.
+    pub fn translates(&self) -> bool {
+        (self.a, self.b, self.c, self.d) == (1.0, 0.0, 0.0, 1.0) && (self.ew, self.fw, self.eh, self.fh) == (0.0, 0.0, 0.0, 0.0)
+    }
+
     /// It only moves the box and scales it along the axes, without flipping it: what the display list carries in its
     /// rectangles (`Map`); any other is not drawn transformed yet.
     pub fn axis_aligned(&self) -> bool {
@@ -610,6 +615,10 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
     fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
         strut(&self.styles[node.0 as usize], self.fonts)
     }
+
+    fn ellipsis(&self, node: flex::NodeId) -> f64 {
+        ellipsis(&self.styles[node.0 as usize], self.fonts)
+    }
 }
 
 /// The font numbered `number` (from 1), when the document holds it.
@@ -635,6 +644,15 @@ fn inline_content<'a>(
         text: &texts[index],
         style: &text.style,
     })
+}
+
+/// The width of an ellipsis in a container's font, its letters not spaced (Chromium 152, probed).
+fn ellipsis(style: &Style, fonts: &[Option<Arc<Font>>]) -> f64 {
+    let Some((strut, font)) = style.strut.as_ref().and_then(|strut| Some((strut, font_at(fonts, strut.font)?))) else {
+        return 0.0;
+    };
+    let plain = text::TextStyle { letter_spacing: 0.0, word_spacing: 0.0, ..strut.style };
+    crate::inline::ellipsis_of(font, &plain).1
 }
 
 /// A container's strut and line alignment.
@@ -767,6 +785,7 @@ impl StylePatch {
             to.contain = from.contain;
             to.compressible = from.compressible;
             to.anonymous = from.anonymous;
+            to.settles = from.settles;
             to.contain_intrinsic_width = from.contain_intrinsic_width;
             to.contain_intrinsic_height = from.contain_intrinsic_height;
             // So does the line clamp (document ABI 32).
@@ -1524,9 +1543,10 @@ impl StagedTree<'_> {
 /// Transforms 1 §2); an inline box is not transformable (§3), its transformation does nothing.
 /// A box that paints something the display list draws once, not in each fragment (an outline, a transformation):
 /// columns keep it whole (`LayoutSource::unbreakable`, document ABI 44 steps 2a and 2c). Its background and border
-/// are drawn in each fragment (`Workspace::box_fragments`).
+/// are drawn in each fragment (`Workspace::box_fragments`). A translation moves each fragment as it moves the whole
+/// box, so the columns split a translated box, as Blink splits any transformed one (WPT css-break `transform-000`).
 fn paints_itself(style: &Style) -> bool {
-    style.outline || style.transform.is_some()
+    style.outline || style.transform.is_some_and(|transform| !transform.translates())
 }
 
 /// A multi-column container (document ABI 44).
@@ -1534,9 +1554,9 @@ fn multicol_container(style: &Style) -> bool {
     style.multicol.is_some_and(|multicol| multicol.is_container())
 }
 
-/// A box painted from a whole device pixel (`flex::contain::SETTLES`).
+/// A box painted from a whole device pixel (`flex::Style::settles`).
 pub(crate) fn settles(style: &Style) -> bool {
-    style.layout.contain & flex::contain::SETTLES != 0
+    style.layout.settles
 }
 
 /// A ruby column on a line (`flex::contain::RUBY_COLUMN`).
@@ -1680,7 +1700,7 @@ pub struct UiDocument {
     pub(crate) paint_window: std::cell::Cell<Option<(f64, f64)>>,
     /// The device pixels a point covers (`set_paint_scale`).
     pub(crate) paint_scale: std::cell::Cell<f64>,
-    /// Committed styles of boxes painted from a whole device pixel (`flex::contain::SETTLES`; removed nodes' included):
+    /// Committed styles of boxes painted from a whole device pixel (`flex::Style::settles`; removed nodes' included):
     /// none, and neither the painter nor hit-testing looks for them.
     pub(crate) settling: usize,
     /// How far down and up each slot's subtree reaches, for the scene and document revisions it was found at.
@@ -4372,6 +4392,11 @@ impl UiDocument {
             fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
                 let slot = *self.slots.get(node.0 as usize)? as usize;
                 strut(&self.document.styles[slot], &self.document.fonts)
+            }
+
+            fn ellipsis(&self, node: flex::NodeId) -> f64 {
+                let slot = self.slots.get(node.0 as usize).map(|&slot| slot as usize);
+                slot.map_or(0.0, |slot| ellipsis(&self.document.styles[slot], &self.document.fonts))
             }
         }
         let mut replay = Replay {

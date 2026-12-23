@@ -1432,6 +1432,34 @@ struct Scripted {
     dirty: bool,
 }
 
+/// An element's children, each with the one before it.
+fn children_after(page: &Page, n: usize) -> impl Iterator<Item = (Option<usize>, usize)> + '_ {
+    let children = &page.nodes[n].children;
+    std::iter::once(None).chain(children.iter().copied().map(Some)).zip(children.iter().copied())
+}
+
+/// Whether an animation of an element's colour, or of its font, gives its values to the element's child `n`: a text, or
+/// what stands on the first line for the one `before` it (`Page::stands_for`), unless `::first-line` gives it another.
+fn takes_look(held: &HashMap<usize, Held>, page: &Page, (before, n): (Option<usize>, usize), font: bool) -> bool {
+    let node = &page.nodes[n];
+    node.text.is_some()
+        && (!node.style.first_line() || before.is_some_and(|text| page.nodes[text].text.is_some() && same_at_rest(held, page, text, n, font)))
+}
+
+/// Whether two texts have the same colour, or font, but for what an animation wrote to them (as `hold` finds their own).
+fn same_at_rest(held: &HashMap<usize, Held>, page: &Page, a: usize, b: usize, font: bool) -> bool {
+    let own = |n: usize| {
+        let style = &page.nodes[n].text_style;
+        let (rgba, fonts) = (style.rgba, font_of(style));
+        match held.get(&n).filter(|h| h.has_written) {
+            Some(h) => (if rgba == h.written.text_rgba { h.own.text_rgba } else { rgba }, if fonts == h.written.font { h.own.font } else { fonts }),
+            None => (rgba, fonts),
+        }
+    };
+    let (a, b) = (own(a), own(b));
+    if font { a.1 == b.1 } else { a.0 == b.0 }
+}
+
 /// The node's held values, from its own at the first write of the frame.
 fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, n: usize) -> &'a mut Held {
     let h = held.entry(n).or_default();
@@ -1485,6 +1513,17 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
     h
 }
 
+/// The declarations an animation's discrete properties give its node at a progress, over those before them.
+fn declare(declared: &mut HashMap<usize, Vec<(String, String)>>, node: usize, discrete: &[Discrete], progress: f64) {
+    for d in discrete {
+        if let Some(value) = d.at(progress) {
+            let list = declared.entry(node).or_default();
+            list.retain(|(p, _)| p != &d.property);
+            list.push((d.property.clone(), value.to_string()));
+        }
+    }
+}
+
 /// An animation's values at a keyframe written to its node's held values (None: none, its node's own).
 fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: &Playing, at: Option<&Keyframe>) {
     let a = &p.animation;
@@ -1500,16 +1539,14 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
             bits |= mask_bit(k);
         }
         *frame.driven.entry(p.node).or_default() |= bits;
-        let mut leaf = 0;
-        if a.fields & afield::TEXT_RGBA != 0 {
-            leaf |= mask_bit(TEXT);
-        }
-        if a.fields & afield::TEXT != 0 {
-            leaf |= mask_bit(FONT_SIZE) | mask_bit(LETTER_SPACING) | mask_bit(LINE_HEIGHT);
-        }
-        if leaf != 0 {
-            for &c in page.nodes[p.node].children.iter().filter(|&&c| page.nodes[c].text.is_some()) {
-                *frame.driven.entry(c).or_default() |= leaf;
+        for (field, font, leaf) in [
+            (afield::TEXT_RGBA, false, mask_bit(TEXT)),
+            (afield::TEXT, true, mask_bit(FONT_SIZE) | mask_bit(LETTER_SPACING) | mask_bit(LINE_HEIGHT)),
+        ] {
+            if a.fields & field != 0 {
+                for (_, c) in children_after(page, p.node).filter(|&at| takes_look(held, page, at, font)) {
+                    *frame.driven.entry(c).or_default() |= leaf;
+                }
             }
         }
     }
@@ -1564,9 +1601,11 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
             }
         }
     }
-    let leaves = move || page.nodes[p.node].children.iter().copied().filter(move |&c| page.nodes[c].text.is_some());
     if a.fields & afield::TEXT_RGBA != 0 {
-        for c in leaves() {
+        for (before, c) in children_after(page, p.node) {
+            if !takes_look(held, page, (before, c), false) {
+                continue;
+            }
             let t = hold(held, frame, page, c);
             if let Some(k) = at {
                 t.now.text_rgba = shown(k.text_rgba, k);
@@ -1576,7 +1615,10 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
     // Its text's size, spacing and line height (the keyframe's font), and its box's own font with them.
     if a.fields & afield::TEXT != 0 {
         let font = at.and_then(|k| k.font).map(|f| [f.size, f.line_height, f.letter_spacing]);
-        for c in leaves() {
+        for (before, c) in children_after(page, p.node) {
+            if !takes_look(held, page, (before, c), true) {
+                continue;
+            }
             let t = hold(held, frame, page, c);
             if let Some(f) = font {
                 t.now.font = f;
@@ -2138,19 +2180,20 @@ impl Animations {
                 write_at(&mut self.held, &mut frame, page, part, at.as_ref());
             }
         }
-        // Their discrete properties: the declarations each gives its element at this moment (a later animation's over an
-        // earlier one's), told to the page's compilation where they changed.
+        // The discrete properties of both: the declarations each gives its element at this moment (a later animation's
+        // over an earlier one's), told to the page's compilation where they changed.
         let mut declared: HashMap<usize, Vec<(String, String)>> = HashMap::new();
+        let ended = self.filled.iter().map(|p| (p, p.animation.progress(p.time(now))));
+        let running = self.playing.iter().map(|p| (p, p.animation.sample(p.time(now), p.rate >= 0.0).progress));
+        for (p, progress) in ended.chain(running) {
+            if let Some(progress) = progress.filter(|_| p.node < page.nodes.len()) {
+                declare(&mut declared, p.node, &p.animation.discrete, progress);
+            }
+        }
         for s in self.scripted.iter().filter(|s| !s.discrete.is_empty() && s.node != NO_NODE && s.node < page.nodes.len()) {
             let Some(local) = s.clock.local(now) else { continue };
             let Some(progress) = s.sampler.sample(local, s.clock.rate >= 0.0).progress else { continue };
-            for d in &s.discrete {
-                if let Some(value) = d.at(progress) {
-                    let list = declared.entry(s.node).or_default();
-                    list.retain(|(p, _)| p != &d.property);
-                    list.push((d.property.clone(), value.to_string()));
-                }
-            }
+            declare(&mut declared, s.node, &s.discrete, progress);
         }
         for (&n, list) in &declared {
             if self.declared.get(&n) != Some(list) {
@@ -2316,6 +2359,7 @@ mod tests {
             iteration_start: 0.0,
             end_delay: 0.0,
             easing: Easing::linear(),
+            discrete: Vec::new(),
         }
     }
 

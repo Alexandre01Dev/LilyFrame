@@ -573,6 +573,7 @@ impl Compilation {
         put!("direction", c.direction.to_string());
         put!("writing-mode", c.writing_mode.to_string());
         put!("unicode-bidi", match declared!(&["unicode-bidi"]) { Some((_, v)) => lower_invariant(&v), None => "normal".into() });
+        put!("field-sizing", if c.field_sizing { "content" } else { "fixed" }.into());
         put!("baseline-source", match s.baseline_flags {
             crate::ui::UiBaselineFlags::SourceFirst => "first",
             crate::ui::UiBaselineFlags::SourceLast => "last",
@@ -642,7 +643,7 @@ impl Compilation {
             UiFlexDirection::ColumnReverse => "column-reverse",
             _ => "row",
         }.into());
-        put!("flex-wrap", match UiFlexWrap(s.wrap.0 & 0xff) { UiFlexWrap::Wrap => "wrap", UiFlexWrap::WrapReverse => "wrap-reverse", _ => "nowrap" }.into());
+        put!("flex-wrap", match UiFlexWrap(s.wrap.0 & 0xff) { UiFlexWrap::Wrap => "wrap", UiFlexWrap::WrapReverse => "wrap-reverse", UiFlexWrap::Balance => "balance", UiFlexWrap::BalanceReverse => "wrap-reverse balance", _ => "nowrap" }.into());
         put!("flex-grow", css_number(s.grow));
         put!("flex-shrink", css_number(s.shrink));
         put!("flex-basis", match declared!(&["flex-basis", "flex"]) {

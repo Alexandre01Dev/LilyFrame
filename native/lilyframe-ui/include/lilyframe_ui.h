@@ -747,6 +747,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_WRAP_WRAP 1u
 #define LF_UI_WRAP_WRAP_REVERSE 2u
 #define LF_UI_WRAP_BALANCE 3u      /* flex-wrap: balance (ABI 33) */
+#define LF_UI_WRAP_BALANCE_REVERSE 4u /* flex-wrap: wrap-reverse balance (additive in ABI 52) */
 /* Lot 48. LF_UI_ALIGN_SAFE, or-ed into align_items, align_self, align_content and justify_content: CSS safe (a box or
  * a content that overflows is aligned to the start). LF_UI_JUSTIFY_BASELINE / _LAST_BASELINE for justify_content and
  * LF_UI_ALIGN_CONTENT_BASELINE / _LAST_BASELINE for align_content: CSS baseline and last baseline content alignment.
@@ -756,9 +757,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
 /* CSS unsafe, written, or-ed into align_self and justify_self (document ABI 52): an absolute box that overflows between
  * its insets stays where it is aligned, instead of being moved back into its containing block. */
 #define LF_UI_ALIGN_UNSAFE 0x200u
-/* Lot 48. float_side above its low byte: CSS initial-letter on an inline-level box (a ::first-letter's), its size in
- * 64ths of a line in bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines
- * of the size, raise is 1). With LF_UI_FLOAT_NONE only. Decoded and kept: no layout reads it yet. */
+/* Lot 48. float_side above its low byte: CSS initial-letter on a ::first-letter's box, its size in 64ths of a line in
+ * bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines of the size, raise is
+ * 1). Laid out from document ABI 52 on, on a float before the first line of a block: the box goes below the initial
+ * letters before it, indented by the block's text-indent in the place of the line, and the line starts as many lines
+ * lower as the size, rounded up, is more than the sink. The host gives the letter its font size, and as its top margin
+ * how far below the block's first line it is. */
 #define LF_UI_INITIAL_LETTER_SIZE_SHIFT 8u
 #define LF_UI_INITIAL_LETTER_SINK_SHIFT 24u
 #define LF_UI_JUSTIFY_BASELINE 7u
@@ -817,15 +821,22 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * between its baseline and the base, and past it; bottom, from its baseline to its box's edge that faces the base. Its
  * basis: how far its base's texts reach on the other side (auto: as its strut's em). */
 #define LF_UI_CONTAIN_RUBY_COLUMN (1u << 5)
-/* A box painted from a whole device pixel (document ABI 52, added to it): its border box's corner is rounded there
- * (lf_ui_document_set_paint_scale) and all that is in it is painted from the rounded one, as Chromium paints a box of
- * paint containment, of content-visibility, or whose will-change names a transformation. Its layout does not change. */
-#define LF_UI_CONTAIN_SETTLES (1u << 6)
+/* Document ABI 52, no containment: a node of display none that its block's first line takes in place of the one before
+ * it, a text (or the box around its runs) or a break, as CSS ::first-line changes them; with no content and first in its
+ * box, what the box itself is on that line (its font, its colours, an inline box's edges). */
+#define LF_UI_CONTAIN_FIRST_LINE (1u << 6)
+/* Document ABI 52, no containment: an atomic inline that is a list item's marker; the white space after it collapses as
+ * at the line's start. */
+#define LF_UI_CONTAIN_SPACED (1u << 7)
 /* Not CSS contain (document ABI 49): a compressible form control's percentage width (see above). */
 #define LF_UI_CONTAIN_COMPRESSIBLE (1u << 8)
 /* Nor this one (document ABI 51, added to it): an anonymous block a compiler puts around a box's content; percentage
  * heights in it refer to its own containing block's height. */
 #define LF_UI_CONTAIN_ANONYMOUS (1u << 9)
+/* Nor this one (document ABI 52, added to it): a box painted from a whole device pixel: its border box's corner is rounded
+ * there (lf_ui_document_set_paint_scale) and all that is in it is painted from the rounded one, as Chromium paints a box of
+ * paint containment, of content-visibility, or whose will-change names a transformation. Its layout does not change. */
+#define LF_UI_CONTAIN_SETTLES (1u << 10)
 #define LF_UI_TEXT_DIRECTION_LTR 0u
 #define LF_UI_TEXT_DIRECTION_RTL 1u
 #define LF_UI_WRITING_MODE_HORIZONTAL_TB 0u

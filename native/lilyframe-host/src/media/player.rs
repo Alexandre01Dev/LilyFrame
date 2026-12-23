@@ -1333,7 +1333,8 @@ impl Engine {
                 }
                 Pull::End => {
                     self.pulled[VIDEO].done = true;
-                    // (A decoder that keeps some, to give them in the order they are shown in, has no reason to now.)
+                    // (A decoder that keeps some, to give them in the order they are shown in, has no reason to now: a film's
+                    // last pictures were never shown.)
                     if let Some((_, _, d)) = &mut self.decoder {
                         d.end();
                     }

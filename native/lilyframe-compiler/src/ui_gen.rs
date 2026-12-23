@@ -218,6 +218,7 @@ impl UiFlexWrap {
     pub const Wrap: Self = Self(1);
     pub const WrapReverse: Self = Self(2);
     pub const Balance: Self = Self(3);
+    pub const BalanceReverse: Self = Self(4);
 }
 
 #[repr(transparent)]
@@ -289,9 +290,11 @@ impl UiContain {
     pub const HoldsFixed: Self = Self(8);
     pub const NoBaseline: Self = Self(16);
     pub const RubyColumn: Self = Self(32);
-    pub const Settles: Self = Self(64);
+    pub const FirstLine: Self = Self(64);
+    pub const Spaced: Self = Self(128);
     pub const Compressible: Self = Self(256);
     pub const Anonymous: Self = Self(512);
+    pub const Settles: Self = Self(1024);
 }
 impl core::ops::BitOr for UiContain { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
 impl core::ops::BitOrAssign for UiContain { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }

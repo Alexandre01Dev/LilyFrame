@@ -639,7 +639,8 @@ fn security_inert_markup_asks_for_nothing_and_runs_nothing() {
         p.call("__lily_mutations", "");
         let own = |text: &str| text.contains("/page/img.png");
         let files = |text: &str| [".png", ".html", ".css", ".js", ".mp"].iter().any(|kind| text.contains(kind));
-        let host: Vec<String> = p.log.lock().unwrap().said.iter().filter(|(_, arg)| files(arg)).map(|(op, arg)| format!("{op} {arg:.200}")).collect();
+        // (A style's value is judged by its text: nothing is asked for.)
+        let host: Vec<String> = p.log.lock().unwrap().said.iter().filter(|(op, arg)| op != "css.refused" && files(arg)).map(|(op, arg)| format!("{op} {arg:.200}")).collect();
         let server: Vec<String> = asked.lock().unwrap().drain(..).collect();
         assert!(host.iter().chain(&server).all(|said| own(said)), "the host: {host:#?}, the server: {server:?}");
         // (The page's own image is seen asked for: the others would be.)

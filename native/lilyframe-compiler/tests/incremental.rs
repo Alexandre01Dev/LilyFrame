@@ -173,6 +173,52 @@ fn attributes_restyle_what_is_under_them_and_their_next_siblings() {
     same("<p>p</p>", |dom| attributes(&[set(dom, "m", "content", Some("z"))]));
 }
 
+/// What an element takes of its parent by name, of a property that is not inherited, follows the parent's: under a change
+/// of a class, of the hover, of a place among siblings; through an element that takes it too, from a generated box, from
+/// the fallback of a `var()`, a table's own rules.
+#[test]
+fn what_is_taken_by_name_follows_the_parent() {
+    let css = "<style>.one { padding-left: 2px; background: red; border: 1px solid; vertical-align: top; width: 9px }
+        .two { padding-left: 3px; background: linear-gradient(red, blue); border: 2px dashed blue; vertical-align: bottom; width: 8px }";
+    for rule in [
+        "i { padding-left: inherit }",
+        "i { padding: inherit }",
+        "i { background: inherit }",
+        "i { background-image: INHERIT }",
+        "i { border: inherit }",
+        "i { width: inherit }",
+        "i { padding-left: var(--none, inherit) }",
+        "i { all: inherit }",
+        "i, u { padding-left: inherit }",
+        "i::before { content: 'a'; padding-left: inherit }",
+        "* { box-sizing: inherit; width: inherit }",
+        "td { vertical-align: inherit }",
+    ] {
+        let body = format!("{css} {rule}</style><p id=p><b id=b class=one><i>c<u>d</u></i>e</b></p><table><tr id=r class=one><td>f</table>");
+        for e in ["b", "r"] {
+            let patched = same(&body, |dom| noted(dom, e, "class", Some("two")));
+            assert!(patched > 0, "{rule}");
+        }
+    }
+    // Hovered, and a sibling before it.
+    let body = "<style>b:hover { padding-left: 5px } b { margin-left: calc(sibling-index() * 1px) } i { padding-left: inherit; margin-left: inherit }</style><p id=p><u>a</u><b id=b><i>c</i></b></p>";
+    let mut page = page_of(body);
+    let of = |page: &CompiledPage, name: &str| page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(name)).unwrap();
+    let padding = |page: &CompiledPage| page.tree.nodes[of(page, "i")].style.padding.left.value;
+    let b = of(&page, "b");
+    assert_eq!(padding(&page), 0.0);
+    page.apply_states(Some(b), None, None, false);
+    assert_eq!(padding(&page), 5.0);
+    page.apply_states(None, None, None, false);
+    assert_eq!(padding(&page), 0.0);
+    same(body, |dom| {
+        let (p, first) = (id(dom, "p"), dom[id(dom, "p")].children[0]);
+        let new = element(dom, "em", &[], Some("n"));
+        dom.insert_before(p, new, Some(first));
+        parents(&[p])
+    });
+}
+
 /// A change is seen by the :has() above it or before it (the audit of 2026-11-25, N-5: a change built again what is
 /// under it and after it only, and an element whose :has() looked at it kept its style: `.sec:has(~ .flag) { display:
 /// none }` stayed shown when a script added `.flag`). Each change compiled in place gives the page compiled again.
@@ -2325,5 +2371,25 @@ fn a_pictures_sources_changed_choose_its_image_again() {
         let changes = change(&mut page.dom);
         page.restructure(&changes).unwrap_or_else(|why| panic!("not compiled in place ({why}): {inner}"));
         assert_eq!(shown(&page).as_deref(), want, "{inner}");
+    }
+}
+
+/// A side taken by a name of the text's direction is the one it is for the element that takes it, in a writing mode or a
+/// direction of its own.
+#[test]
+fn a_logical_side_taken_by_name_follows_the_parent() {
+    for (changed, rule) in [
+        ("padding-right", "direction: rtl; padding-inline-start: inherit"),
+        ("padding-left", "direction: rtl; padding-inline-end: inherit"),
+        ("padding-top", "writing-mode: vertical-rl; padding-inline-start: inherit"),
+        ("padding-right", "writing-mode: vertical-rl; padding-block-start: inherit"),
+        ("padding-bottom", "writing-mode: sideways-lr; padding-inline-start: inherit"),
+        ("height", "writing-mode: vertical-lr; inline-size: inherit"),
+        ("border-top-right-radius", "direction: rtl; border-start-start-radius: inherit"),
+    ] {
+        let body = format!(
+            "<style>b, i {{ display: block }} .one {{ {changed}: 2px }} .two {{ {changed}: 5px }} i {{ {rule} }}</style><p id=p><b id=b class=one><i>c</i></b></p>"
+        );
+        assert!(same(&body, |dom| noted(dom, "b", "class", Some("two"))) > 0, "{changed}, {rule}");
     }
 }

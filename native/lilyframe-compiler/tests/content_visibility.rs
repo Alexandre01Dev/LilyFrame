@@ -2,7 +2,7 @@
 //! nothing it holds is painted or reached, whatever its own `visibility`.
 use lilyframe_compiler::compiler::{CompileOptions, CompiledPage, compile};
 use lilyframe_compiler::node::{HIDDEN, Node, VISIBLE};
-use lilyframe_compiler::ui::UiContain;
+use lilyframe_compiler::ui::{UiContain, UiDisplay};
 
 fn page(html: &str, width: f64) -> CompiledPage {
     compile(html, CompileOptions { viewport_width: width, viewport_height: 800.0, states: true, best_effort: true, ..CompileOptions::default() })
@@ -57,4 +57,18 @@ fn a_box_containment_does_not_apply_to_skips_nothing() {
     let p = page("<!DOCTYPE html><body><span id=a style='content-visibility: hidden'>one</span><div style='content-visibility: auto'>two</div>", 800.0);
     assert!(!named(&p, "a").style.contain.has(UiContain::Size));
     assert_eq!(["one", "two"].map(|t| shown(&p, t)), [true, true]);
+}
+
+/// A panel closed until it is found keeps its box and skips what it holds, `hidden` is still no box (HTML §15.3.1; DuckDuckGo's
+/// nine closed panels were shown open, 2,616 px of them; Chromium 152: 0 high, 6 with a padding of 3).
+#[test]
+fn what_is_hidden_until_found_skips_its_contents() {
+    let p = page(
+        "<!DOCTYPE html><body><div id=a hidden=until-found style='padding: 3px'>one</div><div id=b hidden=UNTIL-FOUND>two</div>
+         <div id=c hidden>three</div><div id=d hidden=''>four</div><div id=e hidden=until-found style='content-visibility: visible'>five</div>",
+        800.0,
+    );
+    assert!(["a", "b"].iter().all(|id| named(&p, id).style.contain.has(UiContain::Size) && named(&p, id).visibility[0] == VISIBLE));
+    assert_eq!(["one", "two", "five"].map(|t| shown(&p, t)), [false, false, true]);
+    assert!(["c", "d"].iter().all(|id| named(&p, id).style.display == UiDisplay::None));
 }

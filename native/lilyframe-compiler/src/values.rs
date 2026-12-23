@@ -3,7 +3,7 @@
 //! `clamp()`), the `font` shorthand, logical properties; the C# regexes written by hand.
 
 use crate::number::parse_double;
-use crate::ui::{UiAlign, UiEdgeLengths, UiJustify, UiLength, UiStyle};
+use crate::ui::{UiAlign, UiEdgeLengths, UiFlexDirection, UiFlexWrap, UiJustify, UiLength, UiStyle};
 use crate::validity::scan_number;
 
 /// A logical property (CSS Logical 1) as the physical one it is in the element's writing mode, left to right: in
@@ -192,6 +192,47 @@ pub fn font_size(value: &str, parent_size: f64) -> Option<f64> {
         }
     }
     px(value).filter(|&s| s >= 0.0)
+}
+
+/// `flex-wrap` (CSS Flexbox 2): `nowrap`, or `wrap` or `wrap-reverse` and `balance` in either order (Edge 159).
+pub fn flex_wrap(value: &str) -> Option<UiFlexWrap> {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    match words[..] {
+        ["nowrap"] => Some(UiFlexWrap::NoWrap),
+        ["wrap"] => Some(UiFlexWrap::Wrap),
+        ["wrap-reverse"] => Some(UiFlexWrap::WrapReverse),
+        // Lines of balanced lengths (document ABI 33, reversed 52).
+        ["balance"] | ["wrap", "balance"] | ["balance", "wrap"] => Some(UiFlexWrap::Balance),
+        ["wrap-reverse", "balance"] | ["balance", "wrap-reverse"] => Some(UiFlexWrap::BalanceReverse),
+        _ => None,
+    }
+}
+
+pub fn flex_direction(value: &str) -> Option<UiFlexDirection> {
+    match value {
+        "row" => Some(UiFlexDirection::Row),
+        "row-reverse" => Some(UiFlexDirection::RowReverse),
+        "column" => Some(UiFlexDirection::Column),
+        "column-reverse" => Some(UiFlexDirection::ColumnReverse),
+        _ => None,
+    }
+}
+
+/// `flex-flow`: a direction before or after the words of a `flex-wrap`, or one of the two alone.
+pub fn flex_flow(value: &str) -> Option<(UiFlexDirection, UiFlexWrap)> {
+    let value = value.trim();
+    if let Some(direction) = flex_direction(value) {
+        return Some((direction, UiFlexWrap::NoWrap));
+    }
+    if let Some(wrap) = flex_wrap(value) {
+        return Some((UiFlexDirection::Row, wrap));
+    }
+    let (first, rest) = value.split_once(char::is_whitespace)?;
+    if let Some(direction) = flex_direction(first) {
+        return Some((direction, flex_wrap(rest)?));
+    }
+    let (rest, last) = value.rsplit_once(char::is_whitespace)?;
+    Some((flex_direction(last)?, flex_wrap(rest)?))
 }
 
 pub fn align(value: &str, allow_auto: bool) -> Option<UiAlign> {
@@ -407,7 +448,7 @@ pub fn gap(value: &str) -> Option<UiLength> {
 
 /// The longest length there is and the least, Blink's `kMaxValueForCssLength` and `kMinValueForCssLength`: any past them is
 /// that one. (The core refuses a page with a box past 1e9 px: one `left: -99999999999px` lost it all.)
-const LONGEST: f64 = (i32::MAX / 64 - 2) as f64;
+pub(crate) const LONGEST: f64 = (i32::MAX / 64 - 2) as f64;
 const LEAST: f64 = (i32::MIN / 64 + 2) as f64;
 
 pub fn length(value: &str, allow_auto: bool) -> Option<UiLength> {

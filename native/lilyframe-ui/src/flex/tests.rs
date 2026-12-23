@@ -6708,6 +6708,23 @@ fn a_minimum_keeps_its_length_beside_an_unknown_percentage() {
     }
 }
 
+/// A size-contained block that a minimum height makes higher keeps its last child's bottom margin to itself; without a
+/// limit it goes on below the block (WPT css-contain `contain-size-min-height-margin-001`, Chromium's
+/// `block_layout_algorithm.cc`: the end margin strut is dropped where the height is not the intrinsic one).
+#[test]
+fn a_minimum_height_parts_a_contained_child_s_margin() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (min_height, next) in [(p(50.0), 57.0), (Length::Auto, 100.0)] {
+        let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+        let margin = |bottom| EdgeLengths { bottom: p(bottom), ..EdgeLengths::all(p(0.0)) };
+        let held = tree.add(NodeId::ROOT, Style { contain: contain::SIZE, min_height, margin: margin(7.0), ..block }).unwrap();
+        tree.add(held, Style { height: p(60.0), margin: margin(100.0), ..block }).unwrap();
+        let after = tree.add(NodeId::ROOT, Style { height: p(50.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        equal(next, layout.node(after).bounds.y);
+    }
+}
+
 /// A box whose height its ratio gives drops its last child's bottom margin, neither in it nor after it (Edge 159, WPT
 /// css-sizing `aspect-ratio/block-aspect-ratio-with-margin-collapsing-003` and `-004`); padding keeps it inside.
 #[test]
@@ -6837,4 +6854,210 @@ fn a_zoomed_page_is_laid_out_in_the_units_of_its_zoom() {
     }
     crate::text::set_zoom(1.0);
     assert_eq!([8.0, 33.999, 19.5, 0.3].map(layout_unit).to_vec(), still);
+}
+
+/// `flex-wrap: wrap-reverse balance`: the lines of `balance`, the first at the bottom (Edge 159, WPT css-flexbox
+/// `balance/balance-003`: four 25 px items 10 apart in 100 are two lines of two).
+#[test]
+fn balanced_lines_stack_in_reverse() {
+    let places = |wrap: FlexWrap| {
+        let root = Style { wrap, row_gap: p(10.0), column_gap: p(10.0), width: p(100.0), height: Length::Auto, ..Style::default() };
+        let (layout, ids) = flex(root, &[leaf(25.0, 25.0, Style::default()); 4]);
+        ids.iter().map(|&id| (bounds(&layout, id).x, bounds(&layout, id).y)).collect::<Vec<_>>()
+    };
+    assert_eq!(places(FlexWrap::Balance), [(0.0, 0.0), (35.0, 0.0), (0.0, 35.0), (35.0, 35.0)]);
+    assert_eq!(places(FlexWrap::BalanceReverse), [(0.0, 35.0), (35.0, 35.0), (0.0, 0.0), (35.0, 0.0)]);
+}
+
+/// An automatic minimum is 0 along the axis its item scrolls on, and its content's along one it only clips (Edge 159, WPT
+/// css-flexbox `flex-minimum-size-single-axis-scroll-container`).
+#[test]
+fn an_item_that_scrolls_across_its_row_keeps_its_minimum_along_it() {
+    for (direction, x, y, expected) in [
+        (FlexDirection::Row, Overflow::Hidden, Overflow::Clip, 0.0),
+        (FlexDirection::Row, Overflow::Clip, Overflow::Hidden, 100.0),
+        (FlexDirection::Column, Overflow::Clip, Overflow::Hidden, 0.0),
+        (FlexDirection::Column, Overflow::Hidden, Overflow::Clip, 100.0),
+    ] {
+        let row = direction == FlexDirection::Row;
+        let mut tree = FlexTree::new(Style { direction, align_items: Align::FlexStart, ..if row { container(0.0, 200.0) } else { container(200.0, 0.0) } });
+        let item = tree.add(NodeId::ROOT, Style { display: Display::Block, overflow: x, overflow_y: Some(y), ..Style::default() }).unwrap();
+        tree.add(item, Style { display: Display::Block, ..container(100.0, 100.0) }).unwrap();
+        let laid = bounds(&compute_layout(&tree, Constraints::default(), None).unwrap(), item);
+        assert_eq!(if row { laid.width } else { laid.height }, expected, "{direction:?} {x:?} {y:?}");
+    }
+}
+
+/// An item whose baseline is past its own end does not make its line larger (Edge 159, WPT css-flexbox
+/// `baseline-outside-flex-item`).
+#[test]
+fn a_baseline_past_its_items_end_leaves_the_line_its_size() {
+    let mut tree = FlexTree::new(Style { align_items: Align::Baseline, width: p(100.0), ..Style::default() });
+    let item = tree.add(NodeId::ROOT, Style { display: Display::Block, ..container(100.0, 100.0) }).unwrap();
+    let margin = EdgeLengths { top: p(200.0), ..EdgeLengths::all(p(0.0)) };
+    tree.add_measured(item, Style { display: Display::Block, margin, ..Style::default() }).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), Some(&mut Baselined)).unwrap();
+    assert_eq!((bounds(&layout, NodeId::ROOT).height, bounds(&layout, item).y), (100.0, 0.0));
+}
+
+/// A minimum height that makes a size-contained block higher drops its last child's bottom margin (Edge 159, WPT
+/// css-contain `contain-size-min-height-margin-001`).
+#[test]
+fn a_contained_blocks_minimum_height_drops_the_margin_at_its_end() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+    let boxed = tree.add(NodeId::ROOT, Style { contain: contain::BLOCK_SIZE, min_height: p(50.0), ..block }).unwrap();
+    tree.add(boxed, Style { height: p(60.0), margin: EdgeLengths { bottom: p(100.0), ..EdgeLengths::all(p(0.0)) }, ..block }).unwrap();
+    let next = tree.add(NodeId::ROOT, Style { height: p(50.0), ..block }).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!((bounds(&layout, boxed).height, bounds(&layout, next).y), (50.0, 50.0));
+}
+
+/// A replaced box's percentage height in a cell is of the cell's own height, whatever its row's, and gives the cell its
+/// width; another box's is of the height its row gives the cell (Edge 159, probed).
+#[test]
+fn a_replaced_boxs_percentage_is_of_its_cells_own_height() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (replaced, beside, min_height, expected) in [
+        (true, 0.0, Length::Auto, (100.0, 100.0, 100.0)),
+        (true, 150.0, Length::Auto, (100.0, 150.0, 100.0)),
+        (true, 150.0, p(80.0), (160.0, 160.0, 160.0)),
+        (false, 150.0, Length::Auto, (40.0, 150.0, 300.0)),
+    ] {
+        let mut tree = FlexTree::new(Style { width: p(500.0), ..block });
+        let table = tree.add(NodeId::ROOT, Style { display: Display::Table, ..Style::default() }).unwrap();
+        let row = tree.add(table, Style { display: Display::TableRow, ..Style::default() }).unwrap();
+        let cell = tree.add(row, Style { display: Display::TableCell, height: p(50.0), min_height, ..Style::default() }).unwrap();
+        let height = Length::Percent(200.0);
+        let boxed = if replaced {
+            let boxed = tree.add_measured(cell, Style { height, aspect_ratio: Some(1.0), ..block }).unwrap();
+            tree.set_replaced(boxed).unwrap();
+            boxed
+        } else {
+            tree.add(cell, Style { width: p(40.0), height, ..block }).unwrap()
+        };
+        let other = tree.add(row, Style { display: Display::TableCell, ..Style::default() }).unwrap();
+        tree.add(other, Style { height: p(beside), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), Some(&mut Picture(40.0, 40.0))).unwrap();
+        assert_eq!((bounds(&layout, cell).width, bounds(&layout, cell).height, bounds(&layout, boxed).height), expected, "{replaced} {beside} {min_height:?}");
+    }
+}
+
+/// An absolute box in a flex container of another writing mode than its containing block is at its place in the flex
+/// container's own axes (Edge 159, WPT css-flexbox `abspos/flex-abspos-align-self-safe-outer-cb-003.tentative`: centered
+/// across a vertical container's lines, at their start along them).
+#[test]
+fn an_absolute_box_of_a_vertical_flex_container_is_placed_in_its_axes() {
+    let mode = crate::flex::WritingMode::VerticalRl;
+    for (direction, expected) in [(FlexDirection::Row, (-2.0, 3.0)), (FlexDirection::Column, (-7.0, 8.0))] {
+        let mut tree = FlexTree::new(Style { display: Display::Block, position: Position::Relative, width: p(200.0), ..Style::default() });
+        let margin = EdgeLengths { left: p(100.0), ..EdgeLengths::all(p(0.0)) };
+        let outer = tree
+            .add(NodeId::ROOT, Style { direction, margin, border: Edges::all(3.0), writing_mode: mode, position: Position::Static, ..container(50.0, 50.0) })
+            .unwrap();
+        let boxed = tree
+            .add(outer, Style { position: Position::Absolute, align_self: Align::Center, ..container(60.0, 40.0) })
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let laid = bounds(&layout, boxed);
+        assert_eq!((laid.x, laid.y), expected, "{direction:?}");
+    }
+}
+
+/// A table's minimum height, through its ratio, makes it that much wider (Edge 159, WPT css-sizing
+/// `aspect-ratio/table-element-intrinsic-contribution-001`), within its own maximum.
+#[test]
+fn a_tables_minimum_height_widens_it_through_its_ratio() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (max_width, expected) in [(Length::Auto, 200.0), (p(150.0), 150.0)] {
+        let mut tree = FlexTree::new(Style { width: p(500.0), ..block });
+        let table = tree
+            .add(NodeId::ROOT, Style { display: Display::Table, aspect_ratio: Some(2.0), min_height: p(100.0), max_width, ..Style::default() })
+            .unwrap();
+        let row = tree.add(table, Style { display: Display::TableRow, ..Style::default() }).unwrap();
+        let cell = tree.add(row, Style { display: Display::TableCell, ..Style::default() }).unwrap();
+        tree.add(cell, Style { width: p(10.0), height: p(10.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!((bounds(&layout, table).width, bounds(&layout, table).height), (expected, 100.0), "{max_width:?}");
+    }
+}
+
+/// A size-contained box decides its automatic scrollbars at its contained height, and its limits bound its scrollbar with
+/// its content (Edge 159, probed around 100 x 100 with bars of 15; WPT css-contain `contain-size-block-002`, `-003`).
+#[test]
+fn a_contained_scrollers_bars_go_by_its_contained_size() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (overflow, intrinsic, min_height, expected) in [
+        (Overflow::Auto, Length::Auto, Length::Auto, (0.0, 0.0)),
+        (Overflow::Auto, p(30.0), Length::Auto, (45.0, 45.0)),
+        (Overflow::Scroll, Length::Auto, Length::Auto, (15.0, 15.0)),
+        (Overflow::Scroll, Length::Auto, p(30.0), (15.0, 30.0)),
+    ] {
+        let mut tree = FlexTree::new(Style { width: p(500.0), ..block });
+        let scroller = Style {
+            float: Float::Left,
+            overflow,
+            scrollbar_width: 15.0,
+            contain: contain::INLINE_SIZE | contain::BLOCK_SIZE,
+            contain_intrinsic_width: intrinsic,
+            contain_intrinsic_height: intrinsic,
+            min_height,
+            ..block
+        };
+        let boxed = tree.add(NodeId::ROOT, scroller).unwrap();
+        tree.add(boxed, Style { width: p(100.0), height: p(100.0), ..block }).unwrap();
+        let laid = bounds(&compute_layout(&tree, Constraints::default(), None).unwrap(), boxed);
+        assert_eq!((laid.width, laid.height), expected, "{overflow:?} {intrinsic:?} {min_height:?}");
+    }
+}
+
+// ───────────────────────── a grid's content height, at the width it has ─────────────────────────
+
+/// A 200 wide column around `wrap` around a grid of two `1fr` columns, whose first item holds five boxes of 20 on wrapping
+/// lines and gives no width of its own (`container-type: inline-size`): the heights of the column and of the grid.
+fn column_around_a_grid(grid: Style, wrap: Option<Style>) -> (f64, f64) {
+    let mut tree = FlexTree::new(Style { display: Display::Flex, direction: FlexDirection::Column, width: p(200.0), ..Style::default() });
+    let outer = wrap.map_or(NodeId::ROOT, |style| tree.add(NodeId::ROOT, style).unwrap());
+    let grid = tree.add(outer, Style { display: Display::Grid, ..grid }).unwrap();
+    tree.set_grid_text(grid, "minmax(0,1fr) minmax(0,1fr)").unwrap();
+    let lines = Style { display: Display::Flex, wrap: FlexWrap::Wrap, contain: contain::INLINE_SIZE, ..Style::default() };
+    let lines = tree.add(grid, lines).unwrap();
+    for _ in 0..5 {
+        tree.add(lines, leaf(20.0, 10.0, Style { shrink: 0.0, ..Style::default() })).unwrap();
+    }
+    tree.add(grid, leaf(5.0, 10.0, Style::default())).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    (bounds(&layout, NodeId::ROOT).height, bounds(&layout, grid).height)
+}
+
+/// The least height of a column's item is its content's at the width it is stretched to: a grid there was measured as wide
+/// as its content, narrower when that content says no width (stripe.com: 22,401 px high for Chromium's 15,150).
+#[test]
+fn a_grid_that_fills_its_container_is_measured_at_that_width() {
+    let block = || Style { display: Display::Block, ..Style::default() };
+    assert_eq!(column_around_a_grid(Style::default(), None), (10.0, 10.0));
+    assert_eq!(column_around_a_grid(Style::default(), Some(block())), (10.0, 10.0));
+    // Margins and a maximum are taken out of it: 80 wide columns, four boxes a line, then 50, two a line.
+    let margins = Style { margin: EdgeLengths { left: p(40.0), ..EdgeLengths::all(p(0.0)) }, ..Style::default() };
+    assert_eq!(column_around_a_grid(margins.clone(), None), (20.0, 20.0));
+    assert_eq!(column_around_a_grid(margins, Some(block())), (20.0, 20.0));
+    let narrow = Style { max_width: p(100.0), ..Style::default() };
+    assert_eq!(column_around_a_grid(narrow, Some(block())), (30.0, 30.0));
+    // One that fits its content does: two columns of 5, a box a line.
+    let start = Style { align_self: Align::FlexStart, ..Style::default() };
+    assert_eq!(column_around_a_grid(start, None), (50.0, 50.0));
+}
+
+/// One whose lines are across its container's fits its content (WPT css-grid
+/// `column-auto-placed-subgrid-inherited-tracks-001`, `grid-lanes` not read, as in Chromium 152): beside a 50 by 100 box, a
+/// vertical grid whose square is as high as the grid is nothing wide.
+#[test]
+fn a_grid_across_its_container_is_not_measured_at_its_room() {
+    let mut tree = FlexTree::new(Style { display: Display::Block, width: p(1000.0), height: p(1000.0), ..Style::default() });
+    let fitted = tree.add(NodeId::ROOT, Style { display: Display::Block, position: Position::Absolute, ..Style::default() }).unwrap();
+    tree.add(fitted, Style { display: Display::Block, width: p(50.0), height: p(100.0), ..Style::default() }).unwrap();
+    let grid = tree.add(fitted, Style { display: Display::Grid, writing_mode: WritingMode::VerticalRl, ..Style::default() }).unwrap();
+    tree.add(grid, Style { display: Display::Block, height: Length::Percent(100.0), aspect_ratio: Some(1.0), ..Style::default() }).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!((bounds(&layout, fitted).width, bounds(&layout, grid).width), (50.0, 0.0));
 }

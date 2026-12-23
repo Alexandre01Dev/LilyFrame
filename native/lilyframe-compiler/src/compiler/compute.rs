@@ -151,7 +151,12 @@ impl Compilation {
             // The native control is one line of its font high, whatever its caption.
             let line = (c.appearance != "none").then(|| crate::site::caption_height(&face, c.font_size).unwrap_or_else(|| self.list_line_height(c)));
             let scale = lilyframe_truetype::screen_scale();
+            // (`field-sizing: content`: as wide as the option it shows, its caption's text.)
+            let contained = s.contain;
             super::build::intrinsic_size(s, (widest * scale - 1e-4).ceil() / scale, line);
+            if c.field_sizing && !contained.has(UiContain::InlineSize) && !super::build::is_turned(s) {
+                s.contain = UiContain(s.contain.0 & !UiContain::InlineSize.0);
+            }
             return None;
         }
         let input = super::build::input_type(&self.dom, element);
@@ -244,7 +249,7 @@ impl Compilation {
             return drawn;
         }
         if let Some(shown) = super::build::shown_by_content(&self.dom, &self.options, element, c) {
-            let density = self.densities.get(shown).copied().unwrap_or(1.0);
+            let density = self.density_of(shown);
             match self.natural_of(shown, density, c) {
                 Some(Natural { stretched, .. }) if stretched > 0.0 => self.svg_natural(s, None, None, stretched),
                 Some(Natural { width, height, ratio: true, .. }) => self.natural(s, width, height),
@@ -707,10 +712,29 @@ impl Compilation {
         true
     }
 
+    /// Whether an image is not a broken one (`fallback_image`).
+    pub(super) fn image_reached(&mut self, element: ElementId) -> bool {
+        if self.dom[element].attr("loading").is_some_and(|l| l.trim().eq_ignore_ascii_case("lazy")) {
+            return true;
+        }
+        let Some(source) = self.image_source(element).filter(|s| !s.trim().is_empty()) else { return false };
+        let Some(resolve) = self.options.resolve_image.clone() else { return true };
+        match resolve(&source) {
+            Some(address) => {
+                self.file_size = None;
+                self.options.site.is_none()
+                    || self.size_of_file(&source).is_some()
+                    || crate::site::unsized_image(&address) != crate::site::Unsized::Broken
+            }
+            // (One to come is not broken.)
+            None => crate::site::picture_coming(),
+        }
+    }
+
     /// An img with no src at all and no text to show for it: nothing was asked for, nothing failed, and it stays a replaced
     /// box (`HTMLImageElement::NoImageResourceToLoad`; Edge 159, WPT css-sizing
     /// `abspos-stretch-replaced-percentage-child`: a block one is 0 wide; an empty src is a broken image).
-    fn unasked_image(&mut self, element: ElementId) -> bool {
+    pub(super) fn unasked_image(&mut self, element: ElementId) -> bool {
         let img = &self.dom[element];
         let bare = img.tag == "img" && img.attr("src").is_none() && img.attr("alt").or_else(|| img.attr("title")).is_none_or(str::is_empty);
         bare && self.image_source(element).is_none()
@@ -729,29 +753,7 @@ impl Compilation {
     /// a width and a height, or a ratio (aspect-ratio, or both attributes) and one of them, with no alt (or an empty one),
     /// or any size in quirks mode, where one stands for both (AdjustHostStyle).
     pub(crate) fn fallback_image(&mut self, element: ElementId, style: &mut UiStyle) -> Option<Option<String>> {
-        if self.dom[element].attr("loading").is_some_and(|l| l.trim().eq_ignore_ascii_case("lazy")) {
-            return None;
-        }
-        if self.unasked_image(element) {
-            return None;
-        }
-        let reached = match self.image_source(element).filter(|s| !s.trim().is_empty()) {
-            None => false,
-            // (One to come is not broken.)
-            Some(source) => match self.options.resolve_image.clone() {
-                None => true,
-                Some(resolve) => match resolve(&source) {
-                    Some(address) => {
-                        self.file_size = None;
-                        self.options.site.is_none()
-                            || self.size_of_file(&source).is_some()
-                            || crate::site::unsized_image(&address) != crate::site::Unsized::Broken
-                    }
-                    None => crate::site::picture_coming(),
-                },
-            },
-        };
-        if reached {
+        if self.image_reached(element) || self.unasked_image(element) {
             return None;
         }
         let e = &self.dom[element];
@@ -1398,17 +1400,51 @@ impl Compilation {
         written.replace("from-font", &crate::values::format((part * 1e6).round() / 1e6))
     }
 
+    /// What the @font-face rule of a text's face asks for all its texts; None in the common case.
+    fn rule_settings(&self, c: &Computed) -> Option<&crate::cascade::FaceSettings> {
+        if !self.rules_set.get() {
+            return None;
+        }
+        self.settings_at(self.found_face(c).1)
+    }
+
+    /// The settings of the @font-face rule at a place `face_settings` gave.
+    fn settings_at(&self, rule: Option<usize>) -> Option<&crate::cascade::FaceSettings> {
+        self.cascade.font_faces.get(rule?)?.settings.as_deref()
+    }
+
+    /// The place of the @font-face rule `matched_face` found a face by, when it has settings of its own.
+    fn face_settings(&self, family: &str, weight: i32, italic: bool) -> Option<usize> {
+        let mut rules = self.cascade.font_faces.iter().enumerate().rev().filter(|(_, r)| r.family == family && r.italic == italic && !r.sources.is_empty());
+        let (place, rule) = rules.find(|(_, r)| (r.weight.0..=r.weight.1).contains(&weight))?;
+        rule.settings.is_some().then_some(place)
+    }
+
+    /// Whether the @font-face rule of a text's face keeps its letters apart, and the text says nothing of it.
+    pub(super) fn unligated_by_rule(&self, c: &Computed) -> bool {
+        let Some(rule) = self.rule_settings(c) else { return false };
+        let told = |name: &str| c.text_other.get(name).map(String::as_str).unwrap_or("");
+        super::build::asked_ligatures(&rule.features) == Some(false)
+            && super::build::asked_ligatures(told("font-feature-settings")).is_none()
+            && !["font-variant-ligatures", "font-variant-numeric"].iter().any(|name| told(name).split_ascii_whitespace().any(|w| w == "common-ligatures"))
+    }
+
     /// The face of a text before `font-size-adjust`.
     fn own_face_of(&self, c: &Computed) -> String {
-        let face = self.weighted_face_of(c);
+        let (face, rule) = self.found_face(c);
+        let rule = self.settings_at(rule);
         let auto = c.text_other.get("font-optical-sizing").map(String::as_str) != Some("none");
         let settings = c.text_other.get("font-variation-settings").map(String::as_str).unwrap_or("");
+        let under = rule.map_or("", |r| r.variations.as_str());
+        let both = if under.is_empty() || settings.is_empty() { None } else { Some(format!("{under}, {settings}")) };
+        let settings = both.as_deref().unwrap_or(if settings.is_empty() { under } else { settings });
         let face = crate::var_instance::optical_face(&face, c.font_size, auto, settings).unwrap_or(face);
         let told = |name: &str| c.text_other.get(name).map(String::as_str).unwrap_or("");
         let (numeric, features, alternates) = (told("font-variant-numeric"), told("font-feature-settings"), told("font-variant-alternates"));
         let caps = told("font-variant-caps");
         let caps = if caps.is_empty() { "" } else { super::small_caps::own_features(&face, caps).unwrap_or("") };
-        if numeric.is_empty() && features.is_empty() && alternates.is_empty() && caps.is_empty() {
+        let under = rule.map_or("", |r| r.features.as_str());
+        if numeric.is_empty() && features.is_empty() && alternates.is_empty() && caps.is_empty() && under.is_empty() {
             return face;
         }
         // (The alternates first: font-feature-settings wins over them. The last rule that names one is the one read.)
@@ -1427,11 +1463,20 @@ impl Compilation {
             _ => format!("{alternates}, {features}"),
         };
         let settings = if caps.is_empty() { settings } else { format!("{caps}, {settings}") };
+        // (The rule's under all of the text's, its figures' too.)
+        let settings = if under.is_empty() { settings } else { format!("{under}, {}, {settings}", crate::var_instance::numeric_settings(numeric)) };
         crate::var_instance::featured_face(&face, numeric, &settings).unwrap_or(face)
     }
 
     /// The face of the text's family and weight.
     pub(super) fn weighted_face_of(&self, c: &Computed) -> String {
+        self.found_face(c).0
+    }
+
+    /// The face of the text's family and weight, and the @font-face rule with settings of its own it came of
+    /// (`face_settings`): both found once, as the rule asked again for each text matched every face of the family anew
+    /// (MDN, whose variable font has settings: 200 of the 460 million instructions its page is opened in).
+    fn found_face(&self, c: &Computed) -> super::FoundFace {
         let italic = c.font_style != "normal";
         // What the face lacks a browser makes, unless the page says not to (`font-synthesis`).
         let made = |what: &str| c.text_other.get(what).is_none_or(|v| v != "none");
@@ -1450,9 +1495,13 @@ impl Compilation {
                 return found.3.clone();
             }
         }
-        let (face, late, _) = crate::site::with_lateness(|| {
+        let (found, late, _) = crate::site::with_lateness(|| {
             let family = self.family_of(c);
             let (mut face, mut weight, slanted) = self.matched_face(&family, c.font_weight, italic);
+            let rule = self.face_settings(&family, weight, slanted);
+            if rule.is_some() {
+                self.rules_set.set(true);
+            }
             // (A variable font declared for a range of weights has them all, not only the hundreds matched above: the weight
             // asked, within the range.)
             if c.font_weight != weight
@@ -1467,21 +1516,22 @@ impl Compilation {
                 WEIGHT_NAMES.iter().any(|&(suffix, _)| !suffix.is_empty() && faces.contains(&format!("{family} {suffix}")))
             });
             let platform = if alone { crate::var_instance::platform_weight(&face, c.font_weight) } else { None };
-            platform.unwrap_or_else(|| {
+            let face = platform.unwrap_or_else(|| {
                 let (bold, lean) = (style.1 && c.font_weight >= 600 && weight < 600, style.2 && italic && !slanted);
                 crate::var_instance::synthetic_face(&family, &face, bold, lean).unwrap_or(face)
-            })
+            });
+            (face, rule)
         });
         // (While a font is to come, each element that asks for it is noted: `site::font_there`.)
         if late {
-            return face;
+            return found;
         }
         let mut memo = self.face_memo.borrow_mut();
         if memo.0 != known {
             *memo = (known, HashMap::new());
         }
-        memo.1.entry(c.font_family.to_string()).or_default().push((c.lang.as_deref().map(str::to_string), c.font_weight, style, face.clone()));
-        face
+        memo.1.entry(c.font_family.to_string()).or_default().push((c.lang.as_deref().map(str::to_string), c.font_weight, style, found.clone()));
+        found
     }
 
     /// The range of weights an @font-face rule of `family` declares that holds the weight asked, else the one matched. A rule
@@ -1754,12 +1804,17 @@ impl Compilation {
         // font, a subset without Latin) is asked about, as a face of the platform is about the rest.
         let site_font = crate::site::site_face_font(face);
         let site_face = site_font.is_some();
+        if text.contains(' ')
+            && site_font.as_ref().is_some_and(|font| !font.has(0x20))
+            && let Some(parts) = self.spaced_runs(text, face, c)
+        {
+            return Some(parts);
+        }
         if let Some(font) = &site_font
             && text.chars().all(|ch| ch.is_whitespace() || font.has(ch as u32))
         {
             return None;
         }
-        let fallback = self.options.font_fallback.as_ref()?;
         // (A text whose characters were each found in the face already is not asked about again: an accent or a curly
         // quote sent every other text of a French page to CoreText, 4 % of the page's compilation.)
         let printable = |ch: char| (' '..='~').contains(&ch);
@@ -1770,6 +1825,10 @@ impl Compilation {
             return None;
         }
         let (rest, first, monospace) = self.font_group(c);
+        if let Some(parts) = self.listed_runs(text, face, &rest, c) {
+            return Some(parts);
+        }
+        let fallback = self.options.font_fallback.as_ref()?;
         let request = crate::fallback::FallbackRequest {
             // (A space its face lacks is set with the face's own space glyph, `TrueType::missing_space`: asked as one.)
             text: text.replace(['\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200A}', '\u{202F}', '\u{205F}'], " "),
@@ -1809,6 +1868,67 @@ impl Compilation {
             parts.push((String::from_utf16_lossy(&units[at..]), None));
         }
         if parts.len() > 1 || parts[0].1.is_some() { Some(parts) } else { None }
+    }
+
+    /// The runs of a text whose face, a font of the page's own, has no space: its spaces are drawn in the first font after
+    /// it that has one, as Chromium draws what a font lacks (WPT css-fonts `font-variation-settings-descriptor-01`); they
+    /// had no width, the words run together. None without such a font.
+    fn spaced_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
+        let has_space = |face: &String| crate::site::face_font(face).is_some_and(|font| font.has(0x20));
+        let spaced = self.font_group(c).0.iter().find_map(|family| self.fallback_face(family, c).filter(has_space))?;
+        let mut parts: Vec<(String, Option<String>)> = Vec::new();
+        for piece in text.split_inclusive(' ') {
+            let word = piece.trim_end_matches(' ');
+            if !word.is_empty() {
+                match self.engine_runs(word, face, c) {
+                    Some(runs) => parts.extend(runs),
+                    None => parts.push((word.to_string(), None)),
+                }
+            }
+            if word.len() < piece.len() {
+                match parts.last_mut() {
+                    Some(last) if last.1.as_ref() == Some(&spaced) => last.0.push(' '),
+                    _ => parts.push((" ".to_string(), Some(spaced.clone()))),
+                }
+            }
+        }
+        Some(parts)
+    }
+
+    /// The runs of a text whose face lacks characters that a font of the page's own has, one of the families listed after
+    /// it (`rest`): the platform's fallback knows none of these. None when no such font draws any of them.
+    fn listed_runs(&self, text: &str, face: &str, rest: &[String], c: &Computed) -> Option<Vec<(String, Option<String>)>> {
+        if !crate::site::has_site_faces() {
+            return None;
+        }
+        let listed: Vec<ListedFont> = rest.iter().filter_map(|family| ListedFont::of(self.fallback_face(family, c)?)).collect();
+        if !listed.iter().any(|font| font.of_page) {
+            return None;
+        }
+        let own = crate::site::face_font(face)?;
+        let mut parts: Vec<(String, Option<String>)> = Vec::new();
+        let (mut at, mut found) = (0, false);
+        while let Some(first) = text[at..].chars().next() {
+            let cluster = &text[at..at + cluster_length(&text[at..])];
+            at += cluster.len();
+            let own_draws = first.is_whitespace() || first.is_control() || shown(cluster).all(|ch| own.has(ch));
+            // (What a font of the platform listed before draws is left to the platform's fallback, which knows that one.)
+            let drawn_in = if own_draws { None } else { listed.iter().find_map(|font| Some((font.of_page, font.face_for(cluster)?))) };
+            let drawn_in = drawn_in.filter(|(of_page, _)| *of_page).map(|(_, name)| name);
+            found |= drawn_in.is_some();
+            match parts.last_mut() {
+                Some(last) if last.1.as_deref() == drawn_in => last.0.push_str(cluster),
+                _ => parts.push((cluster.to_string(), drawn_in.map(str::to_string))),
+            }
+        }
+        if !found {
+            return None;
+        }
+        let asked = |part: (String, Option<String>)| match part.1 {
+            Some(_) => vec![part],
+            None => self.engine_runs(&part.0, face, c).unwrap_or_else(|| vec![part]),
+        };
+        Some(parts.into_iter().flat_map(asked).collect())
     }
 
     /// The face a fallback family draws in: its face for the text's weight and style (`weighted_face`), else its
@@ -1869,13 +1989,13 @@ impl Compilation {
             .map(|lang| lang.trim().into()).or_else(|| parent.lang.clone());
         self.uses_viewport = false;
         self.reads_attributes = false;
-        self.current_element = Some(element);
+        if !self.sibling_readers.is_empty() {
+            self.sibling_readers.remove(&element);
+        }
+        (self.current_element, self.of_pseudo) = (Some(element), false);
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
         let (declarations, pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
-        if pseudo.read_by_element {
-            check_pseudo_elements(&pseudo, sink);
-        }
         let webkit_scrollbar = pseudo.read_by_element.then(|| webkit_scrollbar_width(&pseudo, sink)).flatten();
         // HTML's presentational attributes: after the browser's style, under the page's.
         let hints = self.hints(element);
@@ -2002,12 +2122,20 @@ impl Compilation {
         if c.container_type != 0 || (self.cascade.has_container_queries() && self.under_container(element)) {
             self.uses_viewport = true;
         }
+        let was_container = self.cascade.containers.contains_key(&element);
         if c.container_type != 0 {
             let (width, height) = self.query_box(element, &c);
             let now = crate::cascade::ContainerBox { kind: c.container_type, names: c.container_names.clone(), width, height, font_size: c.font_size };
             self.container_computed(element, Some(now));
         } else if !self.cascade.containers.is_empty() {
             self.container_computed(element, None);
+        }
+        // (Its pseudo-elements' rules were matched before its size was known.)
+        if (was_container || c.container_type != 0) && self.cascade.asks_own_container() {
+            self.cascade.forget_matched(element);
+            let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
+            let (_, pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
+            self.pseudo_of.insert(element, pseudo);
         }
         if self.uses_viewport && self.options.states {
             self.viewport_elements.insert(element);
@@ -2090,9 +2218,9 @@ impl Compilation {
     }
 
     /// The size the container query units of the element being computed are of (CSS Conditional 5 §3): its nearest
-    /// container's (a size one where `height` is asked), else the small viewport's.
+    /// container's (a size one where `height` is asked), the element for a pseudo-element of it, else the small viewport's.
     pub(crate) fn query_size(&self, height: bool) -> (f64, f64) {
-        let mut e = self.current_element.and_then(|e| self.dom[e].parent);
+        let mut e = self.current_element.and_then(|e| if self.of_pseudo { Some(e) } else { self.dom[e].parent });
         while let Some(p) = e {
             if let Some(b) = self.cascade.containers.get(&p)
                 && (!height || b.kind == 2)
@@ -2194,6 +2322,55 @@ impl Compilation {
     }
 }
 
+/// A face of a text's font group after its own (`Compilation::listed_runs`): its font, or its unicode-range subsets.
+struct ListedFont {
+    face: String,
+    /// From an @font-face rule.
+    of_page: bool,
+    font: Option<std::sync::Arc<crate::truetype::TrueType>>,
+    subsets: Option<std::sync::Arc<Vec<crate::site::FaceSegment>>>,
+}
+
+impl ListedFont {
+    /// None for a face without a font.
+    fn of(face: String) -> Option<ListedFont> {
+        let subsets = crate::site::face_segments(&face);
+        let font = if subsets.is_some() { None } else { Some(crate::site::face_font(&face)?) };
+        Some(ListedFont { of_page: subsets.is_some() || crate::site::site_face_file(&face).is_some(), face, font, subsets })
+    }
+
+    /// The face that draws the whole of a cluster.
+    fn face_for(&self, cluster: &str) -> Option<&str> {
+        let draws = |font: &crate::truetype::TrueType| shown(cluster).all(|ch| font.has(ch));
+        if let Some(font) = &self.font {
+            return draws(font).then_some(self.face.as_str());
+        }
+        let holds = |s: &crate::site::FaceSegment| shown(cluster).all(|ch| crate::cascade::range_covers(&s.ranges, ch));
+        self.subsets.iter().flat_map(|all| all.iter()).find(|s| holds(s) && s.font().is_some_and(|font| draws(font))).map(|s| s.face.as_str())
+    }
+}
+
+/// The characters of a cluster a font has to have.
+fn shown(cluster: &str) -> impl Iterator<Item = u32> + '_ {
+    cluster.chars().map(|ch| ch as u32).filter(|&ch| !crate::truetype::default_ignorable(ch))
+}
+
+/// How many bytes the first character of a text takes with the marks, the joiners and the variation selectors on it: one
+/// font draws them all.
+fn cluster_length(text: &str) -> usize {
+    const JOINER: char = '\u{200D}';
+    let mut before = JOINER;
+    for (at, ch) in text.char_indices() {
+        let joined = crate::unicode_classes::is_combining_mark(ch)
+            || matches!(ch, JOINER | '\u{200C}' | '\u{FE00}'..='\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0100}'..='\u{E01EF}');
+        if before != JOINER && !joined {
+            return at;
+        }
+        before = ch;
+    }
+    text.len()
+}
+
 /// Whether the fallback judges a character by itself, whatever is beside it: a Latin letter or sign, a quote, a dash, a
 /// currency. (No mark, joiner or variation selector, nor a script's letters: what they join goes to one font.)
 fn asked_alone(ch: char) -> bool {
@@ -2247,16 +2424,6 @@ pub(crate) fn layered_position(c: &mut Computed) {
     }
     if c.display == "contents" {
         c.display = "block".into();
-    }
-}
-
-/// What of the pseudo-elements' styles is not compiled.
-fn check_pseudo_elements(pseudo: &[(Atom, Cascaded)], sink: &mut HashSet<String>) {
-    for (name, cascaded) in pseudo {
-        let d = &cascaded.declaration;
-        if name == "first-line" && !super::IGNORED.contains(&d.property.as_str()) {
-            sink.insert(format!("::{name} styles"));
-        }
     }
 }
 
@@ -2427,7 +2594,7 @@ impl Compilation {
     /// does not load.
     pub(super) fn content_image_size(&self, source: &str, c: &Computed) -> (f64, f64) {
         let size = self.options.image_size.as_ref().and_then(|f| f(source)).filter(|&(w, h)| w > 0.0 && h > 0.0);
-        let scale = c.zoom as f64 / self.densities.get(source).copied().unwrap_or(1.0);
+        let scale = c.zoom as f64 / self.density_of(source);
         let size = size.or_else(|| self.unsized_svg(source));
         let size = size.map(|(w, h)| if self.unturned(source, c) { (h, w) } else { (w, h) });
         size.map_or((0.0, 0.0), |(w, h)| (w * scale, h * scale))

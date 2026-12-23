@@ -114,6 +114,7 @@ impl Compilation {
         }
         let node = match self.build_entered(element, parent, is_root, hidden, elements) {
             Ok((mut open, mut around)) => {
+                let lined = open.lined.then_some(open.element_at);
                 for k in 0..open.children_ids.len() {
                     if self.enter_child(&mut open, &mut around, k) {
                         let hidden = open.inside || around.unrendered;
@@ -121,7 +122,11 @@ impl Compilation {
                         self.leave_child(&mut open, &mut around, built);
                     }
                 }
-                self.build_close(open, elements)
+                let node = self.build_close(open, elements);
+                if let Some(at) = lined {
+                    self.first_line(element, node, &elements[at..]);
+                }
+                node
             }
             Err(node) => node,
         };
@@ -150,12 +155,16 @@ impl Compilation {
     /// The element entered, its children still to build; or its node, when it has none to build (kept, a formula).
     #[inline(never)]
     fn build_entered(&mut self, element: ElementId, parent: &Computed, is_root: bool, hidden: bool, elements: &mut Vec<CompiledElement>) -> Result<(Box<Open>, Around), NodeId> {
+        let lines = self.first_lines.depth;
         let opened = self.build_open(element, parent, is_root, hidden, elements);
         self.note_coming(element);
         if let Ok(open) = &opened
             && self.tree[open.node].style.display != UiDisplay::Inline
         {
             self.said = Said::Nothing;
+        }
+        if opened.is_err() {
+            self.first_lines.depth = lines;
         }
         let open = match opened {
             Ok(open) => open,
@@ -227,7 +236,9 @@ impl Compilation {
 
     /// Whether the last child built begins the first line, which those after it are then not on.
     fn line_begun(&self, open: &Open, around: &mut Around) {
-        if around.line != FirstLine::No && open.children.last().is_some_and(|&n| self.has_line(n)) {
+        if around.line != FirstLine::No
+            && open.children.last().is_some_and(|&n| if around.line == FirstLine::Line { self.ends_first_line(n) } else { self.has_line(n) })
+        {
             around.line = FirstLine::No;
         }
     }
@@ -618,6 +629,7 @@ impl Compilation {
             node.z_index = c.z_index;
             node.motion = node_motion(&c, animations, animated_opacity);
             node.transform_source = transform_source_of(&c, &node.style);
+            node.snap = super::snap::snap_of(&c);
             node.depth = if inside { None } else { super::finish::depth_of(&c, &node.style, group_opacity.is_some()) };
             node.group_opacity = if none { None } else { group_opacity };
             // A filter that draws (even brightness(1) or opacity() alone): a filtered layer, an empty filter at least, so its
@@ -745,7 +757,17 @@ impl Compilation {
         }
         // The boxes ::before and ::after generate, whose reasons are the element's. (A line break, or where one may be, is a
         // text to Blink, which has no children: its rules step no quote or counter either.)
-        let bare = inside || shown || matches!(tag.as_str(), "br" | "wbr");
+        // (Nor has a replaced element, whose picture is all it shows, nor an img without an address, which shows none; an image
+        // that is broken has them.)
+        let bare = inside
+            || shown
+            || match tag.as_str() {
+                "br" | "wbr" | "canvas" | "video" | "audio" | "iframe" | "embed" | "svg" => true,
+                "object" => is_replaced(&self.dom, element),
+                _ => is_image && fallback.is_none() && self.pseudo_of.contains_key(&element) && (self.image_reached(element) || self.unasked_image(element)),
+            };
+        let lined = !bare && self.styles_first_line(element, self.tree[node].style.display);
+        self.first_lines.depth += usize::from(lined);
         let before = if bare { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
         let after = if bare { None } else { self.generated(element, "after", &c, &mut own, &mut paint) };
         let after_counters = self.pending_after.take();
@@ -797,10 +819,12 @@ impl Compilation {
             // (Size containment: as if it had no option.)
             let contained = self.tree[node].style.contain;
             let row = if height > 0.0 && !contained.has(UiContain::BlockSize) { height } else { self.list_line_height(&text) + 1.0 };
+            // (`field-sizing: content`: as high as its options.)
+            let fits = c.field_sizing && !self.tree[node].children.is_empty();
             let rows = list_box_rows(&self.dom, element) as f64;
             let style = &mut self.tree[node].style;
             let gutter = if lot48::overflow_axes(style.overflow).1 == UiOverflow::Scroll { style.scrollbar_width } else { 0.0 };
-            intrinsic_size(style, if contained.has(UiContain::InlineSize) { 0.0 } else { width } + gutter, Some(rows * row));
+            intrinsic_size(style, if contained.has(UiContain::InlineSize) { 0.0 } else { width } + gutter, (!fits).then_some(rows * row));
             return Err(Opened::Done(node));
         }
         // A drop-down list: its chosen option's text on one line; its options are elements without a box.
@@ -865,7 +889,7 @@ impl Compilation {
                 children.push(self.text_leaf(&t, &c));
             }
         }
-        Ok(Box::new(Open { element, c, children_ids, children, inside, hidden, runs, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, node, ordinal, own, throwaway_own }))
+        Ok(Box::new(Open { element, c, children_ids, children, inside, hidden, runs, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, lined, node, ordinal, own, throwaway_own }))
     }
 
     /// A drop-down list's box: its chosen option's text on one line; its options are elements without a box.
@@ -918,6 +942,7 @@ impl Compilation {
         let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
         let mut label = Computed::inherit(c);
         let rules = super::compute::expand(declarations, &mut sink, &mut self.warnings);
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         self.apply_declarations(&mut label, c, &rules, &mut sink, &mut not_drawn, false);
         let mut style = self.finish(&mut label, c, false, "::file-selector-button", &mut sink, self.options.best_effort);
         // Its own width (Blink's FileUploadControlIntrinsicInlineSize): 34 `0`s, or its button and its label when wider.
@@ -1180,7 +1205,12 @@ impl Compilation {
     /// The element's own work once its children are built (see `build`).
     #[inline(never)]
     fn build_close(&mut self, open: Box<Open>, elements: &mut Vec<CompiledElement>) -> NodeId {
-        let Open { element, c, children_ids, mut children, inside, hidden, runs: _, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, node, ordinal, mut own, throwaway_own: _ } = *open;
+        let Open { element, c, children_ids, mut children, inside, hidden, runs: _, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, lined, node, ordinal, mut own, throwaway_own: _ } = *open;
+        if lined {
+            self.first_lined.insert(element);
+        } else if !self.first_lined.is_empty() {
+            self.first_lined.remove(&element);
+        }
         if list_item && !c.marker_inside() || self.has_first_letter(element) {
             self.line_starts.insert(element);
         } else {
@@ -1201,7 +1231,7 @@ impl Compilation {
             table_white_space(&self.tree, &mut children, preserves_breaks(&c.white_space));
         }
         if self.arabic && children.len() > 1 {
-            self.join_texts(&children);
+            self.join_texts(&children, false);
         }
         if !preserves {
             let inline = self.tree[node].style.display == UiDisplay::Inline;
@@ -1366,6 +1396,10 @@ impl Compilation {
         body.name = Some(shared_name("#fieldset-content"));
         if row.is_some() {
             at_start(&mut body.style.padding, s.writing_mode, padding);
+        } else if tall.unit != UiLengthUnit::Auto && !turned {
+            // Percentage heights in it are of the fieldset's own height while its widths are measured too, but beside a
+            // legend (Edge 159, probed; WPT css-sizing `intrinsic-percent-replaced-022`).
+            body.style.margin_trim.0 |= UiMarginTrim::Passes.0;
         }
         body.strut = self.tree[node].strut.clone();
         body.style.line_height_unit = self.tree[node].style.line_height_unit;
@@ -1379,6 +1413,16 @@ impl Compilation {
         s.direction = UiFlexDirection::Column;
         if row.is_some() && !contained {
             let mode = s.writing_mode;
+            // The padding that went to the content is in no height of the fieldset's own any more: a content box's lengths
+            // take it in (Edge 159, probed: `height: 100px` with 10 of padding and 5 of border is 130 high).
+            if s.box_sizing == UiBoxSizing::ContentBox && padding.unit == UiLengthUnit::Points {
+                let taken = |size: UiLength| if size.unit == UiLengthUnit::Points { UiLength::Points(points(size) + points(padding)) } else { size };
+                if turned {
+                    (s.width, s.min_width, s.max_width) = (taken(s.width), taken(s.min_width), taken(s.max_width));
+                } else {
+                    (s.height, s.min_height, s.max_height) = (taken(s.height), taken(s.min_height), taken(s.max_height));
+                }
+            }
             at_start(&mut s.padding, mode, UiLength::Zero);
         }
         s.align_items = UiAlign::Stretch;
@@ -1464,6 +1508,7 @@ impl Compilation {
         // Where its words may be hyphenated (`hyphens`): nowhere (nor with `word-break: auto-phrase`, CSS Text 4 §5.2),
         // or where the platform says beside the soft hyphens.
         let phrases = c.text_other.get("word-break").is_some_and(|v| v == "auto-phrase");
+        let source = (split && self.first_lines.depth > 0).then(|| text.to_string());
         let hyphenated: Option<String> = match c.text_other.get("hyphens").map(String::as_str) {
             _ if phrases => text.contains('\u{AD}').then(|| text.replace('\u{AD}', "")),
             Some("none") if text.contains('\u{AD}') => Some(text.replace('\u{AD}', "")),
@@ -1533,7 +1578,7 @@ impl Compilation {
             overline: c.overline_own || c.overline_inherited,
             line_through: c.line_through_own || c.line_through_inherited,
             unsmoothed: unsmoothed(c),
-            unligated: unligated(c),
+            unligated: unligated(c) || self.unligated_by_rule(c),
             decoration_rgba: if lines == color { 0 } else { lines },
             shadow: text_shadow_of(c),
             decoration_style,
@@ -1610,10 +1655,17 @@ impl Compilation {
                 .map(|(part, part_face, small)| self.tree.add_node(make(&part, part_face.or_else(|| ts.face.clone()), small)))
                 .collect();
             self.tree.add(id, &children);
+            if let Some(source) = source {
+                self.first_lines.texts.insert(id, source);
+            }
             return id;
         }
         let face = ts.face.clone();
-        self.tree.add_node(make(&text, face, false))
+        let id = self.tree.add_node(make(&text, face, false));
+        if let Some(source) = source {
+            self.first_lines.texts.insert(id, source);
+        }
+        id
     }
 
     /// An element of opacity under 1, or whose opacity an animation moves, is one picture faded as a whole (CSS Color 4
@@ -1795,6 +1847,11 @@ impl Compilation {
     /// An editable field's size where the page leaves it auto: its `cols` and `rows` (a text area) or its `size` (a field)
     /// in characters of its font.
     fn size_field(&self, e: &crate::html::Element, s: &mut UiStyle, c: &Computed, area: bool) {
+        // (Its text sizes it, whatever its `cols`, its `rows` or its `size`: CSS UI 4, `field-sizing`.)
+        if c.field_sizing {
+            s.contain |= UiContain::Compressible;
+            return;
+        }
         let number = |name: &str, fallback: i32| e.attr(name).and_then(parse_int).filter(|&n| n > 0).unwrap_or(fallback);
         let font_size = c.font_size;
         // A number field of a known range is as wide as its longest number, its two buttons beside it.
@@ -2521,6 +2578,8 @@ pub(super) struct Open {
     pub after_counters: Option<(NodeId, Computed, Option<String>)>,
     pub element_at: usize,
     pub list_item: bool,
+    /// Whether its first line has a style (`first_line.rs`).
+    pub lined: bool,
     pub node: NodeId,
     pub ordinal: Option<i32>,
     pub own: HashSet<String>,
@@ -2592,18 +2651,20 @@ fn edits(dom: &crate::html::Dom, mut element: Option<ElementId>) -> bool {
 }
 
 /// A text's line height as a multiple of its font size (0 for normal); a length on a text of size 0, as it is: its lines
-/// are that high (Chromium 152; its `line_height_unit` says a length).
+/// are that high (Chromium 152; its `line_height_unit` says a length). Its lines are no higher than the longest length.
 fn line_height_ratio(c: &Computed) -> f64 {
+    use crate::values::LONGEST;
     match c.line_height_kind {
+        LineHeightKind::Number if c.line_height * c.font_size > LONGEST => LONGEST / c.font_size,
         LineHeightKind::Number => c.line_height,
-        LineHeightKind::Length if c.font_size > 0.0 => c.line_height / c.font_size,
-        LineHeightKind::Length => c.line_height,
+        LineHeightKind::Length if c.font_size > 0.0 => c.line_height.min(LONGEST) / c.font_size,
+        LineHeightKind::Length => c.line_height.min(LONGEST),
         LineHeightKind::Normal => 0.0,
     }
 }
 
 /// A text as its text-transform writes it.
-fn text_transformed(text: &str, c: &Computed, before: impl FnOnce() -> Option<char>) -> String {
+pub(super) fn text_transformed(text: &str, c: &Computed, before: impl FnOnce() -> Option<char>) -> String {
     match c.text_other.get("text-transform").map(String::as_str) {
         Some("uppercase") => super::text_case::upper(text, c.lang.as_deref()),
         Some("lowercase") => super::text_case::lower(text, c.lang.as_deref()),
@@ -3292,6 +3353,7 @@ impl Compilation {
         use crate::motion::{field, Animation, Easing, Keyframe};
         let lists = before.motion.as_ref()?.animations.clone()?;
         let dependents = self.var_dependents.get(&element).cloned().unwrap_or_default();
+        let important = self.important_of(element);
         let mut result: Option<Vec<Animation>> = None;
         for (i, name) in lists.names.iter().enumerate() {
             if name == "none" {
@@ -3320,7 +3382,7 @@ impl Compilation {
                 let easing = keyframe_easing(declarations, timing.easing.clone(), not_drawn);
                 let declarations: Vec<&crate::css_parser::Declaration> =
                     declarations.iter().filter(|d| d.property != "animation-timing-function").collect();
-                this.keyframe_of(before, parent, is_root, tag, own_opacity, offset, &declarations, easing, fields, lengths, &dependents)
+                this.keyframe_of(before, parent, is_root, tag, own_opacity, offset, &declarations, easing, fields, lengths, &dependents, &important)
             };
             let mut frames: Vec<Keyframe> = Vec::new();
             for (offset, declarations) in &by_offset {
@@ -3335,7 +3397,8 @@ impl Compilation {
                 let last = frame(self, 1.0, &[], &mut fields, &mut lengths);
                 frames.push(last);
             }
-            if fields == field::NONE {
+            let discrete = self.custom_keys(element, &rules, &timing.easing);
+            if fields == field::NONE && discrete.is_empty() {
                 continue;
             }
             finish_frames(&mut frames, fields);
@@ -3353,9 +3416,58 @@ impl Compilation {
                 iteration_start: 0.0,
                 end_delay: 0.0,
                 easing: Easing::linear(),
+                discrete,
             });
         }
         result
+    }
+
+    /// The unregistered custom properties a @keyframes rule gives, with their keys, those that nothing under the element
+    /// reads left out: such an animation would have its page drawn for nothing.
+    fn custom_keys(
+        &mut self,
+        element: ElementId,
+        rules: &[(String, Vec<crate::css_parser::Declaration>)],
+        easing: &crate::motion::Easing,
+    ) -> Vec<crate::motion::Discrete> {
+        let mut names: Vec<&str> = Vec::new();
+        for d in rules.iter().flat_map(|(_, declarations)| declarations) {
+            let name = d.property.as_str();
+            if name.starts_with("--") && !names.contains(&name) && !self.cascade.registered.contains_key(name) {
+                names.push(name);
+            }
+        }
+        names.retain(|name| self.reads_custom(element, name));
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let keyframes: Vec<crate::motion::ScriptKeyframe> = keyframes_by_offset(rules)
+            .into_iter()
+            .map(|(offset, declarations)| crate::motion::ScriptKeyframe {
+                offset,
+                easing: keyframe_easing(&declarations, easing.clone(), &mut HashSet::new()),
+                declarations: declarations.into_iter().map(|d| (d.property, d.value)).collect(),
+            })
+            .collect();
+        names
+            .into_iter()
+            .map(|name| {
+                let mut keys = discrete_keys(&keyframes, name);
+                // (The implicit first keyframe is eased as the animation is.)
+                if let Some(first) = keys.first_mut().filter(|k| k.2.is_none()) {
+                    first.1 = easing.clone();
+                }
+                crate::motion::Discrete { property: name.to_string(), keys }
+            })
+            .collect()
+    }
+
+    /// Whether a rule reads a custom property, or an attribute of the element or of one under it.
+    fn reads_custom(&mut self, element: ElementId, name: &str) -> bool {
+        self.cascade.reads_custom(name)
+            || self.dom.descendants_and_self(element).into_iter().any(|e| {
+                self.dom[e].attributes.iter().any(|(_, value)| value.contains(name) && super::apply::has_substitution(value))
+            })
     }
 
     /// What an element's first style transitions from (CSS Transitions 2 §3.2): for each of its transitions, the
@@ -3397,8 +3509,8 @@ impl Compilation {
         for (i, (duration, delay, easing, ds)) in groups.into_iter().enumerate() {
             let (mut fields, mut lengths) = (field::NONE, std::collections::BTreeSet::new());
             let refs: Vec<&crate::css_parser::Declaration> = ds.iter().collect();
-            let first = self.keyframe_of(before, parent, is_root, tag, own_opacity, 0.0, &refs, easing, &mut fields, &mut lengths, &[]);
-            let last = self.keyframe_of(before, parent, is_root, tag, own_opacity, 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[]);
+            let first = self.keyframe_of(before, parent, is_root, tag, own_opacity, 0.0, &refs, easing, &mut fields, &mut lengths, &[], &[]);
+            let last = self.keyframe_of(before, parent, is_root, tag, own_opacity, 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[], &[]);
             if fields == field::NONE || duration <= 0.0 {
                 continue;
             }
@@ -3418,6 +3530,7 @@ impl Compilation {
                 iteration_start: 0.0,
                 end_delay: 0.0,
                 easing: Easing::linear(),
+                discrete: Vec::new(),
             });
         }
         (!out.is_empty()).then_some(out)
@@ -3505,9 +3618,19 @@ impl Compilation {
         Some(out)
     }
 
+    /// The important declarations of an element, which win over its animations (CSS Cascade 5 §6.1; Chromium 152, probed;
+    /// WPT css-animations `translation-animation-on-important-property`), its custom properties' left out.
+    fn important_of(&mut self, element: ElementId) -> Vec<std::rc::Rc<crate::css_parser::Declaration>> {
+        let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style").map(str::to_string) };
+        let (own, _) = self.cascade.cascade_shared(&self.dom, element, inline.as_deref());
+        let important = own.iter().map(|d| &d.declaration).filter(|d| d.important && !d.property.starts_with("--")).cloned().collect();
+        self.expand_shared(important, &mut HashSet::new())
+    }
+
     /// A keyframe of an element's animation, a CSS one's or a script's: the element's values (`before`, its computed
-    /// values) with the keyframe's declarations applied over them, finished as the element is built; the fields and the
-    /// lengths the declarations name are added to `fields` and `lengths`.
+    /// values) with the keyframe's declarations applied over them, then its own important ones over those
+    /// (`important_of`), finished as the element is built; the fields and the lengths the keyframe's declarations name are
+    /// added to `fields` and `lengths`.
     #[allow(clippy::too_many_arguments)]
     fn keyframe_of(
         &mut self,
@@ -3522,6 +3645,7 @@ impl Compilation {
         fields: &mut u32,
         lengths: &mut std::collections::BTreeSet<u8>,
         dependents: &[crate::css_parser::Declaration],
+        important: &[std::rc::Rc<crate::css_parser::Declaration>],
     ) -> crate::motion::Keyframe {
         use crate::motion::{fields_of, Keyframe};
         let mut k = before.clone();
@@ -3556,6 +3680,9 @@ impl Compilation {
             *fields |= fields_of(&d.property);
             lengths.extend(crate::motion::lengths_of(&d.property).iter().copied());
             opacity |= d.property == "opacity";
+            self.apply(&mut k, parent, d, &mut ignored, &mut unseen, is_root);
+        }
+        for d in important {
             self.apply(&mut k, parent, d, &mut ignored, &mut unseen, is_root);
         }
         let key_opacity = if opacity { k.opacity } else { own_opacity.unwrap_or(before.opacity) };
@@ -3650,6 +3777,7 @@ impl Compilation {
         }
         let tag = self.dom[element].tag.clone();
         let transformable = self.node_of.get(&element).is_none_or(|node| super::finish::transformable(&self.tree[node].style));
+        let important = self.important_of(element);
         let mut effect = ScriptEffect::default();
         // The properties the keyframes name, in their order, and the fields each writes.
         let properties = keyframe_properties(keyframes);
@@ -3685,16 +3813,16 @@ impl Compilation {
                     continue;
                 }
                 let refs: Vec<&crate::css_parser::Declaration> = declarations.iter().collect();
-                let frame = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), k.offset, &refs, k.easing.clone(), &mut fields, &mut lengths, &[]);
+                let frame = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), k.offset, &refs, k.easing.clone(), &mut fields, &mut lengths, &[], &important);
                 frames.push(frame);
             }
             // The neutral keyframes: the element's own values (Blink's synthetic keyframes, eased linearly).
             if frames.first().is_none_or(|f| f.offset > 0.0) {
-                let first = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 0.0, &[], Easing::linear(), &mut fields, &mut lengths, &[]);
+                let first = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 0.0, &[], Easing::linear(), &mut fields, &mut lengths, &[], &important);
                 frames.insert(0, first);
             }
             if frames.last().is_none_or(|f| f.offset < 1.0) {
-                let last = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[]);
+                let last = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[], &important);
                 frames.push(last);
             }
             if !transformable {
@@ -3718,6 +3846,7 @@ impl Compilation {
                 iteration_start: timing.iteration_start,
                 end_delay: timing.end_delay,
                 easing: timing.easing.clone(),
+                discrete: Vec::new(),
             });
         }
         Ok(effect)
@@ -3890,15 +4019,20 @@ pub(crate) fn unsmoothed(c: &Computed) -> bool {
     c.text_other.contains_key("-webkit-font-smoothing")
 }
 
+/// What a `font-feature-settings` says of the common ligatures; None for nothing.
+pub(crate) fn asked_ligatures(settings: &str) -> Option<bool> {
+    if settings.is_empty() {
+        return None;
+    }
+    crate::var_instance::font_features("", settings).get(b"liga").map(|&on| on != 0)
+}
+
 /// Whether a text's letters are never drawn joined in one glyph: `font-variant-ligatures: none` or `no-common-ligatures` (or
 /// `font-variant`'s, kept beside its numeric words), or `font-feature-settings: "liga" 0`, which wins.
 pub(crate) fn unligated(c: &Computed) -> bool {
     let told = |name: &str| c.text_other.get(name).map(String::as_str).unwrap_or("");
-    let settings = told("font-feature-settings");
-    if !settings.is_empty()
-        && let Some(&on) = crate::var_instance::font_features("", settings).get(b"liga")
-    {
-        return on == 0;
+    if let Some(joined) = asked_ligatures(told("font-feature-settings")) {
+        return !joined;
     }
     ["font-variant-ligatures", "font-variant-numeric"]
         .iter()
@@ -3964,25 +4098,39 @@ pub(crate) fn tab_size_of(c: &Computed) -> Option<u32> {
     (0.0..=127.0).contains(&pixels).then(|| pixels.round() as u32 + 128)
 }
 
+/// A length of an element's text in pixels, a percentage in it one of the element's font size (CSS Text 4 §8.1, CSS Text
+/// Decoration 4 §2.4 and §2.6); None for a value the core cannot take.
+pub(crate) fn font_length(value: &str, c: &Computed) -> Option<f64> {
+    if let Some(px) = crate::values::px(value) {
+        return Some(px);
+    }
+    let (px, share) = match value.strip_suffix('%').and_then(|share| share.parse::<f64>().ok()) {
+        Some(share) => (0.0, share),
+        None => crate::values::pixels_and_percent(value)?,
+    };
+    Some(px + share / 100.0 * c.font_size).filter(|length| length.is_finite())
+}
+
 /// The element's `word-spacing` in pixels (any sign; `normal` is 0, when no entry is recorded), or None for a value the
-/// core cannot take (a percentage: Edge 158 has none). The C# `WordSpacingOf`.
+/// core cannot take. A percentage is inherited as one: of each element's own font size (Chromium 152, WPT css-text
+/// `word-spacing-percent-001`).
 pub(crate) fn word_spacing_of(c: &Computed) -> Option<f64> {
     match c.text_other.get("word-spacing") {
         None => Some(0.0),
-        Some(value) => crate::values::px(value),
+        Some(value) => font_length(value, c),
     }
 }
 
 /// The element's `text-underline-offset` in pixels (any sign), None for auto (no entry recorded) or a value the host
-/// cannot take (a percentage, a keyword): an underline drawn that far under the baseline, as Edge draws it.
+/// cannot take (a keyword): an underline drawn that far under the baseline, as Edge draws it.
 pub(crate) fn underline_offset_of(c: &Computed) -> Option<f64> {
-    crate::values::px(c.text_other.get("text-underline-offset")?)
+    font_length(c.text_other.get("text-underline-offset")?, c)
 }
 
 /// The element's `text-decoration-thickness` in pixels, None for auto or from-font (no entry recorded) or a value the
-/// host cannot take (a percentage): its lines drawn that thick, as Edge draws them (Kassina's 6px links).
+/// host cannot take: its lines drawn that thick, as Edge draws them (Kassina's 6px links).
 pub(crate) fn decoration_thickness_of(c: &Computed) -> Option<f64> {
-    crate::values::px(c.text_other.get("text-decoration-thickness")?).filter(|v| *v >= 0.0)
+    font_length(c.text_other.get("text-decoration-thickness")?, c).filter(|v| *v >= 0.0)
 }
 
 /// The element's `text-indent` (document ABI 38): points or a percentage of its width, any sign, `UiLength::Auto` for

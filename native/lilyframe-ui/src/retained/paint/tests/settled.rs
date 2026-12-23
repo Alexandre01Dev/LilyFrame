@@ -1,4 +1,4 @@
-//! Boxes painted from a whole device pixel (`flex::contain::SETTLES`: paint containment, content-visibility,
+//! Boxes painted from a whole device pixel (`flex::Style::settles`: paint containment, content-visibility,
 //! `will-change` naming a transformation). The rows were read in captures of Edge 159 (2026-12-23, its window at scales 1
 //! and 2) of a column at a fractional place, once plain and once of each such kind; layout is what it was.
 
@@ -22,7 +22,8 @@ fn apart(mut style: Style) -> Style {
 }
 
 fn settling(mut style: Style) -> Style {
-    style.layout.contain |= contain::SETTLES | contain::HOLDS_ABSOLUTES | contain::HOLDS_FIXED;
+    style.layout.settles = true;
+    style.layout.contain |= contain::HOLDS_ABSOLUTES | contain::HOLDS_FIXED;
     style.stacking_context = true;
     style
 }

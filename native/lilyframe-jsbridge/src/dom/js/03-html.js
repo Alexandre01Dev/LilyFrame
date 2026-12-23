@@ -106,7 +106,7 @@
     'column-fill column-gap column-rule column-rule-color column-rule-style column-rule-width column-span column-width columns contain ' +
     'contain-intrinsic-block-size contain-intrinsic-height contain-intrinsic-inline-size contain-intrinsic-size contain-intrinsic-width ' +
     'container container-name container-type content content-visibility counter-increment counter-reset counter-set cursor cx cy d ' +
-    'direction display dominant-baseline empty-cells fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow ' +
+    'direction display dominant-baseline empty-cells field-sizing fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow ' +
     'flex-grow flex-shrink flex-wrap float flood-color flood-opacity font font-family font-feature-settings font-kerning ' +
     'font-optical-sizing font-palette font-size font-size-adjust font-stretch font-style font-synthesis font-variant ' +
     'font-variant-alternates font-variant-caps font-variant-east-asian font-variant-ligatures font-variant-numeric ' +
@@ -145,6 +145,44 @@
   const camel = (p) => p.replace(/^-webkit-/, 'webkit-').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const dashed = (p) => (p.startsWith('--') ? p : p.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()).replace(/^webkit-/, '-webkit-'));
 
+  // Whether a browser throws a value away (css.refused: the host's compiler, from Chromium's own answers): the element
+  // keeps what it had, `style.left = 'NaNpx'` changes nothing. The numbers of an animated value change at each frame, not
+  // its shape: an answer is kept by the shape, a number standing for all of its kind (0, whole, to one, past one). A host
+  // that does not answer: the value is kept, as before.
+  const VALUES_REFUSED = new Map();
+  const NUMBERS = /(?<![\w#.\\]|[\w\\]-)(?:\d+\.?\d*|\.\d+)/g;
+  const numberShape = (n) => { const v = Number(n); return v === 0 ? '0' : !n.includes('.') ? '1' : v <= 1 ? '.5' : '1.5'; };
+  function refusedValue(name, value) {
+    if (value.length > 256 || (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45)) return false;
+    // (A page in quirks mode writes lengths without a unit, and colours without their #.)
+    if (N.quirks(mainDocument) === 1 && /(?:^|\s)[-+.]?[\da-f][\da-f.]*(?:$|\s)/i.test(value)) return false;
+    const key = name + '\n' + value.replace(NUMBERS, numberShape);
+    let refused = VALUES_REFUSED.get(key);
+    if (refused === undefined) {
+      refused = hostCall('css.refused', key) === 'true';
+      if (VALUES_REFUSED.size >= 4096) VALUES_REFUSED.clear();
+      VALUES_REFUSED.set(key, refused);
+    }
+    return refused;
+  }
+
+  // A value whose end leaves a bracket or a string open has it closed, as the end of a text closes it: written in the style
+  // attribute as it is, it would take the declarations after it.
+  function endedValue(value) {
+    let open = '', quote = 0;
+    for (let i = 0; i < value.length; i++) {
+      const c = value.charCodeAt(i);
+      if (c === 92) i++;
+      else if (quote) { if (c === quote) quote = 0; }
+      else if (c === 34 || c === 39) quote = c;
+      else if (c === 40) open = ')' + open;
+      else if (c === 91) open = ']' + open;
+      else if (c === 123) open = '}' + open;
+      else if (open && (c === 41 || c === 93 || c === 125)) open = open.slice(1);
+    }
+    return quote || open ? value + (quote ? String.fromCharCode(quote) : '') + open : value;
+  }
+
   // Declarations of a style attribute: [[name, value, important]], tolerant to errors like CSS's parser.
   function parseDeclarations(text) {
     const out = [];
@@ -179,6 +217,8 @@
       }
       if (value === '' && !name.startsWith('--')) continue;
       if (!name.startsWith('--') && !CSS_KNOWN.has(name) && !/^-(webkit|moz|ms|o)-/.test(name)) continue;
+      value = endedValue(value);
+      if (refusedValue(name, value)) continue;
       const k = out.findIndex((d) => d[0] === name);
       if (k >= 0) out.splice(k, 1);
       out.push([name, value, important]);
@@ -225,8 +265,10 @@
       if (value === '') return void this.removeProperty(property);
       priority = String(priority);
       if (priority !== '' && priority.toLowerCase() !== 'important') return;
-      const norm = normalizeValue(name, value);
+      let norm = normalizeValue(name, value);
       if (norm === null) return;
+      norm = endedValue(norm);
+      if (refusedValue(name, norm)) return;
       const imp = priority !== '';
       const decls = declarations(this);
       let k = -1;

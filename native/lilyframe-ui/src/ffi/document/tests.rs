@@ -630,7 +630,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..child.style
         }),
         with_style(RawStyle {
-            wrap: 4,
+            wrap: 5,
             ..child.style
         }),
         with_style(RawStyle {
@@ -1873,16 +1873,19 @@ fn the_compressible_flag_round_trips_through_the_abi() {
         (2, contain::BLOCK_SIZE, false),
         // Document ABI 52: the containing blocks a style makes, and layout containment's lack of a baseline.
         (4, contain::HOLDS_ABSOLUTES, false),
-        (0x7C, contain::ALL & !contain::SIZE, false),
+        (0x1C, contain::HOLDS_ABSOLUTES | contain::HOLDS_FIXED | contain::NO_BASELINE, false),
         (0x20, contain::RUBY_COLUMN, false),
-        (0x40, contain::SETTLES, false),
+        // And a node of a first line only.
+        (0x40, contain::FIRST_LINE, false),
+        // And a list item's marker.
+        (0x80, contain::SPACED, false),
     ] {
         let raw = RawStyle { contain: word, ..base };
         let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
         assert_eq!((style.layout.contain, style.layout.compressible), (bits, compressible), "{word:#x}");
         assert_eq!(raw_style(&style).contain, word);
     }
-    for word in [0x80, 0x400, CONTAIN_COMPRESSIBLE | 0x80, 1 << 31, u32::MAX] {
+    for word in [0x800, CONTAIN_COMPRESSIBLE | 0x800, 1 << 31, u32::MAX] {
         let raw = RawStyle { contain: word, ..base };
         assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none(), "{word:#x}");
     }
@@ -1896,12 +1899,18 @@ fn the_compressible_flag_round_trips_through_the_abi() {
 fn the_anonymous_flag_round_trips_through_the_abi() {
     assert_eq!(CONTAIN_ANONYMOUS, 0x200);
     let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
-    for (word, anonymous, compressible) in
-        [(0, false, false), (CONTAIN_ANONYMOUS, true, false), (CONTAIN_ANONYMOUS | CONTAIN_COMPRESSIBLE | 1, true, true)]
-    {
+    for (word, anonymous, compressible) in [
+        (0, false, false),
+        (CONTAIN_ANONYMOUS, true, false),
+        (CONTAIN_ANONYMOUS | CONTAIN_COMPRESSIBLE | 1, true, true),
+        // And a box painted from a whole device pixel.
+        (CONTAIN_SETTLES, false, false),
+        (CONTAIN_SETTLES | CONTAIN_ANONYMOUS | 0xFF, true, false),
+    ] {
         let raw = RawStyle { contain: word, ..base };
         let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
         assert_eq!((style.layout.anonymous, style.layout.compressible), (anonymous, compressible), "{word:#x}");
+        assert_eq!(style.layout.settles, word & 0x400 != 0, "{word:#x}");
         assert_eq!(raw_style(&style).contain, word);
     }
 }
@@ -2838,20 +2847,20 @@ fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
         assert!(decode(&RawStyle { align_content: malformed, ..base }).is_none(), "align_content {malformed:#x}");
         assert!(decode(&RawStyle { justify_content: malformed, ..base }).is_none(), "justify_content {malformed:#x}");
     }
-    // `wrap`: 3 is `balance`.
-    for (word, count) in [(3u32, 0u16), (3 | 1 << 16, 1), (3 | 7 << 16, 7), (0xffff << 16, 0xffff), (1 | 2 << 16, 2)] {
+    // `wrap`: 3 is `balance`, 4 `wrap-reverse balance`.
+    for (word, count) in [(3u32, 0u16), (4, 0), (4 | 2 << 16, 2), (3 | 1 << 16, 1), (3 | 7 << 16, 7), (0xffff << 16, 0xffff), (1 | 2 << 16, 2)] {
         let style = decode(&RawStyle { wrap: word, ..base }).unwrap();
         assert_eq!(style.layout.flex_line_count, count);
         assert_eq!(raw_style(&style).wrap, word);
     }
-    for malformed in [4u32, 0x100, 0x8003, 4 | 1 << 16] {
+    for malformed in [5u32, 0x100, 0x8003, 5 | 1 << 16] {
         assert!(decode(&RawStyle { wrap: malformed, ..base }).is_none(), "wrap {malformed:#x}");
     }
 }
 
 /// Lot 48: `float_side` carries `initial-letter` above its low byte, the size in 64ths of a line in bits 8 to 23
-/// (from 64) and the sink in bits 24 to 31 (from 1). It decodes and encodes back; a size under a line, a size
-/// without a sink, a sink without a size, or a float beside them is malformed.
+/// (from 64) and the sink in bits 24 to 31 (from 1). It decodes and encodes back, beside a float too (document ABI
+/// 52); a size under a line, a size without a sink or a sink without a size is malformed.
 #[test]
 fn float_side_carries_initial_letter() {
     use crate::flex::InitialLetter;
@@ -2866,8 +2875,11 @@ fn float_side_carries_initial_letter() {
         assert_eq!(style.layout.initial_letter, Some(InitialLetter { size_64ths, sink }));
         assert_eq!(style.layout.float, Float::None);
         assert_eq!(raw_style(&style).float_side, word);
+        let floating = decode(word | 1).unwrap();
+        assert_eq!((floating.layout.initial_letter, floating.layout.float), (style.layout.initial_letter, Float::Left));
+        assert_eq!(raw_style(&floating).float_side, word | 1);
     }
-    for malformed in [63u32 << 8 | 1 << 24, 192 << 8, 3 << 24, 1 | 192 << 8 | 3 << 24, 2 | 64 << 8 | 1 << 24, 3] {
+    for malformed in [63u32 << 8 | 1 << 24, 192 << 8, 3 << 24, 1 | 192 << 8, 3] {
         assert!(decode(malformed).is_none(), "{malformed:#x}");
     }
 }

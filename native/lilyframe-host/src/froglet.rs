@@ -192,7 +192,9 @@ pub fn frame_worlds() -> crate::frames::FrogletWorlds {
         for note in notes {
             eprintln!("{note}");
         }
-        let path = locate(Path::new(site), &script).map_err(|why| eprintln!("{why}")).ok()?;
+        // (The frame's site is written in Windows' form, which names no folder elsewhere.)
+        let site = lilyframe_compiler::site::os_path(site);
+        let path = locate(Path::new(&*site), &script).map_err(|why| eprintln!("{why}")).ok()?;
         match FrogletWorld::open(&path, &script.prefix) {
             Ok(mut world) => {
                 world.set_channels(channels);
@@ -457,6 +459,7 @@ type HandleEventFn =
 type TimerFn = unsafe extern "C" fn(*mut c_void, i64, *mut FletString) -> i32;
 type MessageFn = unsafe extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize, *mut FletString) -> i32;
 type LiveCellsFn = unsafe extern "C" fn() -> u64;
+type CollectFn = unsafe extern "C" fn(*mut c_void, u64) -> u64;
 /// A FletVm runner's `open(path)` (Froglet's Tools/FletVm/PageLogic.flet, PageDom.flet): "" when the bytecode runs, else
 /// why not.
 type OpenFn = unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut FletString) -> i32;
@@ -495,6 +498,8 @@ pub struct Library {
     /// `<prefix>_debug_live_cells`: the Froglet cells alive in its runtime, in a library built with
     /// -DFROGLET_TRACK_ALLOCATIONS only (for the tests that bound a page script's memory).
     debug_live_cells: Option<LiveCellsFn>,
+    /// `<prefix>_memory_collect`: the cycles its calls left, freed now (0: all of them).
+    memory_collect: Option<CollectFn>,
     /// `<prefix>_open`: a FletVm runner's (`FLETVM_RUNNER`, `FLETVM_DOM_RUNNER`), a page's bytecode opened in its runtime.
     open_bytecode: Option<OpenFn>,
     /// Whether a world holds its runtime (Froglet's ABI: one runtime at a time).
@@ -560,6 +565,7 @@ fn open(path: &Path, prefix: &str) -> Result<Library, String> {
             dom_forget: if page { sym("dom_forget").map(|p| std::mem::transmute::<*mut c_void, dom::ForgetFn>(p)) } else { None },
             start_void: if page { Some(std::mem::transmute::<*mut c_void, dom::StartVoidFn>(need("start")?)) } else { None },
             debug_live_cells: sym("debug_live_cells").map(|p| std::mem::transmute::<*mut c_void, LiveCellsFn>(p)),
+            memory_collect: sym("memory_collect").map(|p| std::mem::transmute::<*mut c_void, CollectFn>(p)),
             open_bytecode: if prefix == FLETVM_RUNNER || prefix == FLETVM_DOM_RUNNER { sym("open").map(|p| std::mem::transmute::<*mut c_void, OpenFn>(p)) } else { None },
             in_use: AtomicBool::new(false),
             load_time: started.elapsed(),
@@ -971,6 +977,9 @@ enum Later {
 /// Two clicks on the same element within this many milliseconds make a double click.
 const DOUBLE_CLICK_MS: f64 = 500.0;
 
+/// How long the logic is not called before the page rests, in milliseconds.
+const REST_MS: f64 = 100.0;
+
 /// A page's Froglet logic as the host's scripts see a JS world.
 pub struct FrogletWorld {
     lib: &'static Library,
@@ -1002,6 +1011,8 @@ pub struct FrogletWorld {
     later: Vec<Later>,
     /// The page's clock at the last pump, and when that was.
     clock: (f64, Instant),
+    /// The logic's calls that `rest` knows of, and when the page will have rested since the last one.
+    rests: (u64, Option<f64>),
     /// The element a press began on (its click goes to what it and the release's share).
     pressed: Option<i32>,
     /// The last click's element and time (a second one there soon after is a double click).
@@ -1146,6 +1157,7 @@ impl FrogletWorld {
             timers: Vec::new(),
             later: Vec::new(),
             clock: (0.0, Instant::now()),
+            rests: (0, None),
             pressed: None,
             last_click: None,
             prevented: false,
@@ -2215,13 +2227,29 @@ impl FrogletWorld {
             }
         }
         self.web_pump();
+        self.rest();
         match first_error {
             Some(e) => Err(e),
             None => Ok(self.next()),
         }
     }
 
-    /// When the next pump is due: now while something waits for the layout, else the next timer's.
+    /// Once the logic was not called for `REST_MS`, the cycles its last calls left are freed: a library that keeps much
+    /// does not look for them as each call returns (Froglet's c-abi.md, "Memory"). A page drawn all the time never
+    /// rests, and the library frees them then as they grow.
+    fn rest(&mut self) {
+        let Some(collect) = self.lib.memory_collect else { return };
+        let now = self.now();
+        if self.rests.0 != self.stats.calls {
+            self.rests = (self.stats.calls, Some(now + REST_MS));
+        } else if self.rests.1.is_some_and(|at| at <= now) {
+            self.rests.1 = None;
+            // SAFETY: the runtime this world holds, on its thread, in none of its calls; 0 is "all of them".
+            unsafe { collect(self.rt, 0) };
+        }
+    }
+
+    /// When the next pump is due: now while something waits for the layout, else the next timer's or the page's rest.
     fn next(&self) -> String {
         if !self.later.is_empty() || self.web_waits() {
             return format!("{:.3}", self.clock.0);
@@ -2229,7 +2257,7 @@ impl FrogletWorld {
         // (Rounded up: a pump at the time written must find the timer due, or a host pumping at each `next` would wait
         // forever for a timer a fraction of a microsecond later. Read back, as the host will: 224736.94700000001, one
         // ulp past what "224736.947" reads as, made 224736947 by the product's rounding, written .947 and never reached.)
-        let due = self.timers.iter().map(|t| t.due).min_by(f64::total_cmp);
+        let due = self.timers.iter().map(|t| t.due).chain(self.rests.1).min_by(f64::total_cmp);
         due.map(due_text).unwrap_or_default()
     }
 }
@@ -2331,7 +2359,10 @@ impl JsWorld for FrogletWorld {
                 let records = std::mem::take(&mut self.records);
                 Ok(crate::record::to_json_list(&records))
             }
-            "__lily_next" => Ok(self.next()),
+            "__lily_next" => {
+                self.rest();
+                Ok(self.next())
+            }
             "__lily_pump" => self.pump(arg.trim().parse().unwrap_or(f64::NAN)),
             "__lily_message" | "__lily_frame_message" => self.posted(name, arg).map(|_| String::new()),
             "__lily_plugin" => self.plugin(arg).map(|_| String::new()),
@@ -3044,6 +3075,10 @@ mod tests {
     }
 
     fn stub_world() -> FrogletWorld {
+        stub_world_with(None)
+    }
+
+    fn stub_world_with(memory_collect: Option<CollectFn>) -> FrogletWorld {
         let lib: &'static Library = Box::leak(Box::new(Library {
             path: PathBuf::from("stub"),
             create: stub_create,
@@ -3062,6 +3097,7 @@ mod tests {
             dom_forget: None,
             start_void: None,
             debug_live_cells: None,
+            memory_collect,
             open_bytecode: None,
             in_use: AtomicBool::new(false),
             load_time: Duration::ZERO,
@@ -3078,6 +3114,41 @@ mod tests {
         // what the effects record after it.)
         w.records.clear();
         w
+    }
+
+    static COLLECTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    unsafe extern "C" fn stub_collect(_: *mut c_void, budget: u64) -> u64 {
+        assert_eq!(budget, 0);
+        COLLECTED.fetch_add(1, Ordering::Relaxed);
+        0
+    }
+
+    /// The host wakes a page `REST_MS` after the last call of its logic, collects once, and sleeps then.
+    #[test]
+    fn a_page_that_rests_is_collected_once() {
+        let collected = || COLLECTED.load(Ordering::Relaxed);
+        let mut w = stub_world_with(Some(stub_collect));
+        assert_eq!(w.call("__lily_pump", "10").unwrap(), "", "a page whose logic was not called has nothing to wake for");
+        w.call("__lily_run", "").unwrap();
+        let due = |text: &str| text.parse::<f64>().expect("a time to wake at");
+        let at = due(&w.call("__lily_next", "").unwrap());
+        assert!((110.0..1_000.0).contains(&at), "{at}");
+        // Called again before that (each picture of a page that draws): it rests later, and nothing is collected.
+        for picture in 1..=20 {
+            let now = 10.0 + 16.0 * f64::from(picture);
+            w.call("__lily_run", "").unwrap();
+            assert!(due(&w.call("__lily_pump", &now.to_string()).unwrap()) >= now + REST_MS);
+        }
+        assert_eq!(collected(), 0);
+        let at = due(&w.call("__lily_next", "").unwrap());
+        assert_eq!(w.call("__lily_pump", &at.to_string()).unwrap(), "", "nothing more to wake for");
+        assert_eq!(collected(), 1);
+        w.call("__lily_pump", &(at + 5_000.0).to_string()).unwrap();
+        assert_eq!((collected(), w.call("__lily_next", "").unwrap()), (1, String::new()));
+        // A library that has no such export is not woken for it.
+        let mut old = stub_world();
+        old.call("__lily_run", "").unwrap();
+        assert_eq!(old.call("__lily_next", "").unwrap(), "");
     }
 
     /// The page as the host has it once the records are applied, kept as live.rs applies them (`text` empties then

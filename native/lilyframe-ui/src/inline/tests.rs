@@ -1955,3 +1955,167 @@ fn emphasis_marks_push_the_lines_after_them() {
     assert_eq!(lines(8.0, 0.0, 0.0, LineHeight::Length(8.0)), (8.0, 20.0, 12.0, 0.0));
     assert_eq!(lines(8.0, 0.0, 0.0, LineHeight::Length(40.0)), (40.0, 40.0, -4.0, -12.0));
 }
+
+/// A test tree whose nodes `stands` pairs with others are those on the first line, where the container has the font
+/// `TALL`.
+struct FirstLine<'a> {
+    tree: &'a Tree,
+    stands: &'a [(u32, u32)],
+}
+
+/// The test font at 32 px: letters 16, space 8, lines of 36 with their baseline 26 below their top.
+const TALL: TextStyle = TextStyle { font_size: 32.0, ..STYLE };
+const TALL_EM: Em = Em { size: 32.0, x_height: 16.0, ascent: 24.0, descent: 8.0, em_ascent: 0.0 };
+
+impl Source for FirstLine<'_> {
+    fn item(&self, node: u32) -> Item<'_> {
+        if self.stands.iter().any(|&(_, there)| there == node) { Item::Skip } else { self.tree.item(node) }
+    }
+    fn first_line(&self) -> Option<(Option<LineMetrics>, Em)> {
+        Some((Some(text::line_metrics(font(), &TALL)), TALL_EM))
+    }
+    fn first_item(&self, node: u32) -> Item<'_> {
+        if self.stands.iter().any(|&(own, _)| own == node) { Item::Skip } else { self.tree.item(node) }
+    }
+    fn first_child(&self, node: u32) -> Option<u32> {
+        self.tree.first_child(node)
+    }
+    fn next_sibling(&self, node: u32) -> Option<u32> {
+        self.tree.next_sibling(node)
+    }
+    fn parent(&self, node: u32) -> Option<u32> {
+        self.tree.parent(node)
+    }
+    fn vertical_align(&self, node: u32) -> VerticalAlign {
+        self.tree.vertical_align(node)
+    }
+    fn embedding(&self, node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
+        self.tree.embedding(node)
+    }
+}
+
+fn first_line_breaker<'a>(source: &'a FirstLine<'a>, width: f64) -> Breaker<'a, FirstLine<'a>> {
+    Breaker {
+        source,
+        run: Run { container: 0, first: source.tree.first_child(0).unwrap(), end: None },
+        width,
+        shape: None,
+        strut: Some(text::line_metrics(font(), &STYLE)),
+        align: TextAlign::Start,
+        align_last: Default::default(),
+        justify: Default::default(),
+        wrap_style: Default::default(),
+        em: EM,
+        indent: 0.0,
+        rtl: false,
+        bidi: Default::default(),
+    }
+}
+
+/// The first line is made of what stands for its texts (CSS Pseudo-Elements 4 §2.1), the next ones go on from the word it
+/// ends before, in the texts themselves; a line as wide as it can be depends on both.
+#[test]
+fn a_first_line_of_its_own_style_ends_where_its_own_words_do() {
+    let mut tree = Tree::new();
+    let first = tree.add(0, Node::Text("aa bb cc", STYLE));
+    let first_there = tree.add(0, Node::Text("aa bb cc", TALL));
+    let boxed = tree.add(0, Node::Boxed(2.0, 3.0));
+    let second = tree.add(boxed, Node::Text(" dd", STYLE));
+    let second_there = tree.add(boxed, Node::Text(" dd", TALL));
+    let stands = [(first, first_there), (second, second_there)];
+    let source = FirstLine { tree: &tree, stands: &stands };
+    // "aa bb" is 72 wide there, "cc dd" 41 with the box's edges.
+    let set = |width: f64| {
+        let mut collect = Collect::default();
+        let lines = first_line_breaker(&source, width).lay_out(&mut collect);
+        (lines, collect)
+    };
+    let (lines, collect) = set(75.0);
+    assert_eq!(
+        collect.words,
+        [word(first_there, "aa", 0.0, 26.0), word(first_there, "bb", 40.0, 26.0), word(first, "cc", 0.0, 49.0), word(second, "dd", 22.0, 49.0)]
+    );
+    assert_eq!(collect.lines, [(0.0, 36.0, 26.0), (36.0, 18.0, 49.0)]);
+    assert_eq!((lines.count, lines.height), (2, 54.0));
+    // The whole of it on one line.
+    let (lines, collect) = set(400.0);
+    assert_eq!(lines.count, 1);
+    assert_eq!(collect.words.iter().map(|w| w.0).collect::<Vec<_>>(), [first_there, first_there, first_there, second_there]);
+    // Its widest piece that does not break: a word of the first line ("aa", 32), wider than those of the next.
+    assert_eq!(first_line_breaker(&source, 0.0).widest_segment(), 32.0);
+    // The container's own line box counts on the first line too: 28 above the baseline, where that line's font has 26 above
+    // and 10 below.
+    let mut collect = Collect::default();
+    let own = LineMetrics { height: 30.0, baseline: 28.0 };
+    Breaker { strut: Some(own), ..first_line_breaker(&source, 75.0) }.lay_out(&mut collect);
+    assert_eq!(collect.lines, [(0.0, 38.0, 28.0), (38.0, 33.0, 66.0)]);
+}
+
+/// A word the first line cuts goes on in the text itself at the letter it was cut at; a break ends the first line, what is
+/// after it is of the next.
+#[test]
+fn what_follows_a_first_line_goes_on_from_inside_a_word_and_after_a_break() {
+    let anywhere = |style: TextStyle| TextStyle { wrap: crate::text::TextWrap { overflow: crate::text::OverflowWrap::Anywhere, ..crate::text::TextWrap::NORMAL }, ..style };
+    let mut tree = Tree::new();
+    let text = tree.add(0, Node::Text("abcdefgh", anywhere(STYLE)));
+    let there = tree.add(0, Node::Text("abcdefgh", anywhere(TALL)));
+    let stands = [(text, there)];
+    let source = FirstLine { tree: &tree, stands: &stands };
+    let mut collect = Collect::default();
+    first_line_breaker(&source, 40.0).lay_out(&mut collect);
+    let words: Vec<(u32, &str)> = collect.words.iter().map(|w| (w.0, w.1.as_str())).collect();
+    assert_eq!(words, [(there, "ab"), (text, "cdefg"), (text, "h")]);
+
+    let mut tree = Tree::new();
+    let text = tree.add(0, Node::Text("a", STYLE));
+    let there = tree.add(0, Node::Text("a", TALL));
+    tree.add(0, Node::Break);
+    let after = tree.add(0, Node::Text("b c", STYLE));
+    let stands = [(text, there)];
+    let source = FirstLine { tree: &tree, stands: &stands };
+    let mut collect = Collect::default();
+    first_line_breaker(&source, 400.0).lay_out(&mut collect);
+    assert_eq!(collect.words, [word(there, "a", 0.0, 26.0), word(after, "b", 0.0, 49.0), word(after, "c", 12.0, 49.0)]);
+}
+
+/// A box aligned to the top or the bottom inside another one so aligned goes to that one's, which grows for it (Chromium
+/// 152, WPT CSS2 `first-line-pseudo-013` and `-016`): the outer one alone is put at the line's top or bottom.
+#[test]
+fn a_box_aligned_in_an_aligned_box_goes_to_its_top_or_bottom() {
+    let set = |outer: VerticalAlign, inner: VerticalAlign| {
+        let mut tree = Tree::new();
+        let own = tree.add(0, Node::Text("a", STYLE));
+        let boxed = tree.aligned(0, Node::Inline, outer);
+        tree.fonts[boxed as usize] = true;
+        let word = tree.add(boxed, Node::Text("b", STYLE));
+        let tall = tree.aligned(boxed, Node::Atomic(20.0, 40.0, 40.0), inner);
+        let (lines, collect) = lay_out_in(&tree, 400.0, EM);
+        let baseline = |node| collect.words.iter().find(|word| word.0 == node).unwrap().3;
+        let top = collect.atomics.iter().find(|atomic| atomic.0 == tall).unwrap().2;
+        (lines.height, baseline(own), baseline(word), top)
+    };
+    // The texts are 13 above their baseline and 5 below. In a box at the line's top: the line grows down to 40.
+    assert_eq!(set(VerticalAlign::Top, VerticalAlign::Bottom), (40.0, 13.0, 35.0, 0.0));
+    assert_eq!(set(VerticalAlign::Top, VerticalAlign::Top), (40.0, 13.0, 13.0, 0.0));
+    // At its bottom: it grows up.
+    assert_eq!(set(VerticalAlign::Bottom, VerticalAlign::Top), (40.0, 35.0, 13.0, 0.0));
+    assert_eq!(set(VerticalAlign::Bottom, VerticalAlign::Bottom), (40.0, 35.0, 35.0, 0.0));
+
+    // Three deep, and an outer box with nothing of its own on the second line.
+    let mut tree = Tree::new();
+    let mut boxed = 0;
+    let mut words = Vec::new();
+    for align in [VerticalAlign::Top, VerticalAlign::Bottom] {
+        boxed = tree.aligned(boxed, Node::Inline, align);
+        tree.fonts[boxed as usize] = true;
+        words.push(tree.add(boxed, Node::Text("a", STYLE)));
+    }
+    let tall = tree.aligned(boxed, Node::Atomic(20.0, 60.0, 60.0), VerticalAlign::Top);
+    tree.add(boxed, Node::Break);
+    let after = tree.add(boxed, Node::Text("b", STYLE));
+    let (lines, collect) = lay_out_in(&tree, 400.0, EM);
+    let baselines: Vec<(u32, f64)> = collect.words.iter().map(|word| (word.0, word.3)).collect();
+    assert_eq!(baselines, [(words[0], 55.0), (words[1], 13.0), (after, 73.0)]);
+    assert_eq!(collect.atomics, [(tall, 16.0, 0.0)]);
+    assert_eq!((lines.count, lines.height), (2, 78.0));
+}

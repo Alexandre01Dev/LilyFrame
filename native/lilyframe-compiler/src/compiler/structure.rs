@@ -940,7 +940,7 @@ impl Compilation {
             }
             if !staying.contains(&c) || subtree {
                 out.extend(self.dom.descendants_and_self(c));
-            } else if itself {
+            } else if itself || turned(i, c) != 0 && self.sibling_readers.contains(&c) {
                 out.push(c);
             }
         }
@@ -1976,6 +1976,7 @@ impl CompiledPage {
             all.extend(c.counters_end.keys());
             all.extend(&c.line_starts);
             all.extend(&c.rubies);
+            all.extend(&c.first_lined);
             all.extend(&c.beside_of);
             all.extend(c.coming.keys());
             all.extend(c.order_of.keys());
@@ -2048,11 +2049,13 @@ impl Compilation {
             self.counters_end.remove(&e);
             self.line_starts.remove(&e);
             self.rubies.remove(&e);
+            self.first_lined.remove(&e);
             self.beside_of.remove(&e);
             self.coming.remove(&e);
             self.order_of.remove(&e);
             self.viewport_elements.remove(&e);
             self.container_units.remove(&e);
+            self.sibling_readers.remove(&e);
             self.measured.remove(&e);
             self.built.remove(&e);
             self.math_built.remove(&e);

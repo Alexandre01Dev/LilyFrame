@@ -12,6 +12,8 @@ use crate::retained::{Measurer, Mutation, NodeRef, RetainedError, StylePatch, Te
 use crate::test_alloc::allocations;
 use crate::text::{Font, FontMetrics, TextStyle};
 
+mod nesting;
+
 /// The text tests' font: 16 px, letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2 (lines of 18).
 fn font() -> Arc<Font> {
     static FONT: OnceLock<Arc<Font>> = OnceLock::new();
@@ -22,16 +24,21 @@ fn font() -> Arc<Font> {
         // Hebrew letters, for the bidi tests.
         glyphs.extend(('א'..='ת').map(|letter| (letter as u32, 8.0)));
         glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
-        let metrics = FontMetrics {
-            x_height: 0.0, cap_height: 0.0,
-            pixel_size: 16.0,
-            ascent: 12.0,
-            descent: -4.0,
-            line_gap: 2.0,
-            missing_advance: 0.0,
-        };
-        Arc::new(Font::new(metrics, &glyphs).unwrap())
+        font_of(&glyphs)
     }))
+}
+
+/// One with these characters and widths, of the same metrics.
+fn font_of(glyphs: &[(u32, f64)]) -> Arc<Font> {
+    let metrics = FontMetrics {
+        x_height: 0.0, cap_height: 0.0,
+        pixel_size: 16.0,
+        ascent: 12.0,
+        descent: -4.0,
+        line_gap: 2.0,
+        missing_advance: 0.0,
+    };
+    Arc::new(Font::new(metrics, glyphs).unwrap())
 }
 
 const SET: TextStyle = TextStyle {
@@ -4331,6 +4338,46 @@ fn a_legend_gives_its_fieldset_no_baseline() {
     }
 }
 
+/// The lines past a line clamp's last one, in its run or after it, give no baseline (Chromium 152, WPT css-flexbox
+/// `alignment/flex-align-baseline-line-clamp-001`): the last one is that of the last line it lets in.
+#[test]
+fn lines_past_a_clamp_give_no_baseline() {
+    use crate::flex::{BaselineSource, InlineBaseline};
+    let block = |font: u32| {
+        let mut block = Style::default();
+        block.layout.display = Display::Block;
+        block.layout.width = Length::Auto;
+        block.layout.height = Length::Auto;
+        block.strut = Some(crate::retained::Strut { font, style: SET });
+        block
+    };
+    for (clamp, ab_top) in [(1, 1.0), (2, 19.0), (3, 37.0), (4, 55.0), (0, 91.0)] {
+        for blocks in [false, true] {
+            let (ab, _) = beside_ab_as(
+                Display::FlowRoot,
+                |font, _| {
+                    let mut style = block(font);
+                    style.layout.line_clamp = clamp;
+                    style.layout.overflow = Overflow::Hidden;
+                    style.layout.inline_baseline = InlineBaseline { source: BaselineSource::Last, ..InlineBaseline::default() };
+                    style
+                },
+                |operations, at, font, text| {
+                    for (index, content) in ["ab cd ef", "gh ij", "kl"].into_iter().enumerate() {
+                        let mut at = at;
+                        if blocks || index == 1 {
+                            operations.push(insert(Some(at), block(font)));
+                            at = operations.len() - 1;
+                        }
+                        operations.push(insert(Some(at), inline_level(text_leaf(Style::default(), font, text, content))));
+                    }
+                },
+            );
+            assert_eq!(ab.1, ab_top, "{clamp} {blocks}");
+        }
+    }
+}
+
 /// A cell's own height is the least its row gets, and its content is aligned in the row by the height that content
 /// takes (CSS 2.1 §17.5.3, as Chromium): three cells 60 high holding one 18 px line, top, middle and bottom aligned,
 /// put it at 0, 21 and 42; collapsed 1 px borders make them 61 high (60 and half of each edge) with the text 1 down
@@ -5023,6 +5070,58 @@ fn the_ends_of_a_blocks_lines_are_trimmed() {
     // A border between them keeps the first line whole, not one inside the block that trims.
     assert_eq!(lay_out(BOTH, 0, edges, 3.0), ([52.0, 52.0, 36.0, 13.0], 52.0, vec![16.0, 34.0, 52.0, 65.0]));
     assert_eq!(lay_out(0, START, edges, 3.0).0, [52.0, 52.0, 31.0, 18.0]);
+
+    // A block in an inline box, on the first line or the last: trimmed in it, not around it.
+    let in_line = |blocks: &[&[&str]]| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut operations = vec![insert(None, block(font, BOTH))];
+        for lines in blocks {
+            operations.push(insert(Some(0), inline_level(block(font, 0))));
+            let boxed = operations.len() - 1;
+            operations.push(insert(Some(boxed), block(font, 0)));
+            for line in *lines {
+                operations.push(insert(Some(boxed + 1), inline_level(text_leaf(Style::default(), font, &mut text, line))));
+            }
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let mut at = 2;
+        let blocks: Vec<(f64, f64)> = blocks
+            .iter()
+            .map(|lines| {
+                let rect = rects[at];
+                at += lines.len() + 2;
+                (rect.1, rect.3)
+            })
+            .collect();
+        (rects[0].3, blocks)
+    };
+    assert_eq!(in_line(&[&["aaaabbbb ", "ccccdddd"]]), (34.0, vec![(0.0, 34.0)]));
+    assert_eq!(in_line(&[&["a"], &["b"], &["c"]]), (52.0, vec![(0.0, 17.0), (17.0, 18.0), (35.0, 17.0)]));
+
+    // A break that clears floats: the end is trimmed as far as they reach.
+    let cleared = |float: f64| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut floated = block(font, 0);
+        floated.layout.float = flex::Float::Left;
+        floated.layout.width = Length::Points(20.0);
+        floated.layout.height = Length::Points(float);
+        let mut line_break = inline_level(Style::default());
+        line_break.line_break = true;
+        line_break.layout.clear = flex::Clear::Both;
+        let operations = [
+            insert(None, block(font, 0)),
+            insert(Some(0), floated),
+            insert(Some(0), block(font, END)),
+            insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, "aaaa"))),
+            insert(Some(2), line_break),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        rects_of(&document, &ids)[2].3
+    };
+    assert_eq!([cleared(10.0), cleared(17.5), cleared(18.0), cleared(30.0)], [17.0, 17.5, 18.0, 30.0]);
 }
 
 /// A grid's strings in the batch's text: `parts` by `grid_part` (empty for none).
@@ -12679,8 +12778,7 @@ fn a_column_wrap_item_fits_in_its_line() {
     );
 }
 
-/// Paint text runs separated by forced breaks. The face uses 8 px letters,
-/// 4 px spaces and a 12 px ellipsis or three 4 px dots.
+/// Paint text runs separated by forced breaks (`clamped_lines`).
 fn painted_clamp(
     width: f64,
     lines: u32,
@@ -12689,6 +12787,22 @@ fn painted_clamp(
     ellipsis: bool,
     runs: &[&str],
 ) -> DisplayList {
+    let (document, _) = clamped_lines(width, lines, height, style, ellipsis, runs);
+    let list = document.display_list();
+    assert_eq!(list, document.display_list());
+    list
+}
+
+/// Text runs separated by forced breaks in a clamping block: the document and the rects of the breaks. The face uses
+/// 8 px letters, 4 px spaces and a 12 px ellipsis or three 4 px dots.
+fn clamped_lines(
+    width: f64,
+    lines: u32,
+    height: Length,
+    style: TextStyle,
+    ellipsis: bool,
+    runs: &[&str],
+) -> (UiDocument, Vec<(f64, f64, f64, f64)>) {
     use crate::retained::Strut;
     let (mut document, _) = document();
     let mut glyphs = vec![(32, 4.0), (46, 4.0)];
@@ -12707,8 +12821,10 @@ fn painted_clamp(
     br.line_break = true;
     let mut text = String::new();
     let mut ops = vec![insert(None, static_block(400.0, 200.0)), insert(Some(0), block)];
+    let mut breaks = Vec::new();
     for (index, run) in runs.iter().enumerate() {
         if index > 0 {
+            breaks.push(ops.len());
             ops.push(insert(Some(1), br));
         }
         if !run.is_empty() {
@@ -12717,10 +12833,188 @@ fn painted_clamp(
             ops.push(insert(Some(1), word));
         }
     }
-    apply(&mut document, &ops, &text);
+    let ids = apply(&mut document, &ops, &text);
+    let rects = rects_of(&document, &ids);
+    (document, breaks.into_iter().map(|index| rects[index]).collect())
+}
+
+/// An `initial-letter` (document ABI 52): lines beside it, the white space after it kept, `text-indent` before it; the
+/// first line lower by the lines it is raised, and it goes below the letter of the block before (Chromium 152, WPT
+/// css-inline `initial-letter-raise-initial`, `-indentation` and `-short-para-initial-letter-clears`). The font's lines
+/// are 18 px high.
+#[test]
+fn an_initial_letter_lowers_and_indents_its_lines() {
+    use crate::flex::{Float, InitialLetter, Position};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let paragraph = |indent: f64| {
+        let mut block = static_block(200.0, 0.0);
+        block.layout.height = Length::Auto;
+        let indent = crate::text::TextIndent { value: indent, percent: false };
+        block.strut = Some(Strut { font, style: TextStyle { indent, ..SET } });
+        block
+    };
+    let letter = |sink: u8, float: Float| {
+        let mut letter = sized(40.0, 40.0);
+        letter.layout.display = Display::FlowRoot;
+        letter.layout.position = Position::Static;
+        letter.layout.margin.top = Length::Points(2.0);
+        letter.layout.float = float;
+        letter.layout.initial_letter = Some(InitialLetter { size_64ths: 192, sink });
+        letter
+    };
+    let mut br = inline_level(Style::default());
+    br.line_break = true;
+    let mut text = String::new();
+    let mut word = |string: &str| inline_level(text_leaf(Style::default(), font, &mut text, string));
+    let ops = vec![
+        insert(None, static_block(400.0, 200.0)),
+        insert(Some(0), paragraph(10.0)),
+        insert(Some(1), letter(3, Float::Left)),
+        insert(Some(1), word(" ab")),
+        insert(Some(1), br),
+        insert(Some(1), word(" cd")),
+        insert(Some(0), paragraph(0.0)),
+        insert(Some(6), letter(1, Float::Left)),
+        insert(Some(6), word("ef")),
+        insert(Some(6), br),
+        insert(Some(6), word("gh")),
+        insert(Some(6), br),
+        insert(Some(6), word("ij")),
+        insert(Some(0), paragraph(10.0)),
+        insert(Some(13), letter(3, Float::Right)),
+        insert(Some(13), word("kl")),
+    ];
+    let ids = apply(&mut document, &ops, &text);
+    let rects = rects_of(&document, &ids);
+    let at = |index: usize| (rects[index].0, rects[index].1);
+    assert_eq!((rects[1].1, rects[1].3), (0.0, 36.0));
+    // (A text's box is its words', without the space before them.)
+    assert_eq!((at(2), at(3), rects[3].2, at(5)), ((10.0, 2.0), (54.0, 1.0), 16.0, (50.0, 19.0)));
+    // The letter from the bottom of the first one, 42; its line two lines lower.
+    assert_eq!((at(7), at(8), at(10), at(12)), ((0.0, 44.0), (40.0, 79.0), (0.0, 97.0), (0.0, 115.0)));
+    assert_eq!(rects[6].3, 6.0 + 36.0 + 3.0 * 18.0);
+    // On the right its indent is from there.
+    assert_eq!((at(14), at(15)), ((150.0, 134.0), (0.0, 133.0)));
+    // The painter's lines are the layout's.
     let list = document.display_list();
     assert_eq!(list, document.display_list());
-    list
+    let first = |character: char| list.glyphs.iter().find(|glyph| glyph.character == character).unwrap().x;
+    assert_eq!((first('a'), first('c'), first('e'), first('k')), (54.0, 50.0, 40.0, 0.0));
+}
+
+/// The break that ends a clamp's last line is the box of the ellipsis, when more follows and the line has room for both
+/// (Chromium 152, WPT css-overflow `line-clamp/webkit-line-clamp-034` and `-051`).
+#[test]
+fn the_break_of_a_clamped_line_is_as_wide_as_its_ellipsis() {
+    for (width, lines, height, align, runs, expected) in [
+        (84.0, 2, Length::Auto, TextAlign::Start, &["aa", "bb", "cc"][..], [(16.0, 0.0), (16.0, 12.0)]),
+        (84.0, 1, Length::Auto, TextAlign::Start, &["aa", "bb", "cc"], [(16.0, 12.0), (16.0, 0.0)]),
+        (28.0, 2, Length::Auto, TextAlign::Start, &["aa", "bb", "cc"], [(16.0, 0.0), (16.0, 12.0)]),
+        (27.0, 2, Length::Auto, TextAlign::Start, &["aa", "bb", "cc"], [(16.0, 0.0), (16.0, 0.0)]),
+        (28.0, 2, Length::Auto, TextAlign::End, &["aa", "bb", "cc"], [(28.0, 0.0), (28.0, 12.0)]),
+        (84.0, 2, Length::Auto, TextAlign::Start, &["aa", "bb", ""], [(16.0, 0.0), (16.0, 0.0)]),
+        (84.0, 2, Length::Points(90.0), TextAlign::Start, &["aa", "bb", "cc"], [(16.0, 0.0), (16.0, 0.0)]),
+        (84.0, 0, Length::Auto, TextAlign::Start, &["aa", "bb", "cc"], [(16.0, 0.0), (16.0, 0.0)]),
+    ] {
+        let (_, breaks) = clamped_lines(width, lines, height, TextStyle { align, ..SET }, true, runs);
+        let found: Vec<_> = breaks.iter().map(|&(x, _, wide, _)| (x, wide)).collect();
+        assert_eq!(found, expected, "{width} {lines} {align:?} {runs:?}");
+    }
+}
+
+/// What a clamp holds: a line, a block of these, a float, or a block of these in an inline box.
+enum Clamped<'a> {
+    Line,
+    Block(&'a [Clamped<'a>]),
+    Float,
+    Inline(&'a [Clamped<'a>]),
+}
+
+/// A clamp of two lines of 18 around `content`, its lines trimmed as `trims` says.
+fn clamp_of_two(trims: u8, content: &[Clamped]) -> (UiDocument, Vec<NodeId>) {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let block = || {
+        let mut block = static_block(200.0, 0.0);
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        block
+    };
+    let mut clamping = block();
+    clamping.layout.display = Display::FlowRoot;
+    clamping.layout.line_clamp = 2;
+    clamping.layout.text_box = trims;
+    let mut ops = vec![insert(None, clamping)];
+    let mut queue = std::collections::VecDeque::from([(0, content)]);
+    while let Some((parent, content)) = queue.pop_front() {
+        for (index, of) in content.iter().enumerate() {
+            match of {
+                Clamped::Line => {
+                    if index > 0 && matches!(content[index - 1], Clamped::Line) {
+                        let mut br = inline_level(Style::default());
+                        br.line_break = true;
+                        ops.push(insert(Some(parent), br));
+                    }
+                    ops.push(insert(Some(parent), inline_level(text_leaf(Style::default(), font, &mut text, "a"))));
+                }
+                Clamped::Block(inner) => {
+                    queue.push_back((ops.len(), inner));
+                    ops.push(insert(Some(parent), block()));
+                }
+                Clamped::Float => {
+                    let mut float = block();
+                    float.layout.float = flex::Float::Left;
+                    (float.layout.width, float.layout.height) = (Length::Points(5.0), Length::Points(5.0));
+                    ops.push(insert(Some(parent), float));
+                }
+                Clamped::Inline(inner) => {
+                    let mut around = inline_level(Style::default());
+                    around.strut = Some(Strut { font, style: SET });
+                    ops.push(insert(Some(parent), around));
+                    queue.push_back((ops.len(), inner));
+                    ops.push(insert(Some(ops.len() - 1), block()));
+                }
+            }
+        }
+    }
+    let ids = apply(&mut document, &ops, &text);
+    (document, ids)
+}
+
+/// The last line of a clamp has an ellipsis when more follows it in the clamp, in whichever block it is: an empty block too,
+/// a float not (Chromium 152, probed).
+#[test]
+fn a_clamp_that_ends_with_a_block_has_its_ellipsis_when_more_follows() {
+    use Clamped::*;
+    for (content, ellipsis) in [
+        (&[Block(&[Line, Line])][..], false),
+        (&[Block(&[Line, Line]), Block(&[])], true),
+        (&[Block(&[Line, Line]), Line], true),
+        (&[Block(&[Line, Line]), Float], false),
+        (&[Block(&[Block(&[Line, Line])]), Block(&[])], true),
+        (&[Block(&[Line]), Block(&[Line]), Block(&[Line])], true),
+        (&[Block(&[Line]), Block(&[Line])], false),
+        (&[Block(&[Line]), Block(&[])], false),
+        (&[Line, Inline(&[Line])], false),
+        (&[Line, Inline(&[Line]), Line], true),
+        (&[Line, Inline(&[Line]), Inline(&[Line])], true),
+        (&[Line, Inline(&[Line]), Block(&[])], true),
+        (&[Block(&[Line, Inline(&[Line])]), Block(&[])], true),
+    ] {
+        let (document, _) = clamp_of_two(0, content);
+        let list = document.display_list();
+        let mut lines = std::collections::BTreeMap::<i64, String>::new();
+        for command in &list.commands {
+            if let PaintCommand::Text { first_glyph, glyph_count, line, .. } = *command {
+                let glyphs = &list.glyphs[first_glyph as usize..(first_glyph + glyph_count) as usize];
+                lines.entry(line.y as i64).or_default().extend(glyphs.iter().map(|glyph| glyph.character));
+            }
+        }
+        let dotted: Vec<i64> = lines.iter().filter(|(_, text)| *text != "a").map(|(&y, _)| y).collect();
+        assert_eq!(dotted, if ellipsis { vec![18] } else { vec![] }, "{lines:?}");
+    }
 }
 
 /// The marker only appears when another line follows. A final break alone
@@ -12793,6 +13087,63 @@ fn line_clamp_keeps_clusters_and_preserved_spaces() {
     assert_eq!(blank.glyphs.iter().map(|g| g.character).collect::<String>(), "a…b");
 }
 
+/// The forced break that ends a clamp's last line is as wide as the ellipsis there (Chromium 152, probed; WPT css-overflow
+/// `line-clamp/webkit-line-clamp-051`): when something follows it, in its run, after it or after its block, and there is
+/// room; an inline box around it is too.
+#[test]
+fn a_break_at_a_clamped_line_is_as_wide_as_its_ellipsis() {
+    use crate::retained::Strut;
+    // The second line's break and the inline box around it, 100 of room, words 8 a letter, 12 for the ellipsis.
+    let widths = |word: &str, after_run: bool, after_block: bool| {
+        let (mut document, _) = document();
+        let mut glyphs = vec![(32, 4.0)];
+        glyphs.extend(('a'..='z').map(|c| (c as u32, 8.0)));
+        glyphs.push(('…' as u32, 12.0));
+        let font = document.add_font(Arc::new(Font::new(font().metrics(), &glyphs).unwrap())).unwrap();
+        let mut clamp = static_block(100.0, 0.0);
+        clamp.layout.display = Display::FlowRoot;
+        clamp.layout.height = Length::Auto;
+        clamp.layout.line_clamp = 2;
+        clamp.strut = Some(Strut { font, style: SET });
+        let mut inner = clamp;
+        inner.layout.display = Display::Block;
+        inner.layout.line_clamp = 0;
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.strut = Some(Strut { font, style: SET });
+        let mut br = inline_level(Style::default());
+        br.line_break = true;
+        let mut text = String::new();
+        let first = inline_level(text_leaf(Style::default(), font, &mut text, "aa"));
+        let second = inline_level(text_leaf(Style::default(), font, &mut text, word));
+        let mut ops = vec![
+            insert(None, static_block(400.0, 200.0)),
+            insert(Some(0), clamp),
+            insert(Some(1), inner),
+            insert(Some(2), first),
+            insert(Some(2), br),
+            insert(Some(2), span),
+            insert(Some(5), second),
+            insert(Some(5), br),
+        ];
+        if after_run {
+            ops.push(insert(Some(2), first));
+        }
+        if after_block {
+            ops.push(insert(Some(1), static_block(9.0, 0.0)));
+        }
+        let ids = apply(&mut document, &ops, &text);
+        let rects = rects_of(&document, &ids);
+        (rects[4].2, rects[7].2, rects[5].2)
+    };
+    assert_eq!(widths("bb", true, false), (0.0, 12.0, 28.0));
+    assert_eq!(widths("bb", false, true), (0.0, 12.0, 28.0));
+    assert_eq!(widths("bb", false, false), (0.0, 0.0, 16.0));
+    assert_eq!(widths("bbbbbbbbbbb", true, false), (0.0, 12.0, 100.0));
+    assert_eq!(widths("bbbbbbbbbbbb", true, false), (0.0, 0.0, 96.0));
+}
+
 /// `-webkit-line-clamp` (document ABI 32) as Edge 158 lays it out: a clamping box with an automatic height counts the
 /// line boxes of its formatting context (into its in-flow blocks, not into a flex box) and ends after the Nth, its
 /// bottom padding after it; a block holding that line ends there too; what comes after keeps its place and overflows;
@@ -12845,6 +13196,19 @@ fn line_clamp_lays_out_as_edge_does() {
     ]);
     assert_eq!(rects[1], (0.0, 0.0, 60.0, 40.0));
     assert_eq!((rects[4].1, rects[5].1), (40.0, 60.0));
+    // In a column's item, which is no higher than what the clamp leaves (Chromium 152, probed: a card's clamped title).
+    let mut column = root;
+    (column.layout.display, column.layout.direction) = (Display::Flex, FlexDirection::Column);
+    let rects = lay_out(vec![
+        insert(None, column),
+        insert(Some(0), block(Length::Auto)),
+        insert(Some(1), clamping(2)),
+        insert(Some(2), line()),
+        insert(Some(2), line()),
+        insert(Some(2), line()),
+        insert(Some(0), block(Length::Points(7.0))),
+    ]);
+    assert_eq!((rects[1].3, rects[2].3, rects[6].1), (40.0, 40.0, 40.0));
     // Three lines into two blocks of two: the second block ends after its first line, the block after it follows.
     let rects = lay_out(vec![
         insert(None, root),
@@ -12878,6 +13242,66 @@ fn line_clamp_lays_out_as_edge_does() {
     ]);
     assert_eq!(rects[1], (0.0, 0.0, 70.0, 53.0));
     assert_eq!(rects[4], (5.0, 28.0, 60.0, 20.0));
+    // A block in an inline box takes as many lines as it holds, and ends after the clamp's last one (Chromium 152, WPT
+    // css-overflow `line-clamp/webkit-line-clamp-038`); the next one lays out past it, one line.
+    let inline_box = || {
+        let mut style = inline_level(block(Length::Auto));
+        style.layout.width = Length::Auto;
+        style
+    };
+    for (lines, clamp, first, second) in [(3, 60.0, 40.0, 20.0), (2, 40.0, 20.0, 20.0), (5, 100.0, 60.0, 20.0), (9, 120.0, 60.0, 40.0)] {
+        let rects = lay_out(vec![
+            insert(None, root),
+            insert(Some(0), clamping(lines)),
+            insert(Some(1), line()),
+            insert(Some(1), inline_box()),
+            insert(Some(3), block(Length::Auto)),
+            insert(Some(4), line()),
+            insert(Some(4), line()),
+            insert(Some(4), line()),
+            insert(Some(1), inline_box()),
+            insert(Some(8), block(Length::Auto)),
+            insert(Some(9), line()),
+            insert(Some(9), line()),
+        ]);
+        assert_eq!(rects[1], (0.0, 0.0, 60.0, clamp), "{lines}");
+        assert_eq!((rects[4], rects[9].3), ((0.0, 20.0, 60.0, first), second), "{lines}");
+    }
+    // Past the last line each run is as high as its first, whatever it holds (Chromium 152, WPT css-overflow
+    // `line-clamp/webkit-line-clamp-050`): a block of three after it is as high as one.
+    let rects = lay_out(vec![
+        insert(None, root),
+        insert(Some(0), clamping(1)),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(2), line()),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(4), line()),
+        insert(Some(4), line()),
+        insert(Some(4), line()),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(8), line()),
+        insert(Some(8), line()),
+    ]);
+    assert_eq!([rects[1], rects[2], rects[4], rects[8]], [(0.0, 0.0, 60.0, 20.0), (0.0, 0.0, 60.0, 20.0), (0.0, 20.0, 60.0, 20.0), (0.0, 40.0, 60.0, 20.0)]);
+    // (Its other lines are below it all the same.)
+    assert_eq!([5, 6, 7, 9, 10].map(|line: usize| rects[line].1), [20.0, 40.0, 60.0, 40.0, 60.0]);
+    // The run the clamp ends in is as high as its lines to there: what comes after it is over the others (Chromium 152,
+    // WPT css-flexbox `alignment/flex-align-baseline-line-clamp-001`).
+    let rects = lay_out(vec![
+        insert(None, root),
+        insert(Some(0), clamping(2)),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+        insert(Some(1), block(Length::Auto)),
+        insert(Some(6), line()),
+        insert(Some(6), line()),
+        insert(Some(1), line()),
+        insert(Some(1), line()),
+    ]);
+    assert_eq!((rects[1].3, rects[6]), (40.0, (0.0, 40.0, 60.0, 20.0)));
+    assert_eq!([2, 3, 4, 5, 7, 8, 9, 10].map(|line: usize| rects[line].1), [0.0, 20.0, 40.0, 60.0, 40.0, 60.0, 60.0, 80.0]);
     // A flex box is no line: 15 + 20 + 20.
     let mut flexed = sized(0.0, 15.0);
     flexed.layout.width = Length::Auto;
@@ -17301,6 +17725,60 @@ fn an_outlined_block_stays_whole_and_its_outline_lays_columns_out_again() {
             (true, true) => &[(0.0, 0.0, 92.0, 90.0)],
         };
         assert_eq!(fills, expected, "{rgba:#x} {outline}");
+    }
+}
+
+/// The columns split a translated box as any other (a translation moves each fragment as it moves the whole box; WPT
+/// css-break `transform-000`, Chromium 152) and keep whole a scaled one (drawn once), laying out again when it goes from
+/// one to the other: the block of the outline test above, translated by (10, 5), is split (the container 40 high), its
+/// background drawn in its three fragments, each moved by the translation, and the box read moved (`drawn_box`); scaled
+/// by 2 from its corner, it is whole (90 high), drawn once at twice its size.
+#[test]
+fn a_translated_block_is_split_by_columns_and_a_scaled_one_stays_whole() {
+    use crate::flex::Multicol;
+    use crate::retained::Transform;
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let mut outer = static_block(0.0, 0.0);
+    (outer.layout.width, outer.layout.height) = (Length::Auto, Length::Auto);
+    let translated = Transform { e: 10.0, f: 5.0, ..Transform::IDENTITY };
+    (outer.rgba, outer.transform) = (0x3366_99ff, Some(translated));
+    let mut operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), outer.clone())];
+    for _ in 0..3 {
+        let mut inner = static_block(0.0, 30.0);
+        inner.layout.width = Length::Auto;
+        operations.push(insert(Some(2), inner));
+    }
+    let mut last = static_block(0.0, 30.0);
+    last.layout.width = Length::Auto;
+    operations.push(insert(Some(1), last));
+    let ids = apply(&mut document, &operations, "");
+    let scaled = Transform { a: 2.0, d: 2.0, ..Transform::IDENTITY };
+    let moved = [(10.0, 5.0, 92.0, 40.0), (114.0, 5.0, 92.0, 40.0), (218.0, 5.0, 92.0, 10.0)];
+    for (transform, height, fills) in [(translated, 40.0, &moved[..]), (scaled, 90.0, &[(0.0, 0.0, 184.0, 180.0)][..]), (translated, 40.0, &moved[..])] {
+        // (The transformation goes with the position: `fields::POSITION`.)
+        apply(&mut document, &[patch(ids[2], fields::POSITION, Style { transform: Some(transform), ..outer.clone() })], "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, height, "{transform:?}");
+        let painted: Vec<(f64, f64, f64, f64)> = document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, rect, .. } if node == ids[2] => Some((rect.x, rect.y, rect.width, rect.height)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(painted, fills, "{transform:?}");
+        if transform == translated {
+            let drawn = document.node_boxes(ids[2]).unwrap().drawn_box;
+            assert_eq!((drawn.x, drawn.y, drawn.width, drawn.height), (10.0, 5.0, 300.0, 40.0));
+        }
     }
 }
 
@@ -24561,6 +25039,451 @@ fn an_empty_editing_host_is_a_line_high() {
         assert_eq!(height(display, bit, None, Some(Position::Absolute)), 21.0, "{display:?}");
         assert_eq!(height(display, bit, None, Some(Position::Static)), 8.0, "{display:?}");
         assert_eq!(height(display, 0, None, None), 3.0, "{display:?}");
+    }
+}
+
+/// White space after a list item's marker (`contain::SPACED`) collapses as at the line's start, in an inline box too (WPT
+/// CSS2 `c16-descendant-001`), whether the line wraps or not; after another atomic inline of no advance it stays.
+#[test]
+fn white_space_collapses_after_a_marker() {
+    use crate::text::WhiteSpace;
+    for (contain, start) in [(flex::contain::SPACED, 0.0), (0, 4.0)] {
+        for wrap in [WhiteSpace::Normal, WhiteSpace::NoWrap] {
+            for boxed in [" ab", " "] {
+                let (mut document, font) = document();
+                let mut text = String::new();
+                let mut block = sized(200.0, 0.0);
+                block.layout.display = Display::Block;
+                block.layout.height = Length::Auto;
+                let mut marker = inline_level(sized(5.0, 5.0));
+                marker.layout.display = Display::FlowRoot;
+                marker.layout.margin = EdgeLengths { left: Length::Points(-5.0), ..padding(Length::Points(0.0)) };
+                marker.layout.contain = contain;
+                let mut leaf = |content: &str| {
+                    let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, content));
+                    leaf.text.as_mut().unwrap().style.white_space = wrap;
+                    leaf
+                };
+                let operations = [
+                    insert(None, block),
+                    insert(Some(0), marker),
+                    insert(Some(0), inline_level(Style::default())),
+                    insert(Some(2), leaf(boxed)),
+                    insert(Some(0), leaf(" ef")),
+                ];
+                let ids = apply(&mut document, &operations, &text);
+                let mut lines = Vec::new();
+                for command in &document.display_list().commands {
+                    if let PaintCommand::Text { node, line, .. } = *command {
+                        lines.push((node, line.x, line.width));
+                    }
+                }
+                // (4 px of space, and 16 of a word: " ef" has its own after a word alone.)
+                let last = if boxed == " " { (ids[4], start, 16.0) } else { (ids[4], start + 16.0, 20.0) };
+                assert_eq!(lines.last(), Some(&last), "{contain} {wrap:?} {boxed:?}: {lines:?}");
+            }
+        }
+    }
+}
+
+/// An empty inline box whose border and margin make up for one another holds a line open (Chromium 152, WPT CSS2
+/// `margin-right-114`); one with no edge at all does not.
+#[test]
+fn an_edge_and_a_margin_that_make_up_for_one_another_hold_a_line_open() {
+    for (border, margin, height) in [(0.0, 0.0, 0.0), (5.0, 0.0, 40.0), (5.0, -5.0, 40.0), (0.0, -5.0, 40.0)] {
+        for end in [false, true] {
+            let (mut document, font) = document();
+            let mut block = sized(100.0, 0.0);
+            block.layout.display = Display::Block;
+            block.layout.height = Length::Auto;
+            let mut empty = inline_level(Style::default());
+            empty.strut = Some(crate::retained::Strut { font, style: TextStyle { line_height: crate::text::LineHeight::Length(40.0), ..SET } });
+            let (side, room) = if end { (&mut empty.layout.border.right, &mut empty.layout.margin.right) } else { (&mut empty.layout.border.left, &mut empty.layout.margin.left) };
+            *side = border;
+            *room = Length::Points(margin);
+            apply(&mut document, &[insert(None, block), insert(Some(0), empty)], "");
+            assert_eq!(document.snapshot().rects[0].height, height, "{border} {margin} {end}");
+        }
+    }
+}
+
+/// A list item's first word, wider than its lines, is beside its marker (Chromium 152, WPT CSS2 `overflow-applies-to-010`):
+/// the marker outside takes no room and offers no break. After another atomic inline the line breaks.
+#[test]
+fn a_word_too_wide_stays_beside_a_marker() {
+    use crate::text::OverflowWrap;
+    for (contain, wrap, expected) in [
+        (flex::contain::SPACED, OverflowWrap::Normal, vec![(0.0, 64.0), (18.0, 16.0)]),
+        (flex::contain::SPACED, OverflowWrap::Anywhere, vec![(0.0, 16.0), (18.0, 16.0), (36.0, 16.0), (54.0, 16.0), (72.0, 16.0)]),
+        // (The marker's own line is as high as the marker.)
+        (0, OverflowWrap::Normal, vec![(5.0, 64.0), (23.0, 16.0)]),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(20.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        let mut marker = inline_level(sized(5.0, 5.0));
+        marker.layout.display = Display::FlowRoot;
+        marker.layout.margin = EdgeLengths { left: Length::Points(-5.0), ..padding(Length::Points(0.0)) };
+        marker.layout.contain = contain;
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "abcdefgh ij"));
+        leaf.text.as_mut().unwrap().style.wrap.overflow = wrap;
+        apply(&mut document, &[insert(None, block), insert(Some(0), marker), insert(Some(0), leaf)], &text);
+        let mut lines = Vec::new();
+        for command in &document.display_list().commands {
+            if let PaintCommand::Text { line, .. } = *command {
+                lines.push((line.y, line.width));
+            }
+        }
+        assert_eq!(lines, expected, "{contain} {wrap:?}");
+    }
+}
+
+/// A paragraph whose first line has a style (`contain::FIRST_LINE`): its text there from the leaf after it, in its font
+/// and colour; the text's own box around both lines; an inline box's edges and content area as they are on each line; the
+/// line's own background behind them, as wide as what it holds.
+#[test]
+fn a_first_line_of_its_own_style_is_laid_out_and_painted() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let tall = TextStyle { font_size: 32.0, ..SET };
+    let there = |mut style: Style| {
+        style.layout.inline = false;
+        style.layout.display = Display::None;
+        style.layout.contain = flex::contain::FIRST_LINE;
+        style
+    };
+    let in_tall = |mut style: Style| {
+        style.text.as_mut().unwrap().style = tall;
+        style.text_rgba = 0xff00_00ff;
+        style
+    };
+    let mut block = sized(110.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut line = Style { rgba: 0x00ff_00ff, ..Style::default() };
+    line.strut = Some(Strut { font, style: tall });
+    let boxed = |size: TextStyle, edge: f64| {
+        let mut style = Style { rgba: 0x0000_ffff, ..Style::default() };
+        style.layout.padding = EdgeLengths { left: Length::Points(edge), right: Length::Points(edge), ..padding(Length::Points(0.0)) };
+        style.strut = Some(Strut { font, style: size });
+        style
+    };
+    let operations = [
+        insert(None, block),
+        insert(Some(0), there(line)),
+        insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "ab "))),
+        insert(Some(0), there(in_tall(text_leaf(Style::default(), font, &mut text, "ab ")))),
+        insert(Some(0), inline_level(boxed(SET, 2.0))),
+        insert(Some(4), there(boxed(tall, 4.0))),
+        insert(Some(4), inline_level(text_leaf(Style::default(), font, &mut text, "cd ef"))),
+        insert(Some(4), there(in_tall(text_leaf(Style::default(), font, &mut text, "cd ef")))),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rect_of = |document: &UiDocument, index: usize| {
+        let rects = document.snapshot().rects.to_vec();
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    // "ab" (32), a space (8), the edge (4), "cd" (76); "ef" on the next line, 16, then the box's own edge, 2.
+    assert_eq!(rect_of(&document, 0), (0.0, 0.0, 110.0, 54.0));
+    assert_eq!(rect_of(&document, 2), (0.0, 2.0, 32.0, 32.0));
+    assert_eq!(rect_of(&document, 4), (0.0, 2.0, 76.0, 51.0));
+    assert_eq!(rect_of(&document, 6), (0.0, 2.0, 76.0, 51.0));
+    let painted = |document: &UiDocument| {
+        let mut out = Vec::new();
+        for command in &document.display_list().commands {
+            match *command {
+                PaintCommand::Fill { node, rect, .. } => out.push((node, "fill", rect.x, rect.width)),
+                PaintCommand::Text { node, line, .. } => out.push((node, "text", line.x, line.width)),
+                _ => {}
+            }
+        }
+        out
+    };
+    assert_eq!(
+        painted(&document),
+        [
+            (ids[1], "fill", 0.0, 76.0),
+            (ids[5], "fill", 40.0, 36.0),
+            (ids[4], "fill", 0.0, 18.0),
+            (ids[3], "text", 0.0, 40.0),
+            (ids[7], "text", 44.0, 32.0),
+            (ids[6], "text", 0.0, 16.0),
+        ]
+    );
+    // Wide enough for one line: none of the texts themselves is drawn; the boxes are those of the line.
+    let mut wide = Style::default();
+    wide.layout.width = Length::Points(400.0);
+    apply(&mut document, &[patch(ids[0], fields::WIDTH, wide)], "");
+    assert_eq!(rect_of(&document, 0), (0.0, 0.0, 400.0, 36.0));
+    assert_eq!(rect_of(&document, 4), (40.0, 2.0, 80.0, 32.0));
+    assert!(painted(&document).iter().all(|p| ![ids[2], ids[6], ids[4]].contains(&p.0)));
+    // A change of what stands on the first line lays the paragraph out again.
+    let mut smaller = there(text_leaf(Style::default(), font, &mut String::new(), "ab "));
+    smaller.text.as_mut().unwrap().style = SET;
+    apply(&mut document, &[patch(ids[3], fields::CONTENT, smaller)], "ab ");
+    assert_eq!(rect_of(&document, 4).0, 20.0);
+}
+
+/// The texts that are not painted where they are laid out: a text's lines reach from one side of its box to the other along
+/// them, and the space (4) that its box leaves out at one end, and their middle is its box's across them, on the page
+/// (through the matrices of vertical lines).
+fn texts_out_of_place(document: &UiDocument, ids: &[NodeId]) -> Vec<String> {
+    let mut found: HashMap<NodeId, ([f64; 4], bool)> = HashMap::new();
+    let mut matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    for command in document.display_list().commands {
+        match command {
+            PaintCommand::PushTransform { matrix: pushed, .. } => matrix = pushed,
+            PaintCommand::PopTransform { .. } => matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            PaintCommand::Text { node, line, .. } => {
+                let [a, b, c, d, e, f] = matrix;
+                let at = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+                let (from, to) = (at(line.x, line.y), at(line.x + line.width, line.y + line.height));
+                let one = found.entry(node).or_insert(([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], a == 0.0));
+                one.0 = [one.0[0].min(from.0.min(to.0)), one.0[1].min(from.1.min(to.1)), one.0[2].max(from.0.max(to.0)), one.0[3].max(from.1.max(to.1))];
+            }
+            _ => {}
+        }
+    }
+    let rects = rects_of(document, ids);
+    let mut out = Vec::new();
+    for (at, id) in ids.iter().enumerate() {
+        let Some(&(painted, turned)) = found.get(id) else { continue };
+        let rect = rects[at];
+        let laid = [rect.0, rect.1, rect.0 + rect.2, rect.1 + rect.3];
+        let (along, across) = if turned { (1, 0) } else { (0, 1) };
+        let middle = |sides: [f64; 4]| (sides[across] + sides[across + 2]) / 2.0;
+        // (A line's leading may be uneven by one point.)
+        let past = (laid[along] - painted[along], painted[along + 2] - laid[along + 2]);
+        if !matches!(past, (0.0, 0.0 | 4.0) | (4.0, 0.0)) || (middle(painted) - middle(laid)).abs() > 1.0 {
+            out.push(format!("node {at}: painted {painted:?}, laid out {laid:?}"));
+        }
+    }
+    out
+}
+
+/// A block of text `width` by `height` in that writing mode and direction, and what is on its lines.
+fn page_of_lines(
+    (width, height): (Length, Length),
+    mode: crate::flex::WritingMode,
+    rtl: bool,
+    pieces: impl FnOnce(&mut Vec<Mutation>, u32, &mut String),
+) -> (UiDocument, Vec<NodeId>) {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    (block.layout.width, block.layout.height) = (width, height);
+    block.strut = Some(crate::retained::Strut { font, style: SET });
+    let mut operations = vec![insert(None, root), insert(Some(0), block)];
+    pieces(&mut operations, font, &mut text);
+    for operation in &mut operations[1..] {
+        if let Mutation::Insert { style, .. } = operation {
+            style.layout.writing_mode = mode;
+            if rtl {
+                style.layout.text_direction = crate::flex::Direction::Rtl;
+            }
+        }
+    }
+    let ids = apply(&mut document, &operations, &text);
+    (document, ids)
+}
+
+/// A line clamp that ends in a block of an inline box puts its ellipsis there, none on the text before the block, and the text
+/// after the block stays below it (WPT css-overflow `line-clamp/webkit-line-clamp-038`: both were over the first lines).
+#[test]
+fn a_clamp_that_ends_in_a_block_of_a_line_leaves_the_texts_around_it() {
+    let (document, ids) = page_of_lines((Length::Points(60.0), Length::Auto), crate::flex::WritingMode::HorizontalTb, false, |operations, font, text| {
+        if let Mutation::Insert { style, .. } = &mut operations[1] {
+            (style.layout.display, style.layout.line_clamp) = (Display::FlowRoot, 2);
+        }
+        let mut span = inline_level(Style::default());
+        span.strut = Some(crate::retained::Strut { font, style: SET });
+        let mut block = Style::default();
+        block.layout.display = Display::Block;
+        block.strut = span.strut;
+        let words = |text: &mut String, words: &str| inline_level(text_leaf(Style::default(), font, text, words));
+        operations.push(insert(Some(1), span));
+        operations.push(insert(Some(2), words(text, "ab")));
+        operations.push(insert(Some(2), block));
+        operations.push(insert(Some(4), words(text, "cdcdc efefe ghghg")));
+        operations.push(insert(Some(2), words(text, "cd")));
+    });
+    let around = [ids[3], ids[6]];
+    let rects = rects_of(&document, &around);
+    assert!(rects[1].1 > rects[0].1, "{rects:?}");
+    assert_eq!(texts_out_of_place(&document, &around), Vec::<String>::new());
+    let texts = document.display_list().commands.into_iter().filter(|command| matches!(command, PaintCommand::Text { node, .. } if around.contains(node)));
+    assert_eq!(texts.count(), 2);
+}
+
+/// What a line holds is painted where it is laid out in every writing mode and direction: the edges of an inline box on the
+/// sides they are on (a span's `padding-left` was taken for its start in a right-to-left block and in a vertical one, and its
+/// text painted beside its box), an inline-block as long as it is high along a vertical line, texts of two sizes about the
+/// central baseline of vertical lines, the lines after a block inside an inline box.
+#[test]
+fn lines_are_painted_where_they_are_laid_out_in_every_direction() {
+    use crate::flex::WritingMode::*;
+    use crate::retained::Strut;
+    let mut wrong = Vec::new();
+    for mode in [HorizontalTb, VerticalRl, VerticalLr, SidewaysRl, SidewaysLr] {
+        for rtl in [false, true] {
+            let mut check = |case: &str, pieces: &dyn Fn(&mut Vec<Mutation>, u32, &mut String)| {
+                let size = match mode {
+                    HorizontalTb => (Length::Points(60.0), Length::Auto),
+                    _ => (Length::Auto, Length::Points(60.0)),
+                };
+                let (document, ids) = page_of_lines(size, mode, rtl, pieces);
+                wrong.extend(texts_out_of_place(&document, &ids).into_iter().map(|line| format!("{case}, {mode:?}, rtl {rtl}: {line}")));
+            };
+            let span = |font: u32| {
+                let mut style = inline_level(Style::default());
+                style.strut = Some(Strut { font, style: SET });
+                style
+            };
+            let words = |font: u32, text: &mut String, words: &str| inline_level(text_leaf(Style::default(), font, text, words));
+            check("edges", &|operations, font, text| {
+                let mut edged = span(font);
+                let points = |left: f64, top: f64, right: f64, bottom: f64| EdgeLengths {
+                    left: Length::Points(left),
+                    top: Length::Points(top),
+                    right: Length::Points(right),
+                    bottom: Length::Points(bottom),
+                };
+                edged.layout.padding = points(20.0, 13.0, 5.0, 2.0);
+                edged.layout.margin = points(1.0, 3.0, 4.0, 7.0);
+                operations.push(insert(Some(1), edged));
+                operations.push(insert(Some(2), words(font, text, "ab")));
+                operations.push(insert(Some(1), words(font, text, " cd ef gh")));
+            });
+            check("an inline-block", &|operations, font, text| {
+                let mut atomic = inline_level(sized(20.0, 11.0));
+                atomic.layout.display = Display::FlowRoot;
+                atomic.layout.margin.left = Length::Points(3.0);
+                atomic.layout.margin.top = Length::Points(2.0);
+                operations.push(insert(Some(1), words(font, text, "a")));
+                operations.push(insert(Some(1), atomic));
+                operations.push(insert(Some(1), words(font, text, "ab cd ef")));
+            });
+            check("two sizes", &|operations, font, text| {
+                let mut large = words(font, text, "ab");
+                large.text.as_mut().unwrap().style.font_size = 32.0;
+                operations.push(insert(Some(1), words(font, text, "cd ")));
+                operations.push(insert(Some(1), large));
+                operations.push(insert(Some(1), words(font, text, " ef gh ab")));
+            });
+            check("a block in a box", &|operations, font, text| {
+                let block = |size: f64, margin: f64| {
+                    let mut style = sized(size, size);
+                    style.layout.display = Display::Block;
+                    style.layout.margin = padding(Length::Points(margin));
+                    style
+                };
+                let mut outer = block(0.0, 4.0);
+                (outer.layout.width, outer.layout.height) = (Length::Auto, Length::Auto);
+                operations.push(insert(Some(1), span(font)));
+                operations.push(insert(Some(2), words(font, text, "ab")));
+                operations.push(insert(Some(2), outer));
+                operations.push(insert(Some(4), block(10.0, 9.0)));
+                operations.push(insert(Some(2), words(font, text, "cd")));
+            });
+            for boxed in [false, true] {
+                check(if boxed { "a float in a box" } else { "a float" }, &|operations, font, text| {
+                    let mut float = sized(10.0, 10.0);
+                    float.layout.display = Display::Block;
+                    float.layout.float = crate::flex::Float::Right;
+                    let parent = if boxed { operations.push(insert(Some(1), span(font))); 2 } else { 1 };
+                    operations.push(insert(Some(parent), words(font, text, "ab ")));
+                    operations.push(insert(Some(parent), float));
+                    operations.push(insert(Some(parent), words(font, text, "cd ef gh")));
+                });
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} out of place:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// An inline box over two lines has its background on both in a right-to-left block, its start edge (on the right) on the
+/// first and its end edge on the second: nothing was painted on the first line, and the box never ended on the second.
+#[test]
+fn a_right_to_left_highlight_covers_each_of_its_lines() {
+    for (rtl, expected) in [
+        (false, [(0.0, 41.0), (0.0, 19.0)]),
+        // (From the right: 3 and "ab cd"; then "ef gh", left to right, the box's end left of "ef".)
+        (true, [(60.0 - 39.0, 39.0), (60.0 - 41.0, 21.0)]),
+    ] {
+        let size = (Length::Points(60.0), Length::Auto);
+        let (document, ids) = page_of_lines(size, crate::flex::WritingMode::HorizontalTb, rtl, |operations, font, text| {
+            let mut span = inline_level(Style::default());
+            span.strut = Some(crate::retained::Strut { font, style: SET });
+            span.rgba = 0xffff_00ff;
+            span.layout.padding.left = Length::Points(5.0);
+            span.layout.padding.right = Length::Points(3.0);
+            operations.push(insert(Some(1), span));
+            operations.push(insert(Some(2), inline_level(text_leaf(Style::default(), font, text, "ab cd ef"))));
+            operations.push(insert(Some(1), inline_level(text_leaf(Style::default(), font, text, " gh"))));
+        });
+        let fills: Vec<(f64, f64)> = document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, rect, .. } if node == ids[2] => Some((rect.x, rect.width)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills, expected, "rtl {rtl}");
+        assert_eq!(texts_out_of_place(&document, &ids), Vec::<String>::new(), "rtl {rtl}");
+    }
+}
+
+/// A word broken at its soft hyphen has its hyphen in a right-to-left block too, on the side it goes on from.
+#[test]
+fn a_soft_hyphen_is_drawn_on_a_right_to_left_line() {
+    let glyphs: Vec<(u32, f64)> = ['-'].into_iter().chain('a'..='z').chain('א'..='ת').map(|character| (character as u32, 8.0)).collect();
+    for (rtl, words, drawn) in [(false, "ab\u{ad}cd", "ab-cd"), (true, "אב\u{ad}גד", "-באדג")] {
+        let mut document = UiDocument::new().unwrap();
+        let font = document.add_font(font_of(&glyphs)).unwrap();
+        let mut text = String::new();
+        let mut block = sized(30.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, words));
+        if rtl {
+            (block.layout.text_direction, leaf.layout.text_direction) = (crate::flex::Direction::Rtl, crate::flex::Direction::Rtl);
+        }
+        apply(&mut document, &[insert(None, block), insert(Some(0), leaf)], &text);
+        let list = document.display_list();
+        let lines: Vec<(f64, f64, f64)> = list.commands.iter().filter_map(|command| match *command { PaintCommand::Text { line, .. } => Some((line.x, line.y, line.width)), _ => None }).collect();
+        assert_eq!(lines, if rtl { [(6.0, 0.0, 24.0), (14.0, 18.0, 16.0)] } else { [(0.0, 0.0, 24.0), (0.0, 18.0, 16.0)] }, "rtl {rtl}");
+        let set: String = list.glyphs.iter().map(|glyph| glyph.character).filter(|&character| character != '\u{ad}').collect();
+        assert_eq!(set, drawn, "rtl {rtl}");
+    }
+}
+
+/// Kept spaces between the words of a text are part of its lines in a right-to-left block too (a decoration is drawn under
+/// them). Two spaces, two letters, two spaces, two letters and a space: those at its ends are part of a left-to-right line
+/// alone (`BidiSink` gives them to no text).
+#[test]
+fn right_to_left_lines_keep_their_spaces() {
+    let size = (Length::Points(100.0), Length::Auto);
+    for (rtl, expected) in [(false, (0.0, 52.0)), (true, (100.0 - 48.0, 100.0 - 8.0))] {
+        let (document, _) = page_of_lines(size, crate::flex::WritingMode::HorizontalTb, rtl, |operations, font, text| {
+            let mut leaf = inline_level(text_leaf(Style::default(), font, text, "  ab  cd "));
+            leaf.text.as_mut().unwrap().style.white_space = crate::text::WhiteSpace::Pre;
+            operations.push(insert(Some(1), leaf));
+        });
+        let ends = document.display_list().commands.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |ends, command| match *command {
+            PaintCommand::Text { line, .. } => (ends.0.min(line.x), ends.1.max(line.x + line.width)),
+            _ => ends,
+        });
+        assert_eq!(ends, expected, "rtl {rtl}");
     }
 }
 

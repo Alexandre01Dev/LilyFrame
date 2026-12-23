@@ -62,12 +62,16 @@ impl Field {
     /// What the field's text leaf shows: the placeholder (its Arabic letters in their contextual forms, as the compiler
     /// writes it: `lilyframe_compiler::node::Field::shown`), bullets for a password, or the value.
     pub fn shown(&self) -> String {
+        use lilyframe_compiler::node::LAST_LINE;
         if self.value.is_empty() {
+            if self.multiline() && self.spec.placeholder.is_empty() {
+                return LAST_LINE.into();
+            }
             lilyframe_compiler::arabic::shape(&self.spec.placeholder).into_owned()
         } else if self.spec.kind == FieldKind::Password {
             "\u{2022}".repeat(self.value.len())
         } else {
-            self.value_string()
+            self.value_string() + if self.multiline() && self.value.last() == Some(&'\n') { LAST_LINE } else { "" }
         }
     }
 

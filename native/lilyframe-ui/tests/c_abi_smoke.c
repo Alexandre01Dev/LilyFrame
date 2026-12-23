@@ -36,6 +36,7 @@ _Static_assert(offsetof(lf_ui_style, text_indent) == 904 && offsetof(lf_ui_style
 _Static_assert(offsetof(lf_ui_style, contain) == 784 && offsetof(lf_ui_style, contain_intrinsic_width) == 792 && offsetof(lf_ui_style, contain_intrinsic_height) == 808 && LF_UI_CONTAIN_SIZE == 3u, "size containment (document ABI 29)");
 _Static_assert(offsetof(lf_ui_style, line_clamp) == 788, "line clamp (document ABI 32)");
 _Static_assert(LF_UI_WRAP_BALANCE == 3u, "balanced flex lines (document ABI 33)");
+_Static_assert(LF_UI_WRAP_BALANCE_REVERSE == 4u, "balanced flex lines in reverse (document ABI 52)");
 _Static_assert(LF_UI_CONTENT_REPLACED == 4u, "replaced elements (document ABI 35)");
 _Static_assert(LF_UI_JUSTIFY_SELF_LAST_BASELINE == 7u, "justified baselines (document ABI 36)");
 _Static_assert(LF_UI_DISPLAY_CONTENTS == 19u, "display: contents (document ABI 22)");
@@ -75,6 +76,7 @@ _Static_assert(LF_UI_LENGTH_MIN == 8u && LF_UI_LENGTH_MAX == 9u && LF_UI_LENGTH_
 _Static_assert(LF_UI_MULTICOL_AVOID_BREAK_BEFORE == 128u && LF_UI_MULTICOL_AVOID_BREAK_AFTER == 256u, "avoid breaks (document ABI 50)");
 _Static_assert(LF_UI_ALIGN_SAFE == 0x100u && LF_UI_JUSTIFY_BASELINE == 7u && LF_UI_JUSTIFY_LAST_BASELINE == 8u && LF_UI_ALIGN_CONTENT_BASELINE == 7u && LF_UI_ALIGN_CONTENT_LAST_BASELINE == 8u && LF_UI_FLEX_LINE_COUNT_SHIFT == 16u, "safe, content baselines, flex-line-count (lot 48)");
 _Static_assert(LF_UI_INITIAL_LETTER_SIZE_SHIFT == 8u && LF_UI_INITIAL_LETTER_SINK_SHIFT == 24u, "initial-letter in float_side (lot 48)");
+_Static_assert(LF_UI_CONTAIN_FIRST_LINE == 0x40u && LF_UI_CONTAIN_SPACED == 0x80u, "the first line's nodes and the markers (document ABI 52)");
 _Static_assert(LF_UI_CONTAIN_COMPRESSIBLE == 0x100u && (LF_UI_CONTAIN_COMPRESSIBLE & LF_UI_CONTAIN_SIZE) == 0u, "a compressible form control (document ABI 49)");
 _Static_assert(offsetof(lf_ui_style, justify_items) == 444 && LF_UI_JUSTIFY_SELF_CENTER == 5u && LF_UI_JUSTIFY_SELF_SAFE == 0x100u && LF_UI_DISPLAY_FLOW_ROOT == 3u, "block alignment (document ABI 10)");
 _Static_assert(offsetof(lf_ui_style, border_rgba) == 456 && offsetof(lf_ui_style, radii) == 464, "style paint");

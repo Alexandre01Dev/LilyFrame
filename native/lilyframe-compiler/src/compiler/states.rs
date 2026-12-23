@@ -27,6 +27,11 @@ pub struct RestylePass {
     /// What the @container queries asked of their new sizes took to read (`Cascade::container_flips`).
     pub(super) queries_read: usize,
     pub(super) before: HashMap<ElementId, Computed>,
+    /// Whether an element computed again gives its children other values of what they take by name
+    /// (`Compilation::takes_otherwise`).
+    pub(super) gives_otherwise: HashMap<ElementId, bool>,
+    /// The last two compared and what came of it: the items of a list change alike.
+    pub(super) last_given: Option<(Computed, std::rc::Rc<Computed>, bool)>,
     /// The element each fresh node was built for (a structural change adopts some: `structure.rs`).
     pub(super) fresh: HashMap<NodeId, ElementId>,
     /// Each stand-in and the node it stands for.
@@ -59,13 +64,14 @@ pub struct RestylePass {
 }
 
 /// What an element's build is to find where its first line starts, in the children built for it: nothing, a place for a
-/// list item's marker (through blocks), or a first letter (through inline boxes too).
+/// list item's marker (through blocks), a first letter (through inline boxes too), or all that may be on that line.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum FirstLine {
     #[default]
     No,
     Marker,
     Letter,
+    Line,
 }
 
 impl FirstLine {
@@ -74,7 +80,7 @@ impl FirstLine {
         match self {
             FirstLine::No => false,
             FirstLine::Marker => super::pseudo::plain_block(n) || super::pseudo::no_box(n),
-            FirstLine::Letter => super::pseudo::plain_block(n) || super::pseudo::plain_inline(n) || super::pseudo::no_box(n),
+            FirstLine::Letter | FirstLine::Line => super::pseudo::plain_block(n) || super::pseudo::plain_inline(n) || super::pseudo::no_box(n),
         }
     }
 }
@@ -162,7 +168,7 @@ impl Compilation {
         // (`counts_otherwise` last: an element it keeps is counted.)
         // (A stand-in has no children: the table's parts a `display: contents` box holds are its parent's to place.)
         let parts = old.is_some_and(|n| self.tree[n].table_parts != TableParts::None);
-        if again || parts || in_line(self) || self.makes_scroll_parts(element) || self.pass.as_ref().unwrap().counting && self.counts_otherwise(element) {
+        if again || !built && self.takes_otherwise(element, parent) || parts || in_line(self) || self.makes_scroll_parts(element) || self.pass.as_ref().unwrap().counting && self.counts_otherwise(element) {
             let pass = self.pass.as_mut().unwrap();
             pass.visited.insert(element);
             if let Some(before) = self.computed.remove(&element) {
@@ -843,6 +849,7 @@ impl Compilation {
             }
             // (Its parent's are kept: it has a child that is an element.)
             let Some(c) = self.computed.remove(&e) else { continue };
+            self.taken.keep(e, c.takes);
             let parent = self.dom[e].parent.and_then(|p| self.computed.get(&p));
             if parent.is_some_and(|p| p.font_family == c.font_family && p.lang == c.lang) {
                 self.own_fonts.remove(&e);
@@ -1066,6 +1073,10 @@ impl Compilation {
             }
             if self.tree[old].transform_source != self.tree[fresh].transform_source {
                 self.tree[old].transform_source = self.tree[fresh].transform_source.clone();
+                changed = true;
+            }
+            if self.tree[old].snap != self.tree[fresh].snap {
+                self.tree[old].snap = self.tree[fresh].snap.clone();
                 changed = true;
             }
             if self.tree[old].depth != self.tree[fresh].depth {
@@ -1310,6 +1321,8 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.style.wrap == b.style.wrap
         && a.style.direction == b.style.direction
         && of_items(a) == of_items(b)
+        // (the blocks a `<center>` places, unless its `justify-items` does)
+        && a.style.justify_items == b.style.justify_items
 }
 
 /// What an item's own alignment takes from its container's `align-items` and `justify-items`: their self-start and

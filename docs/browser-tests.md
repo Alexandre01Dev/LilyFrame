@@ -65,9 +65,26 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | parts of tables, collapsed rows, negative margins, quirks line heights | 28,310 | 91.9 % |
 | absolute boxes in cells, in split inline boxes and at their static position (`5a6bd867`) | 28,364 | 92.0 % |
 | pages without a doctype, absolute boxes among lines, last baseline of a table | 28,403 | 92.2 % |
+| tables in flex columns, lines of a font size of 0, empty editable boxes (`9bcaebb6`; 13 of the 100 won are the references mended below) | 28,503 | 92.5 % |
+| 3D transforms, container queries, small capitals, float shapes from pictures, stand-in fonts (`8634659c`) | 28,843 | 93.6 % |
+| columns and their breaks, anchors, absolute boxes, right-to-left columns (`14be8ef3`; 334 won, 11 lost) | 29,166 | 94.6 % |
+| security and private pages, no change of layout (`55eb1441`) | 29,166 | 94.6 % |
+| line clamps, scroll snapping, initial letters, first lines, translated boxes in columns (`c232859f`) | 29,340 | 95.2 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
 row before: the last won 39 pages and lost none.
+
+Three things about the measure itself, found on the way and mended:
+
+- **Fourteen references were wrong**: Chromium had been asked before the page's fonts were there. They were made again; 13
+  pages passed with no change of the engine.
+- **The runner did not play animations** (it asked for a page's first instant only): 12 pages won and 1 lost by that alone.
+- **The drawing library it measured text with was a day old** until the last row. Run again with the one that ships: 2 pages
+  won, 1 lost. That page told of a real fault (the font of a letter after a rare sign, below).
+
+Pages counted as lost because Chromium 152, the reference, does not do what newer browsers do (Edge 159 was asked): 11 of
+`flow-start` and `flow-end`, 6 of `css-viewport/zoom/shape-outside-*`, 4 of `*-single-axis-scroll-container`, 2 of
+`intrinsic-percent-replaced`. We follow the newer ones and the share pays for it.
 
 The runner shapes scripts that join or stack their letters (Arabic, Indic) as the browser itself does since the row of
 27,912: before, it compared pages of these scripts with letters laid one by one.
@@ -101,7 +118,25 @@ compared box by box (`native/lilyframe-wpt`'s `page` command against Chromium 15
 - **Emoji** (Apple Color Emoji): an emoji is as wide as CoreText draws it at that size, rounded to a pixel of the screen
   (20 px at 16 px of text), not as wide as the font's own table says.
 - **A system font standing in** for letters a page's font lacks is tried on all the letters of that script still lacking
-  before another is looked for.
+  before another is looked for. The letter it is chosen for is the first one that has a script: a kana after a rare
+  bracket is drawn in the font it has alone, not in the bracket's.
+- **A clamped text** (`line-clamp`) counts the lines of the blocks in it, those in its inline boxes as well, and has its
+  ellipsis when anything in the flow follows its last line, an empty block too, a float not.
+
+### What a script may set
+
+A browser throws an invalid value away and the element keeps the one it had. Ours kept the invalid one: `e.style.left =
+'NaNpx'`, or a `calc(100% + )`, sent the element elsewhere, on any site whose scripts compute a position before they know
+it. Now the value is judged first (`css.refused`, answered by the compiler).
+
+- **How it was measured**: 78,935 pairs of a property and a value were set by a script in Chromium 152 and in ours, words and
+  units crossed with 712 properties, and values gathered in the sites of our fidelity tests; then 5,229 pairs of functions
+  and arguments for `transform`, `filter` and colors.
+- **Result**: of the 56,271 and 709 values Chromium keeps, none is refused. Of the 7,487 and 4,520 it refuses, 3,210 and
+  692 are still kept: mostly a `calc()` of the wrong type (`translate(calc(2 * 3))`) and values whose parts are each right
+  but wrongly put together. 15,177 pairs are of properties our bridge does not know.
+- `@supports` and `CSS.supports` still say no to 1,930 pairs Chromium takes: long lists of fonts, some shorthands, old
+  `-webkit-` names.
 
 Not followed yet: in quirks mode, Chromium matches classes and ids whatever their case (`.Foo` and `class=foo`); we do not.
 
@@ -203,6 +238,15 @@ Several shortcuts are only allowed because a test shows that they change nothing
   pixels were the same, but for the bottom of Hacker News (89.9 %), which is what the quirks above are for. After
   `7d5c550b`, the same nine sites: at least 99.8 %, but for Hacker News again (89.4 %), whose form now has its margin.
   Against Chromium 152, 34 of its 767 boxes were off before and 5 after; with the next lot (`39ed472f`), none is.
+
+### No layout may double at each level
+
+Some properties need a box laid out twice (a clamp, a float, a first line, a ruby annotation). If each level of a page
+does, forty nested boxes are laid out 2^40 times and the window hangs. `retained/paint/tests/nesting.rs` nests 21 such
+properties, alone and by pairs, in blocks and in inline boxes, 5 to 40 deep, and counts: at most 24 layouts a box.
+It does not find what it does not nest: a review, by reading alone, found such a fault in blocks with ruby annotations
+(`ba4e134e` to `55eb1441`, never in an installed version). They are in the test now, which hangs without the mend and takes
+13 s with it.
 
 ## Safety
 

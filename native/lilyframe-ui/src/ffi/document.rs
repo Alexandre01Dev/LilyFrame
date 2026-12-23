@@ -2254,6 +2254,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             layout.contain = contain_bits(raw.contain)?;
             layout.compressible = raw.contain & CONTAIN_COMPRESSIBLE != 0;
             layout.anonymous = raw.contain & CONTAIN_ANONYMOUS != 0;
+            layout.settles = raw.contain & CONTAIN_SETTLES != 0;
             layout.contain_intrinsic_width = intrinsic_size(&raw.contain_intrinsic_width)?;
             layout.contain_intrinsic_height = intrinsic_size(&raw.contain_intrinsic_height)?;
             layout.line_clamp = raw.line_clamp;
@@ -2340,10 +2341,11 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             layout.position = position(raw.position)?;
             layout.float = tag(raw.float_side & 0xff, &[Float::None, Float::Left, Float::Right])?;
             // Bits 8 to 23: `initial-letter`'s size in 64ths of a line, 0 for none; bits 24 to 31: its sink. A size
-            // under a line, a size without a sink or a sink without a size, or a float too, is malformed.
+            // under a line, a size without a sink or a sink without a size is malformed. (Document ABI 52: a letter
+            // that floats too is laid out as one.)
             layout.initial_letter = match ((raw.float_side >> 8) as u16, (raw.float_side >> 24) as u8) {
                 (0, 0) => None,
-                (size_64ths, sink) if size_64ths >= 64 && sink >= 1 && layout.float == Float::None => {
+                (size_64ths, sink) if size_64ths >= 64 && sink >= 1 => {
                     Some(crate::flex::InitialLetter { size_64ths, sink })
                 }
                 _ => return None,
@@ -3030,6 +3032,7 @@ fn wrap(value: u32) -> Option<FlexWrap> {
             FlexWrap::Wrap,
             FlexWrap::WrapReverse,
             FlexWrap::Balance,
+            FlexWrap::BalanceReverse,
         ],
     )
 }
@@ -3431,6 +3434,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 FlexWrap::Wrap,
                 FlexWrap::WrapReverse,
                 FlexWrap::Balance,
+                FlexWrap::BalanceReverse,
             ],
         ) | u32::from(layout.flex_line_count) << 16,
         justify_content: index(layout.justify_content, &JUSTIFY_CONTENTS) | if layout.justify_content_safe { ALIGN_SAFE } else { 0 },
@@ -3657,7 +3661,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         ),
         contain: u32::from(layout.contain)
             | if layout.compressible { CONTAIN_COMPRESSIBLE } else { 0 }
-            | if layout.anonymous { CONTAIN_ANONYMOUS } else { 0 },
+            | if layout.anonymous { CONTAIN_ANONYMOUS } else { 0 }
+            | if layout.settles { CONTAIN_SETTLES } else { 0 },
         line_clamp: layout.line_clamp,
         contain_intrinsic_width: length(layout.contain_intrinsic_width),
         contain_intrinsic_height: length(layout.contain_intrinsic_height),
@@ -3724,9 +3729,9 @@ fn paint_flags(raw: u32) -> Option<(bool, bool)> {
         .then_some((raw & PAINT_FLAG_OUTLINE != 0, raw & PAINT_FLAG_STACKING_CONTEXT != 0))
 }
 
-/// `LF_UI_CONTAIN_*` bits: any of the two, and of the four of document ABI 52.
+/// `LF_UI_CONTAIN_*` bits: any of the two, and of the six of document ABI 52.
 fn contain_bits(raw: u32) -> Option<u8> {
-    let raw = raw & !(CONTAIN_COMPRESSIBLE | CONTAIN_ANONYMOUS);
+    let raw = raw & !(CONTAIN_COMPRESSIBLE | CONTAIN_ANONYMOUS | CONTAIN_SETTLES);
     (raw & !u32::from(crate::flex::contain::ALL) == 0).then_some(raw as u8)
 }
 
@@ -3736,6 +3741,9 @@ pub(crate) const CONTAIN_COMPRESSIBLE: u32 = 1 << 8;
 /// The same word's `LF_UI_CONTAIN_ANONYMOUS` (document ABI 51 with it): an anonymous block, which percentage heights
 /// pass through (`flex::Style::anonymous`).
 pub(crate) const CONTAIN_ANONYMOUS: u32 = 1 << 9;
+/// The same word's `LF_UI_CONTAIN_SETTLES` (document ABI 52, added to it): a box painted from a whole device pixel
+/// (`flex::Style::settles`).
+pub(crate) const CONTAIN_SETTLES: u32 = 1 << 10;
 
 /// A `contain-intrinsic-size`: a finite nonnegative length in points, or auto for none.
 fn intrinsic_size(raw: &RawLength) -> Option<Length> {

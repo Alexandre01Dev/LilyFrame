@@ -9,6 +9,7 @@
 //!   lilyframe-wpt page --wpt <checkout> --page <path> [--ahem <file>]      one page's boxes (what a pass runs)
 
 mod page;
+mod painted;
 mod report;
 mod run;
 mod select;
