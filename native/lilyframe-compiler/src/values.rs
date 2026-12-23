@@ -197,8 +197,9 @@ pub fn font_size(value: &str, parent_size: f64) -> Option<f64> {
 pub fn align(value: &str, allow_auto: bool) -> Option<UiAlign> {
     match value {
         "auto" if allow_auto => Some(UiAlign::Auto),
-        "flex-start" | "start" | "self-start" => Some(UiAlign::FlexStart),
-        "flex-end" | "end" | "self-end" => Some(UiAlign::FlexEnd),
+        // flow-start and flow-end are the newer names of flex-start and flex-end (CSS Box Alignment 3 §4.2).
+        "flex-start" | "flow-start" | "start" | "self-start" => Some(UiAlign::FlexStart),
+        "flex-end" | "flow-end" | "end" | "self-end" => Some(UiAlign::FlexEnd),
         "center" => Some(UiAlign::Center),
         // normal is not stretch (document ABI 24): in a grid it stretches only a box without a ratio; in flex it is stretch.
         "normal" => Some(UiAlign::Normal),
@@ -238,8 +239,8 @@ pub fn justify(value: &str, own: bool) -> Option<UiJustify> {
             }
         }
         "stretch" => UiJustify::Stretch,
-        "start" | "flex-start" | "self-start" | "left" => UiJustify::Start,
-        "end" | "flex-end" | "self-end" | "right" => UiJustify::End,
+        "start" | "flex-start" | "flow-start" | "self-start" | "left" => UiJustify::Start,
+        "end" | "flex-end" | "flow-end" | "self-end" | "right" => UiJustify::End,
         "center" => UiJustify::Center,
         _ => return None,
     };

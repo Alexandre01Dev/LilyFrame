@@ -1126,8 +1126,8 @@ impl Compilation {
                 let (safe, value) = overflow_position(value);
                 c.safe = if safe { c.safe | SAFE_JUSTIFY } else { c.safe & !SAFE_JUSTIFY };
                 let r = match value {
-                    "flex-start" | "start" | "normal" | "left" | "stretch" => Some(UiJustifyContent::FlexStart),
-                    "flex-end" | "end" | "right" => Some(UiJustifyContent::FlexEnd),
+                    "flex-start" | "flow-start" | "start" | "normal" | "left" | "stretch" => Some(UiJustifyContent::FlexStart),
+                    "flex-end" | "flow-end" | "end" | "right" => Some(UiJustifyContent::FlexEnd),
                     "center" => Some(UiJustifyContent::Center),
                     "space-between" => Some(UiJustifyContent::SpaceBetween),
                     "space-around" => Some(UiJustifyContent::SpaceAround),
@@ -1160,8 +1160,8 @@ impl Compilation {
                 let (safe, value) = overflow_position(value);
                 c.safe = if safe { c.safe | SAFE_CONTENT } else { c.safe & !SAFE_CONTENT };
                 let r = match value {
-                    "flex-start" | "start" => Some(UiAlignContent::FlexStart),
-                    "flex-end" | "end" => Some(UiAlignContent::FlexEnd),
+                    "flex-start" | "flow-start" | "start" => Some(UiAlignContent::FlexStart),
+                    "flex-end" | "flow-end" | "end" => Some(UiAlignContent::FlexEnd),
                     "center" => Some(UiAlignContent::Center),
                     "stretch" | "normal" => Some(UiAlignContent::Stretch),
                     "space-between" => Some(UiAlignContent::SpaceBetween),
