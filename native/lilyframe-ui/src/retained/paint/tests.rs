@@ -20378,6 +20378,121 @@ fn a_box_of_a_definite_height_does_not_grow_when_its_content_moves_on() {
     assert_eq!(lay_out(None, false), ((0.0, 0.0, 100.0, 100.0), (50.0, 0.0, 50.0, 30.0), (50.0, 30.0, 50.0, 50.0)));
 }
 
+/// A box's block size is its own once it reaches its maximum height, and its block-end border and padding go where
+/// that size ends whatever its content overflows (`Pass::holds_height`, `Filling::resume_at`; Chromium 152, probed:
+/// wptfix/probe/flex/f6.html to f8.html; WPT css-break `block-max-height-001b`): in two columns 50 wide and 100 high, a
+/// block of maximum height 110 holding blocks 80 and 30 high kept whole ends 10 into the second column, the block after
+/// it there (30 down if it grew); in three columns 50 wide and 50 high, a block of maximum height 60 with a bottom border
+/// 10 whose child is 150 high ends 20 into the second column with its border, the block after it there, its child in all
+/// three.
+#[test]
+fn a_box_at_its_maximum_height_ends_where_its_block_size_does() {
+    use crate::flex::{Multicol, contain, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let columns = |count: u32, height: f64| {
+        let mut container = static_block(50.0 * f64::from(count), height);
+        container.layout.column_gap = Length::Points(0.0);
+        container.multicol = Some(Multicol { count, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        container
+    };
+    let unbreakable = |height: f64| {
+        let mut block = column_block(Some(height));
+        block.layout.contain = contain::SIZE;
+        block
+    };
+    let (mut page, _) = document();
+    let mut tall = column_block(None);
+    tall.layout.max_height = Length::Points(110.0);
+    let operations = [
+        insert(None, root.clone()),
+        insert(Some(0), columns(2, 100.0)),
+        insert(Some(1), tall),
+        insert(Some(2), unbreakable(80.0)),
+        insert(Some(2), unbreakable(30.0)),
+        insert(Some(1), column_block(Some(50.0))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!([rects[2], rects[4], rects[5]], [(0.0, 0.0, 100.0, 100.0), (50.0, 0.0, 50.0, 30.0), (50.0, 10.0, 50.0, 50.0)]);
+    let (mut page, _) = document();
+    let mut bounded = column_block(None);
+    bounded.layout.max_height = Length::Points(60.0);
+    bounded.layout.border.bottom = 10.0;
+    bounded.layout.box_sizing = crate::flex::BoxSizing::ContentBox;
+    let operations = [
+        insert(None, root),
+        insert(Some(0), columns(3, 50.0)),
+        insert(Some(1), bounded),
+        insert(Some(2), column_block(Some(150.0))),
+        insert(Some(1), column_block(Some(20.0))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[2..5], [(0.0, 0.0, 100.0, 50.0), (0.0, 0.0, 150.0, 50.0), (50.0, 20.0, 50.0, 20.0)]);
+}
+
+/// A box of a definite height is consumed whole by the columns it is in, whatever breaks took from its content
+/// (`OWN_HEIGHT`; Chromium 152, probed: wptfix/probe/flex/f9.html; WPT css-break
+/// `flexbox/multi-line-row-flex-fragmentation-094`): in five columns 50 wide and 50 high, a block 180 high holding
+/// blocks 40 high 30 apart, the margin between them truncated at the break, ends 30 into the fourth column, the block
+/// after it there; so does a column flex container whose row gap of 30 is truncated so. In two columns 100 high, a
+/// block 100 high whose second child a forced break puts in the second ends at its top, the block after it there
+/// (Chromium 152, probed: wptfix/probe/flex/f10.html; WPT css-break `flexbox/single-line-column-flex-fragmentation-037`).
+#[test]
+fn a_box_of_a_definite_height_is_consumed_whole_past_the_breaks_in_it() {
+    use crate::flex::{FlexDirection, Multicol, contain, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = static_block(250.0, 50.0);
+    columns.layout.column_gap = Length::Points(0.0);
+    columns.multicol = Some(Multicol { count: 5, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let unbreakable = |height: f64, margin: f64| {
+        let mut block = column_block(Some(height));
+        block.layout.contain = contain::SIZE;
+        block.layout.margin.bottom = Length::Points(margin);
+        block
+    };
+    for flex in [false, true] {
+        let mut own = column_block(Some(180.0));
+        if flex {
+            own.layout.display = Display::Flex;
+            own.layout.direction = FlexDirection::Column;
+            own.layout.row_gap = Length::Points(30.0);
+            own.layout.align_items = crate::flex::Align::Stretch;
+        }
+        let (mut page, _) = document();
+        let operations = [
+            insert(None, root.clone()),
+            insert(Some(0), columns.clone()),
+            insert(Some(1), own),
+            insert(Some(2), unbreakable(40.0, if flex { 0.0 } else { 30.0 })),
+            insert(Some(2), unbreakable(40.0, 0.0)),
+            insert(Some(1), unbreakable(10.0, 0.0)),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        assert_eq!(rects[2..6], [(0.0, 0.0, 200.0, 50.0), (0.0, 0.0, 50.0, 40.0), (50.0, 0.0, 50.0, 40.0), (150.0, 30.0, 50.0, 10.0)], "flex {flex}");
+    }
+    let mut two = static_block(100.0, 100.0);
+    two.layout.column_gap = Length::Points(0.0);
+    two.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut forced = unbreakable(10.0, 0.0);
+    forced.multicol = Some(Multicol { flags: multicol_flags::BREAK_BEFORE, ..Multicol::default() });
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), two),
+        insert(Some(1), column_block(Some(100.0))),
+        insert(Some(2), unbreakable(30.0, 0.0)),
+        insert(Some(2), forced),
+        insert(Some(1), unbreakable(50.0, 0.0)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!([rects[2], rects[4], rects[5]], [(0.0, 0.0, 50.0, 100.0), (50.0, 0.0, 50.0, 10.0), (50.0, 0.0, 50.0, 50.0)]);
+}
+
 /// A box of a definite height that its content fills keeps the breaks after its last child after itself, as it did
 /// before its end had a piece of its own (`multicol::end_piece`; Chromium 152, probed; WPT css-break
 /// `flexbox/multi-line-column-flex-fragmentation-024`): in two columns 50 wide and 100 high, after a block 50 high, a

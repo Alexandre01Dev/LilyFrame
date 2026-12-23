@@ -163,6 +163,13 @@ pub(crate) struct ColumnItem {
 /// block after it there).
 const OWN_HEIGHT: u32 = 1 << 31;
 
+/// With `OWN_HEIGHT`, a box whose block size is its maximum height (`Pass::holds_height`): it ends no further below its
+/// first piece than it is high, and earlier when breaks took room from its content (gaps or margins truncated), as Blink
+/// clamps what its content gives; without, it ends exactly that far below, as a definite or minimum height is consumed
+/// whole (Chromium 152, WPT css-break `flexbox/multi-line-row-flex-fragmentation-094`: a wrapping row 184 high whose
+/// gaps between lines are truncated at the breaks is in four columns 60 high all the same).
+const OWN_HEIGHT_MOST: u32 = 1 << 27;
+
 /// The first piece of a box with `break-inside: avoid` taller than its columns may be (`Pass::fragmentation`), which
 /// they break inside all the same: a break before it when something is above it in its column, inside it only from a
 /// column's top, as Blink breaks before a box rather than inside it against `avoid` (`MovePastBreakpoint`), and its
@@ -844,16 +851,39 @@ impl Filling<'_, '_> {
                 && let Some(first) = (item.line as usize).checked_sub(base).filter(|&first| first < index)
                 && let Some(&moved) = self.moved.get(first)
             {
+                let most = item.flags & OWN_HEIGHT_MOST != 0;
                 if parallel {
                     // (A flow's columns are `height` apart: as high below its first piece as the box is.)
-                    at.shift = at.shift.min(moved);
+                    at.shift = if most { at.shift.min(moved) } else { moved };
                 } else {
                     // Its columns start where their first pieces do: its end is as far below its first piece, the
                     // columns it took counted whole, as it is high (Chromium 152, probed: wptfix/probe/hcut.html).
                     let column = f64::from(self.placement[first].0);
                     let from = items[first].top + moved - self.column_tops[first];
-                    let end = (from + item.top - items[first].top - (f64::from(at.column) - column) * height).max(0.0);
-                    at.shift -= (item.top + at.shift - at.top - end).max(0.0);
+                    // (Consumed whole before this column, its height past its content ends at its top: Chromium 152,
+                    // probed: wptfix/probe/flex/f10.html, a block 100 high in columns 100 high whose second child a
+                    // forced break puts in the second, what follows at that one's top.)
+                    let end = (from + item.top - items[first].top - (f64::from(at.column) - column) * height)
+                        .max(if most { 0.0 } else { -item.height });
+                    let over = item.top + at.shift - at.top - end;
+                    at.shift -= if most { over.max(0.0) } else { over };
+                }
+                // Consumed whole, it ends in the column its height reaches, as far into it as that height goes on
+                // past the columns before, as Blink's fragments of it fill each column (Chromium 152, probed:
+                // wptfix/probe/flex/f9.html: a box 180 high in columns 50 high whose second child goes on in the
+                // second, the margin 30 above it truncated at the break, ends 30 into the fourth).
+                let past = item.top + at.shift - at.top;
+                if !most && !self.spent && height > 0.0 && (parallel || self.ahead.is_none()) && past > height + 1e-9 {
+                    let more = (((past - 1e-9) / height).floor() as u32).min(MAX_SLICED_COLUMNS.saturating_sub(at.column));
+                    if more > 0 {
+                        if !parallel {
+                            self.record(Tops { column: at.column + 1, top: at.top + height, step: height })?;
+                        }
+                        at.top += f64::from(more) * height;
+                        at.column += more;
+                        self.reached = self.reached.max(at.column);
+                        (at.start, at.open) = (index, index);
+                    }
                 }
             }
             let top = item.top + at.shift;
@@ -1196,13 +1226,15 @@ fn rest_after(last: Option<&ColumnItem>, lowest: f64, end: f64, margin_inside: b
     (end > reached + 1e-9).then(|| ColumnItem { top: reached, height: end - reached, ..rest_piece() })
 }
 
-/// The end of a split box of a definite height that its content reaches (`rest_of` finds no height past it): a piece of
-/// no height there, as `rest_of`'s (`OWN_HEIGHT`), never broken before, so that the box ends as far below its first
-/// piece as it is high when its content moves on (WPT css-break `flexbox/multi-line-row-flex-fragmentation-011`: an
-/// item 110 high whose second line goes on in the next column ends 10 into it, the next row of items there).
-fn end_piece(height: Length, items: &[ColumnItem], end: f64) -> Option<ColumnItem> {
+/// The end of a split box whose block size is its own (`Pass::holds_height`) that its content reaches (`rest_of` finds
+/// no height past it): a piece of no height there, as `rest_of`'s (`OWN_HEIGHT`), never broken before, so that the box
+/// ends as far below its first piece as it is high when its content moves on (WPT css-break
+/// `flexbox/multi-line-row-flex-fragmentation-011`: an item 110 high whose second line goes on in the next column ends
+/// 10 into it, the next row of items there).
+fn end_piece(holds: Option<bool>, items: &[ColumnItem], end: f64) -> Option<ColumnItem> {
     let reaches = items.last().is_some() && items.iter().all(|item| item.bottom() <= end + 1e-9);
-    (matches!(height, Length::Points(_)) && reaches).then(|| ColumnItem { top: end, sliceable: false, ..rest_piece() })
+    let exact = holds.filter(|_| reaches)?;
+    Some(ColumnItem { top: end, flags: if exact { 0 } else { OWN_HEIGHT_MOST }, sliceable: false, ..rest_piece() })
 }
 
 /// A piece of a box's height past its content (`rest_of`), cut as an empty block is; its top and height to set.
@@ -3469,6 +3501,28 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (self.own_style(record.node).border.top + record.padding.top).max(0.0)
     }
 
+    /// Whether a box's block size is its own and not its content's, so that it does not grow when its content moves on
+    /// in the columns (`end_piece`): a definite height, or a maximum height it reaches, as Blink clamps the block size
+    /// its fragments consume (Chromium 152, probed: wptfix/probe/flex/f6.html: a block `max-height: 200px` whose
+    /// children are 50 and 150 high, in columns 100 high, the second pushed to the next column, ends 100 into it; WPT
+    /// css-break `flexbox/single-line-column-flex-fragmentation-026`). Not yet a maximum it does not reach, which its
+    /// growth reaches all the same (one 220 high there ends 120 into it).
+    /// `Some(true)` for a definite height (consumed whole), `Some(false)` for a maximum (`OWN_HEIGHT_MOST`).
+    fn holds_height(&self, record: &BoxRecord) -> Option<bool> {
+        let style = self.own_style(record.node);
+        match style.max_height {
+            _ if matches!(style.height, Length::Points(_)) => Some(true),
+            Length::Points(most) => {
+                let edges = match style.box_sizing {
+                    BoxSizing::ContentBox => style.border.vertical() + record.padding.vertical(),
+                    BoxSizing::BorderBox => 0.0,
+                };
+                (record.height >= most + edges - 1e-6).then_some(false)
+            }
+            _ => None,
+        }
+    }
+
     /// A box's block-end border and padding (step 2c): what its last fragment ends with.
     fn tail_of(&self, record: &BoxRecord) -> f64 {
         (self.own_style(record.node).border.bottom + record.padding.bottom).max(0.0)
@@ -4160,8 +4214,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     clip_overflow(&mut items[first..], y - content_top + laid.height);
                 }
                 let (own, end) = (&items[boxes[index].first as usize..], y - content_top + laid.height - tail);
-                if let Some(mut rest) = rest_of(own, end, false).or_else(|| end_piece(pass.own_style(laid.node).height, own, end)) {
-                    (rest.flags, rest.line) = (OWN_HEIGHT, boxes[index].first);
+                if let Some(mut rest) = rest_of(own, end, false).or_else(|| end_piece(pass.holds_height(&laid), own, end)) {
+                    (rest.flags, rest.line) = (OWN_HEIGHT | rest.flags & OWN_HEIGHT_MOST, boxes[index].first);
                     if tail <= 0.0 {
                         // (The bottom margin after its last piece, which is now this one.)
                         let last = items.len() - 1;
@@ -4383,11 +4437,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     Some(from) => (end > from + 1e-9).then(|| ColumnItem { top: from, height: end - from, ..rest_piece() }),
                     None => rest_after(own.last(), lowest, end, true).or_else(|| {
                         at_end = true;
-                        end_piece(self.own_style(laid.node).height, own, end)
+                        end_piece(self.holds_height(&laid), own, end)
                     }),
                 };
                 if let Some(mut rest) = rest {
-                    (rest.flags, rest.line) = (OWN_HEIGHT, boxes[index].first);
+                    (rest.flags, rest.line) = (OWN_HEIGHT | rest.flags & OWN_HEIGHT_MOST, boxes[index].first);
                     // (A piece of no height at its end is now its last: the breaks after its last piece go after it, as
                     // they did with no such piece; WPT css-break `flexbox/multi-line-column-flex-fragmentation-024`,
                     // a flex line's `break-after: avoid`.)
@@ -4401,25 +4455,33 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                     items.push(rest);
                 }
+                // Content below its border box's end: what follows goes on from that end (`Filling::resume_at`), and so
+                // do its block-end border and padding, where its block size ends whatever overflows it, as Blink's
+                // fragments consume a box's block size (`FinishFragmentation`; Chromium 152, WPT css-break
+                // `block-max-height-001b`: a box 152 high whose child is 202 high, in columns 70 high, ends in the
+                // third, the child in the fourth); not for a container broken in parallel or in one (what follows a set
+                // goes on below its lowest flow).
+                let own_end = boxes[index].y - content_top + laid.height;
+                let overflows = plan == NONE && open.iter().all(|own| own.plan == NONE) && lowest > own_end + 1e-9;
+                let own_tail = u32::try_from(items.len()).map_err(|_| FlexError::AllocationFailed)?;
                 if tail > 0.0 {
                     items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                     items.push(ColumnItem::tail(end, tail, laid.margins.bottom, 0));
                 }
-                // Content below its border box's end: what follows goes on from that end (`Filling::resume_at`); not
-                // for a container broken in parallel or in one (what follows a set goes on below its lowest flow).
-                let own_end = boxes[index].y - content_top + laid.height;
                 if let Some(found) = parallels.as_deref_mut()
-                    && plan == NONE
-                    && open.iter().all(|own| own.plan == NONE)
-                    && lowest > own_end + 1e-9
+                    && overflows
                 {
                     let next = u32::try_from(items.len()).map_err(|_| FlexError::AllocationFailed)?;
-                    // (The outermost box's end, of boxes that end together.)
-                    if found.resumes.last().is_some_and(|&(item, ..)| item == next) {
-                        found.resumes.pop();
+                    for (item, from) in [(own_tail, end), (next, own_end)] {
+                        if item == next || tail > 0.0 {
+                            // (The outermost box's end, of boxes that end together.)
+                            if found.resumes.last().is_some_and(|&(last, ..)| last == item) {
+                                found.resumes.pop();
+                            }
+                            found.resumes.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                            found.resumes.push((item, from, in_flow <= own_end + 1e-9));
+                        }
                     }
-                    found.resumes.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-                    found.resumes.push((next, own_end, in_flow <= own_end + 1e-9));
                 }
                 // A float's pieces (`IN_FLOAT`).
                 if self.floating(laid.node) {
