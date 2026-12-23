@@ -1,0 +1,9 @@
+project willow.frog {
+    include std
+    startup = "main.fletx"
+    dependencies {
+        graphic.willow { path = "../../../graphic.willow" }
+        lilyframe.graphic { path = "../../../lilyframe.graphic" }
+        lilyframe.willow { path = "../.." }
+    }
+}

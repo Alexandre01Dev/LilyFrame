@@ -15,10 +15,11 @@ include std.webgl;
 include graphic.willow as core;
 import graphic.willow.{Hit};
 import graphic.shader.{Color, Shader, Vec3};
-import graphic.willow.draws.{Draw, Frame, Mix};
+import graphic.willow.draws.{Draw, Frame, Mix, Shade};
 import graphic.willow.form.{Channel, Form, ball, box, plane};
 include graphic.willow.glb as glb;
 import graphic.willow.lit.{Dots};
+import graphic.willow.orbit.{Orbit};
 import graphic.willow.paint.{Material, Paint};
 import lilyframe.graphic.{openGl, Blend, DrawTarget, Geometry, Graphic, Picture, Shape};
 import lilyframe.willow.host.{PageBytes, PageMaths};
@@ -27,6 +28,7 @@ import lilyframe.willow.host.{PageBytes, PageMaths};
 class Tag {
     var thing: core.Thing? = null;
     var camera: core.Camera? = null;
+    var orbit: Orbit? = null;
     var effect: Shader? = null;
     var file: String = "";
     var path: String = "";
@@ -41,6 +43,8 @@ class Tag {
 
 const mark = "data-willow";
 const mostBytes = 67108864;
+/// Stands for the path of a tag when the camera is what is dragged.
+const orbiting = "camera";
 var made = 0;
 /// The tags no scene has read yet, by the number their node carries. The Stage that reads one takes it.
 var tags: Map<String, Tag> = {};
@@ -117,20 +121,28 @@ fun kept(name: String, make: fun(): Form): Form {
 
 // ==== the tags ====
 
-/// `look` is where it looks, `angle` how much it sees from bottom to top, in radians.
-export fun Camera(at: List<Float>? = null, look: List<Float>? = null, angle: Float = 0.8, near: Float = 0.1, far: Float = 100.0): Node {
+/// `look` is where it looks, `angle` how much it sees from bottom to top, in radians. With `orbit`, who sees the scene
+/// turns around that place: the mouse or a finger that drags what has no `onDrag`, the wheel for nearer and farther, and
+/// the arrows, + and - once the picture has the keyboard. `lowest` is how far under it may go, in radians.
+export fun Camera(at: List<Float>? = null, look: List<Float>? = null, angle: Float = 0.8, near: Float = 0.1, far: Float = 100.0, orbit: Bool = false, lowest: Float = -1.5): Node {
     const tag = Tag();
-    tag.camera = core.Camera(if (at == null) Vec3(0.0, 1.0, 4.0) else vec("at", at, 0.0), vec("look", look, 0.0), angle, near, far);
+    const camera = core.Camera(if (at == null) Vec3(0.0, 1.0, 4.0) else vec("at", at, 0.0), vec("look", look, 0.0), angle, near, far);
+    tag.camera = camera;
+    if (orbit) {
+        tag.orbit = Orbit(camera, lowest: lowest);
+    }
     return put(tag);
 }
 
 /// `kind`: `sun` shines from its place towards the middle, the same everywhere; `lamp` around itself, up to `reach`.
-export fun Light(kind: String = "sun", at: List<Float>? = null, color: List<Float>? = null, strength: Float = 1.0, reach: Float = 10.0): Node {
+/// `shadow`: how far around what the camera looks at a sun makes shadows. The smaller, the sharper; 0 for none. One sun
+/// of a scene makes some.
+export fun Light(kind: String = "sun", at: List<Float>? = null, color: List<Float>? = null, strength: Float = 1.0, reach: Float = 10.0, shadow: Float = 0.0): Node {
     if (kind != "sun" && kind != "lamp") {
         throw Error("willow", "A Light is a 'sun' or a 'lamp', not a '${kind}'.");
     }
     const tag = Tag();
-    tag.thing = core.Light(kind == "sun", vec("color", color, 1.0), strength, reach, if (at == null) null else vec("at", at, 0.0));
+    tag.thing = core.Light(kind == "sun", vec("color", color, 1.0), strength, reach, if (at == null) null else vec("at", at, 0.0), shadow);
     return put(tag);
 }
 
@@ -279,6 +291,10 @@ class Stage {
     var files: Map<String, Filed> = {};
     /// Where the scene is drawn when effects follow it, and the second picture they need between two of them.
     var pictures: List<DrawTarget> = [];
+    /// What the sun that makes shadows sees.
+    var map: DrawTarget? = null;
+    var shades: Bool = false;
+    var orbit: Orbit? = null;
     var isStale: Bool = true;
     var hears: Bool = false;
     var drags: Bool = false;
@@ -336,9 +352,20 @@ class Stage {
         this.effects = List<Shader>();
         this.hears = false;
         this.drags = false;
+        this.shades = false;
+        this.orbit = null;
         this.gather(this.canvas, this.scene.root, "", before);
         // A finger that drags a thing must not scroll the page.
-        this.canvas.style.setProperty("touch-action", if (this.drags) "none" else "auto");
+        this.canvas.style.setProperty("touch-action", if (this.drags || this.orbit != null) "none" else "auto");
+        if (this.orbit != null) {
+            this.canvas.setAttribute("tabindex", "0");
+        } else {
+            this.canvas.removeAttribute("tabindex");
+        }
+        if (this.shades && this.map == null) {
+            this.map = this.gl.target(side: this.scene.last.shade.side);
+            this.scene.map = this.map;
+        }
         this.release();
     }
 
@@ -363,6 +390,7 @@ class Stage {
             const camera = tag.camera;
             if (camera != null) {
                 this.scene.camera = camera;
+                this.orbit = tag.orbit;
             }
             const effect = tag.effect;
             if (effect != null) {
@@ -371,6 +399,7 @@ class Stage {
             const thing = tag.thing;
             if (thing != null) {
                 parent.add(thing);
+                this.shades = this.shades || (thing is core.Light && (thing as core.Light).shadow > 0.0);
                 if (tag.file != "") {
                     this.load(tag.file, thing);
                 }
@@ -426,6 +455,13 @@ class Stage {
             picture.free();
         }
         this.pictures = List<DrawTarget>();
+        const map: DrawTarget? = this.map;
+        if (map != null) {
+            map.free();
+            this.map = null;
+            this.scene.map = null;
+            this.isStale = true;
+        }
     }
 
     // ---- files ----
@@ -461,11 +497,13 @@ class Stage {
         try {
             const model: glb.Model = glb.readGlb(PageBytes(bytes));
             for (each in model.pictures) {
-                imageOf(bytes.part(each.start, each.length), each.type, fun(image: Any?) {
-                    if (image != null) {
-                        each.show(this.gl.image(image));
-                        this.gl.wake();
+                imageOf(bytes.part(each.start, each.start + each.length), each.type, fun(image: Any?) {
+                    if (image == null) {
+                        console.error("lilyframe.willow: a picture of '${path}' cannot be read, so what it covers has its plain color.");
+                        return;
                     }
+                    each.show(this.gl.image(image));
+                    this.gl.wake();
                 });
             }
             if (model.left.length > 0) {
@@ -500,11 +538,17 @@ class Stage {
         const gl = this.gl;
         const frame = this.scene.frame(gl.width, gl.height);
         const hasEffects = this.effects.length > 0;
+        const shade = frame.shade;
+        if (shade.isOn) {
+            this.shadow(shade);
+        }
         if (hasEffects) {
             while (this.pictures.length < Int(min(this.effects.length, 2))) {
                 this.pictures.add(gl.target());
             }
             gl.into(this.pictures[0]);
+        } else if (shade.isOn) {
+            gl.into(null);
         }
         gl.clear(0.0, 0.0, 0.0, 0.0);
         gl.camera = frame.camera as Float32Array;
@@ -525,6 +569,18 @@ class Stage {
         }
         if (this.hears) {
             this.point();
+        }
+    }
+
+    /// The things as the sun sees them, so that the shaders know what it does not reach.
+    fun shadow(shade: Shade) {
+        const gl = this.gl;
+        gl.into(this.map);
+        gl.clear(1.0, 1.0, 1.0, 1.0);
+        gl.camera = shade.camera as Float32Array;
+        for (draw in shade.draws) {
+            gl.model = draw.model as Float32Array;
+            gl.draw(this.buffersOf(draw.form), draw.shader, 1, Blend.None, true, !draw.twoSided);
         }
     }
 
@@ -585,6 +641,12 @@ class Stage {
             const y = this.y;
             this.follow(happened);
             this.hasMoved = true;
+            if (this.held == orbiting) {
+                // The height of the picture is half a turn.
+                const by = 3.14159 / Float(max(this.gl.height, 1));
+                this.around((x - this.x) * by, (this.y - y) * by);
+                return;
+            }
             const tag: Tag? = this.at(this.held);
             if (tag != null && tag.onDrag != null) {
                 const call = tag.onDrag as fun(Float, Float): Void;
@@ -596,12 +658,33 @@ class Stage {
             this.hasMoved = false;
             const hit: core.Hit? = this.scene.under(this.x, this.y);
             const tag: Tag? = if (hit == null) null else this.ownerOf(hit.mesh, fun(each: Tag): Bool { return each.onDrag != null; });
-            if (tag != null) {
-                this.held = tag.path;
+            this.held = if (tag != null) tag.path else if (this.orbit != null) orbiting else "";
+            if (this.held != "") {
                 document.addEventListener("pointermove", drag);
                 document.addEventListener("pointerup", this.drop as fun(Event): Void);
                 document.addEventListener("pointercancel", this.drop as fun(Event): Void);
             }
+        });
+        canvas.addEventListener("wheel", fun(happened: Event) {
+            const orbit: Orbit? = this.orbit;
+            if (orbit != null) {
+                happened.preventDefault();
+                orbit.nearer(1.0 - clamp(Float(happened.deltaY) * 0.002, -0.3, 0.3));
+                this.gl.wake();
+            }
+        });
+        canvas.addEventListener("keydown", fun(happened: Event) {
+            const orbit: Orbit? = this.orbit;
+            const key = happened.key;
+            const known = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "-"].indexOf(key);
+            if (orbit == null || known < 0 || happened.ctrlKey || happened.metaKey || happened.altKey) {
+                return;
+            }
+            happened.preventDefault();
+            if (known > 3) {
+                orbit.nearer(if (known == 4) 1.1 else 0.9);
+            }
+            this.around(if (known == 0) -0.1 else if (known == 1) 0.1 else 0.0, if (known == 2) 0.1 else if (known == 3) -0.1 else 0.0);
         });
         this.drop = fun(happened: Event) {
             this.held = "";
@@ -624,6 +707,14 @@ class Stage {
                 tellHit((tag as Tag).onClick, hit as Hit);
             }
         });
+    }
+
+    fun around(x: Float, y: Float) {
+        const orbit: Orbit? = this.orbit;
+        if (orbit != null) {
+            orbit.turn(x, y);
+            this.gl.wake();
+        }
     }
 
     fun follow(happened: Event) {

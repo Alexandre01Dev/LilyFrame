@@ -96,6 +96,20 @@ fun start() {
         again.image = targets[0];
         gl.draw(square, again);
     });
+    // A square of 16 pixels whatever the canvas is, read from its bottom row and without a mixed pixel.
+    List<DrawTarget> squares = [];
+    const read = Shown();
+    scene("square", false, fun(gl: Graphic, square: Geometry) {
+        if (squares.length == 0) {
+            squares.add(gl.target(side: 16));
+        }
+        gl.into(squares[0]);
+        gl.clear(0.0, 0.0, 0.0);
+        gl.draw(square, place);
+        gl.into(null);
+        read.image = squares[0];
+        gl.draw(square, read);
+    });
     const exchanged = Exchanged();
     scene("effect", false, fun(gl: Graphic, square: Geometry) {
         if (targets.length == 1) {

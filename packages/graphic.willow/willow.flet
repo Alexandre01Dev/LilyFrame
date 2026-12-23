@@ -1,11 +1,11 @@
 // graphic.willow: a scene of things, seen by a camera, that ends in an ordered list of draws. It knows no page, no
 // WebGL, no engine, no file and no network: a host draws the list. The format of the list is a page of LilyFrame's
 // docs/webgl-scene.md.
-import std.math.{sqrt, tan};
-import graphic.shader.{Program, Shader, Vec3, Vec4};
-import graphic.willow.draws.{Draw, Frame, Mix};
+import std.math.{floor, sqrt, tan};
+import graphic.shader.{Program, Shader, Texture, Vec3, Vec4};
+import graphic.willow.draws.{Draw, Frame, Mix, Shade};
 import graphic.willow.form.{Form, Channel};
-import graphic.willow.lit.{Source};
+import graphic.willow.lit.{Cast, Source};
 import graphic.willow.maths.{Maths};
 import graphic.willow.paint.{Lights, Material, Paint};
 
@@ -66,6 +66,8 @@ export class Mesh extends Thing {
     var material: Material;
     var instances: Int = 1;
     var draw: Draw? = null;
+    /// The same thing as the sun sees it.
+    var cast: Draw? = null;
 
     init(form: Form, material: Material? = null, at: Vec3? = null, turn: Vec3? = null, size: Vec3? = null) {
         super(at, turn, size);
@@ -75,18 +77,21 @@ export class Mesh extends Thing {
 }
 
 /// A sun shines on everything the same way, from its place towards (0, 0, 0). A lamp shines around itself up to `reach`.
+/// The first sun with a `shadow` makes some, that far around what the camera looks at: the smaller, the sharper.
 export class Light extends Thing {
     var isSun: Bool;
     var color: Vec3;
     var strength: Float;
     var reach: Float;
+    var shadow: Float;
 
-    init(isSun: Bool = true, color: Vec3? = null, strength: Float = 1.0, reach: Float = 10.0, at: Vec3? = null) {
+    init(isSun: Bool = true, color: Vec3? = null, strength: Float = 1.0, reach: Float = 10.0, at: Vec3? = null, shadow: Float = 0.0) {
         super(at ?? Vec3(1.0, 2.0, 1.5));
         this.isSun = isSun;
         this.color = color ?? Vec3(1.0, 1.0, 1.0);
         this.strength = strength;
         this.reach = reach;
+        this.shadow = shadow;
     }
 }
 
@@ -150,13 +155,16 @@ export class Scene {
     var found: List<Draw> = [];
     var back: Any;
     var canSee: Bool = false;
+    /// The picture the host draws the shadows into (Shade). Without one there is no shadow.
+    var map: Texture? = null;
+    var caster: Cast? = null;
 
     init(maths: Maths? = null) {
         this.maths = maths ?? Maths();
         this.root = Thing();
         this.camera = Camera();
         this.ambient = Vec3(0.15, 0.15, 0.15);
-        this.last = Frame(this.maths.matrix());
+        this.last = Frame(this.maths.matrix(), this.maths.matrix());
         this.lights = Lights();
         this.own = this.maths.matrix();
         this.sight = [0.0];
@@ -177,6 +185,7 @@ export class Scene {
         }
         this.see(Float(width) / Float(height));
         this.walk(this.root, null);
+        this.shade();
         this.light();
         for (mesh in this.meshes) {
             this.give(mesh);
@@ -208,7 +217,11 @@ export class Scene {
         this.maths.product(frame.camera, frame.camera, this.own);
         frame.eye = eye;
         this.canSee = this.maths.inverse(this.back, frame.camera);
-        const m = frame.camera;
+        this.sight = this.sidesOf(frame.camera, eye);
+    }
+
+    /// The six sides of what a camera sees, then its eye.
+    fun sidesOf(m: Any, eye: Vec3): Any {
         List<Float> sides = [];
         for (row in 0..3) {
             for (sign in [1.0, -1.0]) {
@@ -225,7 +238,7 @@ export class Scene {
         for (each in [eye.x, eye.y, eye.z]) {
             sides.add(each);
         }
-        this.sight = this.maths.numbers(sides);
+        return this.maths.numbers(sides);
     }
 
     fun walk(thing: Thing, parent: Any?) {
@@ -251,14 +264,94 @@ export class Scene {
         }
     }
 
-    /// Hands the lights to every material, suns first, eight at most.
+    /// What the first sun that makes shadows sees: a square of the world, seen from far away.
+    fun shade() {
+        const shade = this.last.shade;
+        shade.isOn = false;
+        shade.draws.clear();
+        const map: Texture? = this.map;
+        const sun: Light? = this.sunWithShadow();
+        if (map == null || sun == null) {
+            return;
+        }
+        shade.isOn = true;
+        shade.map = map;
+        // It looks from its place towards the middle.
+        const m = this.maths;
+        const world = sun.world as Any;
+        const back = unit(m.get(world, 12), m.get(world, 13), m.get(world, 14), Vec3(0.0, 1.0, 0.0));
+        const right = unit(back.z, 0.0, 0.0 - back.x, Vec3(1.0, 0.0, 0.0));
+        const top = Vec3(back.y * right.z - back.z * right.y, back.z * right.x - back.x * right.z, back.x * right.y - back.y * right.x);
+        const around = this.camera.look;
+        const grain = sun.shadow * 2.0 / Float(shade.side);
+        // By whole points of the picture, so that the edges of the shadows stand still when the camera moves.
+        const x = floor((right.x * around.x + right.y * around.y + right.z * around.z) / grain) * grain;
+        const y = floor((top.x * around.x + top.y * around.y + top.z * around.z) / grain) * grain;
+        const z = back.x * around.x + back.y * around.y + back.z * around.z;
+        const wide = 0.5 / sun.shadow;
+        // What stands far above still makes a shadow.
+        const deep = 0.125 / sun.shadow;
+        shade.grain = grain;
+        shade.sides.clear();
+        shade.sides.add(Vec4(right.x * wide, right.y * wide, right.z * wide, 0.5 - x * wide));
+        shade.sides.add(Vec4(top.x * wide, top.y * wide, top.z * wide, 0.5 - y * wide));
+        const far = Vec4(0.0 - back.x * deep, 0.0 - back.y * deep, 0.0 - back.z * deep, 0.5 + z * deep);
+        shade.sides.add(far);
+        List<Float> camera = [];
+        for (column in 0..4) {
+            for (side in shade.sides) {
+                const part = match (column) { 0 => side.x, 1 => side.y, 2 => side.z, _ => side.w - 0.5 };
+                camera.add(part * 2.0);
+            }
+            camera.add(if (column == 3) 1.0 else 0.0);
+        }
+        m.fill(shade.camera, camera);
+        const sight = this.sidesOf(shade.camera, this.camera.at);
+        const cast: Cast = this.caster ?? Cast(deep: far);
+        this.caster = cast;
+        cast.deep = far;
+        for (mesh in this.meshes) {
+            const material = mesh.material;
+            const form = mesh.form;
+            // Where the instances stand only their shader knows.
+            if (material.mix != Mix.Solid || !material.casts || mesh.instances != 1 || form.isPoints) {
+                continue;
+            }
+            const place = mesh.world as Any;
+            if (!(m.reach(place, form.center.x, form.center.y, form.center.z, form.radius, sight) >= 0.0)) {
+                continue;
+            }
+            const draw: Draw = mesh.cast ?? Draw(form, cast, place);
+            mesh.cast = draw;
+            draw.form = form;
+            draw.shader = cast;
+            draw.model = place;
+            draw.twoSided = material.twoSided;
+            shade.draws.add(draw);
+        }
+    }
+
+    fun sunWithShadow(): Light? {
+        for (light in this.shining) {
+            if (light.isSun && light.shadow > 0.0) {
+                return light;
+            }
+        }
+        return null;
+    }
+
+    /// Hands the lights to every material, suns first, eight at most. The sun that makes shadows is the first.
     fun light() {
         const lights = this.lights;
+        const shade = this.last.shade;
+        const first: Light? = if (shade.isOn) this.sunWithShadow() else null;
         lights.ambient = this.ambient;
+        lights.shade = if (shade.isOn) shade else null;
         lights.sources.clear();
-        for (suns in [true, false]) {
+        for (turn in 0..3) {
+            const suns = turn < 2;
             for (light in this.shining) {
-                if (light.isSun != suns || lights.sources.length >= 8) {
+                if (light.isSun != suns || (suns && (light == first) != (turn == 0)) || lights.sources.length >= 8) {
                     continue;
                 }
                 const world = light.world as Any;

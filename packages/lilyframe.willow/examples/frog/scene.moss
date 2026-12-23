@@ -1,0 +1,22 @@
+// The scene fills the window; the words stand over it.
+page { body { margin: 0 } }
+
+style page {
+    position: relative;
+    height: 100vh;
+    background: linear-gradient(180deg, #a9c6cf, #38565c);
+}
+
+style scene { display: block; width: 100%; height: 100%; cursor: grab }
+
+style hint {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 16px;
+    margin: 0;
+    text-align: center;
+    color: white;
+    font-family: system-ui, sans-serif;
+    pointer-events: none;
+}

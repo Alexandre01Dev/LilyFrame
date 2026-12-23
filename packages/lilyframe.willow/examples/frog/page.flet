@@ -1,0 +1,8 @@
+// The same screen as a .flet page: open the address of this file in a browser that reads .flet. Such a page is given no
+// package: its folder holds a copy of those it imports (README.md of lilyframe.willow says how).
+include std.dom;
+import main.{App};
+
+export fun start() {
+    document.body.append(App());
+}

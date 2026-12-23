@@ -693,11 +693,15 @@ export class DrawTarget extends Picture {
     var depth: WebGLRenderbuffer? = null;
     var turned: DrawTarget? = null;
     var isTurned: Bool = false;
+    /// Not 0: a square of that many pixels, for numbers and not for the eye.
+    var side: Int;
 
-    init(card: Card, scale: Float, hasDepth: Bool) {
+    init(card: Card, scale: Float, hasDepth: Bool, side: Int = 0) {
         super(card, "");
         this.scale = scale;
         this.hasDepth = hasDepth;
+        this.side = side;
+        this.smooth = side == 0;
     }
 
     override fun make() {
@@ -723,6 +727,9 @@ export class DrawTarget extends Picture {
     }
 
     override fun asImage(): Picture {
+        if (this.side > 0) {
+            return this;
+        }
         const copy = this.turned ?? DrawTarget(this.card, 1.0, false);
         this.turned = copy;
         if (this.isTurned || this.frame == null) {
@@ -740,8 +747,8 @@ export class DrawTarget extends Picture {
     }
 
     fun fit(width: Int, height: Int) {
-        const wide = Int(max(1.0, round(Float(width) * this.scale)));
-        const high = Int(max(1.0, round(Float(height) * this.scale)));
+        const wide = if (this.side > 0) this.side else Int(max(1.0, round(Float(width) * this.scale)));
+        const high = if (this.side > 0) this.side else Int(max(1.0, round(Float(height) * this.scale)));
         if (this.frame != null && wide == this.width && high == this.height) {
             return;
         }
@@ -859,9 +866,10 @@ export class Graphic {
         return picture;
     }
 
-    /// A picture to draw into, whose size follows the canvas.
-    fun target(scale: Float = 1.0, depth: Bool = true): DrawTarget {
-        return DrawTarget(this.card, scale, depth);
+    /// A picture to draw into, whose size follows the canvas. With `side`, a square of that many pixels instead, that a
+    /// shader reads as it was drawn: the bottom row first, and no pixel mixed with its neighbour.
+    fun target(scale: Float = 1.0, depth: Bool = true, side: Int = 0): DrawTarget {
+        return DrawTarget(this.card, scale, depth, side);
     }
 
     /// Compiles the shader ahead, and says whether it can draw already.
