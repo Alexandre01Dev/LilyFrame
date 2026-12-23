@@ -815,7 +815,8 @@ impl Computed {
     }
 
     /// All its lengths in a box's geometry times `r`: what `inherit` copies to a child of another zoom (the column gap
-    /// too, not the row gap, which Chromium 152 copies as it is: WPT css-viewport `zoom/column-gap`, `zoom/row-gap`).
+    /// too, not the row gap nor `shape-outside`, which Chromium 152 copies as they are: WPT css-viewport `zoom/column-gap`,
+    /// `zoom/row-gap`, `zoom/shape-outside-inset`).
     pub fn rezoomed(&self, r: f64) -> Computed {
         use crate::ui::{UiLength, UiLengthUnit};
         let mut c = self.clone();
@@ -843,11 +844,6 @@ impl Computed {
             c.column_height *= r;
         }
         c.shape_margin.px *= r;
-        if let Some(outside) = &c.shape_outside
-            && let Some(shape) = &outside.shape
-        {
-            c.shape_outside = Some(Rc::new(crate::clip_path::ShapeOutside { within: outside.within, shape: Some(shape.scaled(r)), image: None }));
-        }
         if let Some(clip) = &c.clip_path {
             c.clip_path = Some(Rc::new(clip.scaled(r)));
         }

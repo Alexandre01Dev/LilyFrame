@@ -114,8 +114,10 @@ fn a_shape_s_lengths_are_zoomed_once() {
     let shape = |name: &str| (node(&p, name).shape.clone(), node(&p, name).clip_path.clone());
     let zoomed = shape("a");
     assert!(zoomed.0.is_some() && zoomed.1.is_some());
-    assert_eq!(zoomed, shape("b"));
     assert_eq!(zoomed, shape("c"));
+    // (An inherited `shape-outside` keeps its parent's lengths, as in Chromium 152.)
+    assert_eq!(zoomed.1, shape("b").1);
+    assert_ne!(zoomed.0, shape("b").0);
 }
 
 #[test]
