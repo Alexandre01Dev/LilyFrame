@@ -23,6 +23,7 @@ use lilyframe_host::session::{self, LiveScripts, WHEEL_PIXELS};
 use lilyframe_host::view::{CursorShape, View, ViewOptions};
 use lilyframe_host::{Pointer, PointerKind, external, files, grants, keys};
 
+use crate::bound::Again;
 use crate::describe::Description;
 use crate::host::{Clip, Drawer};
 use crate::library::{self, Folder};
@@ -705,6 +706,8 @@ impl Runner {
     /// One turn, when there is something to do. `patience`: how long to wait for the other views' pages (None: as long as
     /// it takes); past it, everything waits for the next call.
     pub fn turn(&mut self, shared: &Shared, patience: Option<Duration>) -> Next {
+        // (First: what comes while this turn looks, a file saved or a worker's message, is news for the next one.)
+        shared.look();
         if self.built.is_none()
             && let Some(b) = &self.building
         {
@@ -724,7 +727,6 @@ impl Runner {
         };
         let news = self.page.as_ref().is_some_and(|p| p.live.io_pending());
         if !asked && !due && !news && self.built.is_none() {
-            shared.take_commands(true, false);
             return self.next;
         }
         // A script needs nothing of the engine: it runs beside the pages.
@@ -978,10 +980,16 @@ impl Runner {
             s.bound.description = description;
             return;
         }
-        let (values, lost) = s.bound.again(description);
+        let Again { values, styles, lost } = s.bound.again(description);
         drop(s);
         for (name, value) in values {
             self.posts.push_back(Post::set(&name, &value));
+        }
+        for (property, value) in styles {
+            self.posts.push_back(Post::Bound(
+                "lf:style",
+                format!("[{},{}]", crate::json::quote(&property), crate::json::quote(&value)),
+            ));
         }
         for why in lost {
             self.told.push(Event { value: 1, ..Event::text(EventKind::Console, why) });
@@ -1241,14 +1249,19 @@ impl Runner {
             return;
         }
         let clear = if self.options.transparent { 0 } else { 0xFFFF_FFFF };
+        let lent = shared.lend();
         let changed = self.painter.draw(&page.list, &page.host.textures, size, self.scale, clear);
         page.host.end_frame();
-        if changed.is_empty() {
-            return;
-        }
         let dirty: Vec<picture::Rect> =
             changed.iter().map(|r| picture::Rect { x: r[0], y: r[1], width: r[2], height: r[3] }).collect();
-        shared.state().gallery.publish(self.painter.pixels(), size, self.scale, &dirty);
+        match lent {
+            Some(lent) => lent.back(self.painter.picture(), size, self.scale, &dirty),
+            None if dirty.is_empty() => {}
+            None => shared.state().gallery.publish(self.painter.pixels(), size, self.scale, &dirty),
+        }
+        if dirty.is_empty() {
+            return;
+        }
         self.drawn = true;
     }
 

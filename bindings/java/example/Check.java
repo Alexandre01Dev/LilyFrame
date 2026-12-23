@@ -34,7 +34,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
 import javax.swing.Timer;
 import lilyframe.Event;
@@ -434,8 +433,6 @@ public final class Check {
         for (long end = System.nanoTime() + LONG.toNanos(); System.nanoTime() < end;) {
             page.await(View.Until.IDLE, Duration.ofMillis(50));
             for (Event event; (event = page.poll()) != null; others.add(event)) if (event.kind() == kind) return event;
-            // (At intervals, as a program does: the library misses a save now and then when it is called without a pause.)
-            LockSupport.parkNanos(5_000_000);
         }
         System.out.println("  in place of " + kind + ": " + others);
         return null;

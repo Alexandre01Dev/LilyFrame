@@ -44,8 +44,8 @@ anything runs.
 functions are called, its `store` values read and set, and it calls the program's functions. No picture, no view.
 
 **Edit and see.** With `watch=True` (`LFE_VIEW_WATCH`), a `.fletx`, a `.moss`, a `.flet` or an HTML page that is saved is there
-again in the running program, the values of its `store` kept (the state of its components and the scroll are not). A build that
-fails leaves the page there and says why, with the file, the line and the column.
+again in the running program, the values of its `store` and the styles the program gave kept (the state of its components and the
+scroll are not). A build that fails leaves the page there and says why, with the file, the line and the column.
 
 **What ships.** `frog embed --release ui` builds the pages of a folder ahead. The shipped program holds that folder,
 `lilyframe_embed`, and `lilyframe_jsbridge` when a page has JavaScript: no compiler. A program without Froglet needs none of this.
@@ -268,9 +268,9 @@ runs. The first run after a build is not kept.
 
 | | Open | A change, all drawn again | Memory | Characters written |
 |---|---|---|---|---|
-| LilyFrame, Froglet and MOSS built ahead (what ships) | 46 to 52 ms | 0.52 to 0.55 ms | 17 MB | 2,003 |
+| LilyFrame, Froglet and MOSS built ahead (what ships) | 46 to 52 ms | 0.52 to 0.55 ms | 12 MB | 2,003 |
 | LilyFrame, HTML, CSS and JavaScript | 208 to 231 ms | 0.52 to 0.54 ms | 32 MB | 2,097 |
-| SwiftUI | 79 to 84 ms | 1.30 to 1.36 ms | 14 MB | 1,576 |
+| SwiftUI | 79 to 84 ms | 1.30 to 1.36 ms | 15 MB | 1,576 |
 | Avalonia 11.2.8 (.NET 10) | 389 to 553 ms | 0.38 to 0.59 ms | 62 to 63 MB | 3,387 |
 | Swing (Java 25, its start included) | 338 to 439 ms | 0.66 to 0.91 ms | 73 to 74 MB | 3,237 |
 
@@ -284,9 +284,14 @@ What these figures do not say:
   and Swing too draw only what changed: their own applications would not pay the times above.
 - Froglet is not shorter to write here than HTML, and SwiftUI is a quarter shorter than both. The characters leave out comments,
   spaces and line breaks; types and the text's names are in them.
-- SwiftUI takes the least memory, by three megabytes. It was ten until the same day: the engine read all of the system's font
-  (`SFNS.ttf`, 7.9 MB) for a few kilobytes of it, and the freed room stayed with the process. The first program to draw a weight
-  of that font still reads it whole, once: what it makes of it is kept on the disk.
+- The memory of LilyFrame and of SwiftUI was taken again that evening, side by side, four runs each: 12.2 to 12.4 MB and 14.6 to
+  14.7. The times are the earlier ones: the Mac was busier then (a load of 25 to 40), and both were slower.
+- LilyFrame held 25 MB that morning. Three things were in it for nothing: all of the system's font (`SFNS.ttf`, 7.9 MB), read for
+  a few kilobytes; a copy of that font's kerning tables, 2.4 MB, now read from the file; and a second copy of the picture, 1.2 MB
+  here and 33 MB for a screen of 3840 by 2160. A page the application runs now draws in the picture it gives. One with
+  `LFE_VIEW_THREADED`, in `LFE_FORMAT_RGBA`, or read on another thread than the one that updates it, still draws apart. The first
+  program to draw a weight of the system's font reads the file whole, once: what it makes of it is kept on the disk.
+- JavaScript costs about 20 MB: a page in HTML with scripts takes twice SwiftUI's memory.
 - One interface, one Mac. Unity, Godot and Unreal are not installed here: nothing is claimed of their own interfaces.
 
 ### Small devices
@@ -302,13 +307,11 @@ above; no board was tried, and no build for one exists.
 
 | At rest, 300 by 260, scale 1 (the process alone: 2.2 MB) | With scripts | Without (`LFE_VIEW_NO_SCRIPTS`) |
 |---|---|---|
-| A coloured box | 27 MB | 6.7 MB |
-| A line of text | 36 MB | 18 MB |
-| The health bar and bag, in HTML | 39 MB | 20 MB |
-| The same in Froglet, built ahead | 21 MB | |
+| A coloured box | 27 MB | 6.3 MB |
+| A line of text | 28 MB | 8 MB |
+| The health bar and bag, in HTML | 29 MB | 8.1 MB |
+| The same in Froglet, built ahead | 9.5 MB | |
 
-The JavaScript engine is about 20 MB of it, a page's text about 11 MB. Of the 18 MB of a line of text without scripts, 3.6 MB are
-in use: the rest was freed after the opening, and the system's allocator keeps it. A build for such a
-device would also leave out the HTML and CSS compiler, the inspector and WebGL: today `lilyframe_host` depends on
-`lilyframe_compiler`, so a page compiled beforehand cannot be opened alone. That needs, in the host: a feature that takes the
-compiler out, and an entry that opens a compiled page.
+The JavaScript engine is about 20 MB of it. A build for such a device would also leave out the HTML and CSS compiler, the inspector
+and WebGL: today `lilyframe_host` depends on `lilyframe_compiler`, so a page compiled beforehand cannot be opened alone. That
+needs, in the host: a feature that takes the compiler out, and an entry that opens a compiled page.
