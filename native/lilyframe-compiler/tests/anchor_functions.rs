@@ -17,6 +17,25 @@ fn top_of(css: &str) -> UiLength {
     compiled(css).tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a").style.inset.top
 }
 
+/// `start` and the percentages of `anchor()` are of the flow of the box's containing block, not of its parent: the nearest
+/// box that holds it, else the window, which takes the body's (Chromium 152, measured on each).
+#[test]
+fn an_edge_goes_along_the_containing_block_s_flow() {
+    let along = |body: &str, middle: &str, own: &str| {
+        let page = format!(
+            r#"<!DOCTYPE html><html style="direction: rtl"><body style="{body}"><div style="{middle}"><p style="direction: rtl"><i id="a" style="position: absolute; left: anchor(--a 20%); {own}">x</i></p></div>"#
+        );
+        let p = compile(&page, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, best_effort: true, states: true, ..CompileOptions::default() });
+        p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).unwrap().anchor.as_deref().unwrap().rules[0].along
+    };
+    assert_eq!(along("direction: ltr", "", ""), 0.2);
+    assert_eq!(along("", "", ""), 0.8);
+    assert_eq!(along("", "direction: ltr; position: relative", ""), 0.2);
+    assert_eq!(along("", "direction: ltr; position: relative", "position: fixed"), 0.8);
+    assert_eq!(along("", "direction: ltr; transform: translateX(0)", "position: fixed"), 0.2);
+    assert_eq!(along("direction: ltr", "position: relative; writing-mode: vertical-rl", ""), 0.8);
+}
+
 /// The CSS-wide keywords of anchor positioning's own properties: none is inherited, `inherit` takes the parent's (Chromium
 /// 152: a box with `position-anchor: initial` over a name is at its fallback, one with `inherit` at its parent's anchor).
 #[test]

@@ -605,11 +605,10 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
 /// As Chromium 158 (WPT css-anchor-position `position-area-align-justify`: in a 300 square, an anchor at 100 to 200
 /// on both axes and insets 10 15 20 25, a box 10 square at `top span-left` is at 175, 70). An axis whose insets read an
 /// anchor already keeps them. Returns the element's spec, its area made rules.
-pub(super) fn position_area(c: &Computed, parent: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc<crate::anchor::AnchorSpec>> {
+/// `around`: its containing block's flow (`Compilation::flow_around`).
+pub(super) fn position_area(c: &Computed, around: crate::anchor::Flow, s: &mut UiStyle) -> Option<std::rc::Rc<crate::anchor::AnchorSpec>> {
     let mut spec = c.anchor.clone()?;
-    // (The containing block's flow is told from the parent's: the compiler does not know which box that block is.)
-    let flow = |c: &Computed| crate::anchor::Flow::of(&c.writing_mode, &c.direction);
-    let (around, own_flow) = (flow(parent), flow(c));
+    let own_flow = crate::anchor::Flow::of(&c.writing_mode, &c.direction);
     if !spec.rules.is_empty() || !spec.formulas.is_empty() {
         let spec = std::rc::Rc::make_mut(&mut spec);
         spec.rules.iter_mut().for_each(|rule| rule.resolve(around, own_flow));
@@ -698,6 +697,24 @@ pub(super) fn position_area(c: &Computed, parent: &Computed, s: &mut UiStyle) ->
 }
 
 impl super::Compilation {
+    /// The flow of the containing block of an absolute or fixed element: the nearest box around it that holds it, else the
+    /// window, whose flow is the body's (CSS Writing Modes 4 §8.1; Chromium 152, measured).
+    pub(super) fn flow_around(&self, element: crate::html::ElementId, fixed: bool) -> crate::anchor::Flow {
+        let flow = |c: &Computed| crate::anchor::Flow::of(&c.writing_mode, &c.direction);
+        let (mut at, mut body, mut top) = (self.dom[element].parent, None, None);
+        while let Some(e) = at {
+            if let Some(c) = self.computed.get(&e) {
+                let holds = holds(c, Some(e) == self.root_element);
+                if if fixed { holds.1 } else { holds.0 } {
+                    return flow(c);
+                }
+                (body, top) = (top, Some(flow(c)));
+            }
+            at = self.dom[e].parent;
+        }
+        body.or(top).unwrap_or_default()
+    }
+
     /// The computed values and the style of an element under each @position-try rule its `position-try-fallbacks` names,
     /// in their order: its own with the rule's declarations over them (CSS Anchor Positioning 1 §5.3: only insets, margins,
     /// sizes, self-alignment and what anchors it). None for a name without a rule, which is no option.
@@ -740,7 +757,7 @@ impl super::Compilation {
 
 /// An element's fallbacks as its record holds them: its flips, and each @position-try rule as what it changes of `style`,
 /// the element's own (`Compilation::position_tries`).
-pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, parent: &Computed, style: &UiStyle, tried: Vec<Option<(Computed, UiStyle)>>) {
+pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, around: crate::anchor::Flow, style: &UiStyle, tried: Vec<Option<(Computed, UiStyle)>>) {
     use crate::anchor::{AnchorTry, TRY};
     let mut tried = tried.into_iter();
     for (name, flips) in std::mem::take(&mut spec.declared) {
@@ -749,7 +766,7 @@ pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, parent: &
             spec.fallbacks.push(flips);
         }
         let Some((c, mut of)) = found else { continue };
-        let own = position_area(&c, parent, &mut of).map(|own| (*own).clone()).unwrap_or_default();
+        let own = position_area(&c, around, &mut of).map(|own| (*own).clone()).unwrap_or_default();
         let pairs = [
             (style.inset.left, of.inset.left),
             (style.inset.top, of.inset.top),
@@ -872,6 +889,17 @@ pub(super) fn held_by(c: &Computed, s: &UiStyle, root: bool) -> UiContain {
         held |= UiContain::HoldsAbsolutes;
     }
     held
+}
+
+/// Whether a box is the containing block of the absolute boxes in it, and of the fixed ones (`root`: the root element's).
+pub(super) fn holds(c: &Computed, root: bool) -> (bool, bool) {
+    if c.display == "contents" {
+        return (false, false);
+    }
+    let transformed = c.motion.as_ref().is_some_and(|m| m.transform.is_some() || m.translate.is_some() || m.rotate.is_some() || m.scale.is_some());
+    let held = held_by(c, &c.style, root);
+    let fixed = transformed || held.has(UiContain::HoldsFixed);
+    (fixed || held.has(UiContain::HoldsAbsolutes) || c.position != "static", fixed)
 }
 
 /// Whether a box is a stacking context for a reason the core does not see (document ABI 45,

@@ -524,6 +524,10 @@ pub fn area(value: &str, around: Flow, own: Flow) -> Option<[u8; 2]> {
 /// (`AnchorRule::resolve`): past any percentage, the place of its name.
 const LOGICAL: f64 = 1e6;
 
+/// The same of an edge given as a percentage, which goes from that flow's start (Chromium 152, measured): this, plus the
+/// fraction, itself kept to a millionth.
+const PERCENTAGE: f64 = 1e9;
+
 fn logical_along(word: &str, words: &[&str; 4]) -> Option<f64> {
     words.iter().position(|w| *w == word).map(|at| LOGICAL + at as f64)
 }
@@ -539,6 +543,10 @@ impl AnchorRule {
 fn physical(along: f64, axis: Option<usize>, around: Flow, own: Flow) -> f64 {
     if along < LOGICAL {
         return along;
+    }
+    if along > PERCENTAGE / 2.0 {
+        let part = ((along - PERCENTAGE) * 1e6).round() / 1e6;
+        return if axis.is_some_and(|axis| around.reversed(axis)) { 1.0 - part } else { part };
     }
     let at = (along - LOGICAL) as u8;
     let (flow, second) = (if at & 2 != 0 { own } else { around }, at & 1 != 0);
@@ -785,7 +793,7 @@ fn anchor_arguments(property: u8, size: bool, main: &str) -> Option<Option<(Opti
             "center" => 0.5,
             "inside" => f64::from(u8::from(!start)),
             "outside" => f64::from(u8::from(start)),
-            k => k.strip_suffix('%').and_then(|p| p.parse::<f64>().ok()).map(|p| p / 100.0)?,
+            k => k.strip_suffix('%').and_then(|p| p.parse::<f64>().ok()).map(|p| PERCENTAGE + (p / 100.0).clamp(-LOGICAL, LOGICAL))?,
         }
     };
     Some(Some((name, along)))
@@ -915,6 +923,9 @@ mod tests {
         };
         assert_eq!([along("left", "anchor(start)", ltr, rtl), along("left", "anchor(start)", rtl, ltr), along("left", "anchor(self-start)", ltr, rtl)], [0.0, 1.0, 1.0]);
         assert_eq!([along("left", "anchor(end)", vertical, ltr), along("top", "anchor(end)", vertical, ltr), along("top", "anchor(20%)", vertical, ltr)], [0.0, 1.0, 0.2]);
+        // A percentage goes from the start of the containing block's flow, never of the box's.
+        assert_eq!([along("left", "anchor(20%)", ltr, rtl), along("left", "anchor(20%)", rtl, ltr), along("right", "anchor(20%)", vertical, ltr)], [0.2, 0.8, 0.8]);
+        assert_eq!([along("left", "anchor(-30%)", rtl, ltr), along("top", "anchor(130%)", Flow::of("vertical-rl", "rtl"), ltr)], [1.3, 1.0 - 1.3]);
         assert_eq!([along("width", "anchor-size(inline)", vertical, ltr), along("width", "anchor-size(self-inline)", vertical, ltr), along("height", "anchor-size(block)", ltr, ltr)], [1.0, 0.0, 1.0]);
     }
 
