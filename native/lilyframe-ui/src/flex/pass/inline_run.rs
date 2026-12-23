@@ -214,7 +214,8 @@ pub(super) struct InlineExtent {
     /// An absolute box's: its end edge is where it is placed, not its start edge (`LinePlace`; `high` is the height of
     /// the line it is on).
     end_placed: bool,
-    /// A line break's: of no height, on its baseline (`inline::Sink::line_break`).
+    /// A line break's: of no height, on its baseline (`inline::Sink::line_break`). An inline box's: on a line of nothing, over
+    /// a block (`RunSink::over_block`).
     flat: bool,
     /// A ruby column's: where its line has the edge of its annotation that faces its base, from its margin box's over side
     /// (`inline::RubyLine`; NaN otherwise).
@@ -767,6 +768,27 @@ impl RunSink<'_> {
         }
     }
 
+    /// The inline boxes before the block `node` on its line hold nothing: Chromium 152 has them on a line of their own over
+    /// it, of no height (WPT css-inline `empty-span-scroll`: empty boxes between two blocks of 3000 are where the second one
+    /// starts, not at its last baseline).
+    #[inline(never)]
+    fn over_block(&mut self, node: u32, top: f64) {
+        let Some(&at) = self.slot.get(node as usize) else { return };
+        let before = (at as usize).min(self.entries.len()).min(self.extents.len());
+        for index in (0..before).rev() {
+            let extent = &mut self.extents[index];
+            if self.entries[index].kind == InlineKind::Box && self.entries[index].end > at {
+                continue;
+            }
+            if extent.placed && extent.line < self.line {
+                break;
+            }
+            if self.entries[index].kind == InlineKind::Box && extent.placed && extent.first_line == self.line {
+                (extent.first, extent.low, extent.high, extent.flat) = (top, top, top, true);
+            }
+        }
+    }
+
     /// Whether `entry` is inside a split inline box.
     fn in_a_split_box(&self, entry: InlineEntry) -> bool {
         let mut parent = entry.parent;
@@ -906,6 +928,7 @@ impl inline::Sink for RunSink<'_> {
     }
 
     fn block(&mut self, node: u32, x: f64, top: f64) {
+        self.over_block(node, top);
         self.atomic(node, x, top);
         // (In their order: from the one after the last.)
         if let Some(blocks) = self.blocks.get_mut(self.next_block..)
@@ -2114,7 +2137,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // an inline box, what it holds widens it but does not make it taller (an image in a link); without
                     // a font of its own, what it holds bounds it both ways.
                     let own: Option<Rect4> = extent.placed.then(|| {
-                        let (ascent, descent) = across(entry.area);
+                        let (ascent, descent) = if extent.flat { (0.0, 0.0) } else { across(entry.area) };
                         let under = if extent.solid_last == 0 { first_line_reach(&self.ws.inline_entries, index).1 } else { 0.0 };
                         let (first, low, high, from, to) = extent.solid_pieces(&self.ws.run_baselines, under);
                         let y = top + low - ascent - entry.inset.top;
@@ -2214,8 +2237,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     InlineKind::Text | InlineKind::Atomic | InlineKind::Block
                         if extent.placed && extent.line != NONE =>
                     {
-                        let forced =
-                            entry.kind == InlineKind::Text && self.ends_in_forced_break(entry.node);
+                        // (A block in an inline box ends its line as a break does.)
+                        let forced = entry.kind == InlineKind::Block
+                            || entry.kind == InlineKind::Text && self.ends_in_forced_break(entry.node);
                         before = Some((extent.line, extent.line_end, forced));
                     }
                     InlineKind::Other
@@ -2615,7 +2639,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if extent.open.is_nan() {
             return None;
         }
-        let (ascent, descent) = outer.area;
+        let (ascent, descent) = if extent.flat { (0.0, 0.0) } else { outer.area };
         let border = if along { self.style(outer.node).border } else { Edges::default() };
         if outer.split {
             // Its block on a line, if one is there.

@@ -13018,9 +13018,10 @@ fn the_break_of_a_clamped_line_is_as_wide_as_its_ellipsis() {
     }
 }
 
-/// What a clamp holds: a line, a block of these, a float, or a block of these in an inline box.
+/// What a clamp holds: a line, a block of these, a float, a block of these in an inline box, or an inline box of nothing.
 enum Clamped<'a> {
     Line,
+    Empty,
     Block(&'a [Clamped<'a>]),
     Float,
     Inline(&'a [Clamped<'a>]),
@@ -13076,6 +13077,11 @@ fn held(content: &[Clamped], set: impl Fn(usize, &mut Style)) -> (UiDocument, Ve
                     (float.layout.width, float.layout.height) = (Length::Points(5.0), Length::Points(5.0));
                     ops.push(insert(Some(parent), float));
                 }
+                Clamped::Empty => {
+                    let mut empty = inline_level(Style::default());
+                    empty.strut = Some(Strut { font, style: SET });
+                    ops.push(insert(Some(parent), empty));
+                }
                 Clamped::Inline(inner) => {
                     let mut around = inline_level(Style::default());
                     around.strut = Some(Strut { font, style: SET });
@@ -13088,6 +13094,22 @@ fn held(content: &[Clamped], set: impl Fn(usize, &mut Style)) -> (UiDocument, Ve
     }
     let ids = apply(&mut document, &ops, &text);
     (document, ids)
+}
+
+/// An inline box of nothing between two blocks in inline boxes is where the second one starts, of no height; on a line of
+/// text it is as high as its font (Chromium 152, probed; WPT css-inline `empty-span-scroll`).
+#[test]
+fn an_empty_inline_box_is_over_the_block_after_it() {
+    use Clamped::*;
+    for (content, at, expected) in [
+        (&[Inline(&[Line]), Empty, Inline(&[Line])][..], 3, (0.0, 18.0, 0.0, 0.0)),
+        (&[Empty, Inline(&[Line, Line])], 1, (0.0, 0.0, 0.0, 0.0)),
+        (&[Line, Empty, Inline(&[Line])], 2, (8.0, 1.0, 0.0, 16.0)),
+        (&[Inline(&[Line]), Empty, Line], 3, (0.0, 19.0, 0.0, 16.0)),
+    ] {
+        let (document, ids) = held(content, |_, _| {});
+        assert_eq!(rects_of(&document, &ids)[at], expected);
+    }
 }
 
 /// `text-box-trim` in columns (CSS Inline 3 §5.1; Chromium 152, probed; WPT css-inline `text-box-trim-multicol-001` to
