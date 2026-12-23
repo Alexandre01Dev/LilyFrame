@@ -9103,6 +9103,49 @@ mod anchor_tests {
         }
     }
 
+    /// `position-visibility: no-overflow` with its anchor scrolled: whether the box shows, in pages shown then scrolled in
+    /// Chromium 152. The edges its insets set go with the anchor, those of its `auto` insets stay.
+    #[test]
+    fn a_box_that_overflows_is_hidden_as_its_anchor_scrolls() {
+        // (The box's insets; how far down its anchor is, how far #s is scrolled, whether the box shows.)
+        type Shown = (u32, u32, bool);
+        let cases: [(&str, &[Shown]); 9] = [
+            ("top:anchor(top)", &[(100, 0, true), (100, 60, true), (100, 130, true), (100, 160, true), (300, 0, false), (300, 150, true), (300, 180, true), (300, 290, true)]),
+            ("top:anchor(bottom)", &[(100, 0, true), (100, 60, true), (100, 130, true), (100, 160, true), (300, 0, false), (300, 150, false), (300, 180, false), (300, 290, true)]),
+            ("bottom:anchor(top)", &[(100, 0, true), (100, 60, false), (100, 130, false), (100, 160, false), (300, 0, true), (300, 150, true), (300, 180, true), (300, 290, false)]),
+            ("bottom:anchor(bottom)", &[(100, 0, true), (100, 60, true), (100, 130, false), (100, 160, false), (300, 0, true), (300, 150, true), (300, 180, true), (300, 290, true)]),
+            ("top:anchor(top);bottom:0;height:auto;min-height:50px", &[(100, 0, true), (100, 60, true), (100, 130, true), (100, 160, true), (300, 0, false), (300, 150, false), (300, 180, false), (300, 290, false)]),
+            ("position-area:bottom;left:auto", &[(100, 0, true), (100, 60, true), (100, 130, true), (100, 160, true), (300, 0, false), (300, 150, false), (300, 180, false), (300, 290, false)]),
+            ("position-area:top;left:auto", &[(100, 0, true), (100, 60, false), (100, 130, false), (100, 160, false), (300, 0, true), (300, 150, true), (300, 180, true), (300, 290, false)]),
+            ("top:0;bottom:anchor(top)", &[(100, 0, true), (100, 60, true), (300, 0, true)]),
+            ("top:20px;left:anchor(right)", &[(100, 0, true), (100, 60, true), (100, 130, true), (100, 160, true), (300, 0, true), (300, 150, true), (300, 180, true), (300, 290, true)]),
+        ];
+        for (index, (style, shown)) in cases.into_iter().enumerate() {
+            for &(down, scroll, shown) in shown {
+                let page = format!(
+                    "<!doctype html><html><head><style>body {{ margin: 0 }} .r {{ position: relative; width: 300px; height: 200px; margin-top: 100px }}\
+                     #s {{ overflow: hidden; width: 300px; height: 200px }} .a {{ anchor-name: --a; width: 50px; height: 40px }}\
+                     #t {{ position: absolute; position-anchor: --a; width: 60px; height: 50px; left: anchor(right) }}</style></head><body><div class=r>\
+                     <div id=s><div style='height: {down}px'></div><div class=a></div><div style='height: 900px'></div></div>\
+                     <div id=t style='{style}; position-visibility: no-overflow'></div></div></body></html>"
+                );
+                let dir = std::env::temp_dir().join(format!("lf-no-overflow-{}-{index}-{down}-{scroll}", std::process::id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("index.html"), page).unwrap();
+                let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
+                std::fs::remove_dir_all(&dir).ok();
+                view.lay_out_as_shown(800.0, 600.0).unwrap();
+                let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+                let (s, t) = (named(&view, "s"), named(&view, "t"));
+                view.doc.scroll(s, 0.0, scroll as f64).unwrap();
+                view.lay_out_as_shown(800.0, 600.0).unwrap();
+                view.doc.refresh_scene().unwrap();
+                let item = view.doc.scene.iter().find(|item| view.doc.node_of(item.id) == Some(t)).unwrap();
+                assert_eq!(item.flags, u32::from(!shown), "{style:?}, {down} down, scrolled by {scroll}");
+            }
+        }
+    }
+
     /// `position-visibility`: whether the box `t` shows, in pages laid out and scrolled in Chromium 152 (its answers, by
     /// `elementFromPoint`), and what it holds with it, though that is `visibility: visible`. It keeps its place.
     #[test]

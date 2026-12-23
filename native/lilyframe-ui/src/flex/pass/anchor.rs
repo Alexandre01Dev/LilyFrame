@@ -1414,13 +1414,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// Whether an absolute box laid out at `x`, `y` (its border box `record`, its `margins`) in an option `values` keeps
     /// its margin box inside its inset-modified containing block (CSS Anchor Positioning 1 §5.2: an option that
-    /// overflows it fails), its insets the option's or its style's, `cb` its containing block's padding box.
-    fn anchor_option_fits(&self, child: u32, values: &AnchorValues, (record, x, y, margins): (u32, f64, f64, Edges), cb: (f64, f64)) -> bool {
+    /// overflows it fails), its insets the option's or its style's, `cb` its containing block's padding box. `moved`: how far
+    /// its anchor's scroll took it left and up: the edges its insets set went with it, those of its `auto` insets stay the
+    /// containing block's (Chromium 152, probed on a page scrolled once shown).
+    fn anchor_option_fits(&self, child: u32, values: &AnchorValues, (record, x, y, margins): (u32, f64, f64, Edges), cb: (f64, f64), moved: [f64; 2]) -> bool {
         let style = self.style(child);
         let inset = |property: usize, own: Length, reference: f64| values.values[property].unwrap_or_else(|| own.resolve(Some(reference)));
         let laid = self.ws.records[record as usize];
-        let (left, right) = (inset(0, style.inset.left, cb.0).unwrap_or(0.0), inset(2, style.inset.right, cb.0).unwrap_or(0.0));
-        let (top, bottom) = (inset(1, style.inset.top, cb.1).unwrap_or(0.0), inset(3, style.inset.bottom, cb.1).unwrap_or(0.0));
+        let edge = |property: usize, own: Length, reference: f64, moved: f64| inset(property, own, reference).map_or(0.0, |inset| inset + moved);
+        let (left, right) = (edge(0, style.inset.left, cb.0, -moved[0]), edge(2, style.inset.right, cb.0, moved[0]));
+        let (top, bottom) = (edge(1, style.inset.top, cb.1, -moved[1]), edge(3, style.inset.bottom, cb.1, moved[1]));
         let slack = 1.0 / 64.0;
         // Both insets of an axis at their anchor's center (`position-area` over the three tracks of that axis, a box of a
         // definite size centered on its anchor: `compiler::finish::position_area`) leave it its whole containing block
@@ -1744,11 +1747,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let own = self.style(child);
             let set = |slot: usize, own: Length| values.values[slot].map_or(!own.is_auto(), |inset| inset.is_some());
             let statics = (!set(0, own.inset.left) && !set(2, own.inset.right), !set(1, own.inset.top) && !set(3, own.inset.bottom));
-            // (Nor, with `no-overflow`, where it overflows, as if nothing had scrolled.)
-            let unseen = lost || anchoring.visibility & OVERFLOW_HIDES != 0 && !self.anchor_option_fits(child, &values, laid, cb);
             let laid = (laid.0, laid.1 + from.0, laid.2 + from.1, laid.3);
             let in_seen = (laid.0, laid.1 - seen.0.0, laid.2 - seen.0.1, laid.3);
-            if !tries || self.anchor_option_fits(child, &values, in_seen, seen.1) {
+            // (An area is where it is seen already.)
+            let moved = if zone.is_some() { [0.0; 2] } else { scroll };
+            let hides = anchoring.visibility & OVERFLOW_HIDES != 0;
+            let fits = !(tries || hides) || self.anchor_option_fits(child, &values, in_seen, seen.1, moved);
+            // (Nor, with `no-overflow`, where it overflows.)
+            let unseen = lost || hides && !fits;
+            if !tries || fits {
                 laid_out = Ok(Some((laid, scroll, statics, unseen)));
                 break;
             }
