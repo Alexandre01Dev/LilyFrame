@@ -402,6 +402,36 @@ after how long the timer came (a hidden window, this machine under a load of abo
 | a deferred one | 700 ms, 700 ms | 0 ms, 709 ms | 700 ms, 718 ms | 700 ms, 718 ms |
 | the `load` event | 700 ms, 401 ms | 0 ms, 9 ms | 700 ms, 409 ms | 700 ms, 416 ms |
 
+### Pictures ready before they come into view
+
+A picture was decoded as it came within 128 px of the window, whatever the page's speed, and drawn by the frame after its
+decode: scrolled fast, it was first an empty box. The pictures a page comes to in 100 ms at the speed it has are now
+decoded before (`view_ahead.rs`), 1,250 px ahead at the most, the nearest first and after all that is seen. At rest there
+are none.
+
+A page of 400 pictures of its own, 300 px each, one under the other, scrolled by the clock for 1.5 s in the real FrogLight
+(a hidden window of 1,000 by 700, a screen of 120 frames a second, V8). A hole is a picture in the window in a frame drawn
+before its texture was there; so many holes of so many pictures seen, frame by frame. Three runs, the two versions one
+after the other in each, 23 December 2026, a Mac of 8 cores and 16 GB with builds beside it (a load of 30 to 39):
+
+| 24,000 px a second | Before | Now |
+|---|---|---|
+| Files of 300 by 300 px | 62 of 531, 88 of 499, 71 of 527 | 2 of 529, 3 of 531, 2 of 512 |
+| Files of 900 by 900 px (one run) | 160 of 535 | 2 of 548 |
+| Time of all the page's frames | 394, 400, 400 ms | 384, 372, 408 ms |
+
+Chromium 152 shows no hole at that speed, by what its page is told (`complete`); headless, it draws 62 frames a second,
+which leaves it more time from one to the next. "Now" was measured with the first version of this mend, which painted
+those pictures out of the window; the one here asks for the same ones and paints nothing, and is **not measured yet**.
+
+**Memory.** The pictures ahead take what the others leave of the 64 million pixels a page's textures may hold: those
+scrolled past are given back first, then those ahead, to a picture that is seen; past that, one is not decoded, nor is it
+refused for good. A picture decoded that no frame asks for within 12 is let go; it was kept as long as the page. Tests:
+`pictures_ahead_take_the_room_the_others_leave` (3,000 pictures scrolled through) and those of `view_ahead.rs`.
+
+**Not done.** A box that scrolls inside the page has its 128 px alone, and so have the pictures of its iframes, those
+inside a transformation and a page scrolled sideways. Gradients, svgs and the shadows of a picture's box are made as they come.
+
 ## One HTML parser, Chromium's tree
 
 Until December 2026 LilyFrame read HTML twice, with two parsers of its own: the compiler's, for the page, and the one of

@@ -23,6 +23,8 @@ use crate::selection::{SelectionStyle, TextSelection};
 mod painted;
 #[path = "view_pictures.rs"]
 mod pictures;
+#[path = "view_ahead.rs"]
+mod ahead;
 #[path = "view_dormant.rs"]
 mod dormant;
 pub(crate) use dormant::enabled as dormant_enabled;
@@ -183,6 +185,11 @@ pub trait Host: Textures {
     /// (`Images::size_in`); None for one with both: its natural size (`image_size`).
     fn image_size_in(&self, _address: &str, _width: f32, _height: f32) -> Option<(f32, f32)> {
         None
+    }
+    /// The pictures asked for until it is said to be over are not seen yet, but about to be (`view_ahead.rs`): made ready
+    /// in the room and the time the others leave. False: this host makes none ready, and is asked for none.
+    fn pictures_ahead(&mut self, _on: bool) -> bool {
+        false
     }
     /// Whether an image's raster is being made (a large gradient on a worker): drawn once made.
     fn image_pending(&self, _key: &str) -> bool {
@@ -672,6 +679,8 @@ pub struct View {
     pub(crate) media_wanted: std::collections::HashSet<String>,
     media_coming: bool,
     pictures_next: std::time::Instant,
+    /// The pictures the page's scroll is about to bring in.
+    ahead: ahead::Ahead,
     /// Since when the first of the page's late fonts to have come waits for the others (`brings_fonts`), and whether the
     /// texts whose font is late are seen without it.
     fonts_since: Option<std::time::Instant>,
@@ -1262,7 +1271,7 @@ impl View {
             // Made anew (`View::new`): what is laid out and drawn of the page, and what the user was in the middle of.
             inspect_id: _, doc: _, options: _, fields: _, motion: _, bar: _, hbar: _, drag_start_x: _, drag_start_scroll_x: _,
             arrow_pressed_x: _, arrow_repeated_x: _, selection: _, glyph_buf: _, quad_buf: _, canvas_at: _, dormant_key: _,
-            dormant_scrolls: _, pictures_seen: _, media_coming: _, pictures_next: _, fonts_since: _, late_texts_shown: _,
+            dormant_scrolls: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, fonts_since: _, late_texts_shown: _,
             pending_element_places: _, content_height: _, content_width: _, content_start: _, axis_lock: _, fixed: _, clipped: _,
             outlined: _, hovered: _, pressed: _, dom_release: _, clicks: _, states_active: _, states_hover: _, states_key: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
@@ -1584,6 +1593,7 @@ impl View {
             media_wanted: Default::default(),
             media_coming: false,
             pictures_next: std::time::Instant::now(),
+            ahead: ahead::Ahead::new(),
             fonts_since: None,
             late_texts_shown: false,
             pending_element_places: None,
@@ -4622,6 +4632,7 @@ impl View {
         let now = self.motion_now();
         let epoch = *self.svg_motion_epoch.get_or_insert(now);
         host.svg_motion_time(now - epoch);
+        self.look_ahead(std::time::Instant::now());
         self.update_videos(host);
         self.fit_screen();
         self.bring_in_pictures();
@@ -5083,7 +5094,12 @@ impl View {
                 if !step.clip && let Some(n) = owner.filter(|&n| self.user_scrolls(n)) {
                     self.scrollports.insert(n, (rect, rect));
                 }
-                next = clip_ends[k].closed_at as usize + 1;
+                let closed = clip_ends[k].closed_at as usize;
+                if self.ahead.looks() {
+                    let walk = ahead::Walk { steps: drawn_steps, ends: clip_ends, commands: &commands, owners: &owners };
+                    self.note_clip_ahead(&walk, &clip_commands, scale, k, closed);
+                }
+                next = closed + 1;
                 continue;
             }
             if step.clip {
@@ -5110,7 +5126,12 @@ impl View {
             }
             match c.kind {
                 // Inside a transformation the rectangles are not where they are drawn: all of them are drawn.
-                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {}
+                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {
+                    if c.kind == core::PAINT_FILL && self.ahead.looks() && sideways == 0.0 {
+                        let walk = ahead::Walk { steps: drawn_steps, ends: clip_ends, commands: &commands, owners: &owners };
+                        self.note_ahead(step.command, owner, rect, |view| view.clip_of(&walk, &clip_commands));
+                    }
+                }
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, &commands),
                 // A border-shape's border: the shape's stroke instead of the box's sides (CSS Borders 4 §7.2).
                 core::PAINT_BORDER if owner.is_some_and(|n| self.page.nodes[n].border_shape.is_some()) => {
@@ -5194,6 +5215,7 @@ impl View {
             list.pop_layer();
         }
         list.close_masks();
+        self.ready_ahead(host, list, &owners, &commands, scale);
         self.doc.paint = commands;
         self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps, clip_steps });
         list.mark_owner(None);
