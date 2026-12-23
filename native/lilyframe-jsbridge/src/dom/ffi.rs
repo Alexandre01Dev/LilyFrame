@@ -495,7 +495,7 @@ pub unsafe extern "C" fn lfdom_parse_fragment(w: *mut DomWorld, context: u32, ow
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_template_host(w: *mut DomWorld, fragment: u32) -> u32 {
     let w = world!(w);
-    w.dom.templates.iter().find(|(_, content)| **content == fragment).map(|(template, _)| *template).unwrap_or(NONE)
+    w.dom.outer.get(&fragment).copied().filter(|template| w.dom.templates.get(template) == Some(&fragment)).unwrap_or(NONE)
 }
 
 /// A streaming parse into `parent` before `reference` (0: at the end) in the context of `context`: its handle (0: none).

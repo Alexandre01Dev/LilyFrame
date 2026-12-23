@@ -32,7 +32,7 @@ fn shown() -> usize {
 /// (`document.write`), or by `innerHTML` for a fragment.
 #[test]
 fn trees_are_chromiums() {
-    for (file, count) in [(include_str!("data/chromium.dat"), 909), (include_str!("data/random.dat"), 1200)] {
+    for (file, count) in [(include_str!("data/chromium.dat"), 909), (include_str!("data/random.dat"), 1203)] {
         let cases = of_chromium(file);
         assert_eq!(cases.len(), count);
         let differing = differing(&cases);

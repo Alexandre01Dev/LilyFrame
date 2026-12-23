@@ -22338,3 +22338,50 @@ plaintext
 |     <textarea>
 |       "<style>--"1#�<plaintext>"
 
+#data
+<!DOCTYPE html><noscript><rb a=1></br><base id=q><keygen/></p><style/></embed><rp>\n<source>
+#document-fragment
+template
+#document
+| <noscript>
+|   <rb>
+|     a="1"
+|     <br>
+|     <base>
+|       id="q"
+|     <keygen>
+|     <p>
+|     <style>
+|       "</embed><rp>
+<source>"
+
+#data
+</dd><noscript><label><input a=2 b><tfoot><svg a=1 b=2></p></desc></input><address><colgroup a=2 b>
+#document-fragment
+template
+#document
+| <noscript>
+|   <label>
+|     <input>
+|       a="2"
+|       b=""
+|     <svg svg>
+|       a="1"
+|       b="2"
+|     <p>
+|     <address>
+
+#data
+<br a=1></listing><x-y a=1><head></iframe></search><noscript c=d/></style></listing><br encoding=text/html>
+#document-fragment
+template
+#document
+| <br>
+|   a="1"
+| <x-y>
+|   a="1"
+|   <noscript>
+|     c="d/"
+|     <br>
+|       encoding="text/html"
+
