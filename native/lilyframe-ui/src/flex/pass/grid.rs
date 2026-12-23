@@ -231,6 +231,8 @@ const MAX_SUBGRID_SPAN: u32 = 1000;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GridName {
     column: bool,
+    /// Of a `subgrid` list in a box that is no subgrid: it names no line of its own, only those of the subgrids in it.
+    handed: bool,
     line: u32,
     period: u32,
     times: u32,
@@ -487,7 +489,8 @@ struct Collect<'w> {
     /// The container.
     node: u32,
     /// A subgrid's list: each `[...]` names a line of its own and there are no tracks; `named` when the grid is a
-    /// subgrid in this axis (else the list is `none`); the lists the current repeat has.
+    /// subgrid in this axis (else the list is `none` to it, and its names go to the subgrids in it alone, as Edge 159
+    /// does: WPT css-grid `grid-lanes/subgrid/…/column-line-names-012`); the lists the current repeat has.
     subgrid: bool,
     named: bool,
     lists: u32,
@@ -501,9 +504,6 @@ impl Collect<'_> {
 
 impl TrackSink for Collect<'_> {
     fn name(&mut self, name: &str) {
-        if self.subgrid && !self.named {
-            return;
-        }
         let start = name.as_ptr() as usize - self.list.as_ptr() as usize + self.offset;
         let line = match self.repeat {
             Some(_) if self.subgrid => self.lists,
@@ -512,6 +512,7 @@ impl TrackSink for Collect<'_> {
         };
         let entry = GridName {
             column: self.column,
+            handed: self.subgrid && !self.named,
             line,
             period: 0,
             times: 1,
@@ -567,6 +568,7 @@ impl TrackSink for Collect<'_> {
         // A count past the most tracks there are makes as many as one at it.
         let times = match count {
             Repeat::Count(times) => times.min(strings::MAX_GRID_LINE),
+            Repeat::AutoFill | Repeat::AutoFit if self.subgrid && !self.named => 0,
             Repeat::AutoFill | Repeat::AutoFit => self.repetitions,
         };
         if times == 0 {
@@ -1397,6 +1399,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let named = |entry: &&GridName| {
             let found = &text_of(entry.node)[entry.start as usize..entry.end as usize];
             entry.column == (axis == 0)
+                && !entry.handed
                 && found.len() == name.len() + suffix.len()
                 && found.starts_with(name)
                 && found.ends_with(suffix)
@@ -1996,6 +1999,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             };
             let renamed = GridName {
                 column: own == 0,
+                handed: false,
                 line: line as u32,
                 times: (end - skip + 1) as u32,
                 ..name

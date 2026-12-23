@@ -12494,6 +12494,41 @@ fn a_subgrid_in_a_subgrid_of_the_other_direction_keeps_its_own() {
     assert_eq!(rects[4], (120.0, 0.0, 30.0, 10.0));
 }
 
+/// The names of a `subgrid` list in a box that is no subgrid (no grid around it) name lines of the subgrids in it, and none
+/// of its own (Edge 159, probed; WPT css-grid `column-line-names-012` and `-017` of `grid-lanes/subgrid`): in four
+/// columns of 75, a subgrid on lines 2 to 5 has `a` at 75 and `b` at 150.
+#[test]
+fn a_subgrid_list_without_a_parent_grid_names_the_lines_of_the_subgrids_in_it() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number| GridLine::Line { number, named: false };
+    let place = |list: &str, name: &str, nested: bool| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let outer = grid_container(&mut text, 300.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, list)]);
+        let mut inner = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "subgrid")]);
+        inner.layout.width = Length::Auto;
+        (inner.layout.grid.column_start, inner.layout.grid.column_end) = (line(2), line(5));
+        let mut item =
+            grid_item(10.0, (GridLine::Line { number: 1, named: true }, GridLine::Auto), (line(1), GridLine::Auto));
+        item.grid = grid_text(&mut text, &[(grid_part::COLUMN_START, name)]);
+        let operations = if nested {
+            vec![insert(None, outer), insert(Some(0), inner), insert(Some(1), item)]
+        } else {
+            vec![insert(None, outer), insert(Some(0), item)]
+        };
+        let ids = apply(&mut document, &operations, &text);
+        let rect = *rects_of(&document, &ids).last().unwrap();
+        (rect.0, rect.2)
+    };
+    for list in ["subgrid [] [a] [b]", "subgrid [] repeat(1, [a] [b])"] {
+        assert_eq!(place(list, "a", true), (75.0, 75.0), "{list}");
+        assert_eq!(place(list, "b", true), (150.0, 75.0), "{list}");
+        // Its own item does not see them: as a name no line has.
+        assert_eq!(place(list, "b", false), place("subgrid", "b", false), "{list}");
+    }
+}
+
 /// A vertical-rl subgrid in both axes of a horizontal grid lies across it (CSS Grid 2 §9; Edge 158, WPT css-grid
 /// `subgrid/orthogonal-writing-mode-003`): its columns are its parent's rows, its rows its parent's columns from the
 /// right. In columns `10px 40px` and rows `10px 20px`, its item on its row 1 and column 2 fills the second column and
