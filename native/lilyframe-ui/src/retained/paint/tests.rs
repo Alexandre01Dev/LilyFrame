@@ -19134,6 +19134,44 @@ fn an_absolute_box_laid_out_further_up_goes_with_its_static_position_s_column() 
     assert_eq!(rects[2..], [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 100.0, 100.0)], "{rects:?}");
 }
 
+/// Two of a multi-column container's own absolute children at their static position in its second column keep it when
+/// the first holds columns of its own, whose layout comes between them (review of breaks-land, item 2: those columns
+/// took the container's static positions away): in two columns 100 wide and 100 high, after blocks 100 and 50 high,
+/// both at 100, 50.
+#[test]
+fn an_absolute_child_after_one_with_columns_keeps_its_column() {
+    use crate::flex::{Multicol, multicol_flags};
+    for inner in [false, true] {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(200.0, 100.0);
+        container.layout.column_gap = Length::Points(0.0);
+        container.layout.position = Position::Relative;
+        container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut absolute = static_block(10.0, 10.0);
+        absolute.layout.position = Position::Absolute;
+        let mut own = column_block(Some(10.0));
+        own.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+        let (mut page, _) = document();
+        let mut operations = vec![
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), column_block(Some(100.0))),
+            insert(Some(1), column_block(Some(50.0))),
+            insert(Some(1), absolute.clone()),
+        ];
+        if inner {
+            operations.push(insert(Some(4), own));
+            operations.push(insert(Some(5), column_block(Some(5.0))));
+        }
+        operations.push(insert(Some(1), absolute));
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        let (first, second) = (rects[4], rects[rects.len() - 1]);
+        assert_eq!((first, second), ((100.0, 50.0, 10.0, 10.0), (100.0, 50.0, 10.0, 10.0)), "inner {inner}: {rects:?}");
+    }
+}
+
 /// A container's own absolute child's static position is in the column the content before it reached, its containing
 /// block the container or further up; the box is not broken between the columns (Chromium 152, probed; WPT css-break
 /// `flexbox/flex-container-fragmentation-003`). In two columns 50 wide and 100 high filled in turn, after a block 130

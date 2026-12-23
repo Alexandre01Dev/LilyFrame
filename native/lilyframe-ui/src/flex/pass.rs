@@ -7696,6 +7696,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // The children since a cleared one all collapse through: their margins stay in this box (see the loop).
         let mut after_clearance = false;
         let statics = self.ws.statics.len();
+        // (Where its own columns' entries start: those of a container it is in, past it, stay.)
+        let static_columns = self.ws.static_columns.len();
         let run_statics = self.ws.run_statics.len();
         let mut static_y = committed;
         // A block container's first baseline is its first in-flow child's that has one, its last baseline its last
@@ -8680,9 +8682,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (gutter_width, gutter_height),
             false,
         )?;
-        // (Only its own share of the columns left any: nothing is laid out between the two.)
-        if columns.is_some() && !self.ws.static_columns.is_empty() {
-            self.ws.static_columns.clear();
+        // (Its own share of the columns left them; a multi-column box in one of its absolute children kept its own.)
+        if columns.is_some() {
+            self.ws.static_columns.truncate(static_columns);
         }
         self.ws.statics.truncate(statics);
         self.ws.static_xs.truncate(statics);
