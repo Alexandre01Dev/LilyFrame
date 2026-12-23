@@ -303,6 +303,61 @@ pub fn with_state<T>(state: MatchState, f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// The namespaces a style sheet declares (`@namespace`, CSS Namespaces 3 §3): each prefix, the default one's empty, and its
+/// name.
+pub type Namespaces = Vec<(String, String)>;
+
+thread_local! {
+    /// Those of the style sheet whose selectors are read (`with_namespaces`), and whether it has any.
+    static NAMESPACES: std::cell::RefCell<Namespaces> = const { std::cell::RefCell::new(Vec::new()) };
+    static NAMESPACED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `f`, the selectors it reads those of a style sheet that declares `spaces`; then puts back the ones before.
+pub fn with_namespaces<T>(spaces: Namespaces, f: impl FnOnce() -> T) -> T {
+    struct Before(Namespaces);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            NAMESPACED.set(!self.0.is_empty());
+            NAMESPACES.replace(std::mem::take(&mut self.0));
+        }
+    }
+    NAMESPACED.set(!spaces.is_empty());
+    let _before = Before(NAMESPACES.replace(spaces));
+    f()
+}
+
+/// The namespace declared with `prefix` (empty: the default one).
+fn declared(prefix: &str) -> Option<String> {
+    NAMESPACED.get().then(|| NAMESPACES.with_borrow(|spaces| spaces.iter().rev().find(|(name, _)| name == prefix).map(|(_, space)| space.clone()))).flatten()
+}
+
+/// The pseudo-class, no page's, of the elements in the namespace its argument names (`svg|a`).
+pub(crate) const IN_NAMESPACE: &str = "-lily-namespace";
+
+fn in_namespace(space: String) -> Simple {
+    Simple::Pseudo(Arc::new(PseudoClass::new(IN_NAMESPACE.to_string(), None, None, space)))
+}
+
+/// An element's namespace: an XML page's foreign one has its own; an SVG or a MathML one is in its `<svg>` or `<math>`, and
+/// not in an HTML part of it.
+fn namespace_of(dom: &Dom, element: ElementId) -> &str {
+    use crate::xhtml::{MATHML_NAMESPACE, SVG_NAMESPACE, XHTML_NAMESPACE};
+    if let Some(space) = &dom[element].namespace {
+        return space;
+    }
+    let mut at = Some(element);
+    while let Some(e) = at {
+        match dom[e].tag.as_str() {
+            "svg" => return SVG_NAMESPACE,
+            "math" => return MATHML_NAMESPACE,
+            "foreignobject" | "foreignObject" | "desc" | "title" | "annotation-xml" if e != element => return XHTML_NAMESPACE,
+            _ => at = dom[e].parent,
+        }
+    }
+    XHTML_NAMESPACE
+}
+
 /// Parses a selector list. `Err(Invalid)` when the browser would drop the rule; `Err(Unsupported)` when it is valid
 /// but the compiler cannot represent it (namespaces, nesting).
 #[derive(Clone, Debug, PartialEq)]
@@ -340,7 +395,7 @@ pub fn parse(text: &str, forgiving: bool) -> Result<SelectorList, ParseError> {
     }
     // The outer selector already contains all its functional arguments. A
     // nested or forgiving parse can give a different result for the same text.
-    if depth == 1 && !forgiving {
+    if depth == 1 && !forgiving && !NAMESPACED.get() {
         return crate::prepared::selectors(text, || parse_list(text, false), prepared::decode, prepared::encode);
     }
     parse_list(text, forgiving)
@@ -1629,6 +1684,7 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
             of(nth_matches(pseudo.nth.unwrap_or_default(), (p.of_type - p.before_of_type) as i32))
         }
         "has" => match_has(dom, pseudo.selectors.as_ref().unwrap(), element, unknown),
+        IN_NAMESPACE => of(namespace_of(dom, element) == pseudo.argument),
         HAS_ANCHOR_NAME => of(HAS_ANCHOR.with(|a| a.get()) == Some(element)),
         "link" | "any-link" | "-webkit-any-link" => of((tag == "a" || tag == "area") && e.has_attr("href")),
         "defined" => Match::Yes,
@@ -1926,11 +1982,35 @@ fn parse_complex(s: &str) -> Result<Complex, ParseError> {
             return invalid("a selector ending with a combinator");
         }
     }
+    if NAMESPACED.get()
+        && let Some(space) = declared("")
+    {
+        in_default_namespace(&mut compounds, &combinators, &space);
+    }
     let mut specificity = joined_specificity(&combinators);
     for compound in &compounds {
         specificity = specificity + compound_specificity(compound);
     }
     Ok(Complex { compounds: compounds.into_boxed_slice(), combinators: combinators.into_boxed_slice(), specificity })
+}
+
+/// A compound with no type selector is in the default namespace too, but the last one of a selector in `:is()`, `:not()` and
+/// their like (Selectors 4 §4.2; Chromium 152, probed: with SVG's the default one, `*|p:is(.b)` is an HTML `<p class=b>`,
+/// `*|p:is(.a .b)` none in an HTML `.a`), a host, a slotted element and a part.
+fn in_default_namespace(compounds: &mut [Compound], combinators: &[u8], space: &str) {
+    let count = compounds.len() - usize::from(NESTING.with(Cell::get) > 1);
+    for (index, compound) in compounds[..count].iter_mut().enumerate() {
+        let named = |part: &Simple| match part {
+            Simple::Type(_) => true,
+            Simple::Pseudo(p) => matches!(p.name.as_str(), "host" | "host-context"),
+            _ => false,
+        };
+        if !compound.parts.iter().any(named) && (index == 0 || !matches!(combinators[index - 1], SLOTTED | PART)) {
+            let mut parts = std::mem::take(&mut compound.parts).into_vec();
+            parts.push(in_namespace(space.to_string()));
+            compound.parts = parts.into_boxed_slice();
+        }
+    }
 }
 
 /// `::slotted(…)` or `::part(…)` at `i`, after the compound of the slot or the host: how it is joined to that one, and
@@ -2011,7 +2091,7 @@ fn compound_specificity(compound: &Compound) -> Specificity {
                 Simple::Type(n) if &**n == "*" => Specificity::default(),
                 Simple::Type(_) => Specificity::new(0, 0, 1),
                 Simple::Id(_) => Specificity::new(1, 0, 0),
-                Simple::Pseudo(p) if p.name == "where" || p.name == HAS_ANCHOR_NAME => Specificity::default(),
+                Simple::Pseudo(p) if p.name == "where" || p.name == HAS_ANCHOR_NAME || p.name == IN_NAMESPACE => Specificity::default(),
                 Simple::Pseudo(p) if matches!(p.name.as_str(), "not" | "is" | "matches" | "has") => {
                     max_of(p.selectors.as_ref().unwrap())
                 }
@@ -2049,8 +2129,8 @@ fn parse_compound_in(s: &str, i: &mut usize, parts: &mut Vec<Simple>) -> Result<
         if pseudo_element.is_some() && c != b':' {
             break;
         }
-        if c == b'*' || is_ident_start(s, *i) {
-            parts.push(type_selector(s, i, parts.is_empty())?);
+        if c == b'*' || c == b'|' || is_ident_start(s, *i) {
+            type_selector(s, i, parts)?;
         } else if c == b'#' {
             parts.push(parse_id(s, i)?);
         } else if c == b'.' {
@@ -2085,8 +2165,6 @@ fn parse_compound_in(s: &str, i: &mut usize, parts: &mut Vec<Simple>) -> Result<
             parts.push(Simple::Pseudo(Arc::new(parse_pseudo_class(&pname, argument)?)));
         } else if c == b'&' {
             return unsupported("a nesting selector &");
-        } else if c == b'|' {
-            return unsupported("a namespace in a selector");
         } else {
             break;
         }
@@ -2101,26 +2179,45 @@ fn parse_compound_in(s: &str, i: &mut usize, parts: &mut Vec<Simple>) -> Result<
     Ok(Compound { parts: parts.drain(..).collect(), pseudo_element: pseudo_element.map(|p| intern(&p)) })
 }
 
-/// A universal (`*`) or type selector at `i`, first in its compound (`first`) or invalid; a namespace unsupported.
-fn type_selector(s: &str, i: &mut usize, first: bool) -> Result<Simple, ParseError> {
+/// A universal (`*`) or type selector at `i`, first in its compound or invalid; with the namespace its prefix names (`svg|a`,
+/// `|a` in none, `*|a` in any), else the default one if the style sheet declares it.
+fn type_selector(s: &str, i: &mut usize, parts: &mut Vec<Simple>) -> Result<(), ParseError> {
     let b = s.as_bytes();
-    let universal = b[*i] == b'*';
-    let name = if universal {
-        *i += 1;
-        None
-    } else {
+    let any_or_name = |i: &mut usize| {
+        if b[*i] == b'*' {
+            *i += 1;
+            return None;
+        }
         Some(name(s, i))
     };
-    if *i < b.len() && b[*i] == b'|' {
-        return unsupported("a namespace in a selector");
+    let mut named = if b[*i] == b'|' { Some(String::new()) } else { any_or_name(i) };
+    let mut space = None;
+    if b.get(*i) == Some(&b'|') && b.get(*i + 1) != Some(&b'|') {
+        *i += 1;
+        if *i >= b.len() || b[*i] != b'*' && !is_ident_start(s, *i) {
+            return invalid("a namespace with no type after it");
+        }
+        space = match named {
+            None => None,
+            Some(prefix) if prefix.is_empty() => Some(prefix),
+            Some(prefix) => match declared(&prefix) {
+                None => return invalid(format!("an undeclared namespace {prefix}|")),
+                space => space,
+            },
+        };
+        named = any_or_name(i);
+    } else if NAMESPACED.get() {
+        space = declared("");
     }
-    if !first {
-        return invalid(if universal { "a universal selector after another selector" } else { "a type selector after another selector" });
+    if !parts.is_empty() {
+        return invalid(if named.is_none() { "a universal selector after another selector" } else { "a type selector after another selector" });
     }
-    Ok(Simple::Type(match name {
+    parts.push(Simple::Type(match named {
         None => intern("*"),
         Some(name) => intern(&name.lower_invariant()),
-    }))
+    }));
+    parts.extend(space.map(in_namespace));
+    Ok(())
 }
 
 /// An id selector from its `#` at `i`.
@@ -2393,15 +2490,35 @@ fn parse_attribute(s: &str, i: &mut usize) -> Result<Simple, ParseError> {
     let ib = inner.as_bytes();
     let mut j = 0;
     skip_whitespace(inner, &mut j);
-    if j < ib.len() && (ib[j] == b'|' || ib[j] == b'*') {
-        return unsupported("a namespace in an attribute selector");
+    if ib[j..].starts_with(b"*|") {
+        // In any namespace: those that attributes of a page have are XLink's and XML's, kept in their names.
+        let rest = &inner[j + 2..];
+        if !is_ident_start(rest, 0) {
+            return invalid(format!("an invalid attribute selector [{inner}]"));
+        }
+        let list = parse_list(&format!("[{rest}],[xlink\\:{rest}],[xml\\:{rest}]"), false)?;
+        return Ok(Simple::Pseudo(Arc::new(PseudoClass::new("is".to_string(), Some(list), None, String::new()))));
     }
+    let in_none = ib[j..].starts_with(b"|");
+    j += usize::from(in_none);
     if !is_ident_start(inner, j) {
         return invalid(format!("an invalid attribute selector [{inner}]"));
     }
-    let attr_name = name(inner, &mut j).lower_invariant();
+    let written = name(inner, &mut j);
+    let mut attr_name = written.lower_invariant();
     if j < ib.len() && ib[j] == b'|' && (j + 1 >= ib.len() || ib[j + 1] != b'=') {
-        return unsupported("a namespace in an attribute selector");
+        let Some(space) = declared(&written).filter(|_| !in_none) else { return invalid(format!("an undeclared namespace {written}|")) };
+        j += 1;
+        if !is_ident_start(inner, j) {
+            return invalid(format!("an invalid attribute selector [{inner}]"));
+        }
+        let local = name(inner, &mut j).lower_invariant();
+        attr_name = match space.as_str() {
+            "" => local,
+            "http://www.w3.org/1999/xlink" => format!("xlink:{local}"),
+            "http://www.w3.org/XML/1998/namespace" => format!("xml:{local}"),
+            _ => format!("{{{space}}}{local}"),
+        };
     }
     skip_whitespace(inner, &mut j);
     if j >= ib.len() {

@@ -212,30 +212,30 @@ fn a_caption_has_its_own_width() {
         "caption",
         "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:600px;margin-left:100px;border-top:1px solid}caption{padding:0;text-align:left}td{padding:0}table{border-spacing:0}td{width:230px}",
         &[
-            ("<section><table id=a><caption id=b style='width:100px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [100.0, 1.0, 100.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='width:100px;margin:0 auto'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [165.0, 1.0, 100.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='width:100px;margin-left:auto'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [230.0, 1.0, 100.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='width:100px;margin-left:10px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [110.0, 1.0, 100.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
-            ("<section><table id=a dir=rtl><caption id=b style='width:100px;margin-left:10px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [230.0, 1.0, 100.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='width:300px;margin-left:10px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 310.0, 40.0], [110.0, 1.0, 300.0, 20.0], [100.0, 21.0, 310.0, 20.0], [100.0, 21.0, 310.0, 20.0], [100.0, 21.0, 310.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='max-width:100px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [100.0, 1.0, 100.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='min-width:300px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 300.0, 40.0], [100.0, 1.0, 300.0, 20.0], [100.0, 21.0, 300.0, 20.0], [100.0, 21.0, 300.0, 20.0], [100.0, 21.0, 300.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='width:50%;margin:auto'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [157.5, 1.0, 115.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='width:200%'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [100.0, 1.0, 460.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='width:fit-content'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [100.0, 1.0, 55.156, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='width:max-content;padding:5px;border:1px solid;box-sizing:border-box'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 52.0], [100.0, 1.0, 67.156, 32.0], [100.0, 33.0, 230.0, 20.0], [100.0, 33.0, 230.0, 20.0], [100.0, 33.0, 230.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='width:100px;padding:5px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 50.0], [100.0, 1.0, 110.0, 30.0], [100.0, 31.0, 230.0, 20.0], [100.0, 31.0, 230.0, 20.0], [100.0, 31.0, 230.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='width:100px;caption-side:bottom;margin:3px auto'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 46.0], [165.0, 24.0, 100.0, 20.0], [100.0, 1.0, 230.0, 20.0], [100.0, 1.0, 230.0, 20.0], [100.0, 1.0, 230.0, 20.0]]),
-            ("<section><table id=a style='width:500px'><caption id=b style='width:600px;margin:0 auto'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 600.0, 40.0], [100.0, 1.0, 600.0, 20.0], [100.0, 21.0, 600.0, 20.0], [100.0, 21.0, 600.0, 20.0], [100.0, 21.0, 600.0, 20.0]]),
-            ("<section><table id=a style='width:500px'><caption id=b style='max-width:100px;margin:0 auto'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 500.0, 40.0], [300.0, 1.0, 100.0, 20.0], [100.0, 21.0, 500.0, 20.0], [100.0, 21.0, 500.0, 20.0], [100.0, 21.0, 500.0, 20.0]]),
-            ("<section><table id=a style='table-layout:fixed;width:200px'><caption id=b style='width:300px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 300.0, 40.0], [100.0, 1.0, 300.0, 20.0], [100.0, 21.0, 300.0, 20.0], [100.0, 21.0, 300.0, 20.0], [100.0, 21.0, 300.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='width:100px;height:40px'>Caption with some more words</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 60.0], [100.0, 1.0, 100.0, 40.0], [100.0, 41.0, 230.0, 20.0], [100.0, 41.0, 230.0, 20.0], [100.0, 41.0, 230.0, 20.0]]),
-            ("<section><table id=a style='border:5px solid'><caption id=b style='width:100px;'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 240.0, 50.0], [100.0, 1.0, 100.0, 20.0], [105.0, 26.0, 230.0, 20.0], [105.0, 26.0, 230.0, 20.0], [105.0, 26.0, 230.0, 20.0]]),
-            ("<section style='direction:rtl'><table id=a><caption id=b style='width:100px;'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[470.0, 1.0, 230.0, 40.0], [600.0, 1.0, 100.0, 20.0], [470.0, 21.0, 230.0, 20.0], [470.0, 21.0, 230.0, 20.0], [470.0, 21.0, 230.0, 20.0]]),
-            ("<section style='direction:rtl'><table id=a><caption id=b style='width:300px;'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[400.0, 1.0, 300.0, 40.0], [400.0, 1.0, 300.0, 20.0], [400.0, 21.0, 300.0, 20.0], [400.0, 21.0, 300.0, 20.0], [400.0, 21.0, 300.0, 20.0]]),
-            ("<section><table id=a align=center><caption id=b align=right style='width:100px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[285.0, 1.0, 230.0, 40.0], [285.0, 1.0, 100.0, 20.0], [285.0, 21.0, 230.0, 20.0], [285.0, 21.0, 230.0, 20.0], [285.0, 21.0, 230.0, 20.0]]),
-            ("<section><table id=a><caption id=b style='aspect-ratio:3;height:20px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [100.0, 1.0, 60.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
-            ("<section style='text-align:-webkit-center'><table id=a><caption id=b style='width:100px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[285.0, 1.0, 230.0, 40.0], [285.0, 1.0, 100.0, 20.0], [285.0, 21.0, 230.0, 20.0], [285.0, 21.0, 230.0, 20.0], [285.0, 21.0, 230.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='width:100px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [100.0, 1.0, 100.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='width:100px;margin:0 auto'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [165.0, 1.0, 100.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='width:100px;margin-left:auto'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [230.0, 1.0, 100.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='width:100px;margin-left:10px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [110.0, 1.0, 100.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
+            ("<section><table id=a dir=rtl><caption id=b style='width:100px;margin-left:10px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [230.0, 1.0, 100.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='width:300px;margin-left:10px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 310.0, 40.0], [110.0, 1.0, 300.0, 20.0], [100.0, 21.0, 310.0, 20.0], [100.0, 21.0, 310.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='max-width:100px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [100.0, 1.0, 100.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='min-width:300px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 300.0, 40.0], [100.0, 1.0, 300.0, 20.0], [100.0, 21.0, 300.0, 20.0], [100.0, 21.0, 300.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='width:50%;margin:auto'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [157.5, 1.0, 115.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='width:200%'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [100.0, 1.0, 460.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='width:fit-content'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [100.0, 1.0, 55.156, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='width:max-content;padding:5px;border:1px solid;box-sizing:border-box'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 52.0], [100.0, 1.0, 67.156, 32.0], [100.0, 33.0, 230.0, 20.0], [100.0, 33.0, 230.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='width:100px;padding:5px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 50.0], [100.0, 1.0, 110.0, 30.0], [100.0, 31.0, 230.0, 20.0], [100.0, 31.0, 230.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='width:100px;caption-side:bottom;margin:3px auto'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 46.0], [165.0, 24.0, 100.0, 20.0], [100.0, 1.0, 230.0, 20.0], [100.0, 1.0, 230.0, 20.0]]),
+            ("<section><table id=a style='width:500px'><caption id=b style='width:600px;margin:0 auto'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 600.0, 40.0], [100.0, 1.0, 600.0, 20.0], [100.0, 21.0, 600.0, 20.0], [100.0, 21.0, 600.0, 20.0]]),
+            ("<section><table id=a style='width:500px'><caption id=b style='max-width:100px;margin:0 auto'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 500.0, 40.0], [300.0, 1.0, 100.0, 20.0], [100.0, 21.0, 500.0, 20.0], [100.0, 21.0, 500.0, 20.0]]),
+            ("<section><table id=a style='table-layout:fixed;width:200px'><caption id=b style='width:300px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 300.0, 40.0], [100.0, 1.0, 300.0, 20.0], [100.0, 21.0, 300.0, 20.0], [100.0, 21.0, 300.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='width:100px;height:40px'>Caption with some more words</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 60.0], [100.0, 1.0, 100.0, 40.0], [100.0, 41.0, 230.0, 20.0], [100.0, 41.0, 230.0, 20.0]]),
+            ("<section><table id=a style='border:5px solid'><caption id=b style='width:100px;'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 240.0, 50.0], [100.0, 1.0, 100.0, 20.0], [105.0, 26.0, 230.0, 20.0], [105.0, 26.0, 230.0, 20.0]]),
+            ("<section style='direction:rtl'><table id=a><caption id=b style='width:100px;'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[470.0, 1.0, 230.0, 40.0], [600.0, 1.0, 100.0, 20.0], [470.0, 21.0, 230.0, 20.0], [470.0, 21.0, 230.0, 20.0]]),
+            ("<section style='direction:rtl'><table id=a><caption id=b style='width:300px;'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[400.0, 1.0, 300.0, 40.0], [400.0, 1.0, 300.0, 20.0], [400.0, 21.0, 300.0, 20.0], [400.0, 21.0, 300.0, 20.0]]),
+            ("<section><table id=a align=center><caption id=b align=right style='width:100px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[285.0, 1.0, 230.0, 40.0], [285.0, 1.0, 100.0, 20.0], [285.0, 21.0, 230.0, 20.0], [285.0, 21.0, 230.0, 20.0]]),
+            ("<section><table id=a><caption id=b style='aspect-ratio:3;height:20px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[100.0, 1.0, 230.0, 40.0], [100.0, 1.0, 60.0, 20.0], [100.0, 21.0, 230.0, 20.0], [100.0, 21.0, 230.0, 20.0]]),
+            ("<section style='text-align:-webkit-center'><table id=a><caption id=b style='width:100px'>Caption</caption><tr id=c><td id=d>x</table></section>", &[[285.0, 1.0, 230.0, 40.0], [285.0, 1.0, 100.0, 20.0], [285.0, 21.0, 230.0, 20.0], [285.0, 21.0, 230.0, 20.0]]),
         ],
     );
 }
@@ -1272,4 +1272,105 @@ fn a_combined_text_is_a_letter_among_the_others() {
             ("<section><s id=a>12</s><u id=b>abcdefg</u></section>", &[[2.0, 1.0, 17.0, 16.0], [2.0, 17.0, 17.0, 56.938]]),
         ],
     );
+}
+
+/// A caption's sides, its margins and its size are those of its table's writing mode: as long as a vertical table when it
+/// has no height, its automatic margins above and below it (Chromium 152).
+#[test]
+fn a_caption_is_laid_out_in_its_table_s_writing_mode() {
+    check(
+        "cv",
+        "body{margin:0;font:16px/20px Arial} section{height:200px;margin:0 0 10px} table{border-spacing:0;writing-mode:vertical-lr} td{padding:0} caption{height:auto} .r{writing-mode:vertical-rl}.d{width:30px;height:120px}",
+        &[
+            ("<section><table id=a><caption id=b style='width:20px'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 50.0, 120.0], [0.0, 0.0, 20.0, 120.0], [20.0, 0.0, 30.0, 120.0], [20.0, 0.0, 30.0, 120.0], [20.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='width:20px;height:50px'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 50.0, 120.0], [0.0, 0.0, 20.0, 50.0], [20.0, 0.0, 30.0, 120.0], [20.0, 0.0, 30.0, 120.0], [20.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a class=r><caption id=b style='width:20px;height:50px;margin:auto 0'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 50.0, 120.0], [30.0, 35.0, 20.0, 50.0], [0.0, 0.0, 30.0, 120.0], [0.0, 0.0, 30.0, 120.0], [0.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='width:20px;margin:10px 5px 15px 3px'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 58.0, 120.0], [3.0, 10.0, 20.0, 95.0], [28.0, 0.0, 30.0, 120.0], [28.0, 0.0, 30.0, 120.0], [28.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a class=r><caption id=b style='width:20px;margin:10px 5px 15px 3px;caption-side:bottom'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 58.0, 120.0], [3.0, 10.0, 20.0, 95.0], [28.0, 0.0, 30.0, 120.0], [28.0, 0.0, 30.0, 120.0], [28.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='width:20px;height:50px;margin:auto 4px 10px'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 58.0, 120.0], [4.0, 60.0, 20.0, 50.0], [28.0, 0.0, 30.0, 120.0], [28.0, 0.0, 30.0, 120.0], [28.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a class=r><caption id=b style='width:20px;height:150px'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 50.0, 150.0], [30.0, 0.0, 20.0, 150.0], [0.0, 0.0, 30.0, 150.0], [0.0, 0.0, 30.0, 150.0], [0.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='width:20px;margin:0 10% 0 20%'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 86.0, 120.0], [24.0, 0.0, 20.0, 120.0], [56.0, 0.0, 30.0, 120.0], [56.0, 0.0, 30.0, 120.0], [56.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a style='writing-mode:horizontal-tb'><caption id=b style='writing-mode:vertical-lr;height:30px;width:20px'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 30.0, 150.0], [0.0, 0.0, 20.0, 30.0], [0.0, 30.0, 30.0, 120.0], [0.0, 30.0, 30.0, 120.0], [0.0, 30.0, 30.0, 120.0]]),
+            ("<section><table id=a style='writing-mode:horizontal-tb'><caption id=b style='writing-mode:vertical-lr;margin:0 auto 5px 3px'>ab</caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 30.0, 142.797], [3.0, 0.0, 27.0, 17.797], [0.0, 22.797, 30.0, 120.0], [0.0, 22.797, 30.0, 120.0], [0.0, 22.797, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='writing-mode:horizontal-tb;width:20px'>ab</caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 50.0, 120.0], [0.0, 0.0, 20.0, 120.0], [20.0, 0.0, 30.0, 120.0], [20.0, 0.0, 30.0, 120.0], [20.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a style='writing-mode:vertical-rl;direction:rtl'><caption id=b style='width:20px;height:50px;margin:0 2px 10px 0'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 52.0, 120.0], [30.0, 60.0, 20.0, 50.0], [0.0, 0.0, 30.0, 120.0], [0.0, 0.0, 30.0, 120.0], [0.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='width:20px;height:50px;margin:100px 0 0'></caption><tr id=c><td id=d><div id=e class=d></div></table></section>", &[[0.0, 0.0, 50.0, 150.0], [0.0, 100.0, 20.0, 50.0], [20.0, 0.0, 30.0, 150.0], [20.0, 0.0, 30.0, 150.0], [20.0, 0.0, 30.0, 120.0]]),
+            ("<section><table id=a><caption id=b style='width:20px;height:50px;margin:0 0 0 100px'></caption><tr id=c><td id=d><div id=e class=d style='height:60px'></div></table></section>", &[[0.0, 0.0, 150.0, 60.0], [100.0, 0.0, 20.0, 50.0], [120.0, 0.0, 30.0, 60.0], [120.0, 0.0, 30.0, 60.0], [120.0, 0.0, 30.0, 60.0]]),
+        ],
+    );
+}
+
+/// A list item's first line trimmed by the item or by what is around it (`text-box-trim`) does not go down for the item's
+/// outside marker; one trimmed in a block of its own does (Chromium 152).
+#[test]
+fn a_marker_does_not_move_a_trimmed_line() {
+    check(
+        "tla",
+        "body{margin:0;font:20px/40px Arial} section{width:300px;margin:0 0 30px;padding-left:60px} ul{list-style-type:'X';margin:0;padding:0} .t{text-box-trim:trim-both;text-box-edge:text} .s{text-box-trim:trim-start;text-box-edge:text} .e{text-box-trim:trim-end;text-box-edge:text}",
+        &[
+            ("<section><ul id=a class=t><li id=b class=t><ul id=c class=t><li id=d class=t>X</ul></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=t><ul id=c><li id=d>X</ul></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a class=t><li id=b><ul id=c><li id=d>X</ul></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b><ul id=c class=t><li id=d class=t>X</ul></ul></section>", &[[60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 9.0, 300.0, 22.0], [60.0, 9.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b><ul id=c><li id=d class=t>X</ul></ul></section>", &[[60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 9.0, 300.0, 22.0], [60.0, 9.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=t><div id=c>X</div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b><div id=c class=t>X</div></ul></section>", &[[60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 9.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=t><div id=c class=t>X</div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=t style='font-size:30px'><div id=c style='font-size:20px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b style='font-size:30px'><div id=c class=t style='font-size:20px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 34.0], [60.0, 0.0, 300.0, 34.0], [60.0, 12.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=t style='line-height:70px'><div id=c style='line-height:40px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=s style='line-height:20px'><div id=c style='line-height:40px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0]]),
+            ("<section><ul id=a><li id=b style='line-height:60px'><div id=c class=t style='line-height:40px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 41.0], [60.0, 0.0, 300.0, 41.0], [60.0, 19.0, 300.0, 22.0]]),
+            ("<section><ul id=a><li id=b class=e><div id=c>X</div></ul></section>", &[[60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0]]),
+            ("<section><ul id=a class=t><li id=b class=t><div id=c style='display:flex'><p id=d style='margin:0'>X</p></div></ul></section>", &[[60.0, 0.0, 300.0, 40.0], [60.0, 0.0, 300.0, 40.0], [60.0, 0.0, 300.0, 40.0], [60.0, 0.0, 13.344, 40.0]]),
+            ("<section><ul id=a class=t><li id=b class=t><div id=c style='display:flex'><p id=d class=t style='margin:0'>X</p></div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 13.344, 22.0]]),
+            ("<section><ul id=a class=t><li id=b class=t><div id=c style='display:flex;padding-top:3px'><p id=d class=t style='margin:0'>X</p></div></ul></section>", &[[60.0, 0.0, 300.0, 25.0], [60.0, 0.0, 300.0, 25.0], [60.0, 0.0, 300.0, 25.0], [60.0, 3.0, 13.344, 22.0]]),
+            ("<section><ul id=a class=t style='padding-top:2px'><li id=b style='padding-top:3px'><div id=c>X</div></ul></section>", &[[60.0, 0.0, 300.0, 36.0], [60.0, 2.0, 300.0, 34.0], [60.0, 5.0, 300.0, 31.0]]),
+            ("<section><ul id=a><li id=b class=t><h id=c1 style='margin:7px 0;font-size:16px;line-height:18px'>X</h1></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a class=t><li id=b><div id=c>X</div><li id=d style='font-size:30px'><div id=e style='font-size:20px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 65.0], [60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 31.0, 300.0, 34.0], [60.0, 34.0, 300.0, 31.0]]),
+            ("<section><ul id=a class=t><li id=b style='font-size:30px;line-height:50px'><div id=c style='font-size:20px;line-height:22px'>X</div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0]]),
+            ("<section><ul id=a class=t><li id=b style='list-style-position:inside'><div id=c>X</div></ul></section>", &[[60.0, 0.0, 300.0, 62.0], [60.0, 0.0, 300.0, 62.0], [60.0, 31.0, 300.0, 31.0]]),
+            ("<section><ul id=a class=t><li id=b><div id=c></div><div id=d>X</div></ul></section>", &[[60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 31.0], [60.0, 0.0, 300.0, 0.0], [60.0, 0.0, 300.0, 31.0]]),
+            ("<section><ul id=a class=t><li id=b><i id=c style='float:left;width:10px;height:10px'></i><div id=d>X</div></ul></section>", &[[60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 300.0, 22.0], [60.0, 0.0, 10.0, 10.0], [60.0, 0.0, 300.0, 22.0]]),
+        ],
+    );
+}
+
+/// A selector's namespaces: a prefix the sheet declares, any (`*|`), none (`|`), an undeclared one (no rule), and attributes'.
+#[test]
+fn a_selector_names_the_namespace_of_a_type() {
+    check(
+        "namespaces",
+        "@namespace svg url(http://www.w3.org/2000/svg);@namespace h 'http://www.w3.org/1999/xhtml'; @namespace x url('http://www.w3.org/1999/xlink'); section{width:400px;margin:0 0 5px} p{margin:0;height:5px;width:10px} *|p{height:10px} h|p{width:20px} svg|p{width:300px} |p{width:290px} q|p{width:280px} *|*.a{height:15px} h|*.a{margin-left:3px} svg|*.a{margin-left:33px} |*.a{margin-left:43px} p:not(svg|*).b{width:30px} p:not(h|*).b{width:270px} :is(h|p).c{height:25px} [*|title].d{width:40px} [|title].d{height:12px} [h|title].d{width:260px} [title|=a].e{width:50px} [*|title|=a].e{height:13px} h|p.b{width:60px} svg|svg{display:block;width:70px;height:20px} h|svg{width:250px} svg|svg svg|a{} foreignobject h|p{width:44px} foreignobject svg|p{width:240px}",
+        &[
+            ("<section><p id=a></p></section>", &[[8.0, 8.0, 20.0, 10.0]]),
+            ("<section><p id=a class=a></p></section>", &[[11.0, 8.0, 20.0, 15.0]]),
+            ("<section><p id=a class=b></p></section>", &[[8.0, 8.0, 60.0, 10.0]]),
+            ("<section><p id=a class=c></p></section>", &[[8.0, 8.0, 20.0, 25.0]]),
+            ("<section><p id=a class=d title=x></p></section>", &[[8.0, 8.0, 40.0, 12.0]]),
+            ("<section><p id=a class=e title=a-b></p></section>", &[[8.0, 8.0, 50.0, 13.0]]),
+            ("<section><svg id=a></svg></section>", &[[8.0, 8.0, 70.0, 20.0]]),
+        ],
+    );
+}
+
+/// The default namespace is that of a type with no prefix and of a compound with no type, but for the element that `:is()` and
+/// `:not()` ask about. A `@namespace` after another rule declares nothing, and one is its own sheet's only.
+#[test]
+fn the_default_namespace_is_that_of_a_selector_with_no_prefix() {
+    let more = "<style>@layer q; @namespace 'http://www.w3.org/2000/svg'; @media all{ p{width:1px} } @namespace h url(http://www.w3.org/1999/xhtml); h|p.b{width:2px}</style><style>*|p.g{width:60px}</style>";
+    let style = "@import 'none.css'; @namespace url(http://www.w3.org/2000/svg); section{width:4px} p{width:10px} *|p{margin:0} .a{height:5px} *|*.a{width:30px} *|p.b{height:6px} *|p:not(.c).d{height:7px} *|p:is(.e){height:8px} *|p:not(p).f{height:9px} svg{width:50px} *|p:is(p).g{height:10px} *|section{margin:0 0 5px} .h1{height:11px} *|p:is(.x .h2){height:12px}";
+    let rows: &[(&str, &[[f64; 4]])] = &[
+        ("<section><p id=a class=a></p></section>", &[[8.0, 8.0, 30.0, 0.0]]),
+        ("<section><p id=a class=b></p></section>", &[[8.0, 8.0, 984.0, 6.0]]),
+        ("<section><p id=a class=d></p></section>", &[[8.0, 8.0, 984.0, 7.0]]),
+        ("<section><p id=a class=e></p></section>", &[[8.0, 8.0, 984.0, 8.0]]),
+        ("<section><p id=a class=f></p></section>", &[[8.0, 8.0, 984.0, 9.0]]),
+        ("<section><p id=a class=g></p></section>", &[[8.0, 8.0, 60.0, 0.0]]),
+        ("<section><p id=a class=h1></p></section>", &[[8.0, 8.0, 984.0, 0.0]]),
+        ("<section class=x><p id=a class=h2></p></section>", &[[8.0, 8.0, 984.0, 0.0]]),
+    ];
+    let contents: Vec<String> = rows.iter().map(|(content, _)| format!("{more}{content}")).collect();
+    let told: Vec<(&str, &[[f64; 4]])> = contents.iter().zip(rows).map(|(content, (_, boxes))| (content.as_str(), *boxes)).collect();
+    check("namespace", style, &told);
 }

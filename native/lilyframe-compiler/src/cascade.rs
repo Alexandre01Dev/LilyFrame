@@ -2013,8 +2013,12 @@ impl Cascade {
             prefix = Some(p);
         }
         let mut values = SheetDeclarations { source: Rc::from(source), values: HashSet::default(), block: None };
-        let outer = std::mem::replace(&mut self.selectors_read, selectors);
-        self.with_condition(media_list, |c| c.flatten(sheet.rules, origin, &mut values, &key, prefix.as_deref(), None));
+        // (Selectors read ahead are read without the namespaces of their sheet.)
+        let spaces = namespaces(&sheet.rules);
+        let outer = std::mem::replace(&mut self.selectors_read, if spaces.is_empty() { selectors } else { Default::default() });
+        selector::with_namespaces(spaces, || {
+            self.with_condition(media_list, |c| c.flatten(sheet.rules, origin, &mut values, &key, prefix.as_deref(), None));
+        });
         self.selectors_read = outer;
         // (The next sheet's first rule forgets again what is made of these from now on.)
         self.rules_added = false;
@@ -3821,6 +3825,29 @@ fn import_prelude(prelude: &str) -> Option<(String, usize)> {
         }
     }
     None
+}
+
+/// The namespaces a style sheet declares: its `@namespace` rules before any other but `@import` and `@layer x;` (CSS
+/// Namespaces 3 §3).
+fn namespaces(rules: &[Rule]) -> selector::Namespaces {
+    let mut spaces = Vec::new();
+    for rule in rules {
+        let Rule::At { name, prelude } = rule else { break };
+        match name.as_str() {
+            "namespace" => {
+                let prelude = prelude.trim();
+                let prefix = if import_prelude(prelude).is_some() { "" } else { prelude.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')).next().unwrap_or("") };
+                if let Some((space, end)) = import_prelude(&prelude[prefix.len()..])
+                    && prelude[prefix.len() + end..].trim().is_empty()
+                {
+                    spaces.push((prefix.to_string(), space.trim().to_string()));
+                }
+            }
+            "import" | "layer" | "charset" => {}
+            _ => break,
+        }
+    }
+    spaces
 }
 
 /// The index of the first character from `j` that is not white space.

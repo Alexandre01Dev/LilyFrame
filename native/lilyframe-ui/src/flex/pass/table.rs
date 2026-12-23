@@ -511,7 +511,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     loose = NONE;
                     // The table is at least as wide as its captions' min-content.
                     let caption = self.intrinsic(child, depth + 1, true, true, None, None)?;
-                    let margins = self.source.style(child).margin.resolve(None);
+                    let margins = self.style(child).margin.resolve(None);
                     captions_min = captions_min.max(caption + margins.horizontal());
                 }
                 // White space between table parts is nothing (CSS 2.1 §17.2.1).
@@ -2870,7 +2870,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// own, its automatic margins sharing what it leaves (Chromium 152, probed: `width: 100px; margin: 0 auto` in the
     /// middle of a table of 230; WPT CSS2 `floats-wrap-bfc-006`).
     fn table_caption(&mut self, caption: u32, depth: usize, width: f64) -> Result<(u32, Edges), PassError> {
-        let style = self.source.style(caption);
+        // (In the table's writing mode: a caption `width: 20px` in a vertical table is 20 px thick, and as long as the table.)
+        let style = self.style(caption);
         let margins = style.margin.resolve(Some(width));
         let room = (width - margins.horizontal()).max(0.0);
         let fills = style.width.is_auto() && (style.aspect_ratio.is_none() || style.height.is_auto());
