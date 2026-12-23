@@ -135,6 +135,47 @@ fn a_range_of_its_own_reaches_the_extended_style() {
     assert_eq!(before("big"), "-2147483648 2147483647");
 }
 
+/// The symbols of `disclosure-open` and `disclosure-closed`, and of a page's style that extends one, are drawn: 0.66em wide in
+/// a counter() as before a list item, with no prefix or suffix there, towards the line's end or the next lines (Chromium
+/// 152, WPT css-counter-styles `disclosure-closed-extends-direction-001`). A page does not redefine them.
+#[test]
+fn a_disclosures_symbol_is_drawn() {
+    let page = page(
+        "<style>@counter-style shut { system: extends disclosure-closed; prefix: '(('; suffix: '))' } @counter-style twice { system: extends shut }\n\
+         @counter-style disclosure-open { system: cyclic; symbols: 'W' } @counter-style square { system: cyclic; symbols: 'S' }\n\
+         p { font-size: 100px } #a::before { content: 'a' counter(n, twice) 'b' } #b::before { content: counter(n, disclosure-open) }\n\
+         #c::before { content: counter(n, square) } #d { writing-mode: vertical-rl } #d::before { content: counter(n, shut) }\n\
+         #e { writing-mode: vertical-rl } #e::before { content: counter(n, disclosure-open) } ul { list-style: inside twice; font-size: 100px }</style>\n\
+         <p id=a></p><p id=b></p><p id=c></p><p id=d></p><p id=e></p><ul><li id=f>x</li></ul>",
+        options(),
+    );
+    // The boxes of what an element's first child holds: their text, or a picture's sides and first point.
+    let parts = |id: &str| -> Vec<String> {
+        let n = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"));
+        let first = page.tree[n].children[0];
+        page.tree
+            .descendants_and_self(first)
+            .into_iter()
+            .filter_map(|n| {
+                let node = &page.tree[n];
+                let picture = node.background.as_ref().map(|image| {
+                    let drawn = image.address.replace("%20", " ");
+                    let path = drawn.split_once("path d").map_or("", |(_, path)| path).trim_start_matches(|c| c != 'M');
+                    format!("{} {}", node.style.width.value, path.split('Z').next().unwrap_or_default())
+                });
+                node.text.clone().or(picture)
+            })
+            .collect()
+    };
+    let side = |path: &str| format!("66 {path}");
+    assert_eq!(parts("a"), ["a".to_string(), side("M0 0 86 50 0 100"), "b".into()]);
+    assert_eq!(parts("b"), [side("M0 7 50 93 100 7")]);
+    assert_eq!(parts("c"), ["■".to_string()]);
+    assert_eq!(parts("d"), [side("M0 7 50 93 100 7")]);
+    assert_eq!(parts("e"), [side("M100 0 14 50 100 100")]);
+    assert_eq!(parts("f"), [side("M0 0 86 50 0 100")]);
+}
+
 #[test]
 fn counter_takes_the_representation_alone_and_a_string_may_touch_it() {
     let page = page(

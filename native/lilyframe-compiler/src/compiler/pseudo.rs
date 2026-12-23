@@ -134,7 +134,7 @@ impl Compilation {
         if !late {
             self.apply_counters(element, None, &p);
         }
-        let mut images: Vec<(usize, String)> = Vec::new();
+        let mut images = ContentPictures::new();
         let text = if late && counted { Some(String::new()) } else { self.content(element, &p, &value, &mut sink, Some(&mut images)) };
         // A table with no content (a clearfix's " "): a box of its own formatting context, shrunk to nothing.
         let empty_table = displays_table(&declarations) && collapse(text.as_deref().unwrap_or("")).is_empty() && images.is_empty();
@@ -305,19 +305,19 @@ impl Compilation {
         node
     }
 
-    /// A generated box's content: its `text` with its url() `images` where they are in it, each a box of its natural size
-    /// on the baseline (Chromium's anonymous image; the C# host's 72060ac9).
-    pub(super) fn add_generated_content(&mut self, node: NodeId, text: &str, images: &[(usize, String)], which: &str, p: &Computed, sink: &mut HashSet<String>) {
+    /// A generated box's content: its `text` with its `images` where they are in it, each a box of its size on the baseline
+    /// (Chromium's anonymous image; the C# host's 72060ac9).
+    pub(super) fn add_generated_content(&mut self, node: NodeId, text: &str, images: &[(usize, ContentPicture)], which: &str, p: &Computed, sink: &mut HashSet<String>) {
         let mut from = 0;
         for (at, source) in images {
             self.add_generated_text(node, &text[from..*at], p, sink);
             from = *at;
             if shows_content(&self.tree[node]) {
                 // (A file not found, or of a kind not read.)
-                if self.content_image_size(source, p) == (0.0, 0.0) {
+                if self.picture_size(source, p) == (0.0, 0.0) {
                     sink.insert("generated content: url(…)".to_string());
                 }
-                let child = self.generated_image(source, which, p);
+                let child = self.generated_picture(source, which, p);
                 self.tree.add(node, &[child]);
             }
         }
@@ -325,19 +325,48 @@ impl Compilation {
         self.generated_table_content(node);
     }
 
-    /// A generated box's url() image: a box of its natural size on the baseline (Chromium's anonymous image; the C#
-    /// host's 72060ac9), faded as the box is; of no size where its file does not load.
-    fn generated_image(&mut self, source: &str, which: &str, p: &Computed) -> NodeId {
-        let (width, height) = self.content_image_size(source, p);
-        let address = self.options.resolve_image.as_ref().and_then(|r| r(source)).unwrap_or_default();
-        let picture = UiStyle {
+    /// The size of a picture of a `content` in a box of these values.
+    fn picture_size(&self, picture: &ContentPicture, p: &Computed) -> (f64, f64) {
+        match picture {
+            ContentPicture::Url(source) => self.content_image_size(source, p),
+            ContentPicture::Disclosure(_) => (disclosure_side(p), disclosure_side(p)),
+        }
+    }
+
+    /// A generated box's picture: a box of its size on the baseline (Chromium's anonymous image; the C# host's 72060ac9),
+    /// faded as the box is; an url() of no size where its file does not load. A counter's symbol is a part of the text to
+    /// its line, whose height it does not change.
+    fn generated_picture(&mut self, source: &ContentPicture, which: &str, p: &Computed) -> NodeId {
+        let (width, height) = self.picture_size(source, p);
+        let address = match source {
+            ContentPicture::Url(source) => {
+                let address = self.options.resolve_image.as_ref().and_then(|r| r(source)).unwrap_or_default();
+                self.drawn_from(address, p)
+            }
+            ContentPicture::Disclosure(open) => disclosure_picture(*open, p),
+        };
+        let mut picture = UiStyle {
             display: UiDisplay::InlineBlock,
             width: UiLength::Points(width),
             height: UiLength::Points(height),
             rgba: FILL_MARKER,
             ..UiStyle::initial()
         };
-        let mut image = crate::node::Image::new(&self.drawn_from(address, p));
+        let symbol = matches!(source, ContentPicture::Disclosure(_));
+        if symbol {
+            // (Its margins leave it no height, at the middle of the font's line: in the line box however low that is. The
+            // baseline of a vertical line is in its middle already.)
+            let central = matches!(super::finish::writing_mode_of(&p.writing_mode), UiWritingMode::VerticalRl | UiWritingMode::VerticalLr);
+            let face = self.face_of(p);
+            let ascent = self.options.font_ascent.as_ref().and_then(|f| f(&face, p.font_size)).unwrap_or(p.font_size * 0.9);
+            let content = self.options.font_metrics.as_ref().and_then(|m| m(&face, p.font_size)).map_or(p.font_size * 1.15, |f| f.1);
+            let raised = if central { height / 2.0 } else { ascent - content / 2.0 };
+            picture.margin = UiEdgeLengths::new(UiLength::Points(0.0), UiLength::Points(raised - height), UiLength::Points(0.0), UiLength::Points(-raised));
+            if !central {
+                picture.set_vertical_align(UiVerticalAlign::Length, raised);
+            }
+        }
+        let mut image = crate::node::Image::new(&address);
         image.is_background = true;
         image.size = "100% 100%".into();
         image.repeat = "no-repeat".into();
@@ -346,7 +375,11 @@ impl Compilation {
         child.name = Some(shared_name(&format!("::{which} image")));
         child.selectable = false;
         child.background = Some(Box::new(image));
-        self.tree.add_node(child)
+        let child = self.tree.add_node(child);
+        if symbol {
+            self.turn_marker(child, p, true);
+        }
+        child
     }
 
     /// A generated box's text leaf, when its text is not empty once its white space is dealt with as its `white-space`
@@ -759,8 +792,10 @@ impl Compilation {
             self.turn_marker(node, &p, true);
             return boxed(self, node, !inside);
         }
-        if content.is_none() && matches!(ty.as_str(), "disclosure-open" | "disclosure-closed") {
-            let node = self.disclosure_marker(ty == "disclosure-open", &p, inside, rtl);
+        if content.is_none()
+            && let Some(open) = self.disclosure(&ty)
+        {
+            let node = self.disclosure_marker(open, &p, inside, rtl);
             self.turn_marker(node, &p, true);
             return boxed(self, node, true);
         }
@@ -861,7 +896,7 @@ impl Compilation {
     }
 
     /// An inside marker's box (see `marker`): an inline box at the start of its item's lines, its text and `images` in it.
-    fn inside_marker(&mut self, text: &str, images: &[(usize, String)], p: &Computed, sink: &mut HashSet<String>) -> NodeId {
+    fn inside_marker(&mut self, text: &str, images: &[(usize, ContentPicture)], p: &Computed, sink: &mut HashSet<String>) -> NodeId {
         let mut node = Node::new(UiStyle {
             display: UiDisplay::Inline,
             text_direction: if p.direction == "rtl" { UiTextDirection::Rtl } else { UiTextDirection::Ltr },
@@ -879,12 +914,12 @@ impl Compilation {
     /// An outside marker's text and `images` (see `marker`): an inline-block of no advance whose content ends at the item's
     /// content edge, its first line on the item's first (that of an inline flex box, for a text of several). `inside`: as
     /// wide as its content.
-    fn text_marker(&mut self, text: &str, images: &[(usize, String)], p: &Computed, face: &str, inside: bool, rtl: bool) -> NodeId {
+    fn text_marker(&mut self, text: &str, images: &[(usize, ContentPicture)], p: &Computed, face: &str, inside: bool, rtl: bool) -> NodeId {
         let size = p.font_size;
         let width = |line: &str| self.width_of(face, size, line, p).unwrap_or(line.encode_utf16().count() as f64 * size / 2.0);
         let mut text_width = text.split('\n').map(width).fold(0.0, f64::max);
         for (_, source) in images {
-            text_width += self.content_image_size(source, p).0;
+            text_width += self.picture_size(source, p).0;
         }
         let hang = if inside { 0.0 } else { -text_width };
         let style = UiStyle {
@@ -907,7 +942,7 @@ impl Compilation {
             }
             from = at;
             if let Some(source) = source {
-                let image = self.generated_image(source, "marker", p);
+                let image = self.generated_picture(source, "marker", p);
                 self.tree.add(node, &[image]);
             }
         }
@@ -955,24 +990,12 @@ impl Compilation {
         self.tree.add_node(node)
     }
 
-    /// A `disclosure-open` or `disclosure-closed` marker (a summary's) as Chromium draws it: a triangle down, or along
-    /// the line, in a square of 0.66em on the baseline, 0.4em before the text inside, 8 px before the content edge
-    /// outside. (Chromium 152, whose lengths are whole 64ths of a pixel.)
+    /// A `disclosure-open` or `disclosure-closed` marker (a summary's) as Chromium draws it (`disclosure_picture`): on the
+    /// baseline, 0.4em before the text inside, 8 px before the content edge outside.
     fn disclosure_marker(&mut self, open: bool, p: &Computed, inside: bool, rtl: bool) -> NodeId {
-        let em = |part: f64| (p.font_size * part * 64.0).floor() / 64.0;
-        let path = match (open, rtl) {
-            (true, _) => "M0 7 50 93 100 7Z",
-            (false, false) => "M0 0 86 50 0 100Z",
-            (false, true) => "M100 0 14 50 100 100Z",
-        };
-        let picture = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"{path}\" fill=\"#{:06x}\" fill-opacity=\"{}\"/></svg>",
-            p.color >> 8,
-            f64::from(p.color & 0xFF) / 255.0
-        );
-        let address = format!("data:image/svg+xml,{}", super::compute::escape_data_string(&picture));
-        let side = em(0.66);
-        self.image_marker(&address, (side, side), if inside { em(0.4) } else { 8.0 }, inside, rtl, p.group_opacity())
+        let side = disclosure_side(p);
+        let gap = if inside { whole_64ths(p.font_size * 0.4) } else { 8.0 };
+        self.image_marker(&disclosure_picture(open, p), (side, side), gap, inside, rtl, p.group_opacity())
     }
 
     /// A list-style-image marker: at its natural `size` on the baseline, `gap` (7 px, Edge 158) before the content edge
@@ -1009,7 +1032,7 @@ impl Compilation {
     /// when it has none (`content: none`, or a content not readable).
     /// With it, whether no rule says which figures it has.
     #[allow(clippy::type_complexity)]
-    fn marker_rules(&mut self, element: ElementId, which: &str, c: &Computed, p: &mut Computed, sink: &mut HashSet<String>) -> Option<(Option<(String, Vec<(usize, String)>)>, bool)> {
+    fn marker_rules(&mut self, element: ElementId, which: &str, c: &Computed, p: &mut Computed, sink: &mut HashSet<String>) -> Option<(Option<(String, ContentPictures)>, bool)> {
         let declarations: Vec<Declaration> = match self.pseudo_of.get(&element) {
             Some(all) => all.iter().filter(|d| d.0 == which).map(|d| (*d.1.declaration).clone()).collect(),
             None => Vec::new(),
@@ -1037,7 +1060,7 @@ impl Compilation {
             word if crate::validity::WIDE_KEYWORDS.contains(&word) => return Some((None, tabular)),
             _ => {}
         }
-        let mut images = Vec::new();
+        let mut images = ContentPictures::new();
         let text = self.content(element, p, &value, sink, Some(&mut images))?;
         Some((Some((text, images)), tabular))
     }
@@ -1565,8 +1588,9 @@ impl Compilation {
         Some(text[..end].to_string())
     }
 
-    /// counter(name[, style]) or counters(name, "separator"[, style]): the counters in scope; None when not readable.
-    fn counter_function(&self, token: &str) -> Option<String> {
+    /// counter(name[, style]) or counters(name, "separator"[, style]): the counters in scope, added to `text`; the symbols
+    /// drawn (`disclosure`) are `images` in it, where these are given. None when not readable.
+    fn counter_function(&self, token: &str, text: &mut String, mut images: Option<&mut ContentPictures>) -> Option<()> {
         let (name, separator, style) = counter_reference(token)?;
         // (decimal when it names none.)
         let style = style.as_deref().unwrap_or("decimal");
@@ -1577,11 +1601,21 @@ impl Compilation {
         if separator.is_none() {
             values = vec![*values.last().unwrap()];
         }
-        let mut texts = Vec::new();
-        for v in values {
-            texts.push(self.represent(v, style, 0)?.text);
+        let written = values.into_iter().map(|v| Some(self.represent(v, style, 0)?.text)).collect::<Option<Vec<String>>>()?;
+        let open = self.disclosure(style);
+        for (i, value) in written.iter().enumerate() {
+            if i > 0 {
+                text.push_str(separator.as_deref().unwrap_or_default());
+            }
+            match (open, images.as_deref_mut(), value.strip_suffix(['▸', '▾'])) {
+                (Some(open), Some(images), Some(padding)) => {
+                    text.push_str(padding);
+                    images.push((text.len(), ContentPicture::Disclosure(open)));
+                }
+                _ => text.push_str(value),
+            }
         }
-        Some(texts.join(&separator.unwrap_or_default()))
+        Some(())
     }
 
     /// `open-quote`, `close-quote` and the two that write nothing (CSS Generated Content 3 §3.2): the mark for how many
@@ -1650,10 +1684,12 @@ impl Compilation {
 
     /// A token of a `content` value other than a string, added to its `text`: a counter, a quotation mark, a `url()`
     /// image (see `content`); anything else reported.
-    fn content_token(&mut self, element: ElementId, c: &Computed, token: &str, text: &mut String, sink: &mut HashSet<String>, images: Option<&mut Vec<(usize, String)>>) {
+    fn content_token(&mut self, element: ElementId, c: &Computed, token: &str, text: &mut String, sink: &mut HashSet<String>, mut images: Option<&mut ContentPictures>) {
         let lower = lower_invariant(token);
-        if (lower.starts_with("counter(") || lower.starts_with("counters(")) && lower.ends_with(')') && self.counter_function(token).is_some() {
-            text.push_str(&self.counter_function(token).unwrap());
+        if (lower.starts_with("counter(") || lower.starts_with("counters("))
+            && lower.ends_with(')')
+            && self.counter_function(token, text, images.as_deref_mut()).is_some()
+        {
             let name = token[token.find('(').map_or(0, |i| i + 1)..token.len() - 1].split(',').next().unwrap_or("").trim().to_string();
             self.counter_read(element, &name);
         } else if matches!(lower.as_str(), "open-quote" | "close-quote" | "no-open-quote" | "no-close-quote") {
@@ -1663,7 +1699,7 @@ impl Compilation {
             && lower.ends_with(')')
             && let Some(source) = super::paint::url(token, sink)
         {
-            images.push((text.len(), source));
+            images.push((text.len(), ContentPicture::Url(source)));
         } else {
             let shown = match lower.find('(') {
                 Some(p) => format!("{}…)", &lower[..p + 1]),
@@ -1673,8 +1709,8 @@ impl Compilation {
         }
     }
 
-    /// The text of a `content` value, its substitutions done: its strings and counters, in order; its `url()` images,
-    /// where `images` is given, as places in that text (byte offsets); what else it holds is refused. Its alternative
+    /// The text of a `content` value, its substitutions done: its strings and counters, in order; its pictures, where
+    /// `images` is given, as places in that text (byte offsets); what else it holds is refused. Its alternative
     /// text, after a slash, is not shown.
     pub(crate) fn content(
         &mut self,
@@ -1682,7 +1718,7 @@ impl Compilation {
         c: &Computed,
         value: &str,
         sink: &mut HashSet<String>,
-        mut images: Option<&mut Vec<(usize, String)>>,
+        mut images: Option<&mut ContentPictures>,
     ) -> Option<String> {
         let b = value.as_bytes();
         let mut text = String::new();
@@ -1706,6 +1742,50 @@ impl Compilation {
         }
         Some(text)
     }
+}
+
+/// A picture in a `content` value: a `url()` image, or a counter's symbol that is drawn (`disclosure-open` or not).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ContentPicture {
+    Url(String),
+    Disclosure(bool),
+}
+
+/// The pictures of a `content` value, each with its place in the value's text (a byte offset).
+pub(crate) type ContentPictures = Vec<(usize, ContentPicture)>;
+
+/// A length as Chromium keeps it, in whole 64ths of a pixel.
+fn whole_64ths(length: f64) -> f64 {
+    (length * 64.0).floor() / 64.0
+}
+
+/// The side of the square a disclosure's symbol is drawn in.
+fn disclosure_side(p: &Computed) -> f64 {
+    whole_64ths(p.font_size * 0.66)
+}
+
+/// The symbol of `disclosure-open` or `disclosure-closed` as Chromium 152 draws it: a triangle that points to where the
+/// next lines are, or to its line's end.
+fn disclosure_picture(open: bool, p: &Computed) -> String {
+    const RIGHT: &str = "M0 0 86 50 0 100Z";
+    const LEFT: &str = "M100 0 14 50 100 100Z";
+    const DOWN: &str = "M0 7 50 93 100 7Z";
+    const UP: &str = "M0 93 50 7 100 93Z";
+    let rtl = p.direction == "rtl";
+    let path = match (super::finish::writing_mode_of(&p.writing_mode), open) {
+        (UiWritingMode::HorizontalTb, true) => DOWN,
+        (UiWritingMode::HorizontalTb, false) => if rtl { LEFT } else { RIGHT },
+        (UiWritingMode::VerticalRl | UiWritingMode::SidewaysRl, true) => LEFT,
+        (_, true) => RIGHT,
+        (UiWritingMode::SidewaysLr, false) => if rtl { DOWN } else { UP },
+        (_, false) => if rtl { UP } else { DOWN },
+    };
+    let picture = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"{path}\" fill=\"#{:06x}\" fill-opacity=\"{}\"/></svg>",
+        p.color >> 8,
+        f64::from(p.color & 0xFF) / 255.0
+    );
+    format!("data:image/svg+xml,{}", super::compute::escape_data_string(&picture))
 }
 
 /// The quotation marks of `quotes: auto` in a language (a BCP 47 tag), an outer quotation's and an inner one's: the

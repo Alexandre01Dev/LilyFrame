@@ -48,6 +48,29 @@ impl Compilation {
         Some(CounterRepresentation::new(text, "", suffix))
     }
 
+    /// Whether `style` is `disclosure-open` (true) or `disclosure-closed` (false), or a page's style that extends one: its
+    /// symbol is drawn, not written (Chromium 152, whatever else the extending rule says; WPT css-counter-styles
+    /// `disclosure-closed-extends-direction-001`).
+    pub(crate) fn disclosure(&self, style: &str) -> Option<bool> {
+        let mut name = style.trim().to_string();
+        for _ in 0..8 {
+            let lower = lower_invariant(&name);
+            match lower.as_str() {
+                "disclosure-open" => return Some(true),
+                "disclosure-closed" => return Some(false),
+                _ => {}
+            }
+            let (_, rule) = self.cascade.counter_styles.iter().find(|(key, _)| *key == name)?;
+            let system = descriptor(rule, "system")?;
+            let system = system.trim();
+            if !lower_invariant(system).starts_with("extends") {
+                return None;
+            }
+            name = system[7..].trim().to_string();
+        }
+        None
+    }
+
     fn represent_custom(&self, n: i32, rule: &[Declaration], depth: u32) -> Option<CounterRepresentation> {
         let system = descriptor(rule, "system").unwrap_or_else(|| "symbolic".into());
         let system = system.trim();
