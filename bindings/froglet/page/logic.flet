@@ -1,0 +1,38 @@
+// The page's logic: a counter, and messages both ways.
+//   to the application:   ready ""       once the page runs
+//                         count "<n>"    at each change
+//   from the application: set "<n>"      the counter takes that value
+//                         say "<text>"   the text is shown
+include std.dom;
+
+var count = 0;
+
+/// The whole number a text writes in digits. (std.json reads one too, but the bytecode machine does not have it.)
+fun whole(text: String): Int {
+    var number = 0;
+    for (digit in toUtf8(text)) {
+        if (digit >= 48 && digit <= 57) { number = number * 10 + digit - 48; }
+    }
+    return number;
+}
+
+fun show() {
+    document.getElementById("count").textContent = "${count}";
+    send("count", "${count}");
+}
+
+export fun start() {
+    document.getElementById("add").addEventListener("click", fun(e: Event) {
+        count = count + 1;
+        show();
+    });
+    onMessage(fun(channel: String, payload: String) {
+        if (channel == "set") {
+            count = whole(payload);
+            show();
+        } else if (channel == "say") {
+            document.getElementById("said").textContent = payload;
+        }
+    });
+    send("ready", "");
+}

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Hud</title>
+<!-- The hud of ../examples/hud.fletx, written in HTML, CSS and JavaScript. -->
+<style>
+    :root {
+        --accent: #e5484d; --low: #f5a524; --text: #f4f4f5; --muted: #a1a1aa; --panel: rgb(17 17 20 / 0.86);
+        --slot: rgb(255 255 255 / 0.07); --rare: #52a9ff; --epic: #bf7af0;
+    }
+    body { margin: 0; }
+    .hud { display: flex; flex-direction: column; gap: 12px; width: 260px; padding: 16px; border-radius: 14px;
+           background: var(--panel); color: var(--text); font-family: "Inter", system-ui, sans-serif; font-size: 14px; }
+    .head { display: flex; justify-content: space-between; font-weight: 600; }
+    .bar { height: 8px; border-radius: 4px; overflow: hidden; background: var(--slot); }
+    .fill { height: 8px; border-radius: 4px; background: var(--accent); }
+    .fill.low { background: var(--low); }
+    .items { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+    .slot { display: flex; justify-content: space-between; padding: 8px 10px; border-radius: 8px; background: var(--slot);
+            cursor: pointer; }
+    .rare { color: var(--rare); }
+    .epic { color: var(--epic); }
+    .count { color: var(--muted); }
+    .empty { margin: 0; color: var(--muted); }
+</style>
+<main class="hud">
+    <header class="head"><span>Health</span><strong data-value="health"></strong></header>
+    <div class="bar"><div class="fill"></div></div>
+    <ul class="items"></ul>
+    <p class="empty" data-show="empty">Nothing in the bag</p>
+</main>
+<script>
+    const { values, app } = lilyframe;
+    values.health ??= 100;
+    values.items ??= [];
+
+    lilyframe.watch("health", health => {
+        const fill = document.querySelector(".fill");
+        fill.style.width = `${health}%`;
+        fill.classList.toggle("low", health < 30);
+    });
+
+    lilyframe.watch("items", items => {
+        values.empty = items.length === 0;
+        document.querySelector(".items").replaceChildren(...items.map(item => {
+            const slot = document.createElement("li");
+            const name = document.createElement("span");
+            const count = document.createElement("span");
+            slot.className = "slot";
+            name.className = item.rank;
+            name.textContent = item.name;
+            count.className = "count";
+            count.textContent = item.count;
+            slot.append(name, count);
+            slot.onclick = () => app.use(item.name);
+            app.price(item.name).then(price => slot.title = `${price} coins`);
+            return slot;
+        }));
+    });
+
+    lilyframe.provide({
+        heal(amount) {
+            values.health = Math.max(0, Math.min(100, values.health + amount));
+            return values.health;
+        }
+    });
+</script>
+</html>

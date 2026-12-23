@@ -1,0 +1,5 @@
+# What frog, and check.sh, make.
+.frog/
+.lily/
+native/
+out/

@@ -1,0 +1,20 @@
+lang c
+lib lilyframe_embed
+header ../../../native/lilyframe-embed/include/lilyframe_embed.h
+param lfe_last_error buffer ref List<UInt32>
+param lfe_last_error length ref List<UInt32>
+param lfe_init options ref List<UInt32>
+param lfe_machine_info out ref List<UInt32>
+param lfe_view_create options ref List<UInt32>
+param lfe_view_create out ref List<UInt32>
+param lfe_view_update wake ref List<Float>
+param lfe_view_copy_pixels frame ref List<UInt32>
+param lfe_view_copy_pixels pixels ref List<UInt32>
+param lfe_view_poll event ref List<UInt32>
+param lfe_view_poll text ref List<UInt32>
+param lfe_view_alpha_at alpha ref List<UInt32>
+param lfe_view_acquire frame ref List<UInt32>
+param lfe_view_fill target ref List<UInt32>
+param lfe_view_fill frame ref List<UInt32>
+
+# ─── frog bind's decisions (rewritten by every run; uncomment a line above the marker to change it) ───
