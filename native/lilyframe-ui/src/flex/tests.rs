@@ -3017,7 +3017,8 @@ fn anchor_center_places_a_box_as_chromium_does() {
 /// Anchored boxes with fallbacks inside one another, none of whose options fits (each 200 × 100 in a box as big, below
 /// or above an anchor inside it), with sixteen fallbacks each (three flips, the others again): each option tried once,
 /// and only the base rules inside two boxes trying theirs (`anchor::MAX_TRIED_NESTING`), so the layouts grow with the
-/// depth, not four (or seventeen) to its power.
+/// depth, not four (or seventeen) to its power: at most four of the outer box and four of the next for each of those
+/// (fewer when an inner box is laid out once its containing block is placed), one for each below them.
 #[test]
 fn anchored_boxes_with_fallbacks_inside_one_another_are_laid_out_a_bounded_number_of_times() {
     let layouts = |depth: usize| {
@@ -3038,11 +3039,11 @@ fn anchored_boxes_with_fallbacks_inside_one_another_are_laid_out_a_bounded_numbe
         compute_layout_in(&mut workspace, &tree, Constraints::default(), None).unwrap();
         workspace.anchor_layouts
     };
-    // Four options at the first two depths (16 layouts of the second), the base alone below them.
+    // Four options at the first two depths (16 layouts of the second at most), the base alone below them.
     assert_eq!(layouts(1), 4);
-    assert_eq!(layouts(2), 4 + 16);
-    for depth in [4, 8, 12, 16, 20] {
-        assert_eq!(layouts(depth), 4 + 16 * (depth - 1), "{depth}");
+    for depth in [2, 4, 8, 12, 16, 20] {
+        let layouts = layouts(depth);
+        assert!(layouts <= 4 + 16 * (depth - 1), "{layouts} layouts at depth {depth}");
     }
 }
 
