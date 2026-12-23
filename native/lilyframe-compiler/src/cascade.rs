@@ -573,6 +573,8 @@ const SEED_HELD_AT_MOST: usize = if cfg!(test) { 20_000 } else { 1 << 22 };
 #[derive(Default)]
 pub struct CascadeSeed {
     inputs: Vec<SheetInput>,
+    /// Whether its selectors' names are in lower case (`Cascade::any_case`): of no use to a cascade that has them otherwise.
+    any_case: bool,
     /// The cascade's state after each input.
     states: Vec<Rc<SheetState>>,
     entries: Vec<Rc<Entry>>,
@@ -619,6 +621,7 @@ impl CascadeSeed {
     /// The seed as it was when `cascade`, taken again, was last made from it; its rule indexes the cascade's own.
     pub fn restore(&mut self, snapshot: &SeedSnapshot, cascade: &Cascade) {
         self.inputs = snapshot.inputs.clone();
+        self.any_case = cascade.any_case;
         self.states = snapshot.states.clone();
         self.entries = snapshot.entries.clone();
         self.orders = snapshot.orders.clone();
@@ -654,6 +657,8 @@ const CONTAINER_MARK: char = '\u{1}';
 pub struct Cascade {
     /// The style sheets of the page's shadow trees.
     pub trees: Rc<Trees>,
+    /// Whether the page's classes and ids match in any case (`Dom::any_case`): said before its sheets are added.
+    pub any_case: bool,
     /// The selectors of the sheet being added that another core read (`sheets_ahead`).
     selectors_read: crate::sheets_ahead::Selectors,
     /// The ones being added (`SheetInput::sheets`), and the element they are in (`SheetInput::owner`).
@@ -843,12 +848,12 @@ impl<T: Default> ByKey<T> {
             }
         }
         if !self.ids.is_empty()
-            && let Some(v) = element.id().and_then(|i| self.ids.get(i))
+            && let Some(v) = element.id_name().and_then(|i| self.ids.get(i))
         {
             out.push(v);
         }
         if !self.classes.is_empty()
-            && let Some(c) = element.attr("class")
+            && let Some(c) = element.class_names()
         {
             out.extend(crate::html::class_words(c).filter_map(|w| self.classes.get(w)));
         }
@@ -920,8 +925,8 @@ impl Invalidation {
             || self.tags.contains(element.local_name())
             // (`linearGradient` as a script or an XML page made it, the names here being lower case.)
             || (!self.tags.is_empty() && element.tag.bytes().any(|b| b.is_ascii_uppercase()))
-            || element.id().is_some_and(|i| self.ids.contains(i))
-            || element.attr("class").is_some_and(|c| crate::html::class_words(c).any(|w| self.classes.contains(w)))
+            || element.id_name().is_some_and(|i| self.ids.contains(i))
+            || element.class_names().is_some_and(|c| crate::html::class_words(c).any(|w| self.classes.contains(w)))
             || (self.root && element.parent == Some(crate::html::DOCUMENT))
             || (self.inline_animation && element.attr("style").is_some_and(|s| s.to_ascii_lowercase().contains("animation")))
     }
@@ -1677,6 +1682,7 @@ impl Cascade {
     pub fn new(media: Media, load: Option<Loader>) -> Cascade {
         Cascade {
             trees: Rc::default(),
+            any_case: false,
             selectors_read: Default::default(),
             adding: DOCUMENT_SHEETS,
             owner: None,
@@ -1765,6 +1771,9 @@ impl Cascade {
             return;
         };
         let mut seed = seed.borrow_mut();
+        if seed.any_case != self.any_case {
+            *seed = CascadeSeed { any_case: self.any_case, ..CascadeSeed::default() };
+        }
         let common = seed.inputs.iter().zip(&inputs).take_while(|(a, b)| a == b).count();
         if common > 0 {
             let at = &seed.states[common - 1];
@@ -2045,7 +2054,7 @@ impl Cascade {
                     }
                 }
                 Rule::Block { name, prelude, rules } if name == "scope" => {
-                    let Some(scope) = scope::Scope::new(&prelude, self.owner, self.scope.clone()) else {
+                    let Some(scope) = scope::Scope::new(&prelude, self.any_case, self.owner, self.scope.clone()) else {
                         self.warnings.push(format!("rule dropped: @scope {prelude}"));
                         continue;
                     };
@@ -2283,7 +2292,10 @@ impl Cascade {
             declarations: declarations.into_iter().map(|d| sheet.intern(d)).collect(),
             selectors: selectors.into(),
         });
-        for selector in list.selectors {
+        for mut selector in list.selectors {
+            if self.any_case {
+                selector::lower_names(&mut selector);
+            }
             self.orders.push(at);
             let ancestor_keys = selector::ancestor_keys(&selector);
             let mut subject = selector.subject_in();
@@ -2652,7 +2664,10 @@ impl Cascade {
                     let at = self.order;
                     self.order += 1;
                     let declarations = Rc::new(declarations.clone());
-                    for selector in list.selectors {
+                    for mut selector in list.selectors {
+                        if self.any_case {
+                            selector::lower_names(&mut selector);
+                        }
                         self.add_other(reuse::Other::Starting(selector, declarations.clone(), at));
                     }
                 }
@@ -4271,10 +4286,10 @@ impl AncestorKeys {
     fn own(dom: &Dom, element: ElementId, keys: &mut Vec<u64>) {
         let e = &dom[element];
         keys.push(selector::ancestor_key(0, e.local_name()));
-        if let Some(id) = e.id() {
+        if let Some(id) = e.id_name() {
             keys.push(selector::ancestor_key(1, id));
         }
-        if let Some(classes) = e.attr("class") {
+        if let Some(classes) = e.class_names() {
             keys.extend(class_words(classes).map(|c| selector::ancestor_key(2, c)));
         }
     }
@@ -4444,7 +4459,7 @@ impl RuleIndex {
 
     fn distinct_classes(dom: &Dom, element: ElementId) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
-        if let Some(classes) = dom[element].attr("class") {
+        if let Some(classes) = dom[element].class_names() {
             for n in class_words(classes) {
                 if !names.contains(&n) {
                     names.push(n);
@@ -4458,7 +4473,7 @@ impl RuleIndex {
     fn candidates(&self, dom: &Dom, element: ElementId) -> Vec<usize> {
         let mut found: Vec<u32> = Vec::new();
         let mut ancestors = None;
-        if let Some(id) = dom[element].id() {
+        if let Some(id) = dom[element].id_name() {
             if let Some(ids) = self.by_id.get(id) {
                 found.extend_from_slice(ids);
             }
@@ -4506,7 +4521,7 @@ impl RuleIndex {
             };
             let mut keys = None;
             let mut lists: Vec<&[u32]> = Vec::new();
-            if let Some(id) = dom[element].id() {
+            if let Some(id) = dom[element].id_name() {
                 lists.extend(self.by_id.get(id));
                 self.under(dom, element, 0, id, &mut keys, |l| lists.push(l));
             }
@@ -4657,6 +4672,21 @@ mod tests {
         }
         assert_eq!((&here.orders, &here.warnings, &here.unsupported_journal, &here.layer_paths), (&there.orders, &there.warnings, &there.unsupported_journal, &there.layer_paths));
         assert_eq!(here.font_faces, there.font_faces);
+    }
+
+    /// A seed's rules have their names as the page they were read for matches them: a page of another mode reads its own.
+    #[test]
+    fn a_seed_gives_its_rules_to_no_page_of_another_mode() {
+        let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
+        let inputs = vec![SheetInput { css: ".Foo { color: red } @starting-style { #Up { color: red } }".into(), origin: Origin::Author, source: "s.css".into(), media: None, sheets: 0, owner: None }];
+        let seed = RefCell::new(CascadeSeed::default());
+        for (any_case, reused) in [(true, 0), (true, 1), (false, 0), (false, 1), (true, 0)] {
+            let mut cascade = Cascade::new(media, None);
+            cascade.any_case = any_case;
+            cascade.add_all(inputs.clone(), Some(&seed));
+            let [Simple::Class(name)] = &*cascade.entries[0].selector.compounds[0].parts else { panic!("a class") };
+            assert_eq!((&**name, seed.borrow().reused), (if any_case { "foo" } else { "Foo" }, reused));
+        }
     }
 
     /// The audit of main's merge 2, S5: 600 stylesheets of 200 layers each made the seed's states hold 72 million layer

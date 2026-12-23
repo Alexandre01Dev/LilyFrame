@@ -123,7 +123,7 @@ impl Building {
         }
         elements.truncate(nodes as usize);
         elements.shrink_to_fit();
-        let mut dom = Dom { nodes: Nodes(elements), comments: Arc::new(comments) };
+        let mut dom = Dom { nodes: Nodes(elements), comments: Arc::new(comments), any_case: false };
         // (Html is at 1. A formatting element made again can be deeper than the parser's own bound.)
         if deepest > MAX_DEPTH + 2 {
             let tops: Vec<_> = dom.nodes[DOCUMENT].children.iter().flat_map(|&html| dom.nodes[html].children.iter().copied()).collect();

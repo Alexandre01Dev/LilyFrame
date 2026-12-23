@@ -212,6 +212,30 @@ pub struct SelectorList {
     pub selectors: Vec<Complex>,
 }
 
+/// The classes and ids a selector names, in the lists of its pseudo-classes too, made lower case: what a page's cascade
+/// has where they match in any case (`Dom::any_case`). An attribute's value (`[class=Foo]`) stays as written.
+pub fn lower_names(selector: &mut Complex) {
+    fn has_capital(selector: &Complex) -> bool {
+        selector.compounds.iter().flat_map(|c| &c.parts).any(|part| match part {
+            Simple::Id(n) | Simple::Class(n) => n.bytes().any(|b| b.is_ascii_uppercase()),
+            Simple::Pseudo(p) => p.selectors.iter().flat_map(|l| &l.selectors).any(has_capital),
+            _ => false,
+        })
+    }
+    if !has_capital(selector) {
+        return;
+    }
+    for part in selector.compounds.iter_mut().flat_map(|c| c.parts.iter_mut()) {
+        match part {
+            Simple::Id(n) | Simple::Class(n) => *n = intern(&n.to_ascii_lowercase()),
+            Simple::Pseudo(p) if p.selectors.is_some() => {
+                Arc::make_mut(p).selectors.iter_mut().flat_map(|l| &mut l.selectors).for_each(lower_names);
+            }
+            _ => {}
+        }
+    }
+}
+
 const AT_REST: &[&str] = &[
     "hover", "active", "focus", "focus-visible", "focus-within", "visited", "target", "target-within", "current",
     "past", "future", "playing", "paused", "seeking", "buffering", "stalled", "muted", "volume-locked", "picture-in-picture", "user-invalid", "user-valid", "autofill",
@@ -413,10 +437,10 @@ impl AncestorFilter {
     /// The keys of an element: its type, its id and its classes.
     fn add_element(&mut self, e: &crate::html::Element) {
         self.add(ancestor_key(0, e.local_name()));
-        if let Some(id) = e.id() {
+        if let Some(id) = e.id_name() {
             self.add(ancestor_key(1, id));
         }
-        if let Some(classes) = e.attr("class") {
+        if let Some(classes) = e.class_names() {
             for c in class_words(classes) {
                 self.add(ancestor_key(2, c));
             }
@@ -936,7 +960,7 @@ fn match_list_steps(dom: &Dom, list: &SelectorList, element: ElementId, unknown:
 fn match_simple(dom: &Dom, part: &Simple, element: ElementId, unknown: &mut Option<String>) -> Match {
     match part {
         Simple::Type(name) => of(&**name == "*" || dom[element].local_name() == &**name),
-        Simple::Id(name) => of(dom[element].id() == Some(&**name)),
+        Simple::Id(name) => of(dom[element].id_name() == Some(&**name)),
         Simple::Class(name) => of(dom[element].has_class(name)),
         Simple::Attribute(a) => of(match_attribute(dom, element, &a.name, a.op.as_deref(), &a.value, a.ignore_case)),
         Simple::Pseudo(pseudo) => match_pseudo(dom, pseudo, element, unknown),

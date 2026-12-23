@@ -174,7 +174,7 @@ impl Alike {
         }
         let Alike { reads, classes, above, .. } = self;
         let mut read = |e: ElementId, of: usize| {
-            let class = match dom[e].attr("class") {
+            let class = match dom[e].class_names() {
                 None => 0,
                 Some(list) => match classes.get(list) {
                     Some(read) => read[of],

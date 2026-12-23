@@ -74,17 +74,18 @@ pub const TEXTAREA_VALUE: &str = "\0value";
 ///
 /// `picture`: the element is an inline svg's or in one, its attributes the picture's (`d`, `transform`, `fill`, `x`): the
 /// picture is drawn again with them, and a rule sees them by an attribute selector only.
-fn changed_features(element: &crate::html::Element, previous: &[(String, Option<String>)], picture: bool) -> Option<Vec<(u8, String)>> {
+/// `any_case`: classes and ids match in any case, their names here in lower case (`Dom::any_case`).
+fn changed_features(element: &crate::html::Element, previous: &[(String, Option<String>)], picture: bool, any_case: bool) -> Option<Vec<(u8, String)>> {
     let mut features = Vec::new();
     for (name, before) in previous {
-        let now = element.attr(name);
+        let before = &before.as_ref().map(|b| if any_case && matches!(name.as_str(), "class" | "id") { b.to_ascii_lowercase().into() } else { std::borrow::Cow::from(b.as_str()) });
         match name.as_str() {
             "class" => {
                 let was: HashSet<&str> = before.as_deref().map(|c| crate::html::class_words(c).collect()).unwrap_or_default();
-                let is: HashSet<&str> = now.map(|c| crate::html::class_words(c).collect()).unwrap_or_default();
+                let is: HashSet<&str> = element.class_names().map(|c| crate::html::class_words(c).collect()).unwrap_or_default();
                 features.extend(was.symmetric_difference(&is).map(|c| (2, c.to_string())));
             }
-            "id" => features.extend(before.as_deref().into_iter().chain(now).map(|i| (1, i.to_string()))),
+            "id" => features.extend(before.as_deref().into_iter().chain(element.id_name()).map(|i| (1, i.to_string()))),
             "style" | "role" | "title" | "tabindex" | "draggable" => {}
             n if n.starts_with("data-") || n.starts_with("aria-") => {}
             n if picture && !matches!(n, "lang" | "xml:lang" | "dir" | "href" | "xlink:href") => {}
@@ -578,7 +579,7 @@ impl Compilation {
         let drawn = self.node_of.contains_key(&e);
         let svg = if drawn { None } else { self.picture_of(e) };
         let picture = svg.is_some() || drawn && self.dom[e].tag == "svg";
-        let features = || changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p, picture));
+        let features = || changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p, picture, self.dom.matches_in_any_case()));
         if let Some(svg) = svg
             && !p_changed
             && let Some(features) = features()
@@ -781,7 +782,7 @@ impl Compilation {
                 continue;
             }
             let picture = self.dom[e].tag == "svg" || self.picture_of(e).is_some();
-            let features = changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p, picture));
+            let features = changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p, picture, self.dom.matches_in_any_case()));
             if features.is_none_or(|f| self.cascade.has_may_see(&f)) {
                 seen.push(e);
             }
@@ -1021,14 +1022,14 @@ impl Compilation {
             return;
         };
         let e = &self.dom[c];
-        let classes: Vec<&str> = e.attr("class").map(|k| crate::html::class_words(k).filter(|w| positional.subtree.classes.contains(*w)).collect()).unwrap_or_default();
+        let classes: Vec<&str> = e.class_names().map(|k| crate::html::class_words(k).filter(|w| positional.subtree.classes.contains(*w)).collect()).unwrap_or_default();
         eprintln!(
             "positional: the subtree of <{} class={:?}> restyled: every subtree {}, its tag {}, its id {}, its classes {:?}, as a child of its parent {}",
             e.tag,
             e.attr("class"),
             positional.subtree.all,
             positional.subtree.tags.contains(e.local_name()),
-            e.id().is_some_and(|i| positional.subtree.ids.contains(i)),
+            e.id_name().is_some_and(|i| positional.subtree.ids.contains(i)),
             classes,
             positional.subtrees_of.may_match(&self.dom[p])
         );

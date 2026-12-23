@@ -168,7 +168,9 @@ pub fn decode(data: &[u8]) -> Option<Dom> {
     if !input.is_empty() || !valid_tree(&nodes) {
         return None;
     }
-    Some(Dom { nodes, comments: std::sync::Arc::new(comments) })
+    let mut dom = Dom { nodes, comments: std::sync::Arc::new(comments), any_case: false };
+    dom.match_in_any_case(super::is_quirks_mode(&dom));
+    Some(dom)
 }
 
 fn valid_tree(nodes: &Nodes) -> bool {
@@ -214,6 +216,18 @@ mod tests {
             let restored = decode(&encode(&dom)).unwrap();
             assert!(dom.nodes.iter().eq(restored.nodes.iter()));
             assert_eq!(dom.comments, restored.comments);
+        }
+    }
+
+    /// The names a quirks-mode page's cascade matches are not kept: they are made again (`Dom::match_in_any_case`).
+    #[test]
+    fn a_page_read_back_has_the_names_of_its_mode() {
+        for (doctype, wanted) in [("", ["up", "foo bar"]), ("<!doctype html>", ["Up", "Foo BAR"])] {
+            let dom = decode(&encode(&parse_with(&format!("{doctype}<p id=Up class='Foo BAR'>x"), false, true))).unwrap();
+            let p = dom.nodes.iter().find(|e| e.tag == "p").unwrap();
+            assert_eq!([p.id_name().unwrap(), p.class_names().unwrap()], wanted, "{doctype}");
+            assert_eq!([p.id().unwrap(), p.attr("class").unwrap()], ["Up", "Foo BAR"], "{doctype}");
+            assert_eq!(dom.matches_in_any_case(), doctype.is_empty());
         }
     }
 

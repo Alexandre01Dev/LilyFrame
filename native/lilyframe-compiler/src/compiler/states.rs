@@ -1495,6 +1495,7 @@ impl CompiledPage {
                     self.dom[*e].remove_attr(name);
                 }
             }
+            self.dom.name(*e);
             if matches!(self.dom[*e].tag.as_str(), "style" | "link") {
                 dom_changes.sheets = true;
             }

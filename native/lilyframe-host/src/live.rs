@@ -2846,6 +2846,7 @@ impl LiveSite {
                         self.dom.el(e).remove_attr(name);
                     }
                 }
+                self.dom.dom.name(e);
                 !name.starts_with("on")
             }
             // A field's value, a checkbox's checkedness, an option's selectedness: what the page shows of them is what the
@@ -3164,6 +3165,7 @@ impl LiveSite {
             for (k, v) in sent {
                 element.set_attr(k, v.to_string());
             }
+            self.dom.dom.name(node);
         }
         if let Some(raw) = raw.as_deref() {
             if self.dom[node].text.as_deref() != Some(raw) {
@@ -3255,6 +3257,7 @@ impl TrackedDom {
         match self.free.pop() {
             Some(e) => {
                 self.dom.nodes.set(e, element);
+                self.dom.name(e);
                 self.note(e);
                 e
             }

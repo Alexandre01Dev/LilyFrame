@@ -55,11 +55,14 @@ pub struct RareElement {
     pub fullscreen: bool,
     /// An element of the top layer (a modal dialog, an open popover, one in full screen): the order it was opened in, from 1; 0 out of it.
     pub top_layer: u32,
+    /// Its id and its `class` in lower case, in a page where they match in any case (`Dom::any_case`): those of them
+    /// that have a capital.
+    lower: Option<Box<[Option<String>; 2]>>,
 }
 
 impl OrNone for RareElement {
     fn none() -> &'static RareElement {
-        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, fullscreen: false, top_layer: 0 };
+        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, fullscreen: false, top_layer: 0, lower: None };
         &NONE
     }
 }
@@ -128,8 +131,20 @@ impl Element {
         self.attr("id")
     }
 
+    /// The id as the cascade matches it: in lower case in a page where ids match in any case, as its selectors have it
+    /// there (`Dom::any_case`).
+    pub fn id_name(&self) -> Option<&str> {
+        self.lower.as_ref().and_then(|l| l[0].as_deref()).or_else(|| self.id())
+    }
+
+    /// The `class` as the cascade matches it (`id_name`).
+    pub fn class_names(&self) -> Option<&str> {
+        self.lower.as_ref().and_then(|l| l[1].as_deref()).or_else(|| self.attr("class"))
+    }
+
+    /// Whether it has the class `name`, as the cascade matches it (`id_name`).
     pub fn has_class(&self, name: &str) -> bool {
-        self.attr("class").is_some_and(|classes| has_word(classes.as_bytes(), name.as_bytes()))
+        self.class_names().is_some_and(|classes| has_word(classes.as_bytes(), name.as_bytes()))
     }
 }
 
@@ -165,6 +180,10 @@ pub struct Dom {
     /// (React finds the bounds of a streamed Suspense boundary by its `<!--$-->` and `<!--/$-->`, and draws the whole
     /// page again when they are missing).
     pub comments: std::sync::Arc<Vec<Comment>>,
+    /// Whether classes and ids match whatever their case, as in quirks mode (Selectors 4 §4.1, ASCII letters only):
+    /// each element then has the names the cascade matches in lower case (`Element::id_name`), and the cascade its
+    /// selectors' (`selector::lower_names`), so that its indexes hash one form of each. Said by `match_in_any_case`.
+    any_case: bool,
 }
 
 /// A comment of the source and its place: before the node `before`, or after `parent`'s last child.
@@ -177,7 +196,7 @@ pub struct Comment {
 
 impl Default for Dom {
     fn default() -> Self {
-        Dom { nodes: Nodes(vec![std::sync::Arc::new(Element::new("#document"))]), comments: Default::default() }
+        Dom { nodes: Nodes(vec![std::sync::Arc::new(Element::new("#document"))]), comments: Default::default(), any_case: false }
     }
 }
 
@@ -343,7 +362,38 @@ impl Dom {
     /// A new element, not yet in the tree.
     pub fn create(&mut self, element: Element) -> ElementId {
         self.nodes.push(element);
-        self.nodes.len() - 1
+        let id = self.nodes.len() - 1;
+        self.name(id);
+        id
+    }
+
+    /// Whether classes and ids match in any case (`any_case`).
+    pub fn matches_in_any_case(&self) -> bool {
+        self.any_case
+    }
+
+    /// Makes classes and ids match in any case, or as written: every element's names made what that wants.
+    pub fn match_in_any_case(&mut self, any_case: bool) {
+        if self.any_case != any_case {
+            self.any_case = any_case;
+            for id in 0..self.nodes.len() {
+                self.name(id);
+            }
+        }
+    }
+
+    /// To be called once `id`'s attributes changed: the names the cascade matches made again (`Element::id_name`).
+    pub fn name(&mut self, id: ElementId) {
+        let e = &self.nodes.0[id];
+        if !self.any_case && e.lower.is_none() {
+            return;
+        }
+        let lower = |v: Option<&str>| v.filter(|v| self.any_case && v.bytes().any(|b| b.is_ascii_uppercase())).map(str::to_ascii_lowercase);
+        let names = [lower(e.id()), lower(e.attr("class"))];
+        let names = names.iter().any(Option::is_some).then(|| Box::new(names));
+        if e.lower != names {
+            self.nodes[id].lower = names;
+        }
     }
 
     /// Appends `child` to `parent`'s children.
@@ -673,7 +723,9 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         return crate::xhtml::parse(html);
     }
     let (building, _) = lilyframe_html::parse_document(tree::Building::new(html, scripting), html, scripting);
-    building.finish()
+    let mut dom = building.finish();
+    dom.match_in_any_case(is_quirks_mode(&dom));
+    dom
 }
 
 /// .NET's `char.IsWhiteSpace`.
