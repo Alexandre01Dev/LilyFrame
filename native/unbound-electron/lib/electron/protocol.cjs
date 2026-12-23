@@ -252,7 +252,7 @@ function spoolSite(url, within = null) {
 
 /**
  * The bytes a handler answered for `url`, written where the spool mirrors it (a path ending in `/`: its index.html);
- * where that cannot be (a file where a folder is needed, or the reverse), under the spool's .other folder. With
+ * where that cannot be (a file where a folder is needed, or the reverse), under its site's .other folder. With
  * `options.query`, an address with a query has a file of its own beside the one its path names (`image~<hash>` for
  * `/image?id=2`, its extension kept): another resource, as a browser's cache keys it. Only a page's subresource takes
  * it: a document's address is read back from its place in the mirror (its query kept apart), so it keeps its path's.
@@ -291,11 +291,14 @@ function spool(url, bytes, options = {}) {
     } catch {}
   }
   const name = require('node:crypto').createHash('sha256').update(url).digest('hex').slice(0, 32) + path.extname(file);
-  try {
-    return write(path.join(options.within || spoolFolder(), '.other', name));
-  } catch {
-    return null;
+  // (In its site's folder: whose it is, the window knows by its place (`kept_at_its_origin`): an iframe of the page's own
+  // site, at `/embed/player` after a file was `/embed`, is its page's to reach.)
+  for (const folder of [site.root, options.within || spoolFolder()]) {
+    try {
+      return write(path.join(folder, '.other', name));
+    } catch {}
   }
+  return null;
 }
 
 const protocol = new Protocol();

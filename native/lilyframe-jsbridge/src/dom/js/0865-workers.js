@@ -526,8 +526,9 @@
     showFrame(record, w, h, tainted !== true, new S.U8C(bufferOfBinary(pixels)));
   }
 
-  // A script's text by its address: a blob: URL's own bytes, a data: URL, a file of the site through the host.
-  function workerScriptText(href) {
+  // A script's text by its address: a blob: URL's own bytes, a data: URL, a file of the site through the host. `own`: a
+  // worker's own, of the page's origin only, by the host's word (086-frames.js).
+  function workerScriptText(href, own) {
     if (href.startsWith('blob:')) {
       const blob = blobURLs.get(href);
       return blob ? new TextDecoderImpl().decode(blobData.get(blob).bytes) : undefined;
@@ -536,7 +537,7 @@
       const r = hostFetchData(href);
       return r ? new TextDecoderImpl().decode(r) : undefined;
     }
-    const text = hostCall('script.load', sitePath(href));
+    const text = hostCall('script.load', (own && shared.network ? 'own\n' : '') + sitePath(href));
     return typeof text === 'string' ? text : undefined;
   }
   function hostFetchData(href) {
@@ -596,7 +597,7 @@
       };
       queueTask(() => {
         if (state.closed) return;
-        const source = workerScriptText(href);
+        const source = workerScriptText(href, true);
         // (No world is asked for: the end handed to it is taken back, with what was posted to it. ports.rs, W4.)
         if (source === undefined) { closeNative(theirs); failed(new Error(`${href} could not be loaded`)); return; }
         try {
@@ -604,7 +605,7 @@
           // primitives: no toJSON of the page's is asked of anything.
           const options = '{"href":' + workerJson('' + href) + ',"name":' + workerJson('' + name) + ',"type":' + workerJson('' + type) +
             ',"port":' + workerJson('' + theirs) + ',"source":' + workerJson('' + source) + ',"viewport":[' + workerJson(+viewport[0]) + ',' +
-            workerJson(+viewport[1]) + ',' + workerJson(+viewport[2]) + '],"secure":' + workerJson(pageSecureContext() === true) +
+            workerJson(+viewport[1]) + ',' + workerJson(+viewport[2]) + '],"secure":' + workerJson(pageSecureContext() === true) + ',"network":' + workerJson(shared.network === true) +
             ',"clock":' + workerJson(+clock) + '}';
           // Its own world on its own thread: started there (`__lily_worker_start`), with this clock.
           state.handle = hostCall('lily.worker.new', options);
@@ -666,6 +667,8 @@
       __lily_worker_start(now) {
         const o = workerOptions;
         hostFunctions.__lily_load(JSON.stringify({ href: o.href, name: o.name, viewport: o.viewport || [0, 0, 1], secureContext: o.secure === true }));
+        // (What it makes workers of is of its page's origin, as its own text.)
+        if (o.network === true) shared.network = true;
         clockLive = true;
         setClock(+now);
         hostCall('lily.port.adopt', o.port);

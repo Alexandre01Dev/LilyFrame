@@ -875,7 +875,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(format!("{{{}}}", fields.join(",")))
         }
         "script.load" => {
-            let src = arg.trim_matches('"');
+            // (`own`: an iframe's document or a worker's own script, which its asker reads: of the page's origin where it was
+            // asked and where it ended, by this side's word. A page whose own address was sent on to another site, or that
+            // replaced a getter of URL, read that site's page in its iframe.)
+            let own = arg.strip_prefix(OWN_ONLY);
+            let src = own.unwrap_or(arg).trim_matches('"');
             // A `<script src>` of the page by its `src` as written: read when the page was compiled, the site's own
             // files only (`live::read_site_file`), or the bundle's text. Nothing for another name that only ends like it
             // (the audit of 2026-11-25, H2): any other file is found as the site's, by the same rule.
@@ -885,7 +889,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // (A page from the web names its files by their path from its origin, `/assets/a.js`, or by another origin's
             // address: the main process, its network, answers them, as a browser fetches them.)
             if let Some(address) = crate::electron::network_address(src) {
+                if own.is_some() && crate::frames::origin_of(&address) != view.origin {
+                    return None;
+                }
                 let file = lilyframe_compiler::site::scheme_file(&address)?;
+                if own.is_some() && !kept_at_its_origin(&address, &file) {
+                    return None;
+                }
                 return std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(decode_script);
             }
             let root = data.site_root.clone()?;
@@ -1123,12 +1133,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(format!("[{w},{h}]"))
         }
         // The bytes `image.put` keeps for an address, in base64, for a canvas to draw them (its decoded pixels are the
-        // bridge's); nothing once they are gone (the bridge fetches them again).
+        // bridge's); nothing once they are gone (the bridge fetches them again). Those of an img's answer (`fetch.answers`)
+        // by its address, resolved, and on the next line `cors` or `no-cors`: what CORS let this page read, or what it did
+        // not, which taints the canvas.
         "image.bytes" => {
-            if !page {
-                return None;
-            }
-            crate::images::web_image_bytes(arg.trim()).map(|bytes| crate::files::base64_encode(&bytes))
+            let bytes = match arg.split_once('\n') {
+                Some((address, mode)) if page || CALLER.with(|c| c.get()) == REALM_FRAME => {
+                    crate::images::web_image_bytes(&crate::images::answered_image_key(address, mode == "cors", &view.origin))
+                }
+                None if page => crate::images::put_image_bytes(arg.trim()),
+                _ => None,
+            };
+            bytes.map(|bytes| crate::files::base64_encode(&bytes))
         }
         // Whether an image of the web is still to come ("1"), asked now if it was not (`electron::picture_file`): its img
         // waits for it, not its page.
@@ -1294,6 +1310,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 // texture): read from the file the main process keeps for its address, rather than the request sent to
                 // the network again and its bytes carried back in base64 (a second a texture on webglsamples' aquarium).
                 if request.get("picture").and_then(Json::boolean) == Some(true)
+                    && (!crate::electron::web_address(url) || crate::frames::origin_of(url) == view.origin)
                     && let Some(file) = lilyframe_compiler::site::scheme_file(url)
                     && kept_at_its_origin(url, &file)
                 {
@@ -1302,7 +1319,19 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                         return Some(crate::files::fetch_path(&path));
                     }
                 }
-                return Some(crate::electron::protocol_fetch(arg).unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()));
+                let answer = crate::electron::protocol_fetch(arg).unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
+                if !is_opaque(&answer) {
+                    return Some(answer);
+                }
+                let image = is_image(&request);
+                let keep = request.get("keep").and_then(Json::str).filter(|_| page);
+                return Some(match image.then(|| keep_opaque(url, keep, &answer, None, &view.origin)).flatten() {
+                    Some(size) => {
+                        view.wake_now();
+                        format!("{},\"kept\":{size}}}", opaque_told(false).trim_end_matches('}'))
+                    }
+                    None => opaque_told(image).into(),
+                });
             }
             // (An Electron app's own scheme, `vscode-file://…`: the file its main process says, wherever it is.)
             if !url.starts_with("file:") {
@@ -1349,10 +1378,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 crate::images::trace_image!("asked", url, "{url}: an image of another origin asked of the network");
                 later.traced = Some(url.to_owned());
             }
-            // (`keep`: an img's request, whose bytes stay here under that address, its script told their size.)
+            // (`keep`: an img's request, whose bytes stay here, drawn by that address, its script told their size.)
             if raw && page {
                 later.keep = request.get("keep").and_then(Json::str).filter(|k| !k.is_empty()).map(str::to_owned);
             }
+            later.image = is_image(&request).then(|| url.to_owned());
             let ticket = data.next_later;
             data.next_later += 1;
             data.later.insert(ticket, later);
@@ -1371,22 +1401,35 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 let ticket = ticket as u64;
                 let Some(later) = data.later.get_mut(&ticket) else { continue };
                 let Some(answer) = later.take_raw() else { continue };
-                let (traced, keep) = (later.traced.take(), later.keep.take());
+                let (traced, keep, image) = (later.traced.take(), later.keep.take(), later.image.take());
                 data.later.remove(&ticket);
                 let (answer, body) = answer.unwrap_or_else(|| ("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into(), None));
                 if let Some(url) = traced {
                     trace_network_image(&url, &answer);
                 }
-                let body = match (keep, body) {
-                    (Some(url), Some(body)) if answered_well(&answer) => match crate::images::keep_answered_image(&url, body) {
-                        Ok(size) => {
-                            crate::images::trace_image!("put", &url, "{}: kept as it came, {size}", crate::images::traced(&url));
+                if is_opaque(&answer) {
+                    answers.push(match image.as_ref().and_then(|url| keep_opaque(url, keep.as_deref(), &answer, body, &view.origin)) {
+                        Some(size) => {
                             view.wake_now();
-                            answers.push(format!("[{ticket},{answer},null,{size}]"));
-                            continue;
+                            format!("[{ticket},{},null,{size}]", opaque_told(false))
                         }
-                        Err(body) => Some(body),
-                    },
+                        None => format!("[{ticket},{}]", opaque_told(image.is_some())),
+                    });
+                    continue;
+                }
+                let body = match (keep.zip(image), body) {
+                    (Some((name, url)), Some(body)) if answered_well(&answer) => {
+                        let key = crate::images::answered_image_key(&url, true, &view.origin);
+                        match crate::images::keep_answered_image(Some(&name), &key, body, false) {
+                            Ok(size) => {
+                                crate::images::trace_image!("put", &url, "{}: kept as it came, {size}", crate::images::traced(&url));
+                                view.wake_now();
+                                answers.push(format!("[{ticket},{answer},null,{size}]"));
+                                continue;
+                            }
+                            Err(body) => Some(body),
+                        }
+                    }
                     (_, body) => body,
                 };
                 answers.push(match body {
@@ -1606,6 +1649,37 @@ fn answered_well(answer: &str) -> bool {
     let Some(answer) = json::parse(answer) else { return false };
     let status = answer.get("status").and_then(Json::num).unwrap_or(200.0);
     answer.get("failed").and_then(Json::boolean) != Some(true) && (status == 0.0 || (200.0..300.0).contains(&status))
+}
+
+/// The mark of a `script.load` whose text its asker reads (an iframe's document, a worker's own script), before its name.
+const OWN_ONLY: &str = "own\n";
+
+/// Whether the main process's answer to a request is opaque: another origin's, asked without CORS (Fetch §3.2.6).
+fn is_opaque(answer: &str) -> bool {
+    json::parse(answer).is_some_and(|a| a.get("type").and_then(Json::str) == Some("opaque"))
+}
+
+fn is_image(request: &Json) -> bool {
+    request.get("destination").and_then(Json::str) == Some("image")
+}
+
+/// Keeps the image an opaque answer brought (`body`, or its text's own `body64`) for the page of `origin` to draw, by the
+/// address it wrote (`name`), and its canvases: its size, as `image.size` says a file's. None for what is no image here, or
+/// more than one may be: its bytes are dropped, for they are given to no script in any form.
+fn keep_opaque(url: &str, name: Option<&str>, answer: &str, body: Option<Vec<u8>>, origin: &str) -> Option<String> {
+    if !answered_well(answer) {
+        return None;
+    }
+    let body = body.or_else(|| json::parse(answer)?.get("body64").and_then(Json::str).and_then(crate::files::base64_decode))?;
+    let size = crate::images::keep_answered_image(name, &crate::images::answered_image_key(url, false, origin), body, true).ok()?;
+    crate::images::trace_image!("put", url, "{}: kept as it came, {size}", crate::images::traced(url));
+    Some(size)
+}
+
+/// All a script is told of an opaque answer: neither its bytes, their length, its status, nor the address it was sent on
+/// to. `broken`: an image's that is none, or too large a one, which fires `error` as a failed request does.
+fn opaque_told(broken: bool) -> &'static str {
+    if broken { r#"{"status":0,"statusText":"","headers":{},"failed":true}"# } else { r#"{"status":0,"statusText":"","headers":{},"type":"opaque"}"# }
 }
 
 /// The image trace's line (`images::trace_images`) for the main process's answer to an image of another origin a

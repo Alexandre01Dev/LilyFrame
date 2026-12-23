@@ -860,6 +860,23 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     }
 }
 
+/// What an iframe's `src` names in the site: its file, or its address when the web's answer is kept at another site's place
+/// (its server sent the request on there). That page is the other site's, and its host loads it from its address as it does
+/// one written so (taken for a file of the page's, it was outside its site and the iframe stayed empty).
+pub fn frame_page(root: &str, directory: &str, href: &str) -> (Option<String>, Option<String>) {
+    let there = |path: &String| std::path::Path::new(&*os_path(path)).is_file();
+    let web = |a: &str| ["http:", "https:"].iter().any(|s| a.get(..s.len()).is_some_and(|start| start.eq_ignore_ascii_case(s)));
+    let origin = |a: &str| a.split('/').take(3).collect::<Vec<_>>().join("/");
+    match resolve_to(root, directory, href) {
+        Some(Resolved::Address(address)) => match scheme_file(&address).filter(there) {
+            Some(file) if web(&address) && scheme_site_address(&full_path(&file)).map(|at| origin(&at)) != Some(origin(&address)) => (None, Some(address)),
+            file => (file, None),
+        },
+        Some(Resolved::File(file)) => (Some(file).filter(there), None),
+        None => (None, None),
+    }
+}
+
 /// What `href` names for `resolve`: an address its authority answers, or a file of the site.
 enum Resolved {
     Address(String),
@@ -2724,6 +2741,12 @@ mod tests {
         if let Some(rest) = address.strip_prefix("https://cdn.test/") {
             return Some(format!("/web/{}", rest.split(['?', '#']).next().unwrap_or("")));
         }
+        // (And `https://app.test/…`'s, an address its server sends on kept at the other site's place.)
+        if let Some(rest) = address.strip_prefix("https://app.test/") {
+            let site = if rest.starts_with("sent-on") { "other.test" } else { "app.test" };
+            let file = std::env::temp_dir().join(format!("lf-site-frames-{}", std::process::id())).join("https").join(site).join(rest);
+            return Some(file.to_string_lossy().into_owned());
+        }
         let rest = address.strip_prefix("app-y://h/")?;
         Some(format!("/srv/{}", rest.split(['?', '#']).next().unwrap_or("")))
     }
@@ -2786,6 +2809,27 @@ mod tests {
         assert_eq!(sheet_address(&docs, "/a.css"), None);
         let plain = full_path(&dir.to_string_lossy());
         assert_eq!(resolve(&plain, &plain, "//cdn.test/a.css"), None, "a folder that stands for no scheme: no scheme to take");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An iframe's own address its server sent on to another site is asked for as a frame's, whatever the page has of that
+    /// site; one of its site is its file.
+    #[test]
+    fn an_iframe_sent_on_to_another_site_is_that_sites() {
+        set_scheme_files(test_authority);
+        let dir = std::env::temp_dir().join(format!("lf-site-frames-{}", std::process::id()));
+        let (spool, other) = (dir.join("https").join("app.test"), dir.join("https").join("other.test"));
+        for (folder, name) in [(&spool, "own.html"), (&other, "sent-on.html")] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join(name), "<p>").unwrap();
+        }
+        let root = full_path(&spool.to_string_lossy());
+        set_scheme_site(&root, "https://app.test");
+        assert_eq!(frame_page(&root, &root, "/own.html"), (Some(format!("{root}\\own.html")), None));
+        assert_eq!(frame_page(&root, &root, "sent-on.html"), (None, Some("https://app.test/sent-on.html".into())));
+        set_scheme_site(&full_path(&other.to_string_lossy()), "https://other.test");
+        assert_eq!(frame_page(&root, &root, "sent-on.html"), (None, Some("https://app.test/sent-on.html".into())));
+        assert_eq!(frame_page(&root, &root, "missing.html"), (None, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

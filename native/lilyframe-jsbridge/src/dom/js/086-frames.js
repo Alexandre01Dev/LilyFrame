@@ -289,6 +289,7 @@
   // later, after the timers already due (a navigation is never quicker than setTimeout 0 in a browser).
   // Whether a page at `url` is of the origin of the document `owner` (every file: page one origin, as storage has it;
   // an opaque one, data: among them, never).
+  const isWebAddress = (url) => { const s = frameApply(frameSlice, url, [0, 5]); return s === 'http:' || s === 'https'; };
   function sameOriginRealm(url, owner) {
     const origin = (u) => {
       try { const x = new URL(u); return x.protocol === 'file:' ? 'file://' : x.origin; } catch { return 'null'; }
@@ -340,7 +341,11 @@
       let url;
       try { url = new URL(src, documentBaseURL(owner)).href; } catch { url = 'about:blank'; }
       const path = /\.(xml|svg|xhtml|xht)(\?|#|$)/i.exec(url);
-      const text = hostCall('script.load', sitePath(url));
+      // (`own`: the host's word that it is of this page's origin, where it was asked and where its redirects ended; a page
+      // may have replaced what says so here. Without it, another site's page, or the browser's own page for a request that
+      // failed: neither is this page's to reach.)
+      const text = hostCall('script.load', (shared.network ? 'own\n' : '') + sitePath(url));
+      if (shared.network && typeof text !== 'string' && isWebAddress(url)) return loadCrossOrigin(iframe, false);
       // A page that is not there is still a document of its own (a browser's error page), in a realm of its own. Only a
       // page of the parent's origin gets one, by both rules (trust's sameOrigin, IndexedDB's sameOriginRealm): the
       // realms of a world are not isolated from one another (parent, top, the native DOM are shared), so another
@@ -405,7 +410,7 @@
   // decided here as the realm is made (__lily_new_realm's fourth argument), never later; from the making to its first
   // __lily_load, nothing here calls what a page may have replaced (the collections' methods, a descriptor's prototype,
   // JSON.stringify of anything but primitives), so no page code holds the realm or its entries before it is loaded.
-  const frameJson = JSON.stringify;
+  const frameJson = JSON.stringify, frameSlice = String.prototype.slice;
   const frameApply = Reflect.apply, frameDefine = Object.defineProperty;
   const frameMapSet = Map.prototype.set, frameMapGet = Map.prototype.get;
   // The world's weak lists of its realms' hooks (08-range.js's ranges, 09-host.js's reclaim) get a WeakRef from each

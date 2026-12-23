@@ -1727,8 +1727,8 @@
         const response = new Response(null, { status: r.status < 200 || r.status > 599 ? 200 : r.status, statusText: r.statusText, headers: r.headers });
         const rs = responseState.get(response);
         rs.status = r.status;
-        rs.url = r.url || s.url;
         rs.type = r.type === 'cors' || r.type === 'opaque' ? r.type : 'basic';
+        rs.url = rs.type === 'opaque' ? '' : r.url || s.url;
         if (r.redirected) rs.redirected = true;
         Object.assign(bodies.get(response), { bytes: r.bytes, own: r.own });
         resolve(response);

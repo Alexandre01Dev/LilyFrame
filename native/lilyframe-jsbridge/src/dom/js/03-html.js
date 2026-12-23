@@ -1569,11 +1569,9 @@
       return null;
     }
     // Another origin's, without 'net': the host's, when it fetches the web for the page (otherOriginImage).
-    let mine;
-    try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
     let origin;
     try { origin = new URL(href).origin; } catch { return null; }
-    if (origin !== mine) return otherOriginImage(href, raw, crossOrigin);
+    if (origin !== ownOrigin()) return otherOriginImage(href, raw, crossOrigin);
     // A file of the site, an app's or a granted folder's: its size as it shows, the host's answer ("[w,h]", "[w,h,1]"
     // for an SVG, "0": no file, or no image).
     const path = sitePath(href);
@@ -1612,7 +1610,8 @@
   // another origin all loaded so: Claude's sign-in challenge drew blank pictures. An img's request is answered later
   // when the host can (otherOriginImageLater: the realm runs meanwhile); this one waits for its answer.
   function otherOriginImage(href, raw, crossOrigin) {
-    return otherOriginRecord(href, raw, crossOrigin, imageFetch(href, otherOriginRequest(crossOrigin)));
+    const fetched = imageFetch(href, { ...otherOriginRequest(crossOrigin), keep: raw });
+    return otherOriginRecord(href, raw, crossOrigin, fetched, fetched ? fetched.kept : undefined);
   }
   function otherOriginRequest(crossOrigin) {
     const credentials = crossOrigin === null ? 'include' : String(crossOrigin).toLowerCase() === 'use-credentials' ? 'include' : 'same-origin';
@@ -1626,12 +1625,11 @@
   // once (imageRecordAt then asks it).
   function otherOriginImageLater(href, raw, crossOrigin, done) {
     if (!/^https?:/i.test(href) || imageResources.has(href)) return false;
-    let mine, origin;
-    try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
+    let origin;
     try { origin = new URL(href).origin; } catch { return false; }
-    if (origin === mine) return false;
-    // (`keep`: the host keeps the image's bytes under the address as written and tells its size, `kept`: they never come
-    // through the realm. One it does not keep, or an older host's, comes as bytes or in base64.)
+    if (origin === ownOrigin()) return false;
+    // (`keep`: the host keeps the image's bytes, drawn by the address as written, and tells its size, `kept`: they never
+    // come through the realm. One CORS let through that it does not keep comes as bytes; any other is broken.)
     const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin), raw: true, keep: raw };
     return hostRequestLater(request, (r, body, kept) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r, body), kept))) > 0;
   }
@@ -1641,18 +1639,19 @@
     const unknown = { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
     if (fetched === undefined) return unknown;
     if (fetched === null) return null;
-    const cors = crossOrigin !== null && fetched.response === 'cors';
+    const cors = crossOrigin !== null && fetched.response === 'cors', opaque = fetched.response === 'opaque';
     if (Array.isArray(kept) && kept.length >= 2) {
-      const [w, h, svg] = kept;
-      return rememberImage(svg ? { url: href, kind: 'svg', w, h, held: 0, shown: true, cors } : { url: href, kind: 'raster', w, h, from: 'kept', key: raw, held: 0, shown: true, cors });
+      const w = kept[0], h = kept[1];
+      return rememberImage(kept[2] ? { url: href, kind: 'svg', w, h, held: 0, shown: true, cors, tainted: !cors }
+        : { url: href, kind: 'raster', w, h, from: 'kept', key: href + (opaque ? '\nno-cors' : '\ncors'), held: 0, shown: true, cors, tainted: !cors });
     }
     const bytes = fetched.source;
     if (!fetched.given && typeof bytes !== 'string' || !bytes.length) return unknown;
     const info = imageInfoOf(bytes);
     const sz = putHostImage(raw, bytes);
-    if (info && sz) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: raw, held: 0, shown: true, cors });
-    if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: false, cors });
-    if (sz) return rememberImage({ url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true, cors });
+    if (info && sz) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: raw, held: 0, shown: true, cors, tainted: !cors });
+    if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: false, cors, tainted: !cors });
+    if (sz) return rememberImage({ url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true, cors, tainted: !cors });
     return null;
   }
   // A data: URL's payload as N.imageInfo and N.imageDecode take it (base64 as it is, other text as its bytes), or null.
@@ -1661,6 +1660,12 @@
     if (!m) return null;
     if (!m[2]) return percentDecodeBytes(m[3]);
     return m[3].includes('%') ? bytesToBinary(percentDecodeBytes(m[3])) : m[3];
+  }
+  // The page's own origin: its address's. (Never its base URL's: a page whose <base> named another site had that site's
+  // images as its own, and read them back from a canvas.)
+  function ownOrigin() {
+    const url = documentURL(N.main());
+    try { return new URL(url === 'about:blank' || url === 'about:srcdoc' ? documentBaseURL(N.main()) : url).origin; } catch { return 'null'; }
   }
   // The host's answer for a file's bytes: { source: its base64 (or its text's bytes), type, response: the answer's type
   // ('basic', 'cors', 'opaque'), url: the address it ended at (after redirects; null when the host does not say) }, null
@@ -1680,28 +1685,29 @@
     let type = '';
     for (const k of Object.keys(headers)) if (k.toLowerCase() === 'content-type') type = String(headers[k]);
     const source = body !== undefined ? body : typeof r.body64 === 'string' ? r.body64 : new TextEncoderImpl().encode(String(r.body ?? ''));
-    return { source, given: body !== undefined, type, response: typeof r.type === 'string' ? r.type : 'basic', url: typeof r.url === 'string' ? r.url : null };
+    return { source, given: body !== undefined, type, response: typeof r.type === 'string' ? r.type : 'basic', url: typeof r.url === 'string' ? r.url : null, kept: r.kept };
   }
   // Whether `url` is of the page's origin (an address that is no URL is not).
   function sameOriginAsPage(url) {
-    let mine;
-    try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
-    try { return new URL(url).origin === mine; } catch { return false; }
+    try { return new URL(url).origin === ownOrigin(); } catch { return false; }
   }
   // An image's bytes when a canvas first draws it (src/dom/js/0864-canvas.js), as N.imageDecode takes them; null when
   // they are not to be had (the host let its copy go, or never kept one).
+  const keptBytes = (key) => { const b64 = hostCall('image.bytes', key); return typeof b64 === 'string' && b64 !== '' ? b64 : null; };
   function imageBytesOf(rec) {
     switch (rec.from) {
       case 'bytes': return rec.bytes;
       case 'data': return dataImageSource(rec.url);
-      case 'kept': { const b64 = hostCall('image.bytes', rec.key); return typeof b64 === 'string' && b64 !== '' ? b64 : null; }
+      case 'kept': return keptBytes(rec.key);
       // (`picture`: an image the page has, its bytes read from the host's copy rather than asked of the network again.
-      // An answer that ended at another origin (a redirect) or came opaque is that origin's image: a canvas it is drawn
-      // into is tainted (`tainted`, 0864-canvas.js's imageSource), as Blink's image of a redirect to another origin.)
+      // Asked as its img was: an answer that came opaque, its address sent on to another origin, is that origin's image,
+      // which the host kept, and a canvas it is drawn into is tainted (`tainted`, 0864-canvas.js's imageSource), as one
+      // that ended there otherwise, or that is not to be had any more.)
       case 'fetch': {
-        const f = imageFetch(rec.url, { picture: true });
-        if (!f) return null;
+        const f = imageFetch(rec.url, { picture: true, ...otherOriginRequest(null) });
+        if (!f) { if (shared.network) rec.tainted = true; return null; }
         if (f.response === 'opaque' || (f.url !== null && !sameOriginAsPage(f.url))) rec.tainted = true;
+        if (f.response === 'opaque') return keptBytes(rec.url + '\nno-cors');
         return f.source;
       }
       default: return null;

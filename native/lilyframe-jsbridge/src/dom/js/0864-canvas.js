@@ -850,9 +850,7 @@
     let u;
     try { u = new URL(String(raw), documentBaseURL(N.owner(id))); } catch { return true; }
     if (u.protocol === 'data:') return true;
-    let mine;
-    try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
-    return u.origin === mine;
+    return u.origin === ownOrigin();
   }
   const srcsetURLs = (v) => (v === null ? [] : String(v).split(',').map((c) => c.trim().split(/\s+/)[0]).filter(Boolean));
   // An image's pixels for a canvas (03-html.js keeps its record: imageResources), as Chromium draws them (turned by its
@@ -966,8 +964,9 @@
         const urls = [getA(id, 'src'), ...srcsetURLs(getA(id, 'srcset'))].filter((u) => u !== null && u !== '');
         if (urls.length === 0) return null;
         const pixels = imagePixelsOf(rec);
-        // (Its bytes read for the first time just above: `tainted`, they came from another origin after a redirect.)
-        const clean = (rec.cors === true && getA(id, 'crossorigin') !== null) || (!rec.tainted && urls.every((u) => urlOriginClean(u, id)));
+        // (`tainted`: they are another origin's that CORS did not let through, whatever its src and the page's <base> say
+        // by now.)
+        const clean = !rec.tainted && ((rec.cors === true && getA(id, 'crossorigin') !== null) || urls.every((u) => urlOriginClean(u, id)));
         return { px: pixels ? pixels.px : null, w: rec.w, h: rec.h, clean, opaque: false };
       }
       if (isHtml(id, 'video')) {

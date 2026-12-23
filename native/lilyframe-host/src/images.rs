@@ -100,8 +100,17 @@ const INNER_PICTURES_AT_MOST: usize = 16 << 20;
 #[derive(Default)]
 struct WebImages {
     entries: AddressMap<WebImageEntry>,
+    /// The answers kept for scripts (`answered_image_key`) by the address the page wrote, which its boxes are drawn by.
+    names: AddressMap<String>,
     order: VecDeque<String>,
     total_bytes: usize,
+}
+
+impl WebImages {
+    /// The image at an address as the page wrote it, or at a key.
+    fn get(&self, address: &str) -> Option<&WebImageEntry> {
+        self.entries.get(self.names.get(address).map_or(address, String::as_str))
+    }
 }
 
 static WEB_IMAGES: OnceLock<Mutex<WebImages>> = OnceLock::new();
@@ -144,24 +153,42 @@ pub fn within_granted_image_roots(full: &str) -> bool {
 /// Stores a remote (`http:`/`https:` fetched via capability-checked `net`) or `blob:` image's bytes under `url`,
 /// returning its natural `(width, height)` when its header or SVG root is valid.
 pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
-    store_web_image(url, bytes).ok()
+    let size = store_web_image(url, bytes).ok()?;
+    web_images().lock().unwrap_or_else(|e| e.into_inner()).names.remove(url.trim());
+    Some(size)
+}
+
+/// What the answer to an img's request of another origin is kept under for the scripts of `origin`: its address, resolved,
+/// and whether CORS let that origin read it. (Kept by the address as written alone, a picture asked with CORS gave a canvas
+/// the bytes of one asked without, once the page's `<base>` had moved between the two.)
+pub fn answered_image_key(address: &str, cors: bool, origin: &str) -> String {
+    format!("{}\n{} {origin}", address.replace('|', "%7C"), if cors { "cors" } else { "no-cors" })
 }
 
 /// How many bytes an image may have to be kept as its answer comes: as much as the bridge gives of one (03-html.js,
 /// `MAX_REMOTE_IMAGE_BYTES`).
 const MAX_ANSWERED_IMAGE_BYTES: usize = 8 << 20;
 
-/// `put_web_image` of the answer to an img's own request, its script told what `file_image_size` says of a file: "[w,h]"
+/// `put_web_image` of the answer to an img's own request (kept as `key`, drawn as `name`), its script told what `file_image_size` says of a file: "[w,h]"
 /// as it shows (turned by its EXIF orientation), "[w,h,1]" for an SVG. The bytes given back when they are no image, or not
 /// one kept. (Given to the script in base64, then back in base64 for its size and again to be kept, lemonde.fr's pictures
-/// took a third of the time its scripts did.)
-pub fn keep_answered_image(url: &str, bytes: Vec<u8>) -> Result<String, Vec<u8>> {
-    if bytes.len() > MAX_ANSWERED_IMAGE_BYTES {
+/// took a third of the time its scripts did.) `opaque`: bytes no script may be given, kept here whatever their length.
+pub fn keep_answered_image(name: Option<&str>, key: &str, bytes: Vec<u8>, opaque: bool) -> Result<String, Vec<u8>> {
+    let drawn = name.map(str::trim).filter(|n| !n.is_empty() && !n.contains('|'));
+    if !opaque && (bytes.len() > MAX_ANSWERED_IMAGE_BYTES || drawn.is_none()) {
         return Err(bytes);
     }
     let raster = crate::decode::format(&bytes).is_some();
     let orientation = crate::decode::orientation(&bytes);
-    let (w, h) = crate::decode::turned(store_web_image(url, bytes)?, orientation);
+    let (w, h) = crate::decode::turned(store_web_image(key, bytes)?, orientation);
+    if let Some(name) = drawn {
+        let mut store = web_images().lock().unwrap_or_else(|e| e.into_inner());
+        if store.names.len() >= 4096 {
+            let WebImages { names, entries, .. } = &mut *store;
+            names.retain(|_, k| entries.contains_key(k));
+        }
+        store.names.insert(name.to_owned(), key.to_owned());
+    }
     Ok(if raster { format!("[{w},{h}]") } else { format!("[{w},{h},1]") })
 }
 
@@ -300,33 +327,38 @@ pub fn file_image_size(path: &std::path::Path) -> Option<String> {
 }
 
 pub fn has_web_image(address: &str) -> bool {
-    web_images().lock().ok().is_some_and(|s| s.entries.contains_key(address.trim()))
+    web_images().lock().ok().is_some_and(|s| s.get(address.trim()).is_some())
 }
 
 pub fn web_image_size(address: &str) -> Option<(u32, u32)> {
-    web_images().lock().ok()?.entries.get(address.trim()).map(|e| e.size)
+    web_images().lock().ok()?.get(address.trim()).map(|e| e.size)
 }
 
 fn web_image_is_svg(address: &str) -> bool {
-    web_images().lock().ok().is_some_and(|s| s.entries.get(address).is_some_and(|e| e.svg.is_some()))
+    web_images().lock().ok().is_some_and(|s| s.get(address).is_some_and(|e| e.svg.is_some()))
 }
 
 fn web_image_svg(address: &str) -> Option<(Arc<str>, (u32, u32))> {
     let store = web_images().lock().ok()?;
-    let entry = store.entries.get(address)?;
+    let entry = store.get(address)?;
     Some((entry.svg.as_ref()?.clone(), entry.size))
 }
 
 fn web_image_raster_size(address: &str) -> Option<(u32, u32)> {
     let store = web_images().lock().ok()?;
-    let entry = store.entries.get(address)?;
+    let entry = store.get(address)?;
     entry.bytes.is_some().then_some(entry.size)
 }
 
 /// The bytes `put_web_image` keeps for an address (a raster's), while it keeps them: the bridge's `image.bytes`.
 pub fn web_image_bytes(address: &str) -> Option<Arc<Cold>> {
     let store = web_images().lock().ok()?;
-    store.entries.get(address)?.bytes.clone()
+    store.get(address)?.bytes.clone()
+}
+
+/// Those a script gave for an address (`put_web_image`): its own to have back, unlike an answer drawn by that address.
+pub fn put_image_bytes(address: &str) -> Option<Arc<Cold>> {
+    web_images().lock().ok()?.entries.get(address)?.bytes.clone()
 }
 
 /// Resolves a live-page image source beyond the site's own folder: a cached remote/blob image (`put_web_image`) or a
@@ -2082,7 +2114,8 @@ mod tests {
     /// more than the bridge gives of one, is given back whole.
     #[test]
     fn an_answered_image_is_kept_and_its_size_told() {
-        use super::{file_image_size, has_web_image, keep_answered_image, web_image_bytes};
+        use super::{answered_image_key, file_image_size, has_web_image, keep_answered_image, web_image_bytes};
+        let key = |url: &str, opaque: bool| answered_image_key(url, !opaque, "https://page.test");
         // (A GIF's head says its size.)
         let gif = [&b"GIF89a"[..], &[5, 0, 7, 0, 0, 0, 0, 0x3B]].concat();
         let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'></svg>".to_vec();
@@ -2090,7 +2123,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         for (name, bytes, size) in [("a.gif", gif.clone(), "[5,7]"), ("b.svg", svg, "[30,20,1]")] {
             let url = format!("https://answered.test/{name}");
-            assert_eq!(keep_answered_image(&url, bytes.clone()).as_deref(), Ok(size), "{name}");
+            assert_eq!(keep_answered_image(Some(&url), &key(&url, false), bytes.clone(), false).as_deref(), Ok(size), "{name}");
             assert!(has_web_image(&url), "{name}");
             std::fs::write(dir.join(name), &bytes).unwrap();
             assert_eq!(file_image_size(&dir.join(name)).as_deref(), Some(size), "{name}: as its file's");
@@ -2099,11 +2132,31 @@ mod tests {
         assert!(web_image_bytes("https://answered.test/a.gif").is_some(), "a canvas has its bytes");
         let mut long = gif.clone();
         long.resize((8 << 20) + 1, 0);
-        for (name, bytes) in [("c", b"<html>not one</html>".to_vec()), ("d", b"GIF89a".to_vec()), ("e", long), ("f|2x2", gif), ("g", Vec::new())] {
+        for (name, bytes) in [("c", b"<html>not one</html>".to_vec()), ("d", b"GIF89a".to_vec()), ("e", long.clone()), ("f|2x2", gif.clone()), ("g", Vec::new())] {
             let url = format!("https://answered.test/{name}");
-            assert_eq!(keep_answered_image(&url, bytes.clone()), Err(bytes), "{name}");
+            assert_eq!(keep_answered_image(Some(&url), &key(&url, false), bytes.clone(), false), Err(bytes), "{name}");
             assert!(!has_web_image(&url), "{name}");
         }
+        // (One no script may be given is kept whatever its length and its address, up to what an image may be.)
+        for (name, bytes) in [("e", long), ("f|2x2", gif)] {
+            let url = format!("https://answered.test/{name}");
+            assert_eq!(keep_answered_image(Some(&url), &key(&url, true), bytes, true).as_deref(), Ok("[5,7]"), "{name}");
+            assert!(web_image_bytes(&key(&url, true)).is_some() && web_image_bytes(&key(&url, false)).is_none(), "{name}");
+        }
+    }
+
+    /// Two answers of one address as the page wrote it, one CORS let it read and one it did not: each keeps its own bytes,
+    /// for its own origin, and the page draws the one that came last.
+    #[test]
+    fn answers_of_one_written_address_keep_their_own_bytes() {
+        use super::{answered_image_key as key, keep_answered_image, web_image_bytes, web_image_size};
+        let gif = |w: u8| [&b"GIF89a"[..], &[w, 0, 7, 0, 0, 0, 0, 0x3B]].concat();
+        let (cors, opaque) = (key("https://a.twice.test/x.gif", true, "https://p.test"), key("https://b.twice.test/x.gif", false, "https://p.test"));
+        assert!(keep_answered_image(Some("twice/x.gif"), &cors, gif(1), false).is_ok() && keep_answered_image(Some("twice/x.gif"), &opaque, gif(2), true).is_ok());
+        assert_eq!(web_image_size("twice/x.gif"), Some((2, 7)));
+        assert_eq!(web_image_bytes(&cors).unwrap()[6], 1);
+        assert!(web_image_bytes(&key("https://b.twice.test/x.gif", true, "https://p.test")).is_none(), "not as one CORS let through");
+        assert!(web_image_bytes(&key("https://a.twice.test/x.gif", true, "https://q.test")).is_none(), "nor for another origin");
     }
 
     /// An address is an svg's by its extension or its data: URL's type, whatever their case; nothing else is.

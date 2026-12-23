@@ -309,7 +309,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.kept_images.insert(url.to_string(), b64.to_string());
             Some(info.map_or("0".to_string(), |i| format!("[{},{}]", i.width, i.height)))
         }
-        "image.bytes" => state.kept_images.get(arg).cloned(),
+        // (An answer's: its address, and on the next line whether CORS let it through.)
+        "image.bytes" => state.kept_images.get(arg.split('\n').next().unwrap()).cloned(),
         // A page from the web's request of a picture of the web, sent to its network and answered at the next
         // `fetch.answers` (lilyframe-host's `fetch.later`, scripts.rs); None for an address it does not have.
         "fetch.later" if !state.web_pictures.is_empty() => {

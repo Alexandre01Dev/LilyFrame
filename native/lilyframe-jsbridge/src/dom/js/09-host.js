@@ -2584,6 +2584,8 @@
       if (!hostLoaded) {
         // (A page from the web whose network is an Electron app's main process: its cookies and navigations are its.)
         networkPage = !!m.network;
+        // (Of all this world's realms: an iframe's asks for its iframes' and its workers' texts as this page does.)
+        if (networkPage) shared.network = true;
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
         frameCrossOrigin = frameWorld && !!m.crossOrigin;

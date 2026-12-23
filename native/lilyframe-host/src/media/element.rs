@@ -46,15 +46,25 @@ pub fn wake() -> Arc<dyn Fn() + Send + Sync> {
     })
 }
 
+/// A request of a film's bytes under way: the address asked, from which of its bytes, and whether with CORS.
+struct Asked {
+    answer: crate::electron::Later,
+    url: String,
+    at: u64,
+    cors: bool,
+}
+
 struct Element {
     player: Arc<Player>,
     /// Its element's id when it is in the page, 0 (the document's) when not.
     host: i32,
     /// A request of its bytes under way, what came of one, and a file that came whole (its server knows no ranges):
     /// they go from the page's network to the player, never through its scripts.
-    asked: Option<crate::electron::Later>,
+    asked: Option<Asked>,
     came: Option<Vec<u8>>,
     whole: Option<Vec<u8>>,
+    /// The origin its bytes come from (asked without CORS): one site's are not finished by another's (HTML).
+    from: Option<String>,
     /// The state's version last told.
     told: u64,
     presses: Presses,
@@ -136,7 +146,7 @@ impl Elements {
             return Some(match Player::new(platform.clone(), from, pictures, wake()) {
                 Ok(player) => {
                     self.opened += 1;
-                    let e = Element { player: Arc::new(player), host: 0, asked: None, came: None, whole: None, told: u64::MAX, presses: Presses::default() };
+                    let e = Element { player: Arc::new(player), host: 0, asked: None, came: None, whole: None, from: None, told: u64::MAX, presses: Presses::default() };
                     self.all.insert(self.opened, e);
                     format!("+{}", self.opened)
                 }
@@ -171,7 +181,10 @@ impl Elements {
             if url.starts_with("file:") || !crate::electron::answers(url) {
                 return None;
             }
-            e.asked = Some(crate::electron::protocol_fetch_raw_later(request)?);
+            let range = asked.get("headers").and_then(|h| h.get("range")).and_then(crate::json::Json::str);
+            let at = range.and_then(|r| r.strip_prefix("bytes=")?.split('-').next()?.parse().ok()).unwrap_or(0);
+            let cors = asked.get("mode").and_then(crate::json::Json::str) != Some("no-cors");
+            e.asked = Some(Asked { answer: crate::electron::protocol_fetch_raw_later(request)?, url: url.to_owned(), at, cors });
             return Some("1".into());
         }
         let p = &e.player;
@@ -325,10 +338,12 @@ fn answer(a: &Answer) -> String {
 }
 
 impl Element {
-    /// What is said of a request that was answered (`null`: refused, or it failed), its bytes kept here.
+    /// What is said of a request that was answered (`null`: refused, or it failed), its bytes kept here. Of another site's
+    /// answer, asked without CORS, only what became of it (`given`): its status, its length and where it was sent on to were
+    /// told to the page's realm, whose arrays a page may watch.
     fn came(&mut self) -> Option<String> {
-        let answer = self.asked.as_mut()?.take_raw()?;
-        self.asked = None;
+        let answer = self.asked.as_mut()?.answer.take_raw()?;
+        let Asked { url, at, cors, .. } = self.asked.take()?;
         let (answer, raw) = answer.unzip();
         let Some(crate::json::Json::Object(mut said)) = answer.as_deref().and_then(crate::json::parse) else { return Some("null".into()) };
         let (bytes, text) = (said.remove("body64"), said.remove("body"));
@@ -337,7 +352,51 @@ impl Element {
             Some(b) => b.str().and_then(crate::files::base64_decode),
             None => text.as_ref().and_then(crate::json::Json::str).map(|t| t.as_bytes().to_vec()),
         };
-        Some(crate::json::stringify(&crate::json::Json::Object(said)))
+        let said = crate::json::Json::Object(said);
+        let told = |did: &str| Some(format!("{{\"type\":\"opaque\",\"did\":\"{did}\"}}"));
+        let origin = crate::frames::origin_of(said.get("url").and_then(crate::json::Json::str).unwrap_or(&url));
+        let moved = !cors && self.from.as_ref().is_some_and(|from| *from != origin);
+        if said.get("type").and_then(crate::json::Json::str) == Some("opaque") {
+            let bytes = self.came.take().unwrap_or_default();
+            let did = if moved { "moved" } else { self.given(&said, at, bytes) };
+            if matches!(did, "given" | "whole") {
+                self.from = Some(origin);
+            }
+            return told(did);
+        }
+        if moved {
+            return told("moved");
+        }
+        if !cors && said.get("status").and_then(crate::json::Json::num).is_some_and(|s| (200.0..300.0).contains(&s)) {
+            self.from = Some(origin);
+        }
+        Some(crate::json::stringify(&said))
+    }
+
+    /// Another site's answer to a request of the bytes from `at` on, given to the player as media.js gives the others
+    /// (`arrived`): `given`; `whole`, its server knowing no ranges; `failed`; `lost`, which may be asked again.
+    fn given(&mut self, said: &crate::json::Json, at: u64, bytes: Vec<u8>) -> &'static str {
+        let behind = |key: &str| said.get("behind").and_then(|b| b.get(key));
+        let status = behind("status").and_then(crate::json::Json::num).unwrap_or(0.0);
+        let range = behind("range").and_then(crate::json::Json::str).unwrap_or("").trim();
+        let total = range.rsplit_once('/').and_then(|(_, total)| total.parse::<u64>().ok());
+        if status == 416.0 {
+            self.player.data(at, Some(total.unwrap_or(at)), Vec::new());
+            return "given";
+        }
+        if !(200.0..300.0).contains(&status) {
+            return if status < 400.0 { "lost" } else { "failed" };
+        }
+        if status == 206.0 {
+            let unit = range.get(..6).is_some_and(|u| u.eq_ignore_ascii_case("bytes "));
+            if !unit || range[6..].split('-').next().and_then(|from| from.parse::<u64>().ok()) != Some(at) {
+                return "failed";
+            }
+            self.player.data(at, total, bytes);
+            return "given";
+        }
+        self.whole = Some(bytes);
+        "whole"
     }
 
     fn tell(&mut self, id: u32, came: Option<String>) -> String {
@@ -440,6 +499,34 @@ pub(super) mod tests {
             assert!(ask("media.open", "source\t1\t").unwrap().starts_with('+'));
         }
         assert_eq!(ask("media.open", "source\t1\t").as_deref(), Some("too many players"));
+    }
+
+    /// Another site's answer, read here: the bytes to the player where the page asked them, or one word of why not.
+    #[test]
+    fn another_sites_answer_is_given_to_the_player_here() {
+        PLATFORM.with(|p| p.set(Some(Box::leak(Box::new(super::super::tests::fake())))));
+        let mut elements = Elements::default();
+        let mut op = |op: &str, arg: &str| elements.op(op, arg, |_| None, |_| None);
+        op("media.open", "web\t1\thttps://a.test/film.mp4").unwrap();
+        let e = elements.all.get_mut(&1).unwrap();
+        let mut given = |status: u16, range: &str, at: u64, bytes: &[u8]| {
+            let said = parse(&format!("{{\"status\":0,\"type\":\"opaque\",\"behind\":{{\"status\":{status},\"range\":\"{range}\"}}}}")).unwrap();
+            e.given(&said, at, bytes.to_vec())
+        };
+        assert_eq!((given(404, "", 0, b"no"), given(503, "", 0, b""), given(0, "", 0, b""), given(304, "", 0, b"")), ("failed", "failed", "lost", "lost"));
+        for range in ["", "bytes", "bytes 5-9/10", "bytes x-9/10", "bytes -1-9/10", "é"] {
+            assert_eq!(given(206, range, 0, FILM), "failed", "{range}");
+        }
+        let end = FILM.len();
+        assert_eq!(given(416, &format!("bytes */{end}"), end as u64, b""), "given");
+        assert_eq!(given(206, &format!("bytes 0-{}/{end}", end - 1), 0, FILM), "given");
+        assert_eq!(given(200, "", 0, FILM), "whole");
+        assert_eq!(e.whole.as_deref(), Some(FILM));
+        let end = Instant::now() + Duration::from_secs(10);
+        while e.player.state().ready < 1 {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(3));
+        }
     }
 
     /// Whatever a page's realm may say, nothing breaks.

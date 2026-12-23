@@ -931,6 +931,12 @@ impl View {
         let options = self.options.clone();
         let mut old = std::mem::replace(self, View::new(page, doc, options));
         (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
+        // (Whose page it is, and what its iframes are to it and it to them: a page compiled again, its window sized or its
+        // style sheets come, was of no origin, its messages said "null", those for its address were dropped, and a sandboxed
+        // iframe was told its place.)
+        (self.origin, self.parent_origin, self.frame_withheld) = (std::mem::take(&mut old.origin), old.parent_origin.take(), old.frame_withheld);
+        (self.siblings, self.frame_list, self.frame_serials) = (old.siblings.take(), old.frame_list.clone(), std::mem::take(&mut old.frame_serials));
+        (self.frame_posts, self.frame_messages) = (std::mem::take(&mut old.frame_posts), std::mem::take(&mut old.frame_messages));
         (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
         self.document_icons = icons;
         // The shadows' textures and script canvases' bitmaps go on with the page compiled again (`Scripts::recompile`

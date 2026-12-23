@@ -11,10 +11,12 @@ const path = require('node:path');
 const http = require('node:http');
 const { app, BrowserWindow, WebContentsView, ipcMain, session } = require('electron');
 
+// (FRAME_SENT_ON=1: the iframe asks for an address of the page's own origin, which its server sends on to the other's.)
+const frameAddress = () => (process.env.FRAME_SENT_ON === '1' ? '/sent-on' : `${other}/frame.html`);
 const PAGE = (other) => `<!doctype html><meta charset="utf-8"><title>page</title>
 <script src="${other}/lib/api.js"></script>
 <p>the page</p>
-<iframe id="f" name="widget" src="${other}/frame.html" style="width:200px;height:80px"></iframe>
+<iframe id="f" name="widget" src="${frameAddress()}" style="width:200px;height:80px"></iframe>
 <script>
 const f = document.getElementById('f');
 const seen = { origin: location.origin, api: globalThis.otherApi || 'api.js did not run', cookie: document.cookie };
@@ -87,6 +89,7 @@ const server = http.createServer((req, res) => {
     res.end(body);
   };
   if (!fromOther && url.pathname === '/index.html') send('text/html; charset=utf-8', PAGE(other), { 'set-cookie': 'pageSide=1; Path=/' });
+  else if (!fromOther && url.pathname === '/sent-on') res.writeHead(302, { location: `${other}/frame.html` }).end();
   else if (fromOther && url.pathname === '/lib/api.js') send('text/javascript', "globalThis.otherApiRuns = (globalThis.otherApiRuns || 0) + 1; globalThis.otherApi = 'api.js ran';");
   else if (fromOther && url.pathname === '/frame.html') send('text/html; charset=utf-8', FRAME(page), { 'set-cookie': 'frameSide=2; Path=/' });
   else {

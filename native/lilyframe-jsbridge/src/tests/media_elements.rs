@@ -218,8 +218,9 @@ fn a_video_tells_what_it_loads_in_html_s_order() {
     for part in ["1 {", "\"range\":\"bytes=0-1048575\"", "\"mode\":\"no-cors\"", "\"credentials\":\"include\"", "\"destination\":\"video\""] {
         assert!(ask.contains(part), "{part} in {ask}");
     }
-    p.says(r#"{"came":{"status":0,"type":"opaque","url":"https://cdn.test/film.mp4","behind":{"status":206,"range":"bytes 0-1048575/3000000"}}}"#);
-    assert_eq!(p.ops("media.take"), ["1 0 3000000"]);
+    // (Another origin's, asked without CORS: the host gave the player its bytes, and says no more of them.)
+    p.says(r#"{"came":{"type":"opaque","did":"given"}}"#);
+    assert!(p.ops("media.take").is_empty(), "{:?}", p.ops("media.take"));
     p.says(r#"{"ready":4}"#);
     assert_eq!(p.log(), "progress durationchange resize loadedmetadata loadeddata canplay canplaythrough");
     assert_eq!(p.eval("[v.networkState, v.readyState, v.duration, v.videoWidth, v.videoHeight, v.buffered.length, v.buffered.end(0), v.seekable.end(0), v.error].join()"), "2,4,10,64,36,1,10,10,");

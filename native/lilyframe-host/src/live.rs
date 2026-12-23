@@ -4306,6 +4306,25 @@ mod tests {
         assert_eq!(twins.change("a node put in once the page is shallow again", &[small(9204)]).0, "spliced");
     }
 
+    /// A page compiled again is still of its origin, told what it was told of the page around it, and the messages
+    /// waiting for its iframes go to them.
+    #[test]
+    fn a_page_compiled_again_keeps_its_origin_and_its_iframes_messages() {
+        let html = "<!doctype html><p>a<iframe srcdoc=b></iframe>";
+        let mut live = LiveSite::from_html(desktop_options(400.0, 300.0), String::new(), String::new(), "https://page.test/a".into(), html, None, 400.0, 300.0);
+        let mut opened = crate::open_bundle(live.compile().unwrap(), None).unwrap();
+        let view = &mut opened.view;
+        assert_eq!(view.origin, "https://page.test");
+        let elements: HashMap<usize, i32> = opened.dom.unwrap().map.iter().map(|&(e, n)| (n as usize, e)).collect();
+        let iframe = view.page.nodes.iter().position(|n| n.iframe.is_some()).unwrap();
+        (view.parent_origin, view.frame_withheld) = (Some("https://around.test".into()), true);
+        assert!(view.post_to_frame(iframe, "https://page.test", "hello".into()));
+        recompile_into(&mut live, view, &elements).unwrap();
+        assert_eq!((view.origin.as_str(), view.parent_origin.as_deref(), view.frame_withheld), ("https://page.test", Some("https://around.test"), true));
+        let iframe = view.page.nodes.iter().position(|n| n.iframe.is_some()).unwrap();
+        assert_eq!(view.frame_posts[&iframe].len(), 1);
+    }
+
     #[test]
     fn a_files_address_has_three_slashes_on_every_system() {
         assert_eq!(file_href(r"C:\site\workbench.html"), "file:///C:/site/workbench.html");
