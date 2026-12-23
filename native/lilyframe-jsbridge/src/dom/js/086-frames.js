@@ -315,7 +315,7 @@
       if (answer === '0') return undefined;
       if (typeof answer === 'string' && answer !== '') return frameApply(frameSlice, answer, [1]);
     }
-    return hostCall('script.load', (shared.network ? 'own\n' : '') + sitePath(url));
+    return hostCall('script.load', (shared.network ? 'document\n' : '') + sitePath(url));
   }
   function loadFrame(iframe, initial = false) {
     const srcdoc = N.getAttr(iframe, 'srcdoc');
@@ -361,9 +361,9 @@
       let url;
       try { url = new URL(src, documentBaseURL(owner)).href; } catch { url = 'about:blank'; }
       const path = /\.(xml|svg|xhtml|xht)(\?|#|$)/i.exec(url);
-      // (`own`: the host's word that it is of this page's origin, where it was asked and where its redirects ended; a page
-      // may have replaced what says so here. Without it, another site's page, or the browser's own page for a request that
-      // failed: neither is this page's to reach.)
+      // (`document`: the host's word that it is of this page's origin, where it was asked and where its redirects ended; a
+      // page may have replaced what says so here. Without it, another site's page, one the pages around may not show
+      // (X-Frame-Options, frame-ancestors), or the browser's own page for a request that failed: none is this page's to reach.)
       const text = frameDocument(iframe, url);
       if (shared.network && typeof text !== 'string' && isWebAddress(url)) return loadCrossOrigin(iframe, false);
       // A page that is not there is still a document of its own (a browser's error page), in a realm of its own. Only a

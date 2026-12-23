@@ -14,6 +14,7 @@ async function site() {
     <iframe id="named" name="a name" src="/in?named"></iframe>
     <iframe id="no referrer" referrerpolicy="no-referrer" src="/in?no referrer"></iframe>
     <iframe id="sandboxed, its origin kept" sandbox="allow-same-origin allow-scripts" src="/in?sandboxed"></iframe>
+    <iframe id="refused" src="/refused?refused"></iframe>
     <iframe id="written otherwise" src=" /a/../in?written otherwise#here "></iframe>
     <iframe id="sent on" src="/on?sent on"></iframe>
     <iframe id="sent on to another site" src="/away?sent on to another site"></iframe>
@@ -53,6 +54,7 @@ async function site() {
     (asked[which] ||= []).push(`${req.headers['sec-fetch-dest']}${req.headers.referer ? ' from ' + new URL(req.headers.referer).pathname : ''}`);
     if (url.pathname === '/on') return void res.writeHead(302, { location: '/in?where it was sent' }).end();
     if (url.pathname === '/away') return void res.writeHead(302, { location: `${other}/in?away` }).end();
+    if (url.pathname === '/refused') return void html('refused', { 'x-frame-options': 'DENY' });
     if (url.pathname === '/around') return void html(`around <iframe src="/in?inside"></iframe><script>parent.document;</script>`);
     html(`the page ${which}`);
   });

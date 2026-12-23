@@ -1593,12 +1593,14 @@ class BrowserWindow extends EventEmitter {
       case 'protocol':
         // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type. `module`: a
         // module's credentials. What was asked before the page came is the page's alone.)
-        ((!frame && !opaque && !msg.module && this._early && this._early.take(String(msg.url), initiator)) ||
+        ((!frame && !opaque && !msg.module && !msg.document && this._early && this._early.take(String(msg.url), initiator)) ||
           resolvePage(String(msg.url), {
             webContents: wc,
             resourceType: msg.module ? 'script' : resourceTypeOf(String(msg.url)),
             initiator,
             document: (frame && frame._document) || (this._site && this._site.network && wc._documents[0]),
+            // (`document`: an iframe's of the page's own origin, which that page's script holds.)
+            ...(msg.document ? { ancestors: [...(opaque ? ['null'] : []), (frame || wc.mainFrame).origin, ...originsAround(frame || wc.mainFrame)] } : {}),
             ...by,
             ...(msg.module ? { module: msg.module === 'include' ? 'include' : 'same-origin' } : {}),
           })
@@ -1686,6 +1688,7 @@ class BrowserWindow extends EventEmitter {
         // page for stolen and answers another. A page of an opaque origin says nothing of itself.)
         referrer: parent._opaque || msg.apart === true ? '' : parent.url,
         referrerPolicy: network().REFERRER_POLICIES.has(msg.policy) ? msg.policy : (parent === wc.mainFrame ? wc : parent)._referrerPolicy || '',
+        ancestors: originsAround(frame),
         onRedirect: (to) => {
           if (gone()) return false;
           const e = Object.assign(cancelable(), details(to));
@@ -2605,6 +2608,16 @@ async function resolvePage(url, context = null) {
   if (!site || !isInside(file, site)) site = isInside(file, appPath) ? appPath : path.dirname(file);
   const page = path.relative(site, file).split(path.sep).join('/') + query + hash;
   return { site, page, file, keep };
+}
+
+/** The origins of the pages around `frame`, the nearest first, as WebFrameMain's `origin` says them ('null': an opaque one). */
+function originsAround(frame) {
+  const out = [];
+  for (let f = frame; f; f = f.parent) {
+    if (f !== frame) out.push(f.origin);
+    if (f._apart) out.push('null');
+  }
+  return out;
 }
 
 /** The page of the web a window loaded (protocol.loadPage's answer) as resolvePage gives a page: the spool's mirror of its site. */

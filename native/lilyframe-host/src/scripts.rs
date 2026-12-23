@@ -910,10 +910,12 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(format!("{{{}}}", fields.join(",")))
         }
         "script.load" => {
-            // (`own`: an iframe's document or a worker's own script, which its asker reads: of the page's origin where it was
+            // (`own`: a worker's own script, which its asker reads: of the page's origin where it was
             // asked and where it ended, by this side's word. A page whose own address was sent on to another site, or that
             // replaced a getter of URL, read that site's page in its iframe.)
-            let own = arg.strip_prefix(OWN_ONLY);
+            // (`document`: an iframe's, `own` too, which the pages around it may not be let show (`electron::document_file`).)
+            let document = arg.strip_prefix(DOCUMENT);
+            let own = document.or_else(|| arg.strip_prefix(OWN_ONLY));
             // (`module`: its page reads what it exports, so it is asked of the main process as one (`file_asked`), which gives
             // another origin's as CORS lets it only: a page's import() of a site's private script gave it what the script
             // had for the site's user.)
@@ -936,6 +938,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 }
                 let file = match module {
                     Some(_) => crate::electron::scheme_file(&file_asked(src, module)?)?,
+                    None if document.is_some() => crate::electron::document_file(&address)?,
                     None => lilyframe_compiler::site::scheme_file(&address)?,
                 };
                 if own.is_some() && !kept_at_its_origin(&address, &file) {
@@ -1786,8 +1789,9 @@ fn answered_well(answer: &str) -> bool {
     answer.get("failed").and_then(Json::boolean) != Some(true) && (status == 0.0 || (200.0..300.0).contains(&status))
 }
 
-/// The mark of a `script.load` whose text its asker reads (an iframe's document, a worker's own script), before its name.
+/// The marks of a `script.load` whose text its asker reads, before its name: a worker's own script, an iframe's document.
 const OWN_ONLY: &str = "own\n";
+const DOCUMENT: &str = "document\n";
 
 /// Whether the main process's answer to a request is opaque: another origin's, asked without CORS (Fetch §3.2.6).
 fn is_opaque(answer: &str) -> bool {

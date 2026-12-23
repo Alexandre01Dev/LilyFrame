@@ -1203,6 +1203,15 @@ async function respondOnce(url, init = {}, redirects = 0) {
   return answer;
 }
 
+/** Whether the document an iframe asked for says it is not to be shown within pages of the origins `ancestors` (framing.cjs),
+ *  the reason written as Chromium's console has it; false for what no iframe asked (none given). */
+function refusedIn(ancestors, url, answer) {
+  if (!ancestors) return false;
+  const why = require('./framing.cjs').refusal(url, answer.headers, ancestors);
+  if (why) process.stderr.write(`unbound-electron: ${why}\n`);
+  return !!why;
+}
+
 /** The file `url` (of a custom scheme) is for a window (`context` as respond's), as its handler says: its path (a
  * spooled one for bytes, with the files of the context's `document`, a folder, or in the mirror every page shares), or
  * null. `told.keep`: whether what is made of it may be kept (`_keeps`), by what its own answer says of storing it. */
@@ -1215,6 +1224,7 @@ async function resolveToFile(url, context = null, told = {}) {
     return null;
   }
   if (!answer || answer.blocked || answer.failed) return null;
+  if (context && refusedIn(context.ancestors, answer.url || url, answer)) return null;
   told.keep = sessionOf(context)._keeps && !answer.noStore && mayKeep(answer.headers);
   if (answer.file) return answer.file;
   if (answer.status < 200 || answer.status > 299) return null;
@@ -1274,6 +1284,8 @@ async function loadPage(url, context = {}, options = {}) {
   if (answer.blocked) return { failed: network.failure('BLOCKED_BY_CLIENT') };
   if (answer.failed) return { failed: answer.failed };
   const at = answer.url || url;
+  // (An iframe's document that may not be shown in the pages around it: judged here, nothing of it kept for the page.)
+  if (refusedIn(options.ancestors, at, answer)) return { failed: network.failure('BLOCKED_BY_RESPONSE') };
   const referrer = answer.referrer || '';
   if (answer.file) return { file: answer.file, url: at, status: 200, statusText: 'OK', headers: {}, referrer };
   const folder = options.folder || documentFolder();

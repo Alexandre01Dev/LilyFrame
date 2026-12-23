@@ -293,8 +293,9 @@ pub struct LoadedFrame {
 /// `frame-created`, `did-start-navigation`, `did-frame-navigate`). The frame it is in is `in_frame`'s (the page's main
 /// frame outside it). `opaque`: its origin is opaque (a `sandbox` without `allow-same-origin`, frames.rs's `opaque`),
 /// which the main process keeps for the frame: no cookie of its address read or set by its script, and its requests
-/// made from the origin `null`, as Chromium makes a sandboxed frame's. Err with why it shows nothing (the network's
-/// error, or no main process).
+/// made from the origin `null`, as Chromium makes a sandboxed frame's. The page that has the iframe may itself be of an opaque
+/// origin the main process has no frame for (`apart`), which counts among the pages around it (X-Frame-Options,
+/// frame-ancestors). Err with why it shows nothing (the network's error, a refusal, or no main process).
 ///
 /// It is asked for, and comes later (`ComingFrame::take`), the page around it shown and running meanwhile, as Chromium's
 /// is: waited for, an advertisement's server kept the whole of Le Monde's front page from the screen for 230 ms.
@@ -926,6 +927,18 @@ fn protocol_request(url: &str) -> String {
         Some(_) => ",\"module\":\"same-origin\"",
     };
     format!("{{\"t\":\"protocol\",\"url\":{}{}{module}}}", crate::json::quote(url), frame_member())
+}
+
+/// The file of an iframe's document at `url`, of the page's own origin (`script.load`'s `document`). Asked each time, its
+/// answer kept under no address: the main process judges what the document says of the pages around it (X-Frame-Options,
+/// frame-ancestors) for the frame that asks, and the same address may be refused in another. None for one refused, and as
+/// `scheme_file`.
+pub fn document_file(url: &str) -> Option<String> {
+    if !answers(url) {
+        return None;
+    }
+    let answer = request(&format!("{{\"t\":\"protocol\",\"url\":{},\"document\":true{}}}", crate::json::quote(url), frame_member()))?;
+    file_for(&*link()?, url, &answer)
 }
 
 /// What a page may leave on the disk as the main process says it, INIT's or an iframe's answer's `disk`: `{root, folder,
