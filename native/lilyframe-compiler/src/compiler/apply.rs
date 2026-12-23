@@ -413,6 +413,10 @@ impl Compilation {
         }
         let mut cased = value;
         value = lower_invariant(&cased);
+        // (The tags of a font's axes and features tell capitals from small letters: `"FILL" 1, "GRAD" 0`.)
+        if value != cased && matches!(property.as_str(), "font-variation-settings" | "font-feature-settings") {
+            value = lower_but_strings(&cased);
+        }
         // A gradient CSS refuses: the declaration dropped, or unset when a variable was put in it.
         if value.contains("gradient(") && crate::gradient_grammar::refused(&value) {
             if !substituted {
@@ -2052,6 +2056,22 @@ fn overflow_position(value: &str) -> (bool, &str) {
         Some(("unsafe", rest)) => (false, rest.trim()),
         _ => (false, value),
     }
+}
+
+/// A value in lower case but for what its quotes hold.
+fn lower_but_strings(value: &str) -> String {
+    let mut quote = None;
+    value
+        .chars()
+        .map(|ch| {
+            match quote {
+                Some(open) if ch == open => quote = None,
+                None if matches!(ch, '"' | '\'') => quote = Some(ch),
+                _ => {}
+            }
+            if quote.is_none() { ch.to_ascii_lowercase() } else { ch }
+        })
+        .collect()
 }
 
 /// Records an inherited text property; text then refuses what is not its initial value.
