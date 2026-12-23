@@ -256,7 +256,7 @@ impl View {
                 scale: [1.0; 2],
                 padding: sides(size),
                 at,
-                least: [0.0; 2],
+                least: [self.min_scroll_x() as f64, self.min_scroll_y() as f64],
                 most: [self.max_scroll_x() as f64, self.max_scroll_y() as f64],
             });
         }

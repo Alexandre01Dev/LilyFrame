@@ -1608,7 +1608,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let (x, y) = (parts.next()?.parse::<f32>().ok()?, parts.next()?.parse::<f32>().ok()?);
             view.measure_current_lines();
             let (wx, wy) = (x + view.bounds.x, y + view.bounds.y);
-            let hit = view.doc.hit_test(x as f64, (y + view.scroll_y) as f64);
+            let hit = view.doc.hit_test((x + view.scroll_x) as f64, (y + view.scroll_y) as f64);
             let within = |leaf: usize| {
                 let mut at = Some(leaf);
                 while let Some(n) = at {
@@ -1654,14 +1654,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // scrolled at the first frame, then reported; no answer meanwhile (the bridge keeps what it asked).
             let laid_out = view.frames > 0;
             if v.first()?.is_null() && !laid_out {
-                view.scroll_x = (x as f32).max(0.0);
+                view.scroll_x = if view.page_goes_back()[0] { (x as f32).min(0.0) } else { (x as f32).max(0.0) };
                 view.set_scroll_y(y as f32);
                 return None;
             }
             if v.first()?.is_null() {
                 view.snapping.at_once = true;
                 view.set_scroll_x(x as f32);
-                view.set_scroll_y((y as f32).clamp(0.0, view.max_scroll_y()));
+                view.set_scroll_y((y as f32).clamp(view.min_scroll_y(), view.max_scroll_y()));
                 data.window_scroll = (view.scroll_x as f64, view.scroll_y as f64);
                 return Some(format!("[{},{}]", data.window_scroll.0, data.window_scroll.1));
             }
@@ -2387,7 +2387,7 @@ impl Scripts {
         {
             let mut data = self.data.borrow_mut();
             // (Where the frame will draw it: within the page, the elastic band's stretch apart.)
-            let window = (view.scroll_x as f64, view.scroll_y.clamp(0.0, view.max_scroll_y()) as f64);
+            let window = (view.scroll_x as f64, view.scroll_y.clamp(view.min_scroll_y(), view.max_scroll_y()) as f64);
             if window != data.window_scroll {
                 data.window_scroll = window;
                 moved.push(format!("[null,{},{}]", window.0, window.1));
@@ -2711,7 +2711,7 @@ impl Scripts {
             node.and_then(|n| element_of(&view.page, &data.node_element, n))
         };
         if kind != "move" && std::env::var_os("FROG_TRACE_POINTER").is_some() {
-            let core = view.doc.hit_test((at.0 - view.bounds.x) as f64, (at.1 - view.bounds.y + view.scroll_y()) as f64);
+            let core = view.doc.hit_test((at.0 - view.bounds.x + view.scroll_x()) as f64, (at.1 - view.bounds.y + view.scroll_y()) as f64);
             eprintln!("pointer {kind} at {at:?}: node {node:?} -> element {target:?}; core hit {core:?}; bounds {:?}", (view.bounds.x, view.bounds.y));
         }
         // A press is the user's gesture (HTML's activation-triggering input: a mouse or pen down), whatever the page does

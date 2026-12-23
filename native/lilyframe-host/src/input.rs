@@ -1007,8 +1007,8 @@ impl View {
             }
             PointerKind::Move if self.hbar.dragging => {
                 let room = gx.bar.w - gx.up.w - gx.down.w - gx.thumb.w;
-                let max = self.max_scroll_x();
-                self.set_scroll_x(self.drag_start_scroll_x + (local.0 - self.drag_start_x) * if room > 0.0 { max / room } else { 0.0 });
+                let far = self.scroll_room_x();
+                self.set_scroll_x(self.drag_start_scroll_x + (local.0 - self.drag_start_x) * if room > 0.0 { far / room } else { 0.0 });
                 true
             }
             PointerKind::Up if e.button == 0 && (self.hbar.dragging || self.hbar.pressed_arrow != 0) => {
@@ -1035,9 +1035,9 @@ impl View {
             }
             PointerKind::Move if self.bar.dragging => {
                 let room = g.bar.h - g.up.h - g.down.h - g.thumb.h;
-                let max = self.max_scroll_y();
-                let to = (self.drag_start_scroll + (local.1 - self.drag_start_y) * if room > 0.0 { max / room } else { 0.0 })
-                    .clamp(0.0, max);
+                let far = self.scroll_room_y();
+                let to = (self.drag_start_scroll + (local.1 - self.drag_start_y) * if room > 0.0 { far / room } else { 0.0 })
+                    .clamp(self.min_scroll_y(), self.max_scroll_y());
                 self.set_scroll_y(to);
                 true
             }
@@ -1161,7 +1161,7 @@ impl View {
         let below = self.drag_point.1 - (self.bounds.y + self.bounds.h);
         if self.scrolls() && (above > 0.0 || below > 0.0) {
             let step = (above.max(below) / 2.0 + 2.0).min(40.0);
-            let to = (self.scroll_y + if below > 0.0 { step } else { -step }).clamp(0.0, self.max_scroll_y());
+            let to = (self.scroll_y + if below > 0.0 { step } else { -step }).clamp(self.min_scroll_y(), self.max_scroll_y());
             self.set_scroll_y(to);
             let y = self.drag_point.1.clamp(self.bounds.y, self.bounds.y + self.bounds.h - 1.0);
             let place = self.selection_at((self.drag_point.0, y)).map(|a| a.place);
@@ -1663,7 +1663,7 @@ impl View {
                     UP => -b.arrow_step,
                     PAGE_DOWN => page,
                     PAGE_UP => -page,
-                    HOME => -from,
+                    HOME => self.min_scroll_y() as f64 - from,
                     _ => self.max_scroll_y() as f64 - from,
                 };
                 self.scroll_by(delta, false);

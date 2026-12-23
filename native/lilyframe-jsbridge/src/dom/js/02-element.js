@@ -497,11 +497,12 @@
     // How far it scrolls is the layout's: what the page changed is laid out first.
     forceLayout();
     const was = scrollState.get(id) || (() => { const l = layoutOf(id); return { left: l ? l.scrollX : 0, top: l ? l.scrollY : 0 }; })();
-    const s = { left: left === undefined ? was.left : Math.max(0, finite(left)), top: top === undefined ? was.top : Math.max(0, finite(top)) };
-    // The host scrolls the box and answers where it is (clamped to how far it scrolls).
+    const s = { left: left === undefined ? was.left : finite(left), top: top === undefined ? was.top : finite(top) };
+    // The host scrolls the box and answers where it is (clamped to how far it scrolls: below zero where its content goes
+    // on to the left or up, `direction: rtl`); without an answer, no such box is known.
     const h = N.hostId(id);
     const r = numberIsNaN(h) ? undefined : hostJson('scroll', JSON.stringify([h, s.left, s.top]));
-    if (Array.isArray(r)) [s.left, s.top] = r;
+    [s.left, s.top] = Array.isArray(r) ? r : [Math.max(0, s.left), Math.max(0, s.top)];
     boxScrolledTo(id, s.left, s.top, was, true);
   }
   // A box is at (left, top): its state, and a scroll event on it at the next frame when it moved (then scrollend: at

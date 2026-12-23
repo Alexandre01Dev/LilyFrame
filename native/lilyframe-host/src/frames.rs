@@ -582,10 +582,12 @@ impl View {
             // A resize that adds or removes boxes in its page (what a restyle in place cannot do): compiled again for
             // the frame's size, its scroll kept (by its scripts' turn when it runs scripts: its DOM is theirs).
             Ok(()) if view.recompile_wanted && !scripted => {
-                let scroll = view.scroll_y();
+                let scroll = (view.scroll_x, view.scroll_y());
                 self.start_frame(n, f);
                 if let Some(v) = f.view.as_mut() {
-                    v.set_scroll_y(scroll);
+                    // (Within what it scrolls at its first frame.)
+                    v.scroll_x = scroll.0;
+                    v.set_scroll_y(scroll.1);
                 }
             }
             Ok(()) => {}
@@ -989,7 +991,7 @@ impl View {
 
     /// Whether a wheel turn of `notches` (positive: down) scrolls this page.
     pub(crate) fn can_scroll(&self, notches: f32) -> bool {
-        self.scrolls() && if notches > 0.0 { self.scroll_y < self.max_scroll_y() - 0.5 } else { notches < 0.0 && self.scroll_y > 0.5 }
+        self.scrolls() && if notches > 0.0 { self.scroll_y < self.max_scroll_y() - 0.5 } else { notches < 0.0 && self.scroll_y > self.min_scroll_y() + 0.5 }
     }
 
     /// The pointer left the view (it left the window, or the view showed an iframe's page): nothing in it is hovered

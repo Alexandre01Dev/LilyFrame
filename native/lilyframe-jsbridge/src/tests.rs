@@ -90,6 +90,8 @@ struct HostState {
     slider: Option<(u8, bool)>,
     /// `layout` answers given as they are, by host id, before the model's.
     raw_layout: std::collections::HashMap<&'static str, String>,
+    /// The window and the boxes go on to the left and up of where they start: they scroll from below zero to 0.
+    scrolls_back: bool,
     /// The host has no `layouts` answer.
     no_layouts: bool,
     /// This page shown in an iframe (`frame`, as the hosts answer it): its viewport's origin, its visible part, the top
@@ -476,7 +478,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "scroll" => {
             let v: Vec<&str> = arg.trim_matches(['[', ']']).split(',').collect();
             let max = if v[0] == "null" { 1000.0 } else { state.laid_out.get(v[0]).and_then(|l| l.scrolls).unwrap_or(50.0) };
-            let (x, y) = (v[1].parse::<f64>().unwrap().clamp(0.0, max), v[2].parse::<f64>().unwrap().clamp(0.0, max));
+            let (least, most) = if state.scrolls_back { (-max, 0.0) } else { (0.0, max) };
+            let (x, y) = (v[1].parse::<f64>().unwrap().clamp(least, most), v[2].parse::<f64>().unwrap().clamp(least, most));
             state.scrolled.insert(v[0].to_string(), (x, y));
             Some(format!("[{x},{y}]"))
         }
@@ -3183,6 +3186,25 @@ fn a_target_far_from_the_viewport_is_looked_at_again_when_it_comes_near() {
 /// The scrolls a script asked of the host (`scroll` operations), in order.
 fn scrolls_asked(w: &World) -> Vec<String> {
     w.host.asked.iter().filter(|(op, _)| op == "scroll").map(|(_, arg)| arg.clone()).collect()
+}
+
+/// Where the page or a box goes on to the left (`direction: rtl`), its scripts scroll it below zero, as in a browser: they
+/// were kept at 0. The host says how far; a page that goes the other way still answers 0.
+#[test]
+fn scripts_scroll_to_the_left_of_where_a_page_starts() {
+    let mut w = World::new();
+    w.host.raw_layout.insert("8".into(), "[0,0,110,70,9,0,0,0,0,2,2,2,2,3,3,3,3,91,51,206,206,0,0,-1,0,0]".into());
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("var box = document.getElementById('go'); scrollTo(-50, 0); box.scrollLeft = -20");
+    assert_eq!(w.eval("scrollX + ' ' + box.scrollLeft"), "0 0");
+    w.host.scrolls_back = true;
+    w.eval("scrollTo(-300, 0); box.scrollLeft = -20");
+    assert_eq!(w.eval("scrollX + ' ' + pageXOffset + ' ' + box.scrollLeft"), "-300 -300 -20");
+    w.eval("scrollBy(-9999, 0); box.scrollBy({ left: 9999 })");
+    assert_eq!(w.eval("scrollX + ' ' + box.scrollLeft"), "-1000 0");
+    // Its bar is on its left (flag 8): its client area starts past it.
+    assert_eq!(w.eval("box.clientLeft + ' ' + box.clientWidth"), "17 91");
 }
 
 /// scrollIntoView in a box drawn at half its size, as Edge 158 does it: the distance on the screen turned into the box's
