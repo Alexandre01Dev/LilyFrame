@@ -20,6 +20,7 @@
 
 use super::*;
 use crate::flex::{Clear, Float};
+use crate::inline::Steps;
 
 /// Pieces of the context closer than this are the same place.
 const EPSILON: f64 = 1e-9;
@@ -185,6 +186,17 @@ impl crate::inline::Shape for RecordingShape<'_> {
         }
         answer
     }
+
+    fn steps(&self, top: f64, height: f64) -> Option<Steps> {
+        let answer = crate::inline::Shape::steps(&self.inner, top, height);
+        let mut rooms = self.rooms.borrow_mut();
+        if rooms.try_reserve(1).is_err() {
+            self.failed.set(true);
+        } else {
+            rooms.push(answer.map_or([f64::NAN; 3], |steps| [steps.beside, steps.under, steps.end]));
+        }
+        answer
+    }
 }
 
 /// The floats either clears.
@@ -227,6 +239,13 @@ impl crate::inline::Shape for ReplayShape<'_> {
             _ => top,
         }
     }
+
+    fn steps(&self, _top: f64, _height: f64) -> Option<Steps> {
+        let index = self.next.get();
+        self.next.set(index + 1);
+        let &[beside, under, end] = self.rooms.get(index).filter(|[beside, ..]| !beside.is_nan())?;
+        Some(Steps { beside, end, under })
+    }
 }
 
 /// The lines' room in a run beside a context's floats: the run's top and content box's left and width, in the
@@ -260,6 +279,61 @@ impl crate::inline::Shape for FloatShape<'_> {
             (to - from).max(0.0),
             next.filter(|_| !pinned).map(|next| next - self.top),
         )
+    }
+
+    fn steps(&self, top: f64, height: f64) -> Option<Steps> {
+        let (at, left, right) = (self.top + top, self.left, self.left + self.width);
+        // (Those that end above are looked at once: a page may have thousands.)
+        let near = |float: &&Exclusion| {
+            float.bottom >= float.top && float.bottom > at + EPSILON && if float.right_side { float.left < right } else { float.right > left }
+        };
+        let floats: Vec<Exclusion> = self.exclusions.iter().filter(near).copied().collect();
+        let near = || floats.iter();
+        if near().any(|float| float.shape != NO_SHAPE) {
+            return None;
+        }
+        let (from, to, next) = opening(&floats, None, at, height, left, right);
+        let beside = (to - from).max(0.0);
+        // Whether a float under a first line at `line` takes room of `from..to` above `end`: the room changes there.
+        let lower = |line: f64, end: f64| {
+            near().any(|float| {
+                float.top > line + EPSILON
+                    && float.top >= line + height - EPSILON
+                    && float.top < end - EPSILON
+                    && if float.right_side { float.left < to - EPSILON } else { float.right > from + EPSILON }
+            })
+        };
+        if next.is_none() {
+            return (!lower(at, f64::INFINITY)).then_some(Steps { beside, end: 0.0, under: beside });
+        }
+        let mut line = at;
+        // (Floats as wide one under the other are one; more than a few are not looked at.)
+        for _ in 0..16 {
+            // The room changes where the floats that reach the furthest on a side have ended: those between them and that
+            // side leave the lines nothing more.
+            let ends = |right_side: bool| {
+                near()
+                    .filter(|float| {
+                        float.right_side == right_side
+                            && float.bottom > line + EPSILON
+                            && float.top < line + height.max(EPSILON)
+                            && if right_side { float.left <= to + EPSILON } else { float.right >= from - EPSILON }
+                    })
+                    .fold(f64::NEG_INFINITY, |end, float| end.max(float.bottom))
+            };
+            let (lefts, rights) = (ends(false), ends(true));
+            let end = if lefts > line && rights > line { lefts.min(rights) } else { lefts.max(rights) };
+            if !end.is_finite() || lower(line, end) {
+                return None;
+            }
+            let (start, stop, next) = opening(&floats, None, end, height, left, right);
+            if (start - from).abs() > EPSILON || (stop - to).abs() > EPSILON {
+                let after = near().any(|float| float.top >= end + height - EPSILON && float.top > end + EPSILON);
+                return (next.is_none() && !after).then(|| Steps { beside, end: end - at, under: (stop - start).max(0.0) });
+            }
+            line = end;
+        }
+        None
     }
 
     fn clearance(&self, top: f64, clear: Clear, from: bool) -> f64 {

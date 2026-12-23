@@ -553,6 +553,11 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
         self.rtl
     }
 
+    fn floating(&self, node: u32) -> bool {
+        let style = self.source.style(node);
+        style.display != Display::None && !style.position.out_of_flow() && style.float != crate::flex::Float::None
+    }
+
     fn hollow(&self, node: u32) -> bool {
         match self.slot.get(node as usize).filter(|&&index| index != NONE).and_then(|&index| self.entries.get(index as usize)) {
             Some(entry) => entry.hollow,

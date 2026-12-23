@@ -283,6 +283,10 @@ pub(crate) trait Source {
     fn spaced(&self, _node: u32) -> bool {
         false
     }
+    /// Whether an item that is on no line is a float.
+    fn floating(&self, _node: u32) -> bool {
+        false
+    }
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
@@ -3194,6 +3198,21 @@ pub(crate) trait Shape {
     fn clearance(&self, top: f64, _clear: Clear, _from: bool) -> f64 {
         top
     }
+    /// The room from `top` down, for lines `height` tall that are chosen together (`Breaker::limits`): `None` where it
+    /// changes more than once, or a float starts under the first of them.
+    fn steps(&self, _top: f64, _height: f64) -> Option<Steps> {
+        None
+    }
+}
+
+/// The room of lines beside floats that end together, then under them ([`Shape::steps`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Steps {
+    /// The width beside the floats, and how far down it goes (0: no float is there).
+    pub beside: f64,
+    pub end: f64,
+    /// The width under them.
+    pub under: f64,
 }
 
 /// A run's line breaker over `width`, or the room `shape` leaves of it.
@@ -3277,7 +3296,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
         let mut top = 0.0;
         let (mut forced_start, mut indent) = (true, self.indent);
-        let mut next = self.line_at(&self.start(), true, &mut top, indent, 0.0);
+        let mut next = self.line_at(&self.start(), true, &mut top, indent, f64::INFINITY);
         let mut least: Option<f64> = None;
         while let Some((mut line, _, room)) = next {
             if line.end.first {
@@ -3292,7 +3311,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             }
             top += line.ascent + line.descent;
             (forced_start, indent) = (line.forced, 0.0);
-            next = self.line_at(&line.end, line.forced, &mut top, 0.0, 0.0);
+            next = self.line_at(&line.end, line.forced, &mut top, 0.0, f64::INFINITY);
         }
         least.unwrap_or(1.0)
     }
@@ -4336,19 +4355,20 @@ impl<'s, S: Source> Breaker<'s, S> {
     }
 
     /// The line from `from` at `top`, or lower when its first piece does not fit beside the floats there: the line, its
-    /// left offset and width; `top` is where it goes. `indent` (the first line's `text-indent`) moves its start in.
+    /// left offset and width; `top` is where it goes. `indent` (the first line's `text-indent`) moves its start in; it is
+    /// broken no wider than `limit` (`Self::limits`).
     fn line_at(
         &self,
         from: &Cursor<'s, S>,
         forced_start: bool,
         top: &mut f64,
         indent: f64,
-        narrower: f64,
+        limit: f64,
     ) -> Option<(Line<'s, S>, f64, f64)> {
         let Some(shape) = self.shape else {
             let width = self.width - indent;
             return self
-                .walk(from, None, forced_start, (width - narrower).max(0.0), indent)
+                .walk(from, None, forced_start, width.min(limit).max(0.0), indent)
                 .map(|line| (line, indent, width));
         };
         let least = self.strut_at(from).filter(|_| !self.source.hollow(self.run.container)).map_or(0.0, |strut| strut.height);
@@ -4361,7 +4381,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             let (line, width, left, below) = loop {
                 let (left, width, below) = shape.room(*top, band);
                 let (left, width) = (left + indent, width - indent);
-                let line = self.walk(from, None, forced_start, width, indent)?;
+                let line = self.walk(from, None, forced_start, width.min(limit), indent)?;
                 // A block in an inline box is laid out as a block child of the container: over the floats, as wide
                 // as the container (Chromium 158 lays it out as one, `inline/inline_layout_algorithm.cc`,
                 // `PlaceBlockInInline`; WPT CSS2 `block-in-inline-margins-004`: after a float, at the float's top).
@@ -4389,7 +4409,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     let (own_left, own_width, own_below) = shape.room(*top, height.max(least));
                     let (own_left, own_width) = (own_left + indent, own_width - indent);
                     if own_width > width + FIT_EPSILON {
-                        let own = self.walk(from, None, forced_start, own_width, indent)?;
+                        let own = self.walk(from, None, forced_start, own_width.min(limit), indent)?;
                         if own.block.is_none() && own.ascent + own.descent <= height.max(least) + FIT_EPSILON {
                             break (own, own_width, own_left, own_below);
                         }
@@ -4543,16 +4563,20 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
     }
 
-    /// How much narrower than its width `text-wrap-style` breaks each of the run's lines from `from` (`indent` in) to a
-    /// forced break, `first` for the run's first ones (CSS Text 4 §6.2.1); empty where they fill the width as usual:
-    /// beside floats, in an unbounded width, and as Chromium 158 decides (800 random paragraphs, all but two broken at
+    /// How wide `text-wrap-style` breaks each of the run's lines from `from` (at `top`, `indent` in, `started` after a
+    /// forced break) to a forced break, `first` for the run's first ones (CSS Text 4 §6.2.1); empty where they fill the
+    /// width as usual: in an unbounded width, and as Chromium 158 decides (800 random paragraphs, all but two broken at
     /// the same words):
     /// - balance: the breaks whose lines, the last one too, leave the least room (its squares' sum), for 2 to 6 lines,
     ///   and only those before the first forced break (getbootstrap.com's lead paragraph);
     /// - pretty: only when the last line is one unbreakable piece shorter than a third of the width; then, over the last
     ///   four lines, the breaks that give it company and whose other lines leave the least room.
+    /// Beside floats each line has the room of its own place, as many lines being beside them as the container's line
+    /// height tells; only where the room changes once, and every line is as high (`Self::level`; Chromium 152, 82
+    /// written cases and 3,000 random paragraphs). A float among the texts leaves the lines as they are. `None` where
+    /// `pretty` waits for the next line: the room changes more than once from this one.
     #[inline(never)]
-    fn narrowings(&self, from: &Cursor<'s, S>, first: bool, indent: f64) -> Vec<f64> {
+    fn limits(&self, from: &Cursor<'s, S>, first: bool, started: bool, mut top: f64, indent: f64) -> Option<Vec<f64>> {
         const BALANCED: usize = 6;
         const PRETTY: usize = 4;
         const TIE: f64 = 1e-6;
@@ -4560,62 +4584,125 @@ impl<'s, S: Source> Breaker<'s, S> {
         // (Nor where the first line's texts are not the others'.)
         if self.wrap_style == text::WrapStyle::Auto
             || from.first
-            || self.shape.is_some()
             || !self.width.is_finite()
             || self.width <= 0.0
             || balance && !first
         {
-            return Vec::new();
+            return Some(Vec::new());
         }
-        let line_at = |from: &Cursor<'s, S>, started: bool, indent: f64, narrower: f64| {
-            self.line_at(from, started, &mut 0.0, indent, narrower).map(|(line, _, room)| (line, room))
+        // The room of each line: `beside` lines have the floats', those after them the one under.
+        let (mut rooms, mut beside, mut lowered) = ([self.width; 2], 0, false);
+        if let Some(shape) = self.shape {
+            // (From where the first line goes: lower than `top` when its first word does not fit there.)
+            let place = top;
+            if self.line_at(from, started, &mut top, indent, f64::INFINITY).is_none() {
+                return Some(Vec::new());
+            }
+            let height = self.strut_at(from).map_or(0.0, |strut| strut.height);
+            let Some(steps) = shape.steps(top, height.max(0.0)) else { return balance.then(Vec::new) };
+            rooms = [steps.beside, steps.under];
+            lowered = top > place && steps.end <= 0.0;
+            if lowered && !balance {
+                return Some(Vec::new());
+            }
+            if steps.end > 0.0 {
+                if height <= 0.0 || !self.level() {
+                    return Some(Vec::new());
+                }
+                beside = ((steps.end - FIT_EPSILON) / height).ceil().clamp(0.0, 4096.0) as usize;
+            }
+        }
+        if self.floats_among_texts() {
+            return Some(Vec::new());
+        }
+        let room_of = |line: usize| if line < beside { rooms[0] } else { rooms[1] };
+        // What a line that fills its room is broken in: beside the floats, the room it was chosen in, were it lower down
+        // than counted (a taller line before it).
+        let filled = |line: usize, indent: f64| if line < beside { rooms[0] - indent } else { f64::INFINITY };
+        let as_they_are = |count: usize| (0..beside.min(count)).map(|line| filled(line, if line == 0 { indent } else { 0.0 })).collect::<Vec<_>>();
+        // The line `line` lines after the first, broken `narrower` than its room.
+        let line_at = |from: &Cursor<'s, S>, line: usize, started: bool, indent: f64, narrower: f64| {
+            let room = room_of(line) - indent;
+            self.walk(from, None, started, (room - narrower).max(0.0), indent).map(|line| (line, room))
         };
         // The lines as they fill the width: the last ones kept, all of them counted.
         let mut lines: Vec<(Line<'s, S>, f64)> = Vec::new();
         let mut count = 0;
-        let mut next = line_at(from, true, indent, 0.0);
+        let mut next = line_at(from, 0, started, indent, 0.0);
         while let Some((line, room)) = next {
             count += 1;
             // (A block in an inline box, or a word cut where it overflows: left as they are.)
-            if balance && count > BALANCED || line.block.is_some() || line.end.cut.is_some() {
-                return Vec::new();
+            if line.block.is_some() || line.end.cut.is_some() {
+                return Some(Vec::new());
+            }
+            if balance && count > BALANCED {
+                return Some(as_they_are(beside));
+            }
+            // (Nor one that does not fit beside the floats: it goes lower.)
+            if count <= beside && line.width - line.hanging > room + FIT_EPSILON {
+                return Some(Vec::new());
             }
             if lines.len() == PRETTY && !balance {
                 lines.remove(0);
             }
-            next = if line.forced { None } else { line_at(&line.end, false, 0.0, 0.0) };
+            next = if line.forced { None } else { line_at(&line.end, count, false, 0.0, 0.0) };
             lines.push((line, room));
         }
         // The next line shorter than one `width` wide in `room`.
         let shorter = |width: f64, room: f64| room - width + 2.0 * text::UNIT;
         // Whether a line has no break in it: no shorter one starts where it does.
-        let single = |line: &Line<'s, S>, room: f64| {
-            line_at(&line.start, false, 0.0, shorter(line.width, room)).is_none_or(|(less, _)| less.end.given >= line.end.given)
+        let single = |line: &Line<'s, S>, at: usize, room: f64| {
+            line_at(&line.start, at, false, 0.0, shorter(line.width, room)).is_none_or(|(less, _)| less.end.given >= line.end.given)
         };
-        let Some((last, room)) = lines.last().filter(|_| count > 1) else { return Vec::new() };
-        if !balance && (last.width >= room / 3.0 || !single(last, *room)) {
-            return Vec::new();
+        // A first word under the floats: the narrowest lines as many as these, each as full as it can be (Chromium 152:
+        // 15 of 15 random paragraphs, where the least room left is that of 10).
+        if lowered {
+            let (mut narrow, mut wide) = (0.0, rooms[0]);
+            while count > 1 && wide - narrow > text::UNIT {
+                let width = (narrow + wide) / 2.0;
+                let mut next = self.walk(from, None, started, (width - indent).max(0.0), indent);
+                let mut lines = 0;
+                while let Some(line) = next.filter(|line| line.width - line.hanging <= width + FIT_EPSILON && line.end.cut.is_none()) {
+                    lines += 1;
+                    if line.forced || lines > count {
+                        break;
+                    }
+                    next = self.walk(&line.end, None, false, width, 0.0);
+                }
+                *(if lines == count { &mut wide } else { &mut narrow }) = width;
+            }
+            let mut limits = vec![wide; if count > 1 { count } else { 0 }];
+            limits.iter_mut().take(1).for_each(|first| *first -= indent);
+            return Some(limits);
+        }
+        let Some((last, room)) = lines.last().filter(|_| count > 1) else { return Some(Vec::new()) };
+        if !balance && (last.width >= room / 3.0 || !single(last, count - 1, *room)) {
+            return Some(as_they_are(count));
         }
         let end = last.end.given;
-        // Every place a line may start, by how far in the run it is: the least cost of the lines before it, the line
-        // that led there. The lines go forward, so the nearest one left has its cost for good.
+        // Every place a line may start, by how far in the run it is: the least cost of the lines before it, the line that
+        // led there, and which one it is from the first beside the floats. The lines go forward, so the nearest one left
+        // has its cost for good. (Beside floats another way there, dearer but of other lines, might cost less in the end:
+        // Chromium does not look for it.)
         struct Start<C> {
             cursor: C,
             at: usize,
+            line: usize,
             cost: f64,
             before: usize,
-            narrower: f64,
+            limit: f64,
             done: bool,
         }
-        let mut starts = vec![Start { cursor: lines[0].0.start.clone(), at: lines[0].0.start.given, cost: 0.0, before: usize::MAX, narrower: 0.0, done: false }];
+        let opened = count - lines.len();
+        let mut starts = vec![Start { cursor: lines[0].0.start.clone(), at: lines[0].0.start.given, line: opened.min(beside), cost: 0.0, before: usize::MAX, limit: f64::INFINITY, done: false }];
         // No dearer than the lines as they are.
-        let mut bound = if balance { lines.iter().map(|(line, room)| (room - line.width).max(0.0).powi(2)).sum::<f64>() + TIE } else { f64::INFINITY };
+        let mut bound = if balance && beside == 0 { lines.iter().map(|(line, room)| (room - line.width).max(0.0).powi(2)).sum::<f64>() + TIE } else { f64::INFINITY };
         while let Some(index) = (0..starts.len()).filter(|&i| !starts[i].done && starts[i].at != end).min_by_key(|&i| starts[i].at) {
             starts[index].done = true;
-            let (cursor, cost) = (starts[index].cursor.clone(), starts[index].cost);
-            let opening = index == 0 && count == lines.len();
+            let (cursor, cost, number) = (starts[index].cursor.clone(), starts[index].cost, starts[index].line);
+            let opening = index == 0 && opened == 0;
             let mut narrower = 0.0;
-            while let Some((line, room)) = line_at(&cursor, opening, if opening { indent } else { 0.0 }, narrower) {
+            while let Some((line, room)) = line_at(&cursor, number, opening && started, if opening { indent } else { 0.0 }, narrower) {
                 let left = (room - line.width).max(0.0);
                 let whole = line.end.given == end;
                 if line.end.cut.is_some()
@@ -4624,19 +4711,27 @@ impl<'s, S: Source> Breaker<'s, S> {
                 {
                     break;
                 }
+                // (Beside floats a last line of one piece costs more: without it, 9 of 2,971 random paragraphs differ from
+                // Chromium 152, with it 3, whose two choices leave the same room. A larger cost gives the same.)
+                let alone = || if balance && whole && beside > 0 && single(&line, number, room) { 0.5 * self.em.size * self.width } else { 0.0 };
                 let total = if balance || !whole {
-                    cost + left * left
-                } else if single(&line, room) {
+                    cost + left * left + alone()
+                } else if single(&line, number, room) {
                     f64::INFINITY
                 } else {
                     cost
                 };
                 if total <= bound {
+                    let limit = if narrower > 0.0 { room - narrower } else { filled(number, if opening { indent } else { 0.0 }) };
+                    let after = if whole { 0 } else { (number + 1).min(beside) };
                     match starts.iter().position(|start| start.at == line.end.given) {
                         // (Of two as good, the one whose lines before are longer.)
                         Some(known) if starts[known].cost < total - TIE => {}
-                        Some(known) => (starts[known].cost, starts[known].before, starts[known].narrower) = (total, index, narrower),
-                        None => starts.push(Start { at: line.end.given, cost: total, before: index, narrower, done: false, cursor: line.end.clone() }),
+                        Some(known) => {
+                            let start = &mut starts[known];
+                            (start.cost, start.before, start.limit, start.line) = (total, index, limit, after);
+                        }
+                        None => starts.push(Start { at: line.end.given, line: after, cost: total, before: index, limit, done: false, cursor: line.end.clone() }),
                     }
                     if whole {
                         bound = total + TIE;
@@ -4651,15 +4746,67 @@ impl<'s, S: Source> Breaker<'s, S> {
                 narrower = next;
             }
         }
-        let Some(mut at) = starts.iter().position(|start| start.at == end && start.cost.is_finite()) else { return Vec::new() };
-        let mut narrowings = Vec::new();
+        let Some(mut at) = starts.iter().position(|start| start.at == end && start.cost.is_finite()) else { return Some(Vec::new()) };
+        let mut limits = Vec::new();
         while at != 0 {
-            narrowings.push(starts[at].narrower);
+            limits.push(starts[at].limit);
             at = starts[at].before;
         }
-        narrowings.resize(narrowings.len() + count - lines.len(), 0.0);
-        narrowings.reverse();
-        narrowings
+        limits.extend((0..opened).rev().map(|line| filled(line, if line == 0 { indent } else { 0.0 })));
+        limits.reverse();
+        Some(limits)
+    }
+
+    /// Whether a float of the run comes after some of its content.
+    fn floats_among_texts(&self) -> bool {
+        // (`met`: some content is before.)
+        fn among<S: Source>(source: &S, mut node: Option<u32>, end: Option<u32>, depth: usize, met: &mut bool) -> bool {
+            while let Some(current) = node.filter(|&node| Some(node) != end) {
+                match source.item(current) {
+                    Item::Skip | Item::Place => {
+                        if *met && source.floating(current) {
+                            return true;
+                        }
+                    }
+                    Item::Inline { .. } => {
+                        if depth < 256 && among(source, source.first_child(current), None, depth + 1, met) {
+                            return true;
+                        }
+                    }
+                    Item::Text { text, style, .. } => *met |= style.white_space.keeps_spaces() || !text.trim_matches([' ', '\t', '\n', '\r', '\x0c']).is_empty(),
+                    _ => *met = true,
+                }
+                node = source.next_sibling(current);
+            }
+            false
+        }
+        among(self.source, Some(self.run.first), self.run.end, 0, &mut false)
+    }
+
+    /// Whether every line of the run is as high as its container's own: only texts and inline boxes on the baseline, in
+    /// fonts that reach no further over and under it than the container's (their line heights are not looked at, as
+    /// Chromium 152 does not).
+    fn level(&self) -> bool {
+        fn holds<S: Source>(source: &S, em: Em, mut node: Option<u32>, end: Option<u32>, depth: usize) -> bool {
+            while let Some(current) = node.filter(|&node| Some(node) != end) {
+                let fits = match source.item(current) {
+                    Item::Inline { em: own, .. } => {
+                        own.is_none_or(|own| own.ascent <= em.ascent + FIT_EPSILON && own.descent <= em.descent + FIT_EPSILON)
+                            && source.vertical_align(current) == VerticalAlign::Baseline
+                            && depth < 256
+                            && holds(source, em, source.first_child(current), None, depth + 1)
+                    }
+                    Item::Atomic { .. } | Item::Block { .. } => false,
+                    _ => true,
+                };
+                if !fits {
+                    return false;
+                }
+                node = source.next_sibling(current);
+            }
+            true
+        }
+        holds(self.source, self.em, Some(self.run.first), self.run.end, 0)
     }
 
     /// How far a line's annotations reach out of it, before it and after it in the order of the blocks: below zero,
@@ -4789,13 +4936,15 @@ impl<'s, S: Source> Breaker<'s, S> {
 
     fn lay_out_into(&self, sink: &mut dyn Sink, limit: usize) -> Lines {
         let start = self.start();
-        let mut narrowings = self.narrowings(&start, true, self.indent).into_iter();
-        let mut narrower = narrowings.next().unwrap_or(0.0);
+        let chosen = self.limits(&start, true, true, 0.0, self.indent);
+        let mut later = chosen.is_none();
+        let mut limits = chosen.unwrap_or_default().into_iter();
+        let mut limit_width = limits.next().unwrap_or(f64::INFINITY);
         let mut lines = Lines::default();
         let mut forced_start = true;
         let mut top = 0.0;
         // The first line starts `indent` in (`text-indent`); the others at the start.
-        let mut next = self.line_at(&start, true, &mut top, self.indent, narrower);
+        let mut next = self.line_at(&start, true, &mut top, self.indent, limit_width);
         let mut indent = self.indent;
         // The bottom margin of the block on the line before, which the next block's top margin collapses with.
         let mut block_bottom: Option<f64> = None;
@@ -4813,7 +4962,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             if line.end.first {
                 line.end = self.after_first_line(self.first_line_holds(&line));
             }
-            let mut broken_in = (line_width - narrower).max(0.0);
+            let mut broken_in = line_width.min(limit_width).max(0.0);
             let mut fitted = None;
             if fits {
                 let fit = match together {
@@ -4861,11 +5010,13 @@ impl<'s, S: Source> Breaker<'s, S> {
             {
                 next_top = shape.clearance(next_top, line.clear, false);
             }
-            if line.forced {
-                narrowings = self.narrowings(&line.end, false, 0.0).into_iter();
+            if line.forced || later {
+                let chosen = self.limits(&line.end, false, line.forced, next_top, 0.0);
+                later = chosen.is_none();
+                limits = chosen.unwrap_or_default().into_iter();
             }
-            narrower = narrowings.next().unwrap_or(0.0);
-            next = self.line_at(&line.end, line.forced, &mut next_top, 0.0, narrower);
+            limit_width = limits.next().unwrap_or(f64::INFINITY);
+            next = self.line_at(&line.end, line.forced, &mut next_top, 0.0, limit_width);
             let room = line_width - line.width;
             let last = next.is_none() || line.forced;
             if forced_start {

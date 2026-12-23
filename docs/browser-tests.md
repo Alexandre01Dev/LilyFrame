@@ -105,6 +105,21 @@ compared box by box (`native/lilyframe-wpt`'s `page` command against Chromium 15
   holds it; a form has a margin under it; a text field's width includes its borders; `width: 20` is 20 pixels, but not
   `gap: 20`, `border-radius: 20` nor `border: 1 solid`; `color: 0f0` is a color, but not in `background`. A picture that
   did not load and was given one side is a square.
+- **Lines chosen together beside floats** (`text-wrap: balance` and `pretty`): the lines are chosen with the room of their
+  own place, as many being beside the floats as the block's own line height tells, when that room changes once (floats of
+  one width one under the other are one float; one that starts within the first line counts from its top). `balance`
+  keeps, for each word, the way there whose lines leave the least room (the sum of the squares), not the best of all
+  ways; a last line of one word costs more; more than six lines are left as they are. `pretty` waits, line by line, until
+  the room changes no more than once. Where the first word does not fit beside the float, `balance` takes the narrowest
+  width that gives as many lines. A picture in the text, a `vertical-align`, a larger font in the line, a
+  `shape-outside` or a float among the words leaves the lines full. Measured on 23 December 2026 with Chromium
+  152.0.7977.30: 82 written cases, 50 of them broken otherwise before and none now; random paragraphs of 5 to 26 words,
+  2,500 beside one float and 2,500 beside two, each laid out in the three styles: Chromium chose the lines of 2,773 of the
+  10,000 balanced or pretty ones, all otherwise than here before (looked at on the first 250 of each), 10 now. Not alike:
+  a float in the middle of a word, which goes down with it in Chromium.
+- **The font of a block's lines**: a block whose text is all in inline boxes has the text's face, made ones too (a weight
+  between two hundreds, a slant, a `font-size-adjust`). Without it each line of GitLab's quote, at weight 660, was 1 px
+  too high.
 - **Tables**: a row under `visibility: collapse` takes no spacing in its group, but every group keeps the one before it; a
   table whose borders collapse has no padding; a misplaced caption or column is wrapped in a table of its own.
 - **Absolute boxes** without insets shrink to the room from their static position to the edge they grow to, and to twice

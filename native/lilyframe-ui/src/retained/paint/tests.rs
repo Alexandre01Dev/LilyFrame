@@ -24579,8 +24579,13 @@ mod absolute_clips;
 /// A band of the page painted: what cannot show in it, or in the clips it is in, left out.
 mod bands;
 
-/// Text in a vertical writing mode.
+/// Lines chosen together (`text-wrap-style`) beside floats.
+mod chosen_beside_floats;
+
+/// Lines whose text grows or shrinks to their room.
 mod text_fit;
+
+/// Text in a vertical writing mode.
 mod vertical_text;
 
 /// A column flex item in a perpendicular writing mode: its main size is its inline size, its base size and its
