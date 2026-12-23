@@ -7,8 +7,12 @@ use lilyframe_compiler::site::{compile_site, desktop_options, face_file, text_wi
 /// Kassina's (natif-repro 1-texte-tardif). The Studio's, as Google Fonts serves it by default, has wght alone.
 const INTER_LATIN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/inter-opsz-latin.woff2");
 
+/// One page at a time: the first test sets the process's cache folder and removes it, with the faces the other made there.
+static ONE_CACHE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn the_optical_size_follows_the_text_s_size() {
+    let _alone = ONE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let folder = std::env::temp_dir().join(format!("lilyframe-optical-size-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
@@ -50,6 +54,7 @@ fn the_optical_size_follows_the_text_s_size() {
 /// css-fonts `font-variation-settings-descriptor-02`, `font-feature-settings-descriptor-02`).
 #[test]
 fn a_rule_s_settings_are_under_the_text_s() {
+    let _alone = ONE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let folder = std::env::temp_dir().join(format!("lilyframe-rule-settings-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::copy(INTER_LATIN, folder.join("var.woff2")).unwrap();

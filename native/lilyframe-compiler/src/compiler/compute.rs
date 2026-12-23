@@ -1403,15 +1403,19 @@ impl Compilation {
         if !self.rules_set.get() {
             return None;
         }
-        let family = self.family_of(c);
-        let (_, weight, italic) = self.matched_face(&family, c.font_weight, c.font_style != "normal");
-        self.face_settings(&family, weight, italic)
+        self.settings_at(self.found_face(c).1)
     }
 
-    /// The settings of the @font-face rule `matched_face` found a face by.
-    fn face_settings(&self, family: &str, weight: i32, italic: bool) -> Option<&crate::cascade::FaceSettings> {
-        let mut rules = self.cascade.font_faces.iter().rev().filter(|r| r.family == family && r.italic == italic && !r.sources.is_empty());
-        rules.find(|r| (r.weight.0..=r.weight.1).contains(&weight))?.settings.as_deref()
+    /// The settings of the @font-face rule at a place `face_settings` gave.
+    fn settings_at(&self, rule: Option<usize>) -> Option<&crate::cascade::FaceSettings> {
+        self.cascade.font_faces.get(rule?)?.settings.as_deref()
+    }
+
+    /// The place of the @font-face rule `matched_face` found a face by, when it has settings of its own.
+    fn face_settings(&self, family: &str, weight: i32, italic: bool) -> Option<usize> {
+        let mut rules = self.cascade.font_faces.iter().enumerate().rev().filter(|(_, r)| r.family == family && r.italic == italic && !r.sources.is_empty());
+        let (place, rule) = rules.find(|(_, r)| (r.weight.0..=r.weight.1).contains(&weight))?;
+        rule.settings.is_some().then_some(place)
     }
 
     /// Whether the @font-face rule of a text's face keeps its letters apart, and the text says nothing of it.
@@ -1425,8 +1429,8 @@ impl Compilation {
 
     /// The face of a text before `font-size-adjust`.
     fn own_face_of(&self, c: &Computed) -> String {
-        let face = self.weighted_face_of(c);
-        let rule = self.rule_settings(c);
+        let (face, rule) = self.found_face(c);
+        let rule = self.settings_at(rule);
         let auto = c.text_other.get("font-optical-sizing").map(String::as_str) != Some("none");
         let settings = c.text_other.get("font-variation-settings").map(String::as_str).unwrap_or("");
         let under = rule.map_or("", |r| r.variations.as_str());
@@ -1464,6 +1468,13 @@ impl Compilation {
 
     /// The face of the text's family and weight.
     pub(super) fn weighted_face_of(&self, c: &Computed) -> String {
+        self.found_face(c).0
+    }
+
+    /// The face of the text's family and weight, and the @font-face rule with settings of its own it came of
+    /// (`face_settings`): both found once, as the rule asked again for each text matched every face of the family anew
+    /// (MDN, whose variable font has settings: 200 of the 460 million instructions its page is opened in).
+    fn found_face(&self, c: &Computed) -> super::FoundFace {
         let italic = c.font_style != "normal";
         // What the face lacks a browser makes, unless the page says not to (`font-synthesis`).
         let made = |what: &str| c.text_other.get(what).is_none_or(|v| v != "none");
@@ -1482,10 +1493,11 @@ impl Compilation {
                 return found.3.clone();
             }
         }
-        let (face, late, _) = crate::site::with_lateness(|| {
+        let (found, late, _) = crate::site::with_lateness(|| {
             let family = self.family_of(c);
             let (mut face, mut weight, slanted) = self.matched_face(&family, c.font_weight, italic);
-            if self.face_settings(&family, weight, slanted).is_some() {
+            let rule = self.face_settings(&family, weight, slanted);
+            if rule.is_some() {
                 self.rules_set.set(true);
             }
             // (A variable font declared for a range of weights has them all, not only the hundreds matched above: the weight
@@ -1502,21 +1514,22 @@ impl Compilation {
                 WEIGHT_NAMES.iter().any(|&(suffix, _)| !suffix.is_empty() && faces.contains(&format!("{family} {suffix}")))
             });
             let platform = if alone { crate::var_instance::platform_weight(&face, c.font_weight) } else { None };
-            platform.unwrap_or_else(|| {
+            let face = platform.unwrap_or_else(|| {
                 let (bold, lean) = (style.1 && c.font_weight >= 600 && weight < 600, style.2 && italic && !slanted);
                 crate::var_instance::synthetic_face(&family, &face, bold, lean).unwrap_or(face)
-            })
+            });
+            (face, rule)
         });
         // (While a font is to come, each element that asks for it is noted: `site::font_there`.)
         if late {
-            return face;
+            return found;
         }
         let mut memo = self.face_memo.borrow_mut();
         if memo.0 != known {
             *memo = (known, HashMap::new());
         }
-        memo.1.entry(c.font_family.to_string()).or_default().push((c.lang.as_deref().map(str::to_string), c.font_weight, style, face.clone()));
-        face
+        memo.1.entry(c.font_family.to_string()).or_default().push((c.lang.as_deref().map(str::to_string), c.font_weight, style, found.clone()));
+        found
     }
 
     /// The range of weights an @font-face rule of `family` declares that holds the weight asked, else the one matched. A rule
