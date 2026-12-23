@@ -1030,3 +1030,55 @@ fn a_length_may_be_infinite_or_no_number() {
         ],
     );
 }
+
+/// A <details>: its first summary first, one of its own when it has none, and what else it holds in a block of its own, one
+/// item of a flex or a grid container and under what the summary's line has. Closed, that block is empty but there: the
+/// margin under the summary is over it.
+#[test]
+fn what_a_details_holds_is_in_a_block_under_its_summary() {
+    check(
+        "details",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:300px;border-top:1px solid}p{margin:0}.g{display:grid;gap:10px}.f{display:flex;gap:10px}.c{flex-direction:column}.m{margin:0 0 10px}.z::after{content:'z'}.q::before{content:'b'}",
+        &[
+            ("<section><details id=a>text</details><p id=b>x</p></section>", &[[0.0, 1.0, 300.0, 20.0], [0.0, 21.0, 300.0, 20.0]]),
+            ("<section><details id=a open>text</details><p id=b>x</p></section>", &[[0.0, 1.0, 300.0, 40.0], [0.0, 41.0, 300.0, 20.0]]),
+            ("<section><details id=a open></details><p id=b>x</p></section>", &[[0.0, 1.0, 300.0, 20.0], [0.0, 21.0, 300.0, 20.0]]),
+            ("<section><details id=a open><p id=b style='margin:16px 0'>text</p></details></section>", &[[0.0, 1.0, 300.0, 56.0], [0.0, 37.0, 300.0, 20.0]]),
+            ("<section><details id=a open style='font-size:30px;line-height:1'><b id=b>text</b></details></section>", &[[0.0, 1.0, 300.0, 60.0], [0.0, 29.0, 53.359, 33.0]]),
+            ("<section><details id=a open style='padding:10px;text-indent:20px;text-align:center'><b id=b>text</b></details></section>", &[[0.0, 1.0, 300.0, 60.0], [145.766, 32.0, 28.453, 17.0]]),
+            ("<section style='width:40px'><details id=a open><b id=b>text</b></details></section>", &[[0.0, 1.0, 40.0, 60.0], [0.0, 42.0, 28.453, 17.0]]),
+            ("<section><details id=a style='float:left'></details><b id=b>a</b></section>", &[[0.0, 1.0, 65.844, 20.0], [65.844, 2.0, 8.906, 17.0]]),
+            ("<section><details id=a open><div id=b><summary id=c>ab</summary></div></details></section>", &[[0.0, 1.0, 300.0, 40.0], [0.0, 21.0, 300.0, 20.0], [0.0, 21.0, 300.0, 20.0]]),
+            ("<section><details id=a open style='direction:rtl;text-indent:30px'><b id=b>text</b></details></section>", &[[0.0, 1.0, 300.0, 40.0], [241.547, 22.0, 28.453, 17.0]]),
+            ("<section><details id=a class=q open><b id=b>text</b></details></section>", &[[0.0, 1.0, 300.0, 60.0], [0.0, 42.0, 28.453, 17.0]]),
+            ("<section><details id=a open style='display:contents'>y <b id=b>z</b></details><p id=c>a</p></section>", &[[12.453, 22.0, 8.0, 17.0], [0.0, 41.0, 300.0, 20.0]]),
+            ("<section><details id=a open style='writing-mode:vertical-rl'><p id=b>text</p></details><p id=c>x</p></section>", &[[0.0, 1.0, 40.0, 65.844], [0.0, 1.0, 20.0, 65.844], [0.0, 66.844, 300.0, 20.0]]),
+            ("<section><details id=a open><p id=b>x</p><summary id=c>ab</summary><p id=d>y</p><summary id=e>cd</summary></details></section>", &[[0.0, 1.0, 300.0, 80.0], [0.0, 21.0, 300.0, 20.0], [0.0, 1.0, 300.0, 20.0], [0.0, 41.0, 300.0, 20.0], [0.0, 61.0, 300.0, 20.0]]),
+            ("<section><details id=a open><i id=b style='float:left'>x</i><summary id=c>ab</summary><p id=d>y</p></details></section>", &[[0.0, 1.0, 300.0, 40.0], [0.0, 21.0, 8.0, 20.0], [0.0, 1.0, 300.0, 20.0], [0.0, 21.0, 300.0, 20.0]]),
+            ("<section><details id=a><summary id=b class=m>ab</summary>text</details><p id=c>x</p></section>", &[[0.0, 1.0, 300.0, 30.0], [0.0, 1.0, 300.0, 20.0], [0.0, 31.0, 300.0, 20.0]]),
+            ("<section><details id=a><summary id=b class=m>ab</summary>text</details><p id=c style='margin:30px 0'>x</p></section>", &[[0.0, 1.0, 300.0, 30.0], [0.0, 1.0, 300.0, 20.0], [0.0, 61.0, 300.0, 20.0]]),
+            ("<section><details id=a style='margin:20px 0'><summary id=b class=m>ab</summary>text</details><p id=c>x</p></section>", &[[0.0, 21.0, 300.0, 30.0], [0.0, 21.0, 300.0, 20.0], [0.0, 71.0, 300.0, 20.0]]),
+            ("<section><details id=a><summary id=b class=m>ab</summary></details><p id=c>x</p></section>", &[[0.0, 1.0, 300.0, 30.0], [0.0, 1.0, 300.0, 20.0], [0.0, 31.0, 300.0, 20.0]]),
+            ("<section><details id=a open><summary id=b class=m>ab</summary></details><p id=c style='margin:30px 0'>x</p></section>", &[[0.0, 1.0, 300.0, 20.0], [0.0, 1.0, 300.0, 20.0], [0.0, 51.0, 300.0, 20.0]]),
+            ("<section><details id=a open><summary id=b class=m>ab</summary><p id=c style='margin:15px 0'>y</p></details><p id=d>x</p></section>", &[[0.0, 1.0, 300.0, 55.0], [0.0, 1.0, 300.0, 20.0], [0.0, 36.0, 300.0, 20.0], [0.0, 71.0, 300.0, 20.0]]),
+            ("<section><details id=a style='display:inline'><summary id=b class=m>ab</summary>text</details><p id=c>x</p></section>", &[[0.0, 1.0, 300.0, 30.0], [0.0, 1.0, 300.0, 20.0], [0.0, 31.0, 300.0, 20.0]]),
+            ("<section><details id=a><summary id=b style='margin:-5px 0'>ab</summary>text</details><p id=c>x</p></section>", &[[0.0, -4.0, 300.0, 15.0], [0.0, -4.0, 300.0, 20.0], [0.0, 11.0, 300.0, 20.0]]),
+            ("<section><details id=a><summary id=b style='margin:10px 0'>ab</summary></details><details id=c><summary id=d style='margin:10px 0'>ab</summary></details><p id=e>x</p></section>", &[[0.0, 11.0, 300.0, 30.0], [0.0, 11.0, 300.0, 20.0], [0.0, 51.0, 300.0, 30.0], [0.0, 51.0, 300.0, 20.0], [0.0, 81.0, 300.0, 20.0]]),
+            ("<section><details id=a class=z><summary id=b class=m>ab</summary>text</details><p id=c>x</p></section>", &[[0.0, 1.0, 300.0, 50.0], [0.0, 1.0, 300.0, 20.0], [0.0, 51.0, 300.0, 20.0]]),
+            ("<section><details id=a class=z open><summary id=b class=m>ab</summary>text</details><p id=c>x</p></section>", &[[0.0, 1.0, 300.0, 70.0], [0.0, 1.0, 300.0, 20.0], [0.0, 71.0, 300.0, 20.0]]),
+            ("<section><details id=a open><summary id=b style='display:inline-block'>ab</summary> y <b id=c>z</b></details></section>", &[[0.0, 1.0, 300.0, 40.0], [0.0, 1.0, 17.797, 20.0], [12.453, 22.0, 8.0, 17.0]]),
+            ("<section><details id=a open><summary id=b style='display:inline'>ab</summary> y <b id=c>z</b></details></section>", &[[0.0, 1.0, 300.0, 40.0], [0.0, 2.0, 17.797, 17.0], [12.453, 22.0, 8.0, 17.0]]),
+            ("<section><details id=a open><summary id=b style='float:left'>ab</summary> y <b id=c>z</b></details></section>", &[[0.0, 1.0, 300.0, 20.0], [0.0, 1.0, 34.734, 20.0], [47.188, 2.0, 8.0, 17.0]]),
+            ("<section><details id=a open style='display:inline'><summary id=b>ab</summary> y <b id=c>z</b></details> <b id=d>k</b></section>", &[[0.0, 1.0, 300.0, 40.0], [0.0, 1.0, 300.0, 20.0], [12.453, 22.0, 8.0, 17.0], [0.0, 42.0, 8.906, 17.0]]),
+            ("<section><details id=a class=g><summary id=b>ab</summary>text</details></section>", &[[0.0, 1.0, 300.0, 30.0], [0.0, 1.0, 300.0, 20.0]]),
+            ("<section><details id=a class='f c'><summary id=b>ab</summary>text</details></section>", &[[0.0, 1.0, 300.0, 30.0], [0.0, 1.0, 300.0, 20.0]]),
+            ("<section><details id=a class=g open><summary id=b>ab</summary></details></section>", &[[0.0, 1.0, 300.0, 30.0], [0.0, 1.0, 300.0, 20.0]]),
+            ("<section><details id=a class='f c' open><summary id=b>ab</summary><p id=c>text</p><p id=d>text</p></details></section>", &[[0.0, 1.0, 300.0, 70.0], [0.0, 1.0, 300.0, 20.0], [0.0, 31.0, 300.0, 20.0], [0.0, 51.0, 300.0, 20.0]]),
+            ("<section><details id=a class='f c' open><summary id=b>ab</summary>one <b id=c>two</b> three<p id=d style='margin:5px'>text</p><p id=e>text</p></details></section>", &[[0.0, 1.0, 300.0, 100.0], [0.0, 1.0, 300.0, 20.0], [31.141, 32.0, 27.547, 17.0], [5.0, 56.0, 290.0, 20.0], [0.0, 81.0, 300.0, 20.0]]),
+            ("<section><details id=a class=g open style='grid-template-columns:100px 1fr'><summary id=b>ab</summary>one <b id=c>two</b> three<p id=d style='margin:5px'>text</p><p id=e>text</p></details></section>", &[[0.0, 1.0, 300.0, 70.0], [0.0, 1.0, 100.0, 70.0], [141.141, 2.0, 27.547, 17.0], [115.0, 26.0, 180.0, 20.0], [110.0, 51.0, 190.0, 20.0]]),
+            ("<section><details id=a class=f open><summary id=b style='flex:1'>ab</summary><p id=c style='flex:1'>x</p><p id=d>y</p></details></section>", &[[0.0, 1.0, 300.0, 40.0], [0.0, 1.0, 282.0, 40.0], [292.0, 1.0, 8.0, 20.0], [292.0, 21.0, 8.0, 20.0]]),
+            ("<section><details id=a class=f open><b id=b>text</b></details></section>", &[[0.0, 1.0, 300.0, 20.0], [75.844, 2.0, 28.453, 17.0]]),
+            ("<section><details id=a open style='display:inline-flex'><summary id=b>ab</summary><p id=c>text</p></details><p id=d>x</p></section>", &[[0.0, 1.0, 60.531, 20.0], [0.0, 1.0, 34.734, 20.0], [34.734, 1.0, 25.797, 20.0], [0.0, 21.0, 300.0, 20.0]]),
+        ],
+    );
+}

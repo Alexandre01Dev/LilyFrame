@@ -761,10 +761,11 @@ impl Compilation {
         // Text beside elements: runs in the element's lines, or flex items in a flex container.
         let d = self.tree[node].style.display;
         let laid_out = if d == UiDisplay::Contents { parent.style.display } else { d };
+        // (What a <details> holds is in a block of its own: `details_content`.)
         let flows = matches!(
             laid_out,
             UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::TableCell | UiDisplay::TableCaption | UiDisplay::Contents
-        );
+        ) || tag == "details" && is_container(laid_out);
         // Text in a table, a row or a row group flows in the lines of the anonymous cell around it (CSS 2.1 §17.2.1): its
         // spaces kept at its ends, and white space beside it with it ("Cell 1 <script/> Cell 2" is "Cell 1 Cell 2", as in
         // Edge).
@@ -919,7 +920,9 @@ impl Compilation {
         if let Some(Some(alt)) = &fallback {
             self.alt_text_boxes(alt, &c, &mut children);
         }
-        if has_text && !has_elements && !(inside && self.options.sparse_hidden) {
+        // (A closed <details> shows none of its own: `start_children`.)
+        let shows_text = has_text && !has_elements && !(tag == "details" && !self.dom[element].has_attr("open"));
+        if shows_text && !(inside && self.options.sparse_hidden) {
             // In a table, a row or a row group, the texts of white space alone before the first other one make no box
             // (table_white_space).
             let first = if in_table {
@@ -1282,6 +1285,9 @@ impl Compilation {
             let inline = self.in_inline_box(element, node);
             drop_blank_between_blocks(&self.tree, &mut children, inline);
         }
+        if !inside && tag == "details" {
+            self.details_content(element, node, &c, &mut children);
+        }
         // An editing host with nothing in it is as high as a line of its text, where the caret goes (Blink's
         // `LayoutBlockFlow::HasLineIfEmpty`; Chromium 152, WPT css-ui `caret-shape-block-empty-001`).
         if matches!(self.tree[node].style.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::InlineBlock | UiDisplay::TableCell | UiDisplay::TableCaption)
@@ -1342,6 +1348,73 @@ impl Compilation {
         }
         self.generated_marker(late_node, element, "after", &late_style, own);
         self.unsupported.extend(own.iter().cloned());
+    }
+
+    /// HTML rendering, the details element: its first summary child, one of its own when it has none, then what else it holds
+    /// in a block of its own. That block is made where it changes something: in a flex or a grid container it is one item,
+    /// past a summary that is on a line it is under it, and closed it is empty but there, the margin under the summary over
+    /// it (Chromium 152, probed: `summary { margin-bottom: 10px }` makes a closed <details> 10 px higher).
+    #[inline(never)]
+    fn details_content(&mut self, element: ElementId, node: NodeId, c: &Computed, children: &mut Vec<NodeId>) {
+        let display = self.tree[node].style.display;
+        let open = self.dom[element].has_attr("open");
+        let named = |c: &Self, n: Option<&NodeId>, name: &str| n.is_some_and(|&n| c.tree[n].tag.is_none() && c.tree[n].name.as_deref() == Some(name));
+        let start = usize::from(named(self, children.first(), "::before"));
+        let mut end = children.len() - usize::from(named(self, children.last(), "::after"));
+        match children.iter().position(|&n| self.tree[self.built_node(n)].tag.as_deref() == Some("summary")) {
+            Some(at) => children[start..=at].rotate_right(1),
+            // (A line that says "Details" after its symbol, whatever `list-style` says.)
+            None => {
+                let summary = self.block_in(node, c, UiDisplay::Block, "#default-summary");
+                let c = Computed { selectable: false, ..c.clone() };
+                let marker = self.disclosure_marker(open, &c, true, c.direction == "rtl");
+                self.turn_marker(marker, &c, true);
+                let text = self.text_leaf("Details", &c);
+                self.tree.add(summary, &[marker, text]);
+                children.insert(start, summary);
+                end += 1;
+            }
+        }
+        // (Its `::after` is under that block too.)
+        let on_line = |n: Option<&NodeId>| n.is_some_and(|&n| super::pseudo::on_line(&self.tree[n]) && super::pseudo::in_line_flow(&self.tree[n]));
+        // (The first line of that block is indented.)
+        let indented = !matches!(self.tree[node].style.text_indent, UiLength::Auto | UiLength::Zero) && on_line(children.get(start + 1));
+        let on_line = on_line(children.get(start)) || on_line(children.get(end));
+        let holds = is_container(display) || display == UiDisplay::Inline || on_line || indented;
+        if !holds && open || !(holds || matches!(display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::InlineBlock)) {
+            return;
+        }
+        let content = self.block_in(node, c, if open { UiDisplay::Block } else { UiDisplay::FlowRoot }, "#details-content");
+        if holds {
+            let held: Vec<NodeId> = children.splice(start + 1..end, [content]).collect();
+            self.tree.add(content, &held);
+        } else {
+            children.insert(end, content);
+        }
+    }
+
+    /// An anonymous block of lines, or a flow root of them, for the element `node` of these values.
+    fn block_in(&mut self, node: NodeId, c: &Computed, display: UiDisplay, name: &str) -> NodeId {
+        let s = &self.tree[node].style;
+        let mut block = Node::new(UiStyle {
+            display,
+            writing_mode: s.writing_mode,
+            text_direction: s.text_direction,
+            text_align: text_align_of(c),
+            text_indent: s.text_indent,
+            white_space: s.white_space,
+            text_flags: super::finish::anonymous_text_flags(s),
+            ..anonymous_style()
+        });
+        block.name = Some(shared_name(name));
+        self.own_line(&mut block, c);
+        self.tree.add_node(block)
+    }
+
+    /// Whether an element is in the block of what a <details> holds: a child of it, not its summary.
+    pub(super) fn in_details_content(&self, element: ElementId) -> bool {
+        let details = self.dom[element].parent.filter(|&parent| self.dom[parent].tag == "details");
+        details.is_some_and(|details| self.dom.elements(details).find(|&child| self.dom[child].tag == "summary") != Some(element))
     }
 
     /// HTML rendering, the fieldset and legend elements. The legend reserves
@@ -4008,6 +4081,11 @@ fn text_shadow_of(c: &Computed) -> Option<crate::filter::NodeFilter> {
         })
         .collect();
     (!ops.is_empty()).then(|| crate::filter::NodeFilter::new(ops))
+}
+
+/// Whether what a box of this display holds are items.
+fn is_container(display: UiDisplay) -> bool {
+    matches!(display, UiDisplay::Flex | UiDisplay::InlineFlex | UiDisplay::Grid | UiDisplay::InlineGrid)
 }
 
 /// An anonymous box's style: the initial one, not positioned, so what is absolute in it refers to the box it is made for

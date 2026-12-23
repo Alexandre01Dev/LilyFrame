@@ -902,7 +902,7 @@ impl Compilation {
     /// A marker's box, made for upright lines, on the turned ones of a vertical writing mode: its sizes across, its
     /// margins on the sides its line's start, end, over and under are. `upright`: a picture, which does not turn: the
     /// room it takes on the line is its height.
-    fn turn_marker(&mut self, node: NodeId, p: &Computed, upright: bool) {
+    pub(super) fn turn_marker(&mut self, node: NodeId, p: &Computed, upright: bool) {
         let mode = super::finish::writing_mode_of(&p.writing_mode);
         if mode == UiWritingMode::HorizontalTb {
             return;
@@ -1046,7 +1046,7 @@ impl Compilation {
 
     /// A `disclosure-open` or `disclosure-closed` marker (a summary's) as Chromium draws it (`disclosure_picture`): on the
     /// baseline, 0.4em before the text inside, 8 px before the content edge outside.
-    fn disclosure_marker(&mut self, open: bool, p: &Computed, inside: bool, rtl: bool) -> NodeId {
+    pub(super) fn disclosure_marker(&mut self, open: bool, p: &Computed, inside: bool, rtl: bool) -> NodeId {
         let side = disclosure_side(p);
         let gap = if inside { whole_64ths(p.font_size * 0.4) } else { 8.0 };
         self.image_marker(&disclosure_picture(open, p), (side, side), gap, inside, rtl, p.group_opacity())

@@ -19,6 +19,7 @@ p:hover { color: red }
 .a + .b { margin-left: 10px }
 .a ~ .c { border: 2px solid green }
 .hide { display: none }
+.line { display: inline-block }
 [data-on] > i { font-weight: bold }
 .pre::before { content: '> ' }
 li:first-child { color: green }
@@ -108,6 +109,33 @@ fn fieldset_keeps_the_rendered_legend_when_its_content_or_style_changes() {
         dom.add(group, field);
         parents(&[group])
     });
+}
+
+#[test]
+fn what_a_details_holds_stays_under_its_summary() {
+    for summary in ["", "<summary id=s>Title</summary>", "text<p>before</p><summary id=s>Title</summary>"] {
+        for (class, open) in [("", ""), ("", " open"), ("row", ""), ("row", " open"), ("pre", " open")] {
+            let markup = format!("<details id=d class='{class}'{open}>{summary}<p id=p class=x>one</p> two <i>three</i></details><p>after</p>");
+            same(&markup, |dom| attributes(&[set(dom, "d", "open", if open.is_empty() { Some("") } else { None })]));
+            same(&markup, |dom| attributes(&[set(dom, "d", "class", Some(if class == "row" { "x" } else { "row" }))]));
+            same(&markup, |dom| attributes(&[set(dom, "p", "class", Some("hide"))]));
+            same(&markup, |dom| {
+                let d = id(dom, "d");
+                let added = element(dom, "summary", &[("id", "t")], Some("Added"));
+                dom.add(d, added);
+                parents(&[d])
+            });
+            if !summary.is_empty() {
+                same(&markup, |dom| attributes(&[set(dom, "s", "class", Some("hide"))]));
+                same(&markup, |dom| attributes(&[set(dom, "s", "class", Some("line"))]));
+                same(&markup, |dom| {
+                    let (d, s) = (id(dom, "d"), id(dom, "s"));
+                    dom.detach(s);
+                    parents(&[d])
+                });
+            }
+        }
+    }
 }
 
 #[test]

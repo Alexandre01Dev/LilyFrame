@@ -2098,6 +2098,10 @@ impl Compilation {
         }
         let mut c = Computed::inherit(parent);
         c.lang = lang;
+        // (Of what a <details> holds, only its summary is an item: `Compilation::details_content`.)
+        if c.parent_display.as_deref().is_some_and(|display| matches!(display, "flex" | "inline-flex" | "grid" | "inline-grid")) && self.in_details_content(element) {
+            c.parent_display = Some("block".into());
+        }
         // (What only this element's declarations say is not drawn or not compiled, kept apart: a computation that says
         // anything is not cached, nor one that reads the viewport or warns.)
         let (outer_sink, outer_not_drawn) = (sink, not_drawn);
