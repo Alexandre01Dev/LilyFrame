@@ -166,9 +166,9 @@ fn calc_out_of_a_floats_domain_is_refused_without_a_panic() {
         assert!(w.unit != UiLengthUnit::Calc || ((w.value as f32).is_finite() && w.calc_percent().is_finite()), "{value}: {w:?}");
         assert_eq!(w, UiLength::Auto, "{value}");
     }
-    // The largest a float holds is sent as it is.
+    // One a float holds is the longest a box can be.
     let p = page("#a { width: calc(3e38px + 1%) }", "<div id=a>a</div>");
-    assert_eq!(node(&p, "a").style.width, calc(3e38, 1.0));
+    assert_eq!(node(&p, "a").style.width, calc(33554428.0, 1.0));
 }
 
 #[test]

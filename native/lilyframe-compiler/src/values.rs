@@ -402,6 +402,11 @@ pub fn gap(value: &str) -> Option<UiLength> {
     box_length(value, false)
 }
 
+/// The longest length there is and the least, Blink's `kMaxValueForCssLength` and `kMinValueForCssLength`: any past them is
+/// that one. (The core refuses a page with a box past 1e9 px: one `left: -99999999999px` lost it all.)
+const LONGEST: f64 = (i32::MAX / 64 - 2) as f64;
+const LEAST: f64 = (i32::MIN / 64 + 2) as f64;
+
 pub fn length(value: &str, allow_auto: bool) -> Option<UiLength> {
     if value == "auto" {
         return allow_auto.then_some(UiLength::Auto);
@@ -411,7 +416,7 @@ pub fn length(value: &str, allow_auto: bool) -> Option<UiLength> {
             return Some(UiLength::Percent(percent));
         }
     }
-    px(value).map(UiLength::Points)
+    px(value).map(|px| UiLength::Points(px.clamp(LEAST, LONGEST)))
 }
 
 /// A length of a box's size, its limits, the flex basis, a gap, padding, a margin or an inset: a length, a percentage,
@@ -442,6 +447,8 @@ pub fn calc_length(value: &str) -> Option<UiLength> {
     if ![px, percent, v.least.map_or(0.0, bound), v.most.map_or(0.0, bound)].iter().all(|n| n.is_finite()) {
         return None;
     }
+    let px = px.clamp(LEAST as f32, LONGEST as f32);
+    let bound = |b: f64| bound(b).clamp(LEAST as f32, LONGEST as f32);
     // (A percentage of 0 is one still: the core knows it by a part that is not 0.)
     let percent = if percent == 0.0 && v.is_of_percentage() { NO_PERCENT } else { percent };
     match (v.least, v.most) {
@@ -1629,6 +1636,15 @@ mod tests {
         assert_eq!(text_of(" a  b \n  c ", "pre-line", true), " a b\nc ");
         assert_eq!(text_of("  ", "pre-line", true), " ");
         assert_eq!(text_of(" \n ", "pre-line", true), "\n");
+    }
+
+    #[test]
+    fn a_length_is_no_longer_than_blink_s() {
+        assert_eq!(length("-99999999999px", false), Some(UiLength::Points(-33554430.0)));
+        assert_eq!(length("12345674890px", false), Some(UiLength::Points(33554429.0)));
+        assert_eq!(length("33554429px", false), Some(UiLength::Points(33554429.0)));
+        assert_eq!(box_length("calc(100% - 9999999999px)", false), Some(UiLength::Calc(LEAST as f32, 100.0)));
+        assert_eq!(box_length("min(50%, 9999999999px)", false), Some(UiLength::Min(0.0, 50.0, LONGEST as f32)));
     }
 
     #[test]
