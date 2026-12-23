@@ -23,6 +23,10 @@ pub use style::{MATH_PARAMS, MathKind, MathStyle, math_flags};
 pub use style::{BaselineEdge, BaselineSource, InitialLetter, InlineBaseline, SizeBasis, SizeBound};
 pub use style::{ClipMarginEdge, ColumnWrap, Multicol, OverflowClipMargin, ScrollbarGutter, column_rule, multicol_flags};
 pub(crate) use style::LAYOUT_UNIT_MAX;
+pub use pass::anchor::{
+    AnchorRecordError, AnchorRule, Anchoring, FLIP_BLOCK, FLIP_INLINE, MAX_ANCHOR_FALLBACKS, MAX_ANCHOR_NAMES,
+    MAX_ANCHOR_RULES,
+};
 
 /// Deepest tree accepted: the root is level 0 and level 128 is the last, as in L5.
 pub const MAX_FLEX_DEPTH: usize = 128;
@@ -197,6 +201,8 @@ struct TreeNode {
     multicol: Option<Multicol>,
     /// Kept whole in columns (`FlexTree::set_unbreakable`).
     unbreakable: bool,
+    /// Its anchor record (`FlexTree::set_anchoring`).
+    anchoring: Option<Anchoring>,
 }
 
 /// The input tree: styles, children in document order, and which leaves have measured content.
@@ -206,6 +212,8 @@ pub struct FlexTree {
     /// Its measured texts may have emphasis marks (`LayoutSource::annotated`).
     #[cfg(test)]
     pub(crate) marked: bool,
+    /// Some node has an anchor record.
+    anchors: bool,
 }
 
 impl FlexTree {
@@ -224,7 +232,9 @@ impl FlexTree {
                 grid: None,
                 multicol: None,
                 unbreakable: false,
+                anchoring: None,
             }],
+            anchors: false,
         }
     }
 
@@ -270,6 +280,17 @@ impl FlexTree {
             .get_mut(node.index())
             .ok_or(FlexError::InvalidTree)?;
         node.multicol = Some(multicol);
+        Ok(())
+    }
+
+    /// Give a node its anchor record (CSS Anchor Positioning 1, `pass/anchor.rs`).
+    pub fn set_anchoring(&mut self, node: NodeId, anchoring: Anchoring) -> Result<(), FlexError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(FlexError::InvalidTree)?;
+        node.anchoring = Some(anchoring);
+        self.anchors = true;
         Ok(())
     }
 
@@ -365,6 +386,7 @@ impl FlexTree {
             grid: None,
             multicol: None,
             unbreakable: false,
+            anchoring: None,
         });
         if let Some(&last) = self.nodes[parent_index].children.last() {
             self.nodes[last].next_sibling = Some(id);
@@ -468,6 +490,14 @@ impl pass::LayoutSource for FlexTree {
 
     fn multicol(&self, node: u32) -> Option<&Multicol> {
         self.nodes[node as usize].multicol.as_ref()
+    }
+
+    fn has_anchors(&self) -> bool {
+        self.anchors
+    }
+
+    fn anchoring(&self, node: u32) -> Option<&Anchoring> {
+        self.nodes[node as usize].anchoring.as_ref()
     }
 
     fn writing_modes(&self) -> bool {

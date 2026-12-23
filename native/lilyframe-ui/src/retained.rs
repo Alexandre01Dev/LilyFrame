@@ -1335,6 +1335,42 @@ struct StagedTree<'a> {
     writing_modes: bool,
     /// `UiDocument::annotated`.
     annotated: bool,
+    /// The nodes' anchor records, by slot (`UiDocument::set_anchors`).
+    anchors: &'a [AnchorEntry],
+}
+
+/// A node's anchor record (CSS Anchor Positioning 1, `UiDocument::set_anchors`), kept between batches by its slot.
+#[derive(Clone, Copy, Debug)]
+struct AnchorEntry {
+    slot: u32,
+    generation: u32,
+    /// Its place among the changes given since the last batch (`UiDocument::merge_anchors`).
+    order: u32,
+    anchoring: flex::Anchoring,
+}
+
+/// Why an anchor record is refused (`UiDocument::set_anchors`): the node keeps the one it had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorError {
+    /// A field cut short, an unknown tag, a value out of range (`flex::Anchoring::from_record`).
+    Malformed,
+    /// More names, rules or fallbacks than the bounds.
+    TooMany,
+    /// The identifier is another document's.
+    WrongDocument,
+    /// The identifier names no live node.
+    StaleId,
+    AllocationFailed,
+}
+
+/// The anchor record of the live node in `slot` among `anchors`.
+fn anchoring_of<'a>(anchors: &'a [AnchorEntry], slots: &[Slot], slot: u32) -> Option<&'a flex::Anchoring> {
+    if anchors.is_empty() {
+        return None;
+    }
+    let entry = &anchors[anchors.binary_search_by_key(&slot, |entry| entry.slot).ok()?];
+    let live = slots.get(slot as usize).is_some_and(|own| own.node.is_some() && own.generation == entry.generation);
+    live.then_some(&entry.anchoring)
 }
 
 impl UiDocument {
@@ -1361,6 +1397,7 @@ impl UiDocument {
             ("labels", self.labels.heap_bytes()),
             ("grids", self.grids.heap_bytes()),
             ("depths", self.depths.heap_bytes()),
+            ("anchors", vec(&self.anchors) + vec(&self.anchor_dirty) + vec(&self.anchor_changes)),
             (
                 "marks",
                 vec(&self.marks) + vec(&self.touched) + vec(&self.restyled),
@@ -1591,6 +1628,14 @@ impl LayoutSource for StagedTree<'_> {
     fn annotated(&self) -> bool {
         self.annotated
     }
+
+    fn has_anchors(&self) -> bool {
+        !self.anchors.is_empty()
+    }
+
+    fn anchoring(&self, node: u32) -> Option<&flex::Anchoring> {
+        anchoring_of(self.anchors, self.slots, node)
+    }
 }
 
 /// Bounded retained document.
@@ -1749,6 +1794,14 @@ pub struct UiDocument {
     writing_modes: bool,
     /// A ruby column has been in the document (`annotated`).
     had_ruby: bool,
+    /// The nodes' anchor records by slot (`set_anchors`), and the slots whose record changed since the last batch: the
+    /// next forgets their layouts and their ancestors' (`stage_anchors`).
+    anchors: Vec<AnchorEntry>,
+    anchor_dirty: Vec<u32>,
+    /// The records given since the last batch, in the order given (an empty one takes a node's away): put among
+    /// `anchors` by the next (`merge_anchors`), all at once (one put in a sorted list at a time moves those after it:
+    /// ten thousand taken away from the first are fifty million moves).
+    anchor_changes: Vec<AnchorEntry>,
     /// The verifier's measurer for measured leaves: a pure function of the content key, as the
     /// test's own measurer must be.
     #[cfg(test)]
@@ -1818,6 +1871,9 @@ impl UiDocument {
             layout_owed: false,
             placement: Vec::new(),
             walk: Vec::new(),
+            anchors: Vec::new(),
+            anchor_dirty: Vec::new(),
+            anchor_changes: Vec::new(),
             snapshot_cache: OnceCell::new(),
             inserted_by_op: Vec::new(),
             inserted: Vec::new(),
@@ -2135,7 +2191,7 @@ impl UiDocument {
         if operations.len() > MAX_OPERATIONS {
             return Err(Failure::of(RetainedError::InvalidOperationCount));
         }
-        if operations.is_empty() && (self.held || !self.layout_owed) {
+        if operations.is_empty() && (self.held || !self.layout_owed) && self.anchor_dirty.is_empty() {
             self.pending = Some(Pending {
                 arena_changed: false,
                 laid_out: false,
@@ -2186,6 +2242,7 @@ impl UiDocument {
             .map_err(|_| Failure::of(RetainedError::AllocationFailed))?;
 
         self.begin_staging().map_err(Failure::of)?;
+        let anchored = self.stage_anchors().map_err(Failure::of)?;
         let mut work = 0usize;
         let mut depths = depths.iter().peekable();
         for (operation_index, operation) in operations.iter().enumerate() {
@@ -2207,6 +2264,8 @@ impl UiDocument {
 
         self.validate_touched()?;
         let (model_changed, structure_changed) = self.classify_touched();
+        // (A changed anchor record changes boxes as a style would.)
+        let model_changed = model_changed || anchored;
         self.forget_runs();
         let mut scene_changed = false;
         let mut next_document_revision = self.document_revision;
@@ -2772,6 +2831,126 @@ impl UiDocument {
         Ok(())
     }
 
+    /// Give a live node its anchor record (`flex::Anchoring::from_record`: the names it is an anchor by, and how anchors
+    /// place it), for the next batch's layout and those after it; an empty record takes its record away. The record is
+    /// read whole before anything is kept: one refused leaves the node's as it was, as does an identifier that names no
+    /// live node of the document. A removed node's record goes with it.
+    ///
+    /// The layout cache: the next batch forgets the cached layouts of the node and of all its ancestors
+    /// (`stage_anchors`), as a change of its style would. An anchored box is laid out by its containing block, from
+    /// the anchors laid out below that block (`flex::pass::anchor`); so any change to an anchor's box, or to a record,
+    /// forgets the containing block's layout, and one answered from the cache is one below which nothing an anchor
+    /// reads changed.
+    pub fn set_anchors(&mut self, node: NodeId, record: &[u8]) -> Result<(), AnchorError> {
+        let anchoring = flex::Anchoring::from_record(record).map_err(|error| match error {
+            flex::AnchorRecordError::Malformed => AnchorError::Malformed,
+            flex::AnchorRecordError::TooMany => AnchorError::TooMany,
+        })?;
+        self.discard_staged();
+        if node.epoch != self.epoch {
+            return Err(AnchorError::WrongDocument);
+        }
+        if committed_node(&self.slots, self.epoch, node).is_none() {
+            return Err(AnchorError::StaleId);
+        }
+        let entry = AnchorEntry { slot: node.slot, generation: node.generation, order: 0, anchoring };
+        let same = |had: &AnchorEntry| had.slot == node.slot && had.generation == node.generation && had.anchoring == anchoring;
+        // The record it has: its last change, or (none given since the batch) its committed one.
+        let unchanged = match self.anchor_changes.last() {
+            Some(last) => same(last),
+            None => match self.anchors.binary_search_by_key(&node.slot, |entry| entry.slot) {
+                Ok(at) => same(&self.anchors[at]),
+                Err(_) => anchoring == flex::Anchoring::default(),
+            },
+        };
+        if unchanged {
+            return Ok(());
+        }
+        // (Room first: nothing changes when there is none. Past as many changes as slots, they are put in place.)
+        let failed = |_| AnchorError::AllocationFailed;
+        if self.anchor_dirty.len() >= self.slots.len() {
+            self.anchor_dirty.sort_unstable();
+            self.anchor_dirty.dedup();
+        }
+        if self.anchor_changes.len() >= self.slots.len().max(64) {
+            self.merge_anchors().map_err(|_| AnchorError::AllocationFailed)?;
+        }
+        self.anchor_dirty.try_reserve(1).map_err(failed)?;
+        self.anchor_changes.try_reserve(1).map_err(failed)?;
+        self.anchor_changes.push(entry);
+        self.anchor_dirty.push(node.slot);
+        Ok(())
+    }
+
+    /// Puts the records given since the last batch (`anchor_changes`) among the others, sorted by slot: of a slot's,
+    /// the last given, an empty one taking the slot's away. One sort of the changes, one walk of both lists.
+    fn merge_anchors(&mut self) -> Result<(), RetainedError> {
+        if self.anchor_changes.is_empty() {
+            return Ok(());
+        }
+        let mut merged = Vec::new();
+        merged
+            .try_reserve(self.anchors.len() + self.anchor_changes.len())
+            .map_err(|_| RetainedError::AllocationFailed)?;
+        // (Their order kept among one slot's changes: the last of a run is the last given.)
+        let changes = &mut self.anchor_changes;
+        for (at, change) in changes.iter_mut().enumerate() {
+            change.order = at as u32;
+        }
+        changes.sort_unstable_by_key(|change| (change.slot, change.order));
+        let empty = flex::Anchoring::default();
+        let (mut old, mut new) = (0, 0);
+        loop {
+            let change = (new < changes.len()).then(|| {
+                let mut last = new;
+                while last + 1 < changes.len() && changes[last + 1].slot == changes[new].slot {
+                    last += 1;
+                }
+                last
+            });
+            match (self.anchors.get(old), change) {
+                (Some(had), Some(last)) if had.slot < changes[last].slot => {
+                    merged.push(*had);
+                    old += 1;
+                }
+                (had, Some(last)) => {
+                    old += had.is_some_and(|had| had.slot == changes[last].slot) as usize;
+                    if changes[last].anchoring != empty {
+                        merged.push(changes[last]);
+                    }
+                    new = last + 1;
+                }
+                (Some(had), None) => {
+                    merged.push(*had);
+                    old += 1;
+                }
+                (None, None) => break,
+            }
+        }
+        changes.clear();
+        self.anchors = merged;
+        Ok(())
+    }
+
+    /// The nodes whose anchor record changed since the last batch (`set_anchors`): their layouts and their ancestors'
+    /// forgotten, before the batch's operations (the tree as committed). Whether there were any.
+    fn stage_anchors(&mut self) -> Result<bool, RetainedError> {
+        self.merge_anchors()?;
+        for at in 0..self.anchor_dirty.len() {
+            let slot = self.anchor_dirty[at];
+            if self.slots.get(slot as usize).is_some_and(|own| own.node.is_some()) {
+                self.invalidate_ancestry(slot)?;
+            }
+        }
+        Ok(!self.anchor_dirty.is_empty())
+    }
+
+    /// A slot's anchor record, when it holds a live node and has one (`set_anchors`; the verifier's oracle).
+    #[cfg(test)]
+    pub(crate) fn anchoring(&self, slot: u32) -> Option<&flex::Anchoring> {
+        anchoring_of(&self.anchors, &self.slots, slot)
+    }
+
     /// Structure and style validation of the final staged tree, limited to touched nodes: an
     /// untouched node's links, style and neighbors are those already validated at its commit.
     fn validate_touched(&self) -> Result<(), Failure> {
@@ -2900,6 +3079,7 @@ impl UiDocument {
             owed: self.layout_owed,
             writing_modes: self.writing_modes,
             annotated: self.annotated(),
+            anchors: &self.anchors,
         };
         let mut measuring = Measuring {
             slots: &self.slots,
@@ -3427,6 +3607,14 @@ impl UiDocument {
                     self.grids.release_slot(index);
                     self.depths.release_slot(index);
                 }
+                // The removed nodes' anchor records go with them; the changed ones are laid out (`stage_anchors`).
+                if !self.anchors.is_empty() && self.free_low_water < self.staged_free.len() {
+                    let slots = &self.slots;
+                    self.anchors.retain(|entry| {
+                        slots.get(entry.slot as usize).is_some_and(|own| own.node.is_some() && own.generation == entry.generation)
+                    });
+                }
+                self.anchor_dirty.clear();
                 self.free.truncate(self.free_low_water);
                 self.free
                     .extend_from_slice(&self.staged_free[self.free_low_water..]);
@@ -4070,6 +4258,9 @@ impl UiDocument {
                 && let Some(tree) = tree.as_mut()
             {
                 tree.set_unbreakable(id).unwrap();
+            }
+            if let (Some(anchoring), Some(tree)) = (self.anchoring(slot), tree.as_mut()) {
+                tree.set_anchoring(id, *anchoring).unwrap();
             }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {
