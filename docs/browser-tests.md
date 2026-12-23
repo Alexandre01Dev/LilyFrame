@@ -21,6 +21,21 @@ the live browser (`fef0355d`, 2026-12-22). "Skipped" are tests of another system
 | Electron side | the browser's processes, sessions, cookies, network, permissions, in real windows | `node --test` in `native/unbound-electron` | 553 | 0 | 14 |
 | Browser, live | Unbound Browser itself (the new window, `b8a0ce2`), driven as a user would | `node --test tests/live` in unbound-web | 90 | 0 | 10 |
 
+The same suites on the engine of version 0.3.15 (`7d09b5a4`, 2026-12-23, evening), whole:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,031 | 0 | |
+| Compiler | 1,001 | 0 | |
+| Host | 1,216 | 0 | |
+| FrogLight | 232 | 0 | |
+| V8 bridge | 708 | 0 | |
+| QuickJS bridge | 695 | 0 | |
+| Electron side | 590 | 0 | 14 |
+| Browser, driven as a user would, with V8 and then with QuickJS | 42 and 42 | 0 | |
+
+(The browser's 42 are the checks of its new window alone; the 90 of the table above count the older ones too.)
+
 Of the Electron side, the 38 tests of the views and of the page hosts were run again on `ab65f564` (one host test of that
 lot failed at first, a page that did not follow the user's wish for less motion: mended, and run again). The pictures of
 other sites as scripts see them, the page's fetches, its cache and its early requests (30 tests) were run on `7d5c550b`:
@@ -159,6 +174,13 @@ compared box by box (`native/lilyframe-wpt`'s `page` command against Chromium 15
 - **A system font standing in** for letters a page's font lacks is tried on all the letters of that script still lacking
   before another is looked for. The letter it is chosen for is the first one that has a script: a kana after a rare
   bracket is drawn in the font it has alone, not in the bracket's.
+- **Lengths that are no number** (`1e39px`, a division by zero in a `calc()`): Chromium holds them to 33554432 px. Ours
+  holds a sum to 33554428 and refuses a declaration one of whose parts is written beyond what a number holds: its
+  property keeps its former value. Known, left as it is; the test tells both (`tests/abi41_43.rs`).
+- **Text set upright from top to bottom** (`writing-mode: vertical-rl`, ten Japanese letters at 16 px): not alike for fonts
+  that lack the letters. Chromium gives 160 px where the font asked for is Arial, `sans-serif` or Courier, and 155.656 for
+  `system-ui`; ours 163.203, the letters' width across. Times, `serif`, Hiragino Sans and Hiragino Mincho are alike. Not
+  mended yet.
 - **A clamped text** (`line-clamp`) counts the lines of the blocks in it, those in its inline boxes as well, and has its
   ellipsis when anything in the flow follows its last line, an empty block too, a float not.
 
@@ -566,6 +588,23 @@ What is left there: after an atomic inline that wraps, a `nowrap` box that start
 no width with us and none in Chromium; `<b> </b>` after a collapsed space has a rectangle of zeros there. The others were not
 looked at one by one.
 
+### Boxes on a Retina screen
+
+Chromium cuts lengths in 64ths of a pixel of the screen: on a Mac's screen, where a CSS pixel is two of them, in 128ths of a
+CSS pixel. Ours cut them in 64ths of a CSS pixel until `80227dc3`. One page of 123 boxes with widths, margins, paddings,
+gaps, borders and font sizes drawn at random with three decimals (blocks of text, flex and grid containers, tables, floats,
+absolute boxes), at scale 2, each box asked by a script (`getBoundingClientRect`) in the program itself and in Chromium
+152.0.7977.30, 2026-12-23:
+
+| | Boxes that differ by more than 0.001 px | by more than 0.1 px |
+|---|---|---|
+| Before (`ab7d54bc`) | 123 of 123 | 112 |
+| With it | 42 | 36 |
+
+Of the 42, 34 are tables and what comes under them: the space between cells keeps its fraction of a pixel here, as in newer
+browsers (see "Web Platform Tests"), and Chromium 152 drops it. The 8 others are pieces of text in a line, 0.17 px off at
+most: probably the font's size, which is cut finer in Chromium. Not looked at further. One page, one run.
+
 ### Tests that proved nothing
 
 On 23 December 2026, 37 tests of the host's `css2_boxes.rs`, 2 of `outside_markers.rs` and 1 of `blocks_in_inline_boxes.rs`
@@ -743,4 +782,10 @@ Not protected yet: a page's own Content-Security-Policy is not enforced, and pag
 - Real macOS full screen, and the sound itself (that it is heard).
 - Dead keys and accents in rich editors, on a real keyboard.
 - Any site behind a login.
-- Windows and Linux: every figure here is from macOS.
+- Windows: what was measured there says so. Its suites are run on its own branch before each merge, not on each commit. A
+  part of its drawing is by Direct3D 11 and has no counterpart here.
+- Linux: nothing.
+- macOS before 26: the program is built for 26 and newer. It was run on two Macs only, one with macOS 27.0 and one with 26.1.
+  On the second (MacBook Air M2), version 0.3.13 ended the user's session when YouTube was opened: the system's window
+  server stopped in its own Metal code. Metal 4 is used from macOS 27 on only since, Metal 3 below; that this mends it has
+  not been confirmed on such a Mac.
