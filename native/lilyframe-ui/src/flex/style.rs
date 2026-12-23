@@ -1032,6 +1032,8 @@ pub struct Style {
     pub align_self_unsafe: bool,
     pub justify_self_unsafe: bool,
     pub align_content_safe: bool,
+    /// `unsafe` is written before a block container's `align-content`: a content higher than it is goes over its start.
+    pub align_content_unsafe: bool,
     pub justify_content_safe: bool,
     /// `flex-line-count`: the fewest lines of a `flex-wrap: balance` container; 0 as 1. Decoded and kept (lot 48,
     /// wpt-flex-sizing).
@@ -1273,6 +1275,7 @@ impl Style {
         align_self_unsafe: false,
         justify_self_unsafe: false,
         align_content_safe: false,
+        align_content_unsafe: false,
         justify_content_safe: false,
         flex_line_count: 0,
         justify_items: JustifyAlign {

@@ -1132,3 +1132,29 @@ fn an_input_button_of_the_theme_has_its_fonts_lines() {
         ],
     );
 }
+
+/// A block's content is aligned in it from its start when it is higher, but where `align-content` says `unsafe`.
+#[test]
+fn an_unsafe_content_goes_over_its_blocks_start() {
+    check(
+        "unsafe-content",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:300px;border-top:1px solid;padding:60px 0}.t{height:10px}.f{float:right;height:20px;width:30px}.i{margin-top:10px}",
+        &[
+            ("<section><div id=a class=t style='align-content:unsafe center'><div id=b class=f></div><div id=c class=i></div><div id=d class=i><div id=e class=f></div><b id=f>x</b></div></div></section>", &[[0.0, 61.0, 300.0, 10.0], [270.0, 51.0, 30.0, 20.0], [0.0, 61.0, 300.0, 0.0], [0.0, 61.0, 300.0, 20.0], [240.0, 61.0, 30.0, 20.0], [0.0, 62.0, 8.906, 17.0]]),
+            ("<section><div id=a class=t style='align-content:unsafe end'><div id=b class=f></div><div id=c class=i></div><div id=d class=i><div id=e class=f></div><b id=f>x</b></div></div></section>", &[[0.0, 61.0, 300.0, 10.0], [270.0, 41.0, 30.0, 20.0], [0.0, 51.0, 300.0, 0.0], [0.0, 51.0, 300.0, 20.0], [240.0, 51.0, 30.0, 20.0], [0.0, 52.0, 8.906, 17.0]]),
+            ("<section><div id=a class=t style='align-content:center'><div id=b class=i>x</div></div></section>", &[[0.0, 61.0, 300.0, 10.0], [0.0, 71.0, 300.0, 20.0]]),
+            ("<section><div id=a class=t style='align-content:safe end'><div id=b class=i>x</div></div></section>", &[[0.0, 61.0, 300.0, 10.0], [0.0, 71.0, 300.0, 20.0]]),
+            ("<section><div id=a class=t style='align-content:unsafe start'><div id=b class=i>x</div></div></section>", &[[0.0, 61.0, 300.0, 10.0], [0.0, 71.0, 300.0, 20.0]]),
+            ("<section><div id=a class=t style='align-content:unsafe end'><p id=b style='margin:10px 0'>x</p></div></section>", &[[0.0, 61.0, 300.0, 10.0], [0.0, 41.0, 300.0, 20.0]]),
+            ("<section><div id=a class=t style='align-content:unsafe center'>a<br><b id=b>b</b></div></section>", &[[0.0, 61.0, 300.0, 10.0], [0.0, 67.0, 9.781, 17.0]]),
+            ("<section><div id=a class=t style='align-content:unsafe end;overflow:hidden'><b id=b>x</b><br>y</div></section>", &[[0.0, 61.0, 300.0, 10.0], [0.0, 32.0, 8.906, 17.0]]),
+            ("<section><div id=a class=t style='align-content:unsafe end;display:inline-block'><b id=b>x</b><br>y</div><i id=c>z</i></section>", &[[0.0, 71.0, 8.906, 10.0], [0.0, 42.0, 8.906, 17.0], [8.906, 62.0, 8.0, 17.0]]),
+            ("<section><div id=a class=t style='align-content:unsafe end;height:auto;max-height:10px;padding:5px;border:1px solid'><b id=b>x</b><br>y</div></section>", &[[0.0, 61.0, 300.0, 22.0], [6.0, 38.0, 8.906, 17.0]]),
+            ("<section><div id=a class=t style='align-content:unsafe end;writing-mode:vertical-rl;height:auto;width:10px'><b id=b>x</b><br>y</div></section>", &[[0.0, 61.0, 10.0, 8.906], [22.0, 61.0, 17.0, 8.906]]),
+            ("<section><div id=a class=t style='align-content:unsafe end'><i id=b style='position:absolute'>q</i><b id=c>y</b><br><i id=d style='position:absolute'>q</i></div></section>", &[[0.0, 61.0, 300.0, 10.0], [0.0, 51.0, 8.906, 20.0], [0.0, 52.0, 8.906, 17.0], [0.0, 71.0, 8.906, 20.0]]),
+            ("<section><div id=a class=t style='align-content:unsafe end;height:60px'><b id=b>y</b></div></section>", &[[0.0, 61.0, 300.0, 60.0], [0.0, 102.0, 8.906, 17.0]]),
+            ("<section><div id=a class=t style='align-content:unsafe end;display:flex;flex-wrap:wrap'><p id=b>y</p></div></section>", &[[0.0, 61.0, 300.0, 10.0], [0.0, 35.0, 8.0, 20.0]]),
+            ("<section><div id=a class=t style='align-content:unsafe end;display:grid'><p id=b style='margin:0'>y</p></div></section>", &[[0.0, 61.0, 300.0, 10.0], [0.0, 51.0, 300.0, 20.0]]),
+        ],
+    );
+}

@@ -516,6 +516,11 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         s.align_self.0 |= UiAlign::Unsafe.0;
     }
     s.align_content.0 |= safe(SAFE_CONTENT);
+    // Written on a block container, whose content is safe otherwise.
+    let lines = matches!(s.display, UiDisplay::Flex | UiDisplay::InlineFlex | UiDisplay::Grid | UiDisplay::InlineGrid);
+    if c.safe & crate::computed::UNSAFE_CONTENT != 0 && !lines {
+        s.align_content.0 |= UiAlign::Unsafe.0;
+    }
     s.justify_content.0 |= safe(SAFE_JUSTIFY);
     s.wrap.0 |= u32::from(c.flex_line_count) << lot48::FLEX_LINE_COUNT_SHIFT;
     let track = matches!(

@@ -2873,10 +2873,15 @@ fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
         assert!(decode(&RawStyle { align_items: malformed, ..base }).is_none(), "align_items {malformed:#x}");
         assert!(decode(&RawStyle { align_self: malformed, ..base }).is_none(), "align_self {malformed:#x}");
     }
-    for malformed in [9u32, 0x200, 0x109, 1 << 31] {
+    for malformed in [9u32, 0x400, 0x109, 0x209, 1 << 31] {
         assert!(decode(&RawStyle { align_content: malformed, ..base }).is_none(), "align_content {malformed:#x}");
         assert!(decode(&RawStyle { justify_content: malformed, ..base }).is_none(), "justify_content {malformed:#x}");
     }
+    // `LF_UI_ALIGN_UNSAFE` on `align_content`, not on `justify_content`.
+    let over = decode(&RawStyle { align_content: 0x202, ..base }).unwrap();
+    assert!(over.layout.align_content_unsafe && !over.layout.align_content_safe);
+    assert_eq!((over.layout.align_content, raw_style(&over).align_content), (AlignContent::Center, 0x202));
+    assert!(decode(&RawStyle { justify_content: 0x202, ..base }).is_none());
     // `wrap`: 3 is `balance`, 4 `wrap-reverse balance`.
     for (word, count) in [(3u32, 0u16), (4, 0), (4 | 2 << 16, 2), (3 | 1 << 16, 1), (3 | 7 << 16, 7), (0xffff << 16, 0xffff), (1 | 2 << 16, 2)] {
         let style = decode(&RawStyle { wrap: word, ..base }).unwrap();
