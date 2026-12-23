@@ -457,6 +457,16 @@ impl Style {
     pub fn text_direction_rtl(&self) -> bool {
         self.u32_at(636) == 1
     }
+    /// Its writing mode (`LF_UI_WRITING_MODE_*`, 0 where its lines are horizontal).
+    pub fn writing_mode(&self) -> u32 {
+        self.u32_at(core::mem::offset_of!(lilyframe_compiler::ui::UiStyle, writing_mode))
+    }
+    /// Where its lines run (CSS Writing Modes 4 §2.1): whether down or up the page, and whether they start at the end of
+    /// that axis (the right, or the bottom).
+    pub fn line_axis(&self) -> (bool, bool) {
+        let mode = lilyframe_compiler::ui::UiWritingMode(self.writing_mode());
+        (mode != lilyframe_compiler::ui::UiWritingMode::HorizontalTb, self.text_direction_rtl() != (mode == lilyframe_compiler::ui::UiWritingMode::SidewaysLr))
+    }
     /// `LF_UI_FLOAT_*`: `float_side`'s low byte (document ABI 48: its bits 8 to 31 are a `::first-letter`'s
     /// `initial-letter`).
     pub fn float(&self) -> u32 {

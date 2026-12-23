@@ -5399,9 +5399,14 @@ impl View {
             let node = &self.page.nodes[n];
             if node.control == Control::Select && !node.page_look {
                 let colour = node.children.first().map_or(0x000000FF, |&leaf| self.page.nodes[leaf].text_style.rgba);
-                let rtl = node.style.text_direction_rtl();
-                let inset = if rtl { left } else { right };
-                self.paint_chevron(host, list, rect, colour, scale, rtl, inset);
+                let (vertical, back) = node.style.line_axis();
+                let inset = match (vertical, back) {
+                    (false, false) => right,
+                    (false, true) => left,
+                    (true, false) => bottom,
+                    (true, true) => top,
+                };
+                self.paint_chevron(host, list, rect, colour, scale, n, inset);
                 let (focused, visible) = self.doc.focused();
                 if focused == Some(n) && visible && node.outline.is_none() {
                     let radius = c.radii[0].max(CONTROL_RADIUS);
@@ -7142,7 +7147,8 @@ impl View {
         false
     }
 
-    /// Range and progress use the CSS accent. Meters indicate regions independently of the accent.
+    /// Range and progress use the CSS accent. Meters indicate regions independently of the accent. Each goes along the
+    /// lines of its writing mode, from where they start.
     fn paint_gauge(&self, list: &mut DrawList, rect: Rect, n: usize) {
         let node = &self.page.nodes[n];
         let Some(gauge) = node.gauge.as_ref() else { return };
@@ -7156,11 +7162,22 @@ impl View {
             return;
         }
         let bar = matches!(node.control, Control::Meter | Control::Progress);
-        let height = if bar { content.h * 0.5 } else { 8.0 };
-        let track = Rect::new(content.x, content.y + (content.h - height) / 2.0, content.w, height);
+        let (vertical, back) = node.style.line_axis();
+        let (long, thick) = if vertical { (content.h, content.w) } else { (content.w, content.h) };
+        // What is `length` long `from` its start, `height` thick, in its middle.
+        let part = |from: f32, length: f32, height: f32| {
+            let (from, beside) = (if back { long - from - length } else { from }, (thick - height) / 2.0);
+            if vertical {
+                Rect::new(content.x + beside, content.y + from, height, length)
+            } else {
+                Rect::new(content.x + from, content.y + beside, length, height)
+            }
+        };
+        let height = if bar { thick * 0.5 } else { 8.0 };
+        let track = part(0.0, long, height);
         let dark = node.control_dark;
         let accent = node.control_accent.unwrap_or(if dark { 0x99C8FFFF } else { 0x0075FFFF });
-        if track.w <= 0.0 || height <= 0.0 {
+        if long <= 0.0 || height <= 0.0 {
             return;
         }
         let meter = node.control == Control::Meter;
@@ -7171,13 +7188,9 @@ impl View {
             return;
         }
         let fraction = gauge.fraction() as f32;
-        let end = if node.control == Control::Range {
-            content.x + 8.0 + (content.w - 16.0) * fraction
-        } else {
-            content.x + content.w * fraction
-        };
-        if end > track.x {
-            let filled = Rect::new(track.x, track.y, end - track.x, track.h);
+        let end = if node.control == Control::Range { 8.0 + (long - 16.0) * fraction } else { long * fraction };
+        if end > 0.0 {
+            let filled = part(0.0, end, height);
             let fill = if !meter {
                 accent
             } else {
@@ -7194,7 +7207,7 @@ impl View {
             }
         }
         if node.control == Control::Range {
-            list.rect(Rect::new(end - 8.0, content.y + content.h / 2.0 - 8.0, 16.0, 16.0), accent, 8.0, None);
+            list.rect(part(end - 8.0, 16.0, 16.0), accent, 8.0, None);
         }
     }
 
@@ -7264,16 +7277,34 @@ impl View {
         list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
     }
 
-    /// Centre the chevron in the 16 px native gutter at the inline end of the field.
-    fn paint_chevron(&self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, rgba: u32, scale: f32, rtl: bool, border: f32) {
+    /// Centre the chevron in the 16 px native gutter at the inline end of the field `n`. It points where the next line
+    /// would be: to the left in vertical-rl, to the right in vertical-lr.
+    fn paint_chevron(&self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, rgba: u32, scale: f32, n: usize, border: f32) {
+        use lilyframe_compiler::ui::UiWritingMode;
         let scale = scale.max(1.0);
-        let inset = (8.0 + border).min(bounds.w * 0.5);
-        let centre = if rtl { inset } else { bounds.w - inset };
-        let rect = Rect::new(bounds.x + centre - 5.0, bounds.y + (bounds.h - 6.0) * 0.5, 10.0, 6.0);
+        let style = &self.page.nodes[n].style;
+        let (vertical, back) = style.line_axis();
+        let long = if vertical { bounds.h } else { bounds.w };
+        let inset = (8.0 + border).min(long * 0.5);
+        let centre = if back { inset } else { long - inset };
+        let rect = if vertical {
+            Rect::new(bounds.x + (bounds.w - 6.0) * 0.5, bounds.y + centre - 5.0, 6.0, 10.0)
+        } else {
+            Rect::new(bounds.x + centre - 5.0, bounds.y + (bounds.h - 6.0) * 0.5, 10.0, 6.0)
+        };
         let (w, h) = (((rect.w * scale).round_ties_even() as i32).max(1) as u32, ((rect.h * scale).round_ties_even() as i32).max(1) as u32);
-        let key = format!("lily-chevron|{rgba:08x}|{w}x{h}");
+        let left = matches!(UiWritingMode(style.writing_mode()), UiWritingMode::VerticalRl | UiWritingMode::SidewaysRl);
+        let key = if vertical { format!("lily-chevron|{rgba:08x}|{w}x{h}|{left}") } else { format!("lily-chevron|{rgba:08x}|{w}x{h}") };
         let texture = host.texture(&key, w, h, &mut || {
-            crate::svg::render(&crate::svg::chevron_svg(rgba), w, h).unwrap_or_else(|| vec![0; (w * h * 4) as usize])
+            let (across, down) = if vertical { (h, w) } else { (w, h) };
+            let Some(drawn) = crate::svg::render(&crate::svg::chevron_svg(rgba), across, down) else { return vec![0; (w * h * 4) as usize] };
+            if !vertical {
+                return drawn;
+            }
+            // A quarter turn: its top is on the right, or on the left.
+            let from = |x: u32, y: u32| if left { (y, w - 1 - x) } else { (h - 1 - y, x) };
+            let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| from(x, y));
+            pixels.flat_map(|(x, y)| drawn[((y * across + x) * 4) as usize..][..4].to_vec()).collect()
         });
         list.image(texture, rect, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
     }
