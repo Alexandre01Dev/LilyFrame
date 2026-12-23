@@ -77,9 +77,13 @@ impl Scope {
             }
         };
         let above: Vec<ElementId> = if outer.is_empty() { Vec::new() } else { selector::inclusive_ancestors(dom, element, tree).collect() };
+        // (Each a step of the matching's budget, as those of a selector are.)
+        if !selector::spend(above.len() as u64, why) {
+            return (Vec::new(), Match::Unknown);
+        }
         // (In any state: a limit that a state makes is not one in all of them.)
         let any_state = selector::state().any_state;
-        let mut roots = Vec::new();
+        let (mut roots, mut seen) = (Vec::new(), vec![false; above.len()]);
         for within in outer {
             let is = |list: &SelectorList, root: Option<ElementId>, e: ElementId, why: &mut Option<String>| {
                 let mut m = Match::No;
@@ -102,12 +106,13 @@ impl Scope {
                 if starts == Match::Unknown {
                     unknown = Match::Unknown;
                 }
-                if starts == Match::Yes && !roots.contains(&(root, i)) {
+                if starts == Match::Yes && !seen[i] {
                     let ended = self.end.as_ref().is_some_and(|end| {
                         !(any_state && end.selectors.iter().any(selector::uses_state))
                             && above[..=i].iter().any(|&e| is(end, Some(root), e, why) != Match::No)
                     });
                     if !ended {
+                        seen[i] = true;
                         roots.push((root, i));
                     }
                 }
