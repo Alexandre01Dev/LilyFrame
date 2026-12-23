@@ -1683,6 +1683,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             for (edge, past) in outer.iter_mut().zip(past) {
                 *edge += past;
             }
+            // (A grid area's: the whole padding box of its grid, not the area, and past the end of one that scrolls; Chromium
+            // 152, probed.)
+            if page.is_none() && self.page.is_none() && self.style(site.cb).display == Display::Grid {
+                let border = self.style(site.cb).border;
+                let (left, top) = (site.origin.0 - border.left, site.origin.1 - border.top);
+                let far = if self.style(site.cb).scroll_container() { UNLIMITED } else { 0.0 };
+                let room = [left, top, site.size.0 - left - port.0 + far, site.size.1 - top - port.1 + far];
+                for (axis, whole) in [port.0 == site.size.0, port.1 == site.size.1].into_iter().enumerate() {
+                    if !whole {
+                        (outer[axis], outer[axis + 2]) = (room[axis], room[axis + 2]);
+                    }
+                }
+            }
             // Its `position-area`: the tracks between the block's edges and the anchor's, those of an anchor outside the
             // block moving out with it.
             if let Some((zone, ([x, y, width, height], ..))) = zone.zip(found) {

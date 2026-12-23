@@ -9062,6 +9062,47 @@ mod anchor_tests {
         assert!(frame(&mut open("position-visibility: always"), 50.0).0 > hidden.0 + 10);
     }
 
+    /// An anchored box in a grid area is moved back inside the whole padding box of its grid, not its area (Chromium 152,
+    /// measured: `position-area` and `anchor-center`, a child of the grid or below one).
+    #[test]
+    fn an_anchored_box_in_a_grid_area_stays_in_its_grid() {
+        // (The box's column and row, its style, its anchor's column and row, where it is from the grid's border box.)
+        let cases = [
+            ("1/2", "1/2", "position-area: right; width: 50px", "2/3", 221.0),
+            ("1/2", "1/2", "position-area: right; width: 250px", "2/3", 91.0),
+            ("1/2", "1/2", "position-area: right; width: 50px; justify-self: center", "2/3", 196.0),
+            ("2/3", "2/3", "position-area: left; width: 130px", "1/2", 1.0),
+            ("2/3", "2/3", "position-area: center; width: 130px", "1/2", 6.0),
+            ("1/2", "1/2", "justify-self: anchor-center; width: 130px", "1/2", 6.0),
+            ("1/2", "1/2", "justify-self: anchor-center; width: 260px", "3/4", 81.0),
+        ];
+        // (In a grid that scrolls, a box may go past its end.)
+        let scrolled = [("1/2", "1/2", "position-area: right; width: 250px; --scrolls: 1", "2/3", 221.0)];
+        let cases = cases.into_iter().chain(scrolled);
+        for (index, (column, row, style, anchor, x)) in cases.enumerate() {
+            let overflow = if style.contains("--scrolls") { "hidden" } else { "visible" };
+            for (open, close) in [("", ""), ("<div style='grid-area: 1/1/2/2'>", "</div>")] {
+                if !open.is_empty() && column != "1/2" {
+                    continue;
+                }
+                let page = format!(
+                    "<!doctype html><html><head><style>body {{ margin: 0 }} #g {{ display: grid; grid: 100px 100px 100px / 100px 100px 100px; width: 300px;\
+                     height: 300px; padding: 20px; border: 1px solid; position: relative; overflow: {overflow} }} #t {{ position: absolute; position-anchor: --f; height: 15px }}\
+                     </style></head><body><div id=g><div style='grid-column: {anchor}; grid-row: 2/3; anchor-name: --f'></div>{open}\
+                     <div id=t style='grid-column: {column}; grid-row: {row}; {style}'></div>{close}</div></body></html>"
+                );
+                let dir = std::env::temp_dir().join(format!("lf-grid-area-{}-{index}", std::process::id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("index.html"), page).unwrap();
+                let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
+                std::fs::remove_dir_all(&dir).ok();
+                view.lay_out_as_shown(800.0, 600.0).unwrap();
+                let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
+                assert_eq!(view.doc.read_box(t).unwrap().0.x, x, "{style}, {open:?}");
+            }
+        }
+    }
+
     /// `position-visibility`: whether the box `t` shows, in pages laid out and scrolled in Chromium 152 (its answers, by
     /// `elementFromPoint`), and what it holds with it, though that is `visibility: visible`. It keeps its place.
     #[test]
