@@ -44,6 +44,11 @@ pub enum Kind {
 impl Kind {
     pub const ALL: [Kind; 6] = [Kind::Glyphs, Kind::Images, Kind::Shadows, Kind::Styles, Kind::Gpu, Kind::Js];
 
+    /// What it holds lives on the GPU (the images' count has their files too).
+    pub fn on_the_gpu(self) -> bool {
+        matches!(self, Kind::Glyphs | Kind::Images | Kind::Shadows | Kind::Gpu)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Kind::Glyphs => "glyphs",

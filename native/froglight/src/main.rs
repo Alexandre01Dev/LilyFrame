@@ -4835,6 +4835,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     seen: !was_unseen && !hidden_window,
                     steps: &mut trimming,
                     scripts_asked: false,
+                    refused: Default::default(),
                     gpu_given_back: false,
                 };
                 if update {
