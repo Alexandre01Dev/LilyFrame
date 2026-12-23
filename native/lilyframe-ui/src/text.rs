@@ -405,6 +405,61 @@ pub struct TextStyle {
     /// A box's: it gives its lines nothing of its own font's line box where they hold none of its text (Quirks Mode
     /// §3.1, the line height calculation quirk).
     pub hollow: bool,
+    /// CSS `text-fit` (document ABI 52): a block container's, how its lines' text is scaled to their room; and of a text's
+    /// letter and word spacings, whether they are percentages of its font size, scaled with it.
+    pub fit: TextFit,
+}
+
+/// CSS `text-fit` (CSS Text 5): the text of a container's lines grows or shrinks until they fill their room, once they
+/// are broken at its own size.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextFit {
+    pub scale: FitScale,
+    pub lines: FitLines,
+    /// How far it goes, a multiple of the font's size (0: no limit).
+    pub limit: f32,
+    /// The letter and the word spacing are percentages.
+    pub letters: bool,
+    pub words: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FitScale {
+    #[default]
+    None,
+    Grow,
+    Shrink,
+}
+
+/// The lines a [`TextFit`] scales.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FitLines {
+    /// All of them alike, as far as the one that has the least room allows.
+    #[default]
+    Consistent,
+    /// Each by itself, but the last one and those a forced break ends.
+    PerLine,
+    /// Each by itself.
+    PerLineAll,
+}
+
+impl TextFit {
+    pub const NONE: TextFit = TextFit { scale: FitScale::None, lines: FitLines::Consistent, limit: 0.0, letters: false, words: false };
+
+    /// How a line whose text takes `text` of its `width` is scaled to be `room` wide; `None` when nothing says it (no text on
+    /// it, no room known).
+    pub(crate) fn of_line(self, width: f64, text: f64, room: f64) -> Option<f64> {
+        if self.scale == FitScale::None || !(text > 0.0) || !room.is_finite() {
+            return None;
+        }
+        let scale = ((room - (width - text)) / text).max(0.0);
+        let limit = f64::from(self.limit);
+        Some(match self.scale {
+            FitScale::Shrink => scale.max(limit).min(1.0),
+            _ if limit > 0.0 => scale.min(limit).max(1.0),
+            _ => scale.max(1.0),
+        })
+    }
 }
 
 /// CSS `unicode-bidi` (CSS Writing Modes 3 §2.2): what an inline box opens for the bidi algorithm in its direction,
@@ -554,31 +609,24 @@ pub enum FontKerning {
     None,
 }
 
-/// CSS `text-indent`: a length, or a percentage of the block container's width; may be negative.
+/// CSS `text-indent`: a length and a percentage of the block container's width, added; may be negative.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextIndent {
-    pub value: f64,
-    pub percent: bool,
+    pub px: f64,
+    pub percent: f64,
 }
 
 impl TextIndent {
     /// No indent.
-    pub const NONE: TextIndent = TextIndent {
-        value: 0.0,
-        percent: false,
-    };
+    pub const NONE: TextIndent = TextIndent { px: 0.0, percent: 0.0 };
 
     /// The indent in a block container `width` wide: a percentage of an infinite width (a max-content size) is none,
     /// as Edge 158 sizes `float: left; text-indent: 20%`; within ±2^25 px, as Chromium clamps lengths (`-1e12em`
     /// takes the text out of sight without leaving the coordinates the document holds).
     pub fn resolve(self, width: f64) -> f64 {
         const LIMIT: f64 = 33_554_432.0;
-        let indent = match (self.percent, width.is_finite()) {
-            (true, true) => self.value / 100.0 * width,
-            (true, false) => 0.0,
-            (false, _) => self.value,
-        };
-        indent.clamp(-LIMIT, LIMIT)
+        let part = if width.is_finite() { self.percent / 100.0 * width } else { 0.0 };
+        (self.px + part).clamp(-LIMIT, LIMIT)
     }
 }
 
@@ -716,6 +764,17 @@ impl TextStyle {
         } == *other
     }
 
+    /// The style of the same text `fit` times as large (`text-fit`): its line height follows but for a length, and its
+    /// spacings where they are percentages.
+    pub(crate) fn fitted(&self, fit: f64) -> TextStyle {
+        TextStyle {
+            font_size: self.font_size * fit,
+            letter_spacing: if self.fit.letters { self.letter_spacing * fit } else { self.letter_spacing },
+            word_spacing: if self.fit.words { self.word_spacing * fit } else { self.word_spacing },
+            ..*self
+        }
+    }
+
     /// The line height's value (0 for `normal`).
     pub fn line_height_value(&self) -> f64 {
         match self.line_height {
@@ -746,7 +805,10 @@ impl TextStyle {
             && line_height >= 0.0
             && self.letter_spacing.is_finite()
             && self.word_spacing.is_finite()
-            && self.indent.value.is_finite()
+            && self.indent.px.is_finite()
+            && self.indent.percent.is_finite()
+            && self.fit.limit.is_finite()
+            && self.fit.limit >= 0.0
     }
 }
 
@@ -1355,6 +1417,23 @@ pub(crate) fn x_height(font: &Font, style: &TextStyle) -> f64 {
 /// The kerning after `left` when `right` follows it in `font` with `style`, scaled.
 pub(crate) fn kern(font: &Font, style: &TextStyle, left: char, right: char) -> f64 {
     Setter::new(font, style).kern(left, right)
+}
+
+/// How much of a word's `width`, `text` set in `style`, does not follow its font's size (`text-fit`): the spacings that are
+/// lengths.
+#[inline(never)]
+pub(crate) fn unfitted_width(style: &TextStyle, text: &str) -> f64 {
+    let letters = if style.fit.letters { 0.0 } else { style.letter_spacing };
+    let words = if style.fit.words { 0.0 } else { style.word_spacing };
+    if letters == 0.0 && words == 0.0 {
+        return 0.0;
+    }
+    let of = |character: char| match character {
+        ' ' | '\u{a0}' => letters + words,
+        character if ignorable(character) || justify::cursive(character) => 0.0,
+        _ => letters,
+    };
+    text.chars().map(of).sum()
 }
 
 /// A collapsed space's advance in `font` with `style`.

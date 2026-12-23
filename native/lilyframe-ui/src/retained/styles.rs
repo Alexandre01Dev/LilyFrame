@@ -220,7 +220,7 @@ impl Fingerprint {
     }
 
     fn text(&mut self, style: &TextStyle) {
-        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, justify, indent, kerning, wrap, bidi, orientation, combine_upright, autospace, hollow } = style;
+        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, justify, indent, kerning, wrap, bidi, orientation, combine_upright, autospace, hollow, fit } = style;
         self.number(*font_size);
         self.variant(line_height);
         match *line_height {
@@ -233,9 +233,9 @@ impl Fingerprint {
         self.variant(align);
         self.variant(align_last);
         self.variant(justify);
-        let TextIndent { value, percent } = *indent;
-        self.number(value);
-        self.word(percent.into());
+        let TextIndent { px, percent } = *indent;
+        self.number(px);
+        self.number(percent);
         self.variant(kerning);
         let TextWrap { overflow, word_break, style, line_break, tab } = wrap;
         self.variant(overflow);
@@ -248,7 +248,17 @@ impl Fingerprint {
         self.word((*line_break as u64) << 9 | pixels << 8 | u64::from(tab));
         self.variant(bidi);
         self.variant(orientation);
-        self.word(u64::from(*combine_upright) | u64::from(*autospace) << 1 | u64::from(*hollow) << 2);
+        let crate::text::TextFit { scale, lines, limit, letters, words } = *fit;
+        self.word(
+            u64::from(*combine_upright)
+                | u64::from(*autospace) << 1
+                | u64::from(*hollow) << 2
+                | u64::from(letters) << 3
+                | u64::from(words) << 4
+                | (scale as u64) << 5
+                | (lines as u64) << 7
+                | u64::from(limit.to_bits()) << 32,
+        );
     }
 
     fn layout(&mut self, layout: &flex::Style) {

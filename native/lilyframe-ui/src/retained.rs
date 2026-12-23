@@ -616,6 +616,10 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
         strut(&self.styles[node.0 as usize], self.fonts)
     }
 
+    fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {
+        fitted_strut(&self.styles[node.0 as usize], self.fonts, fit)
+    }
+
     fn ellipsis(&self, node: flex::NodeId) -> f64 {
         ellipsis(&self.styles[node.0 as usize], self.fonts)
     }
@@ -657,7 +661,16 @@ fn ellipsis(style: &Style, fonts: &[Option<Arc<Font>>]) -> f64 {
 
 /// A container's strut and line alignment.
 fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
+    strut_of(style.strut?, fonts)
+}
+
+/// `strut`, its text `fit` times as large (`text-fit`).
+fn fitted_strut(style: &Style, fonts: &[Option<Arc<Font>>], fit: f64) -> Option<flex::Strut> {
     let strut = style.strut?;
+    strut_of(Strut { style: strut.style.fitted(fit), ..strut }, fonts)
+}
+
+fn strut_of(strut: Strut, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
     let font = font_at(fonts, strut.font);
     let traits = font.map_or(Default::default(), |font| text::scaled_traits(font, &strut.style));
     Some(flex::Strut {
@@ -679,6 +692,7 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
         indent: strut.style.indent,
         bidi: strut.style.bidi,
         hollow: strut.style.hollow,
+        fit: strut.style.fit,
         sideways: strut.style.orientation == text::TextOrientation::Sideways,
     })
 }
@@ -4370,6 +4384,11 @@ impl UiDocument {
             fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
                 let slot = *self.slots.get(node.0 as usize)? as usize;
                 strut(&self.document.styles[slot], &self.document.fonts)
+            }
+
+            fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {
+                let slot = *self.slots.get(node.0 as usize)? as usize;
+                fitted_strut(&self.document.styles[slot], &self.document.fonts, fit)
             }
 
             fn ellipsis(&self, node: flex::NodeId) -> f64 {

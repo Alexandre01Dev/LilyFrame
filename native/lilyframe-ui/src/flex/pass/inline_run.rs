@@ -422,6 +422,14 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
         self.mode.area(crate::text::content_area(font, style))
     }
 
+    fn fitted(&self, node: u32, fit: f64) -> (Option<LineMetrics>, Option<Em>) {
+        let strut = self.measurer.and_then(|measurer| measurer.fitted_strut(NodeId(node), fit));
+        let metrics = strut.and_then(|strut| Some(self.mode.metrics(strut.metrics?, strut.area)));
+        let mut em = em_of(strut);
+        (em.ascent, em.descent) = self.mode.area((em.ascent, em.descent));
+        (metrics, metrics.map(|_| em))
+    }
+
     fn annotated(&self) -> bool {
         self.annotated
     }
@@ -614,6 +622,8 @@ struct RunSink<'a> {
     /// line's baseline once the line ends.
     split_atomics: bool,
     source: &'a dyn inline::Source,
+    /// The current line's (`inline::Run::fit`).
+    fit: f64,
     /// The current line's ruby columns, and their entries.
     ruby: inline::RubyLine,
     columns: Vec<u32>,
@@ -649,11 +659,33 @@ impl RunSink<'_> {
         self.extents.get_mut(index as usize)
     }
 
+    /// How much more of a line than its own font's content area a text or an inline box has over and under the baseline, on
+    /// a line that is fitted (`text-fit`).
+    #[inline(always)]
+    fn reach(&self, node: u32) -> (f64, f64) {
+        if self.fit == 1.0 { (0.0, 0.0) } else { self.fitted_reach(node) }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fitted_reach(&self, node: u32) -> (f64, f64) {
+        let (own, fitted) = match self.source.item(node) {
+            inline::Item::Text { font, style, .. } => {
+                (self.source.text_area(font, style), self.source.text_area(font, &style.fitted(self.fit)))
+            }
+            _ => {
+                let area = |fit| self.source.fitted(node, fit).1.map_or((0.0, 0.0), |em| (em.ascent, em.descent));
+                (area(1.0), area(self.fit))
+            }
+        };
+        (fitted.0 - own.0, fitted.1 - own.1)
+    }
+
     /// An inline box's edge on a line: its border box's `side` there, on `baseline`.
     fn edge(&mut self, node: u32, side: f64, baseline: f64) {
         self.line_start = self.line_start.min(side);
         let line = self.line;
-        let (over, under) = if self.first { self.first_reach(node) } else { (0.0, 0.0) };
+        let (over, under) = if self.first { self.first_reach(node) } else { self.reach(node) };
         if let Some(extent) = self.extent(node) {
             if !extent.placed {
                 extent.first = baseline;
@@ -781,12 +813,13 @@ impl RunSink<'_> {
     fn in_open_boxes(&mut self, entry: InlineEntry, baseline: f64) {
         let mut parent = entry.parent;
         while let Some(&box_entry) = self.entries.get(parent as usize) {
+            let (over, under) = self.reach(box_entry.node);
             if let Some(extent) = self.extents.get_mut(parent as usize)
                 && extent.placed
                 && !box_entry.split
             {
-                extent.low = extent.low.min(baseline);
-                extent.high = extent.high.max(baseline);
+                extent.low = extent.low.min(baseline - over);
+                extent.high = extent.high.max(baseline + under);
             }
             if box_entry.shifted {
                 break;
@@ -801,7 +834,7 @@ impl RunSink<'_> {
         let mut parent = entry.parent;
         while let Some(&box_entry) = self.entries.get(parent as usize) {
             if box_entry.split
-                && let (over, under) = if self.first { first_line_reach(self.entries, parent as usize) } else { (0.0, 0.0) }
+                && let (over, under) = if self.first { first_line_reach(self.entries, parent as usize) } else { self.reach(box_entry.node) }
                 && let Some(extent) = self.extents.get_mut(parent as usize)
             {
                 if !extent.placed {
@@ -819,9 +852,14 @@ impl RunSink<'_> {
 }
 
 impl inline::Sink for RunSink<'_> {
+    fn fit(&mut self, fit: f64) {
+        self.fit = fit;
+    }
+
     fn word(&mut self, node: u32, _text: &str, x: f64, width: f64, baseline: f64) {
         self.line_start = self.line_start.min(x);
         let line = self.line;
+        let (over, under) = self.reach(node);
         if let Some(extent) = self.extent(node) {
             if !extent.placed {
                 extent.first = baseline;
@@ -829,8 +867,8 @@ impl inline::Sink for RunSink<'_> {
             extent.placed = true;
             extent.left = extent.left.min(x);
             extent.right = extent.right.max(x + width);
-            extent.low = extent.low.min(baseline);
-            extent.high = extent.high.max(baseline);
+            extent.low = extent.low.min(baseline - over);
+            extent.high = extent.high.max(baseline + under);
             extent.reach(line, x + width);
         }
         if let Some(&entry) = self.entry(node)
@@ -1084,19 +1122,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         style.display == Display::None && style.contain & crate::flex::contain::FIRST_LINE != 0
     }
 
-    /// The font a block's lines have, or its first one, for `text-box-trim`.
-    pub(super) fn line_strut(&self, container: u32, first: bool) -> Option<Strut> {
+    /// The font a block's lines have, or its first one, for `text-box-trim`, in a line scaled `fit` times (`text-fit`).
+    pub(super) fn line_strut(&self, container: u32, first: bool, fit: f64) -> Option<Strut> {
         let measurer = self.measurer.as_deref()?;
+        let strut = |node: u32| match NodeId(self.source_of(node)) {
+            node if fit == 1.0 => measurer.strut(node),
+            node => measurer.fitted_strut(node, fit),
+        };
         let mut child = if first { self.source.first_child(self.source_of(container)) } else { None };
         let mut budget = self.source.capacity();
         while let Some(current) = child.filter(|&current| budget > 0 && !self.in_flow(current)) {
             if self.first_line_node(current) {
-                return measurer.strut(NodeId(self.source_of(current)));
+                return strut(current);
             }
             budget -= 1;
             child = self.source.next_sibling(current);
         }
-        measurer.strut(NodeId(self.source_of(container)))
+        strut(container)
     }
 
     /// Where an inline-level absolute box (before the entry `after` of a run that ends at `len`) has its static position on
@@ -1566,6 +1608,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             container: self.source_of(container),
             first: first_child,
             end: after,
+            fit: 1.0,
         };
         self.annotated_run = annotated || self.annotated;
         Ok((start, run))
@@ -1657,6 +1700,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             indent,
             rtl,
             bidi: strut.map_or(Default::default(), |strut| strut.bidi),
+            fit: strut.map_or(Default::default(), |strut| strut.fit),
         };
         let len = ws.inline_entries.len();
         ws.run_lines.clear();
@@ -1674,6 +1718,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             places: &mut ws.run_places,
             split_atomics: false,
             source: &source,
+            fit: 1.0,
             ruby: inline::RubyLine::EMPTY,
             columns: Vec::new(),
             clamp: self.clamp.unwrap_or(0),
@@ -1881,6 +1926,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 indent,
                 rtl: false,
                 bidi: Default::default(),
+                fit: Default::default(),
             }
             .widest_segment()
         } else {

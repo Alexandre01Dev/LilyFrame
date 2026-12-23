@@ -1681,6 +1681,8 @@ impl Compilation {
             // right are resolved with the direction where it is written (`build::text_align_of`).
             "text-align-last" => text(c, property, value, &["auto"]),
             "text-autospace" if matches!(value, "normal" | "no-autospace") => text(c, property, value, &["no-autospace"]),
+            // Inherited: how a block container's lines are scaled to their room (`build::text_fit_of`), none not recorded.
+            "text-fit" => text(c, property, value, &["none"]),
             "text-justify" if matches!(value, "auto" | "none" | "inter-word" | "inter-character" | "distribute") => text(c, property, value, &["auto"]),
             // Inherited: whether the system's font smoothing makes its strokes heavier (macOS), which auto and
             // subpixel-antialiased leave on (`build::unsmoothed`).

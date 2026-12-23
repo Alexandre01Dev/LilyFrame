@@ -138,6 +138,11 @@ pub trait ContentMeasurer {
         None
     }
 
+    /// `strut`, its text `fit` times as large (`text-fit`).
+    fn fitted_strut(&self, _node: NodeId, _fit: f64) -> Option<Strut> {
+        None
+    }
+
     /// How wide the ellipsis of a block container's last clamped line is, in its own font.
     fn ellipsis(&self, _node: NodeId) -> f64 {
         0.0
@@ -185,6 +190,8 @@ pub struct Strut {
     pub bidi: crate::text::UnicodeBidi,
     /// Its lines take nothing of it where they hold none of its text (`TextStyle::hollow`).
     pub hollow: bool,
+    /// `text-fit`: how its lines are scaled.
+    pub fit: crate::text::TextFit,
     /// `text-orientation: sideways`: a vertical container's baseline is the alphabetic one, not the central one.
     pub sideways: bool,
 }

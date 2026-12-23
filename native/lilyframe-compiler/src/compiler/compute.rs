@@ -1344,6 +1344,8 @@ impl Compilation {
                 "-webkit-font-smoothing" => true,
                 // Where the last line goes (document ABI 48, text_align's bits 8 to 11).
                 "text-align-last" | "text-justify" | "text-autospace" => true,
+                // How its lines are scaled (text_flags bits 9 to 14).
+                "text-fit" => true,
                 // What generated content writes (`pseudo::quote_mark`).
                 "quotes" | "image-orientation" => true,
                 // Where a ruby's annotations go (`ruby.rs`).

@@ -33,6 +33,7 @@ const STYLE: TextStyle = TextStyle {
     combine_upright: false,
     autospace: false,
     hollow: false,
+    fit: crate::text::TextFit::NONE,
     font_size: 16.0,
     line_height: LineHeight::Normal,
     letter_spacing: 0.0,

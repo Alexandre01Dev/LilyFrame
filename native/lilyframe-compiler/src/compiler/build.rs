@@ -1377,6 +1377,7 @@ impl Compilation {
             text_align: s.text_align,
             text_indent: s.text_indent,
             white_space: s.white_space,
+            text_flags: super::finish::anonymous_text_flags(s),
             direction: s.direction,
             align_items: s.align_items,
             align_content: s.align_content,
@@ -1452,8 +1453,8 @@ impl Compilation {
         // auto margins). YouTube's player: icons of 40 px on a line of 64, in buttons of 40.
         s.justify_content = UiJustifyContent(UiJustifyContent::Center.0 | UiAlign::Safe.0);
         s.align_items = UiAlign::Stretch;
-        let writing_mode = s.writing_mode;
-        let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: text_align_of(c), shrink: 0.0, writing_mode, ..anonymous_style() });
+        let (writing_mode, text_flags) = (s.writing_mode, super::finish::anonymous_text_flags(s));
+        let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: text_align_of(c), text_flags, shrink: 0.0, writing_mode, ..anonymous_style() });
         content.style.contain |= UiContain::Anonymous;
         content.name = Some(shared_name("#button-content"));
         self.own_line(&mut content, c);
@@ -2152,7 +2153,7 @@ pub fn points(length: UiLength) -> f64 {
 
 /// `text_align` as the core reads it: `text-align` in the low byte, `text-align-last` in bits 8 to 11 (document ABI 48,
 /// `LF_UI_TEXT_ALIGN_LAST_*`: 0 auto, 1 start, 2 end, 3 center, 4 justify; left and right in the element's direction),
-/// `text-justify` in bits 12 to 15 (`LF_UI_TEXT_JUSTIFY_*`).
+/// `text-justify` in bits 12 to 15 (`LF_UI_TEXT_JUSTIFY_*`), how far `text-fit` goes above them.
 pub fn text_align_of(c: &Computed) -> UiTextAlign {
     let rtl = c.direction == "rtl";
     let last: u32 = match c.text_other.get("text-align-last").map(String::as_str) {
@@ -2170,7 +2171,13 @@ pub fn text_align_of(c: &Computed) -> UiTextAlign {
         Some("inter-character" | "distribute") => 3,
         _ => 0,
     };
-    UiTextAlign(align_of(&c.text_align, &c.direction).0 | last << lot48::TEXT_ALIGN_LAST_SHIFT | justify << lot48::TEXT_JUSTIFY_SHIFT)
+    let limit = text_fit_of(c).map_or(0, |fit| fit.1);
+    UiTextAlign(
+        align_of(&c.text_align, &c.direction).0
+            | last << lot48::TEXT_ALIGN_LAST_SHIFT
+            | justify << lot48::TEXT_JUSTIFY_SHIFT
+            | limit << lot48::TEXT_FIT_LIMIT_SHIFT,
+    )
 }
 
 /// The core aligns start and end in the line's direction (document ABI 27): left and right are physical.
@@ -2977,6 +2984,7 @@ fn anonymous_part(tree: &Tree, node: NodeId, display: UiDisplay, name: &str) -> 
         text_align: s.text_align,
         text_indent: s.text_indent,
         white_space: s.white_space,
+        text_flags: super::finish::anonymous_text_flags(s),
         border_collapse: s.border_collapse,
         border_spacing_x: s.border_spacing_x,
         border_spacing_y: s.border_spacing_y,
@@ -4024,7 +4032,41 @@ pub(crate) fn text_wrap_of(c: &Computed) -> UiTextFlags {
         Some("upright") => 1,
         _ => 3,
     };
-    UiTextFlags(overflow | word_break | style | orientation << 16 | autospace << 7 | line_break << 21 | tab_size_of(c).unwrap_or(0) << 24)
+    let fit = text_fit_of(c).map_or(0, |fit| fit.0.0);
+    UiTextFlags(overflow | word_break | style | orientation << 16 | autospace << 7 | line_break << 21 | tab_size_of(c).unwrap_or(0) << 24 | fit)
+}
+
+/// The element's `text-fit` (CSS Text 5), None where it scales nothing: its text flags, with which of its spacings follow the
+/// size of its text, and how far it goes in thousandths of it (0: no limit).
+pub(crate) fn text_fit_of(c: &Computed) -> Option<(UiTextFlags, u32)> {
+    let parts = crate::values::length_parts(c.text_other.get("text-fit")?);
+    let mut flags = match *parts.first()? {
+        "grow" => UiTextFlags::FitGrow.0,
+        "shrink" => UiTextFlags::FitShrink.0,
+        _ => return None,
+    };
+    let mut limit = 0;
+    for part in &parts[1..] {
+        match *part {
+            "per-line" => flags |= UiTextFlags::FitPerLine.0,
+            "per-line-all" => flags |= UiTextFlags::FitPerLineAll.0,
+            "consistent" => {}
+            share => {
+                let percent = share.strip_suffix('%').and_then(|share| share.parse::<f64>().ok());
+                let percent = percent.or_else(|| crate::values::pixels_and_percent(share).map(|(_, percent)| percent))?;
+                // (0 % is a limit: the least there is.)
+                limit = (percent * 10.0).round().clamp(1.0, 65535.0) as u32;
+            }
+        }
+    }
+    // (The room a font adds between its own letters follows its size.)
+    if c.letter_spacing == 0.0 {
+        flags |= UiTextFlags::LetterPercent.0;
+    }
+    if c.text_other.get("word-spacing").is_none_or(|spacing| spacing.ends_with('%')) {
+        flags |= UiTextFlags::WordPercent.0;
+    }
+    Some((UiTextFlags(flags), limit))
 }
 
 /// Whether the element's text is in Chinese, Japanese or Korean, as its `lang` says.
@@ -4081,11 +4123,14 @@ pub(crate) fn decoration_thickness_of(c: &Computed) -> Option<f64> {
 }
 
 /// The element's `text-indent` (document ABI 38): points or a percentage of its width, any sign, `UiLength::Auto` for
-/// none; None for a value the core cannot take (a calc() of both, a keyword). The C# `TextIndentOf`.
+/// none, or both added; None for a value the core cannot take (a bound of both, a keyword). The C# `TextIndentOf`.
 pub(crate) fn text_indent_of(c: &Computed) -> Option<UiLength> {
     match c.text_other.get("text-indent") {
         None => Some(UiLength::Auto),
-        Some(value) => crate::values::length(value, false),
+        Some(value) => crate::values::length(value, false).or_else(|| {
+            crate::values::pixels_and_percent(value)?;
+            crate::values::calc_length(value)
+        }),
     }
 }
 

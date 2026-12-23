@@ -38,6 +38,7 @@ const STYLE: TextStyle = TextStyle {
     kerning: crate::text::FontKerning::Auto,
     wrap: crate::text::TextWrap::NORMAL,
     bidi: crate::text::UnicodeBidi::Normal,
+    fit: crate::text::TextFit::NONE,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
     align_last: crate::text::TextAlignLast::Auto,
@@ -206,6 +207,7 @@ fn lay_out_in(tree: &Tree, width: f64, em: Em) -> (Lines, Collect) {
             container: 0,
             first: tree.first_child(0).unwrap(),
             end: None,
+            fit: 1.0,
         },
         width,
         shape: None,
@@ -218,6 +220,7 @@ fn lay_out_in(tree: &Tree, width: f64, em: Em) -> (Lines, Collect) {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     let mut collect = Collect::default();
     let lines = breaker.lay_out(&mut collect);
@@ -265,6 +268,7 @@ fn lay_out(
             container: 0,
             first: tree.first_child(0).unwrap(),
             end: None,
+            fit: 1.0,
         },
         width,
         shape: None,
@@ -277,6 +281,7 @@ fn lay_out(
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     let mut collect = Collect::default();
     let lines = breaker.lay_out(&mut collect);
@@ -300,7 +305,7 @@ fn line_clamp_preserves_inline_boxes_and_icons() {
     tree.add(0, Node::Text("ef", STYLE));
     let breaker = Breaker {
         source: &tree,
-        run: Run { container: 0, first, end: None },
+        run: Run { container: 0, first, end: None, fit: 1.0 },
         width: 120.0,
         shape: None,
         strut: None,
@@ -312,6 +317,7 @@ fn line_clamp_preserves_inline_boxes_and_icons() {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     for rtl in [false, true] {
         let breaker = Breaker { rtl, ..breaker };
@@ -388,6 +394,7 @@ fn words_of_runs_that_touch_are_one_word() {
             container: 0,
             first: un,
             end: None,
+            fit: 1.0,
         },
         width: 50.0,
         shape: None,
@@ -400,6 +407,7 @@ fn words_of_runs_that_touch_are_one_word() {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     assert_eq!(breaker.widest_segment(), 96.0);
 }
@@ -435,6 +443,7 @@ fn cjk_text_breaks_between_runs_that_touch() {
             container: 0,
             first,
             end: None,
+            fit: 1.0,
         },
         width: 50.0,
         shape: None,
@@ -447,6 +456,7 @@ fn cjk_text_breaks_between_runs_that_touch() {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     assert_eq!(breaker.widest_segment(), 16.0);
 }
@@ -759,6 +769,7 @@ fn inline_box_edges_take_room_glued_to_their_content() {
             container: 0,
             first: ab,
             end: None,
+            fit: 1.0,
         },
         width: 0.0,
         shape: None,
@@ -771,6 +782,7 @@ fn inline_box_edges_take_room_glued_to_their_content() {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     assert_eq!(breaker.widest_segment(), 44.0);
 }
@@ -809,7 +821,7 @@ fn lines_of_an_old_page_are_as_high_as_what_they_hold() {
         let mut collect = Collect::default();
         let breaker = Breaker {
             source: &tree,
-            run: Run { container: 0, first: tree.first_child(0).unwrap(), end: None },
+            run: Run { container: 0, first: tree.first_child(0).unwrap(), end: None, fit: 1.0 },
             width: 100.0,
             shape: None,
             strut: Some(text::line_metrics(font(), &STYLE)),
@@ -821,6 +833,7 @@ fn lines_of_an_old_page_are_as_high_as_what_they_hold() {
             indent: 0.0,
             rtl: false,
             bidi: Default::default(),
+            fit: crate::text::TextFit::NONE,
         };
         breaker.lay_out(&mut collect).height
     };
@@ -877,6 +890,7 @@ fn end_edges_after_the_breaking_space_end_the_line() {
             container: 0,
             first,
             end: None,
+            fit: 1.0,
         },
         width: 0.0,
         shape: None,
@@ -889,6 +903,7 @@ fn end_edges_after_the_breaking_space_end_the_line() {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     // "cd" and the end edge (26), the start edge and "ef" (36), not the edges and "ef" together (46).
     assert_eq!(breaker.widest_segment(), 36.0);
@@ -1256,6 +1271,7 @@ fn text_kerns_across_inline_boxes_that_take_no_room() {
         kerning: crate::text::FontKerning::None,
         wrap: crate::text::TextWrap::NORMAL,
         bidi: crate::text::UnicodeBidi::Normal,
+        fit: crate::text::TextFit::NONE,
         ..STYLE
     };
     for (first, second) in [(UNKERNED, STYLE), (STYLE, UNKERNED), (UNKERNED, UNKERNED)] {
@@ -1342,6 +1358,7 @@ fn text_indent_moves_the_first_line_in_and_word_spacing_widens_spaces() {
             container: 0,
             first: text,
             end: None,
+            fit: 1.0,
         },
         width,
         shape: None,
@@ -1354,6 +1371,7 @@ fn text_indent_moves_the_first_line_in_and_word_spacing_widens_spaces() {
         indent: 10.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     let mut collect = Collect::default();
     let lines = breaker(40.0).lay_out(&mut collect);
@@ -1532,6 +1550,7 @@ fn the_last_line_goes_where_text_align_last_says() {
                 container: 0,
                 first: tree.first_child(0).unwrap(),
                 end: None,
+                fit: 1.0,
             },
             width: 40.0,
             shape: None,
@@ -1544,6 +1563,7 @@ fn the_last_line_goes_where_text_align_last_says() {
             indent: 0.0,
             rtl: false,
             bidi: Default::default(),
+            fit: crate::text::TextFit::NONE,
         };
         let mut collect = Collect::default();
         breaker.lay_out(&mut collect);
@@ -1597,6 +1617,7 @@ fn a_line_does_not_break_around_an_atomic_inline_in_a_parent_that_does_not_wrap(
             container: 0,
             first: tree.first_child(0).unwrap(),
             end: None,
+            fit: 1.0,
         },
         width: 30.0,
         shape: None,
@@ -1609,6 +1630,7 @@ fn a_line_does_not_break_around_an_atomic_inline_in_a_parent_that_does_not_wrap(
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     assert_eq!(breaker.widest_segment(), 76.0);
     // A span whose text wraps, in the nowrap block: the line breaks between the span's two boxes, not between the
@@ -1663,6 +1685,7 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
                 container: 0,
                 first: text,
                 end: None,
+                fit: 1.0,
             },
             width: 80.0,
             shape: None,
@@ -1675,6 +1698,7 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
             indent: 0.0,
             rtl: false,
             bidi: Default::default(),
+            fit: crate::text::TextFit::NONE,
         };
         let mut collect = Collect::default();
         let lines = breaker.lay_out(&mut collect);
@@ -1693,7 +1717,7 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
     let broken = |wrap_style: WrapStyle, width: f64| {
         let breaker = Breaker {
             source: &tree,
-            run: Run { container: 0, first, end: None },
+            run: Run { container: 0, first, end: None, fit: 1.0 },
             width,
             shape: None,
             strut: None,
@@ -1705,6 +1729,7 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
             indent: 0.0,
             rtl: false,
             bidi: Default::default(),
+            fit: crate::text::TextFit::NONE,
         };
         let mut collect = Collect::default();
         breaker.lay_out(&mut collect);
@@ -1727,7 +1752,7 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
     let short = tree.add(0, Node::Text("ab ab", STYLE));
     let breaker = Breaker {
         source: &tree,
-        run: Run { container: 0, first: short, end: None },
+        run: Run { container: 0, first: short, end: None, fit: 1.0 },
         width: 80.0,
         shape: None,
         strut: None,
@@ -1739,6 +1764,7 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     assert_eq!(breaker.lay_out(&mut Collect::default()).widest, 36.0);
 }
@@ -1889,7 +1915,7 @@ fn balanced_lines_around_a_word_wider_than_the_line_are_laid_out() {
         let text = tree.add(0, Node::Text("ab ab ab abcdefghijkl ab", STYLE));
         let breaker = Breaker {
             source: &tree,
-            run: Run { container: 0, first: text, end: None },
+            run: Run { container: 0, first: text, end: None, fit: 1.0 },
             width: 60.0,
             shape: None,
             strut: None,
@@ -1901,6 +1927,7 @@ fn balanced_lines_around_a_word_wider_than_the_line_are_laid_out() {
             indent: 0.0,
             rtl: false,
             bidi: Default::default(),
+            fit: crate::text::TextFit::NONE,
         };
         let mut collect = Collect::default();
         let lines = breaker.lay_out(&mut collect);
@@ -1997,7 +2024,7 @@ impl Source for FirstLine<'_> {
 fn first_line_breaker<'a>(source: &'a FirstLine<'a>, width: f64) -> Breaker<'a, FirstLine<'a>> {
     Breaker {
         source,
-        run: Run { container: 0, first: source.tree.first_child(0).unwrap(), end: None },
+        run: Run { container: 0, first: source.tree.first_child(0).unwrap(), end: None, fit: 1.0 },
         width,
         shape: None,
         strut: Some(text::line_metrics(font(), &STYLE)),
@@ -2009,6 +2036,7 @@ fn first_line_breaker<'a>(source: &'a FirstLine<'a>, width: f64) -> Breaker<'a, 
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     }
 }
 

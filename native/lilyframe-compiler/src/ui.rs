@@ -282,6 +282,8 @@ pub mod lot48 {
     /// `text_align`'s bits 8 to 11: CSS `text-align-last` (`LF_UI_TEXT_ALIGN_LAST_*`: 0 auto, 1 start, 2 end, 3 center,
     /// 4 justify).
     pub const TEXT_ALIGN_LAST_SHIFT: u32 = 8;
+    /// `text_align`'s bits 16 to 31: how far CSS `text-fit` goes, in thousandths of the font's size (0: no limit).
+    pub const TEXT_FIT_LIMIT_SHIFT: u32 = 16;
     /// `text_align`'s bits 12 to 15: CSS `text-justify` (`LF_UI_TEXT_JUSTIFY_*`: 0 auto, 1 none, 2 inter-word,
     /// 3 inter-character), or a ruby line's `ruby-align` (4 space-between, 5 space-around).
     pub const TEXT_JUSTIFY_SHIFT: u32 = 12;

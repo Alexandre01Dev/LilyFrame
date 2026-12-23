@@ -70,6 +70,7 @@ impl Compilation {
                 text_align: text_align_of(c),
                 text_indent: s.text_indent,
                 white_space: s.white_space,
+                text_flags: super::finish::anonymous_text_flags(s),
                 ..anonymous_style()
             });
             item.name = Some(shared_name(TEXT_ITEM));

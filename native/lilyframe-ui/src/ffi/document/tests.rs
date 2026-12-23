@@ -1660,6 +1660,32 @@ fn vertical_align_round_trips_through_the_abi() {
 /// A block container's `text-indent` (points or a percentage, any sign) and its `word-spacing` decode into its strut
 /// under the content mask and encode back (document ABI 38); outside the mask they must be zero.
 #[test]
+fn a_calc_text_indent_and_text_fit_are_read_and_written_back() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = RawStyle {
+        font_size: 16.0,
+        text_indent: RawLength { unit: LENGTH_CALC, reserved: 10.0f32.to_bits(), value: 20.0 },
+        text_flags: 2 << TEXT_FIT_SHIFT | 1 << TEXT_FIT_LINES_SHIFT | TEXT_FLAGS_LETTER_PERCENT,
+        text_align: 750 << TEXT_FIT_LIMIT_SHIFT | TEXT_ALIGN_END,
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    let set = style.strut.unwrap().style;
+    assert_eq!(set.indent, TextIndent { px: 20.0, percent: 10.0 });
+    assert_eq!(set.indent.resolve(200.0), 40.0);
+    assert_eq!(set.indent.resolve(f64::INFINITY), 20.0);
+    assert_eq!(set.fit, TextFit { scale: FitScale::Shrink, lines: FitLines::PerLine, limit: 0.75, letters: true, words: false });
+    assert_eq!(set.align, TextAlign::End);
+    let back = raw_style(&style);
+    assert_eq!((back.text_indent.unit, back.text_indent.reserved, back.text_indent.value), (LENGTH_CALC, 10.0f32.to_bits(), 20.0));
+    assert_eq!((back.text_flags, back.text_align), (raw.text_flags, raw.text_align));
+    // Both bits of a pair say nothing.
+    for flags in [3 << TEXT_FIT_SHIFT, 3 << TEXT_FIT_LINES_SHIFT, 1 << 15] {
+        assert!(decode_style(&RawStyle { text_flags: flags, ..raw }, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+}
+
+#[test]
 fn text_indent_and_word_spacing_round_trip_through_the_abi() {
     let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
     for (unit, value, spacing) in [
@@ -1683,11 +1709,11 @@ fn text_indent_and_word_spacing_round_trip_through_the_abi() {
             .expect("a container's text fields are its strut");
         assert_eq!(
             (
-                strut.style.indent.value,
+                strut.style.indent.px,
                 strut.style.indent.percent,
                 strut.style.word_spacing
             ),
-            (value, unit == LENGTH_PERCENT, spacing)
+            if unit == LENGTH_PERCENT { (0.0, value, spacing) } else { (value, 0.0, spacing) }
         );
         let back = raw_style(&style);
         assert_eq!(
@@ -1942,11 +1968,21 @@ fn font_kerning_round_trips_through_the_abi() {
             font_kerning: 3,
             ..base
         },
-        // A text flag past `unicode-bidi` (document ABI 41), a `unicode-bidi` past the last one, and an
-        // `overflow-wrap` past `anywhere`.
+        // The one text flag nothing uses, a `text-fit` past the last scale and one past the last lines, a `unicode-bidi`
+        // past the last one, and an `overflow-wrap` past `anywhere`.
         RawStyle {
             font_size: 16.0,
-            text_flags: 1 << 9,
+            text_flags: 1 << 15,
+            ..base
+        },
+        RawStyle {
+            font_size: 16.0,
+            text_flags: 3 << 9,
+            ..base
+        },
+        RawStyle {
+            font_size: 16.0,
+            text_flags: 1 << 9 | 3 << 11,
             ..base
         },
         RawStyle {
@@ -2689,7 +2725,7 @@ fn an_outline_command_crosses_the_abi() {
 }
 
 /// `text_align` carries `text-align-last` in its bits 8 to 11 (`LF_UI_TEXT_ALIGN_LAST_*`): both decode and encode
-/// back; a value past `justify`, a bit above them, or an unknown `text-align` beside one is malformed.
+/// back; a value past `justify` or an unknown `text-align` beside one is malformed. (Its high half is `text-fit`'s limit.)
 #[test]
 fn text_align_carries_text_align_last_above_its_low_byte() {
     use crate::text::{TextAlignLast, TextJustify};
@@ -2726,7 +2762,7 @@ fn text_align_carries_text_align_last_above_its_low_byte() {
         assert_eq!(style.strut.unwrap().style.justify, expected);
         assert_eq!(raw_style(&style).text_align, word);
     }
-    for malformed in [5 << 8, 6 << 12, 3 | 1 << 16, 4 | 1 << 8, 1 << 31, 0xff] {
+    for malformed in [5 << 8, 6 << 12, 4 | 1 << 8, 1 << 16 | 5 << 8, 0xff] {
         assert!(
             decode_style(&raw(malformed), FIELD_ALL, semantic_fields::ALL).is_none(),
             "{malformed:#x}"

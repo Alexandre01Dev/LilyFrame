@@ -1131,7 +1131,8 @@ typedef struct lf_ui_style {
     double transform[10];       /* offset 824: a b c d e f ew fw eh fh (ABI 37, FIELD_POSITION); zero for none
                                    (ABI 43: the identity is a transformation) */
     /* ABI 38, FIELD_CONTENT */
-    lf_ui_length text_indent;   /* offset 904: a block container's text-indent: AUTO for none, POINTS or PERCENT */
+    lf_ui_length text_indent;   /* offset 904: a block container's text-indent: AUTO for none, POINTS or PERCENT, or CALC
+                                   (additive in ABI 52) */
     double word_spacing;        /* offset 920: TEXT: added after each space and no-break space, any sign */
     /* ABI 39, FIELD_CONTENT */
     uint32_t font_kerning;      /* offset 928: TEXT: LF_UI_FONT_KERNING_* */
@@ -1182,6 +1183,19 @@ typedef struct lf_ui_style {
 /* A strut's, additive in ABI 52: the box gives its lines nothing of its own font's line box where they hold none of its
  * text (Quirks Mode 3.1, the line height calculation quirk). */
 #define LF_UI_TEXT_FLAGS_HOLLOW (1u << 8)
+/* text-fit, additive in ABI 52, on a block container: its lines are broken at the text's own size, then the text grows or
+ * shrinks to fill their room: as the line that allows the least (neither of the two next bits), each line by itself but the
+ * last one and those a forced break ends (PER_LINE), or each line (PER_LINE_ALL). Both bits of a pair are malformed. How far
+ * it goes is in text_align's bits 16 to 31, in thousandths of the font size (0: no limit). A LF_UI_PAINT_TEXT's font_size is
+ * then its line's. LETTER_PERCENT and WORD_PERCENT, on a text: its letter or word spacing is a percentage of its font size,
+ * and follows it. */
+#define LF_UI_TEXT_FLAGS_FIT_GROW (1u << 9)
+#define LF_UI_TEXT_FLAGS_FIT_SHRINK (2u << 9)
+#define LF_UI_TEXT_FLAGS_FIT_PER_LINE (1u << 11)
+#define LF_UI_TEXT_FLAGS_FIT_PER_LINE_ALL (2u << 11)
+#define LF_UI_TEXT_FLAGS_LETTER_PERCENT (1u << 13)
+#define LF_UI_TEXT_FLAGS_WORD_PERCENT (1u << 14)
+#define LF_UI_TEXT_FIT_LIMIT_SHIFT 16u
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_MIXED 0u
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_UPRIGHT (1u << 16)
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_SIDEWAYS (2u << 16)

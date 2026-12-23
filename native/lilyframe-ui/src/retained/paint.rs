@@ -1696,6 +1696,7 @@ impl UiDocument {
                     container: slot,
                     first,
                     end,
+                    fit: 1.0,
                 },
                 width: inline_size,
                 shape: replay
@@ -1709,6 +1710,7 @@ impl UiDocument {
                 em,
                 rtl: frame.rtl,
                 bidi: strut.map_or(Default::default(), |strut| strut.style.bidi),
+                fit: strut.map_or(Default::default(), |strut| strut.style.fit),
                 // As the layout indents it: the run that starts the container's content.
                 indent: match strut {
                     Some(strut) if starts == Some(first) && !lettered => {
@@ -1767,6 +1769,7 @@ impl UiDocument {
                     seed: None,
                     placed: None,
                     middle: None,
+                    fit: 1.0,
                 };
                 lay_out_in_frame(&breaker, &mut sink, shifts, mirror.is_some());
                 sink.end();
@@ -1789,6 +1792,7 @@ impl UiDocument {
                 held: [None; TURNED_PER_LINE],
                 holding: 0,
                 middle: 0.0,
+                fit: 1.0,
             };
             lay_out_moved(&breaker, &mut sink, shifts, mirror, clamped as usize);
             sink.end();
@@ -1857,15 +1861,21 @@ impl UiDocument {
 
     /// The font a box's inline-level children align to (its strut's), as the pass reads it; `None` without a font.
     fn em(&self, slot: u32) -> Option<Em> {
+        self.fitted_em(slot, 1.0)
+    }
+
+    /// `em`, on a line whose text is `fit` times as large (`text-fit`).
+    fn fitted_em(&self, slot: u32, fit: f64) -> Option<Em> {
         let strut = self.styles[slot as usize].strut?;
         let font = self.font(strut.font)?;
-        let (ascent, descent) = text::content_area(font, &strut.style);
+        let style = strut.style.fitted(fit);
+        let (ascent, descent) = text::content_area(font, &style);
         Some(Em {
-            size: strut.style.font_size,
-            x_height: text::x_height(font, &strut.style),
+            size: style.font_size,
+            x_height: text::x_height(font, &style),
             ascent,
             descent,
-            em_ascent: text::scaled_traits(font, &strut.style).em_ascent,
+            em_ascent: text::scaled_traits(font, &style).em_ascent,
         })
     }
 
@@ -1873,16 +1883,15 @@ impl UiDocument {
         self.em(slot).unwrap_or_default()
     }
 
-    /// An inline box's own font's line box and content area (its strut), as the pass reads them.
-    fn inline_font(&self, slot: u32) -> (Option<text::LineMetrics>, (f64, f64)) {
+    /// An inline box's own font's line box and content area (its strut), as the pass reads them, on a line whose text is
+    /// `fit` times as large (`text-fit`).
+    fn inline_font(&self, slot: u32, fit: f64) -> (Option<text::LineMetrics>, (f64, f64)) {
         let Some(strut) = self.styles[slot as usize].strut else {
             return (None, (0.0, 0.0));
         };
+        let style = strut.style.fitted(fit);
         match self.font(strut.font) {
-            Some(font) => (
-                Some(text::line_metrics(font, &strut.style)),
-                text::content_area(font, &strut.style),
-            ),
+            Some(font) => (Some(text::line_metrics(font, &style)), text::content_area(font, &style)),
             None => (None, (0.0, 0.0)),
         }
     }
@@ -1966,7 +1975,7 @@ impl PaintSource<'_> {
 
     /// The line box of an inline box's own font about the lines' baseline.
     fn strut(&self, node: u32) -> Option<text::LineMetrics> {
-        let (metrics, area) = self.document.inline_font(node);
+        let (metrics, area) = self.document.inline_font(node, 1.0);
         metrics.map(|metrics| self.mode.metrics(metrics, area))
     }
 
@@ -2002,9 +2011,9 @@ impl PaintSource<'_> {
             bar,
         );
         // (Without a font of its own, a percentage `vertical-align` refers to its parent's line height, which it inherits.)
-        let line = match document.inline_font(node).0 {
+        let line = match document.inline_font(node, 1.0).0 {
             None if matches!(own.vertical_align, crate::flex::VerticalAlign::Percent(_)) => {
-                document.boxes().parent(node).and_then(|parent| document.inline_font(parent).0)
+                document.boxes().parent(node).and_then(|parent| document.inline_font(parent, 1.0).0)
             }
             line => line,
         };
@@ -2074,6 +2083,11 @@ impl inline::Source for PaintSource<'_> {
 
     fn text_area(&self, font: &Font, style: &text::TextStyle) -> (f64, f64) {
         self.mode.area(text::content_area(font, style))
+    }
+
+    fn fitted(&self, node: u32, fit: f64) -> (Option<text::LineMetrics>, Option<Em>) {
+        let (metrics, area) = self.document.inline_font(node, fit);
+        (metrics.map(|metrics| self.mode.metrics(metrics, area)), self.document.fitted_em(node, fit).map(|em| self.settled(em)))
     }
 
     fn first_line(&self) -> Option<(Option<text::LineMetrics>, Em)> {
@@ -2460,6 +2474,8 @@ struct FragmentPainter<'d, 'a, 'b, S: PaintSink> {
     seed: Seed,
     placed: Option<f64>,
     middle: Option<f64>,
+    /// The current line's (`inline::Run::fit`).
+    fit: f64,
 }
 
 impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
@@ -2597,10 +2613,10 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
             Some(leaf) => (
                 document
                     .font(leaf.font)
-                    .map_or((0.0, 0.0), |font| text::content_area(font, &leaf.style)),
+                    .map_or((0.0, 0.0), |font| text::content_area(font, &leaf.style.fitted(self.fit))),
                 Edges::default(),
             ),
-            None => (document.inline_font(fragment.node).1, insets(layout, self.containing)),
+            None => (document.inline_font(fragment.node, self.fit).1, insets(layout, self.containing)),
         };
         let area = self.mode.area(area);
         // Turned: its edges and moves in the run's frame (`Turn`).
@@ -2680,6 +2696,10 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
 }
 
 impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
+    fn fit(&mut self, fit: f64) {
+        self.fit = fit;
+    }
+
     fn word(&mut self, node: u32, _text: &str, x: f64, width: f64, baseline: f64) {
         self.anchor_at(node, baseline);
         self.cover(node, x, width, baseline);
@@ -2810,6 +2830,8 @@ struct RunPainter<'d, 'a, 'b, S: PaintSink> {
     held: [Option<PaintCommand>; TURNED_PER_LINE],
     holding: usize,
     middle: f64,
+    /// The current line's (`inline::Run::fit`).
+    fit: f64,
 }
 
 impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
@@ -2867,11 +2889,12 @@ impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
         if !visible(style.text_rgba) {
             return;
         }
-        let metrics = text::line_metrics(font, &leaf.style);
+        let set_in = leaf.style.fitted(self.fit);
+        let metrics = text::line_metrics(font, &set_in);
         let shift = self.shifts.at(document, slot);
         let (dx, dy) = self.turn.map_or(shift, |turn| turn.along(shift));
         // Its glyphs' own baseline, which is not the lines' where that is the central one.
-        let area = text::content_area(font, &leaf.style);
+        let area = text::content_area(font, &set_in);
         let set = baseline + anchor + area.0 - self.mode.area(area).0;
         let baseline = set + dy;
         let glyphs = self.out.counts.glyphs;
@@ -2885,7 +2908,7 @@ impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
             },
             baseline,
             font: leaf.font,
-            font_size: leaf.style.font_size,
+            font_size: set_in.font_size,
             rgba: style.text_rgba,
             first_glyph: saturate(first_glyph),
             glyph_count: saturate(glyphs - first_glyph),
@@ -2909,6 +2932,10 @@ impl<S: PaintSink> LineSink for GlyphsOut<'_, '_, S> {
 }
 
 impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
+    fn fit(&mut self, fit: f64) {
+        self.fit = fit;
+    }
+
     /// A line ends its text: a `Text` command is one line of a text leaf, even where the next line sits on the same
     /// baseline (the lines of a block the columns broke, each at the top of its column).
     fn line(&mut self, top: f64, height: f64, _baseline: f64) {
@@ -2976,7 +3003,7 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
             let dx = self.turn.map_or(shift, |turn| turn.along(shift)).0;
             text::place_word(
                 font,
-                &leaf.style,
+                &leaf.style.fitted(self.fit),
                 word,
                 self.left + x + dx,
                 &mut GlyphsOut(&mut *self.out, if self.turn.is_some() { leaf.style.orientation } else { text::TextOrientation::Mixed }),
@@ -4176,6 +4203,10 @@ impl<'a> MirrorSink<'a> {
 }
 
 impl Sink for MirrorSink<'_> {
+    // (Told between two lines: nothing of the one before is held.)
+    fn fit(&mut self, fit: f64) {
+        self.inner.fit(fit);
+    }
     fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
         self.held.push(Mirrored::Word { node, text: text.to_string(), x, width, baseline });
     }
@@ -4266,6 +4297,9 @@ impl<'a> ShiftSink<'a> {
 }
 
 impl Sink for ShiftSink<'_> {
+    fn fit(&mut self, fit: f64) {
+        self.inner.fit(fit);
+    }
     fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
         self.inner.word(node, text, x + self.dx, width, baseline + self.dy);
     }
