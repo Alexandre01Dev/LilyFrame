@@ -231,7 +231,16 @@ pub const CACHE_QUOTA: u64 = 256 << 20;
 /// Marks a cached font used now (its time of change), for `trim_cache` to take out those used longest ago first. A
 /// font another process holds open may refuse: nothing is lost then.
 fn touch(path: &str) {
-    if let Ok(file) = std::fs::File::options().write(true).open(path) {
+    let mut how = std::fs::File::options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Its attributes alone (FILE_WRITE_ATTRIBUTES), whoever has it open: a font in use was never marked used.
+        how.access_mode(0x100).share_mode(7);
+    }
+    #[cfg(not(windows))]
+    how.write(true);
+    if let Ok(file) = how.open(path) {
         let _ = file.set_modified(std::time::SystemTime::now());
     }
 }
