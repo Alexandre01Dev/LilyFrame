@@ -77,6 +77,8 @@ struct Tree {
     fonts: Vec<bool>,
     /// Every box takes nothing of its font on a line without a text of its own (`TextStyle::hollow`).
     hollow: bool,
+    /// How many times an item of it was read.
+    read: std::cell::Cell<usize>,
 }
 
 impl Tree {
@@ -86,6 +88,7 @@ impl Tree {
             aligns: vec![VerticalAlign::Baseline],
             fonts: vec![false],
             hollow: false,
+            read: std::cell::Cell::new(0),
         }
     }
 
@@ -110,6 +113,7 @@ impl Tree {
 
 impl Source for Tree {
     fn item(&self, node: u32) -> Item<'_> {
+        self.read.set(self.read.get() + 1);
         match &self.nodes[node as usize].0 {
             Node::Text(text, style) => Item::Text {
                 font: font(),
@@ -170,7 +174,7 @@ impl Source for Tree {
 
     fn next_sibling(&self, node: u32) -> Option<u32> {
         let parent = self.nodes[node as usize].1?;
-        self.children(parent).find(|&sibling| sibling > node)
+        (node + 1..self.nodes.len() as u32).find(|&next| self.nodes[next as usize].1 == Some(parent))
     }
 
     fn parent(&self, node: u32) -> Option<u32> {
@@ -1536,6 +1540,26 @@ fn a_trailing_space_kerns_with_the_next_text_s_first_character() {
     let a = tree.add(span, Node::Kerned("A"));
     let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
     assert_eq!(collect.words[1], word(a, "A", 8.0 - 0.25 + 4.0 - 0.5, 13.0));
+}
+
+/// The white space after a space collapses, and what it would kern with is not looked for: each of the spaces between empty
+/// boxes read on past all the boxes after it. The space that stays kerns with the text after them all.
+#[test]
+fn spaces_between_empty_boxes_do_not_read_on() {
+    let laid = |count: usize| {
+        let mut tree = Tree::new();
+        tree.add(0, Node::Kerned("a "));
+        for _ in 0..count {
+            tree.add(0, Node::Inline);
+            tree.add(0, Node::Kerned(" "));
+        }
+        let last = tree.add(0, Node::Kerned("A"));
+        let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        assert_eq!(collect.words[1], word(last, "A", 8.0 - 0.25 + 4.0 - 0.5, 13.0), "{count}");
+        tree.read.get()
+    };
+    let (few, many) = (laid(10_000), laid(40_000));
+    assert!(many < 5 * few && many < 40 * 40_000, "{few} items read, then {many}");
 }
 
 /// `text-align-last` (CSS Text 3 §6.3) places a run's last line: where `text-align` says, but a justified one at the

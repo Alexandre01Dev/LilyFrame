@@ -2877,7 +2877,9 @@ impl<'s, S: Source> Cursor<'s, S> {
                 if trailing {
                     // And with the next text's first character, as a space between words of one text does, when that
                     // text goes on right after it (the same font, size, spacing and place, past edges of no width).
+                    // (One that collapses takes no room: the space before it read that far already.)
                     let after = if !self.peeking
+                        && !self.spaced
                         && style.kerning != text::FontKerning::None
                         && font.kerns_after(' ')
                     {
@@ -2885,7 +2887,9 @@ impl<'s, S: Source> Cursor<'s, S> {
                     } else {
                         0.0
                     };
-                    self.late = later_share(font, after, reversed);
+                    if !self.spaced {
+                        self.late = later_share(font, after, reversed);
+                    }
                     return Some(Piece::Space {
                         node,
                         width: space + after,
