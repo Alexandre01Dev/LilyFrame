@@ -4,7 +4,7 @@
 //! case was measured in Edge (the C# host's TableAnonymousObjectsTests).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::NodeId;
-use lilyframe_compiler::ui::UiDisplay;
+use lilyframe_compiler::ui::*;
 
 fn compiled(html: &str, width: f64) -> CompiledPage {
     compile(html, CompileOptions { viewport_width: width, viewport_height: 800.0, states: true, best_effort: true, ..CompileOptions::default() })
@@ -244,4 +244,22 @@ fn table_parts_in_boxes_that_are_not_there_are_their_parents() {
     // Without a part of a table in it, such a box keeps its children.
     let p = page(r#"<div id="t"><div id="u" style="display: contents"><b id="a">a</b></div></div>"#);
     assert_eq!((kids(&p, named(&p, "t")).as_str(), kids(&p, named(&p, "u")).as_str()), ("u", "a"));
+}
+
+/// What tables inherit reaches the anonymous ones: a cell in a `<table>` made a block keeps the 2 px of the browser's sheet
+/// around it, and one in a right-to-left vertical box lies that way.
+#[test]
+fn an_anonymous_part_inherits_what_tables_do() {
+    let p = page("<table id=\"t\" style=\"display: block; border-collapse: collapse; caption-side: bottom\"><tr><td></td></tr></table>");
+    let table = p.tree[named(&p, "t")].children[0];
+    let style = &p.tree[table].style;
+    assert_eq!((style.display, style.border_spacing_x, style.border_spacing_y), (UiDisplay::Table, 2.0, 2.0));
+    assert_eq!((style.border_collapse, style.caption_side), (UiBorderCollapse::Collapse, UiCaptionSide::Bottom));
+    let p = page("<div id=\"t\" style=\"direction: rtl; writing-mode: vertical-rl; text-align: center\"><b class=\"c\">a</b></div>");
+    let table = p.tree[named(&p, "t")].children[0];
+    for n in [table, p.tree[table].children[0]] {
+        let node = &p.tree[n];
+        assert_eq!((node.style.writing_mode, node.style.text_direction, node.style.text_align), (UiWritingMode::VerticalRl, UiTextDirection::Rtl, UiTextAlign::Center));
+        assert!(node.strut.is_some());
+    }
 }

@@ -389,7 +389,7 @@ impl Compilation {
         for &child in &children {
             self.tree[child].parent = None;
         }
-        super::build::anonymous_table_boxes(&mut self.tree, display, &mut children);
+        super::build::anonymous_table_boxes(&mut self.tree, node, &mut children);
         self.tree.add(node, &children);
     }
 

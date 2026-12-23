@@ -1199,8 +1199,8 @@ impl Compilation {
         // Table parts out of place get the anonymous boxes CSS gives them (CSS 2.1 §17.2.1), hidden ones too: the core
         // takes no table cell outside a row, shown or not (fx-media-queries under 600 px: its thead hidden, its rows
         // blocks, their th still cells, and the core refused the page). The C# Build.
+        anonymous_table_boxes(&mut self.tree, node, &mut children);
         let d = self.tree[node].style.display;
-        anonymous_table_boxes(&mut self.tree, d, &mut children);
         if !(flows || in_table || inside || hidden)
             && matches!(d, UiDisplay::Flex | UiDisplay::InlineFlex | UiDisplay::Grid | UiDisplay::InlineGrid | UiDisplay::Contents)
         {
@@ -2781,8 +2781,9 @@ fn table_white_space(tree: &Tree, children: &mut Vec<NodeId>, breaks_kept: bool)
 }
 
 /// CSS 2.1 §17.2.1: cells outside a row in an anonymous row, rows outside a table in an anonymous table; in a table or a
-/// row group, what is no part of a table in an anonymous row too (anonymous_rows).
-pub(super) fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children: &mut Vec<NodeId>) {
+/// row group, what is no part of a table in an anonymous row too (anonymous_rows). `node`: the box whose children they are.
+pub(super) fn anonymous_table_boxes(tree: &mut Tree, node: NodeId, children: &mut Vec<NodeId>) {
+    let parent = tree[node].style.display;
     let cell = |t: &Tree, n: NodeId| t[n].text.is_none() && t[n].style.display == UiDisplay::TableCell;
     // A proper table child (a row, a row group, a caption, a column or a column group) outside a table, in one anonymous
     // table with those beside it; a column in a column group is where it belongs (CSS 2.1 §17.2.1 rule 2.3, Blink's
@@ -2818,18 +2819,18 @@ pub(super) fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children
         }
         // A table that holds no part of a table keeps its content: the core gives it one anonymous cell.
         UiDisplay::Table | UiDisplay::InlineTable if children.iter().any(|&n| is_table_part(tree, n)) => {
-            anonymous_rows(tree, children, &|tree, n| is_table_part(tree, n) && tree[n].style.display != UiDisplay::TableCell);
+            anonymous_rows(tree, node, children, &|tree, n| is_table_part(tree, n) && tree[n].style.display != UiDisplay::TableCell);
         }
         UiDisplay::Table | UiDisplay::InlineTable => {}
         // (In a row group a row alone is no content of an anonymous one: a caption, a column or a row group there is a table
         // of its own in a cell; Blink's `LayoutTableSection::AddChild`, Chromium 152, WPT CSS2 `table-anonymous-objects-105`.)
         UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup => {
-            anonymous_rows(tree, children, &|tree, n| tree[n].text.is_none() && tree[n].style.display == UiDisplay::TableRow);
+            anonymous_rows(tree, node, children, &|tree, n| tree[n].text.is_none() && tree[n].style.display == UiDisplay::TableRow);
         }
-        UiDisplay::TableRow => wrap(tree, children, &proper, table, "#anonymous-table"),
+        UiDisplay::TableRow => wrap(tree, node, children, &proper, table, "#anonymous-table"),
         _ => {
-            wrap(tree, children, &cell, UiDisplay::TableRow, "#anonymous-row");
-            wrap(tree, children, &proper, table, "#anonymous-table");
+            wrap(tree, node, children, &cell, UiDisplay::TableRow, "#anonymous-row");
+            wrap(tree, node, children, &proper, table, "#anonymous-table");
         }
     }
 }
@@ -2837,6 +2838,29 @@ pub(super) fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children
 /// Hidden, or a `display: contents` box whose children were moved out of it.
 fn makes_no_box(tree: &Tree, n: NodeId) -> bool {
     tree[n].style.display == UiDisplay::None || tree[n].table_parts == TableParts::Moved
+}
+
+/// An anonymous part of a table for children of `node`: what tables and lines inherit is its, the rest initial (Blink's
+/// `CreateAnonymousStyleWithDisplay`; WPT CSS2 `content-142`: a cell in a `<table>` made a block keeps the 2 px around it).
+fn anonymous_part(tree: &Tree, node: NodeId, display: UiDisplay, name: &str) -> Node {
+    let around = &tree[node];
+    let s = &around.style;
+    let mut part = Node::new(UiStyle {
+        display,
+        writing_mode: s.writing_mode,
+        text_direction: s.text_direction,
+        text_align: s.text_align,
+        text_indent: s.text_indent,
+        white_space: s.white_space,
+        border_collapse: s.border_collapse,
+        border_spacing_x: s.border_spacing_x,
+        border_spacing_y: s.border_spacing_y,
+        caption_side: s.caption_side,
+        ..anonymous_style()
+    });
+    part.strut = around.strut.clone();
+    part.name = Some(shared_name(name));
+    part
 }
 
 /// A box shown as a part of a table: a row, a row group, a cell, a caption, a column or a column group.
@@ -2862,17 +2886,16 @@ fn is_table_part(tree: &Tree, n: NodeId) -> bool {
 /// and absolute boxes open no row: between two that go into a row they go into it too, after the last one they stay
 /// outside it (an absolute box in an anonymous cell would take the cell's place as its own). A figure's image beside its
 /// `display: table-caption` (Wikipedia's thumbnails): an anonymous row, not a box the table leaves out.
-fn anonymous_rows(tree: &mut Tree, children: &mut Vec<NodeId>, ends: &dyn Fn(&Tree, NodeId) -> bool) {
+fn anonymous_rows(tree: &mut Tree, node: NodeId, children: &mut Vec<NodeId>, ends: &dyn Fn(&Tree, NodeId) -> bool) {
     let mut out: Vec<NodeId> = Vec::with_capacity(children.len());
     let mut row: Vec<NodeId> = Vec::new();
     // Hidden and absolute boxes met while a row is open.
     let mut hidden: Vec<NodeId> = Vec::new();
     let close = |tree: &mut Tree, out: &mut Vec<NodeId>, row: &mut Vec<NodeId>, hidden: &mut Vec<NodeId>| {
         if !row.is_empty() {
-            let mut b = Node::new(UiStyle { display: UiDisplay::TableRow, ..anonymous_style() });
-            b.name = Some(shared_name("#anonymous-row"));
+            let b = anonymous_part(tree, node, UiDisplay::TableRow, "#anonymous-row");
             let b = tree.add_node(b);
-            anonymous_table_boxes(tree, UiDisplay::TableRow, row);
+            anonymous_table_boxes(tree, b, row);
             tree.add(b, row);
             out.push(b);
             row.clear();
@@ -2905,7 +2928,7 @@ fn anonymous_rows(tree: &mut Tree, children: &mut Vec<NodeId>, ends: &dyn Fn(&Tr
 
 /// Each run of children that pass the test in one anonymous box, with the white space and the hidden elements between
 /// them: a display: none element (a <script>) makes no box, so it does not end a run (CSS 2.1 §17.2.1).
-fn wrap(tree: &mut Tree, children: &mut Vec<NodeId>, part: &dyn Fn(&Tree, NodeId) -> bool, display: UiDisplay, name: &str) {
+fn wrap(tree: &mut Tree, node: NodeId, children: &mut Vec<NodeId>, part: &dyn Fn(&Tree, NodeId) -> bool, display: UiDisplay, name: &str) {
     let mut i = 0;
     while i < children.len() {
         if !part(tree, children[i]) {
@@ -2923,8 +2946,7 @@ fn wrap(tree: &mut Tree, children: &mut Vec<NodeId>, part: &dyn Fn(&Tree, NodeId
                 break;
             }
         }
-        let mut b = Node::new(UiStyle { display, ..UiStyle::initial() });
-        b.name = Some(shared_name(name));
+        let b = anonymous_part(tree, node, display, name);
         let inner: Vec<NodeId> = children[i..=end].iter().copied().filter(|&n| tree[n].text.is_none()).collect();
         let b = tree.add_node(b);
         tree.add(b, &inner);
