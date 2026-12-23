@@ -373,3 +373,30 @@ fn an_absolute_box_after_a_full_line_is_on_the_next() {
         ],
     );
 }
+
+/// A float after a forced break is under the line the break ends, in an inline box as in the block.
+#[test]
+fn a_float_after_a_break_in_an_inline_box_is_under_its_line() {
+    check(
+        "breaks",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:400px;margin-left:100px;border-top:1px solid}i{float:left;width:50px;height:10px}p{margin:0}",
+        &[
+            ("<section><div id=a><span id=b><br><i id=c></i></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 0.0, 17.0], [100.0, 21.0, 50.0, 10.0]]),
+            ("<section><div id=a><br><i id=b></i></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 21.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b>abc<br><i id=c></i></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 25.797, 17.0], [100.0, 21.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b>abc<br> <i id=c></i> </span> </div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 25.797, 17.0], [100.0, 21.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b>abc<br> <i id=c></i> </span> def</div></section>", &[[100.0, 1.0, 400.0, 40.0], [100.0, 2.0, 25.797, 17.0], [100.0, 21.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b>abc<br><i id=c></i>def</span></div></section>", &[[100.0, 1.0, 400.0, 40.0], [100.0, 2.0, 72.25, 37.0], [100.0, 21.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b><b id=c>abc<br></b><i id=d></i></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 27.578, 17.0], [100.0, 2.0, 27.578, 17.0], [100.0, 21.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b>abc<br></span><b id=c><i id=d></i></b></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 25.797, 17.0], [150.0, 21.0, 0.0, 0.0], [100.0, 21.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b>abc<br><b id=c><i id=d></i></b></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 25.797, 17.0], [150.0, 21.0, 0.0, 0.0], [100.0, 21.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b style=white-space:pre>abc\n<i id=c></i></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 25.797, 17.0], [100.0, 21.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b style=white-space:pre>abc\n<i id=c></i>def</span></div></section>", &[[100.0, 1.0, 400.0, 40.0], [100.0, 2.0, 72.25, 37.0], [100.0, 21.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b>abc<br><p id=c>x</p><i id=d></i></span></div></section>", &[[100.0, 1.0, 400.0, 40.0], [100.0, 2.0, 400.0, 39.0], [100.0, 21.0, 400.0, 20.0], [100.0, 41.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b>abc<p id=c>x</p><i id=d></i></span></div></section>", &[[100.0, 1.0, 400.0, 40.0], [100.0, 2.0, 400.0, 39.0], [100.0, 21.0, 400.0, 20.0], [100.0, 41.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b>abc<p id=c>x</p><i id=d></i>def</span></div></section>", &[[100.0, 1.0, 400.0, 60.0], [100.0, 2.0, 400.0, 57.0], [100.0, 21.0, 400.0, 20.0], [100.0, 41.0, 50.0, 10.0]]),
+            ("<section><div id=a><span id=b>abc<br><i id=c><b id=d style=position:absolute>x</b></i></span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 25.797, 17.0], [100.0, 21.0, 50.0, 10.0], [100.0, 21.0, 8.906, 20.0]]),
+            ("<section><div id=a><span id=b>abc<br><i id=c></i><br><i id=d></i></span></div></section>", &[[100.0, 1.0, 400.0, 40.0], [100.0, 2.0, 25.797, 17.0], [100.0, 21.0, 50.0, 10.0], [100.0, 41.0, 50.0, 10.0]]),
+        ],
+    );
+}

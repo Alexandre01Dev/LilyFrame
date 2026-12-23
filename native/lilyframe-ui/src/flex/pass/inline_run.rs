@@ -2477,31 +2477,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if !self.inline_level(child) {
                 if self.floating(child) {
                     let (at, cleared) = match broken {
-                        Some((line, clear)) => {
-                            let next = self.ws.run_lines.get(line as usize + 1).copied();
-                            let ended = self.ws.run_lines.get(line as usize).copied();
-                            let at = match next {
-                                // Where the next line would start, not where a float too wide for it (this one,
-                                // laid out before) has sent it: right below the line the break ended, with no
-                                // height, so that a float too wide for any line stays there as at the start of an
-                                // empty line (Edge 158, WPT css-overflow `line-clamp/line-clamp-auto-015`, `-016`:
-                                // a 300 wide float after "Line 4\n" in 200 is at the fifth line's place, the line
-                                // below it).
-                                Some(_)
-                                    if clear == crate::flex::Clear::None
-                                        && let Some([top, ended_height, _]) = ended =>
-                                {
-                                    Some([top + ended_height, top + ended_height, 0.0])
-                                }
-                                Some([top, height, _]) => Some([top, top + height, 0.0]),
-                                None => self
-                                    .ws
-                                    .run_lines
-                                    .get(line as usize)
-                                    .map(|&[top, height, _]| [top + height, top + height, 0.0]),
-                            };
-                            (at, clear)
-                        }
+                        Some((line, clear)) => (self.under_break(line, clear), clear),
                         // The content before it on that line, however the line is aligned.
                         None => (
                             anchor.and_then(|(line, reach)| {
@@ -2577,8 +2553,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.ws.results[result_base + index] = self.ws.inline_entries[entry].record;
             let stop = self.ws.inline_entries[entry].end as usize;
             let mut on_a_line = false;
+            // (Of what is in an inline box, the same.)
+            let mut broken_in = broken;
+            let mut breaks = false;
             for at in entry..stop {
                 let inner = self.ws.inline_entries[at];
+                if inner.kind == InlineKind::Other
+                    && let Some((line, clear)) = broken_in
+                    && self.floating(inner.node)
+                {
+                    let under = self.under_break(line, clear);
+                    push(&mut self.ws.float_anchors, (super::float::NESTED_FLOAT | inner.node, under, clear))?;
+                    broken_in = Some((line, crate::flex::Clear::None));
+                    continue;
+                }
                 if inner.kind == InlineKind::Other && self.floating(inner.node) {
                     // Inside an inline box that opens on a later line than the content before it: the lines broke
                     // before that box, and the float, not right at the break, goes with it. It is placed before
@@ -2614,6 +2602,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     continue;
                 }
                 let extent = self.ws.inline_extents[at];
+                if extent.placed && extent.line != NONE && matches!(inner.kind, InlineKind::Text | InlineKind::Atomic | InlineKind::Block) {
+                    breaks = inner.kind == InlineKind::Text && self.ends_in_forced_break(inner.node);
+                    broken_in = breaks.then(|| (extent.line, self.style(inner.node).clear));
+                }
                 if around && inner.kind == InlineKind::Block {
                     let place = (extent.placed && extent.line != NONE).then_some([extent.first, inner.height, inner.margins.top]);
                     push(&mut self.ws.float_anchors, (super::float::LINE_BLOCK | inner.node, place, crate::flex::Clear::None))?;
@@ -2655,6 +2647,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // Collapsed spaces after the break keep it the last thing on its line.
             broken = match (forced, anchor) {
                 (true, Some((line, _))) => Some((line, self.style(child).clear)),
+                _ if breaks => broken_in,
                 _ if on_a_line => None,
                 _ => broken,
             };
@@ -2664,6 +2657,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.note_block_margins(start, lines.count, floats);
         self.end_run(start);
         Ok(lines)
+    }
+
+    /// Where a float after the forced break that ends line `line` goes: the next line's top, bottom and start.
+    fn under_break(&self, line: u32, clear: crate::flex::Clear) -> Option<[f64; 3]> {
+        let ended = self.ws.run_lines.get(line as usize).map(|&[top, height, _]| top + height);
+        match self.ws.run_lines.get(line as usize + 1) {
+            // Where the next line would start, not where a float too wide for it (this one, laid out before) has sent it:
+            // right below the line the break ended, with no height, so that a float too wide for any line stays there as at
+            // the start of an empty line (Edge 158, WPT css-overflow `line-clamp/line-clamp-auto-015`, `-016`: a 300 wide
+            // float after "Line 4\n" in 200 is at the fifth line's place, the line below it).
+            Some(&[top, height, _]) if clear != crate::flex::Clear::None => Some([top, top + height, 0.0]),
+            _ => ended.map(|bottom| [bottom, bottom, 0.0]),
+        }
     }
 
     /// The record of the absolute box at entry `index`, a descendant of an inline box of the run laid out from
