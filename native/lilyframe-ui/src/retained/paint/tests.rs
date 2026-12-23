@@ -21920,6 +21920,39 @@ fn a_box_broken_by_spanners_is_the_union_of_its_fragments_as_blink_s() {
     }
 }
 
+/// A first piece kept whole below the columns' top makes balanced columns as high as it reaches, as Chromium 152
+/// balances them (probed 2026-12-23: wptfix/probe/span/s4.html; WPT css-multicol `multicol-fill-balance-009`, `-012`):
+/// in two columns 50 wide, a block 20 high below a top margin of 20 makes them 40 high, one below a margin of 30 before
+/// two more, 50 high (the two in the second column). Rects: the columns' container, then its children.
+#[test]
+fn a_first_piece_kept_whole_below_the_columns_top_makes_them_as_high() {
+    use crate::flex::{Multicol, contain};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = column_block(None);
+    columns.layout.width = Length::Points(100.0);
+    columns.layout.column_gap = Length::Points(0.0);
+    columns.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    let unbreakable = |top: f64| {
+        let mut block = column_block(Some(20.0));
+        block.layout.contain = contain::SIZE;
+        block.layout.margin.top = Length::Points(top);
+        block
+    };
+    let lay_out = |children: Vec<Style>| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), columns.clone())];
+        operations.extend(children.into_iter().map(|style| insert(Some(1), style)));
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[1..].to_vec()
+    };
+    assert_eq!(lay_out(vec![unbreakable(20.0)]), [(0.0, 0.0, 100.0, 40.0), (0.0, 20.0, 50.0, 20.0)]);
+    assert_eq!(
+        lay_out(vec![unbreakable(30.0), unbreakable(0.0), unbreakable(0.0)]),
+        [(0.0, 0.0, 100.0, 50.0), (0.0, 30.0, 50.0, 20.0), (50.0, 0.0, 50.0, 20.0), (50.0, 20.0, 50.0, 20.0)]
+    );
+}
+
 /// Spanners deeper than the container's children (`column-span: all` in the blocks the columns split), as Edge 158
 /// lays them out (probed on 2026-11-25 with `getClientRects`, three columns 92 wide 12 apart in 300, empty blocks 20
 /// high cut at the columns' ends, spanners 30 high). The spanner goes across the content box, whatever the padding of

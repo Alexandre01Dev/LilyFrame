@@ -1288,7 +1288,9 @@ wide, 12 apart) at 0, 104 and 208, two in each, the container 60 high; floats wi
 - a box over several columns is one rectangle, the union of its fragments (Edge's `getBoundingClientRect`): from its
   first column to its last, as high as the columns. Its children are placed again from it.
 
-The pieces are balanced as before. The columns are at least as tall as the tallest piece kept whole; a piece that may
+The pieces are balanced as before. The columns are at least as tall as the tallest piece kept whole, and as a first
+piece kept whole reaches below their top (Chromium 152: a block 20 high below a top margin of 20, in two columns, makes
+them 40 high); a piece that may
 be cut runs on into the next columns, at most 131 070 of them, and the rest overflows the last. A forced break before
 or after a box goes before its first piece or after its last. The work is the document's, not the columns': cuts are counted, a
 cut piece's columns are one segment of tops, the balancing estimate searches the 1/64 px lattice (about 36 × 17 steps

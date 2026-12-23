@@ -1448,7 +1448,12 @@ fn balanced_height_flows(
             (false, true) => 0.0,
             (false, false) => item.height,
         })
-        .fold(0.0, f64::max);
+        .fold(0.0, f64::max)
+        // A first piece kept whole below the first column's top (a top margin the container's start does not truncate,
+        // a block-start border and padding) takes that room of the column too, as Blink's balancing counts it
+        // (Chromium 152, probed: wptfix/probe/span/s4.html: a block 20 high below a top margin of 20, in two balanced
+        // columns, makes them 40 high; WPT css-multicol `multicol-fill-balance-009`, `-012`).
+        .max(items.first().filter(|first| !first.sliceable && first.flags & TALL_AVOID == 0).map_or(0.0, ColumnItem::bottom));
     // An absolute box's pieces end the run its top is in no higher than their lowest bottom.
     if !absolutes.is_empty() {
         extend_runs(items, &mut runs, absolutes);
