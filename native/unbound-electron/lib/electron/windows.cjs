@@ -1843,6 +1843,7 @@ class BrowserWindow extends EventEmitter {
       // (location.reload(): the page's own navigation, its address the initiator and the referrer, the cache
       // validated (local_frame.cc, LocalFrame::Reload: ResourceRequestForReload, kClientRedirect, kValidateCache).)
       if (!wc._url) return;
+      if (this._link) this._link.goes = true;
       this._navigate(wc._url, true, { httpReferrer: wc._url }, { initiator: wc._url, cache: 'validate', byPage: true }).catch((err) => {
         if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
       });
@@ -1861,6 +1862,7 @@ class BrowserWindow extends EventEmitter {
     const e = Object.assign(cancelable(), details);
     emitNative(wc, 'will-navigate', e, url, false, true, frame.processId, frame.routingId);
     if (frameEvent.defaultPrevented || e.defaultPrevented) return;
+    if (this._link) this._link.goes = true;
     this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url, referrerPolicy: wc._referrerPolicy, byPage: true }).catch((err) => {
       if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
     });
@@ -2199,12 +2201,14 @@ class BrowserWindow extends EventEmitter {
       // first, however late this process comes to it.)
       setTimeout(() => setImmediate(() => (link.left.over = true)), LAST_ANSWERS).unref();
     };
-    // (A page that listens to none of its last events and answered all it was asked is ended at once.)
+    // (A page that listens to none of its last events and answered all it was asked is ended at once; one that went by
+    // itself, once the script that sent it is through: what it said next was lost, its window ended as it spoke.)
     const { hears } = link.page;
+    const speaks = hears || link.goes === true;
     const frame = leftFrame(link.page, wc.id);
     link.page.leave(frame, wc._subframes);
-    link.left = { frame, asked, answered: () => hears || asked.size || finish(), over: false };
-    if (link.closed || (!asked.size && !hears)) {
+    link.left = { frame, asked, answered: () => speaks || asked.size || finish(), over: false };
+    if (link.closed || (!asked.size && !speaks)) {
       finish();
       return;
     }
@@ -2214,7 +2218,7 @@ class BrowserWindow extends EventEmitter {
     };
     timer = setTimeout(hears ? late : finish, LAST_ANSWERS);
     link.once('close', finish);
-    if (!hears) return;
+    if (!speaks) return;
     // (Nothing of it runs after them: it answers no more.)
     link.once('left', finish);
     if (!dropped) link.sendJson(TO_WINDOW.COMMAND, { op: 'leave' });
