@@ -3061,19 +3061,38 @@ fn anchored_boxes_with_fallbacks_inside_one_another_are_laid_out_a_bounded_numbe
     }
 }
 
+/// A flex row in balanced columns whose pieces, broken side by side, end in an earlier column than the first starts
+/// (the 351st tree of `random_trees_of_columns_are_laid_out_within_the_fill_s_bound`'s first generator): laid out, the
+/// row in the columns from the first any of its pieces is in to the last (it ran its fragments' count below zero).
+#[test]
+fn a_flex_row_whose_pieces_end_in_an_earlier_column_than_they_start_is_laid_out() {
+    let mut tree = FlexTree::new(Style { display: Display::Block, width: p(200.0), ..Style::default() });
+    let container = tree.add(NodeId::ROOT, block(Style { column_gap: p(0.0), ..Style::default() })).unwrap();
+    tree.set_multicol(container, Multicol { count: 3, ..Multicol::default() }).unwrap();
+    let flags = |own: u32| Multicol { flags: own, ..Multicol::default() };
+    let first = tree.add(container, block(Style { height: p(54.0), ..Style::default() })).unwrap();
+    tree.set_multicol(first, Multicol { count: 2, ..flags(multicol_flags::BREAK_BEFORE) }).unwrap();
+    let row = tree.add(container, Style { display: Display::Flex, height: p(4.0), ..Style::default() }).unwrap();
+    tree.set_multicol(row, flags(multicol_flags::BREAK_AFTER)).unwrap();
+    let mut margin = EdgeLengths::all(p(0.0));
+    margin.bottom = p(3.0);
+    let third = tree.add(container, block(Style { margin, ..Style::default() })).unwrap();
+    tree.set_multicol(third, flags(multicol_flags::AVOID_BREAK_BEFORE | multicol_flags::AVOID_BREAK_INSIDE)).unwrap();
+    margin.bottom = p(13.0);
+    tree.add(row, Style { display: Display::Flex, width: p(58.0), margin, ..Style::default() }).unwrap();
+    tree.add(third, Style { display: Display::Flex, ..Style::default() }).unwrap();
+    let nested = tree.add(row, block(Style { width: p(16.0), height: p(2.0), ..Style::default() })).unwrap();
+    tree.set_multicol(nested, Multicol { count: 2, ..flags(multicol_flags::AVOID_BREAK_AFTER) }).unwrap();
+    compute_layout(&tree, Constraints::default(), None).unwrap();
+}
+
 /// Some thousand small trees of columns, random: heights, margins, forced and avoided breaks, boxes kept whole, floats,
 /// flex rows, columns in columns, filled in turn or balanced. Each is laid out, every fill within its bound (a test
 /// build fails a fill past the steps it is proved to take or past its budget: `multicol::fill_flows`), as the review
-/// of breaks-land asked after a fill that went round for ever.
+/// of breaks-land asked after a fill that went round for ever. Each tree is made from its own seed, and one that fails
+/// is named with what it holds.
 #[test]
 fn random_trees_of_columns_are_laid_out_within_the_fill_s_bound() {
-    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-    let mut next = move |below: u64| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed % below
-    };
     let flags = [
         multicol_flags::BREAK_BEFORE,
         multicol_flags::BREAK_AFTER,
@@ -3081,15 +3100,25 @@ fn random_trees_of_columns_are_laid_out_within_the_fill_s_bound() {
         multicol_flags::AVOID_BREAK_AFTER,
         multicol_flags::AVOID_BREAK_INSIDE,
     ];
-    for _ in 0..1500 {
+    for index in 0..1500u64 {
+        let mut seed = (0x9e37_79b9_7f4a_7c15u64 ^ index.wrapping_mul(0x2545_f491_4f6c_dd1d)) | 1;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let mut held = String::new();
         let mut tree = FlexTree::new(Style { display: Display::Block, width: p(200.0), ..Style::default() });
         let height = if next(3) == 0 { Length::Auto } else { p((20 + next(120)) as f64) };
         let container = tree.add(NodeId::ROOT, block(Style { height, column_gap: p(0.0), ..Style::default() })).unwrap();
         let fill = if next(2) == 0 { multicol_flags::FILL_AUTO } else { 0 };
-        tree.set_multicol(container, Multicol { count: 2 + next(2) as u32, flags: fill, ..Multicol::default() }).unwrap();
-        let mut parents = vec![(container, 0u32, false)];
-        for _ in 0..1 + next(9) {
-            let (parent, depth, flex) = parents[next(parents.len() as u64) as usize];
+        let count = 2 + next(2) as u32;
+        tree.set_multicol(container, Multicol { count, flags: fill, ..Multicol::default() }).unwrap();
+        held += &format!("columns {count} fill {fill} height {height:?}\n");
+        let mut parents = vec![(container, 0u32, false, 0)];
+        for number in 1..2 + next(9) {
+            let (parent, depth, flex, at) = parents[next(parents.len() as u64) as usize];
             let kind = next(10);
             let mut style = block(Style::default());
             if kind == 0 {
@@ -3108,18 +3137,29 @@ fn random_trees_of_columns_are_laid_out_within_the_fill_s_bound() {
                 style.width = p((10 + next(60)) as f64);
                 style.float = if kind == 1 && !flex { Float::Left } else { Float::None };
             }
-            let node = tree.add(parent, style).unwrap();
             let own = flags.iter().filter(|_| next(6) == 0).fold(0, |own, flag| own | flag);
             let nested = kind == 2 && depth < 2;
+            held += &format!(
+                "{number} in {at}: {:?} {:?} height {:?} margins {:?} {:?} width {:?} breaks {own:#x}{}\n",
+                style.display,
+                style.float,
+                style.height,
+                style.margin.top,
+                style.margin.bottom,
+                style.width,
+                if nested { " columns 2" } else { "" }
+            );
+            let node = tree.add(parent, style).unwrap();
             if own != 0 || nested {
                 let count = if nested { 2 } else { 0 };
                 tree.set_multicol(node, Multicol { count, flags: own | fill * u32::from(nested), ..Multicol::default() }).unwrap();
             }
             if depth < 3 {
-                parents.push((node, depth + 1, kind == 0));
+                parents.push((node, depth + 1, kind == 0, number));
             }
         }
-        compute_layout(&tree, Constraints::default(), None).unwrap();
+        let laid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute_layout(&tree, Constraints::default(), None)));
+        assert!(matches!(laid, Ok(Ok(_))), "tree {index}:\n{held}");
     }
 }
 

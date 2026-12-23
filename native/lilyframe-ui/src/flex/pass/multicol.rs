@@ -4293,8 +4293,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let row = &rows[index];
                 let (low, high) = (first.max(row.first), last.min(row.end));
                 (low < high).then(|| {
-                    let (start, end) = (placement[low as usize].0, placement[high as usize - 1].1);
-                    let end = if index == row_last { end_column(row, start, end, high - 1) } else { end };
+                    let (mut start, mut end) = (placement[low as usize].0, placement[high as usize - 1].1);
+                    // (Pieces broken side by side, a flex line's or a grid row's, may end in an earlier column than the
+                    // first starts: the box is in the columns from the first any of them is in to the last.)
+                    if start > end {
+                        let pieces = placement[low as usize..high as usize].iter();
+                        (start, end) = pieces.fold((u32::MAX, 0), |(start, end), &(first, last)| (start.min(first), end.max(last)));
+                    }
+                    let end = if index == row_last { end_column(row, start, end, high - 1).max(start) } else { end };
                     (index as u32, start, end, high - 1)
                 })
             };
