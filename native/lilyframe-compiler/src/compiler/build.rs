@@ -300,6 +300,19 @@ impl Compilation {
         None
     }
 
+    /// Whether what an element holds is in an inline box: its own (`node`), or the one a `display: contents` element is in,
+    /// through others of that kind (Edge 159, WPT css-display `display-contents-whitespace-inside-inline`: a space alone
+    /// in one between two letters of a span is a space of its line).
+    fn in_inline_box(&self, element: ElementId, node: NodeId) -> bool {
+        let (mut at, mut display) = (element, self.tree[node].style.display);
+        while display == UiDisplay::Contents {
+            let Some(parent) = self.dom[at].parent else { return false };
+            let Some(holder) = self.built.get(&parent) else { return false };
+            (at, display) = (parent, self.tree[self.built_node(holder)].style.display);
+        }
+        display == UiDisplay::Inline
+    }
+
     /// A text child of the element being built (`build`): a run in its lines, or nothing.
     #[inline(never)]
     fn text_child(&mut self, open: &mut Open, k: usize, child: ElementId) {
@@ -695,7 +708,7 @@ impl Compilation {
         let children_ids = self.dom[element].children.clone();
         let text_of_child = |dom: &crate::html::Dom, ch: ElementId| dom[ch].text.clone().unwrap_or_default();
         // (White space alone in an inline box is a space of the line around it: `a<span> </span>b`.)
-        let kept = preserves || self.tree[node].style.display == UiDisplay::Inline;
+        let kept = preserves || self.in_inline_box(element, node);
         let has_text = children_ids.iter().any(|&ch| {
             self.dom[ch].is_text() && {
                 let t = text_of_child(&self.dom, ch);
@@ -1204,7 +1217,7 @@ impl Compilation {
             self.join_texts(&children);
         }
         if !preserves {
-            let inline = self.tree[node].style.display == UiDisplay::Inline;
+            let inline = self.in_inline_box(element, node);
             drop_blank_between_blocks(&self.tree, &mut children, inline);
         }
         // An editing host with nothing in it is as high as a line of its text, where the caret goes (Blink's
