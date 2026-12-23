@@ -3,13 +3,52 @@
 One native library shows a LilyFrame page inside an application written in any language, over any toolkit or engine. The
 application gets a finished picture and shows it where it likes; it passes on the mouse, the keys, the text and the size.
 
-- The interface: [`lilyframe_embed.h`](../native/lilyframe-embed/include/lilyframe_embed.h), 31 C functions. It is the
-  reference: every rule is written there once.
+- The interface: [`lilyframe_embed.h`](../native/lilyframe-embed/include/lilyframe_embed.h), C functions and plain structures.
+  It is the reference: every rule is written there once.
 - The library: [`native/lilyframe-embed`](../native/lilyframe-embed), Rust, over the engine's own host crate. No .NET, no
-  Froglet, no window, no graphics interface needed.
-- The adapters: [`bindings/`](../bindings), one folder each, with a README and an example.
+  window, no graphics interface needed.
+- The adapters: [`bindings/`](../bindings), one folder each, with a README and examples, all over the pages of
+  [`bindings/examples`](../bindings/examples).
 
 `bash bindings/build.sh` builds the library and puts it in `bindings/lib/`.
+
+## A page bound to a program
+
+A page is written in Froglet with a MOSS style, or in HTML, CSS and JavaScript. Both open with the same call and are bound the
+same way:
+
+| | In a Froglet page | In an HTML page | In the program (Python; C) |
+|---|---|---|---|
+| A value the program gives and reads | `store { health: Int = 100 }` | `lilyframe.values.health`, `data-value="health"` | `page.set("health", 73)`, `page.get("health")`; `lfe_view_set_int`, `lfe_view_get` |
+| The page changed it | `setHealth(80)` | `lilyframe.values.health = 80` | `page.on_change("health", f)`; `LFE_EVENT_VALUE` |
+| The program calls the page | `export fun heal(amount: Int): Int` | `lilyframe.provide({ heal })` | `page.call("heal", 10)`; `lfe_view_call`, `lfe_view_result` |
+| The page calls the program | `extern "app" fun use(item: String);` | `lilyframe.app.use(item)`, `data-call="use"` | `page.define("use", f)`; `lfe_view_define` |
+| A colour, a size | `tokens { color.accent: #e5484d }` | `:root { --accent: #2f6fde }` | `page.set_style("color.accent", "#2f9e44")`; `lfe_view_style` |
+
+**How a click reaches a library.** The page never sees the library; the program stands between them:
+
+```text
+the window gives the click to the program ─ page.pointer(DOWN, x, y)
+  the page finds what is under it        ─ onClick={fun(e: Event): Void { use(item.name); }}
+    `use` is the program's               ─ page.define("use", lambda item: inventory.use(item))
+      the program calls its library      ─ inventory.use("Sword")
+        and gives the page what changed  ─ page.set("items", inventory.items)
+```
+
+The function of the program's can answer: `extern "app" fun price(item: String): Int;`. (An HTML page that writes
+`await lilyframe.app.price(item)` lets it answer later.) In a toolkit or an engine the adapter gives the clicks itself. A mistake
+is said where it is: `page.set("helth", 1)` is "the page has no value helth: health?", and a wrong type is refused before
+anything runs.
+
+**Froglet without a page.** `lilyframe.Script.open("rules.flet")` loads a module as a program would load a Lua script: its
+functions are called, its `store` values read and set, and it calls the program's functions. No picture, no view.
+
+**Edit and see.** With `watch=True` (`LFE_VIEW_WATCH`), a `.fletx`, a `.moss`, a `.flet` or an HTML page that is saved is there
+again in the running program, the values of its `store` kept (the state of its components and the scroll are not). A build that
+fails leaves the page there and says why, with the file, the line and the column.
+
+**What ships.** `frog embed --release ui` builds the pages of a folder ahead. The shipped program holds that folder,
+`lilyframe_embed`, and `lilyframe_jsbridge` when a page has JavaScript: no compiler. A program without Froglet needs none of this.
 
 ## Languages, toolkits and engines
 
@@ -214,4 +253,60 @@ stays in Rust, as the engine it drives.
 ## Tests and measures
 
 `cargo test --release` in `native/lilyframe-embed` runs the tests of the drawing and of the glyphs, then two C programs:
-`tests/interface.c`, which uses the interface and misuses it, and the listing above.
+`tests/interface.c`, which uses the interface and misuses it, and the listing above. On 2026-12-23, on the Mac named below: 96
+tests, and 869 checks of the C interface with the release library, none failed.
+
+The measures below are of 2026-12-23, on a Mac (Apple silicon, 16 GB, macOS 27) that other work kept partly busy (a load of 12 to
+17). The memory is what the system counts as the process's own: what it wrote, compressed and swapped pages included.
+
+### What a small interface costs, and the usual ways beside it
+
+A health bar and a bag of two things, written once as a page of Froglet and MOSS and again the usual way of a few toolkits, at 300
+by 260 and scale 2. `bash bindings/measures/run.sh` runs them one after the other; [`bindings/measures`](../bindings/measures) has
+the sources. "A change" gives the health another value and ends with the finished picture in memory: the median of 300, in three
+runs. The first run after a build is not kept.
+
+| | Open | A change, all drawn again | Memory | Characters written |
+|---|---|---|---|---|
+| LilyFrame, Froglet and MOSS built ahead (what ships) | 46 to 52 ms | 0.52 to 0.55 ms | 24 to 25 MB | 2,003 |
+| LilyFrame, HTML, CSS and JavaScript | 208 to 231 ms | 0.52 to 0.54 ms | 40 to 41 MB | 2,097 |
+| SwiftUI | 79 to 84 ms | 1.30 to 1.36 ms | 14 MB | 1,576 |
+| Avalonia 11.2.8 (.NET 10) | 389 to 553 ms | 0.38 to 0.59 ms | 62 to 63 MB | 3,387 |
+| Swing (Java 25, its start included) | 338 to 439 ms | 0.66 to 0.91 ms | 73 to 74 MB | 3,237 |
+
+LilyFrame draws again only what changed, and says where. The number and the bar alone, 544 by 64 pixels, take 0.12 ms with
+Froglet built ahead, 0.15 to 0.24 ms with JavaScript, and 2.1 ms in development, where Froglet's bytecode is interpreted and the
+whole page function runs again. A turn when nothing changes takes less than a microsecond.
+
+What these figures do not say:
+
+- All of it is drawn by the processor, in memory. In a real window SwiftUI and Avalonia draw with the graphics card, and Avalonia
+  and Swing too draw only what changed: their own applications would not pay the times above.
+- Froglet is not shorter to write here than HTML, and SwiftUI is a quarter shorter than both. The characters leave out comments,
+  spaces and line breaks; types and the text's names are in them.
+- SwiftUI takes the least memory, by ten megabytes.
+- One interface, one Mac. Unity, Godot and Unreal are not installed here: nothing is claimed of their own interfaces.
+
+### Small devices
+
+A page needs no graphics card: the picture is drawn by the processor, behind one Rust module (`paint`). The figures are the Mac's
+above; no board was tried, and no build for one exists.
+
+| To ship | Size | Compressed (gzip) |
+|---|---|---|
+| `lilyframe_embed`, symbols removed | 14.0 MB | 6.5 MB |
+| `lilyframe_jsbridge`, for pages with JavaScript | 4.8 MB | 1.9 MB |
+| The Froglet page of the table above, built ahead | 0.65 MB | |
+
+| At rest, 300 by 260, scale 1 (the process alone: 2.2 MB) | With scripts | Without (`LFE_VIEW_NO_SCRIPTS`) |
+|---|---|---|
+| A coloured box | 27 MB | 6.7 MB |
+| A line of text | 36 MB | 18 MB |
+| The health bar and bag, in HTML | 39 MB | 20 MB |
+| The same in Froglet, built ahead | 21 MB | |
+
+The JavaScript engine is about 20 MB of it, a page's text about 11 MB. Of the 18 MB of a line of text without scripts, 3.6 MB are
+in use: the rest was freed after the opening, and the system's allocator keeps it. A build for such a
+device would also leave out the HTML and CSS compiler, the inspector and WebGL: today `lilyframe_host` depends on
+`lilyframe_compiler`, so a page compiled beforehand cannot be opened alone. That needs, in the host: a feature that takes the
+compiler out, and an entry that opens a compiled page.
