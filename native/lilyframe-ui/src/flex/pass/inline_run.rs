@@ -1127,6 +1127,11 @@ impl inline::Sink for RunSink<'_> {
         }
     }
 
+    fn below(&mut self, node: u32, x: f64, right_to_left: Option<bool>) {
+        // (`line` is the one after the last.)
+        self.place(node, x, right_to_left);
+    }
+
     fn open(&mut self, node: u32, x: f64, baseline: f64) {
         let Some(entry) = self.boxed(node) else {
             return;
@@ -1310,7 +1315,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let node = self.source_of(node);
         let places = &self.ws.run_places;
         let placed = places[places.binary_search_by_key(&node, |placed| placed.node).ok()?];
-        let &[top, height, _] = self.ws.run_lines.get(placed.line as usize)?;
+        let lines = &self.ws.run_lines;
+        // On an empty line under the last one ([`inline::Sink::below`]), or on its line.
+        let [top, height] = match lines.get(placed.line as usize) {
+            Some(&[top, height, _]) => [top, height],
+            None => lines.last().map(|&[top, height, _]| [top + height, 0.0])?,
+        };
         Some((super::LinePlace { x: placed.x, end: placed.right_to_left.is_some_and(|rtl| rtl != self.frame.rtl), height }, top))
     }
 

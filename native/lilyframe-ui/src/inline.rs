@@ -617,6 +617,8 @@ pub(crate) trait Sink {
     /// An absolute box (`Item::Place`) would be at `x` on the line: its left side there, or its right side in a
     /// right-to-left run of it (None: a line in the order of its pieces).
     fn place(&mut self, _node: u32, _x: f64, _right_to_left: Option<bool>) {}
+    /// The same of one after the run's last line, on an empty line under it.
+    fn below(&mut self, _node: u32, _x: f64, _right_to_left: Option<bool>) {}
     /// A forced break (`<br>`) ends its line at `x`, after what the line holds, on `baseline`.
     /// `flat`: its box is of no height, on the baseline.
     fn line_break(&mut self, _node: u32, _x: f64, _baseline: f64, _flat: bool) {}
@@ -1413,6 +1415,10 @@ impl Sink for BidiSink<'_> {
 
     fn place(&mut self, node: u32, x: f64, _right_to_left: Option<bool>) {
         self.hold(Held::Place { node, x, right_to_left: self.paragraph % 2 == 1 });
+    }
+
+    fn below(&mut self, node: u32, x: f64, _right_to_left: Option<bool>) {
+        self.inner.below(node, x, Some(self.paragraph % 2 == 1));
     }
 
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
@@ -4172,12 +4178,13 @@ impl<'s, S: Source> Breaker<'s, S> {
                     // An absolute box after a space with no room for it is after the break there, at the next line's start
                     // (Blink's `LineBreaker::NextLine`: it is no item that can trail; Chromium 152, probed; WPT CSS2
                     // `float-after-wrapped-out-of-flow-box`).
+                    // So is one after what overflows the line, a space between them or not, where the line may break.
                     let away = !content
                         && !glued
                         && inked
-                        && pending.is_some()
                         && width + space_gap + space > line_width + text::unit() + FIT_EPSILON
-                        && self.places(&before, pieces);
+                        && self.places(&before, pieces)
+                        && (pending.is_some() || self.may_end(&after, atomic_last));
                     if !content && !away {
                         // Edges of no width after a pending space: they wait for what follows it.
                         if inked && pending.is_some() {
@@ -4275,22 +4282,20 @@ impl<'s, S: Source> Breaker<'s, S> {
                                 }
                             }
                         }
-                        if !away {
-                            // The end edges right after the space the line breaks at end it, past its width if need
-                            // be: the space goes at the line's end, the edges are glued to the content before it (as
-                            // Edge 158 breaks `<span>ab </span><span>cd`). So do the empty boxes there.
-                            let (closes, edges, edges_extent, after) = self.line_end(&from, pending.is_some());
-                            if closes > 0 {
-                                if let Some((sink, offset, share, line)) = place.as_mut() {
-                                    let x = *offset + width + hang + *share * spaces as f64;
-                                    self.emit(&from, closes, x, *line, &mut **sink, snap);
-                                }
-                                width += snap.before(None, 0.0) + edges;
-                                hanging = edges;
-                                extent = extent.join(edges_extent);
-                                cursor = after;
-                                break;
+                        // The end edges right after the space the line breaks at end it, past its width if need
+                        // be: the space goes at the line's end, the edges are glued to the content before it (as
+                        // Edge 158 breaks `<span>ab </span><span>cd`). So do the empty boxes there.
+                        let (closes, edges, edges_extent, after) = self.line_end(&from, pending.is_some(), !away);
+                        if closes > 0 {
+                            if let Some((sink, offset, share, line)) = place.as_mut() {
+                                let x = *offset + width + hang + *share * spaces as f64;
+                                self.emit(&from, closes, x, *line, &mut **sink, snap);
                             }
+                            width += snap.before(None, 0.0) + edges;
+                            hanging = edges;
+                            extent = extent.join(edges_extent);
+                            cursor = after;
+                            break;
                         }
                         cursor = from;
                         break;
@@ -4695,10 +4700,10 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// them, however wide their edges are, and with `closes` the end edges of those around (Blink's `LineBreaker::Rewind`, then the
     /// tags as items that trail, less the last open ones, `RewindTrailingOpenTags`; Chromium 152, probed: 390 rows
     /// of `<i></i><b></b>text`, `aa <u></u><i></i>`, `<b> </b>`; an absolute box's place goes with the empty box after it,
-    /// and else with what follows; a box with one in it is not empty). How many pieces, their width and extent, and the
-    /// cursor after them.
+    /// and else with what follows; a box with one in it is not empty; without `places` none is gone past). How many pieces, their
+    /// width and extent, and the cursor after them.
     #[inline(never)]
-    fn line_end(&self, from: &Cursor<'s, S>, closes: bool) -> (usize, f64, Extent, Cursor<'s, S>) {
+    fn line_end(&self, from: &Cursor<'s, S>, closes: bool, places: bool) -> (usize, f64, Extent, Cursor<'s, S>) {
         let mut cursor = from.clone();
         let mut found = (0, 0.0, Extent::NONE, from.clone());
         let (mut count, mut width, mut extent) = (0, 0.0, Extent::NONE);
@@ -4706,7 +4711,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut open = 0usize;
         loop {
             let (edge, ascent, descent, place) = match cursor.next() {
-                Some(Piece::Open { mark: true, .. }) if open > 0 => return found,
+                Some(Piece::Open { mark: true, .. }) if open > 0 || !places => return found,
                 Some(Piece::Open { mark: true, .. } | Piece::Close { mark: true, .. }) => {
                     count += 1;
                     continue;
@@ -4750,6 +4755,47 @@ impl<'s, S: Source> Breaker<'s, S> {
     fn places(&self, from: &Cursor<'s, S>, pieces: usize) -> bool {
         let mut cursor = from.clone();
         (0..pieces).any(|_| matches!(cursor.next(), Some(Piece::Open { mark: true, .. })))
+    }
+
+    /// Whether a line may end before the absolute boxes' places that end at `after`: at an atomic inline (what is before them is
+    /// `atomic`), at white space or at the run's end, past the edges there.
+    #[inline(never)]
+    fn may_end(&self, after: &Cursor<'s, S>, atomic: bool) -> bool {
+        const LOOKAHEAD: usize = 16;
+        let mut cursor = after.clone();
+        if atomic && cursor.wraps_in(None) {
+            return true;
+        }
+        for _ in 0..LOOKAHEAD {
+            match cursor.next() {
+                Some(Piece::Open { .. } | Piece::Close { .. }) => {}
+                Some(Piece::Word { .. }) => return false,
+                _ => return cursor.wraps_in(None),
+            }
+        }
+        false
+    }
+
+    /// Give `sink` the absolute boxes' places from `from`, after the last line, which what is on it overflows: on an empty line
+    /// at `top` (Chromium 152, probed).
+    #[cold]
+    #[inline(never)]
+    fn places_below(&self, from: &Cursor<'s, S>, top: f64, sink: &mut dyn Sink) {
+        let (left, width) = self.shape.map_or((0.0, self.width), |shape| {
+            let (left, width, _) = shape.room(top, 0.0);
+            (left, width)
+        });
+        let start = match self.align {
+            TextAlign::End => width,
+            TextAlign::Center => text::half_unit(width),
+            _ => 0.0,
+        };
+        let mut cursor = from.clone();
+        while let Some(piece) = cursor.next() {
+            if let Piece::Open { node, mark: true, .. } = piece {
+                sink.below(node, left + if width.is_finite() { start } else { 0.0 }, None);
+            }
+        }
     }
 
     /// Whether an ideograph is the first letter from `from`.
@@ -5662,6 +5708,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                 lines.height = lines.height.max(next_top);
                 lines.clear = line.clear;
             }
+            if next.is_none() && !line.forced && line.width - line.hanging > line_width + text::unit() + FIT_EPSILON {
+                self.places_below(&line.end, next_top, sink);
+            }
             top = next_top;
             lines.count += 1;
             // The first line's indent is in the room it takes (its max-content width).
@@ -5714,7 +5763,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     let mut from = cursor;
                     let mut ended = None;
                     if let Some(last) = last {
-                        let (closes, edges, _, after) = self.line_end(&from, spaced);
+                        let (closes, edges, _, after) = self.line_end(&from, spaced, true);
                         if closes > 0 {
                             let last = match words.take() {
                                 Some((node, widest, _)) if node == space_of => widest,
