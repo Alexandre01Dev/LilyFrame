@@ -5,14 +5,14 @@ What says that the engine and the browser are right. How fast they are is in
 
 ## The suites of the engine
 
-Run on LilyFrame `5a6bd867`, 2026-12-23, but for the two libraries (`ab65f564`, the same day), the whole Electron side and
+Run on LilyFrame `5ee5ca69`, 2026-12-23, but for the two libraries (`ab65f564`, the same day), the whole Electron side and
 the live browser (`fef0355d`, 2026-12-22). "Skipped" are tests of another system or of a library that is not in the kit.
 
 | Suite | What it checks | Run | Passed | Failed | Skipped |
 |---|---|---|---|---|---|
-| Compiler | HTML and CSS to a page: the cascade, selectors, values, changes in place equal to a whole compile | `cargo test` in `native/lilyframe-compiler` | 835 | 0 | |
-| Core | layout, hit tests, painting order, accessibility | `cargo test` in `native/lilyframe-ui` | 906 | 0 | |
-| Host | a page's life: events, scrolling, pictures, films, text fields, its limits | `cargo test` in `native/lilyframe-host` | 1138 | 0 | |
+| Compiler | HTML and CSS to a page: the cascade, selectors, values, changes in place equal to a whole compile | `cargo test` in `native/lilyframe-compiler` | 839 | 0 | |
+| Core | layout, hit tests, painting order, accessibility | `cargo test` in `native/lilyframe-ui` | 911 | 0 | |
+| Host | a page's life: events, scrolling, pictures, films, text fields, its limits | `cargo test` in `native/lilyframe-host` | 1139 | 0 | |
 | FrogLight | the program: windows, textures, options | `cargo test` in `native/froglight` | 230 | 0 | |
 | V8 bridge | the DOM and the web's interfaces as scripts see them | `cargo test --release --features v8 --lib` in `native/lilyframe-jsbridge` | 682 | 0 | |
 | QuickJS bridge | the same, with the small engine | `cargo test --release --lib` in `native/lilyframe-jsbridge` | 669 | 0 | |
@@ -22,7 +22,11 @@ the live browser (`fef0355d`, 2026-12-22). "Skipped" are tests of another system
 | Browser, live | Unbound Browser itself (the new window, `b8a0ce2`), driven as a user would | `node --test tests/live` in unbound-web | 90 | 0 | 10 |
 
 Of the Electron side, the 38 tests of the views and of the page hosts were run again on `ab65f564` (one host test of that
-lot failed at first, a page that did not follow the user's wish for less motion: mended, and run again).
+lot failed at first, a page that did not follow the user's wish for less motion: mended, and run again). The pictures of
+other sites as scripts see them, the page's fetches, its cache and its early requests (30 tests) were run on `7d5c550b`:
+two of the four picture tests had been failing since `0c5955c7` (22 December), where bodies began to be handed over as
+the network brings them: such a picture was drawn, but told the page's scripts that it was 0 by 0. No installed version
+had it. It was found by running the same test on older commits, one after the other.
 
 Known: one V8 test fails now and then
 (`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests fail when the machine is busy.
@@ -60,16 +64,18 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | ruby, justification, `text-autospace`, float shapes, natural sizes of SVG | 28,283 | 91.8 % |
 | parts of tables, collapsed rows, negative margins, quirks line heights | 28,310 | 91.9 % |
 | absolute boxes in cells, in split inline boxes and at their static position (`5a6bd867`) | 28,364 | 92.0 % |
+| pages without a doctype, absolute boxes among lines, last baseline of a table | 28,403 | 92.2 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
-row before: the last won 13 pages and lost none.
+row before: the last won 39 pages and lost none.
 
 The runner shapes scripts that join or stack their letters (Arabic, Indic) as the browser itself does since the row of
 27,912: before, it compared pages of these scripts with letters laid one by one.
 
 About 106 pages cannot pass as measured. In 29 of `motion`, Chromium's `getBoundingClientRect` leaves out where the path
-starts, while its drawing has it (checked on `offset-path-ray-011`: it says 60, 50 and draws at 360, 250, where we do). In 38 of them we follow the specification of `margin-trim`, as Safari does, and
-Chromium 152 does not have it. The list of pages is never shortened: the share is always over 30,822.
+starts, while its drawing has it (checked on `offset-path-ray-011`: it says 60, 50 and draws at 360, 250, where we do).
+In 38 of them we follow the specification of `margin-trim`, as Safari does, and Chromium 152 does not have it. The list of
+pages is never shortened: the share is always over 30,822.
 
 ### Rules measured in Chromium, not written in a specification
 
@@ -78,18 +84,26 @@ compared box by box (`native/lilyframe-wpt`'s `page` command against Chromium 15
 
 - **Quirks mode** (no doctype, as on Hacker News): a line is only as high as what it holds, percentage heights go through
   blocks of automatic height, and so do the lines of the limited-quirks doctypes (HTML 4.01 and XHTML 1.0 Transitional).
+  A table starts its text afresh (size, weight, style, alignment) and takes the color of the page's body, not of what
+  holds it; a form has a margin under it; a text field's width includes its borders; `width: 20` is 20 pixels, but not
+  `gap: 20`, `border-radius: 20` nor `border: 1 solid`; `color: 0f0` is a color, but not in `background`. A picture that
+  did not load and was given one side is a square.
 - **Tables**: a row under `visibility: collapse` takes no spacing in its group, but every group keeps the one before it; a
   table whose borders collapse has no padding; a misplaced caption or column is wrapped in a table of its own.
 - **Absolute boxes** without insets shrink to the room from their static position to the edge they grow to, and to twice
   the way to the nearer edge when centered. In a cell aligned to its middle or bottom, one with a `top` or a `bottom`
   does not move with the content. One held by an inline box that a block splits is placed from the start of the first
-  piece to the end of the last.
+  piece to the end of the last. Among lines, its static position is a point in width and the whole line in height: it is
+  aligned by its own `justify-self` and `align-self` there, never by what its parent sets for its items.
 - **Ruby**: the line makes room for the annotation's em box alone, and the annotations of a line share one baseline.
+- **A line break** in a line height of 0 has no height, and a table lined up by last baselines sits on its last row's.
 - **Justification**: with tabs in a line, only the spaces after the last one are stretched.
 - **Emoji** (Apple Color Emoji): an emoji is as wide as CoreText draws it at that size, rounded to a pixel of the screen
   (20 px at 16 px of text), not as wide as the font's own table says.
 - **A system font standing in** for letters a page's font lacks is tried on all the letters of that script still lacking
   before another is looked for.
+
+Not followed yet: in quirks mode, Chromium matches classes and ids whatever their case (`.Foo` and `class=foo`); we do not.
 
 Known differences left on purpose, because they are faults of Chromium itself or of its version: a table's columns in a
 direction of their own (`table-progression`, 5 pages), an empty relative inline box counted twice, `justify-self: left` at
@@ -133,8 +147,9 @@ Several shortcuts are only allowed because a test shows that they change nothing
 - **The window's picture**: `FROGLIGHT_VERIFY_PICTURE=1` compares what is sent to the window, pixel by pixel.
 - **One build to the next**: saved pages of seven sites (Wikipedia, react.dev, GitHub, Hacker News, Apple, MDN, YouTube)
   are drawn by both and compared at their top and 2,400 px lower. After `5a6bd867`, on nine sites: at least 99.7 % of the
-  pixels were the same, but for the bottom of Hacker News (89.9 %), which is what the quirks above are for. Against
-  Chromium 152, 34 of its 767 boxes were off before, 5 after (the page is still 13 px short: a form's margin).
+  pixels were the same, but for the bottom of Hacker News (89.9 %), which is what the quirks above are for. After
+  `7d5c550b`, the same nine sites: at least 99.8 %, but for Hacker News again (89.4 %), whose form now has its margin.
+  Against Chromium 152, 34 of its 767 boxes were off before and 5 after; with the next lot (`39ed472f`), none is.
 
 ## Safety
 

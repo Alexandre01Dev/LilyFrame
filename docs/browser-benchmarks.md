@@ -469,6 +469,10 @@ the instructions are not**). Laying out the page once it is open, the second tim
 Not everything is cheaper: the first layout of GitHub takes 3 to 13 % more (1,023 to 1,055 in one run of the comparison, 953
 to 1,074 in the other), and compiling a page takes 0 to 4 % more instructions, for the properties that are now followed.
 
+The next batch (`7d5c550b`: pages without a doctype, absolute boxes among lines) cost nothing that this comparison can see:
+the same nine pages, 3 rounds, 07:22 the same day, laying out within 1 % on eight of them and 1 to 15 % less on GitHub and
+react.dev, opening within 1 % but for the first opening of Frog (+3 %) and GitHub (-2 %).
+
 The core alone (`cargo test --release --lib perf_tests -- --ignored`, one core, no window), 1,000 blocks of prose with
 links: first layout 49.3 to 23.2 ms, a whole relayout 44.8 to 19.5 ms, 97.0 to 47.2 G instructions. Plain text: 69.0 to
 44.7 ms, 0.86 to 1.00 ms, 12.9 to 10.7 G.
