@@ -12923,6 +12923,100 @@ fn the_break_of_a_clamped_line_is_as_wide_as_its_ellipsis() {
     }
 }
 
+/// What a clamp holds: a line, a block of these, a float, or a block of these in an inline box.
+enum Clamped<'a> {
+    Line,
+    Block(&'a [Clamped<'a>]),
+    Float,
+    Inline(&'a [Clamped<'a>]),
+}
+
+/// A clamp of two lines of 18 around `content`, its lines trimmed as `trims` says.
+fn clamp_of_two(trims: u8, content: &[Clamped]) -> (UiDocument, Vec<NodeId>) {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let block = || {
+        let mut block = static_block(200.0, 0.0);
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        block
+    };
+    let mut clamping = block();
+    clamping.layout.display = Display::FlowRoot;
+    clamping.layout.line_clamp = 2;
+    clamping.layout.text_box = trims;
+    let mut ops = vec![insert(None, clamping)];
+    let mut queue = std::collections::VecDeque::from([(0, content)]);
+    while let Some((parent, content)) = queue.pop_front() {
+        for (index, of) in content.iter().enumerate() {
+            match of {
+                Clamped::Line => {
+                    if index > 0 && matches!(content[index - 1], Clamped::Line) {
+                        let mut br = inline_level(Style::default());
+                        br.line_break = true;
+                        ops.push(insert(Some(parent), br));
+                    }
+                    ops.push(insert(Some(parent), inline_level(text_leaf(Style::default(), font, &mut text, "a"))));
+                }
+                Clamped::Block(inner) => {
+                    queue.push_back((ops.len(), inner));
+                    ops.push(insert(Some(parent), block()));
+                }
+                Clamped::Float => {
+                    let mut float = block();
+                    float.layout.float = flex::Float::Left;
+                    (float.layout.width, float.layout.height) = (Length::Points(5.0), Length::Points(5.0));
+                    ops.push(insert(Some(parent), float));
+                }
+                Clamped::Inline(inner) => {
+                    let mut around = inline_level(Style::default());
+                    around.strut = Some(Strut { font, style: SET });
+                    ops.push(insert(Some(parent), around));
+                    queue.push_back((ops.len(), inner));
+                    ops.push(insert(Some(ops.len() - 1), block()));
+                }
+            }
+        }
+    }
+    let ids = apply(&mut document, &ops, &text);
+    (document, ids)
+}
+
+/// The last line of a clamp has an ellipsis when more follows it in the clamp, in whichever block it is: an empty block too,
+/// a float not (Chromium 152, probed).
+#[test]
+fn a_clamp_that_ends_with_a_block_has_its_ellipsis_when_more_follows() {
+    use Clamped::*;
+    for (content, ellipsis) in [
+        (&[Block(&[Line, Line])][..], false),
+        (&[Block(&[Line, Line]), Block(&[])], true),
+        (&[Block(&[Line, Line]), Line], true),
+        (&[Block(&[Line, Line]), Float], false),
+        (&[Block(&[Block(&[Line, Line])]), Block(&[])], true),
+        (&[Block(&[Line]), Block(&[Line]), Block(&[Line])], true),
+        (&[Block(&[Line]), Block(&[Line])], false),
+        (&[Block(&[Line]), Block(&[])], false),
+        (&[Line, Inline(&[Line])], false),
+        (&[Line, Inline(&[Line]), Line], true),
+        (&[Line, Inline(&[Line]), Inline(&[Line])], true),
+        (&[Line, Inline(&[Line]), Block(&[])], true),
+        (&[Block(&[Line, Inline(&[Line])]), Block(&[])], true),
+    ] {
+        let (document, _) = clamp_of_two(0, content);
+        let list = document.display_list();
+        let mut lines = std::collections::BTreeMap::<i64, String>::new();
+        for command in &list.commands {
+            if let PaintCommand::Text { first_glyph, glyph_count, line, .. } = *command {
+                let glyphs = &list.glyphs[first_glyph as usize..(first_glyph + glyph_count) as usize];
+                lines.entry(line.y as i64).or_default().extend(glyphs.iter().map(|glyph| glyph.character));
+            }
+        }
+        let dotted: Vec<i64> = lines.iter().filter(|(_, text)| *text != "a").map(|(&y, _)| y).collect();
+        assert_eq!(dotted, if ellipsis { vec![18] } else { vec![] }, "{lines:?}");
+    }
+}
+
 /// The marker only appears when another line follows. A final break alone
 /// and trailing collapsible whitespace do not count as additional lines.
 #[test]

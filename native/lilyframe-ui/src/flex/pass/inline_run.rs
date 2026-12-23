@@ -579,13 +579,22 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
     }
 }
 
-/// A block in an inline box under a line clamp: how many lines it was given, how many it took, and how many the clamp has
-/// left where it is.
+/// A block in an inline box under a line clamp: how many lines it was given, how many it took, how many the clamp has left
+/// where it is, its line, and whether it was laid out as one that more follows.
 pub(super) struct ClampedBlock {
     node: u32,
     given: u32,
     taken: u32,
     left: u32,
+    line: u32,
+    followed: bool,
+}
+
+impl ClampedBlock {
+    /// Whether the clamp's last line is one of its own.
+    pub(super) fn ends_clamp(&self) -> bool {
+        self.left > 0 && self.taken >= self.left
+    }
 }
 
 /// Collects where the lines put each node, and each line's top and height (`lines`).
@@ -879,7 +888,7 @@ impl inline::Sink for RunSink<'_> {
         if let Some(blocks) = self.blocks.get_mut(self.next_block..)
             && let Some(at) = blocks.iter().position(|block| block.node == node)
         {
-            blocks[at].left = self.clamp;
+            (blocks[at].left, blocks[at].line) = (self.clamp, self.line);
             self.taken = blocks[at].taken;
             self.next_block += at + 1;
         }
@@ -1470,8 +1479,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let outer_span = self.span_width.take();
                     let clamp = self.clamp;
                     let shares = block && clamp.is_some_and(|left| left > 0);
+                    let clamp_followed = self.clamp_followed;
                     if shares {
-                        self.clamp = Some(self.clamp_given(shared, entry.node)?);
+                        let (given, followed) = self.clamp_given(shared, entry.node)?;
+                        (self.clamp, self.clamp_followed) = (Some(given), followed);
                     }
                     // The run's first or last line is this block's (`text-box-trim`).
                     let [on_first, on_last] = self.line_trims.map(|trimmed| block && trimmed == entry.node);
@@ -1494,6 +1505,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         false,
                     )?;
                     self.span_width = outer_span;
+                    self.clamp_followed = clamp_followed;
                     if shares {
                         let left = std::mem::replace(&mut self.clamp, clamp).unwrap_or(0);
                         if let Some(of) = self.ws.clamped_blocks.get_mut(shared) {
@@ -1763,24 +1775,30 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (strut.and_then(|strut| Some(mode.metrics(strut.metrics?, strut.area))), em)
     }
 
-    /// The lines a line clamp gives a block in an inline box, `Workspace::clamped_blocks[at]`: as many as it has, until the
-    /// lines before it are known.
+    /// The lines a line clamp gives a block in an inline box, `Workspace::clamped_blocks[at]`, and whether more follows it:
+    /// as many as it has, and what follows its container, until the lines around it are known.
     #[inline(never)]
-    fn clamp_given(&mut self, at: usize, node: u32) -> Result<u32, PassError> {
+    fn clamp_given(&mut self, at: usize, node: u32) -> Result<(u32, bool), PassError> {
         if let Some(block) = self.ws.clamped_blocks.get(at).filter(|block| block.node == node) {
-            return Ok(block.given);
+            return Ok((block.given, block.followed));
         }
         self.ws.clamped_blocks.truncate(at);
-        push(&mut self.ws.clamped_blocks, ClampedBlock { node, given: u32::MAX, taken: 0, left: u32::MAX })?;
-        Ok(u32::MAX)
+        let followed = self.clamp_followed;
+        push(&mut self.ws.clamped_blocks, ClampedBlock { node, given: u32::MAX, taken: 0, left: u32::MAX, line: 0, followed })?;
+        Ok((u32::MAX, followed))
     }
 
     /// Gives each block in the inline boxes of the run just laid out (`Workspace::clamped_blocks` from `start`) the lines
-    /// the clamp has left where it is: whether one of them has to be laid out again.
+    /// the clamp has left where it is, and what follows it in the run's `count` lines: whether one of them has to be laid out
+    /// again.
     #[inline(never)]
-    pub(super) fn share_clamp(&mut self, start: usize) -> bool {
+    pub(super) fn share_clamp(&mut self, start: usize, count: usize) -> bool {
         let mut again = false;
         for block in &mut self.ws.clamped_blocks[start..] {
+            if block.ends_clamp() && !block.followed && count > block.line as usize + 1 {
+                block.followed = true;
+                again = true;
+            }
             if block.given != block.left && (block.taken >= block.left || block.left == 0) {
                 block.given = block.left;
                 again = true;
@@ -1992,8 +2010,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // A run laid out in a block formatting context with floats is broken around them.
         let floats =
             (place && self.has_floats()).then_some((self.floats.x + left, self.floats.y + top));
-        let followed = self.clamp.is_some_and(|left| left > 0)
-            && (self.clamp_followed || self.followed_in_flow(children.0, children.2, self.ws.children.len() - children.0));
+        let followed = self.clamp.is_some_and(|left| left > 0) && self.clamp_followed;
         let mut lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats, followed);
         let mode = self.line_mode(container);
         if mode.flipped {

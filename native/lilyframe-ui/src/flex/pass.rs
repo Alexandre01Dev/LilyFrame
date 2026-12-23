@@ -4086,14 +4086,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
     }
 
-    /// Whether one of a block's children from `index` on is in its flow (a line, a block, not a float).
-    fn followed_in_flow(&self, base: usize, index: usize, count: usize) -> bool {
-        (index..count).any(|at| {
-            let child = self.ws.children[base + at];
-            self.in_flow(child) && !self.floating(child)
-        })
-    }
-
     /// Whether a box is in the formatting context of the block around it: in its line clamp.
     fn joins_clamp(&self, style: &Style) -> bool {
         style.display == Display::Block
@@ -7859,7 +7851,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.in_flow(child) && !self.floating(child)
         };
         let first_in_flow = if trim_first { (0..child_count).find(flows) } else { None };
-        let last_in_flow = if trim_last { (0..child_count).rev().find(flows) } else { None };
+        let clamping = self.clamp.is_some_and(|left| left > 0);
+        let last_of_all = if trim_last || clamping { (0..child_count).rev().find(flows) } else { None };
+        let last_in_flow = last_of_all.filter(|_| trim_last);
+        // Whether something follows, under a clamp, what ends before the child `end`.
+        let followed = |end: usize| clamping && last_of_all.is_some_and(|last| last >= end);
         let content_left = style.border.left + padding.left;
         // Margin collapsing (CSS 2.1 §8.3.1). A block box in its parent's formatting context shares its top margin
         // with its first child's when no border or padding separates them, and its bottom margin with its last
@@ -7961,6 +7957,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let scratch = self.ws.float_children.len();
                 let anchors = self.ws.float_anchors.len();
                 let statics_mark = self.ws.run_statics.len();
+                let clamp_followed = self.clamp_followed;
+                self.clamp_followed |= followed(end);
                 let mut lines = self.lay_out_run(
                     node,
                     depth,
@@ -7971,7 +7969,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     true,
                 )?;
                 // The blocks in its inline boxes with the lines a clamp has left where they are.
-                if self.ws.clamped_blocks.len() > blocks && self.share_clamp(blocks) {
+                if self.ws.clamped_blocks.len() > blocks && self.share_clamp(blocks, lines.count) {
                     self.ws.float_anchors.truncate(anchors);
                     self.ws.run_statics.truncate(statics_mark);
                     lines = self.lay_out_run(
@@ -8205,6 +8203,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 self.ws.clamped_blocks.truncate(blocks);
                 self.clamp_run = outer_blocks;
+                self.clamp_followed = clamp_followed;
                 self.line_trims = outer_trims;
                 // Only blocks that margins collapse through: they go through the run too, as through those blocks among
                 // its container's (Chromium 152, probed: `<p>` then `<span><div></div></span>` then `<p>` are 16 apart).
@@ -8394,9 +8393,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // Each try lays the box out with the lines the clamp had left before it.
             let clamp_before = self.clamp;
             let clamp_followed = self.clamp_followed;
-            if clamp_before.is_some_and(|left| left > 0) {
-                self.clamp_followed |= self.followed_in_flow(child_base, index + 1, child_count);
-            }
+            self.clamp_followed |= followed(index + 1);
             // Each try resolves the automatic margins in its own room.
             let given_margin = child_margin;
             // The room under the last line before it, once its own first line is known to want it.
