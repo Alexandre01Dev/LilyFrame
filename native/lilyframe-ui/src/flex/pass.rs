@@ -5540,7 +5540,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let style = self.style(child);
         let extra = extra_of(&style, row, cb_width);
         let reference = if row { cb_width } else { cb_height };
-        if let Some(explicit) = dimension(minimum, reference, extra, &style) {
+        if let Some(explicit) = dimension(minimum, minimum.minimum_reference(reference), extra, &style) {
             return Ok(explicit.max(self.table_item_floor(child, depth, row, cb_width, cb_height, cross)?));
         }
         // A replaced item its container stretches: its content size is what its ratio gives the stretched cross size,
@@ -10330,7 +10330,7 @@ fn blocks_collapse_through(
         || height.is_some_and(|height| height > 0.0)
         || style
             .min_height
-            .resolve(cb_height)
+            .resolve(style.min_height.minimum_reference(cb_height))
             .is_some_and(|minimum| minimum > 0.0)
         // A `stretch` minimum in a containing block of definite height is one too (Edge 158, WPT css-sizing
         // `stretch/block-height-009`: an empty `min-height: stretch; margin-bottom: 50px` block in a 100 high one
@@ -10445,11 +10445,11 @@ fn clamp_dimension(
         }
         dimension(length, reference, extra, style)
     };
-    let minimum = limit(if row {
-        style.min_width
-    } else {
-        style.min_height
-    })
+    let least = if row { style.min_width } else { style.min_height };
+    let minimum = match least {
+        Length::Calc { .. } | Length::Bounded { .. } => dimension(least, least.minimum_reference(reference), extra, style),
+        _ => limit(least),
+    }
     .unwrap_or(extra);
     let maximum = limit(if row {
         style.max_width

@@ -186,6 +186,13 @@ impl Length {
             _ => None,
         }
     }
+
+    /// What the percentage of this minimum size is of: beside lengths, in a `calc()`, `min()`, `max()` or `clamp()`, it is
+    /// 0 where the containing block's size is not known, and leaves the lengths (Chromium 152, WPT css-values
+    /// `calc-min-height-block-1`: `min-height: calc(25px + 50%)` in a block of automatic height is 25 px).
+    pub(crate) fn minimum_reference(self, reference: Option<f64>) -> Option<f64> {
+        reference.or(matches!(self, Length::Calc { .. } | Length::Bounded { .. }).then_some(0.0))
+    }
 }
 
 /// The largest value of Chromium's layout unit ((2^31 - 1) / 64 px, `LayoutUnit::Max`), where its arithmetic stops:

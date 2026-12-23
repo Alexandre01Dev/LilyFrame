@@ -6037,3 +6037,23 @@ fn a_table_shrinks_in_a_column_down_to_its_rows() {
         assert_eq!(bounds(&layout, table).height, expected, "{height:?} {min_height:?} {shrink}");
     }
 }
+
+/// A percentage in a minimum's `calc()` is 0 where the containing block's size is not known, the length beside it counts
+/// (Chromium 152, WPT css-values `calc-min-height-block-1`); in a maximum, or alone, it is no limit.
+#[test]
+fn a_minimum_keeps_its_length_beside_an_unknown_percentage() {
+    let calc = |px, percent| Length::Calc { px, percent, nonnegative: true };
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (min_height, max_height, expected) in [
+        (calc(25.0, 50.0), Length::Auto, 25.0),
+        (Length::Percent(50.0), Length::Auto, 10.0),
+        (Length::Bounded { bound: Bound::Max, px: 0.0, percent: 50.0, limit: 30.0, nonnegative: true }, Length::Auto, 30.0),
+        (Length::Auto, calc(5.0, 50.0), 10.0),
+    ] {
+        let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+        let inner = tree.add(NodeId::ROOT, Style { min_height, max_height, ..block }).unwrap();
+        tree.add(inner, Style { height: p(10.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        equal(expected, layout.node(inner).bounds.height);
+    }
+}
