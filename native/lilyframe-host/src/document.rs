@@ -1667,6 +1667,9 @@ impl Document {
                 bytes.extend(intern(name).to_le_bytes());
             }
         }
+        if spec.visibility != 0 {
+            bytes.extend([9, spec.visibility & 7]);
+        }
         if !places {
             return bytes;
         }

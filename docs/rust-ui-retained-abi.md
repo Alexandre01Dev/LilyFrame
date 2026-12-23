@@ -1489,6 +1489,17 @@ default anchor it stays. On the side a scroll container scrolls to, no box is mo
 holds an anchor forgets the cached layouts as a changed record does, and the next `apply` places the boxes. The window's own
 scroll is the host's: a fixed box's record holds it (entry 7), and is sent again when it changes.
 
+`position-visibility` (entry 9; without it, the initial `anchors-visible`): the layout tells a box that does not show
+(`BoxRecord::unseen`), which keeps its place but is, with all it holds, neither drawn, hit nor in the accessibility tree;
+`lf_ui_document_read_scene` flags them `LF_UI_SCENE_UNSEEN`. As Chromium 152 (probed): a box shows wherever its anchor is
+when it only reads that anchor's size; the window, the containing block's own clip, `overflow: clip` and `clip-path` hide no
+anchor. `contain: paint` does in Chromium and does not here, and scroll bars are not taken off what a scroll container
+shows. `anchors-valid`, which Chromium does not have, is invalid.
+
+A try (entry 5) ends with a count of formulas, 0 for none: a record written before formulas, without that byte, is refused
+whole. The core reads no anchor for a box whose containing block is an inline box: the host places it itself, with its rules
+alone, not its formulas, and it always shows.
+
 The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
 `stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is
 placed by its containing block, an ancestor of every anchor it may read, so a containing block answered from the cache is

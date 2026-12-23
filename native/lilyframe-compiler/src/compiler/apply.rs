@@ -469,6 +469,10 @@ impl Compilation {
                 Rc::make_mut(c.anchor.get_or_insert_default()).declared = flips;
                 return;
             }
+            Some(crate::anchor::Anchored::Visibility(visibility)) => {
+                Rc::make_mut(c.anchor.get_or_insert_default()).visibility = visibility;
+                return;
+            }
             Some(crate::anchor::Anchored::Area(area)) => {
                 Rc::make_mut(c.anchor.get_or_insert_default()).area = area;
                 return;

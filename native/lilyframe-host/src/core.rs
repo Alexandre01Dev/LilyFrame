@@ -273,8 +273,12 @@ pub struct SceneItem {
     pub width: f64,
     pub height: f64,
     pub rgba: u32,
-    pub reserved: u32,
+    /// [`SCENE_UNSEEN`].
+    pub flags: u32,
 }
+
+/// The box is neither drawn nor hit (`position-visibility`): `LF_UI_SCENE_UNSEEN`.
+pub const SCENE_UNSEEN: u32 = 1;
 
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]

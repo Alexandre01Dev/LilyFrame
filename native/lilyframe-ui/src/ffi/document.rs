@@ -951,7 +951,8 @@ pub struct RawSceneItem {
     pub width: f64,
     pub height: f64,
     pub rgba: u32,
-    pub reserved: u32,
+    /// `LF_UI_SCENE_UNSEEN`.
+    pub flags: u32,
 }
 
 /// `lf_ui_batch_result`.
@@ -1405,6 +1406,7 @@ pub unsafe extern "C" fn lf_ui_document_read_scene(
         if (item_capacity as usize) < count {
             BUFFER_TOO_SMALL
         } else {
+            let any_unseen = handle.document.unseen_slots().next().is_some();
             for (index, rect) in scene.enumerate().take(count) {
                 let item = RawSceneItem {
                     id: raw_id(Some(rect.id)),
@@ -1413,7 +1415,7 @@ pub unsafe extern "C" fn lf_ui_document_read_scene(
                     width: rect.width,
                     height: rect.height,
                     rgba: rect.rgba,
-                    reserved: 0,
+                    flags: (any_unseen && handle.document.in_unseen(rect.id.slot())) as u32,
                 };
                 // SAFETY: index < len <= capacity; checked disjoint writable range.
                 unsafe { items.add(index).write(item) };

@@ -16979,6 +16979,66 @@ fn scrolling_lays_out_again_only_around_an_anchor() {
     assert_eq!(document.anchor_dirty.len(), 1);
 }
 
+/// `position-visibility` (entry 9 of an anchor record): a box whose anchor is scrolled out of sight keeps its place, but is
+/// neither drawn nor hit, with what it holds; it is again when the anchor comes back, and with 1 (`always`) all the time.
+#[test]
+fn a_box_whose_anchor_is_scrolled_out_of_sight_is_not_drawn() {
+    use crate::flex::{Anchoring, Length, Overflow, Position};
+    let (mut document, _) = document();
+    let mut scroller = static_block(100.0, 50.0);
+    scroller.layout.overflow = Overflow::Hidden;
+    let mut positioned = static_block(30.0, 10.0);
+    positioned.layout.position = Position::Absolute;
+    positioned.layout.inset.left = Length::Points(150.0);
+    positioned.rgba = 0x00FF_00FF;
+    let operations = [
+        insert(None, sized(400.0, 200.0)),
+        insert(Some(0), scroller),
+        insert(Some(1), static_block(80.0, 20.0)),
+        insert(Some(1), static_block(80.0, 300.0)),
+        insert(Some(0), positioned),
+        insert(Some(4), static_block(30.0, 10.0)),
+    ];
+    let ids = apply(&mut document, &operations, "");
+    // top: calc(anchor(top) + 100px).
+    let record = |visibility: Option<u8>| {
+        let rule = [&[2u8, 1, 0, 0, 0, 3, 1, 0, 0, 0, 0][..], &0f64.to_le_bytes(), &100f64.to_le_bytes()].concat();
+        visibility.map_or(rule.clone(), |visibility| [&rule[..], &[9, visibility]].concat())
+    };
+    let mut named = Anchoring::default();
+    assert!(named.add_name(1));
+    document.set_anchors(ids[2], &named.to_record()).unwrap();
+    document.set_anchors(ids[4], &record(None)).unwrap();
+    apply(&mut document, &[], "");
+    // (Whether it is told unseen, whether anything of it or in it is drawn, what is hit where it is.)
+    let state = |document: &UiDocument| {
+        let drawn = document.display_list().commands.iter().any(|command| matches!(command, PaintCommand::Fill { node, .. } if *node == ids[4] || *node == ids[5]));
+        let rect = document.snapshot().rects.iter().find(|rect| rect.id == ids[4]).copied().unwrap();
+        let hit = document.hit_test(rect.x + 5.0, rect.y + 5.0) == Some(ids[5]);
+        (document.in_unseen(ids[5].slot), drawn, hit, rect.y)
+    };
+    let scroll = |document: &mut UiDocument, y: f64| {
+        document.set_scroll(ids[1], 0.0, y).unwrap();
+        let revision = document.snapshot().scene_revision;
+        apply(document, &[], "");
+        assert!(document.snapshot().scene_revision > revision);
+    };
+    assert_eq!(state(&document), (false, true, true, 100.0));
+    scroll(&mut document, 19.0);
+    assert_eq!(state(&document), (false, true, true, 81.0));
+    scroll(&mut document, 20.0);
+    assert_eq!(state(&document), (true, false, false, 80.0));
+    scroll(&mut document, 10.0);
+    assert_eq!(state(&document), (false, true, true, 90.0));
+    // The anchor not visible itself (4), then the box shown all the same (1), with no box moved.
+    document.set_anchors(ids[2], &[&named.to_record()[..], &[9, 4]].concat()).unwrap();
+    apply(&mut document, &[], "");
+    assert_eq!(state(&document), (true, false, false, 90.0));
+    document.set_anchors(ids[4], &record(Some(1))).unwrap();
+    apply(&mut document, &[], "");
+    assert_eq!(state(&document), (false, true, true, 90.0));
+}
+
 /// The records given between two batches are put in place by the next, all at once (`UiDocument::merge_anchors`: one
 /// put in a sorted list at a time moved those after it): given in any order, the last of a node's kept, an empty one
 /// taking its record away; past as many changes as slots, those given are put in place before the batch.

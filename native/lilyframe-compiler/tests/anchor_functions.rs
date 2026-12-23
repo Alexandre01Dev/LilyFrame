@@ -21,7 +21,10 @@ fn top_of(css: &str) -> UiLength {
 fn an_anchored_inset_compiles_its_fallback_and_keeps_its_rule() {
     assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(bottom) }"), UiLength::Auto);
     assert_eq!(top_of("#a { position: absolute; top: 10px; top: ANCHOR(--a bottom, 4px) }"), UiLength::Points(4.0));
-    // An edge of the other axis is valid and reads none, a product is a formula: `auto` in the style (Chromium 152).
+    // An edge of the other axis is valid and reads none, a product is a formula: `auto` in the style. Measured in Chromium
+    // 152: in a 200px `position: relative` box after an anchor 30px high, `offsetTop` over `top: 10px` is 30 (its static
+    // position) for `anchor(left)`, 7 for `anchor(left, 7px)`, 60 for `calc(anchor(bottom) * 2)`, 10 for `anchor(bottom) 1px`;
+    // and `CSS.supports("top", ...)` is true for the first three.
     assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(left) }"), UiLength::Auto);
     assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(left, 7px) }"), UiLength::Auto);
     assert_eq!(top_of("#a { position: absolute; top: 10px; top: calc(anchor(bottom) * 2) }"), UiLength::Auto);
@@ -139,10 +142,10 @@ fn supports_answers_as_anchor_positioning_is_kept() {
         assert!(supports(condition), "{condition}");
     }
     // (Chromium 152's `CSS.supports` on each.)
-    for condition in ["(top: anchor(left))", "(top: min(anchor(top), 4px))", "(margin: anchor-size(width))", "(min-width: anchor-size(width))", "(left: anchor(left, 0))", "(left: anchor(left, 1em))", "(inset: anchor(top))"] {
+    for condition in ["(top: anchor(left))", "(top: min(anchor(top), 4px))", "(margin: anchor-size(width))", "(min-width: anchor-size(width))", "(left: anchor(left, 0))", "(left: anchor(left, 1em))", "(inset: anchor(top))", "(position-visibility: always)", "(position-visibility: no-overflow anchors-visible)"] {
         assert!(supports(condition), "{condition}");
     }
-    for condition in ["(margin-top: anchor(top))", "(width: anchor(left))", "(padding-left: anchor-size(width))", "(left: calc(anchor(left) + 1))", "(left: anchor(left, 1))", "(left: anchor(left, auto))", "(anchor-name: a)"] {
+    for condition in ["(margin-top: anchor(top))", "(width: anchor(left))", "(padding-left: anchor-size(width))", "(left: calc(anchor(left) + 1))", "(left: anchor(left, 1))", "(left: anchor(left, auto))", "(anchor-name: a)", "(position-visibility: anchors-valid)", "(position-visibility: always no-overflow)"] {
         assert!(!supports(condition), "{condition}");
     }
     // A keyword or a string that only names an anchor is no call to it.

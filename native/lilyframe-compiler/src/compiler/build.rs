@@ -582,6 +582,10 @@ impl Compilation {
         if top_layer != 0 {
             super::finish::layered_insets(&mut style, anchor.as_deref());
         }
+        // (An anchor out of sight hides the boxes anchored to it.)
+        if let Some(anchor) = anchor.as_mut().filter(|anchor| !anchor.names.is_empty() && !c.visible) {
+            std::rc::Rc::make_mut(anchor).visibility |= 4;
+        }
         let mut node = Node::new(style);
         node.top_layer = top_layer;
         {

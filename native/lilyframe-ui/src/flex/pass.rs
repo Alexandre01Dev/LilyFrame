@@ -191,6 +191,8 @@ pub(crate) struct BoxRecord {
     /// of `column-fill: auto` or of a height limit included, at most `u16::MAX`), 0 for any other box: the
     /// display list draws a rule in each gap between two of them (audit of 2026-11-25, A1). In the record's padding.
     pub columns: u16,
+    /// Its `position-visibility` hides it, with all it holds (`anchor.rs`): laid out, neither drawn nor hit.
+    pub unseen: bool,
 }
 
 impl BoxRecord {
@@ -2229,6 +2231,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 collapse: NONE,
                 flags: 0,
                 columns: 0,
+                unseen: false,
             },
             base,
             count,
@@ -9076,6 +9079,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         (None, None) => PENDING,
                     },
                     columns: 0,
+                    unseen: false,
                 })?;
                 self.ws.results[result_base + index] = pending;
                 continue;
@@ -9098,18 +9102,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 padding,
                 size: (cb_width, cb_height),
             };
-            let (record, x, y, margins) = match self.placing_anchoring(child) {
+            let (record, x, y, margins, unseen) = match self.placing_anchoring(child) {
                 Some(anchoring) => {
-                    let (record, x, y, margins, _) = self.anchored_box(child, depth, (cb_width, cb_height), &parent_style, frame, site, anchoring)?;
-                    (record, x, y, margins)
+                    let (record, x, y, margins, _, unseen) = self.anchored_box(child, depth, (cb_width, cb_height), &parent_style, frame, site, anchoring)?;
+                    (record, x, y, margins, unseen)
                 }
-                None => self.absolute_box(child, depth, cb_width, cb_height, &parent_style, frame)?,
+                None => {
+                    let (record, x, y, margins) = self.absolute_box(child, depth, cb_width, cb_height, &parent_style, frame)?;
+                    (record, x, y, margins, false)
+                }
             };
             let laid_out = self.ws.records[record as usize];
             let placed = self.push_record(BoxRecord {
                 x: x + parent_style.border.left,
                 y: y + parent_style.border.top,
                 margins,
+                unseen,
                 ..laid_out
             })?;
             self.ws.results[result_base + index] = placed;
@@ -9529,12 +9537,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     size: cb.size,
                 };
                 let anchored = if site.cb == NONE { None } else { self.placing_anchoring(child_record.node) };
-                let mut statics = None;
+                let (mut statics, mut unseen) = (None, false);
                 let (laid, box_x, box_y, margins) = match anchored {
                     Some(anchoring) => {
                         let size = (cb.width, cb.height);
-                        let (record, x, y, margins, at_static) = self.anchored_box(child_record.node, depth, size, &parent_style, frame, site, anchoring)?;
-                        statics = Some(at_static);
+                        let (record, x, y, margins, at_static, hidden) = self.anchored_box(child_record.node, depth, size, &parent_style, frame, site, anchoring)?;
+                        (statics, unseen) = (Some(at_static), hidden);
                         (record, x, y, margins)
                     }
                     None => self.absolute_box(child_record.node, depth, cb.width, cb.height, &parent_style, frame)?,
@@ -9544,6 +9552,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     x: box_x + cb.left - x,
                     y: box_y + cb.top - y,
                     margins,
+                    unseen,
                     ..laid_out
                 };
                 let mut placed = self.push_record(match own {

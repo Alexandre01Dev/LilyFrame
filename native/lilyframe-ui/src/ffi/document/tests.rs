@@ -146,7 +146,7 @@ impl Mirror {
                         width: command.width,
                         height: command.height,
                         rgba: command.rgba,
-                        reserved: 0,
+                        flags: 0,
                     });
                 }
                 kind => panic!("unknown scene command {kind}"),

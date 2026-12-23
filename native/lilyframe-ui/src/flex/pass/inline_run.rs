@@ -2109,6 +2109,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 collapse: NONE,
                 flags: super::PENDING | place.flags(),
                 columns: 0,
+                unseen: false,
             });
         };
         let frame = super::StaticFrame {
@@ -2377,6 +2378,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             collapse: NONE,
                             flags: 0,
                             columns: 0,
+                            unseen: false,
                         },
                         base,
                         count,
@@ -2405,6 +2407,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         collapse: NONE,
                         flags: 0,
                         columns: 0,
+                        unseen: false,
                     })?
                 }
             };

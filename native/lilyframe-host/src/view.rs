@@ -2793,6 +2793,9 @@ impl View {
     /// The nodes whose boxes hold a point where they are drawn, the last in tree order first.
     fn boxes_at<'a>(&'a self, x: f64, y: f64, moved: &'a Moved) -> impl Iterator<Item = usize> + 'a {
         self.doc.scene.iter().enumerate().rev().filter_map(move |(i, item)| {
+            if item.flags & crate::core::SCENE_UNSEEN != 0 {
+                return None;
+            }
             // (Most boxes are elsewhere: one that nothing moves is asked first, whosever it is.)
             let still = moved.leaves(i);
             if still && !holds(item, (x, y)) {
@@ -9011,6 +9014,116 @@ mod anchor_tests {
         let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
         let (laid, _) = view.doc.read_box(t).unwrap();
         assert_eq!((laid.x, laid.y), (140.0, 70.0));
+    }
+
+    /// A box its `position-visibility` hides draws nothing of its own nor of what it holds, controls, shadows, pictures and
+    /// media included, and takes no pointer: the frame is that of the page without it; it is back with its anchor.
+    #[test]
+    fn a_box_hidden_with_its_anchor_leaves_nothing_drawn() {
+        let open = |style: &str| {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} #r {{ position: relative; width: 300px; height: 280px }}\
+                 #s {{ overflow: hidden; width: 200px; height: 100px; background: #eee }} #b {{ anchor-name: --a; width: 50px; height: 20px }}\
+                 #t {{ position: absolute; position-anchor: --a; left: 60px; top: calc(anchor(top) + 100px); width: 220px; height: 150px;\
+                 border: 2px solid red; border-radius: 9px; box-shadow: 0 0 9px 4px blue, inset 0 0 5px lime; outline: 3px dotted black;\
+                 background: linear-gradient(red, blue); {style} }}</style></head><body><div id=r><div id=s><div id=b></div><div style='height: 900px'></div></div>\
+                 <div id=t>text<button>go</button><input value=in><select><option>one</select><input type=checkbox checked>\
+                 <video controls width=50 height=30></video><audio controls></audio><p style='visibility: visible; position: relative; z-index: 3; background: lime'>on top</p>\
+                 <ul><li>item</ul></div></div></body></html>"
+            );
+            let dir = std::env::temp_dir().join(format!("lf-hidden-with-anchor-{}-{}", std::process::id(), style.len()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap().view;
+            std::fs::remove_dir_all(&dir).ok();
+            view.lay_out_as_shown(400.0, 300.0).unwrap();
+            view
+        };
+        // What a frame draws with #s scrolled so, and what is under a point in the box.
+        let frame = |view: &mut super::View, scroll: f64| {
+            let named = |id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            let (s, r) = (named("s"), named("r"));
+            assert_eq!(view.doc.scroll(s, 0.0, scroll).unwrap().y, scroll);
+            let mut list = crate::draw::DrawList::new();
+            // (Twice: the scroll's layout, then a frame at rest.)
+            for _ in 0..2 {
+                list.clear();
+                view.frame(&mut crate::test_host::FakeHost, &mut list, crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+            }
+            (list.items.len(), format!("{:?}", list.items), view.hit_test_page(270.0, 200.0, &|_| true) == Some(r))
+        };
+        let (mut view, mut without) = (open(""), open("display: none"));
+        let (hidden, none) = (frame(&mut view, 50.0), frame(&mut without, 50.0));
+        assert_eq!(hidden, none);
+        assert!(hidden.2);
+        let (shown, none) = (frame(&mut view, 10.0), frame(&mut without, 10.0));
+        assert!(shown.0 > none.0 + 10 && !shown.2, "{} {}", shown.0, none.0);
+        assert_eq!(frame(&mut view, 50.0), hidden);
+        assert!(frame(&mut open("position-visibility: always"), 50.0).0 > hidden.0 + 10);
+    }
+
+    /// `position-visibility`: whether the box `t` shows, in pages laid out and scrolled in Chromium 152 (its answers, by
+    /// `elementFromPoint`), and what it holds with it, though that is `visibility: visible`. It keeps its place.
+    #[test]
+    fn a_box_is_hidden_as_its_position_visibility_says() {
+        // (The box's style over the common one, the page, how far #s is scrolled, whether it shows.)
+        let cases = [
+            ("", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, false),
+            ("position-visibility: always", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 19.0, true),
+            ("", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 20.0, false),
+            ("left: 80px; top: 120px", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("left: 80px; top: 120px; width: anchor-size(width)", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("left: 0; right: 0; top: 120px; justify-self: anchor-center", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, false),
+            ("position-anchor: auto; left: anchor(--a right); top: 120px", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("left: anchor(--a right); top: 120px", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, false),
+            ("left: auto; top: auto; position-area: right", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, false),
+            ("position: fixed", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, false),
+            ("position-visibility: no-overflow", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("", "<div class=r><div class=s id=s><div class=a style='visibility: hidden'></div><div class=d></div></div>{t}</div>", 0.0, false),
+            ("", "<div class=r><div class=s id=s><div class=a style='opacity: 0'></div><div class=d></div></div>{t}</div>", 0.0, true),
+            ("", "<div class=r><div class=s id=s style='overflow: clip'><div class=a style='margin-top: 120px'></div><div class=d></div></div>{t}</div>", 0.0, true),
+            ("", "<div class=r><div class=s id=s style='overflow: hidden'><div class=a style='margin-top: 120px'></div><div class=d></div></div>{t}</div>", 0.0, false),
+            ("", "<div class=r><div class=s id=s><div class=a style='height: 0; margin-top: 100px'></div><div class=d></div></div>{t}</div>", 0.0, true),
+            ("", "<div class=r><div class=s id=s><div class=a style='margin-top: 100px'></div><div class=d></div></div>{t}</div>", 0.0, false),
+            ("", "<div class=r><div class=s id=s><div class=a style='transform: translateY(60px)'></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("", "<div class='r s' id=s style='height: 180px'><div class=a></div><div class=d></div>{t}</div>", 60.0, true),
+            ("left: calc(anchor(right) + 100px)", "<div class=r><div class=s id=s><div class=a style='anchor-name: --z'></div><div class=d></div></div><div class=t style='position-anchor: --z'><div class=a></div></div>{t}</div>", 60.0, false),
+            ("position-visibility: no-overflow; width: 280px", "<div class=r><div class=a></div>{t}</div>", 0.0, false),
+            ("position-visibility: no-overflow; width: 250px", "<div class=r><div class=a></div>{t}</div>", 0.0, true),
+            ("width: 280px", "<div class=r><div class=a></div>{t}</div>", 0.0, true),
+            ("position-visibility: no-overflow; position-anchor: auto; left: 250px; top: 0", "<div class=r>{t}</div>", 0.0, false),
+            ("position-visibility: no-overflow; margin-right: 250px", "<div class=r><div class=a></div>{t}</div>", 0.0, false),
+            ("position-visibility: no-overflow; top: calc(anchor(top) + 40px)", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("position-anchor: --none; left: anchor(left, 5px)", "<div class=r>{t}</div>", 0.0, true),
+        ];
+        for (index, (style, body, scroll, shown)) in cases.into_iter().enumerate() {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0; padding-top: 200px }}\
+                 .r {{ position: relative; width: 300px; height: 200px }} .s {{ overflow: hidden; width: 200px; height: 100px }}\
+                 .d {{ height: 400px }} .a {{ anchor-name: --a; width: 50px; height: 20px }}\
+                 .t {{ position: absolute; position-anchor: --a; width: 60px; height: 30px; left: anchor(right); top: calc(anchor(top) + 100px) }}\
+                 #k {{ visibility: visible; height: 30px; background: lime }}</style></head><body>{}</body></html>",
+                body.replace("{t}", &format!("<div id=t class=t style='{style}'><div id=k></div></div>"))
+            );
+            let dir = std::env::temp_dir().join(format!("lf-position-visibility-{}-{index}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 1000.0, 800.0, None).unwrap().view;
+            std::fs::remove_dir_all(&dir).ok();
+            view.lay_out_as_shown(1000.0, 800.0).unwrap();
+            let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id));
+            if let Some(s) = named(&view, "s").filter(|_| scroll != 0.0) {
+                view.doc.scroll(s, 0.0, scroll).unwrap();
+                view.lay_out_as_shown(1000.0, 800.0).unwrap();
+            }
+            view.doc.refresh_scene().unwrap();
+            let k = named(&view, "k").unwrap();
+            let item = view.doc.scene.iter().find(|item| view.doc.node_of(item.id) == Some(k)).copied().unwrap();
+            let case = format!("{style:?} in {body}, scrolled by {scroll}");
+            assert!(item.width > 0.0 && item.height == 30.0, "{case}");
+            assert_eq!(item.flags, u32::from(!shown), "{case}");
+        }
     }
 
     /// A fixed box centered on its anchor (`anchor-center`, rule properties 6 and 7) is placed as Chromium 152

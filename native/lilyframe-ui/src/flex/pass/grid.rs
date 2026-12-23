@@ -4024,18 +4024,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 padding,
                 size: (grid.padding_box[0], grid.padding_box[1]),
             };
-            let (record, x, y, margins) = match self.placing_anchoring(child) {
+            let (record, x, y, margins, unseen) = match self.placing_anchoring(child) {
                 Some(anchoring) => {
-                    let (record, x, y, margins, _) = self.anchored_box(child, depth, (area[0].1, area[1].1), &style, static_frame, site, anchoring)?;
-                    (record, x, y, margins)
+                    let (record, x, y, margins, _, unseen) = self.anchored_box(child, depth, (area[0].1, area[1].1), &style, static_frame, site, anchoring)?;
+                    (record, x, y, margins, unseen)
                 }
-                None => self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?,
+                None => {
+                    let (record, x, y, margins) = self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;
+                    (record, x, y, margins, false)
+                }
             };
             let laid_out = self.ws.records[record as usize];
             let placed = self.push_record(BoxRecord {
                 x: style.border.left + area[0].0 + x,
                 y: style.border.top + area[1].0 + y,
                 margins,
+                unseen,
                 ..laid_out
             })?;
             self.ws.results[result_base + index] = placed;

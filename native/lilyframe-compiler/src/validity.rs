@@ -111,7 +111,7 @@ const OTHER_PROPERTIES: &[&str] = &[
     // Whether a missing bold, italic or small capital is made (its values: `is_valid`).
     "font-synthesis",
     // CSS Anchor Positioning 1 (RECORD prop ANCHOR, resolved by the host).
-    "anchor-name", "position-anchor", "position-try-fallbacks", "position-try",
+    "anchor-name", "position-anchor", "position-try-fallbacks", "position-try", "position-visibility",
     // CSS Scroll Snap 1 (RECORD prop SCROLL_SNAP, their values read by `compiler/snap.rs`).
     "scroll-snap-type", "scroll-snap-align", "scroll-snap-stop", "scroll-margin", "scroll-margin-left",
     "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-inline",
@@ -313,7 +313,7 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     }
     // (Most values name no anchor: the scan only for those that may.)
     // Anchor positioning's (CSS Anchor Positioning 1): its functions in the insets and sizes the host resolves.
-    if matches!(property, "anchor-name" | "position-anchor" | "position-try-fallbacks" | "position-try") {
+    if matches!(property, "anchor-name" | "position-anchor" | "position-try-fallbacks" | "position-try" | "position-visibility") {
         return crate::anchor::declaration(property, value).is_some();
     }
     if value.contains("anchor") && calls_unresolved(value) {

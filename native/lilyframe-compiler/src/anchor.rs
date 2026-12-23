@@ -123,6 +123,9 @@ pub struct AnchorSpec {
     pub area: Option<String>,
     /// That area as the core lays the box out in it.
     pub zone: Option<AnchorZone>,
+    /// `position-visibility` as the core's record has it: 1 without `anchors-visible`, 2 with `no-overflow` (0 is the initial
+    /// `anchors-visible`); 4 on an anchor that is not visible (`visibility`), set when the element's node is built.
+    pub visibility: u8,
 }
 
 /// A `position-area` as the box's containing block (CSS Anchor Positioning 1 §3.1), and what the page wrote that its rules
@@ -182,7 +185,7 @@ impl AnchorSpec {
     /// Whether anchors place its box: by its own rules, by those of a fallback, or by a default anchor alone (the scrollable
     /// containing block).
     pub fn places(&self) -> bool {
-        !self.rules.is_empty() || !self.formulas.is_empty() || !self.tries.is_empty() || self.target.is_some()
+        !self.rules.is_empty() || !self.formulas.is_empty() || !self.tries.is_empty() || self.target.is_some() || self.visibility & 2 != 0
     }
 
     /// Its record's body: lines of text (`n <names>`, `t <name>`, `r <property> <name or -> <along> <offset>`,
@@ -204,6 +207,9 @@ impl AnchorSpec {
         self.formulas.iter().for_each(|m| s += &m.line());
         if let Some(zone) = &self.zone {
             s += &zone.line();
+        }
+        if self.visibility != 0 {
+            s += &format!("v {}\n", self.visibility);
         }
         if !self.fallbacks.is_empty() {
             s += &format!("f {}\n", self.fallbacks.iter().map(u8::to_string).collect::<Vec<_>>().join(" "));
@@ -275,6 +281,7 @@ impl AnchorSpec {
                     };
                     spec.tries.last_mut()?.lengths.push((property, length));
                 }
+                "v" => spec.visibility = words.next()?.parse().ok().filter(|v| (1..=7).contains(v))?,
                 "f" => spec.fallbacks = words.map(|w| w.parse().ok()).collect::<Option<Vec<u8>>>()?,
                 _ => return None,
             }
@@ -285,7 +292,7 @@ impl AnchorSpec {
 
 /// Whether a property names an anchor, or where its element goes around one.
 pub fn names_one(property: &str) -> bool {
-    matches!(property, "anchor-name" | "position-anchor" | "position-area" | "position-try-fallbacks" | "position-try")
+    matches!(property, "anchor-name" | "position-anchor" | "position-area" | "position-try-fallbacks" | "position-try" | "position-visibility")
 }
 
 /// The properties whose values may read an anchor, by number; a rule's are the first six.
@@ -317,6 +324,8 @@ pub enum Anchored {
     Fallbacks(Vec<(Option<String>, u8)>),
     /// `position-area`'s keywords, none for `none`.
     Area(Option<String>),
+    /// `position-visibility` ([`AnchorSpec::visibility`]).
+    Visibility(u8),
     /// A rule and the value compiled meanwhile (the function's fallback, else auto).
     Rule(AnchorRule, String),
     Formula(AnchorFormula),
@@ -359,6 +368,18 @@ pub fn declaration(property: &str, value: &str) -> Option<Anchored> {
             "none" => Some(Anchored::Area(None)),
             v => area(v, Flow::default(), Flow::default()).map(|_| Anchored::Area(Some(v.split_whitespace().collect::<Vec<_>>().join(" ")))),
         },
+        // (Not `anchors-valid`, which Chromium 152 refuses.)
+        "position-visibility" => {
+            let mut words: Vec<&str> = value.split_whitespace().collect();
+            words.sort_unstable();
+            Some(Anchored::Visibility(match words[..] {
+                ["anchors-visible"] => 0,
+                ["always"] => 1,
+                ["anchors-visible", "no-overflow"] => 2,
+                ["no-overflow"] => 3,
+                _ => return None,
+            }))
+        }
         "position-try-fallbacks" | "position-try" => {
             if value == "none" {
                 return Some(Anchored::Fallbacks(Vec::new()));

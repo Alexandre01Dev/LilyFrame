@@ -827,7 +827,7 @@ impl Hit<'_> {
     /// block), when it is shown and its subtree's bounds hold the point (or it has a fixed box below, which has its own).
     fn visit(&self, slot: u32, spot: Spot) -> Option<Spot> {
         let style = self.document.styles.get(slot as usize)?;
-        if style.layout.display == Display::None {
+        if style.layout.display == Display::None || self.document.unseen(slot) {
             return None;
         }
         let node = self.node(slot)?;

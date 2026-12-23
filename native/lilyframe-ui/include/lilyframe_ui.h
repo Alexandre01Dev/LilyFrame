@@ -1372,8 +1372,12 @@ typedef struct lf_ui_scene_item {
     double width;           /* offset 32 */
     double height;          /* offset 40 */
     uint32_t rgba;          /* offset 48 */
-    uint32_t reserved;      /* offset 52: zero */
+    uint32_t flags;         /* offset 52: LF_UI_SCENE_UNSEEN, else zero */
 } lf_ui_scene_item;         /* size 56 */
+
+/* The box is laid out but neither drawn nor hit: position-visibility hides it, or a box it is in (entry 9 of an anchor
+ * record). */
+#define LF_UI_SCENE_UNSEEN 1u
 
 typedef struct lf_ui_batch_result {
     uint64_t document_revision;  /* offset 0: committed revision after the call */
@@ -2062,7 +2066,12 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
  *     its along as in 3, then how many of the next terms are its fallback (uint8): one value, read when the anchor is not
  *     found; without one, the property has its initial value; 3 add; 4 subtract; 5 multiply by a number (double); 6 the
  *     smaller; 7 the greater.
- * Names, the default anchor, the area and the window's scroll at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
+ *   9 what shows the node (uint8, a mask, not 0): 1 it shows wherever its default anchor is (position-visibility without
+ *     anchors-visible); 2 it does not where it overflows its inset-modified containing block (no-overflow); 4 the node is
+ *     itself not visible (visibility), for the nodes anchored to it. Without this entry, the initial anchors-visible: a node
+ *     an edge or the center of its default anchor places does not show while that anchor is not visible, is in a node that does
+ *     not show, or is scrolled out of a scroll container inside the containing block (LF_UI_SCENE_UNSEEN).
+ * Names, the default anchor, the area, the window's scroll and what shows the node at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
  * fallbacks. The record is read whole before anything is kept: one cut short, with an unknown tag or a value out
  * of range is LF_UI_MALFORMED_OPERATION, one past the bounds (or longer than LF_UI_MAX_ANCHOR_RECORD bytes)
  * LF_UI_INVALID_COUNT, and the node keeps the record it had; LF_UI_WRONG_DOCUMENT or LF_UI_STALE_ID for an

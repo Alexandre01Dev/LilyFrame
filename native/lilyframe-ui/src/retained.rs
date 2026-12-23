@@ -1229,6 +1229,8 @@ struct Node {
     /// A multi-column container's columns as its layout filled them (`BoxRecord::columns`), 0 for any other box: its
     /// rules go in the gaps between them (audit of 2026-11-25, A1).
     columns: u16,
+    /// Its `position-visibility` hides it, with all it holds (`BoxRecord::unseen`): neither drawn, hit nor told.
+    unseen: bool,
     /// A fixed box is below it: hit-testing does not prune it by its bounds or its clip.
     fixed_inside: bool,
     /// An absolute box is below it with none but static boxes between them (one with a transformation among them, which
@@ -1998,6 +2000,22 @@ impl UiDocument {
             scene_revision: self.scene_revision,
             rects,
         }
+    }
+
+    /// Whether `slot` is laid out but not shown by its `position-visibility`; what it holds is not either.
+    pub(crate) fn unseen(&self, slot: u32) -> bool {
+        self.slots.get(slot as usize).and_then(|entry| entry.node.as_ref()).is_some_and(|node| node.unseen)
+    }
+
+    /// The slots of the boxes not shown (`unseen`): only a box with an anchor record is one.
+    pub(crate) fn unseen_slots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.anchors.iter().map(|entry| entry.slot).filter(|&slot| self.unseen(slot))
+    }
+
+    /// Whether `slot` is one of the boxes not shown, or in one.
+    pub(crate) fn in_unseen(&self, slot: u32) -> bool {
+        let up = |&at: &u32| self.slots.get(at as usize).and_then(|entry| entry.node.as_ref()).and_then(|node| node.parent);
+        std::iter::successors(Some(slot), up).take(MAX_DEPTH as usize + 1).any(|at| self.unseen(at))
     }
 
     /// The committed scene in painter (pre)order, read directly from the committed arena.
@@ -3384,6 +3402,7 @@ impl UiDocument {
             staged.baseline = f64::NAN;
             staged.scroller = [0.0; 4];
             staged.columns = 0;
+            staged.unseen = false;
         }
         Ok(Placement {
             slot,
@@ -3491,6 +3510,7 @@ impl UiDocument {
             && node.baseline.to_bits() == baseline.to_bits()
             && node.scroller == scroller
             && node.columns == laid_out.columns
+            && node.unseen == laid_out.unseen
             && node.record_index == record_index
         {
             return Ok(None);
@@ -3505,6 +3525,7 @@ impl UiDocument {
         staged.baseline = baseline;
         staged.scroller = scroller;
         staged.columns = laid_out.columns;
+        staged.unseen = laid_out.unseen;
         staged.record_index = record_index;
         Ok(Some(Placement {
             slot,
@@ -3530,7 +3551,7 @@ impl UiDocument {
             let Some(node) = self.slots[slot as usize].node.as_ref() else {
                 continue;
             };
-            let (rect, rgba) = (node.rect, self.styles[slot as usize].rgba);
+            let (rect, rgba, unseen) = (node.rect, self.styles[slot as usize].rgba, node.unseen);
             // (Not placed yet: its update comes with the layout it waits for.)
             if rect.is_none() && self.held {
                 continue;
@@ -3545,6 +3566,7 @@ impl UiDocument {
                 same_paint(self.committed_style(slot), &self.styles[slot as usize])
                     && !self.depths.journaled(slot)
                     && old.rect.is_some_and(|old| old.same_bits(rect))
+                    && old.unseen == unseen
             });
             if !unchanged {
                 self.push_command(SceneCommand::Update {
@@ -3921,6 +3943,7 @@ impl UiDocument {
             baseline: f64::NAN,
             scroller: [0.0; 4],
             columns: 0,
+            unseen: false,
             fixed_inside: false,
             absolute_inside: false,
             record_index: 0,
