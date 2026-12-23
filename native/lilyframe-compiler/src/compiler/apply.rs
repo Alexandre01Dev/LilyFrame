@@ -1627,6 +1627,14 @@ impl Compilation {
                     c.style.set_vertical_align(UiVerticalAlign::Length, shift);
                     return true;
                 }
+                // A calculation with a percentage: of the box's own line height (CSS 2.1 §10.8.1), known here.
+                if let Some(sum) = crate::values::calc_length(value)
+                    && let Some(line) = px(&self.resolve_units("1lh", c.font_size, self.root_font_size, c))
+                    && let Some(shift) = sum.resolve(line)
+                {
+                    c.style.set_vertical_align(UiVerticalAlign::Length, shift);
+                    return true;
+                }
                 false
             }
             // Inherited; auto and normal both kern (Edge 158), so only none is recorded (document ABI 39).
