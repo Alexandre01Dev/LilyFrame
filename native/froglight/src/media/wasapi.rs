@@ -5,10 +5,10 @@
 //! is due: a hole is a silence of its length, so the device's own count is the media's time. A pause empties the device
 //! at once; what it had not played is still here, and is played when it goes on.
 //!
-//! Nothing is opened before the first sound is played. A device that is taken away is a failure the player hears of: it
-//! makes another output.
+//! Nothing is opened before the first sound is played. The sound goes to the system's default output, to another one
+//! when it changes. A device that is taken away is a failure the player hears of: it makes another output.
 //!
-//! A rate other than 1 is played by reading the samples faster: its pitch goes with it.
+//! At a rate other than 1, voices keep their pitch (`Stretch`).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -28,6 +28,8 @@ const IID_AUDIO_CLOCK: Guid = Guid(0xCD63_314F, 0x3FBA, 0x4a1b, [0x81, 0x2C, 0xE
 
 /// The most sound kept ahead, in seconds: the player asks for less.
 const MOST_AHEAD: i64 = 30;
+/// The most pieces of it that do not follow one another.
+const MOST_RUNS: usize = 1024;
 /// What is kept of the sound played, for a pause to go on from: more than the device's own buffer.
 const BEHIND: Ticks = SECOND / 2;
 
@@ -40,6 +42,9 @@ unsafe extern "system" {
     fn QueryPerformanceCounter(count: *mut i64) -> i32;
     fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
 }
+
+/// How often the default output is looked at, in milliseconds of sound.
+const LOOK_EVERY: u32 = 1000;
 
 /// `WAVEFORMATEX`, packed as mmreg.h has it.
 #[repr(C, packed)]
@@ -70,6 +75,23 @@ fn default_device() -> Result<Com, String> {
     }
 }
 
+/// A device's name for the system.
+fn name_of(device: &Com) -> Option<Vec<u16>> {
+    type Free = unsafe extern "system" fn(Ptr);
+    let free = proc("ole32.dll", c"CoTaskMemFree")?;
+    let mut p: *mut u16 = std::ptr::null_mut();
+    // SAFETY: IMMDevice::GetId is method 5: a string that ends with a zero, ours to give back.
+    unsafe {
+        let hr = device.method::<unsafe extern "system" fn(Ptr, *mut *mut u16) -> Hresult>(5)(device.0, &mut p);
+        if hr < 0 || p.is_null() {
+            return None;
+        }
+        let name = (0..1024).map(|i| *p.add(i)).take_while(|c| *c != 0).collect();
+        std::mem::transmute::<Ptr, Free>(free)(p.cast());
+        Some(name)
+    }
+}
+
 fn made(hr: Hresult, object: Ptr, what: &str) -> Result<Com, String> {
     let object = (!object.is_null()).then(|| Com(object));
     match object {
@@ -92,6 +114,7 @@ struct Device {
     rate: u32,
     /// The frames its buffer holds.
     size: u32,
+    name: Option<Vec<u16>>,
 }
 // SAFETY: free-threaded objects, made in the multithreaded apartment; used under the output's lock.
 unsafe impl Send for Device {}
@@ -123,7 +146,7 @@ impl Device {
             if frequency == 0 || size == 0 {
                 return Err("a sound device without a clock".into());
             }
-            Ok(Device { client, render, clock, frequency, rate, size })
+            Ok(Device { client, render, clock, frequency, rate, size, name: name_of(&device) })
         }
     }
 
@@ -221,6 +244,93 @@ impl Run {
     }
 }
 
+/// Sound played faster or slower at its own pitch (WSOLA): pieces of it, taken at the pace asked for, are laid half over
+/// one another, each moved a little to where it best goes on from the one before.
+struct Stretch {
+    /// Half a piece.
+    half: usize,
+    /// The furthest a piece is moved.
+    far: i64,
+    /// The pieces laid.
+    laid: i64,
+    /// Where the last was taken.
+    last: i64,
+    /// Its second half, going out.
+    tail: Vec<[f32; 2]>,
+    ready: VecDeque<[f32; 2]>,
+}
+
+impl Stretch {
+    fn new(rate: u32) -> Stretch {
+        // Twenty milliseconds of sound, moved by ten at most: longer than a low voice's period.
+        let half = rate as usize / 100;
+        Stretch { half, far: half as i64, laid: 0, last: 0, tail: vec![[0.0; 2]; half], ready: VecDeque::new() }
+    }
+
+    /// The next of the sound, taken at `pace` times its own; `sound` gives a stretch of it, from a sample on.
+    fn next(&mut self, pace: f64, sound: &mut dyn FnMut(i64, usize) -> Vec<[f32; 2]>) -> [f32; 2] {
+        if let Some(s) = self.ready.pop_front() {
+            return s;
+        }
+        let half = self.half;
+        let due = (self.laid as f64 * half as f64 * pace).round() as i64;
+        let at = if self.laid == 0 {
+            due
+        } else {
+            let mono = |v: Vec<[f32; 2]>| v.iter().map(|s| s[0] + s[1]).collect::<Vec<f32>>();
+            let (wanted, near) = (mono(sound(self.last + half as i64, half)), mono(sound(due - self.far, half + 2 * self.far as usize)));
+            due - self.far + best(&wanted, &near) as i64
+        };
+        let piece = sound(at, 2 * half);
+        for (i, (new, old)) in piece.iter().zip(&self.tail).enumerate() {
+            let come = if self.laid == 0 { 1.0 } else { rise(i, half) };
+            self.ready.push_back([0, 1].map(|s| new[s] * come + old[s]));
+        }
+        self.tail = piece[half..].iter().enumerate().map(|(i, s)| s.map(|v| v * (1.0 - rise(i, half)))).collect();
+        (self.last, self.laid) = (at, self.laid + 1);
+        self.ready.pop_front().unwrap_or_default()
+    }
+}
+
+/// How loud a piece is as it comes in: with the one going out, always 1.
+fn rise(i: usize, half: usize) -> f32 {
+    0.5 - 0.5 * (std::f32::consts::PI * (i as f32 + 0.5) / half as f32).cos()
+}
+
+/// Where in `near` `wanted` is found best: looked for coarsely, then around the best place.
+fn best(wanted: &[f32], near: &[f32]) -> usize {
+    let most = near.len().saturating_sub(wanted.len());
+    let like = |at: usize, step: usize| {
+        let (mut both, mut own) = (0.0f32, 1e-6f32);
+        for (a, b) in wanted.iter().zip(&near[at..]).step_by(step) {
+            both += a * b;
+            own += b * b;
+        }
+        both / own.sqrt()
+    };
+    let choose = |all: &mut dyn Iterator<Item = usize>, step: usize| {
+        // (Silence is like everything: its own place, then.)
+        all.fold((most / 2, like(most / 2, step)), |best, at| {
+            let l = like(at, step);
+            if l > best.1 + 1e-6 { (at, l) } else { best }
+        })
+        .0
+    };
+    let near_by = choose(&mut (0..=most).step_by(4), 4);
+    let (from, to) = (near_by.saturating_sub(4), (near_by + 4).min(most));
+    (from..=to).fold((near_by, like(near_by, 1)), |best, at| {
+        let l = like(at, 1);
+        if l > best.1 { (at, l) } else { best }
+    })
+    .0
+}
+
+/// The sound of a sample of the device's.
+fn heard(runs: &VecDeque<Run>, t: Ticks, rate: u32) -> Option<[f32; 2]> {
+    // (The last given is heard where two meet.)
+    runs.iter().rev().find_map(|r| r.heard(t, r.rate == rate))
+}
+
 enum Going {
     Stopped,
     /// Asked for; the device starts in a moment.
@@ -241,6 +351,10 @@ struct State {
     /// The frames written since it started.
     written: i64,
     runs: VecDeque<Run>,
+    /// Since it started, at a rate other than 1.
+    stretch: Option<Stretch>,
+    /// The frames written since the default output was last looked at.
+    looked: u32,
     /// How loud it is to be, and is.
     volume: f32,
     gain: f32,
@@ -269,17 +383,18 @@ impl State {
     fn write(&mut self, rate: u32, out: &mut [[f32; 2]]) {
         // (A step of volume clicks: it goes there in a hundredth of a second.)
         let step = 100.0 / rate as f32;
+        let time = |n: i64| (i128::from(n) * i128::from(SECOND) / i128::from(rate.max(1))) as i64;
+        let (at, pace, runs) = (self.at, self.rate, &self.runs);
+        let mut stretch = (pace != 1.0).then(|| self.stretch.take().unwrap_or_else(|| Stretch::new(rate)));
         for (i, frame) in out.iter_mut().enumerate() {
-            let n = self.written + i as i64;
-            let offset = i128::from(n) * i128::from(SECOND) / i128::from(rate.max(1));
-            let t = self.at + if self.rate == 1.0 { offset as i64 } else { (offset as f64 * self.rate) as i64 };
             self.gain += (self.volume - self.gain).clamp(-step, step);
-            // (The last given is heard where two meet.)
-            let sound = self.runs.iter().rev().find_map(|r| r.heard(t, self.rate == 1.0 && r.rate == rate));
-            if let Some(s) = sound {
-                *frame = s.map(|v| (v * self.gain).clamp(-1.0, 1.0));
-            }
+            let sound = match &mut stretch {
+                Some(s) => s.next(pace, &mut |from, n| (from..from + n as i64).map(|i| heard(runs, at + time(i), rate).unwrap_or_default()).collect()),
+                None => heard(runs, at + time(self.written + i as i64), rate).unwrap_or_default(),
+            };
+            *frame = sound.map(|v| (v * self.gain).clamp(-1.0, 1.0));
         }
+        self.stretch = stretch;
         self.written += out.len() as i64;
         // What is played long ago.
         let played = self.now().min(self.at + ((self.written as f64 / f64::from(rate.max(1))) * self.rate * SECOND as f64) as i64) - BEHIND;
@@ -301,13 +416,28 @@ impl State {
     fn give(&mut self, (at, samples): Heard, rate: u32) {
         match self.runs.back_mut() {
             Some(last) if last.rate == rate && (last.end() - at).abs() < SECOND / 1000 => last.samples.extend(samples),
-            _ => self.runs.push_back(Run { at, rate, gone: 0, samples: samples.into() }),
+            _ => {
+                // (What was there from that time on is not heard any more: packets that all have one time take each other's
+                // place.)
+                while let Some(last) = self.runs.back_mut().filter(|r| r.end() > at) {
+                    let n = (i128::from(at - last.at) * i128::from(last.rate) / i128::from(SECOND)) as i64 - last.gone;
+                    last.samples.truncate(usize::try_from(n).unwrap_or(0));
+                    if !last.samples.is_empty() {
+                        break;
+                    }
+                    self.runs.pop_back();
+                }
+                self.runs.push_back(Run { at, rate, gone: 0, samples: samples.into() });
+            }
         }
     }
 
-    /// Seconds of sound kept.
-    fn kept(&self) -> i64 {
-        self.runs.iter().map(|r| r.samples.len() as i64 / i64::from(r.rate)).sum()
+    /// The sound kept, in all its pieces.
+    fn kept(&self) -> Ticks {
+        self.runs.iter().map(|r| r.samples.len() as i64 * (SECOND / i64::from(r.rate))).sum()
+    }
+    fn wants(&self) -> bool {
+        self.kept() < MOST_AHEAD * SECOND && self.runs.len() < MOST_RUNS
     }
 
     fn fail(&mut self, why: String) {
@@ -386,7 +516,7 @@ impl Shared {
                             continue;
                         }
                     }
-                    s.written = 0;
+                    (s.written, s.looked, s.stretch) = (0, 0, None);
                     match s.device.take() {
                         Some(d) => {
                             let done = d.fill(&mut s).and_then(|()| check(d.start(), "a sound device not started"));
@@ -402,10 +532,29 @@ impl Shared {
             } else if matches!(s.going, Going::Device)
                 && let Some(d) = s.device.take()
             {
+                let was = s.written;
                 let done = d.fill(&mut s);
+                s.looked = s.looked.saturating_add((s.written - was) as u32);
+                let look = s.looked >= d.rate / 1000 * LOOK_EVERY;
+                let name = d.name.clone();
                 s.device = Some(d);
                 if let Err(why) = done {
                     s.fail(why);
+                } else if look {
+                    s.looked = 0;
+                    drop(s);
+                    // (Another default output: the sound goes on there from where it is. None left: this one says so.)
+                    let other = default_device().ok().and_then(|d| name_of(&d)).is_some_and(|n| Some(&n) != name.as_ref());
+                    s = self.lock();
+                    if other && s.turn == turn {
+                        s.at = s.now();
+                        if let Some(d) = s.device.take() {
+                            d.stop();
+                        }
+                        s.going = Going::Asked;
+                        s.turn += 1;
+                        continue;
+                    }
                 }
             }
             let playing = matches!(s.going, Going::Device);
@@ -445,6 +594,8 @@ impl Speaker {
             device: None,
             written: 0,
             runs: VecDeque::new(),
+            stretch: None,
+            looked: 0,
             volume: 1.0,
             gain: 1.0,
             turn: 0,
@@ -499,7 +650,7 @@ impl Output for Speaker {
         Ok(())
     }
     fn wants(&self) -> bool {
-        self.shared.lock().kept() < MOST_AHEAD
+        self.shared.lock().wants()
     }
     fn flush(&mut self) {
         if let Some(s) = &mut self.sound {
@@ -532,6 +683,8 @@ mod tests {
             device: None,
             written: 0,
             runs: runs.into(),
+            stretch: None,
+            looked: 0,
             volume: 1.0,
             gain: 1.0,
             turn: 0,
@@ -566,18 +719,101 @@ mod tests {
         }
     }
 
-    /// Twice as fast, another sampling rate: the sound is where its time is.
+    /// Another sampling rate than the device's: the sound is where its time is.
     #[test]
-    fn a_rate_reads_the_sound_faster() {
+    fn another_sampling_rate_keeps_its_time() {
         let mut s = state(vec![ramp(0, 44_100, 0, 44_100)]);
-        s.rate = 2.0;
         let mut out = vec![[0.0; 2]; 12_000];
         s.write(48_000, &mut out);
         for (i, f) in out.iter().enumerate().skip(1) {
-            let want = i as f32 / 48_000.0 * 2.0 * 44_100.0 / 1e6;
+            let want = i as f32 / 48_000.0 * 44_100.0 / 1e6;
             assert!((f[0] - want).abs() < 2e-6, "{i}: {} for {want}", f[0]);
             assert_eq!(f[0], -f[1]);
         }
+    }
+
+    /// Faster or slower, a tone keeps its pitch and its strength, and the one after it comes at its time.
+    #[test]
+    fn a_rate_keeps_the_pitch() {
+        for pace in [0.5, 0.75, 1.25, 1.5, 2.0, 3.0] {
+            // Two seconds of 220 Hz, then of 660.
+            let tone = |hz: f64, from: usize| (from..from + 96_000).map(move |i| [(std::f64::consts::TAU * hz * i as f64 / 48_000.0).sin() as f32 * 0.5; 2]);
+            let mut s = state(vec![Run { at: 0, rate: 48_000, gone: 0, samples: tone(220.0, 0).chain(tone(660.0, 96_000)).collect() }]);
+            s.rate = pace;
+            let mut out = Vec::new();
+            for _ in 0..(3.9 / pace * 100.0) as usize {
+                let mut piece = vec![[0.0; 2]; 480];
+                s.write(48_000, &mut piece);
+                out.extend(piece.iter().map(|f| f[0]));
+            }
+            let part = |from: f64, to: f64| &out[(from / pace * 48_000.0) as usize..(to / pace * 48_000.0) as usize];
+            // (By tenths of a second: joined to the nearest sample, a long tone's phase drifts, which nobody hears.)
+            let share = |pcm: &[f32], hz: f64| pcm.chunks_exact(4800).map(|p| crate::media::foundation::tests::share(p, hz, 48_000.0)).fold(1.0, f64::min);
+            let (first, second) = (share(part(0.2, 1.8), 220.0), share(part(2.2, 3.7), 660.0));
+            let loud = part(0.2, 3.7).iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            println!("at {pace}: {first:.3} of 220 Hz, {second:.3} of 660, {loud:.3} at the loudest");
+            assert!(first > 0.95 && second > 0.95, "at {pace}: {first}, {second}");
+            assert!((0.48..0.56).contains(&loud), "at {pace}: {loud}");
+        }
+    }
+
+    /// A film whose packets all have one time, or are each apart, does not fill the memory.
+    #[test]
+    fn a_hostile_film_s_sound_is_bounded() {
+        let packet = || vec![[0.1f32; 2]; 1024];
+        let mut s = state(Vec::new());
+        for _ in 0..10_000 {
+            s.give((0, packet()), 48_000);
+        }
+        assert_eq!(s.runs.iter().map(|r| r.samples.len()).sum::<usize>(), 1024);
+        // Pieces of less than a second count too.
+        let mut s = state(Vec::new());
+        let mut n = 0i64;
+        while s.wants() && n < 100_000 {
+            s.give((n * SECOND, vec![[0.1; 2]; 40_000]), 48_000);
+            n += 1;
+        }
+        assert_eq!(n, 36);
+        let mut s = state(Vec::new());
+        let mut n = 0i64;
+        while s.wants() && n < 100_000 {
+            s.give((n * SECOND, vec![[0.1; 2]; 10]), 48_000);
+            n += 1;
+        }
+        assert_eq!(n as usize, MOST_RUNS);
+    }
+
+    /// The default output is another: the sound goes there, its time going on. (Told by a name that is not the device's:
+    /// the machine's own settings are left alone.)
+    #[test]
+    fn the_sound_follows_the_default_output() {
+        let Ok(mut speaker) = Speaker::new() else { return println!("no sound device: passed over") };
+        speaker.set_volume(0.0, true);
+        speaker.shared.lock().give((0, vec![[0.0; 2]; 6 * 48_000]), 48_000);
+        let clock = speaker.clock();
+        speaker.set_rate(1.0, 0);
+        let until = Instant::now() + std::time::Duration::from_secs(10);
+        let mut last = 0;
+        let mut reach = |t: f64| {
+            while clock.now() < (t * SECOND as f64) as i64 {
+                assert!(Instant::now() < until);
+                let now = clock.now();
+                assert!(now >= last && now - last < SECOND / 4, "from {last} to {now}");
+                last = now;
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+        };
+        reach(0.3);
+        let turn = {
+            let mut s = speaker.shared.lock();
+            s.device.as_mut().expect("a device").name = Some(vec![1]);
+            s.turn
+        };
+        reach(2.5);
+        let s = speaker.shared.lock();
+        assert_eq!(s.turn, turn + 1, "opened again, once");
+        assert!(matches!(s.going, Going::Device) && s.failed.is_none());
+        assert_ne!(s.device.as_ref().expect("a device").name, Some(vec![1]));
     }
 
     /// Packets that follow are one run; what was played is let go.
@@ -588,7 +824,7 @@ mod tests {
         for i in 0..200 {
             s.give(packet(i), 48_000);
         }
-        assert_eq!((s.runs.len(), s.kept()), (1, 4));
+        assert_eq!((s.runs.len(), s.kept() / SECOND), (1, 4));
         s.going = Going::Silent(Instant::now() - std::time::Duration::from_secs(3));
         let mut out = vec![[0.0; 2]; 3 * 48_000];
         s.write(48_000, &mut out);

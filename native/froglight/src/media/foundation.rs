@@ -181,12 +181,13 @@ fn subtype(codec: Codec) -> Option<Guid> {
         Codec::H264 => four(b"H264"),
         Codec::Hevc => four(b"HEVC"),
         Codec::Vp9 => four(b"VP90"),
+        Codec::Av1 => four(b"AV01"),
         Codec::Aac => kind(0x1610),
         Codec::Mp3 => kind(0x55),
         Codec::Opus => kind(0x704F),
         // (Vorbis: no transform of Windows's. FLAC: its own never came back from the second packet of the core's tone.
-        // VP8, AV1: not tried on a film yet, so not said.)
-        Codec::Vp8 | Codec::Av1 | Codec::Vorbis | Codec::Flac | Codec::Pcm => return None,
+        // VP8: not tried on a film yet, so not said.)
+        Codec::Vp8 | Codec::Vorbis | Codec::Flac | Codec::Pcm => return None,
     })
 }
 
@@ -566,18 +567,24 @@ struct Pictures {
     track: Track,
     sink: Arc<dyn Sink>,
     layout: Option<Layout>,
-    /// H.264, HEVC: the bytes of a unit's length, and the parameter sets, each after a start code.
-    units: Option<(usize, Vec<u8>)>,
+    /// H.264, HEVC: the bytes of a unit's length. None: the samples are given as they are.
+    length: Option<usize>,
+    /// What goes before each picture that stands alone: H.264's and HEVC's parameter sets, each after a start code; an
+    /// AV1's sequence header, which its container may keep apart.
+    sets: Vec<u8>,
     waiting: VecDeque<Waiting>,
     /// The samples since the last that stands alone, to be decoded again after a flush: a transform that is drained forgets
     /// the pictures the next are made from.
     group: Vec<(Arc<[u8]>, i64, i64)>,
+    /// Their bytes.
+    weight: usize,
     /// It was drained since.
     drained: bool,
 }
 
 /// The most of a group kept to be decoded again. After a flush in a longer one, its pictures come back with the next.
 const MOST_GROUP: usize = 2048;
+const MOST_GROUP_BYTES: usize = 32 << 20;
 
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
@@ -591,14 +598,16 @@ impl Pictures {
             Codec::Hevc => Some(21),
             _ => None,
         };
-        let units = match place {
+        let (length, sets) = match place {
             Some(i) => {
                 let length = usize::from(track.setup.get(i).ok_or("a stream without its configuration")? & 3) + 1;
                 // (An avc3 or an hev1 keeps its sets among its pictures.)
                 let sets = parameter_sets(track.codec, &track.setup).unwrap_or_default();
-                Some((length, sets.iter().flat_map(|s| START_CODE.iter().chain(s.iter())).copied().collect()))
+                (Some(length), sets.iter().flat_map(|s| START_CODE.iter().chain(s.iter())).copied().collect())
             }
-            None => None,
+            // (After av1C's four bytes.)
+            None if track.codec == Codec::Av1 => (None, track.setup.get(4..).unwrap_or_default().to_vec()),
+            None => (None, Vec::new()),
         };
         let transform = Transform::new(track.codec)?;
         // Its pictures as soon as they can be shown, in the order they are shown in: it would keep a dozen otherwise, and
@@ -614,7 +623,7 @@ impl Pictures {
         // MFVideoInterlace_MixedInterlaceOrProgressive.
         input.set_number(&INTERLACE_MODE, 7);
         transform.set_input(&input)?;
-        let mut p = Pictures { transform, track: track.clone(), sink, layout: None, units, waiting: VecDeque::new(), group: Vec::new(), drained: false };
+        let mut p = Pictures { transform, track: track.clone(), sink, layout: None, length, sets, waiting: VecDeque::new(), group: Vec::new(), weight: 0, drained: false };
         p.choose()?;
         p.transform.message(BEGIN_STREAMING);
         p.transform.message(START_OF_STREAM);
@@ -679,14 +688,17 @@ impl Pictures {
     /// A sample as the decoder reads it: H.264's and HEVC's units after start codes, the parameter sets before each
     /// picture that stands alone. None: a length that goes beyond the sample.
     fn stream(&self, bytes: &[u8], sync: bool) -> Option<Vec<u8>> {
-        let Some((length, sets)) = &self.units else { return Some(bytes.to_vec()) };
-        let mut out = Vec::with_capacity(bytes.len() + sets.len() + 64);
+        let mut out = Vec::with_capacity(bytes.len() + self.sets.len() + 64);
         if sync {
-            out.extend_from_slice(sets);
+            out.extend_from_slice(&self.sets);
         }
+        let Some(length) = self.length else {
+            out.extend_from_slice(bytes);
+            return Some(out);
+        };
         let mut rest = bytes;
         while !rest.is_empty() {
-            let (n, after) = rest.split_at_checked(*length)?;
+            let (n, after) = rest.split_at_checked(length)?;
             let n = n.iter().fold(0usize, |v, b| v << 8 | usize::from(*b));
             let (unit, after) = after.split_at_checked(n)?;
             if !unit.is_empty() {
@@ -726,14 +738,15 @@ impl Decoder for Pictures {
         let when = (hns(s.pts), hns(s.duration.max(1)));
         let drained = std::mem::take(&mut self.drained);
         if s.sync {
-            self.group.clear();
+            (self.group, self.weight) = (Vec::new(), 0);
         } else if drained {
             self.again();
         }
-        if s.sync || (1..MOST_GROUP).contains(&self.group.len()) {
+        self.weight += s.bytes.len();
+        if (s.sync || (1..MOST_GROUP).contains(&self.group.len())) && self.weight <= MOST_GROUP_BYTES {
             self.group.push((s.bytes.clone(), when.0, when.1));
         } else {
-            self.group.clear();
+            self.group = Vec::new();
         }
         self.waiting.push_back(Waiting { at: when.0, pts: s.pts, duration: s.duration, show });
         let done = self.give(&s.bytes, when, s.sync);
@@ -983,7 +996,7 @@ pub struct Foundation;
 impl Platform for Foundation {
     fn decodes(&self, codec: Codec) -> bool {
         // (Asked of the system once each: a page asks often.)
-        static KNOWN: [OnceLock<bool>; 6] = [const { OnceLock::new() }; 6];
+        static KNOWN: [OnceLock<bool>; 7] = [const { OnceLock::new() }; 7];
         let i = match codec {
             Codec::Pcm => return true,
             Codec::H264 => 0,
@@ -992,7 +1005,8 @@ impl Platform for Foundation {
             Codec::Aac => 3,
             Codec::Mp3 => 4,
             Codec::Opus => 5,
-            Codec::Vp8 | Codec::Av1 | Codec::Vorbis | Codec::Flac => return false,
+            Codec::Av1 => 6,
+            Codec::Vp8 | Codec::Vorbis | Codec::Flac => return false,
         };
         *KNOWN[i].get_or_init(|| api().is_ok_and(|api| !transforms(api, codec).is_empty()))
     }
@@ -1005,4 +1019,4 @@ impl Platform for Foundation {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

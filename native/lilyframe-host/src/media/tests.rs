@@ -591,6 +591,61 @@ fn a_film_that_is_not_decoded_says_so() {
     }
 }
 
+/// Pictures timed half a second before their order: on the way to the one asked for, a decoder that cannot have it is not
+/// emptied (Windows's then decodes its whole group again).
+#[test]
+fn a_decoder_is_emptied_only_for_the_picture_asked_for() {
+    struct Counted(Arc<Mutex<usize>>);
+    struct Emptied(Arc<dyn Sink>, Arc<Mutex<usize>>);
+    impl Decoder for Emptied {
+        fn decode(&mut self, s: &Sample, show: bool) -> Result<(), String> {
+            if show {
+                self.0.picture(s.pts, s.duration, Ok(Arc::new(Dot)));
+            }
+            Ok(())
+        }
+        fn flush(&mut self) {
+            *self.1.lock().unwrap() += 1;
+        }
+    }
+    impl Platform for Counted {
+        fn decodes(&self, codec: Codec) -> bool {
+            codec.is_video()
+        }
+        fn decoder(&self, _: &Track, sink: Arc<dyn Sink>) -> Result<Box<dyn Decoder>, String> {
+            Ok(Box::new(Emptied(sink, self.0.clone())))
+        }
+        fn output(&self) -> Result<Box<dyn Output>, String> {
+            Err("none".into())
+        }
+    }
+    // The film's `ctts` (its composition offsets), signed and half a second back.
+    let mut bytes = std::fs::read(fixture("film.mp4")).unwrap();
+    let (at, scale) = (find(&bytes, b"ctts", 0) + 8, find(&bytes, b"mdhd", 0) + 20);
+    let four = |b: &[u8], i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap());
+    let half = (four(&bytes, scale) / 2) as i32;
+    bytes[at] = 1;
+    for i in 0..four(&bytes, at + 4) as usize {
+        let place = at + 12 + i * 8;
+        let offset = four(&bytes, place) as i32 - half;
+        bytes[place..place + 4].copy_from_slice(&offset.to_be_bytes());
+    }
+    let file = std::env::temp_dir().join(format!("lilyframe-early-pictures-{}.mp4", std::process::id()));
+    std::fs::write(&file, bytes).unwrap();
+    let count = Arc::new(Mutex::new(0));
+    let p = Player::new(Arc::new(Counted(count.clone())), From::Disk(file.clone()), true, Arc::new(|| {})).unwrap();
+    wait("its first picture", &p, |s| s.ready >= 2);
+    let before = *count.lock().unwrap();
+    p.seek(from_seconds(1.5));
+    wait("the seek", &p, |s| !s.seeking);
+    let emptied = *count.lock().unwrap() - before;
+    assert_eq!(p.picture().unwrap().pts, from_seconds(1.5));
+    // (Once for the seek itself, once for the picture at most.)
+    assert!(emptied <= 2, "{emptied}");
+    drop(p);
+    let _ = std::fs::remove_file(file);
+}
+
 #[test]
 fn a_file_loops_and_changes_its_pace() {
     let (p, _) = player(From::Disk(fixture("film.webm")));

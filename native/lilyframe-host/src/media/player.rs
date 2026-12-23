@@ -352,6 +352,7 @@ impl Player {
             given: VecDeque::new(),
             decoded: Ticks::MIN,
             settled: true,
+            may_be: false,
             sought: true,
             turned: None,
             loaded: Vec::new(),
@@ -590,6 +591,8 @@ struct Engine {
     decoded: Ticks,
     /// The picture of the time asked for was found (or there is none).
     settled: bool,
+    /// Until it is: its decoder was given one that may be it, since it was last emptied.
+    may_be: bool,
     /// The file is read from the time asked for.
     sought: bool,
     /// When a looping film came to its end, until its next turn starts.
@@ -1120,6 +1123,7 @@ impl Engine {
             landing.epoch.store(lock(&self.shared.state).epoch, Relaxed);
         }
         self.decoded = Ticks::MIN;
+        self.may_be = false;
         self.turned = None;
         self.settled = self.video.is_none();
         self.at = [None; 2];
@@ -1268,6 +1272,7 @@ impl Engine {
         s.flying += usize::from(show);
         s.dropped += u64::from(!show && s.running);
         drop(s);
+        self.may_be |= show && sample.pts <= now;
         let Some((_, _, decoder)) = &mut self.decoder else { return Ok(()) };
         let done = decoder.decode(sample, show);
         if done.is_err() && show {
@@ -1355,8 +1360,14 @@ impl Engine {
 
     /// The picture of `now` is chosen among those decoded. False: none is it yet (`last`: it is the nearest, then).
     fn settle(&mut self, now: Ticks, last: bool) -> bool {
-        if let Some((_, _, d)) = &mut self.decoder {
-            d.flush();
+        // (Emptied only when that picture may be in it: some decoders then start their group again, which a file whose
+        // pictures are timed long before their order would have done at each of them.)
+        let there = self.state().frames.iter().any(|f| f.pts <= now && now < f.end);
+        if !there && (last || self.may_be) {
+            if let Some((_, _, d)) = &mut self.decoder {
+                d.flush();
+            }
+            self.may_be = false;
         }
         let mut s = self.state();
         let n = s.frames.partition_point(|f| f.pts <= now);

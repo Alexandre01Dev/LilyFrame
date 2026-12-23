@@ -13,7 +13,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 /// How strong a frequency is in a sound, of its whole strength (Goertzel).
-fn share(pcm: &[f32], hz: f64, rate: f64) -> f64 {
+pub(in crate::media) fn share(pcm: &[f32], hz: f64, rate: f64) -> f64 {
     let k = 2.0 * (std::f64::consts::TAU * hz / rate).cos();
     let (mut a, mut b, mut all) = (0.0, 0.0, 0.0);
     for &x in pcm {
@@ -127,7 +127,7 @@ fn pictures_are_decoded() {
 /// the one a decoder that never stopped gives.
 #[test]
 fn pictures_go_on_after_a_flush() {
-    for name in ["film.mp4", "film.webm"] {
+    for name in ["film.mp4", "film.webm", "squares.av1.mp4", "squares.av1.webm"] {
         let (t, samples) = coded(name);
         if !has(t.codec, name) {
             continue;
@@ -147,12 +147,39 @@ fn pictures_go_on_after_a_flush() {
             all.sort_by_key(|p| p.0);
             all.into_iter().map(|(at, p)| (at, p.unwrap_or_else(|e| panic!("{name} at {}: {e}", seconds(at))).rgba().unwrap())).collect::<Vec<_>>()
         };
-        let (whole, cut) = (run(&[]), run(&[5, 6, 17, 40]));
+        let (whole, cut) = (run(&[]), run(&[5, 6, 17, 30]));
         assert_eq!(whole.len(), cut.len(), "{name}");
         for (a, b) in whole.iter().zip(&cut) {
             assert_eq!(a.0, b.0);
             let far = a.1.iter().zip(&b.1).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             assert!(far <= 2, "{name} at {}: {far}", seconds(a.0));
+        }
+    }
+}
+
+/// AV1, from an MP4 and a WebM: coloured squares on a dark ground, 128 by 72.
+#[test]
+fn av1_is_decoded() {
+    for name in ["squares.av1.mp4", "squares.av1.webm"] {
+        let (t, samples) = coded(name);
+        if !has(t.codec, name) {
+            continue;
+        }
+        let kept = Arc::new(Kept(Mutex::new(Vec::new())));
+        let mut decoder = Foundation.decoder(&t, kept.clone()).unwrap();
+        for s in &samples {
+            decoder.decode(s, true).unwrap();
+        }
+        decoder.flush();
+        let all = kept.0.lock().unwrap();
+        println!("{name}: {} pictures of {}, {:?}", all.len(), samples.len(), all[0].1.as_ref().map(|p| p.colour()));
+        assert_eq!(all.len(), samples.len(), "{name}");
+        for (pts, p) in all.iter() {
+            let p = p.as_ref().unwrap_or_else(|e| panic!("{name} at {}: {e}", seconds(*pts)));
+            assert_eq!(p.size(), (128, 72));
+            let rgba = p.rgba().unwrap();
+            let (dark, bright) = (rgba.chunks(4).filter(|c| c[..3].iter().all(|v| *v < 150)).count(), rgba.chunks(4).filter(|c| c[..3].iter().any(|v| *v > 180)).count());
+            assert!(dark > 500 && bright > 100, "{name} at {}: {dark} dark, {bright} bright", seconds(*pts));
         }
     }
 }
@@ -250,6 +277,27 @@ fn a_film_s_own_matrix_makes_its_colours() {
         let got = picture.rgba().unwrap()[..3].to_vec();
         assert!(got.iter().zip([200, 40, 50]).all(|(g, w)| (i32::from(*g) - w).abs() <= 4), "{name}: {got:?}");
     }
+}
+
+/// A group of very large pictures is not kept whole for a flush that may come.
+#[test]
+fn the_group_kept_is_bounded() {
+    let (t, samples) = coded("film.mp4");
+    let mut decoder = Pictures::new(&t, Arc::new(Kept(Mutex::new(Vec::new())))).unwrap();
+    let kept = |d: &Pictures| d.group.iter().map(|g| g.0.len()).sum::<usize>();
+    // (No picture's bytes, but as many as one may have: refused, and kept until their group is over.)
+    let large: Arc<[u8]> = vec![0xFF; 3 << 20].into();
+    let _ = decoder.decode(&samples[0], true);
+    assert!(kept(&decoder) > 0);
+    let mut most = 0;
+    for _ in 0..40 {
+        let _ = decoder.decode(&Sample { bytes: large.clone(), sync: false, ..samples[1].clone() }, true);
+        most = most.max(kept(&decoder));
+    }
+    assert!(most > 3 << 20 && most <= MOST_GROUP_BYTES, "{most}");
+    assert_eq!(kept(&decoder), 0);
+    let _ = decoder.decode(&samples[0], true);
+    assert_eq!(kept(&decoder), samples[0].bytes.len());
 }
 
 /// Bytes that are no picture, units whose length lies: an error, never a fault, and the pictures after them come.
