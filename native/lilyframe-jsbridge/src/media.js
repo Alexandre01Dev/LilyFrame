@@ -336,7 +336,8 @@
         const asked = st.asked = { at, host: false, net: 0, timer: addTimer(() => { if (st.asked === asked) { st.asked = null; feed(st); } }, 500 * st.tries) };
         return;
       }
-      broken(st, st.ready > 0 ? 2 : 4, opaque ? '' : status ? `MEDIA_ELEMENT_ERROR: Format error (HTTP ${status})` : 'MEDIA_ELEMENT_ERROR: Network error');
+      // (Chromium's words, the same whether the answer was refused, was an error or never came.)
+      broken(st, st.ready > 0 ? 2 : 4, opaque ? '' : `MEDIA_ELEMENT_ERROR: ${st.ready > 0 ? 'Network' : 'Format'} error`);
       return;
     }
     st.tries = 0;

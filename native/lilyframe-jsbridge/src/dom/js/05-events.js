@@ -601,6 +601,13 @@
   // WorkerGlobalScope::ExceptionThrown does once the scope's error event is dispatched and not canceled.
   let reportingError = false;
   let unhandledError = null;
+  // The scripts another origin gave without CORS, by the names they run under (`script.foreign`, 09-host.js), and whether
+  // one is run now. What one throws is not the page's to know (HTML's muted errors: another site's private file named as a
+  // script told its first word in a SyntaxError): its event says "Script error." alone, as Blink's CreateSanitizedError
+  // makes it, and a promise it leaves rejected has none. The console has it whole.
+  const foreignScripts = { __proto__: null };
+  let foreignRuns = false;
+  const thrownAbroad = (where, runs) => (where && where[0] ? foreignScripts[where[0]] === true : runs);
   function reportException(e) {
     if (reportingError) return logError(e);
     reportingError = true;
@@ -609,8 +616,10 @@
       // the error made, as Blink's V8Initializer makes the ErrorEvent from V8's message: no getter, toString, trap or
       // Error.prepareStackTrace of the page's runs (textOf, 01-core.js).
       const where = errorWhere(e);
-      const event = new ErrorEvent('error', { __proto__: null, message: 'Uncaught ' + exceptionText(e), filename: where ? where[0] : '',
-        lineno: where ? where[1] : 0, colno: where ? where[2] : 0, error: e, cancelable: true });
+      const event = new ErrorEvent('error', thrownAbroad(where, foreignRuns)
+        ? { __proto__: null, message: 'Script error.', filename: '', lineno: 0, colno: 0, error: null, cancelable: true }
+        : { __proto__: null, message: 'Uncaught ' + exceptionText(e), filename: where ? where[0] : '',
+          lineno: where ? where[1] : 0, colno: where ? where[2] : 0, error: e, cancelable: true });
       if (fireEvent(G, event)) {
         if (unhandledError) unhandledError(event);
         logError(e);
@@ -634,7 +643,7 @@
   function rejection(promise, reason, handled) {
     if (!handled) {
       // (A definition, not push: a page's setter on Array.prototype takes nothing.)
-      defineKept(rejections, rejections.length, { __proto__: null, value: { __proto__: null, promise, reason, handled: false }, writable: true, enumerable: true, configurable: true });
+      defineKept(rejections, rejections.length, { __proto__: null, value: { __proto__: null, promise, reason, handled: false, abroad: foreignRuns }, writable: true, enumerable: true, configurable: true });
       return;
     }
     // From the end: a promise rejected and handled at once is the last one.
@@ -657,6 +666,11 @@
     for (let i = 0; i < list.length; i++) {
       const r = list[i];
       if (r.handled) continue;
+      if (thrownAbroad(errorWhere(r.reason), r.abroad)) {
+        logError(r.reason, 'Uncaught (in promise) ');
+        r.handled = true;
+        continue;
+      }
       const event = new PromiseRejectionEvent('unhandledrejection', { __proto__: null, promise: r.promise, reason: r.reason, cancelable: true });
       if (fireEvent(G, event)) logError(r.reason, 'Uncaught (in promise) ');
       if (!r.handled) applyKept(toldAdd, rejectionsTold, [r.promise]);

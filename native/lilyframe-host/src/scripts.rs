@@ -960,6 +960,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(decode_script)
         }
+        // Whether a script that ran is another origin's, asked without CORS ("1"), by its name: what it throws is not the
+        // page's to know (HTML's muted errors).
+        "script.foreign" => {
+            let address = crate::electron::network_address(arg)?;
+            let own = crate::frames::origin_of(&address) == view.origin
+                && lilyframe_compiler::site::scheme_file(&address).is_none_or(|file| kept_at_its_origin(&address, &file));
+            Some(if own { "0" } else { "1" }.into())
+        }
         "script.ahead" => {
             // Scripts the page will load soon (`["/assets/a.js", ...]`, each named as `script.load` is asked: a module's
             // imports, a `<link rel=modulepreload>`, a deferred script): a page from the web's are asked of the main

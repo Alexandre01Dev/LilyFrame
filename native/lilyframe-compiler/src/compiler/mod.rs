@@ -1065,7 +1065,7 @@ pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<
             let ty = e.attr("type").map_or(String::new(), |t| t.trim().lower_invariant());
             if matches!(ty.as_str(), "" | "text/javascript" | "application/javascript" | "module") {
                 let cookies = e.attr("crossorigin").is_some_and(|c| c.trim().eq_ignore_ascii_case("use-credentials"));
-                let mark = if ty != "module" { "" } else if cookies { "module+\n" } else { "module\n" };
+                let mark = if ty != "module" && e.attr("crossorigin").is_none() { "" } else if cookies { "module+\n" } else { "module\n" };
                 later.extend(e.attr("src").map(|src| (src, mark)));
             }
         }

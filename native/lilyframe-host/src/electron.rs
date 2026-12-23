@@ -731,7 +731,7 @@ pub fn network_page() -> bool {
     link().is_some_and(|l| l.init.network)
 }
 
-/// Before the address of a file asked as a module (`scheme_file`, and what is asked ahead): the main process asks it as
+/// Before the address of a file asked as a module, or as a script with a `crossorigin` attribute (`scheme_file`, and what is asked ahead): the main process asks it as
 /// Chromium does, another origin's CORS's to let through, without its cookies; with them after `MODULE_COOKIES`, for a
 /// script whose element says crossorigin="use-credentials".
 pub const MODULE: &str = "module\n";
@@ -841,7 +841,7 @@ pub fn own_scheme(url: &str) -> bool {
 /// file may be anywhere it allows. Each address asked once (a module graph names thousands); None for a web scheme, a
 /// file the handler does not give, and when the main process does not answer.
 pub fn scheme_file(url: &str) -> Option<String> {
-    if !answers(url) {
+    if !answers(module_of(url).1) {
         return None;
     }
     // (Its query and fragment are the handler's to read; the cache keeps the address as asked. Each page's own: a
@@ -1016,7 +1016,7 @@ const AHEAD_MOST: usize = 2048;
 /// same thread) frozen meanwhile. Nothing for an address known or under way already, one the main process does not
 /// answer, and past `AHEAD_MOST` under way.
 pub fn scheme_file_ahead(url: &str) {
-    if !answers(url) {
+    if !answers(module_of(url).1) {
         return;
     }
     // (A page of an application's own scheme asks for a module by its address alone.)

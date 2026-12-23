@@ -729,7 +729,14 @@
             const href = new URL(String(x), o.href).href;
             const text = workerScriptText(href);
             if (text === undefined) throw fail('NetworkError', `${href} could not be loaded.`);
-            evalScript(text, href, false);
+            const foreign = shared.network === true && hostCall('script.foreign', sitePath(href)) === '1';
+            if (!foreign) { evalScript(text, href, false); continue; }
+            // (What another origin's throws is a NetworkError and no more, HTML's muted errors.)
+            foreignScripts[href] = true;
+            try { evalScript(text, href, false); } catch (e) {
+              if (!thrownAbroad(errorWhere(e), true)) throw e;
+              throw fail('NetworkError', `${href} could not be loaded.`);
+            }
           }
         });
         for (const type of ['message', 'messageerror']) {

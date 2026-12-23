@@ -1191,6 +1191,8 @@
   // and for what it imports (`withCookies`, by their names).
   const withCookies = new Set();
   const asksCookies = (id) => (N.getAttr(id, 'crossorigin') || '').toLowerCase() === 'use-credentials';
+  // (So is a script with a `crossorigin` attribute, whose errors its page reads.)
+  const underCors = (id, module) => module || N.getAttr(id, 'crossorigin') !== null;
   const asModule = (name, cookies) => (shared.network ? (cookies ? 'module+\n' : 'module\n') + name : name);
   const moduleSources = (url) => {
     // (A blob: module is the page's own bytes, a data: one its URL's: VS Code's import map of its style sheets gives
@@ -1201,7 +1203,8 @@
     if ((code === undefined || code === null) && url.startsWith('/') && !/^(https?|file):/i.test(currentURL())) {
       try { code = hostCall('script.load', new URL(url, currentURL()).href); } catch { /* not a URL */ }
     }
-    if (code === undefined || code === null) throw new TypeError(`Failed to fetch the module '${url}'.`);
+    // (Blink's words.)
+    if (code === undefined || code === null) throw new TypeError(`Failed to fetch dynamically imported module: ${url.startsWith('/') && /^https?:/i.test(currentURL()) ? new URL(url, currentURL()).href : url}`);
     return code;
   };
   // Scripts a page from the web will load soon, asked of the host now, all at once (`script.ahead`): its Electron main
@@ -1235,7 +1238,7 @@
     if (href === null || href.trim() === '' || inDocument(id) !== mainDocument) return;
     let url;
     try { url = new URL(href.trim(), documentBaseURL(mainDocument)).href; } catch { return; }
-    scriptsAhead([url], module, asksCookies(id));
+    scriptsAhead([url], underCors(id, module), asksCookies(id));
   }
   // An icon a script gave the loaded document (a page counting its messages on its icon): said anew.
   function iconMoved(id) {
@@ -1244,7 +1247,7 @@
   function runScriptElement(id, module, errorNow) {
     const previous = currentScript;
     currentScript = module || shadowRoots.has(N.root(id)) ? null : wrap(id);
-    let code, name, asked;
+    let code, name, asked, foreign = false;
     const src = N.getAttr(id, 'src');
     if (src !== null) {
       name = src;
@@ -1253,11 +1256,15 @@
         code = r ? new TextDecoderImpl().decode(r.bytes) : null;
       } else {
         // (A page from the web's by its address; as written, it is one of the folder the page is kept in.)
-        const first = module && shared.network ? asModule(comingName(src), asksCookies(id)) : networkPage ? comingName(src) : src;
+        // (Its text goes from the host to the engine through this one variable: nothing a page can replace is given it.)
+        const cors = shared.network === true && underCors(id, module);
+        const first = cors ? asModule(comingName(src), asksCookies(id)) : networkPage ? comingName(src) : src;
         code = hostCall('script.load', asked = first);
         const address = code === undefined || code === null ? scriptAddress(src) : null;
-        const again = address === null || (module && shared.network) ? null : networkPage ? src : sitePath(address);
+        const again = address === null || cors ? null : networkPage ? src : sitePath(address);
         if (again !== null && again !== first) code = hostCall('script.load', asked = again);
+        foreign = shared.network === true && !cors && typeof code === 'string' && hostCall('script.foreign', asked) === '1';
+        if (foreign) foreignScripts[name] = true;
       }
       if (code === undefined || code === null) {
         hostCall('console', ['error', `Failed to load the script ${src}.`]);
@@ -1277,19 +1284,22 @@
       if (address !== null) name = moduleName(address);
     }
     if (shared.network && asksCookies(id)) withCookies.add(name);
+    const outer = foreignRuns;
+    foreignRuns = foreign;
     try {
       // (`asked`: whose answer it is, whatever `src` the page gave it.)
       const evaluation = evalScript(code, name, module, asked);
       // A module evaluates to a promise: its rejection is the module script's error.
       if (module && evaluation && typeof evaluation.then === 'function') evaluation.then(undefined, reportException);
     } catch (e) { reportException(e); }
+    foreignRuns = outer;
     currentScript = previous;
     return src !== null;
   }
   // The scripts with a src a page from the web inserted, their files on their way (`script.coming`): each runs in a task
   // of its own once its file is there, the page going on meanwhile, as in a browser; those the page made not `async`
   // in the order they were inserted. (Elsewhere a file is read at once: the script runs in the next task.)
-  const askedName = (id, src, module) => (module ? asModule(comingName(src), asksCookies(id)) : comingName(src));
+  const askedName = (id, src, module) => (underCors(id, module) ? asModule(comingName(src), asksCookies(id)) : comingName(src));
   const comingName = (src) => (src = src.trim(), src.startsWith('/') || /^https?:/i.test(src) ? src : sitePath(scriptAddress(src) || src));
   function runInsertedScript(id, module) {
     const run = () => { if (runScriptElement(id, module)) fireEvent(wrap(id), new Event('load')); };
@@ -1763,13 +1773,14 @@
   };
   function writeNodes(w, text) {
     const fragment = parseHtmlFragment(N.kind(w.parent) === 1 ? w.parent : N.createElement(mainDocument, HTML_NS, 'body'), text);
-    const ahead = [];
+    const ahead = [[], [], []]; // (Asked as a classic script, with CORS, and with CORS and the user's cookies.)
     for (const s of N.elements(fragment, 1, 'script')) {
       alreadyStarted.delete(s);
       const src = N.getAttr(s, 'src');
-      if (src !== null && src.trim() !== '') try { ahead.push(new URL(src.trim(), documentBaseURL(mainDocument)).href); } catch { /* not a URL */ }
+      const cors = underCors(s, scriptKind(s) === 'module'), how = cors ? (asksCookies(s) ? 2 : 1) : 0;
+      if (src !== null && src.trim() !== '') try { ahead[how].push(new URL(src.trim(), documentBaseURL(mainDocument)).href); } catch { /* not a URL */ }
     }
-    if (ahead.length) scriptsAhead(ahead);
+    for (let how = 0; how < 3; how++) if (ahead[how].length) scriptsAhead(ahead[how], how > 0, how === 2);
     placeWritten(w, childIds(fragment));
   }
   // What the parser leaves in the head ("in head" insertion mode): anything else written there ends it, and goes at the

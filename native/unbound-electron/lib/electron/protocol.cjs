@@ -724,7 +724,7 @@ const SUBRESOURCE = {
   image: { mode: 'no-cors', destination: 'image' },
   font: { mode: 'cors', destination: 'font' },
 };
-/** A module (`context.module`, its credentials): what it exports is its page's to read, so another origin's is CORS's to let
+/** A module, or a script with a `crossorigin` attribute (`context.module`, its credentials): what it exports is its page's to read, so another origin's is CORS's to let
  *  through. */
 const MODULE = { mode: 'cors', destination: 'script' };
 
@@ -1161,6 +1161,13 @@ async function respondOnce(url, init = {}, redirects = 0) {
     // (A streamed redirect's body is read to its end and dropped, its connection kept.)
     if (answer.stream) readOver(answer);
     return redirect(to.href, answer.status, done.responseHeaders, { method: toGet ? 'GET' : upper, body: toGet ? null : body, headers: nextHeaders, cors: under });
+  }
+  // (Another origin's private answer named as a script, a picture or a film: refused as Chromium's Opaque Response Blocking
+  // refuses it, orb.cjs. A fetch's is opaque, below: Chromium's, refused, is an empty one too.)
+  if (isWeb && crossOrigin && webSecurity && !browser && mode === 'no-cors' && destination !== 'empty' &&
+    (await require('./orb.cjs').keepsFrom(answer, (name) => String(headerOf(answer.headers, name) || ''), destination === 'video' || destination === 'audio'))) {
+    if (answer.stream) readOver(answer);
+    return failNetwork(network.failure('BLOCKED_BY_ORB'));
   }
   // (A media element's request (destination video or audio, asked by the host's player alone): what its bytes are of the
   // file (`behind`), which tells the player where they go and the page nothing.)
