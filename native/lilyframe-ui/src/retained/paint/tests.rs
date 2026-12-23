@@ -13045,6 +13045,19 @@ fn line_clamp_lays_out_as_edge_does() {
     ]);
     assert_eq!(rects[1], (0.0, 0.0, 60.0, 40.0));
     assert_eq!((rects[4].1, rects[5].1), (40.0, 60.0));
+    // In a column's item, which is no higher than what the clamp leaves (Chromium 152, probed: a card's clamped title).
+    let mut column = root;
+    (column.layout.display, column.layout.direction) = (Display::Flex, FlexDirection::Column);
+    let rects = lay_out(vec![
+        insert(None, column),
+        insert(Some(0), block(Length::Auto)),
+        insert(Some(1), clamping(2)),
+        insert(Some(2), line()),
+        insert(Some(2), line()),
+        insert(Some(2), line()),
+        insert(Some(0), block(Length::Points(7.0))),
+    ]);
+    assert_eq!((rects[1].3, rects[2].3, rects[6].1), (40.0, 40.0, 40.0));
     // Three lines into two blocks of two: the second block ends after its first line, the block after it follows.
     let rects = lay_out(vec![
         insert(None, root),
