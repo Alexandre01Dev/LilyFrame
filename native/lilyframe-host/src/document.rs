@@ -1105,8 +1105,11 @@ impl Document {
         self.layout_owed
     }
 
+    /// Whether its boxes are those of the page as it is, in a window of this size. (What a script changed is applied at the
+    /// end of its turn, and laid out by the next frame, which another script may come before: a timer, an animation frame, a
+    /// message. It read a box added before it as 0 high, one changed as it was.)
     pub(crate) fn has_viewport(&self, width: f64, height: f64) -> bool {
-        self.built && !self.layout_owed && self.width == width && self.height == height && !self.for_another_screen()
+        self.built && self.pending.is_empty() && !self.layout_owed && self.width == width && self.height == height && !self.for_another_screen()
     }
 
     /// Whether its fonts were measured for a screen of another scale than the window's now (`set_screen_scale`): their
@@ -2329,6 +2332,23 @@ mod recolour_tests {
 
     fn fill_of(doc: &Document, n: usize) -> Option<u32> {
         doc.paint.iter().find(|c| c.kind == core::PAINT_FILL && c.node == doc.ids[n]).map(|c| doc.fill_rgba(c))
+    }
+
+    /// A page changed in one script's turn, a box of it asked in the next, no frame between them: the box is the new one.
+    #[test]
+    fn a_box_asked_before_the_frame_that_lays_out_a_change_is_the_new_one() {
+        let Some(mut opened) = opened("asked") else { return };
+        let view = &mut opened.view;
+        view.bounds = crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0);
+        let a = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("a")).expect("#a");
+        assert!(view.doc.has_viewport(400.0, 300.0));
+        assert_eq!(view.doc.read_box(a).unwrap().0.height, 20.0);
+        view.page.nodes[a].style.set_height(Length::Points(50.0));
+        view.doc.restyle(&view.page, a, field::HEIGHT, 0);
+        assert!(!view.doc.has_viewport(400.0, 300.0));
+        view.ensure_viewport_layout();
+        assert_eq!(view.doc.read_box(a).unwrap().0.height, 50.0);
+        assert!(view.doc.has_viewport(400.0, 300.0));
     }
 
     /// A hover's colour drawn over the list read (not sent to the core), then the scripts insert a node (a rebase,
