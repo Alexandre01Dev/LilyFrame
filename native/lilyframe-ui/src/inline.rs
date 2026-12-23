@@ -3026,6 +3026,8 @@ struct Segment<'s, S: Source> {
     inked: bool,
     /// It holds only the empty word of a line without words.
     hollow: bool,
+    /// It is a list item's marker outside its lines, alone: of no advance.
+    marker: bool,
     /// The text item open after it.
     snap: Snap,
     /// The text its last word is of, when that ends with a soft hyphen.
@@ -3285,6 +3287,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             content: measure.content,
             inked: (word || atomic) && !marker,
             hollow: hollow && word && measure.width == 0.0,
+            marker: marker && !word && measure.width.abs() <= text::UNIT,
             snap: measure.snap,
             soft,
             gap,
@@ -3334,6 +3337,8 @@ impl<'s, S: Source> Breaker<'s, S> {
         // in `inline/line_breaker.cc`; Edge 158, WPT CSS2 `inlines-016`: `<span> XX</span>` with a left padding, the
         // words right after the padding).
         let mut inked = false;
+        // An outside marker is on the line: it is not in it, and what comes first after it starts the line.
+        let mut marked = false;
         let mut forced = false;
         let mut clear = Clear::None;
         let mut block_margins = None;
@@ -3595,6 +3600,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         content,
                         inked: segment_inked,
                         hollow: _,
+                        marker,
                         snap: segment_snap,
                         soft,
                         gap,
@@ -3631,7 +3637,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                     // A line's first segment that does not fit breaks its first word where it overflows, when its
                     // text allows it (`overflow-wrap`, CSS Text 3 §5.5): the start on this line, the rest on the next.
                     let reach = reach + past;
-                    if !placed
+                    let first = !placed || marked && !inked;
+                    if first
                         && reach > line_width + text::UNIT + FIT_EPSILON
                         && let Some(cut) = self.cut_overflowing(&before, line_width - (width + edges_gap), false)
                     {
@@ -3639,7 +3646,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         continue;
                     }
                     // Up to one layout unit past the room still fits (`text::UNIT`).
-                    if placed && !glued && (spent || reach > line_width + text::UNIT + FIT_EPSILON) {
+                    if !first && !glued && (spent || reach > line_width + text::UNIT + FIT_EPSILON) {
                         // From the first edge waiting after the space, if any.
                         let from = deferred.take().map_or(before, |(from, _)| from);
                         // Kept spaces hang there with their width, inside their boxes: the edges come after them
@@ -3703,6 +3710,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     snap = segment_snap;
                     spaces += usize::from(spaced);
                     extent = extent.join(piece_extent);
+                    marked |= marker && !placed;
                     placed = true;
                     // (A text past the line ends it, though the edges after it come back.)
                     spent |= past > 0.0 && reach > line_width + text::UNIT + FIT_EPSILON;

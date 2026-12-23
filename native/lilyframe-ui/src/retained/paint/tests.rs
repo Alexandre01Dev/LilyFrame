@@ -22939,6 +22939,40 @@ fn white_space_collapses_after_a_marker() {
     }
 }
 
+/// A list item's first word, wider than its lines, is beside its marker (Chromium 152, WPT CSS2 `overflow-applies-to-010`):
+/// the marker outside takes no room and offers no break. After another atomic inline the line breaks.
+#[test]
+fn a_word_too_wide_stays_beside_a_marker() {
+    use crate::text::OverflowWrap;
+    for (contain, wrap, expected) in [
+        (flex::contain::SPACED, OverflowWrap::Normal, vec![(0.0, 32.0), (12.0, 8.0)]),
+        (flex::contain::SPACED, OverflowWrap::Anywhere, vec![(0.0, 20.0), (12.0, 12.0), (24.0, 8.0)]),
+        (0, OverflowWrap::Normal, vec![(12.0, 32.0), (24.0, 8.0)]),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(20.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        let mut marker = inline_level(sized(5.0, 5.0));
+        marker.layout.display = Display::FlowRoot;
+        marker.layout.margin = EdgeLengths { left: Length::Points(-5.0), ..padding(Length::Points(0.0)) };
+        marker.layout.contain = contain;
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "abcdefgh ij"));
+        leaf.text.as_mut().unwrap().style.wrap.overflow = wrap;
+        apply(&mut document, &[insert(None, block), insert(Some(0), marker), insert(Some(0), leaf)], &text);
+        let mut lines = Vec::new();
+        for command in &document.display_list().commands {
+            if let PaintCommand::Text { line, .. } = *command {
+                lines.push((line.y, line.width));
+            }
+        }
+        let first = lines[0].0 - expected[0].0;
+        let found: Vec<_> = lines.iter().map(|&(baseline, width)| (baseline - first, width)).collect();
+        assert_eq!(found, expected, "{contain} {wrap:?}");
+    }
+}
+
 /// A paragraph whose first line has a style (`contain::FIRST_LINE`): its text there from the leaf after it, in its font
 /// and colour; the text's own box around both lines; an inline box's edges and content area as they are on each line; the
 /// line's own background behind them, as wide as what it holds.
