@@ -261,6 +261,10 @@ pub(crate) trait Source {
     fn overrides(&self, _container: u32) -> bool {
         false
     }
+    /// Whether the run's container is right to left.
+    fn right_to_left(&self, _container: u32) -> bool {
+        false
+    }
     /// Whether the container, an inline box or a line break gives its line nothing of its own font's line box where the
     /// line holds none of its text (`TextStyle::hollow`).
     fn hollow(&self, _node: u32) -> bool {
@@ -1942,6 +1946,8 @@ struct Cursor<'s, S: Source> {
     last: Option<(&'s str, Option<(text::TextWrap, bool)>)>,
     /// How many pieces `next` gave: where the cursor is in the run.
     given: usize,
+    /// The last letter of the texts opened: white space after it is of its script (`Words::after`).
+    letter: Option<char>,
 }
 
 /// What `Cursor::next` changes when it gives a piece, but for what it has read (`Cursor::unread`).
@@ -2003,6 +2009,7 @@ impl<S: Source> Clone for Cursor<'_, S> {
             gap: self.gap,
             last: self.last,
             given: self.given,
+            letter: self.letter,
         }
     }
 }
@@ -2038,6 +2045,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             gap: 0.0,
             last: None,
             given: 0,
+            letter: None,
         }
     }
 
@@ -2097,11 +2105,9 @@ impl<'s, S: Source> Cursor<'s, S> {
                         && reading.style.letter_spacing == style.letter_spacing
                         && reading.style.word_spacing == style.word_spacing
                         && reading.style.kerning == style.kerning;
-                    return if same {
-                        kern(first)
-                    } else {
-                        0.0
-                    };
+                    // (White space is of the script of the letter before it: `Words::across`.)
+                    let apart = last == ' ' && self.letter.is_some_and(|letter| text::script::differ(letter, first));
+                    return if same && !apart { kern(first) } else { 0.0 };
                 }
                 _ => return 0.0,
             }
@@ -2147,6 +2153,20 @@ impl<'s, S: Source> Cursor<'s, S> {
             at = self.source.parent(parent);
         }
         false
+    }
+
+    /// Whether `node`'s text is in a right-to-left context: what the nearest inline box around it opens for the bidi
+    /// algorithm says, or the container.
+    fn in_right_to_left(&self, node: u32) -> bool {
+        let mut at = self.source.parent(node);
+        for _ in 0..1024 {
+            let Some(parent) = at.filter(|&parent| parent != self.run.container) else { break };
+            if let Some((_, rtl)) = self.source.embedding(parent) {
+                return rtl;
+            }
+            at = self.source.parent(parent);
+        }
+        self.source.right_to_left(self.run.container)
     }
 
     /// The context inside `node`: the container's, or an inline box's within its parent's.
@@ -2611,7 +2631,11 @@ impl<'s, S: Source> Cursor<'s, S> {
                         .as_mut()
                         .and_then(|segments| segments.next())
                         .map_or(text, |(segment, _)| segment);
-                    let words = text::run_words(font, style, first_segment).wrapping(white_space.wraps());
+                    let words = text::run_words(font, style, first_segment)
+                        .wrapping(white_space.wraps())
+                        .after(self.letter)
+                        .in_right_to_left(font.kerns() && self.in_right_to_left(node));
+                    self.letter = text::script::last_letter(text).or(self.letter);
                     let keeps = white_space.keeps_spaces();
                     // A text run with nothing but collapsible white space is one collapsible space; one of zero-width
                     // spaces only is none, but a break opportunity (Edge 158, WPT CSS2 `text-indent-intrinsic-002`:

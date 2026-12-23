@@ -3995,6 +3995,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 (height - style.border.vertical() - gutters.1).max(0.0),
             ],
         };
+        // (Anchor boxes found for an earlier layout of it are not this one's: `Pass::position_absolute`.)
+        let anchor_mark = self.anchor_mark();
+        self.end_anchor_scope(frame.node, result_base, anchor_mark);
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             let child_style = self.style(child);
@@ -4011,8 +4014,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 inline_x: None,
                 rooms: None,
             };
-            let (record, x, y, margins) =
-                self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;
+            let site = super::anchor::AnchorSite {
+                cb: frame.node,
+                result_base: result_base as u32,
+                count: child_count as u32,
+                child: index as u32,
+                origin: (style.border.left + area[0].0, style.border.top + area[1].0),
+            };
+            let (record, x, y, margins) = match self.placing_anchoring(child) {
+                Some(anchoring) => {
+                    self.anchored_box(child, depth, (area[0].1, area[1].1), &style, static_frame, site, anchoring)?
+                }
+                None => self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?,
+            };
             let laid_out = self.ws.records[record as usize];
             let placed = self.push_record(BoxRecord {
                 x: style.border.left + area[0].0 + x,
@@ -4021,6 +4035,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 ..laid_out
             })?;
             self.ws.results[result_base + index] = placed;
+            self.note_anchor_box(site, placed, (0.0, 0.0), true)?;
         }
         Ok(())
     }

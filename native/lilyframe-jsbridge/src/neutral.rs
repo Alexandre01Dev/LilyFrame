@@ -110,6 +110,9 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
     ("childCount", Place::Dom, |w, a| link(w, a, dom::lfdom_child_count)),
     ("templateContent", Place::Dom, |w, a| link(w, a, dom::lfdom_template_content)),
     ("quirks", Place::Dom, |w, a| link(w, a, dom::lfdom_quirks)),
+    ("inert", Place::Dom, |w, a| link(w, a, dom::lfdom_inert)),
+    ("inertOf", Place::Dom, |w, a| link(w, a, dom::lfdom_inert_of)),
+    ("brings", Place::Dom, |w, a| link(w, a, dom::lfdom_brings)),
     ("nameKey", Place::Dom, |w, a| link(w, a, dom::lfdom_name_key)),
     ("main", Place::Dom, |w, _| Ret::Num(unsafe { dom::lfdom_main(w.dom) } as f64)),
     ("contains", Place::Dom, contains),
@@ -147,8 +150,7 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
     }),
     ("adopt", Place::Dom, |w, a| {
         let (id, doc) = (a.u32(0), a.u32(1));
-        unsafe { dom::lfdom_adopt(w.dom, id, doc) };
-        Ret::Undefined
+        Ret::Num(unsafe { dom::lfdom_adopt(w.dom, id, doc) } as f64)
     }),
     ("parseFragment", Place::Dom, parse_fragment),
     ("streamOpen", Place::Dom, |w, a| {

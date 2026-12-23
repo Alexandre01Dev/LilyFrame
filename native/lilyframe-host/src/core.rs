@@ -208,6 +208,11 @@ impl Op {
 /// `LF_UI_MULTICOL_*` bits (document ABI 44): a container's fill, a child's span and breaks, and any box's
 /// `box-decoration-break: clone` (bit 9).
 pub const MULTICOL_FLAGS: u32 = 0b11_1111_1111;
+/// `LF_UI_MAX_ANCHOR_NAMES`, `LF_UI_MAX_ANCHOR_FALLBACKS`: what an anchor record holds at most (document ABI 52).
+pub const MAX_ANCHOR_NAMES: usize = 8;
+pub const MAX_ANCHOR_FALLBACKS: usize = 16;
+/// `LF_UI_MAX_ANCHOR_RECORD`.
+pub const MAX_ANCHOR_RECORD: usize = 512;
 /// `LF_UI_MULTICOL_MAX_COUNT`.
 pub const MULTICOL_MAX_COUNT: u32 = 65535;
 /// `LF_UI_RULE_OUTSET`, the last rule style.
@@ -686,6 +691,8 @@ unsafe extern "C" {
     pub fn lf_ui_document_set_paint_window(document: *mut Document, enabled: u32, top: f64, bottom: f64) -> u32;
     pub fn lf_ui_document_hold_layout(document: *mut Document, held: u32) -> u32;
     pub fn lf_ui_document_want_scene(document: *mut Document, wanted: u32) -> u32;
+    /// A node's anchor record (document ABI 52; `Document::sync_anchors` makes it).
+    pub fn lf_ui_document_set_anchors(document: *mut Document, node: NodeId, record: *const u8, length: u32) -> u32;
     pub fn lf_ui_document_add_font(document: *mut Document, font: *const TextFont, out: *mut u32) -> u32;
     pub fn lf_ui_document_key_events(
         document: *mut Document,

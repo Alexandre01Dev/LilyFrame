@@ -6,6 +6,7 @@
 //! Every scenario reports three medians: building the document and its first layout, a whole relayout (the root's
 //! width changes, so every box can move) and a small change (one leaf's size changes). Times include the whole batch
 //! (staging, layout, placement, commit); the Taffy view also converts the styles of the nodes a batch changed.
+//! `paint_times` paints the same documents, laid out once: a full display list each time, its runs set again.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -578,5 +579,43 @@ fn layout_times() {
             scenario.name,
             scenario.operations.len()
         );
+    }
+}
+
+/// A full paint of a scenario's page: its display list, the cache of its runs' commands emptied first (every line set
+/// again), the median of `RUNS` rounds of `ITERATIONS` each, in milliseconds; and how many commands it holds.
+fn paint_time(scenario: &Scenario, font: &Arc<Font>) -> (f64, usize) {
+    let mut document = UiDocument::new().unwrap();
+    document.verify_commits = false;
+    document.add_font(Arc::clone(font)).unwrap();
+    document
+        .apply_batch_text(document.document_revision(), &scenario.operations, &scenario.text, None)
+        .unwrap();
+    let mut commands = 0;
+    let mut rounds = Vec::new();
+    for _ in 0..RUNS {
+        let start = Instant::now();
+        for _ in 0..ITERATIONS {
+            document.run_cache.borrow_mut().clear();
+            commands = std::hint::black_box(document.display_list().commands.len());
+        }
+        rounds.push(start.elapsed() / ITERATIONS);
+    }
+    (median(rounds), commands)
+}
+
+/// The paint of the same documents, laid out once (`LILYFRAME_PERF_ONLY` as for `layout_times`): run it alone,
+/// `perf_tests::paint_times`, to count its instructions apart from the layout's.
+#[test]
+#[ignore = "timings, run on demand with --release --ignored --nocapture"]
+fn paint_times() {
+    let font = font();
+    let font_id = UiDocument::new().unwrap().add_font(Arc::clone(&font)).unwrap();
+    let scenarios = [page(), text_page(font_id), prose(font_id), deep(), blocks(), wrapping(), absolute()];
+    eprintln!("scenario | nodes | commands | full paint (ms, medians of {RUNS})");
+    let only = std::env::var("LILYFRAME_PERF_ONLY").unwrap_or_default();
+    for scenario in scenarios.iter().filter(|s| only.is_empty() || only.split(',').any(|o| s.name.starts_with(o))) {
+        let (paint, commands) = paint_time(scenario, &font);
+        eprintln!("{} | {} | {commands} | {paint:.3}", scenario.name, scenario.operations.len());
     }
 }

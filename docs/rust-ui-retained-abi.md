@@ -1453,3 +1453,32 @@ leaves its plane is laid out, drawn and asked as before.
 
 `baseline_flags` takes `LF_UI_BASELINE_SOURCE_FIRST` (8) or `LF_UI_BASELINE_SOURCE_LAST` (16): the line of an
 inline-level box its baseline is read from, whatever its overflow; neither, its display's own.
+
+## Document ABI 52: anchor positioning in layout (no member changes)
+
+`lf_ui_document_set_anchors(document, node, record, length)` (C# `RustUiDocument.SetAnchors`) gives a node its anchor
+record (CSS Anchor Positioning 1): the names it is an anchor by (`anchor-name`, interned by the host as numbers), its
+default anchor (`position-anchor`), its rules (an inset or a size read from an anchor's box: the compiler's
+`AnchorSpec`) and its fallbacks (`position-try-fallbacks` flips). The record format is in `lilyframe_ui.h`; at most 8
+names, 6 rules (one per property) and 16 fallbacks. It is read whole before anything is kept: one cut short, with an
+unknown tag or a value out of range is `LF_UI_MALFORMED_OPERATION`, one past the bounds `LF_UI_INVALID_COUNT`, and the node
+keeps the record it had; a stale identifier is `LF_UI_STALE_ID`. An empty record takes it away; a removed node's record
+goes with it at the commit that removes it. The next batch, even of no operation, lays the document out again.
+
+The layout reads the records where a containing block lays out its absolute boxes (`flex/pass/anchor.rs`): the anchors
+are the boxes laid out in that containing block (CSS Anchor Positioning 1 §2.4: an acceptable anchor is a descendant of
+the box's containing block), found by one walk the first time one of its absolute boxes reads them, sorted by name; of
+two by one name, the last in tree order. An inset is from the containing block's padding box (a grid area's in a grid),
+a size the anchor's border box's, taken as the `width` or `height` property would be; a rule whose anchor is not found
+keeps the style's value (the declaration's fallback). With fallbacks, the box is laid out in its own rules, then in
+each flip of them, until its margin box stays in its inset-modified containing block; with none that fits, in its own.
+Absolute boxes placed earlier in the same containing block are anchors for the later ones (chains in one layout).
+
+The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
+`stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is
+placed by its containing block, an ancestor of every anchor it may read, so a containing block answered from the cache is
+one below which nothing an anchor reads changed (`an_anchored_box_follows_its_anchor_through_the_layout_cache`).
+
+A pass with writing modes (a node `vertical-*` or right to left) leaves the anchored boxes' insets to the style, as a page
+without records does: there the host's own resolution after layout stands. A document without records reads none: one
+test per absolute box. Document ABIs 1 to 51 are refused.

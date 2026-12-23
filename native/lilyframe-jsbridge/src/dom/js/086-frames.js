@@ -268,13 +268,16 @@
       // now on, by the world's first realm's WeakRef and registered nowhere (their nodes stay held): script that still
       // holds one reaches the same one again.
       if (shared.realms.get(previous.doc) !== makeWrapper) shared.realms.delete(previous.doc);
-      for (const stack = [previous.doc]; stack.length;) {
+      // (And those of its templates' contents, with the document these belong to.)
+      for (const stack = [previous.doc, N.inert(previous.doc)]; stack.length;) {
         const id = stack.pop();
         const w = wrappers.get(id);
         if (w !== undefined) {
           wrappers.delete(id);
           if (weak && shared.weakRef) frameApply(frameMapSet, weak.refs, [id, shared.weakRef.make(w)]);
         }
+        const contents = N.templateContent(id);
+        if (contents) stack.push(contents);
         for (let c = N.first(id); c; c = N.next(c)) stack.push(c);
       }
       if (releaseRealm && entries) releaseRealm(entries);
