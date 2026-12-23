@@ -50,6 +50,8 @@ struct Group {
     node: NodeId,
     display: crate::atom::Atom,
     after: bool,
+    /// Whether it takes the markers of what is in the element: not that of a body whose overflow the viewport takes.
+    takes: bool,
     /// A marker is in it: the first is the current one while nothing has scrolled.
     marked: bool,
 }
@@ -102,12 +104,13 @@ impl Compilation {
                 scope.buttons.extend(self.scroll_button(element, c, side, back, own, paint));
             }
         }
-        if c.scroll_marker_group != 0 && boxed && self.scrolls(element, c) {
+        if c.scroll_marker_group != 0 && boxed && self.has_group(element, c) {
             let group = |name: &str| name == "scroll-marker-group";
             if let Some((mut p, _)) = self.scroll_part(element, c, &group, [GROUP, GROUP_KEEPS], c.parent_display.clone(), own, paint) {
                 let display = p.display.clone();
                 let node = self.scroll_box("scroll-marker-group", &mut p, c, own, paint);
-                scope.group = Some(Group { node, display, after: c.scroll_marker_group == GROUP_AFTER, marked: false });
+                let takes = !self.gives_overflow(element, c);
+                scope.group = Some(Group { node, display, after: c.scroll_marker_group == GROUP_AFTER, takes, marked: false });
             }
         }
         self.scroll_scopes.push(scope);
@@ -151,19 +154,21 @@ impl Compilation {
         self.tree.add(node, &beside.after);
     }
 
-    /// Whether the box of `element` is a scroll container: the viewport is the root element's, and takes the body's
-    /// overflow when the root element's is visible (CSS Overflow 3 §3.3).
-    fn scrolls(&self, element: ElementId, c: &Computed) -> bool {
-        if Some(element) == self.root_element {
-            return c.overflow_x != "clip";
-        }
+    /// Whether `element` has a group of markers: the root element always, for the viewport, and one whose own overflow
+    /// scrolls, a body too when the viewport takes it (Chromium 152, probed; WPT css-overflow
+    /// `scroll-marker-group-body-overflow-propagation-001`).
+    fn has_group(&self, element: ElementId, c: &Computed) -> bool {
         let scrolls = |overflow: &str| matches!(overflow, "auto" | "scroll" | "hidden" | "overlay");
-        if !(scrolls(&c.overflow_x) || scrolls(&c.overflow_y)) || matches!(c.display.as_str(), "inline" | "contents") {
-            return false;
-        }
+        Some(element) == self.root_element
+            || (scrolls(&c.overflow_x) || scrolls(&c.overflow_y)) && !matches!(c.display.as_str(), "inline" | "contents")
+    }
+
+    /// Whether the viewport takes the overflow of `element`: the body's, when the root element's is visible (CSS
+    /// Overflow 3 §3.3).
+    fn gives_overflow(&self, element: ElementId, c: &Computed) -> bool {
         let root = self.scroll_scopes.last().filter(|scope| scope.passes_overflow && self.dom[element].parent == Some(scope.element));
         let first_body = |root: ElementId| self.dom.elements(root).find(|&e| self.dom[e].tag == "body") == Some(element);
-        !root.is_some_and(|root| first_body(root.element) && !contained(c))
+        root.is_some_and(|root| first_body(root.element) && !contained(c))
     }
 
     /// The marker of an element in the group of the nearest scroll container that has one and that it scrolls in.
@@ -176,7 +181,7 @@ impl Compilation {
             if fixed && !scope.holds_fixed || absolute && !scope.holds_absolute {
                 continue;
             }
-            if scope.group.is_some() {
+            if scope.group.as_ref().is_some_and(|group| group.takes) {
                 at = Some(i);
                 break;
             }

@@ -543,7 +543,11 @@
     return object;
   }
   if (!shared.realms) shared.realms = new Map(); // document id -> that realm's wrapper maker
-  const makeWrapper = (id) => bind(Object.create(prototypeOf(id)), id);
+  // (`inert`: the document of a template's contents that `id` is or is in, of one of this realm's.)
+  const makeWrapper = (id, inert = 0) => {
+    if (inert && !documents.has(inert)) inertDocumentMet(inert);
+    return bind(Object.create(prototypeOf(id)), id);
+  };
   function wrap(id) {
     if (!id) return null;
     const known = wrappers.get(id);
@@ -557,11 +561,20 @@
     if (kind === 0) return null;
     const doc = kind === 9 ? id : N.owner(id);
     const maker = shared.realms.get(doc);
-    return maker && maker !== makeWrapper ? maker(id) : makeWrapper(id);
+    if (maker) return maker(id);
+    // A document of templates' contents is of the realm of the document it belongs to, whoever reads it first. (Not put
+    // in `realms`, which would keep a frame's realm after its page.)
+    const of = N.inertOf(doc);
+    return (shared.realms.get(of) || makeWrapper)(id, of && doc);
   }
   const ownDocument = (doc) => { if (!shared.realms.has(doc)) shared.realms.set(doc, makeWrapper); };
   // Documents: their kind ('html' or 'xml'), content type, URL.
   const documents = new Map();
+  // The document that the contents of a document's templates belong to (dom/mod.rs makes it), first reached by script.
+  function inertDocumentMet(doc) {
+    const html = isHtmlDocument(N.inertOf(doc));
+    documents.set(doc, { kind: html ? 'html' : 'xml', type: html ? 'text/html' : 'application/xml', url: 'about:blank', base: 'about:blank' });
+  }
   const shadowRoots = new Map(); // shadow root id -> { host, mode, delegatesFocus, slotAssignment }
   const hostOf = (id) => shadowRoots.get(id)?.host || 0;
 
@@ -1154,16 +1167,28 @@
     if (node) insertNode(node, parent, 0, true);
     if (added.length || removed.length) queueChildList(parent, added, removed, 0, 0);
   }
+  // What N.adopt and N.brings say a subtree has (dom/mod.rs names the same).
+  const BRINGS_IMG = 1, BRINGS_PICTURE = 2, BRINGS_SHADOW = 4, BRINGS_WRAPPER = 8, BRINGS_MEDIA = 16;
   function adoptInto(id, doc) {
     const old = N.owner(id);
     if (N.kind(id) === 9) return;
     if (old === doc) return;
-    N.adopt(id, doc);
+    const brings = N.adopt(id, doc);
+    rangesAdopted(old);
+    if (brings & (BRINGS_IMG | BRINGS_PICTURE)) picturesBrought(id, brings);
+    if (brings & BRINGS_MEDIA) mediaBrought(id);
+    // (Rows cloned from a template come here by the thousand: their nodes are gone through only when one may have
+    // something of its own to see to.)
+    if (!(brings & BRINGS_SHADOW || (brings & BRINGS_WRAPPER && attrsMade) || adoptedHooked())) return;
     for (const d of inclusiveDescendantsShadowIncluding(id)) {
       const attrs = attrsOf(d);
       if (attrs) for (const a of attrs.values()) attrState.get(a).document = doc;
       const sr = shadowOf.get(d);
-      if (sr) N.adopt(sr, doc);
+      if (sr) {
+        const inside = N.adopt(sr, doc);
+        picturesBrought(sr, inside);
+        if (inside & BRINGS_MEDIA) mediaBrought(sr);
+      }
       adoptedSteps(d, old, doc);
     }
   }
@@ -1192,6 +1217,10 @@
         for (let k = next.length - 1; k >= 0; k--) stack.push(next[k]);
       }
     }
+    if (k !== 9 && !noScripting(owner)) {
+      const brings = N.brings(copy) & (N.owner(id) !== owner ? BRINGS_IMG | BRINGS_PICTURE : BRINGS_IMG);
+      if (brings) picturesBrought(copy, brings);
+    }
     return copy;
   }
   let cloningHooked = () => false;
@@ -1211,6 +1240,9 @@
   let connectedSteps = () => {};
   let disconnectedSteps = () => {};
   let adoptedSteps = () => {};
+  // Whether some element may have `adoptedSteps` of its own; the ranges in what was adopted out of a document.
+  let adoptedHooked = () => false;
+  let rangesAdopted = () => {};
   let cloningSteps = () => {};
   let childrenChanged = () => {};
   let characterDataChanged = () => {};
@@ -1426,8 +1458,10 @@
   // (An attribute's `pin` holds its element's wrapper while it is the element's: `pins`.)
   const attrState = new WeakMap(); // Attr -> { element, pin, ns, prefix, local, value, document }
   const attrsOf = (element) => { const w = liveWrapper(element); return w ? attrObjects.get(w) : undefined; };
+  let attrsMade = false; // some element has an Attr object
   function attrsFor(element) {
     const w = wrap(element);
+    attrsMade = true;
     let map = attrObjects.get(w);
     if (!map) attrObjects.set(w, (map = new Map()));
     return map;

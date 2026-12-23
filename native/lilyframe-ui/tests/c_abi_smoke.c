@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
 _Static_assert(sizeof(lf_ui_node) == 48 && _Alignof(lf_ui_node) == 8, "node size/alignment");
 _Static_assert(offsetof(lf_ui_node, parent_index) == 0, "parent_index offset");
@@ -273,6 +274,18 @@ static uint32_t smoke_measure(void *context, const lf_ui_measure_request *reques
     return count;
 }
 
+/* A rule entry of an anchor record at `at`: tag 3, `property`, the default anchor (name 0), along 0.5, offset 0. */
+static size_t anchor_rule(uint8_t *at, uint8_t property)
+{
+    const double along = 0.5, offset = 0.0;
+    at[0] = 3;
+    at[1] = property;
+    memset(at + 2, 0, 4);
+    memcpy(at + 6, &along, sizeof along);
+    memcpy(at + 14, &offset, sizeof offset);
+    return 22;
+}
+
 static int check_document(void *module)
 {
     __typeof__(&lf_ui_document_abi_version) version =
@@ -463,6 +476,39 @@ static int check_document(void *module)
         || paint[paint_info.command_count - 1u].glyph_count != 4 || paint[paint_info.command_count - 1u].rect.width != 27
         || placed[3].codepoint != 'd' || placed[3].x != paint[paint_info.command_count - 1u].rect.x + 21) {
         fputs("C11 smoke: unexpected display list for a text leaf\n", stderr);
+        goto done;
+    }
+    /* Anchor records (document ABI 52): read whole or refused, the node keeping its own; an empty batch lays the
+     * document out after one changed. Eight rules, each property once (anchor-center's 6 and 7 included), are read;
+     * a ninth, or a property past 7, refuses the record. */
+    __typeof__(&lf_ui_document_set_anchors) set_anchors =
+        (__typeof__(&lf_ui_document_set_anchors))dlsym(module, "lf_ui_document_set_anchors");
+    const uint8_t named[] = { 1, 1, 7, 0, 0, 0 };
+    uint8_t crowded[2 + 4 * (LF_UI_MAX_ANCHOR_NAMES + 1)] = { 1, LF_UI_MAX_ANCHOR_NAMES + 1 };
+    for (uint32_t index = 0; index <= LF_UI_MAX_ANCHOR_NAMES; index++) {
+        crowded[2 + 4 * index] = (uint8_t)(index + 1);
+    }
+    uint8_t ruled[22 * (LF_UI_MAX_ANCHOR_RULES + 1u)];
+    size_t ruled_length = 0;
+    for (uint32_t property = 0; property <= LF_UI_MAX_ANCHOR_RULES; property++) {
+        ruled_length += anchor_rule(ruled + ruled_length, (uint8_t)(property % LF_UI_MAX_ANCHOR_RULES));
+    }
+    uint8_t unknown[22];
+    anchor_rule(unknown, 8);
+    lf_ui_node_id stale = text_id;
+    stale.generation += 1;
+    const uint64_t revision = result.document_revision;
+    if (set_anchors == NULL || set_anchors(document, text_id, named, 5) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, crowded, sizeof crowded) != LF_UI_INVALID_COUNT
+        || set_anchors(document, text_id, ruled, 22u * LF_UI_MAX_ANCHOR_RULES) != LF_UI_OK
+        || set_anchors(document, text_id, ruled, (uint32_t)ruled_length) != LF_UI_INVALID_COUNT
+        || set_anchors(document, text_id, unknown, sizeof unknown) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, named, LF_UI_MAX_ANCHOR_RECORD + 1u) != LF_UI_INVALID_COUNT
+        || set_anchors(document, stale, named, 6) != LF_UI_STALE_ID
+        || set_anchors(document, text_id, named, 6) != LF_UI_OK
+        || apply(document, revision, NULL, 0, NULL, 0, NULL, 0, commands, 6, smoke_measure, &calls, &result) != LF_UI_OK
+        || result.document_revision != revision + 1u || set_anchors(document, text_id, NULL, 0) != LF_UI_OK) {
+        fputs("C11 smoke: anchor records were not checked whole\n", stderr);
         goto done;
     }
     status = 0;

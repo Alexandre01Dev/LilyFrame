@@ -329,6 +329,11 @@ impl Compilation {
             }
             return None;
         }
+        // No src nor attributes for a size: nothing to draw, and no natural size (`fallback_image`).
+        if self.natural.is_none() && self.unasked_image(element) {
+            self.natural = Some((0.0, 0.0));
+            return None;
+        }
         if s.rgba & 0xFF == 0 {
             s.rgba = 0xDDDDDDFF;
         }
@@ -724,6 +729,15 @@ impl Compilation {
         }
     }
 
+    /// An img with no src at all and no text to show for it: nothing was asked for, nothing failed, and it stays a replaced
+    /// box (`HTMLImageElement::NoImageResourceToLoad`; Edge 159, WPT css-sizing
+    /// `abspos-stretch-replaced-percentage-child`: a block one is 0 wide; an empty src is a broken image).
+    pub(super) fn unasked_image(&mut self, element: ElementId) -> bool {
+        let img = &self.dom[element];
+        let bare = img.tag == "img" && img.attr("src").is_none() && img.attr("alt").or_else(|| img.attr("title")).is_none_or(str::is_empty);
+        bare && self.image_source(element).is_none()
+    }
+
     /// What a broken image Blink does not treat as replaced shows instead (core/html/html_image_fallback_helper.cc
     /// @158.0.8127.100, Edge 158 measured): None for an image shown as a replaced box (its file, or broken but sized);
     /// Some(None) for one that represents nothing (an empty box); Some(Some(text)) for the broken image icon and that
@@ -737,7 +751,7 @@ impl Compilation {
     /// a width and a height, or a ratio (aspect-ratio, or both attributes) and one of them, with no alt (or an empty one),
     /// or any size in quirks mode, where one stands for both (AdjustHostStyle).
     pub(crate) fn fallback_image(&mut self, element: ElementId, style: &mut UiStyle) -> Option<Option<String>> {
-        if self.image_reached(element) {
+        if self.image_reached(element) || self.unasked_image(element) {
             return None;
         }
         let e = &self.dom[element];

@@ -152,6 +152,32 @@ pub fn shape(text: &str) -> Cow<'_, str> {
     Cow::Owned(shaped)
 }
 
+/// The text with its Arabic letters in the forms they have where an override sets them left to right: HarfBuzz shapes a
+/// script in its own direction, so each letter joins the ones on its two sides as they stand, the last one read first
+/// (Chromium 152: `<bdo dir=ltr>` of alef and lam is the ligature, of lam and alef it is not).
+pub fn shape_turned(text: &str) -> Cow<'_, str> {
+    if !has_arabic(text) {
+        return Cow::Borrowed(text);
+    }
+    match shape(&turned(text)) {
+        Cow::Owned(shaped) => Cow::Owned(turned(&shaped)),
+        Cow::Borrowed(_) => Cow::Borrowed(text),
+    }
+}
+
+/// The text's letters the last one first, each with its marks after it.
+fn turned(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut end = text.len();
+    for (at, c) in text.char_indices().rev() {
+        if !transparent(c) || at == 0 {
+            out.push_str(&text[at..end]);
+            end = at;
+        }
+    }
+    out
+}
+
 /// Of each letter's form, all four of it (isolated, final, initial, medial) and which it is.
 fn of_form(form: char) -> Option<([char; 4], usize)> {
     static FORMS: std::sync::OnceLock<std::collections::HashMap<char, ([char; 4], usize)>> = std::sync::OnceLock::new();
@@ -207,7 +233,7 @@ mod tests {
         assert_eq!(super::join(&shape("ا"), &shape("ب")), None);
     }
 
-    use super::shape;
+    use super::{shape, shape_turned};
 
     /// The C# ArabicShapingTests' cases.
     #[test]
@@ -228,6 +254,17 @@ mod tests {
         ] {
             assert_eq!(shape(text), shaped, "{text}");
         }
+    }
+
+    /// Under a left-to-right override each letter joins the ones on its two sides as they stand (Chromium 152, Times at
+    /// 28 px: alef then lam is as wide as the ligature, 15.234, lam then alef is not, 19.984; teh then dal, parted, 29.422).
+    #[test]
+    fn letters_set_left_to_right_join_the_other_way_round() {
+        assert_eq!(shape_turned("ال"), "ﻻ");
+        assert_eq!(shape_turned("لا"), "ﻝﺍ");
+        assert_eq!(shape_turned("تد"), "ﺕﺩ");
+        assert_eq!(shape_turned("بَت"), "ﺐَﺗ");
+        assert!(matches!(shape_turned("Hello"), std::borrow::Cow::Borrowed("Hello")));
     }
 
     #[test]

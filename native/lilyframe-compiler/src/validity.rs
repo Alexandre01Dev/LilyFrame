@@ -2,7 +2,7 @@
 
 const ALIGN: &[&str] = &[
     "normal", "stretch", "baseline", "center", "start", "end", "self-start", "self-end", "flex-start", "flex-end",
-    "anchor-center", "left", "right", "space-between", "space-around", "space-evenly",
+    "flow-start", "flow-end", "anchor-center", "left", "right", "space-between", "space-around", "space-evenly",
 ];
 const BORDER_STYLES: &[&str] = &["none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset"];
 const FONT_SIZE_KEYWORDS: &[&str] =
@@ -535,8 +535,9 @@ fn alignment_valid(property: &str, value: &str) -> Option<bool> {
     })
 }
 
-const SELF_POSITIONS: &[&str] = &["start", "end", "center", "self-start", "self-end", "flex-start", "flex-end", "anchor-center"];
-const CONTENT_POSITIONS: &[&str] = &["start", "end", "center", "flex-start", "flex-end"];
+const SELF_POSITIONS: &[&str] =
+    &["start", "end", "center", "self-start", "self-end", "flex-start", "flex-end", "flow-start", "flow-end", "anchor-center"];
+const CONTENT_POSITIONS: &[&str] = &["start", "end", "center", "flex-start", "flex-end", "flow-start", "flow-end"];
 const DISTRIBUTIONS: &[&str] = &["space-between", "space-around", "space-evenly", "stretch"];
 
 /// One of `positions` or `extra`, after an overflow position (safe, unsafe) or not.

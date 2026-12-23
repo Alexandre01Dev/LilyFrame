@@ -225,6 +225,10 @@ pub const ALIGN_SELF_SIDE: u8 = 1;
 pub const JUSTIFY_SELF_SIDE: u8 = 2;
 pub const ALIGN_ITEMS_SIDE: u8 = 4;
 pub const JUSTIFY_ITEMS_SIDE: u8 = 8;
+/// `align-self` or `justify-self` is `anchor-center` (CSS Anchor Positioning 1 §4.1), kept as `center` in the style:
+/// centered on the box's default anchor where it has one (`finish::anchor_center`).
+pub const ALIGN_ANCHOR_CENTER: u8 = 16;
+pub const JUSTIFY_ANCHOR_CENTER: u8 = 32;
 
 /// transform, translate, rotate, scale, transform-origin as computed (folded in finish), the animation-* lists (None:
 /// none) and the transition-* lists (None: initial), apart: most elements have none of them.
@@ -377,6 +381,9 @@ pub struct RareComputed {
     pub ruby: u8,
     /// Whether its children are in a ruby's lines, where a box is an inline one (`compiler::finish`).
     pub ruby_inside: bool,
+    /// Whether an override sets its letters left to right whatever they are (`compiler::finish`): the right-to-left ones
+    /// join the other way round.
+    pub left_to_right_over: bool,
     /// unicode-bidi (not inherited): its `text_flags` bits 4 to 6, sent on an inline box (document ABI 41).
     pub unicode_bidi: UiTextFlags,
     /// Multi-column layout (document ABI 44), none of it inherited: `column-count` (0 auto, at most 65535),
@@ -427,7 +434,8 @@ pub struct RareComputed {
     pub justify_self_side: Option<&'static str>,
     /// `align-self` (`ALIGN_SELF_SIDE`) or `justify-self` (`JUSTIFY_SELF_SIDE`) is self-start or self-end: the box's own
     /// side, not its container's. The same of its `align-items` and `justify-items` (`ALIGN_ITEMS_SIDE`,
-    /// `JUSTIFY_ITEMS_SIDE`): each item's own side.
+    /// `JUSTIFY_ITEMS_SIDE`): each item's own side. Or `align-self` or `justify-self` is `anchor-center`
+    /// (`ALIGN_ANCHOR_CENTER`, `JUSTIFY_ANCHOR_CENTER`).
     pub self_sides: u8,
     pub clip_empty: bool,
     /// clip: rect() of some area, as the clip-path rect() of its edges (not inherited): drawn on an absolutely
@@ -692,6 +700,7 @@ impl RareComputed {
             mix_blend: 0,
             ruby: 0,
             ruby_inside: false,
+            left_to_right_over: false,
             unicode_bidi: UiTextFlags::None,
             column_count: 0,
             column_width: 0.0,

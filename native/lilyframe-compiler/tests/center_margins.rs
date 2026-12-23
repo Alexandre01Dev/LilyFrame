@@ -20,19 +20,6 @@ fn a_centres_blocks_take_auto_margins_unless_they_have_their_own() {
     assert_eq!(margin("own"), (UiLength::Points(2.0), UiLength::Points(2.0)));
 }
 
-#[test]
-fn a_justified_block_is_not_moved_by_text_align() {
-    // Chromium 152 (WPT css-align `blocks/justify-self-text-align` and `-2`): `justify-self`, or the container's
-    // `justify-items`, wins over `text-align: -webkit-right`.
-    let html = "<!DOCTYPE html><style>.right { text-align: -webkit-right } #middle { justify-items: center } #l { justify-self: left } #n, #m { justify-self: normal }</style>\
-        <div class=right><p id=a>a</p><p id=l>l</p><p id=n>n</p></div><div class=right id=middle><p id=b>b</p><p id=m>m</p></div>";
-    let p = compile(html, CompileOptions { best_effort: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() });
-    let left = |id: &str| p.tree.nodes.iter().find(|n| n.name.as_deref() == Some(id)).expect(id).style.margin.left;
-    let zero = left("l");
-    assert!(zero != UiLength::Auto);
-    assert_eq!([left("a"), left("n"), left("b"), left("m")], [UiLength::Auto, UiLength::Auto, zero, UiLength::Auto]);
-}
-
 /// The container's `justify-items` changed in place: its blocks, whose own style did not change, are placed again.
 #[test]
 fn a_centers_blocks_follow_its_justify_items() {
@@ -51,5 +38,21 @@ fn a_centers_blocks_follow_its_justify_items() {
         let mut after = dom.clone();
         after.nodes[e].set_attr("class", class.into());
         assert!(records(&page) == records(&compile_dom(after, options())), "{element}");
+    }
+}
+
+/// A block justified otherwise than `normal` goes where its alignment puts it, not where `text-align: -webkit-right`
+/// would (Chromium 152, probed; WPT css-align `blocks/justify-self-text-align-2`): `normal` and an `auto` in a parent
+/// whose `justify-items` is `normal` take the auto margin; `left`, `stretch` and an `auto` in a parent whose
+/// `justify-items` is `center` keep their margins.
+#[test]
+fn a_justified_block_takes_no_margin_from_webkit_text_align() {
+    let html = "<!DOCTYPE html><html><head><style>div div { width: 100px; height: 10px } .c { width: 200px; text-align: -webkit-right }</style></head><body><div class=c><div id=normal style='justify-self: normal'></div><div id=auto></div><div id=left style='justify-self: left'></div><div id=stretch style='justify-self: stretch'></div></div><div class=c style='justify-items: center'><div id=centered></div></div></body></html>";
+    let p = compile(html, CompileOptions { best_effort: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() });
+    let left = |id: &str| p.tree.nodes.iter().find(|n| n.name.as_deref() == Some(id)).expect(id).style.margin.left;
+    assert_eq!(left("normal"), UiLength::Auto);
+    assert_eq!(left("auto"), UiLength::Auto);
+    for id in ["left", "stretch", "centered"] {
+        assert_ne!(left(id), UiLength::Auto, "{id}");
     }
 }

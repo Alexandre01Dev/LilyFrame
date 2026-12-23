@@ -509,6 +509,15 @@ pub struct Document {
     /// What a document made afresh puts back once built: the scroll containers' offsets (by node) and the band it
     /// paints.
     restore: Option<(Vec<(usize, f64, f64)>, Option<(f64, f64)>)>,
+    /// The anchor records the core holds (`sync_anchors`), by node; the numbers anchor names are sent as; and what they
+    /// were made for (the view's subtrees' version, `frames_sent`).
+    anchor_records: HashMap<NodeId, Vec<u8>>,
+    anchor_names: HashMap<String, u32>,
+    anchors_for: Option<(u64, bool)>,
+    /// A style the core was given had a writing mode or a direction of its own: from then on the core leaves anchored
+    /// boxes to their styles (`flex::pass::anchor`, as it reads styles in frames for good), and the view resolves
+    /// them (`View::resolve_anchors`).
+    frames_sent: bool,
 }
 
 /// A document holding this many times fewer nodes than it once held, past `AFRESH_MIN` nodes, is made again from
@@ -633,6 +642,10 @@ impl Document {
             revision_base: 0,
             high_water: 0,
             restore: None,
+            anchor_records: HashMap::new(),
+            anchor_names: HashMap::new(),
+            anchors_for: None,
+            frames_sent: false,
         })
     }
 
@@ -921,6 +934,7 @@ impl Document {
     fn style_of(&mut self, page: &Page, n: usize) -> Style {
         let node: &Node = &page.nodes[n];
         let mut style: Style = (*node.style).clone();
+        self.note_frame(&style);
         style.set_u32(752, node.cursor.keyword as u32 + 1);
         let image = if node.cursor.images.is_empty() { 0 } else { self.cursor_image_id(&node.cursor.clone()) };
         let node = &page.nodes[n];
@@ -1592,6 +1606,124 @@ impl Document {
         Ok(())
     }
 
+    /// A style sent to the core (all of it or some of its fields): `frames_sent` once it has a direction (the word at
+    /// 636) or a writing mode (at 772) of its own.
+    fn note_frame(&mut self, style: &Style) {
+        self.frames_sent |= style.u32_at(636) != 0 || style.u32_at(772) != 0;
+    }
+
+    /// Whether the core reads styles in frames (a style it was given had a writing mode or a direction of its own): it
+    /// then leaves anchored boxes to their styles (`frames_sent`).
+    pub(crate) fn frames_sent(&self) -> bool {
+        self.frames_sent
+    }
+
+    /// Whether the anchor records were made for this version of the view's subtrees and this `frames_sent`.
+    pub(crate) fn anchors_current(&self, version: u64) -> bool {
+        self.anchors_for == Some((version, self.frames_sent))
+    }
+
+    /// Gives the core the anchor records of `nodes` (each a page node with an anchor spec, and whether the core places
+    /// it: its rules and fallbacks sent, else only its names), made for `version` of the view's subtrees; those it held
+    /// for other nodes are taken away. What changed is sent, and laid out by the next `layout`. Returns whether a
+    /// record changed.
+    pub(crate) fn sync_anchors(&mut self, page: &Page, nodes: &[(usize, bool)], version: u64) -> bool {
+        self.anchors_for = Some((version, self.frames_sent));
+        let (mut records, used) = self.anchor_records_of(page, nodes);
+        // The names no record uses forgotten once they are many (a script naming its anchors anew each frame): all
+        // numbered again, every record made again with them (those whose bytes stay the same mean the same).
+        if self.anchor_names.len() > 2 * used + 64 {
+            self.anchor_names.clear();
+            records = self.anchor_records_of(page, nodes).0;
+        }
+        let held = std::mem::take(&mut self.anchor_records);
+        let mut changed = false;
+        for id in held.keys().filter(|id| !records.contains_key(id)) {
+            changed |= self.set_anchors(*id, &[]);
+        }
+        // (One the core refused, which a record made here never is, is not kept: sent again next time.)
+        records.retain(|id, record| {
+            if held.get(id).is_some_and(|old| old == record) {
+                return true;
+            }
+            let taken = self.set_anchors(*id, record);
+            changed |= taken;
+            taken
+        });
+        self.anchor_records = records;
+        self.layout_owed |= changed;
+        changed
+    }
+
+    /// The records of `nodes` (`sync_anchors`) by their core identifiers, and how many names they use.
+    fn anchor_records_of(&mut self, page: &Page, nodes: &[(usize, bool)]) -> (HashMap<NodeId, Vec<u8>>, usize) {
+        let mut records = HashMap::with_capacity(nodes.len());
+        let mut used = std::collections::HashSet::new();
+        for &(n, places) in nodes {
+            let (Some(spec), Some(&id)) = (page.nodes[n].anchor.as_deref(), self.ids.get(n)) else { continue };
+            let record = self.anchor_record(spec, places, &mut used);
+            if !record.is_empty() && id != NodeId::default() {
+                records.insert(id, record);
+            }
+        }
+        (records, used.len())
+    }
+
+    /// The core's record of an anchor spec (`lf_ui_document_set_anchors`): its names and, when `places`, its default
+    /// anchor, its rules (the first of each property, its numbers finite) and its fallbacks, within the core's bounds.
+    /// The numbers of the names it uses are noted in `used`.
+    fn anchor_record(&mut self, spec: &lilyframe_compiler::anchor::AnchorSpec, places: bool, used: &mut std::collections::HashSet<u32>) -> Vec<u8> {
+        let names = &mut self.anchor_names;
+        let mut intern = |name: &str| {
+            let next = names.len() as u32 + 1;
+            let number = *names.entry(name.to_owned()).or_insert(next);
+            used.insert(number);
+            number
+        };
+        let mut bytes = Vec::new();
+        let count = spec.names.len().min(core::MAX_ANCHOR_NAMES);
+        if count > 0 {
+            bytes.extend([1, count as u8]);
+            for name in &spec.names[..count] {
+                bytes.extend(intern(name).to_le_bytes());
+            }
+        }
+        if !places {
+            return bytes;
+        }
+        if let Some(target) = spec.target.as_deref() {
+            bytes.push(2);
+            bytes.extend(intern(target).to_le_bytes());
+        }
+        let mut seen = 0u8;
+        for rule in &spec.rules {
+            let valid = rule.property <= 7 && rule.along.is_finite() && rule.along.abs() <= 1000.0 && rule.offset.is_finite();
+            if !valid || seen & (1 << rule.property) != 0 {
+                continue;
+            }
+            seen |= 1 << rule.property;
+            bytes.extend([3, rule.property]);
+            bytes.extend(rule.name.as_deref().map_or(0, &mut intern).to_le_bytes());
+            bytes.extend(rule.along.to_le_bytes());
+            // (The core's coordinate range, `LAYOUT_UNIT_MAX`.)
+            bytes.extend(rule.offset.clamp(-33_554_431.0, 33_554_431.0).to_le_bytes());
+        }
+        for &flips in spec.fallbacks.iter().filter(|&&flips| flips & !3 == 0).take(core::MAX_ANCHOR_FALLBACKS) {
+            bytes.extend([4, flips]);
+        }
+        bytes
+    }
+
+    /// Sends one node's anchor record; whether the core took it.
+    fn set_anchors(&mut self, id: NodeId, record: &[u8]) -> bool {
+        if record.len() > core::MAX_ANCHOR_RECORD {
+            return false;
+        }
+        // SAFETY: the document is live; the record is `record.len()` readable bytes apart from it.
+        let status = unsafe { core::lf_ui_document_set_anchors(self.doc, id, record.as_ptr(), record.len() as u32) };
+        status == core::OK
+    }
+
     /// Whether the core leaves the layout of the next batches to a later one (`rebase`'s, to the next `layout`).
     fn hold_layout(&mut self, held: bool) {
         // SAFETY: the document is live.
@@ -1631,6 +1763,7 @@ impl Document {
         } else {
             (*page.nodes[n].style).clone()
         };
+        self.note_frame(&style);
         if let Some(rgba) = p.rgba {
             style.set_rgba(rgba);
         }
@@ -2317,6 +2450,37 @@ fn kerning_is_reused_at_every_zoom_size_for_the_same_face_and_characters() {
 #[cfg(test)]
 mod recolour_tests {
     use super::*;
+
+    /// The anchor names no record uses are forgotten once they are many (`Document::sync_anchors`): a page whose anchor
+    /// takes a new name each frame keeps a bounded table (twice the names in use and 64), its box still placed by it.
+    #[test]
+    fn anchor_names_no_record_uses_are_forgotten() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 }\
+            #b { position: absolute; left: 40px; top: 30px; width: 100px; height: 20px; anchor-name: --btn }\
+            #t { position: absolute; position-anchor: --btn; top: anchor(bottom); left: anchor(right); width: 10px; height: 10px }\
+            </style></head><body><div id=b></div><div id=t></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-anchor-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        let named = |page: &Page, id: &str| page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let (b, t) = (named(&view.page, "b"), named(&view.page, "t"));
+        let mut most = 0;
+        for frame in 0..500u64 {
+            let name = format!("--n{frame}");
+            view.page.nodes[b].anchor.as_mut().unwrap().names = vec![name.clone()];
+            view.page.nodes[t].anchor.as_mut().unwrap().target = Some(name);
+            view.doc.sync_anchors(&view.page, &[(b, true), (t, true)], u64::MAX - frame);
+            most = most.max(view.doc.anchor_names.len());
+        }
+        assert_eq!(most, 2 + 64);
+        view.doc.layout(&view.page, 400.0, 300.0).unwrap();
+        let (laid, _) = view.doc.read_box(t).unwrap();
+        assert_eq!((laid.x, laid.y), (140.0, 50.0));
+    }
 
     /// Two boxes, `#a` with a background, as a site's page: its view's document laid out and its list read.
     fn opened(tag: &str) -> Option<crate::Opened> {

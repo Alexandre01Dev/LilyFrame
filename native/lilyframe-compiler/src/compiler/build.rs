@@ -756,13 +756,14 @@ impl Compilation {
         }
         // The boxes ::before and ::after generate, whose reasons are the element's. (A line break, or where one may be, is a
         // text to Blink, which has no children: its rules step no quote or counter either.)
-        // (Nor has a replaced element, whose picture is all it shows; an image that is broken has them.)
+        // (Nor has a replaced element, whose picture is all it shows, nor an img without an address, which shows none; an image
+        // that is broken has them.)
         let bare = inside
             || shown
             || match tag.as_str() {
                 "br" | "wbr" | "canvas" | "video" | "audio" | "iframe" | "embed" | "svg" => true,
                 "object" => is_replaced(&self.dom, element),
-                _ => is_image && fallback.is_none() && self.pseudo_of.contains_key(&element) && self.image_reached(element),
+                _ => is_image && fallback.is_none() && self.pseudo_of.contains_key(&element) && (self.image_reached(element) || self.unasked_image(element)),
             };
         let lined = !bare && self.styles_first_line(element, self.tree[node].style.display);
         self.first_lines.depth += usize::from(lined);
@@ -1507,7 +1508,7 @@ impl Compilation {
         let worded = (!matches!(c.white_space.as_str(), "nowrap" | "pre")).then(|| crate::dictionary::word_breaks(text)).flatten();
         let text = worded.as_deref().unwrap_or(text);
         // Arabic letters in their joined forms (the leaf is laid out and drawn a character at a time).
-        let shaped = crate::arabic::shape(text);
+        let shaped = if c.left_to_right_over { crate::arabic::shape_turned(text) } else { crate::arabic::shape(text) };
         self.arabic |= matches!(shaped, std::borrow::Cow::Owned(_));
         let text: &str = &shaped;
         // (In a ruby's lines, a newline kept is a space that stays, as a `<br>` is.)
