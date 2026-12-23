@@ -1959,10 +1959,37 @@ fn parse_through_shadow(s: &str, i: &mut usize) -> Result<Option<(u8, Compound)>
     let mut pseudo_element = None;
     if s.as_bytes().get(*i) == Some(&b':') && !through_shadow(s, *i) {
         let rest = parse_compound(s, i)?;
+        let element = rest.pseudo_element.as_deref();
+        let read = if combinator == SLOTTED {
+            rest.parts.is_empty() && element.is_some_and(|name| AFTER_SLOTTED.contains(&name))
+        } else {
+            element != Some("first-line") && rest.parts.iter().all(after_part)
+        };
+        if !read {
+            return invalid("what may not follow ::slotted() or ::part()");
+        }
         parts.extend(rest.parts);
         pseudo_element = rest.pseudo_element;
     }
     Ok(Some((combinator, Compound { parts: parts.into_boxed_slice(), pseudo_element })))
+}
+
+/// The pseudo-elements of a slotted element a shadow tree may style: those that are boxes of the tree (CSS Pseudo 4,
+/// "tree-abiding"), in no state of the element or of theirs (Chromium 152, probed).
+const AFTER_SLOTTED: &[&str] = &[
+    "before", "after", "marker", "before::marker", "after::marker", "placeholder", "-webkit-input-placeholder", "backdrop", "details-content",
+    "file-selector-button", "-webkit-file-upload-button",
+];
+
+/// Whether a simple selector may follow `::part()`: a state of the part's, not its place among others, which its tree
+/// keeps to itself (CSS Shadow Parts §3; Chromium 152, probed).
+fn after_part(simple: &Simple) -> bool {
+    let Simple::Pseudo(pseudo) = simple else { return false };
+    let name = pseudo.name.as_str();
+    if name == "not" {
+        return pseudo.selectors.iter().flat_map(|list| &list.selectors).flat_map(|complex| &complex.compounds).flat_map(|compound| &compound.parts).all(after_part);
+    }
+    !(name.ends_with("-child") || name.ends_with("-of-type") || matches!(name, "empty" | "has" | "root" | "scope" | "host" | "host-context"))
 }
 
 /// Whether `::slotted(` or `::part(` is at `i`.
