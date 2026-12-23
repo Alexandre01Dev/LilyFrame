@@ -412,11 +412,7 @@ impl Compilation {
             value = filled;
         }
         let mut cased = value;
-        value = lower_invariant(&cased);
-        // (The tags of a font's axes and features tell capitals from small letters: `"FILL" 1, "GRAD" 0`.)
-        if value != cased && matches!(property.as_str(), "font-variation-settings" | "font-feature-settings") {
-            value = lower_but_strings(&cased);
-        }
+        value = lower_value(&property, &cased);
         // A gradient CSS refuses: the declaration dropped, or unset when a variable was put in it.
         if value.contains("gradient(") && crate::gradient_grammar::refused(&value) {
             if !substituted {
@@ -2055,6 +2051,15 @@ fn overflow_position(value: &str) -> (bool, &str) {
         Some(("safe", rest)) => (true, rest.trim()),
         Some(("unsafe", rest)) => (false, rest.trim()),
         _ => (false, value),
+    }
+}
+
+/// A property's value in lower case, but for the tags of a font's axes and features, which tell capitals from small letters:
+/// `"FILL" 1, "GRAD" 0`.
+pub(super) fn lower_value(property: &str, value: &str) -> String {
+    match property {
+        "font-variation-settings" | "font-feature-settings" => lower_but_strings(value),
+        _ => lower_invariant(value),
     }
 }
 

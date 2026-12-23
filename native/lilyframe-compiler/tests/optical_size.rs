@@ -27,7 +27,8 @@ fn the_optical_size_follows_the_text_s_size() {
          <p id=\"c\" style=\"font-size: 16px; font-optical-sizing: none\">Hamburgefonts</p>\
          <p id=\"d\" style=\"font-size: 16px; font-variation-settings: 'opsz' 32\">Hamburgefonts</p>\
          <p id=\"e\" style=\"font-size: 16px; font-variation-settings: 'opsz' calc(2 * 16)\">Hamburgefonts</p>\
-         <p id=\"f\" style=\"font-size: 16px; FONT-VARIATION-SETTINGS: 'OPSZ' 32, 'opsz' 24\">Hamburgefonts</p></body></html>",
+         <p id=\"f\" style=\"font-size: 16px; FONT-VARIATION-SETTINGS: 'opsz' 24, 'OPSZ' 32\">Hamburgefonts</p>\
+         <p id=\"g\" style=\"--s: 32; font-size: 16px; font-variation-settings: 'opsz' 24, 'OPSZ' var(--s)\">Hamburgefonts</p></body></html>",
     )
     .unwrap();
     // SAFETY: this test's process alone sets it (its own test binary).
@@ -44,7 +45,7 @@ fn the_optical_size_follows_the_text_s_size() {
     assert_eq!(c, "var");
     assert_eq!((d.as_str(), face_of("e")), ("var @wght400-opsz32", d.clone()));
     // (Capitals tell an axis from another: the font has no `OPSZ`.)
-    assert_eq!(face_of("f"), "var @wght400-opsz24");
+    assert_eq!((face_of("f").as_str(), face_of("g").as_str()), ("var @wght400-opsz24", "var @wght400-opsz24"));
     assert!(face_file(&b).is_some_and(|f| f != face_file(&c).unwrap()), "{b}");
     // Narrower as the optical size grows (Inter's display cut is set tighter).
     let w = |f: &str| text_width(f, 16.0, "Hamburgefonts").unwrap();
