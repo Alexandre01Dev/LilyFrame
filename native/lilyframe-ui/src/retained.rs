@@ -2402,6 +2402,9 @@ impl UiDocument {
                     if new_grid {
                         self.stage_grid(slot)?;
                     }
+                    if old.transform.is_none() && style.transform.is_some() {
+                        self.moves_out(slot)?;
+                    }
                     // Paint is not layout: only a layout style or content change invalidates anything (new
                     // content also forgets the measurements of the old; a text's alignment is paint).
                     if old.layout != style.layout
@@ -2716,7 +2719,8 @@ impl UiDocument {
         self.moves_out(slot)
     }
 
-    /// `slot` may be drawn away from where its ancestors' bounds hold it: `Node::fixed_inside` until they are placed again.
+    /// `slot` may be drawn away from where its ancestors' bounds hold it from now on: `Node::fixed_inside` above it until
+    /// they are placed again (a transformation is paint, and places nothing).
     fn moves_out(&mut self, slot: u32) -> Result<(), RetainedError> {
         let mut at = self.slots[slot as usize].node.as_ref().and_then(|node| node.parent);
         while let Some(slot) = at {
