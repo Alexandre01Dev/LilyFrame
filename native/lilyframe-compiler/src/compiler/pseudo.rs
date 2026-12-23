@@ -2063,7 +2063,13 @@ fn collapses(leaf: &Node) -> bool {
 fn counter_pairs(value: Option<&str>, fallback: i32) -> Vec<(String, i32)> {
     let Some(value) = value else { return Vec::new() };
     let tokens = super::paint::tokens(value);
-    let signed = |t: &str| signed(t).or_else(|| if t.contains('(') { super::paint::z_index(&lower_invariant(t)) } else { None });
+    // (An integer too large is the nearest there is, Blink's `ClampTo<int>`.)
+    let too_large = |t: &str| {
+        let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
+        (digits.len() > 9 && digits.bytes().all(|c| c.is_ascii_digit())).then_some(if t.starts_with('-') { i32::MIN } else { i32::MAX })
+    };
+    let math = |t: &str| if t.contains('(') { super::paint::z_index(&lower_invariant(t)) } else { None };
+    let signed = |t: &str| signed(t).or_else(|| too_large(t)).or_else(|| math(t));
     let mut out = Vec::new();
     let mut i = 0;
     while i < tokens.len() {

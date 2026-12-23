@@ -86,10 +86,11 @@ impl Compilation {
         let Some(r) = inner else {
             return self.counter_fallback(n, rule, depth);
         };
-        // A negative sign of its own: the extended style's text of the value without its sign, with this one.
+        // A negative sign of its own, or a range of its own where the extended style leaves the value to its fallback: the
+        // extended style's text of the value without its sign, with this one or its own (§3.1.4, §3.1.8).
         let mut text = r.text.clone();
         if n < 0
-            && let Some(negative) = descriptor(rule, "negative")
+            && let Some(negative) = descriptor(rule, "negative").or_else(|| self.sign_under(n, &r.text, rule, extended))
             && let Some(positive) = self.represent(n.wrapping_neg(), extended, depth + 1)
         {
             let signs = symbols(&negative);
@@ -101,6 +102,21 @@ impl Compilation {
             prefix: prefix_given.unwrap_or(r.prefix),
             suffix: suffix_given.unwrap_or(r.suffix),
         })
+    }
+
+    /// The sign `extended` puts before a negative value that only the range of `rule`, which extends it, lets it write
+    /// (`written`: what it makes of it, its fallback's decimal); None when it writes the value itself, or no sign.
+    fn sign_under(&self, n: i32, written: &str, rule: &[Declaration], extended: &str) -> Option<String> {
+        if written != n.to_string() || descriptor(rule, "range").is_none_or(|range| range.eq_ignore_ascii_case("auto")) {
+            return None;
+        }
+        let lower = lower_invariant(extended);
+        let Some((_, base)) = self.cascade.counter_styles.iter().find(|(name, _)| name == extended || *name == lower) else {
+            return Some("\"-\"".into());
+        };
+        let system = descriptor(base, "system").map_or_else(|| "symbolic".into(), |system| lower_invariant(&system));
+        let signless = ["cyclic", "fixed"].iter().any(|kind| system.starts_with(kind));
+        (!signless).then(|| descriptor(base, "negative").unwrap_or_else(|| "\"-\"".into()))
     }
 
     /// The rule's fallback style's representation (decimal when it names none), with this rule's prefix and suffix
@@ -404,69 +420,127 @@ fn split_outside_quotes(value: &str, separator: u8) -> Vec<&str> {
 }
 
 /// The longhand styles of Chinese, Japanese and Korean (§7.1): the digits from 0, the marks of tens, hundreds and
-/// thousands, the negative sign, the suffix, and how a 1 and a 0 are written before a mark.
-const LONGHAND: &[(&str, &str, &str, &str, &str, Longhand)] = &[
-    ("simp-chinese-informal", "零一二三四五六七八九", "十百千", "负", "、", Longhand::Chinese(true)),
-    ("simp-chinese-formal", "零壹贰叁肆伍陆柒捌玖", "拾佰仟", "负", "、", Longhand::Chinese(false)),
-    ("trad-chinese-informal", "零一二三四五六七八九", "十百千", "負", "、", Longhand::Chinese(true)),
-    ("trad-chinese-formal", "零壹貳參肆伍陸柒捌玖", "拾佰仟", "負", "、", Longhand::Chinese(false)),
-    ("cjk-ideographic", "零一二三四五六七八九", "十百千", "負", "、", Longhand::Chinese(true)),
-    ("japanese-informal", "〇一二三四五六七八九", "十百千", "マイナス", "、", Longhand::MarkAlone),
-    ("japanese-formal", "零壱弐参四伍六七八九", "拾百阡", "マイナス", "、", Longhand::Whole),
-    ("korean-hangul-formal", "영일이삼사오육칠팔구", "십백천", "마이너스 ", ", ", Longhand::Whole),
-    ("korean-hanja-informal", "零一二三四五六七八九", "十百千", "마이너스 ", ", ", Longhand::MarkAlone),
-    ("korean-hanja-formal", "零壹貳參四五六七八九", "拾百仟", "마이너스 ", ", ", Longhand::Whole),
+/// thousands, those of ten thousands and of hundreds of millions, the negative sign, the suffix, and how a 1 and a 0 are
+/// written before a mark.
+const LONGHAND: &[(&str, &str, &str, &str, &str, &str, Longhand)] = &[
+    ("simp-chinese-informal", "零一二三四五六七八九", "十百千", "万亿", "负", "、", Longhand::Chinese(true)),
+    ("simp-chinese-formal", "零壹贰叁肆伍陆柒捌玖", "拾佰仟", "万亿", "负", "、", Longhand::Chinese(false)),
+    ("trad-chinese-informal", "零一二三四五六七八九", "十百千", "萬億", "負", "、", Longhand::Chinese(true)),
+    ("trad-chinese-formal", "零壹貳參肆伍陸柒捌玖", "拾佰仟", "萬億", "負", "、", Longhand::Chinese(false)),
+    ("cjk-ideographic", "零一二三四五六七八九", "十百千", "萬億", "負", "、", Longhand::Chinese(true)),
+    ("japanese-informal", "〇一二三四五六七八九", "十百千", "", "マイナス", "、", Longhand::MarkAlone),
+    ("japanese-formal", "零壱弐参四伍六七八九", "拾百阡", "", "マイナス", "、", Longhand::Whole),
+    ("korean-hangul-formal", "영일이삼사오육칠팔구", "십백천", "만억", "마이너스 ", ", ", Longhand::Whole),
+    ("korean-hanja-informal", "零一二三四五六七八九", "十百千", "萬億", "마이너스 ", ", ", Longhand::MarkAlone),
+    ("korean-hanja-formal", "零壹貳參四五六七八九", "拾百仟", "萬億", "마이너스 ", ", ", Longhand::Whole),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Longhand {
     /// One 0 for the empty places inside the number; `true`: 10 to 19 begin with their mark.
     Chinese(bool),
-    /// No 0, a mark alone for 1 of it.
+    /// No 0, a mark alone for 1 of it, a space between two groups of four digits.
     MarkAlone,
-    /// No 0, a digit before every mark.
+    /// The same, with a digit before every mark.
     Whole,
 }
 
 /// `n` in one of CSS Counter Styles 3's styles with an algorithm of their own (the others are the browser's sheet's,
 /// `ua.rs`), with the suffix of its marker; None for another name.
 fn predefined(n: i32, style: &str) -> Option<(String, &'static str)> {
-    if style == "ethiopic-numeric" {
-        return Some((if n >= 1 { ethiopic(n) } else { n.to_string() }, "/ "));
+    match style {
+        "ethiopic-numeric" => return Some((if n >= 1 { ethiopic(n) } else { n.to_string() }, "/ ")),
+        "hebrew" => return Some((if (1..=999_999).contains(&n) { hebrew(n as u32) } else { n.to_string() }, ". ")),
+        "armenian" | "upper-armenian" | "lower-armenian" => {
+            let first = if style == "lower-armenian" { 0x0561 } else { 0x0531 };
+            return Some((if (1..=99_999_999).contains(&n) { armenian(n as u32, first) } else { n.to_string() }, ". "));
+        }
+        _ => {}
     }
-    let &(_, digits, marks, minus, suffix, kind) = LONGHAND.iter().find(|(name, ..)| *name == style)?;
-    if !(-9999..=9999).contains(&n) {
+    let &(_, digits, marks, groups, minus, suffix, kind) = LONGHAND.iter().find(|(name, ..)| *name == style)?;
+    if groups.is_empty() && !(-9999..=9999).contains(&n) {
         // (cjk-decimal, the fallback, begins at 0.)
         return Some((numeric(i64::from(n), &CJK_DIGITS).unwrap_or_else(|| n.to_string()), suffix));
     }
     let sign = if n < 0 { minus } else { "" };
-    Some((format!("{sign}{}", longhand(n.abs(), digits, marks, kind)), suffix))
+    Some((format!("{sign}{}", longhand(n.unsigned_abs(), digits, marks, groups, kind)), suffix))
 }
 
-/// A number up to 9999 in a longhand style (`LONGHAND`).
-fn longhand(n: i32, digits: &str, marks: &str, kind: Longhand) -> String {
-    let (digits, marks): (Vec<char>, Vec<char>) = (digits.chars().collect(), marks.chars().collect());
+/// A number in a longhand style (`LONGHAND`), four digits at a time. (Chromium 152 writes every value so in Chinese and
+/// Korean, where the specification asks for no more than 9999.)
+fn longhand(n: u32, digits: &str, marks: &str, groups: &str, kind: Longhand) -> String {
+    let [digits, marks, groups] = [digits, marks, groups].map(|text| text.chars().collect::<Vec<char>>());
     if n == 0 {
         return digits[0].to_string();
     }
     let mut text = String::new();
     let mut empty = false;
-    for (place, weight) in [(3usize, 1000), (2, 100), (1, 10), (0, 1)] {
-        let digit = n / weight % 10;
-        if digit == 0 {
-            empty = !text.is_empty();
-            continue;
+    for (group, group_weight) in [(2usize, 100_000_000), (1, 10_000), (0, 1)] {
+        let value = n / group_weight % 10_000;
+        // (One of ten thousands is its mark alone too.)
+        let mark_only = kind == Longhand::MarkAlone && group == 1 && value == 1;
+        if value > 0 && !text.is_empty() && !matches!(kind, Longhand::Chinese(_)) {
+            text.push(' ');
         }
-        if empty && matches!(kind, Longhand::Chinese(_)) {
-            text.push(digits[0]);
+        for (place, weight) in [(3usize, 1000), (2, 100), (1, 10), (0, 1)] {
+            let digit = value / weight % 10;
+            if digit == 0 {
+                empty = !text.is_empty();
+                continue;
+            }
+            if empty && matches!(kind, Longhand::Chinese(_)) {
+                text.push(digits[0]);
+            }
+            empty = false;
+            let bare = digit == 1 && place > 0 && (kind == Longhand::MarkAlone || kind == Longhand::Chinese(true) && place == 1 && value < 20);
+            if !bare && !mark_only {
+                text.push(digits[digit as usize]);
+            }
+            if place > 0 {
+                text.push(marks[place - 1]);
+            }
         }
-        empty = false;
-        let bare = digit == 1 && place > 0 && (kind == Longhand::MarkAlone || kind == Longhand::Chinese(true) && place == 1 && n < 20);
-        if !bare {
-            text.push(digits[digit as usize]);
+        if group > 0 && value > 0 {
+            text.push(groups[group - 1]);
         }
-        if place > 0 {
-            text.push(marks[place - 1]);
+    }
+    text
+}
+
+/// A number up to 999,999 in Hebrew letters, its thousands before a geresh (Chromium 152; the specification stops at
+/// 10,999).
+fn hebrew(n: u32) -> String {
+    let letter = |letters: &str, at: u32| at.checked_sub(1).and_then(|at| letters.chars().nth(at as usize));
+    let under_thousand = |n: u32, text: &mut String| {
+        (0..n / 400).for_each(|_| text.push('ת'));
+        text.extend(letter("קרש", n % 400 / 100));
+        match n % 100 {
+            // (9 and 6, 9 and 7: with a 10 they would begin the name of God.)
+            15 => text.push_str("טו"),
+            16 => text.push_str("טז"),
+            n => text.extend([letter("יכלמנסעפצ", n / 10), letter("אבגדהוזחט", n % 10)].into_iter().flatten()),
+        }
+    };
+    let mut text = String::new();
+    if n >= 1000 {
+        under_thousand(n / 1000, &mut text);
+        text.push('׳');
+    }
+    under_thousand(n % 1000, &mut text);
+    text
+}
+
+/// A number up to 99,999,999 in Armenian letters from `first`, its ten thousands with a circumflex on each (Chromium
+/// 152; the specification stops at 9999).
+fn armenian(n: u32, first: u32) -> String {
+    let mut text = String::new();
+    for (value, circumflex) in [(n / 10_000, true), (n % 10_000, false)] {
+        for (place, weight) in [(3, 1000), (2, 100), (1, 10), (0, 1)] {
+            let digit = value / weight % 10;
+            if digit > 0 {
+                text.extend(char::from_u32(first + place * 9 + digit - 1));
+                text.extend(circumflex.then_some('\u{302}'));
+            }
         }
     }
     text
