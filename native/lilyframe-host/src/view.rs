@@ -8788,6 +8788,49 @@ mod anchor_tests {
         assert_eq!(placed(view), [(230.0, 0.0), (230.0, -15.0), (230.0, 0.0), (240.0, 100.0)]);
     }
 
+    /// Boxes centered on their anchors (`justify-self: anchor-center`) in right-to-left containing blocks are the view's
+    /// (a pass with writing modes leaves anchors to the host: `Document::frames_sent`), placed as Chromium 152 places
+    /// them (probed: wptfix/probe/ac1.html and ac3.html): in relative blocks 100 square, an anchor 50 square at `left:
+    /// 40px; top: 40px` (90 to 140), a box below it with content 180 wide: `max-width: 60px` at 40, 80 wide at 20, 140
+    /// wide at -40, 50 wide between insets 10 and 60 at 50, 30 wide with a left margin of 10 at 70.
+    #[test]
+    fn the_view_centers_boxes_in_a_right_to_left_block_on_their_anchors() {
+        let boxes = ["max-width: 60px", "width: 80px", "width: 140px", "left: 10px; right: 60px; width: 50px", "width: 30px; margin-left: 10px"];
+        let mut page = "<!doctype html><html><head><style>body { margin: 0 }\
+            .c { position: relative; width: 100px; height: 100px; margin-bottom: 10px; direction: rtl }\
+            .a { position: relative; left: 40px; top: 40px; width: 50px; height: 50px }\
+            .t { position: absolute; justify-self: anchor-center; top: anchor(bottom); height: 20px }\
+            .w { display: inline-block; width: 180px; height: 1px }\
+            </style></head><body>"
+            .to_string();
+        for (index, own) in boxes.iter().enumerate() {
+            page += &format!(
+                "<div class=c><div class=a style=\"anchor-name: --a{index}\"></div>\
+                 <div class=t id=t{index} style=\"position-anchor: --a{index}; {own}\"><span class=w></span></div></div>"
+            );
+        }
+        page += "</body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-anchor-center-rtl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 600.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.lay_out_as_shown(400.0, 600.0).unwrap();
+        let placed: Vec<(f64, f64, f64)> = (0..boxes.len())
+            .map(|index| {
+                let id = format!("t{index}");
+                let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id.as_str())).unwrap();
+                let (laid, _) = view.doc.read_box(n).unwrap();
+                (laid.x, laid.y, laid.width)
+            })
+            .collect();
+        // (On the page: each block 110 below the one before, each box 90 below its block's top.)
+        let expected = [(40.0, 60.0), (20.0, 80.0), (-40.0, 140.0), (50.0, 50.0), (70.0, 30.0)];
+        let expected: Vec<_> = expected.iter().enumerate().map(|(index, &(x, width))| (x, 90.0 + 110.0 * index as f64, width)).collect();
+        assert_eq!(placed, expected);
+    }
+
     /// A box the view placed by its anchors, taken over by the core (here its anchor's scroll container no longer
     /// scrolls), gets back the lengths it was given: the insets the view wrote are not its own (`restore_declared`).
     #[test]

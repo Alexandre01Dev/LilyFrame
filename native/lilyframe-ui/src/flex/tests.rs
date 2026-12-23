@@ -2884,8 +2884,9 @@ fn an_anchored_box_takes_the_first_option_that_fits() {
 
 /// `anchor-center` (CSS Anchor Positioning 1 §4.1; rules 6 and 7, `Pass::anchor_centered`) as Chromium 152 places it,
 /// probed with 31 boxes (wptfix/probe/ac1 to ac3.html): in a relative block 100 square, an anchor 50 square at 40, 40
-/// (its center at 65; at 90 to 140 in a right-to-left block, its center 35 from the right), a box below it
-/// (`top: anchor(bottom)`) with `justify-self: anchor-center`. An `auto` inset is 0; the box is sized in its
+/// (its center at 65), a box below it (`top: anchor(bottom)`) with `justify-self: anchor-center`. The 5 in
+/// right-to-left blocks are the view's (a pass with writing modes leaves anchors to the host): lilyframe-host's
+/// `the_view_centers_boxes_in_a_right_to_left_block_on_their_anchors`. An `auto` inset is 0; the box is sized in its
 /// inset-modified containing block (an automatic width as wide as that, its content wider); its margin box is
 /// centered on the anchor's center, then kept inside that block when it fits there, else inside the containing block
 /// when it fits there, else at its start; `unsafe` is not moved back, `safe` only off the block's start. Without its
@@ -2893,7 +2894,6 @@ fn an_anchored_box_takes_the_first_option_that_fits() {
 #[test]
 fn anchor_center_places_a_box_as_chromium_does() {
     struct Row {
-        rtl: bool,
         width: Option<f64>,
         max_width: Option<f64>,
         insets: [Option<f64>; 2],
@@ -2906,7 +2906,6 @@ fn anchor_center_places_a_box_as_chromium_does() {
         expected: (f64, f64),
     }
     let row = |width: Option<f64>, expected: (f64, f64)| Row {
-        rtl: false,
         width,
         max_width: None,
         insets: [None, None],
@@ -2923,8 +2922,6 @@ fn anchor_center_places_a_box_as_chromium_does() {
         row(Some(30.0), (50.0, 30.0)),
         row(Some(140.0), (0.0, 140.0)),
         row(Some(80.0), (20.0, 80.0)),
-        Row { rtl: true, max_width: Some(60.0), ..row(None, (40.0, 60.0)) },
-        Row { rtl: true, ..row(Some(80.0), (20.0, 80.0)) },
         Row { margins: [10.0, 0.0], ..row(Some(30.0), (55.0, 30.0)) },
         Row { insets: [Some(0.0), Some(0.0)], ..row(Some(30.0), (50.0, 30.0)) },
         Row { insets: [Some(10.0), Some(10.0)], ..row(Some(140.0), (0.0, 140.0)) },
@@ -2945,31 +2942,20 @@ fn anchor_center_places_a_box_as_chromium_does() {
         Row { overflow: (false, true), ..row(Some(80.0), (25.0, 80.0)) },
         Row { overflow: (false, true), ..row(Some(140.0), (-5.0, 140.0)) },
         Row { overflow: (true, false), ..row(Some(140.0), (0.0, 140.0)) },
-        Row { rtl: true, ..row(Some(140.0), (-40.0, 140.0)) },
-        Row { rtl: true, insets: [Some(10.0), Some(60.0)], ..row(Some(50.0), (50.0, 50.0)) },
-        Row { rtl: true, margins: [10.0, 0.0], ..row(Some(30.0), (70.0, 30.0)) },
         Row { anchored_left: true, ..row(Some(30.0), (50.0, 30.0)) },
         Row { insets: [Some(10.0), Some(60.0)], overflow: (true, false), ..row(Some(50.0), (40.0, 50.0)) },
     ];
-    let direction = |rtl: bool| if rtl { Direction::Rtl } else { Direction::Ltr };
     let lay_out = |row: &Row, vertical: bool| {
         let mut tree = FlexTree::new(Style {
             display: Display::Block,
             position: Position::Relative,
             width: p(100.0),
             height: p(100.0),
-            text_direction: direction(row.rtl),
             ..Style::default()
         });
         let mut margin = EdgeLengths::all(p(0.0));
-        margin.top = p(40.0);
-        // (Chromium's anchor is moved by `left: 40px`, which moves it right in either direction.)
-        if row.rtl {
-            margin.right = p(-40.0);
-        } else {
-            margin.left = p(40.0);
-        }
-        let anchor = Style { width: p(50.0), height: p(50.0), margin, text_direction: direction(row.rtl), ..Style::default() };
+        (margin.top, margin.left) = (p(40.0), p(40.0));
+        let anchor = Style { width: p(50.0), height: p(50.0), margin, ..Style::default() };
         let anchor = tree.add(NodeId::ROOT, block(anchor)).unwrap();
         tree.set_anchoring(anchor, anchor_named(&[1])).unwrap();
         let mut inset = EdgeLengths::all(Length::Auto);
@@ -2978,7 +2964,6 @@ fn anchor_center_places_a_box_as_chromium_does() {
         let mut style = Style {
             display: Display::Block,
             position: Position::Absolute,
-            text_direction: direction(row.rtl),
             justify_self: JustifyAlign { value: Justify::Center, safe: row.overflow.0 },
             justify_self_unsafe: row.overflow.1,
             ..Style::default()
