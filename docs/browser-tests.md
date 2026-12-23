@@ -173,20 +173,21 @@ the lines, with the borders and the fields, with the 64ths and what scripts add:
 
 Left to do:
 
-- a text area's width and a drop-down list's height: measured in Edge, not written (see below);
 - `border-spacing` of a fraction: whole CSS pixels here, as Chromium 158; Edge 159 keeps the fraction;
 - `visualViewport`'s size, rounded where Edge's is not, and `outerWidth`, the page's where Edge has the window's;
 - list markers, ruby and emphasis marks are now rounded at the zoom as the rest, but were not measured one by one;
 - a real screen of 125 or 150 %: only its rule was measured, in Edge. FrogLight was not run on one.
 
-Edge's rules for the two controls (ten fonts and sizes, six zooms, two screens), in the screen's pixels, `s` of them a CSS
+Edge's rules for the two controls (`tests/control_sizes.rs`: ten fonts and sizes, six zooms, two screens; macOS's are not
+measured, and unchanged), in the screen's pixels, `s` of them a CSS
 pixel and the font at its size times `s`:
 
 - **a text area** is `ceil(A x cols)` wide and its scrollbar's room, `A` a field's average width (the `x`'s, or its rounded
   value when greater); the room is 15 pixels at any zoom, 19 and 23 on a screen of 125 and 150 %, none with
   `overflow: hidden`;
 - **a drop-down list**'s content is the font's rounded ascent and descent, without its line gap, and twice `floor(s)` more
-  (nothing at 90 %, 2 at 100 to 150 %, 4 at 200 %); without its appearance, no more than the ascent and descent.
+  (nothing at 90 %, 2 at 100 to 150 %, 4 at 200 %); without its appearance, no more than the ascent and descent. The room
+  beside its caption, 18, 20, 21, 25, 30 and 40 pixels at 90 to 200 %, is a fit of those six values, not a proven rule.
 
 ## Equal to itself
 

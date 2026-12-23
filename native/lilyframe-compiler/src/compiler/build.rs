@@ -1727,6 +1727,26 @@ impl Compilation {
         Some(face)
     }
 
+    /// Whether the page is compiled for a system (`Platform::platforms`).
+    pub(crate) fn is_on(&self, system: &str) -> bool {
+        self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == system))
+    }
+
+    /// What a drop-down list keeps before its caption, after it (its arrow) and over and under it, at a CSS zoom of `zoom`:
+    /// 4, 16 and 1 px, in whole pixels of the screen. What goes over and under is cut to them: nothing at 90 %, a pixel from
+    /// 100 to 150 %, two at 200 % (Edge 159, ten fonts and sizes). Before and after, both were measured together: 18, 20, 21,
+    /// 25, 30 and 40 pixels at 90, 100, 110, 125, 150 and 200 %; the one rounded and the other cut is a fit of those six
+    /// values, not a rule read or proven. macOS's were not measured, and stay as they were.
+    pub(crate) fn menu_room(&self, zoom: f64) -> (f64, f64, f64) {
+        let (before, after, over) = (4.0 * zoom, 16.0 * zoom, zoom);
+        if self.is_on("macos") {
+            return (before, after, over);
+        }
+        let scale = lilyframe_truetype::screen_scale();
+        let cut = |v: f64| (v * scale + 1e-5).floor() / scale;
+        ((before * scale).round() / scale, cut(after), cut(over))
+    }
+
     /// A field's average character width and the room it keeps for one wide character, as Blink takes them on macOS
     /// (`LayoutTextControl::GetAvgCharWidth`, `SimpleFontData::PlatformInit`): the advance of the face's `x`, rounded
     /// when that rounds it up (`max(x, roundf(x))`, as measured), and its rounded ascent. A family Blink does not trust
@@ -1737,7 +1757,7 @@ impl Compilation {
     /// columns, every width exact (`ceil(A × size + M − A)`, a text area `ceil(A × cols) + 16`). Not
     /// `system-ui`: San Francisco's widths change with its size in a way the face's file does not tell.
     fn mac_field_char_widths(&self, c: &Computed) -> Option<(f64, f64)> {
-        if !self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == "macos")) {
+        if !self.is_on("macos") {
             return None;
         }
         let measure = self.options.text_width.as_ref()?;
@@ -1762,7 +1782,7 @@ impl Compilation {
     /// 1, 10 and 30, all 162 exact. None on another platform, or when the face cannot be measured. In the screen's pixels,
     /// `scale` a CSS pixel, as the page is zoomed (Edge 159 at 90, 110, 125, 150 and 200 %).
     fn windows_field_char_widths(&self, c: &Computed, scale: f64) -> Option<(f64, f64)> {
-        if !self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == "windows")) {
+        if !self.is_on("windows") {
             return None;
         }
         let measure = self.options.text_width.as_ref()?;
@@ -1781,14 +1801,24 @@ impl Compilation {
         let digits = if area { None } else { number_field_digits(e) };
         let size = digits.filter(|&n| n > 0).unwrap_or_else(|| number("size", 20));
         let scale = lilyframe_truetype::screen_scale();
-        let windows = if area { None } else { self.windows_field_char_widths(c, scale) };
+        let windows = self.windows_field_char_widths(c, scale);
+        // (A zoom is a single's, a hair over 1.1: 121 pixels are not 122.)
+        let up = |v: f64| (v - 1e-4).ceil();
         // Its scrollbar's room, but where it cannot have one (Blink's TextAreaIntrinsicInlineSize).
         let bars = lot48::overflow_axes(s.overflow).1;
         let bar = |width: f64| if matches!(bars, UiOverflow::Hidden | UiOverflow::Clip) || c.scrollbar_keyword == "none" { 0.0 } else { width };
         let content = match self.mac_field_char_widths(c) {
+            // A text area's: `cols` average characters, the whole rounded up, and the room of the system's bar, whatever bar the
+            // page is drawn with: its pixels are the screen's, whatever the page's zoom (Edge 159: 15 at 90 to 200 %, 19 and 23
+            // on a screen of 125 and 150 %; 10 for a thin one).
+            _ if area && let Some((average, _)) = windows => {
+                let system = if c.scrollbar_keyword == "thin" { WINDOWS_THIN_SCROLLBAR } else { WINDOWS_SCROLLBAR };
+                let room = (system * crate::device::get().pixel_ratio).round() / scale;
+                up(average * number("cols", 20) as f64) / scale + bar(room)
+            }
             _ if windows.is_some() => {
                 let (average, widest) = windows.unwrap_or_default();
-                (average * (size - 1) as f64 + widest).ceil() / scale
+                up(average * (size - 1) as f64 + widest) / scale
             }
             // Blink's: `cols` average characters and its scrollbar's room for a text area, `size` average characters and
             // room for one wide character for a field, the whole rounded up (measured in Brave on macOS).
@@ -3978,6 +4008,10 @@ const INVALID_AVERAGE_WIDTH_FAMILIES: [&str; 34] = [
 /// The room a text area keeps for its scrollbar in its intrinsic width on macOS: 16, though overlay scrollbars take
 /// none (Brave, Chromium 158: a 20-column text area of 8 px characters is 176 wide, its client width as much).
 const MAC_TEXT_AREA_SCROLLBAR: f64 = 16.0;
+
+/// Windows' own scrollbar and a thin one, which a text area keeps room for (`size_field`).
+const WINDOWS_SCROLLBAR: f64 = 15.0;
+const WINDOWS_THIN_SCROLLBAR: f64 = 10.0;
 
 /// An element's border-shape as drawn (`clip_path::BorderShape`): its shape, stroked by its first side that has a style
 /// (top, left, bottom, right: CSS Borders 4 §7.6's block-start, inline-start, block-end, inline-end in horizontal-tb,
