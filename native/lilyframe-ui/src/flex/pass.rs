@@ -391,6 +391,9 @@ pub(crate) struct Collapse {
     /// The box's bottom margin adjoins its last in-flow child's (`bottom` holds both): a block-end `margin-trim`
     /// of an ancestor reaches the margins inside it (`Pass::trim_nested_end`).
     pub adjoins_end: bool,
+    /// The box is an empty editing host, as high as the line its caret goes on: the margins above it stay pending below it,
+    /// as through an empty box, but it takes its height (Edge 159, probed). So is a block with nothing else in it.
+    pub passes: bool,
     /// A table cell's laid out in its rows' height: where what it holds ends then, its bottom padding and border with it; 0
     /// for any other box.
     pub content: f64,
@@ -8096,6 +8099,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut first = MarginSet::ZERO;
         let mut collapsing_first = true;
         let mut all_through = true;
+        // All that is in it is the line of an empty editing host.
+        let mut empty_line = false;
         // The children since a cleared one all collapse through: their margins stay in this box (see the loop).
         let mut after_clearance = false;
         let statics = self.ws.statics.len();
@@ -8439,6 +8444,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         first = first.join(top);
                     }
                     collapsing_first = false;
+                    // (Nothing after it: a box that follows says it again.)
+                    empty_line = all_through
+                        && end - index == 1
+                        && self.own_style(self.ws.children[child_base + index]).margin_trim & margin_trim::LINE_IF_EMPTY != 0;
                     all_through = false;
                     after_clearance = false;
                     let trimmed = match last_in_flow {
@@ -8893,10 +8902,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     after_clearance = true;
                     static_y = committed + active.resolve();
                 } else {
+                    empty_line = all_through && child_collapse.passes && !cleared;
                     all_through = false;
                     after_clearance = false;
                     committed += laid_out.height + offset;
-                    active = bottom;
+                    active = if child_collapse.passes && !cleared { active.join(top).join(bottom) } else { bottom };
                     static_y = committed + active.resolve();
                 }
                 break;
@@ -9048,6 +9058,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     None => content,
                 };
                 let used = clamp_dimension(natural, &style, false, cb_height, extra_height);
+                empty_line &= used == natural;
                 if own_bottom && used != natural {
                     // A minimum or maximum height that changes the box's height drops its last child's bottom
                     // margin: the margins no longer adjoin, and it does not count inside either (LayoutNG drops the
@@ -9070,7 +9081,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 MarginSet::of(margin.bottom)
             },
-            through: all_through
+            through: (all_through || empty_line && height == 0.0)
                 && !independent_context(&style)
                 && self.multicol_of(node).is_none()
                 && !style.position.out_of_flow()
@@ -9078,6 +9089,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // A body that fills its room has a height.
                 && !(fill_room.is_some() && height > 0.0),
             adjoins_end: own_bottom,
+            passes: empty_line
+                && sizes.height.is_none()
+                && height > 0.0
+                && !edged(&style, padding)
+                && style.display == Display::Block
+                && !independent_context(&style)
+                && !style.position.out_of_flow(),
             content: 0.0,
         };
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
@@ -10987,6 +11005,11 @@ fn scrolls_along(style: &Style, row: bool) -> bool {
     if row { style.overflow.scrollable() } else { style.overflow_y().scrollable() }
 }
 
+/// Whether a box has vertical padding or a border: its top and bottom margins are apart.
+fn edged(style: &Style, padding: Edges) -> bool {
+    padding.top > 0.0 || padding.bottom > 0.0 || style.border.top > 0.0 || style.border.bottom > 0.0
+}
+
 /// Styles that keep a block box's top and bottom margins apart: vertical padding or border, or a height or
 /// minimum height above zero (`height` is the used border-box height, when definite).
 fn blocks_collapse_through(
@@ -10995,10 +11018,7 @@ fn blocks_collapse_through(
     height: Option<f64>,
     cb_height: Option<f64>,
 ) -> bool {
-    padding.top > 0.0
-        || padding.bottom > 0.0
-        || style.border.top > 0.0
-        || style.border.bottom > 0.0
+    edged(style, padding)
         || height.is_some_and(|height| height > 0.0)
         || style
             .min_height

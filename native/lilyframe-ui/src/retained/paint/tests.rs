@@ -25276,6 +25276,61 @@ fn an_empty_editing_host_is_a_line_high() {
     }
 }
 
+/// The margin above an empty editing host, whose line the compiler marks (`margin_trim::LINE_IF_EMPTY` on its text), stays
+/// pending below it, as through an empty box, though it takes its line's height; so through a block with nothing else in
+/// it. One of a height of its own ends it, and one of no height is an empty box (Edge 159, probed on 172 cases).
+#[test]
+fn margins_pass_an_empty_editing_host() {
+    use crate::flex::margin_trim;
+    let line = margin_trim::LINE_IF_EMPTY;
+    // The host's height, and how far below it the next box is, after a box with a bottom margin of 16.
+    let gap = |bit: u8, height: Length, minimum: f64, wrapped: bool, margin: f64| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let block = |height: Length, top: f64, bottom: f64| {
+            let mut block = sized(100.0, 0.0);
+            block.layout.display = Display::Block;
+            block.layout.height = height;
+            block.layout.margin.top = Length::Points(top);
+            block.layout.margin.bottom = Length::Points(bottom);
+            block
+        };
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "\u{200B}"));
+        leaf.layout.margin_trim = bit;
+        let mut host = block(height, 0.0, 0.0);
+        host.layout.min_height = Length::Points(minimum);
+        let mut operations =
+            vec![insert(None, formatting_context()), insert(Some(0), block(Length::Points(10.0), 0.0, 16.0))];
+        let mut parent = 0;
+        if wrapped {
+            operations.push(insert(Some(0), block(Length::Auto, 0.0, 0.0)));
+            parent = 2;
+        }
+        let at = operations.len();
+        operations.extend([
+            insert(Some(parent), host),
+            insert(Some(at as _), leaf),
+            insert(Some(0), block(Length::Points(10.0), margin, 0.0)),
+        ]);
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let (host, next) = (rects[at], rects[at + 2]);
+        assert_eq!(host.1, 26.0);
+        (host.3, next.1 - host.1 - host.3)
+    };
+    let auto = Length::Auto;
+    let high = gap(0, auto, 0.0, false, 0.0).0;
+    assert!(high > 0.0);
+    for wrapped in [false, true] {
+        assert_eq!(gap(0, auto, 0.0, wrapped, 0.0), (high, 0.0));
+        assert_eq!(gap(line, auto, 0.0, wrapped, 0.0), (high, 16.0));
+        assert_eq!(gap(line, auto, 0.0, wrapped, 16.0), (high, 16.0));
+        assert_eq!(gap(line, auto, high + 5.0, wrapped, 0.0), (high + 5.0, 0.0));
+        assert_eq!(gap(line, Length::Points(15.0), 0.0, wrapped, 0.0), (15.0, 0.0));
+        assert_eq!(gap(line, Length::Points(0.0), 0.0, wrapped, 16.0), (0.0, 0.0));
+    }
+}
+
 /// White space after a list item's marker (`contain::SPACED`) collapses as at the line's start, in an inline box too (WPT
 /// CSS2 `c16-descendant-001`), whether the line wraps or not; after another atomic inline of no advance it stays.
 #[test]
