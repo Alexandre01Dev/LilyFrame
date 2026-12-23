@@ -2887,10 +2887,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut fits = [false; 2];
         for axis in 0..2 {
             let (mut lo, mut hi) = (0i32, frame.explicit[axis] as i32);
+            let mut last = i32::MIN;
             for item in items..items + count {
                 let lines = self.ws.grid_items[item].lines[axis];
                 lo = lo.min(lines.0);
                 hi = hi.max(lines.1);
+                last = last.max(lines.1);
+            }
+            // Without an explicit track, the grid ends where its last item does, before the first line too: no track is
+            // left empty after it (Edge 159, probed; WPT css-grid
+            // `grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/column-line-names-001`).
+            if frame.explicit[axis] == 0 && last < 0 && count > 0 {
+                hi = last;
             }
             frame.leading[axis] = -lo;
             frame.size[axis] = hi - lo;

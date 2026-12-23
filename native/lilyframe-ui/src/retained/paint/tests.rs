@@ -24584,3 +24584,29 @@ fn a_contained_grid_is_as_large_as_its_tracks() {
         assert_eq!((rects[1].2, rects[1].3), expected, "{columns} / {rows}");
     }
 }
+
+/// Without an explicit column, a grid ends where its last item does, before its first line too (Edge 159, probed: no column
+/// is left empty after an item at `-3 / -2`); one is left empty before an item past the first line, and beside an explicit
+/// column.
+#[test]
+fn a_grid_without_explicit_tracks_ends_at_its_last_item() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    for (explicit, lines, expected) in [
+        (None, (line(-3), line(-2)), (0.0, 400.0)),
+        (None, (line(2), line(3)), (200.0, 200.0)),
+        (Some("50px"), (line(-4), line(-3)), (0.0, 175.0)),
+    ] {
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let parts: Vec<(usize, &str)> = explicit.map(|columns| (grid_part::TEMPLATE_COLUMNS, columns)).into_iter().collect();
+        let grid = grid_container(&mut text, 400.0, (0.0, 0.0), &parts);
+        let item = grid_item(10.0, lines, (GridLine::Auto, GridLine::Auto));
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), grid), insert(Some(1), item)], &text);
+        let laid = rects_of(&document, &ids)[2];
+        assert_eq!((laid.0, laid.2), expected, "{explicit:?} {lines:?}");
+    }
+}
