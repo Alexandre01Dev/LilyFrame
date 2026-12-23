@@ -19652,8 +19652,9 @@ fn column_rules_in_a_vertical_writing_mode_run_across_the_page() {
 /// A box the columns of a vertical writing mode split is cut at its left and right edges, those its block direction
 /// crosses (`box-decoration-break: slice`): in `vertical-rl`, its block-start border on the right of its first
 /// fragment, its block-end one on the left of its last, the top and bottom ones in both. The blocks of the vertical
-/// split test, the second with a border of 5 (its border box 60 wide still): its fragments 40 wide on the left of
-/// the first column and 20 on the right of the second; in `vertical-lr` mirrored, the sides too.
+/// split test, the second with a border of 5 (its border box 60 wide still, `box-sizing: border-box`): its fragments
+/// 40 wide on the left of the first column and 20 on the right of the second (Chromium 152, probed:
+/// wptfix/probe/vcut.html, a content box 50 wide); in `vertical-lr` mirrored, the sides too.
 #[test]
 fn a_box_split_by_vertical_columns_is_cut_at_its_left_and_right_edges() {
     use crate::flex::{Multicol, WritingMode, multicol_flags};
@@ -19676,7 +19677,7 @@ fn a_box_split_by_vertical_columns_is_cut_at_its_left_and_right_edges() {
             block.layout.height = Length::Auto;
             block
         };
-        let mut decorated = block(50.0);
+        let mut decorated = block(60.0);
         decorated.layout.border = Edges { left: 5.0, top: 5.0, right: 5.0, bottom: 5.0 };
         (decorated.rgba, decorated.border_rgba) = (0xcccc_ccff, INK);
         let operations =
