@@ -35,18 +35,6 @@ struct Line {
     block: Rc<Computed>,
 }
 
-/// Whether a property applies to `::first-line` (CSS Pseudo-Elements 4 §2.1.1).
-fn applies(property: &str) -> bool {
-    ["--", "font", "background", "text-decoration", "text-underline", "text-emphasis", "-webkit-text-decoration", "-webkit-text-emphasis"]
-        .iter()
-        .any(|start| property.starts_with(start))
-        || matches!(
-            property,
-            "color" | "line-height" | "letter-spacing" | "word-spacing" | "text-transform" | "text-shadow" | "vertical-align" | "baseline-shift"
-                | "baseline-source" | "alignment-baseline" | "dominant-baseline" | "ruby-position" | "-webkit-font-smoothing" | "-webkit-background-clip"
-        )
-}
-
 /// Whether a box is not where it is in its parent: on no line.
 fn away(n: &Node) -> bool {
     matches!(n.style.position, UiPosition::Absolute | UiPosition::Fixed) || n.style.floats() || n.style.display == UiDisplay::None
@@ -66,7 +54,7 @@ impl Compilation {
     }
 
     fn has_first_line(&self, element: ElementId) -> bool {
-        self.pseudo_of.get(&element).is_some_and(|all| all.iter().any(|d| d.0 == "first-line" && applies(&d.1.declaration.property)))
+        self.pseudo_of.get(&element).is_some_and(|all| all.iter().any(|d| d.0 == "first-line"))
     }
 
     /// The block `node` of `element` built, `styles_first_line`: what is on its first line, or on that of the block that
@@ -76,7 +64,7 @@ impl Compilation {
         if let Some(own) = self.values_of(element) {
             let given = self.pseudo_of.get(&element).into_iter().flat_map(|all| all.iter());
             let declarations: Vec<Rc<Declaration>> =
-                given.filter(|d| d.0 == "first-line" && applies(&d.1.declaration.property)).map(|d| d.1.declaration.clone()).collect();
+                given.filter(|d| d.0 == "first-line").map(|d| d.1.declaration.clone()).collect();
             let declarations = self.expand_shared(declarations, &mut HashSet::new());
             let elements = built.iter().map(|e| (e.node, e.element)).collect();
             let mut line = Line { declarations, elements, block: own };

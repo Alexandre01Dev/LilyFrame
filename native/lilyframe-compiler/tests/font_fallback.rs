@@ -62,6 +62,28 @@ fn a_text_its_face_lacks_characters_of_becomes_runs_in_an_inline_box_of_no_font(
     assert!(texts(&page).contains(&("plain ascii".to_string(), "georgia".to_string())));
 }
 
+/// A letter and the accents on it are drawn in one font (Chromium 152, WPT css-counter-styles `counter-armenian-range`): in
+/// the text's own when the letter's has not the accents, whatever font has them.
+#[test]
+fn a_letter_and_its_accents_are_in_one_font() {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let runs = |text: &str, family: &'static str| {
+        let html = format!("<!DOCTYPE html><html><body><p style=\"font: 16px Georgia\">{text}</p></body></html>");
+        // (Each accent from another font than its letter's.)
+        let page = page(&html, &asked, move |r| r.text.chars().map(|c| run(c.len_utf16(), if c == '\u{302}' { Some("Yu Gothic") } else { Some(family) })).collect());
+        texts(&page)
+    };
+    let of = |parts: &[(&str, &str)]| parts.iter().map(|(text, face)| (text.to_string(), face.to_string())).collect::<Vec<_>>();
+    // A font this machine has not: nothing says it has the accent.
+    assert_eq!(runs("\u{531}\u{302}\u{532}", "Segoe UI Symbol"), of(&[("\u{531}\u{302}", "georgia"), ("\u{532}", "segoe ui symbol")]));
+    // Cyrillic letters, Latin and Greek ones may be one character with theirs.
+    assert_eq!(runs("\u{434}\u{302}", "Segoe UI Symbol"), of(&[("\u{434}", "segoe ui symbol"), ("\u{302}", "yu gothic")]));
+    // (Arial has it, where this machine has Arial.)
+    if lilyframe_compiler::site::face_file("arial").is_some() {
+        assert_eq!(runs("\u{5D0}\u{302}", "Arial"), of(&[("\u{5D0}\u{302}", "arial")]));
+    }
+}
+
 #[test]
 fn a_fallback_run_takes_its_familys_face_for_the_texts_weight() {
     let asked = Rc::new(RefCell::new(Vec::new()));
@@ -75,6 +97,23 @@ fn a_fallback_run_takes_its_familys_face_for_the_texts_weight() {
 
 fn page_with_unknown(asked: &Rc<RefCell<Vec<FallbackRequest>>>) -> CompiledPage {
     page("<!DOCTYPE html><html><body><p style=\"font-family: Arial\">x ✦</p></body></html>", asked, |_| vec![run(2, None), run(1, Some("Webdings"))])
+}
+
+/// In quotes a generic family's name is a font's own: a list goes on past it, to its next family or the standard font
+/// (Chromium 152, WPT css-fonts `quoted-generic-ignored`).
+#[test]
+fn a_generic_family_in_quotes_is_none() {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    for (list, face) in [
+        ("sans-serif, Georgia", "arial"),
+        ("'sans-serif', Georgia", "georgia"),
+        ("'Sans-Serif', 'monospace', serif, Georgia", "times new roman"),
+        ("'sans-serif'", "times new roman"),
+        ("'arial'", "arial"),
+    ] {
+        let page = page(&format!("<!DOCTYPE html><p style=\"font-family: {list}\">a</p>"), &asked, |_| Vec::new());
+        assert_eq!(texts(&page), [("a".to_string(), face.to_string())], "{list}");
+    }
 }
 
 #[test]

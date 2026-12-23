@@ -62,13 +62,17 @@ fn numbers_count_the_items_of_each_list_from_its_start() {
         <ol reversed><li id="e">Two</li><li id="f">One</li></ol>
         <ol type="a"><li id="g">a</li></ol>
         <ul><li id="h">x<ul><li id="i">circle</li></ul></li></ul>
-        <ol><li id="j">one<ol><li id="k">nested one</li></ol></li><li id="l">two</li></ol>"#,
+        <ol><li id="j">one<ol><li id="k">nested one</li></ol></li><li id="l">two</li></ol>
+        <ol><li id="m" value="9" style="counter-set: list-item 7">set</li><li id="n">next</li></ol>
+        <ol reversed><li>a</li><li id="o" style="counter-set: list-item 9">set</li><li id="q">next</li></ol>"#,
     );
     let texts = |ids: &[&str]| ids.iter().map(|id| marker_text(&p, id)).collect::<Vec<_>>();
     assert_eq!(texts(&["a", "b", "c", "d"]), ["4. ", "5. ", "9. ", "10. "]);
     assert_eq!(texts(&["e", "f"]), ["2. ", "1. "]);
     assert_eq!(texts(&["g"]), ["a. "]);
     assert_eq!(texts(&["j", "k", "l"]), ["1. ", "1. ", "2. "]);
+    // A counter-set comes after the item's step, and over its value attribute (Chromium 152).
+    assert_eq!(texts(&["m", "n", "o", "q"]), ["7. ", "8. ", "9. ", "8. "]);
     // A nested ul's items: circles (a ring of 1 px).
     let circle = markers(&p, node(&p, "i"))[0];
     assert_eq!(p.tree[circle].style.border, UiEdges::new(1.0, 1.0, 1.0, 1.0));

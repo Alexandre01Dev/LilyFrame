@@ -1806,7 +1806,7 @@ typedef struct lf_ui_font_metrics {
     double pixel_size;      /* offset 0: > 0 */
     double ascent;          /* offset 8: >= 0 */
     double descent;         /* offset 16: <= 0 */
-    double line_gap;        /* offset 24: >= 0 */
+    double line_gap;        /* offset 24: >= descent - ascent (a few fonts have a negative one) */
     double missing_advance; /* offset 32: >= 0, for a character with no glyph (0: FrogEngine skips it) */
     double x_height;        /* offset 40: >= 0, the lowercase x's height (text ABI 3; 0: unknown) */
     double cap_height;      /* offset 48: >= 0, the capitals' height (text ABI 4, 56 bytes; 0: unknown) */

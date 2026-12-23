@@ -428,10 +428,10 @@ impl<M: Measure> TrueType<M> {
         }
     }
 
-    /// How far from the start of `text`, on one line at `size` pixels in this font (loaded from `path`), its outlines are
-    /// on the left and on the right. None for a font of other outlines, a character without a glyph, or a text that draws
-    /// nothing.
-    pub fn ink(&self, path: &str, text: &str, size: f64) -> Option<(f64, f64)> {
+    /// The box of the outlines of `text`, on one line at `size` pixels in this font (loaded from `path`), from its start on
+    /// its baseline: its left, its bottom (negative below the baseline), its right and its top. None for a font of other
+    /// outlines, a character without a glyph, or a text that draws nothing.
+    pub fn ink(&self, path: &str, text: &str, size: f64) -> Option<[f64; 4]> {
         use std::io::{Read, Seek};
         let (file, face) = split_face(path);
         let mut file = std::fs::File::open(&*os_path(&file)).ok()?;
@@ -440,18 +440,19 @@ impl<M: Measure> TrueType<M> {
             file.read_exact(bytes).ok()
         };
         let unit = size / f64::from(self.units_per_em);
-        let (mut at, mut before, mut sides) = (0.0, None, None::<(f64, f64)>);
+        let (mut at, mut before, mut ink) = (0.0, None, None::<[f64; 4]>);
         for c in text.chars() {
             let glyph = self.glyph(c as u32)?;
             at += before.map_or(0.0, |before| self.glyph_kerning(before, glyph, size));
-            if let Some([left, _, right, _]) = glyph_box(face, glyph, &mut read) {
-                let (left, right) = (at + f64::from(left) * unit, at + f64::from(right) * unit);
-                sides = Some(sides.map_or((left, right), |(least, most)| (least.min(left), most.max(right))));
+            if let Some(outlines) = glyph_box(face, glyph, &mut read) {
+                let [left, bottom, right, top] = outlines.map(|edge| f64::from(edge) * unit);
+                let own = [at + left, bottom, at + right, top];
+                ink = Some(ink.map_or(own, |ink| [ink[0].min(own[0]), ink[1].min(own[1]), ink[2].max(own[2]), ink[3].max(own[3])]));
             }
             at += self.advance(c as u32, size)?;
             before = Some(glyph);
         }
-        sides
+        ink
     }
 
     pub fn parse(font: &[u8]) -> Option<Self> {
@@ -717,10 +718,10 @@ impl<M: Measure> TrueType<M> {
     }
 
     /// The font with the line metrics of another it stands in for: its ascent, descent (positive) and line gap, and how much
-    /// of the em is above its baseline, in ems.
+    /// of the em is above its baseline, in ems. Its vertical advances stay its own.
     pub fn with_lines(mut self, ascent: f64, descent: f64, gap: f64, em_ascent: f64) -> Self {
         let units = |ems: f64| (ems * f64::from(self.units_per_em)).round() as i32;
-        self.vertical = Vertical { hhea_ascender: units(ascent), hhea_descender: -units(descent), hhea_line_gap: units(gap), typo_ascender: units(em_ascent), typo_descender: units(em_ascent - 1.0), fixed: true, ..Vertical::default() };
+        self.vertical = Vertical { hhea_ascender: units(ascent), hhea_descender: -units(descent), hhea_line_gap: units(gap), typo_ascender: units(em_ascent), typo_descender: units(em_ascent - 1.0), fixed: true, advances: self.vertical.advances, ..Vertical::default() };
         self
     }
 
@@ -1886,6 +1887,16 @@ mod tests {
         }
         if let Some(emoji) = TrueType::load("/System/Library/Fonts/Apple Color Emoji.ttc") {
             assert!(emoji.vertical.emoji && emoji.vertical.advances);
+        }
+    }
+
+    /// A font with another's lines (`with_lines`) keeps its own vertical advances: an upright character is an em high.
+    #[test]
+    fn another_s_lines_leave_a_font_its_vertical_advances() {
+        for file in ["/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/Supplemental/Arial.ttf"] {
+            let Some(font) = TrueType::load(file) else { continue };
+            let own = font.vertical.advances;
+            assert_eq!(font.with_lines(0.9, 0.3, 0.0, 0.88).upright(40.0).0, if own { 40.0 } else { 48.0 }, "{file}");
         }
     }
 

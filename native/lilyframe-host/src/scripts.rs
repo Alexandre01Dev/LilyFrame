@@ -704,7 +704,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             view.ensure_viewport_layout();
             let dy = view.shift(Some(node)) as f64;
             let mut out = None;
-            view.doc.read_places([Some(node)], |b| {
+            view.read_places(&[Some(node)], |b| {
                 out = b.map(|b| {
                     let mut text = String::with_capacity(48);
                     text.push('[');
@@ -757,7 +757,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let mut out = String::with_capacity(1024 + if band.is_some() { nodes.len() * 4 } else { first_around * 64 + (nodes.len() - first_around) * 4 });
             out.push('[');
             let mut at = 0;
-            view.doc.read_places(nodes.iter().copied(), |b| {
+            view.read_places(&nodes, |b| {
                 if at > 0 {
                     out.push(',');
                 }
@@ -794,7 +794,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let Some(&node) = arg.trim().parse::<i32>().ok().and_then(|id| data.element_node.get(&id)) else { return Some("[]".into()) };
             // FROG_TRACE_LAYOUT=1: each question over 2 ms (the core laying the page out first, when it changed).
             let asked = crate::trace::layout().then(Instant::now);
-            let read = view.doc.read_box(node);
+            let read = view.read_box(node);
             if let Some(asked) = asked.filter(|asked| asked.elapsed().as_secs_f64() > 0.002) {
                 eprintln!("trace: layout of node {node} answered in {:.1} ms ({} nodes)", asked.elapsed().as_secs_f64() * 1000.0, view.page.nodes.len());
             }

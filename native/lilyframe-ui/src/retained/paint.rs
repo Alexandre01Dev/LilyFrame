@@ -1620,6 +1620,7 @@ impl UiDocument {
             document: self,
             containing: inline_size,
             annotated: self.annotated(),
+            clones: self.cloned_boxes > 0,
             columned: self.ruby_columns > 0
                 && boxes.parent(slot).is_some_and(|column| self.styles[column as usize].layout.contain & crate::flex::contain::RUBY_COLUMN != 0),
             frame,
@@ -1946,6 +1947,8 @@ struct PaintSource<'d> {
     document: &'d UiDocument,
     /// The document holds ruby columns or fonts with emphasis marks.
     annotated: bool,
+    /// The document holds boxes that have their edges on each of their lines.
+    clones: bool,
     /// The run's container is in a ruby column.
     columned: bool,
     /// The container's writing mode and direction, in whose terms its lines are set, and how they hold what is on them.
@@ -2038,6 +2041,14 @@ impl inline::Source for PaintSource<'_> {
 
     fn annotated(&self) -> bool {
         self.annotated
+    }
+
+    fn clones(&self) -> bool {
+        self.clones
+    }
+
+    fn cloned(&self, node: u32) -> bool {
+        self.document.styles[node as usize].multicol.as_ref().is_some_and(crate::flex::Multicol::clones)
     }
 
     fn columned(&self) -> bool {
@@ -2229,6 +2240,8 @@ struct OpenBox {
     /// From where to where what it holds reaches on the line.
     from: f64,
     to: f64,
+    /// Its end border edge, when it has one on the line and goes on to the next.
+    end: Option<f64>,
 }
 
 impl OpenBox {
@@ -2239,6 +2252,7 @@ impl OpenBox {
         first: false,
         from: f64::INFINITY,
         to: f64::NEG_INFINITY,
+        end: None,
     };
 }
 
@@ -2744,10 +2758,26 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
         }
         let layout = &self.document.styles[self.look(node) as usize].layout;
         let left = x + logical_edges(layout.margin.resolve(Some(self.containing)), self.frame).left;
-        self.open[self.depth] = OpenBox { node, order: self.order, left, first: true, from: left, to: x + width };
+        self.open[self.depth] = OpenBox { node, order: self.order, left, first: true, from: left, to: x + width, end: None };
         self.within = (u32::MAX, 0);
         self.depth += 1;
         self.order += 1;
+    }
+
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.anchor_at(node, baseline);
+        self.flush_text(false);
+        self.hold(node, x, x + width);
+        let Some(index) = self.open[..self.depth].iter().rposition(|open| open.node == node) else { return };
+        let layout = &self.document.styles[self.look(node) as usize].layout;
+        let open = &mut self.open[index];
+        if end {
+            open.end = Some(x + logical_edges(insets(layout, self.containing), self.frame).right);
+            open.to = open.to.max(x + width);
+        } else {
+            open.left = x + logical_edges(layout.margin.resolve(Some(self.containing)), self.frame).left;
+            (open.first, open.from, open.to) = (true, open.left, x + width);
+        }
     }
 
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
@@ -2785,14 +2815,14 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
                     node: self.look(open.node),
                     order: open.order,
                     left: if open.first { open.left } else { open.from },
-                    right: open.to,
+                    right: open.end.unwrap_or(open.to),
                     baseline,
                     first: open.first,
-                    last: false,
+                    last: open.end.is_some(),
                 });
             }
             let next = &mut self.open[index];
-            (next.first, next.from, next.to) = (false, f64::INFINITY, f64::NEG_INFINITY);
+            (next.first, next.from, next.to, next.end) = (false, f64::INFINITY, f64::NEG_INFINITY, None);
         }
         // A first line's own background, behind all it holds: as an inline box around it (Chromium 152
         // `line_box_fragment_painter.cc`, `PaintBackgroundBorderShadow`).
@@ -4187,6 +4217,7 @@ enum Mirrored {
     Block { node: u32, x: f64, top: f64 },
     Open { node: u32, x: f64, baseline: f64, width: f64 },
     Close { node: u32, x: f64, baseline: f64, width: f64 },
+    Again { node: u32, x: f64, baseline: f64, width: f64, end: bool },
     Break { node: u32, x: f64, baseline: f64, flat: bool },
 }
 
@@ -4241,6 +4272,9 @@ impl Sink for MirrorSink<'_> {
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
         self.held.push(Mirrored::Close { node, x, baseline, width });
     }
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.held.push(Mirrored::Again { node, x, baseline, width, end });
+    }
     fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
         self.held.push(Mirrored::Break { node, x, baseline, flat });
     }
@@ -4260,6 +4294,9 @@ impl Sink for MirrorSink<'_> {
                 }
                 Mirrored::Close { node, x, baseline, width: own } => {
                     self.inner.open_sized(node, width - x - own, baseline, own);
+                }
+                Mirrored::Again { node, x, baseline, width: own, end } => {
+                    self.inner.again(node, width - x - own, baseline, own, !end);
                 }
                 Mirrored::Break { node, x, baseline, flat } => self.inner.line_break(node, width - x, baseline, flat),
             }
@@ -4324,6 +4361,9 @@ impl Sink for ShiftSink<'_> {
     }
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
         self.inner.close_sized(node, x + self.dx, baseline + self.dy, width);
+    }
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.inner.again(node, x + self.dx, baseline + self.dy, width, end);
     }
     fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
         self.inner.line_break(node, x + self.dx, baseline + self.dy, flat);

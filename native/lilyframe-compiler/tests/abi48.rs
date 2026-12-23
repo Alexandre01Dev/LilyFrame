@@ -389,45 +389,78 @@ fn an_initial_letter_is_as_tall_as_its_lines() {
     let content = |size: f64| site::content_area(&face, size).unwrap_or((size * 0.8, size * 0.2));
     let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-3, "{a} {b}");
     let scale = lilyframe_truetype::screen_scale();
-    let (over, under) = content(20.0);
-    let baseline = ((24.0 - over - under) / 2.0 * scale).floor() / scale + over;
+    let baseline_in = |line: f64, (over, under): (f64, f64)| ((line - over - under) / 2.0 * scale).floor() / scale + over;
+    let baseline = baseline_in(24.0, content(20.0));
     near(size * capitals, 2.0 * 24.0 + 20.0 * capitals);
-    near(line * size, content(size).0 + content(size).1);
+    // The box of a letter: from its outlines' top (its line as high as puts it there) to their bottom, or its font's.
+    let box_of = |text: &str, size: f64| match site::ink(&face, text, size) {
+        Some([_, bottom, _, top]) => {
+            let line = 2.0 * top - content(size).0 + content(size).1;
+            let over = baseline_in(line, content(size));
+            assert!((over - top).abs() <= 1.0, "{text} {over} {top}");
+            (line, over, -bottom)
+        }
+        None => (content(size).0 + content(size).1, content(size).0, content(size).1),
+    };
+    near(line * size, box_of("A", size).0);
     // Its baseline that of the third line.
-    let top = 2.0 * 24.0 + baseline - content(size).0;
-    near(a.margin.top.value.into(), top);
+    let top = |text: &str| 2.0 * 24.0 + baseline - box_of(text, size).1;
+    near(a.margin.top.value.into(), top("A"));
     assert_eq!(UiFloat(a.float.0 & 0xff), UiFloat::Left);
     // Raised: its line two lines lower, itself where it was, but for its margin.
     let (b, raised, ..) = letter("b");
     assert_eq!(raised, size);
-    near(b.margin.top.value.into(), top + 5.0);
+    near(b.margin.top.value.into(), top("B") + 5.0);
     // Two lines tall and sunk by three: its box ends with the third.
     let (c, smaller, ..) = letter("c");
     near(smaller * capitals, 24.0 + 20.0 * capitals);
-    let sunk = 3.0 * 24.0 - content(smaller).0 - content(smaller).1;
-    near(c.margin.top.value.into(), sunk);
+    let sunk = |text: &str| 3.0 * 24.0 - box_of(text, smaller).1 - box_of(text, smaller).2;
+    near(c.margin.top.value.into(), sunk("G"));
     // Two lines and a half: its capitals start where the first line's do, not on the baseline of a third.
     let (f, half, ..) = letter("f");
     near(half * capitals, 1.5 * 24.0 + 20.0 * capitals);
-    near(f.margin.top.value.into(), 1.5 * 24.0 + baseline - content(half).0);
+    near(f.margin.top.value.into(), 1.5 * 24.0 + baseline - box_of("F", half).1);
     // Its padding and border are above its capitals, or in what ends with the last line.
-    near(letter("g").0.margin.top.value.into(), top + 1.0 - (3.0 + 2.0));
-    near(letter("i").0.margin.top.value.into(), sunk + 1.0 - (7.0 + 2.0) - (3.0 + 2.0));
+    near(letter("g").0.margin.top.value.into(), top("G") + 1.0 - (3.0 + 2.0));
+    near(letter("i").0.margin.top.value.into(), sunk("I") + 1.0 - (7.0 + 2.0) - (3.0 + 2.0));
     assert_eq!(UiFloat(letter("d").0.float.0 & 0xff), UiFloat::Right);
+    // Vertical lines centre what is on them: its box is centred on the three it is on.
     let e = letter("e").0;
     assert_eq!(e.margin.top, UiLength::Points(0.0));
-    near(e.margin.right.value.into(), top);
+    near(e.margin.right.value.into(), (3.0 * 24.0 - box_of("E", size).1 - box_of("E", size).2) / 2.0);
     // As wide as its outlines, from its start at the least, whatever the font has beside them (Chromium 152: H in Arial
     // 48.88 wide where its advance is 62.84); along its lines.
     for (style, text, size, turned) in [(a, "A", size, false), (letter("d").0, "D", size, false), (e, "E", size, true), (f, "F", half, false)] {
         let (width, across) = if turned { (style.height, style.width) } else { (style.width, style.height) };
-        assert_eq!(across, UiLength::Auto, "{text}");
-        let Some((left, right)) = site::ink(&face, text, size) else {
-            assert_eq!((width, style.text_indent), (UiLength::Auto, UiLength::Zero), "{text}");
+        let Some([left, _, right, _]) = site::ink(&face, text, size) else {
+            assert_eq!((width, across, style.text_indent), (UiLength::Auto, UiLength::Auto, UiLength::Zero), "{text}");
             continue;
         };
+        near(across.value.into(), box_of(text, size).1 + box_of(text, size).2);
         near(style.text_indent.value.into(), -left.max(0.0));
         assert!((0.0..1.0 / 64.0 + 1e-4).contains(&(f64::from(width.value) - (right - left.max(0.0)))), "{text} {left} {right} {width:?}");
+    }
+}
+
+/// `::first-letter`, `::first-line` and `::marker` take the properties their specification gives them, the others leave
+/// them alone (CSS Pseudo-Elements 4 §2.1.1, §2.3.2, §4.2; Chromium 152: a first letter has physical paddings alone).
+#[test]
+fn these_pseudo_elements_take_a_few_properties() {
+    let of = |rules: &str| {
+        let p = page(rules, "<p id=p>Hello <b>all</b></p><ul><li id=i>item</li></ul>");
+        compiled(&p);
+        p.tree.descendants_and_self(p.root.unwrap()).into_iter().map(|n| record(&p.tree, n, &HashMap::new())).collect::<Vec<_>>()
+    };
+    let refused = "display: block; position: absolute; white-space: pre; filter: blur(3px); z-index: 4; width: 30px; overflow: hidden; top: 3px";
+    for (pseudo, taken, more) in [
+        ("first-letter", "padding-left: 3px; margin-block-start: 4px; border: 2px solid; float: left; color: red", "padding-block: 30px; padding-inline-start: 7px; cursor: wait"),
+        ("first-line", "background: red; font-size: 30px; letter-spacing: 2px", "padding: 3px; border: 2px solid; margin: 3px; float: left; text-emphasis: dot; dominant-baseline: middle"),
+        ("marker", "color: red; font-size: 30px", "padding: 3px; margin: 9px; background: blue; opacity: 0.5; vertical-align: top; float: left"),
+    ] {
+        let plain = of(&format!("::{pseudo} {{ {taken} }}"));
+        assert_ne!(plain, of(""), "{pseudo}");
+        assert_eq!(plain, of(&format!("::{pseudo} {{ {taken}; {refused}; {more} }}")), "{pseudo}");
+        assert_eq!(of(""), of(&format!("::{pseudo} {{ {refused}; {more} }}")), "{pseudo}");
     }
 }
 

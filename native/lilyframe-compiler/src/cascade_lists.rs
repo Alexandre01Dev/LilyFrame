@@ -120,7 +120,8 @@ pub struct Generated {
 pub type OfPseudo = Rc<Generated>;
 
 impl Generated {
-    fn new(list: Vec<(Atom, Cascaded)>) -> Generated {
+    fn new(mut list: Vec<(Atom, Cascaded)>) -> Generated {
+        list.retain(|(name, c)| takes(name, &c.declaration.property));
         let hash = identity(list.iter().map(|(_, c)| &c.declaration));
         let read_by_element = list.iter().any(|(name, _)| name == "selection" || name.starts_with("-webkit-scrollbar"));
         Generated { list: list.into(), hash, read_by_element }
@@ -139,6 +140,40 @@ impl PartialEq for Generated {
         self.hash == other.hash
             && self.list.len() == other.list.len()
             && self.list.iter().zip(&other.list).all(|(a, b)| Rc::ptr_eq(&a.1.declaration, &b.1.declaration) && a.0 == b.0)
+    }
+}
+
+/// Whether a pseudo-element takes a property: `::first-line`, `::first-letter` and `::marker` take a few alone, by the names
+/// they are written with (CSS Pseudo-Elements 4 §2.1.1, §2.3.2 and §4.2, as Chromium 152: `padding-top` but no
+/// `padding-block-start` on a first letter, no `display` or `position` on any).
+fn takes(pseudo: &str, property: &str) -> bool {
+    let of = |starts: &[&str], names: &[&str]| starts.iter().any(|start| property.starts_with(start)) || names.contains(&property);
+    let line = || {
+        of(
+            &["--", "font", "background", "text-decoration", "text-underline"],
+            &[
+                "color", "line-height", "letter-spacing", "word-spacing", "text-transform", "text-shadow", "text-justify", "vertical-align", "opacity", "visibility",
+                "box-shadow", "-webkit-font-smoothing", "-webkit-font-feature-settings", "-webkit-background-clip", "-webkit-background-origin", "-webkit-background-size",
+                "-webkit-box-shadow", "-webkit-opacity",
+            ],
+        )
+    };
+    match pseudo {
+        "first-line" => line() || matches!(property, "ruby-position"),
+        "first-letter" => {
+            line()
+                || matches!(property, "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "float" | "initial-letter")
+                || of(&["border", "-webkit-border", "margin", "-webkit-margin", "corner-"], &[]) && !matches!(property, "border-collapse" | "border-shape" | "margin-trim")
+        }
+        "marker" | "before::marker" | "after::marker" => of(
+            &["--", "font", "text-emphasis", "-webkit-text-emphasis", "animation", "-webkit-animation", "transition", "-webkit-transition"],
+            &[
+                "color", "content", "cursor", "direction", "hyphens", "letter-spacing", "word-spacing", "line-break", "line-height", "overflow-wrap", "word-wrap", "tab-size",
+                "text-combine-upright", "text-decoration-skip-ink", "text-orientation", "-webkit-text-orientation", "text-shadow", "text-transform", "text-wrap",
+                "text-wrap-style", "unicode-bidi", "word-break", "-webkit-font-feature-settings",
+            ],
+        ),
+        _ => true,
     }
 }
 

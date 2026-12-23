@@ -47,6 +47,51 @@ const WEIGHT_NAMES: &[(&str, i32)] = &[
     ("w900", 900),
 ];
 
+/// A box on the baseline of its line put so that its content box's bottom less `above` is there, not its margin box's. (On
+/// a turned line it is left as it is.)
+fn stand_on_content(s: &mut UiStyle, above: f64) {
+    if s.vertical_align == UiVerticalAlign::Baseline && !super::build::is_turned(s) {
+        let below = super::build::points(s.margin.bottom) + s.border.bottom + super::build::points(s.padding.bottom) + above;
+        if below != 0.0 {
+            s.set_vertical_align(UiVerticalAlign::Length, -below);
+        }
+    }
+}
+
+/// A combining mark of the accents' block.
+fn is_accent(c: char) -> bool {
+    ('\u{300}'..='\u{36F}').contains(&c)
+}
+
+/// The runs of a text's fallback with each letter and the accents on it in one face: the letter's, or the text's own (None)
+/// when that has not all of them, as Chromium 152 shapes a cluster in one font (WPT css-counter-styles
+/// `counter-armenian-range`: an Armenian letter under a circumflex its font lacks). Letters that may be one character with
+/// their accent, Cyrillic ones the last, stay as they are.
+fn whole_clusters(parts: Vec<(String, Option<String>)>) -> Vec<(String, Option<String>)> {
+    let letters: Vec<(char, Option<&str>)> = parts.iter().flat_map(|(part, face)| part.chars().map(move |c| (c, face.as_deref()))).collect();
+    let mut whole: Vec<(String, Option<String>)> = Vec::new();
+    let mut from = 0;
+    while from < letters.len() {
+        let accents = letters[from + 1..].iter().take_while(|(c, _)| is_accent(*c)).count();
+        let (letter, face) = letters[from];
+        let torn = accents > 0
+            && letter >= '\u{530}'
+            && face.is_some_and(|face| {
+                let font = crate::site::face_font(face);
+                letters[from + 1..=from + accents].iter().any(|(c, _)| font.as_ref().is_none_or(|font| !font.has(*c as u32)))
+            });
+        for &(c, own) in &letters[from..=from + accents] {
+            let face = if letter < '\u{530}' { own } else { face.filter(|_| !torn) };
+            match whole.last_mut() {
+                Some(last) if last.1.as_deref() == face => last.0.push(c),
+                _ => whole.push((c.to_string(), face.map(str::to_string))),
+            }
+        }
+        from += accents + 1;
+    }
+    whole
+}
+
 /// Whether `face` is named as one of `family`'s: the family's own name, or with a weight's, italic or not.
 pub(super) fn is_weight_of(face: &str, family: &str) -> bool {
     let Some(rest) = face.strip_prefix(family) else { return false };
@@ -64,7 +109,7 @@ impl Compilation {
         // A single-line editor centres the font's ink in its available box.
         // Rounding both a custom line box and its inner leading moves odd-sized
         // fonts up a pixel. An auto-height field still needs the declared line box.
-        if !multiline && super::build::block_size(&mut self.tree[node].style).unit != UiLengthUnit::Auto {
+        if !multiline && (super::build::field_line(c).is_none() || super::build::block_size(&mut self.tree[node].style).unit != UiLengthUnit::Auto) {
             text.line_height_kind = crate::computed::LineHeightKind::Normal;
             text.line_height = 0.0;
         }
@@ -179,10 +224,7 @@ impl Compilation {
         if input.as_deref() == Some("color") {
             // Its baseline is its swatch wrapper's content bottom: 4 px above its own content box's (Edge 158); on a turned
             // line it has none, and its middle stands for it.
-            if s.vertical_align == UiVerticalAlign::Baseline && !super::build::is_turned(s) {
-                let below = super::build::points(s.margin.bottom) + s.border.bottom + super::build::points(s.padding.bottom) + 4.0;
-                s.set_vertical_align(UiVerticalAlign::Length, -below);
-            }
+            stand_on_content(s, 4.0);
             return None;
         }
         if is_toggle(&self.dom, element).is_some() {
@@ -776,6 +818,13 @@ impl Compilation {
             width || height
         };
         if replaced {
+            // Its baseline is the bottom of its content box, where the box of its alternative text stands (Chromium 152, WPT
+            // css-inline `alignment-baseline-horizontal-003`); a picture's is the bottom of its margin box, and so is that of
+            // an image no address was asked for.
+            let asked = e.attr("src").is_some() || e.attr("srcset").is_some();
+            if asked && width && style.height.unit == UiLengthUnit::Points && matches!(style.display, UiDisplay::Inline | UiDisplay::InlineBlock) {
+                stand_on_content(style, 0.0);
+            }
             return None;
         }
         // ImageRepresentsNothing: alt (else title) empty, or none without a src.
@@ -828,7 +877,7 @@ impl Compilation {
     }
 
     /// The natural size of the picture at an address, at its density; None where there is none.
-    fn natural_of(&mut self, source: &str, density: f64, c: &Computed) -> Option<Natural> {
+    pub(super) fn natural_of(&mut self, source: &str, density: f64, c: &Computed) -> Option<Natural> {
         match self.size_of_file(source) {
             // (An SVG's side may be 0, and is then its natural one.)
             Some(((w, h), stretched)) => {
@@ -1628,8 +1677,8 @@ impl Compilation {
         let Some(installed) = self.options.installed_families.as_ref().filter(|_| self.spaceless.get()) else { return out };
         let script = crate::fallback::script_of(c.lang.as_deref());
         for listed in c.font_family.split(',') {
-            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
-            if self.generic_family(&name, script).is_some() {
+            let Some((name, generic)) = self.listed_family(listed, script) else { continue };
+            if generic.is_some() {
                 break;
             }
             match installed.contains(&name).then(|| self.family_draws(&name, c)).flatten() {
@@ -1639,6 +1688,20 @@ impl Compilation {
             }
         }
         out
+    }
+
+    /// A family of a list, its name in lower case, and its font where it is a generic one; None for no name. (In quotes a name
+    /// is a font's own, whatever it says: Chromium 152 passes `"sans-serif"` over; a host that does not list its fonts has
+    /// the generic one.)
+    fn listed_family(&self, listed: &str, script: &str) -> Option<(String, Option<&'static str>)> {
+        let listed = listed.trim();
+        let name = super::lower_invariant(listed.trim_matches(['"', '\'']));
+        let quoted = listed.starts_with(['"', '\'']) && self.options.installed_families.is_some();
+        if name.is_empty() || quoted && matches!(name.as_str(), "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "math") {
+            return None;
+        }
+        let generic = self.generic_family(&name, script);
+        Some((name, generic))
     }
 
     /// A generic family's font for a script (`fallback::generic`); on a page compiled for macOS (`Platform::platforms`
@@ -1656,11 +1719,7 @@ impl Compilation {
     fn family_of(&self, c: &Computed) -> String {
         let script = crate::fallback::script_of(c.lang.as_deref());
         for listed in c.font_family.split(',') {
-            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
-            if name.is_empty() {
-                continue;
-            }
-            let generic = self.generic_family(&name, script);
+            let Some((name, generic)) = self.listed_family(listed, script) else { continue };
             let Some(installed) = &self.options.installed_families else {
                 return match generic {
                     Some(g) => g.to_string(),
@@ -1698,12 +1757,9 @@ impl Compilation {
         let mut first: Option<String> = None;
         let (mut past, mut monospace) = (false, false);
         for listed in c.font_family.split(',') {
-            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
-            if name.is_empty() {
-                continue;
-            }
+            let Some((name, generic)) = self.listed_family(listed, script) else { continue };
             monospace |= name == "monospace";
-            let resolved = self.generic_family(&name, script).map_or(name, str::to_string);
+            let resolved = generic.map_or(name, str::to_string);
             if first.is_none() {
                 first = Some(resolved.clone());
             }
@@ -1866,6 +1922,9 @@ impl Compilation {
         }
         if at < units.len() {
             parts.push((String::from_utf16_lossy(&units[at..]), None));
+        }
+        if text.chars().any(is_accent) {
+            parts = whole_clusters(parts);
         }
         if parts.len() > 1 || parts[0].1.is_some() { Some(parts) } else { None }
     }
@@ -2588,16 +2647,6 @@ impl Compilation {
         let address = self.options.site.as_ref().and(self.options.resolve_image.as_ref()).and_then(|r| r(source))?;
         let sides = crate::site::svg_sides(&address)?;
         sides.ratio.filter(|_| sides.width.is_none() && sides.height.is_none() && !sides.stretched)
-    }
-
-    /// The size `content` shows the picture at `source` at: its file's at its density, in the zoom of `c`; none where it
-    /// does not load.
-    pub(super) fn content_image_size(&self, source: &str, c: &Computed) -> (f64, f64) {
-        let size = self.options.image_size.as_ref().and_then(|f| f(source)).filter(|&(w, h)| w > 0.0 && h > 0.0);
-        let scale = c.zoom as f64 / self.density_of(source);
-        let size = size.or_else(|| self.unsized_svg(source));
-        let size = size.map(|(w, h)| if self.unturned(source, c) { (h, w) } else { (w, h) });
-        size.map_or((0.0, 0.0), |(w, h)| (w * scale, h * scale))
     }
 
     /// A replaced box of natural size `width` by `height` (the C# `Natural`): the core measures it by that size where

@@ -155,6 +155,63 @@ fn style_containment_keeps_counters_and_quotes_in() {
     assert_eq!(quotes("style"), "\u{201c}<x>");
 }
 
+/// A generated picture that gives no size is as wide as its container lets it, as high as its ratio says, and asks nothing of
+/// a container as wide as what it holds: an SVG of a view box alone; a gradient, of no height (Chromium 152, WPT css-content
+/// `pseudo-element-replaced-before-after.tentative`).
+#[test]
+fn a_generated_picture_without_a_size_is_as_wide_as_its_container() {
+    let picture = |content: &str| {
+        let html = format!("<!DOCTYPE html><style>#a::before {{ content: {content}; width: 50px; height: 30px }}</style><div id=a>x</div>");
+        let p = compile(
+            &html,
+            CompileOptions {
+                best_effort: true,
+                site: Some(("/site".into(), "/site".into())),
+                image_size: Some(Rc::new(|source: &str| Some(if source.ends_with("cat.png") { (98.0, 99.0) } else { (37.5, 150.0) }))),
+                resolve_image: Some(Rc::new(|source: &str| Some(source.to_string()))),
+                ..CompileOptions::default()
+            },
+        );
+        let before = p.tree[node(&p, "a")].children[0];
+        let image = &p.tree[p.tree[before].children[0]];
+        (image.style.width, image.style.height, image.style.aspect_ratio, image.natural.as_deref().copied())
+    };
+    let ratio = |sides: &str| format!("url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' {sides}/>\")");
+    assert_eq!(picture("url(cat.png)"), (UiLength::Points(98.0), UiLength::Points(99.0), 0.0, None));
+    assert_eq!(picture(&ratio("viewBox='0 0 10 40'")), (UiLength::Stretch, UiLength::Auto, -0.25, Some((0.0, 0.0))));
+    assert_eq!(picture("linear-gradient(red, blue)"), (UiLength::Stretch, UiLength::Points(0.0), 0.0, Some((0.0, 0.0))));
+}
+
+/// `quotes: auto` writes the marks of the language around the element (Chromium 152, each read in a font where no two are as
+/// wide; WPT css-content `quotes-004` to `-023`).
+#[test]
+fn a_quotation_has_the_marks_of_its_language() {
+    for (languages, marks) in [
+        ("en es es-ES es-419 pt pt-BR hy ko zh zh-TW zh-Hans ti bs zz x-nl", "“”‘’"),
+        ("fr fr-BE", "«»«»"),
+        ("fr-CH am fa fa-AF az-Cyrl", "«»‹›"),
+        ("fr-CA", "«»”“"),
+        ("nb nn no", "«»‘’"),
+        ("ru uk", "«»„“"),
+        ("ca el it it-CH es-US pt-PT pt_PT pt-AO", "«»“”"),
+        ("nl NL nl_BE ti-ER", "‘’‘’"),
+        ("ar ur ar-MA", "”“’‘"),
+        ("fi he sv", "””’’"),
+        ("cs de de-CH et hr sk sl bs-Cyrl", "„“‚‘"),
+        ("bg lt", "„“„“"),
+        ("pl ro", "„”«»"),
+        ("hu", "„”»«"),
+        ("sr sr-Latn", "„”’’"),
+        ("ja zh-Hant zh-Hant-HK", "「」『』"),
+    ] {
+        let marks: Vec<char> = marks.chars().collect();
+        let shown = format!("{}{}{}{}", marks[0], marks[2], marks[3], marks[1]);
+        for language in languages.split(' ') {
+            assert_eq!(text(&page("", &format!("<div lang={language}><q><q></q></q></div>"))), shown, "{language}");
+        }
+    }
+}
+
 #[test]
 fn an_escaped_line_break_in_a_string_is_no_text() {
     let p = page("#a::before { content: \"one\\\n   two\\00000a\n   three\" }", "<div id=\"a\"></div>");

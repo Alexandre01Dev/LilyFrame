@@ -342,6 +342,60 @@ fn fieldset_is_no_narrower_than_its_content() {
     assert_eq!(narrowest("reset"), (false, false));
 }
 
+/// A field set's and a rule's margins and paddings are logical, as HTML's are (Chromium 152's html.css; WPT css-inline
+/// `baseline-source/baseline-source-first-002`).
+#[test]
+fn a_vertical_fieldset_and_rule_have_their_room_along_their_lines() {
+    let px = UiLength::Points;
+    let edges = |left: UiLength, top: UiLength, right: UiLength, bottom: UiLength| UiEdgeLengths { left, top, right, bottom };
+    let p = page(
+        "body { font-size: 16px } .v { writing-mode: vertical-rl }",
+        "<fieldset id=f></fieldset><fieldset id=g class=v></fieldset><hr id=h><hr id=i class=v>",
+    );
+    let (start, side, end) = (px(0.35 * 16.0), px(12.0), px(10.0));
+    for (id, margin, padding) in [
+        ("f", edges(px(2.0), UiLength::Zero, px(2.0), UiLength::Zero), edges(side, start, side, end)),
+        ("g", edges(UiLength::Zero, px(2.0), UiLength::Zero, px(2.0)), edges(end, side, start, side)),
+        ("h", edges(UiLength::Auto, px(8.0), UiLength::Auto, px(8.0)), edges(UiLength::Zero, UiLength::Zero, UiLength::Zero, UiLength::Zero)),
+        ("i", edges(px(8.0), UiLength::Auto, px(8.0), UiLength::Auto), edges(UiLength::Zero, UiLength::Zero, UiLength::Zero, UiLength::Zero)),
+    ] {
+        let points = |edges: UiEdgeLengths| [edges.left, edges.top, edges.right, edges.bottom].map(|side| (side.unit, side.value));
+        let style = &node(&p, id).style;
+        assert_eq!((points(style.margin), points(style.padding)), (points(margin), points(padding)), "{id}");
+    }
+}
+
+/// A single-line field's text has its font's own line where the field declares one no higher than its font, in whole pixels
+/// (Chromium 152, HTML §15.5.4); a text area's has the one declared.
+#[test]
+fn a_field_s_line_is_no_lower_than_its_font() {
+    let p = page(
+        "input, textarea { font: 20px Arial } #a { line-height: 1 } #b { line-height: 1.04 } #c { line-height: 1.05 } #d { line-height: 12px } #e { line-height: 30px } #f { line-height: 1 }",
+        "<input id=a value=x><input id=b placeholder=x><input id=c type=search><input id=d type=password value=x><input id=e><textarea id=f>x</textarea><input id=g>",
+    );
+    let line = |id: &str| (p.tree[node(&p, id).children[0]].text_style.line_height * 20.0).round();
+    assert_eq!(["a", "b", "c", "d", "e", "f", "g"].map(line), [0.0, 0.0, 21.0, 0.0, 30.0, 20.0, 0.0]);
+}
+
+/// A button's lines are trimmed in the box around them (Chromium 152, WPT css-inline `text-box-trim-on-button`).
+#[test]
+fn a_button_s_lines_are_trimmed() {
+    let p = page("button { text-box: trim-both cap alphabetic }", "<button id=a>A</button><div id=b style='text-box: trim-both cap alphabetic'>A</div>");
+    let inner = &p.tree[node(&p, "a").children[0]];
+    assert_eq!(inner.name.as_deref(), Some("#button-content"));
+    assert_eq!(inner.style.margin_trim, node(&p, "b").style.margin_trim);
+}
+
+/// A text area's last line is its value's: the one line of an empty one, whatever its placeholder has (Chromium 152, WPT
+/// css-inline `baseline-source/baseline-source-last-textarea-001`).
+#[test]
+fn an_empty_text_area_has_its_first_line_s_baseline_alone() {
+    use lilyframe_compiler::ui::UiBaselineFlags;
+    let p = page("textarea { baseline-source: last }", "<textarea id=a placeholder='a\nb'></textarea><textarea id=b>a\nb</textarea>");
+    let of = |id: &str| node(&p, id).style.baseline_flags.0 & (UiBaselineFlags::SourceLast.0 | UiBaselineFlags::SourceFirst.0);
+    assert_eq!((of("a"), of("b")), (UiBaselineFlags::SourceFirst.0, UiBaselineFlags::SourceLast.0));
+}
+
 #[test]
 fn disabled_fieldset_exempts_its_first_legend_and_disables_nested_fields() {
     let p = page(

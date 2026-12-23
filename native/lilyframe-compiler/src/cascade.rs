@@ -2112,14 +2112,15 @@ impl Cascade {
         self.keyframes.insert(name, frames);
     }
 
-    /// An @counter-style rule of a name of its own (CSS Counter Styles 3 §3): not none, not a CSS-wide keyword, not
-    /// decimal or disc. The last of a name wins.
+    /// An @counter-style rule of a name of its own (CSS Counter Styles 3 §3): not none, not a CSS-wide keyword, not one of
+    /// the styles a page does not redefine (decimal and the symbols drawn). The last of a name wins.
     fn add_counter_style(&mut self, name: &str, descriptors: &[Declaration]) {
         let name = name.trim();
         let lower = crate::compiler::lower_invariant(name);
         if name.is_empty()
             || name.contains(' ')
-            || matches!(lower.as_str(), "none" | "decimal" | "disc" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer")
+            || matches!(lower.as_str(), "decimal" | "disc" | "square" | "circle" | "disclosure-open" | "disclosure-closed")
+            || matches!(lower.as_str(), "none" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer")
         {
             return;
         }

@@ -5101,6 +5101,36 @@ fn the_ends_of_a_blocks_lines_are_trimmed() {
     assert_eq!(in_line(&[&["aaaabbbb ", "ccccdddd"]]), (34.0, vec![(0.0, 34.0)]));
     assert_eq!(in_line(&[&["a"], &["b"], &["c"]]), (52.0, vec![(0.0, 17.0), (17.0, 18.0), (35.0, 17.0)]));
 
+    // An empty inline box after a break that ends its lines is on none: below what is left of the last one.
+    let after_a_break = |text_box: u8| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut br = inline_level(Style::default());
+        br.line_break = true;
+        let mut empty = inline_level(Style::default());
+        empty.strut = Some(Strut { font, style: SET });
+        let word = inline_level(text_leaf(Style::default(), font, &mut text, "a"));
+        let ids = apply(&mut document, &[insert(None, block(font, text_box)), insert(Some(0), word), insert(Some(0), br), insert(Some(0), empty)], &text);
+        let rects = rects_of(&document, &ids);
+        (rects[0].3, rects[3].1)
+    };
+    assert_eq!((after_a_break(0), after_a_break(END), after_a_break(BOTH)), ((18.0, 18.0), (17.0, 17.0), (16.0, 16.0)));
+
+    // An item of a column, or a block in one: no higher for its minimum than its lines are once trimmed.
+    let in_column = |item: u8, line: u8| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut column = block(font, 0);
+        column.layout.display = Display::Flex;
+        column.layout.direction = FlexDirection::Column;
+        let word = inline_level(text_leaf(Style::default(), font, &mut text, "a"));
+        let blocks = [insert(None, column), insert(Some(0), block(font, item)), insert(Some(1), block(font, line)), insert(Some(2), word)];
+        let ids = apply(&mut document, &blocks, &text);
+        let rects = rects_of(&document, &ids);
+        (rects[0].3, rects[1].3, rects[2].3)
+    };
+    assert_eq!((in_column(0, 0), in_column(BOTH, 0), in_column(0, BOTH)), ((18.0, 18.0, 18.0), (16.0, 16.0, 16.0), (16.0, 16.0, 16.0)));
+
     // A break that clears floats: the end is trimmed as far as they reach.
     let cleared = |float: f64| {
         let (mut document, font) = document();
@@ -12908,8 +12938,8 @@ fn clamped_lines(
     (document, breaks.into_iter().map(|index| rects[index]).collect())
 }
 
-/// An `initial-letter` (document ABI 52): lines beside it, the white space after it kept, `text-indent` before it; the
-/// first line lower by the lines it is raised, and it goes below the letter of the block before (Chromium 152, WPT
+/// An `initial-letter` (document ABI 52): lines beside it, the white space after it kept, `text-indent` before it and
+/// before the lines beside it; the first line lower by the lines it is raised, and it goes below the letter of the block before (Chromium 152, WPT
 /// css-inline `initial-letter-raise-initial`, `-indentation` and `-short-para-initial-letter-clears`). The font's lines
 /// are 18 px high.
 #[test]
@@ -12960,7 +12990,7 @@ fn an_initial_letter_lowers_and_indents_its_lines() {
     let at = |index: usize| (rects[index].0, rects[index].1);
     assert_eq!((rects[1].1, rects[1].3), (0.0, 36.0));
     // (A text's box is its words', without the space before them.)
-    assert_eq!((at(2), at(3), rects[3].2, at(5)), ((10.0, 2.0), (54.0, 1.0), 16.0, (50.0, 19.0)));
+    assert_eq!((at(2), at(3), rects[3].2, at(5)), ((10.0, 2.0), (64.0, 1.0), 16.0, (60.0, 19.0)));
     // The letter from the bottom of the first one, 42; its line two lines lower.
     assert_eq!((at(7), at(8), at(10), at(12)), ((0.0, 44.0), (40.0, 79.0), (0.0, 97.0), (0.0, 115.0)));
     assert_eq!(rects[6].3, 6.0 + 36.0 + 3.0 * 18.0);
@@ -12970,7 +13000,72 @@ fn an_initial_letter_lowers_and_indents_its_lines() {
     let list = document.display_list();
     assert_eq!(list, document.display_list());
     let first = |character: char| list.glyphs.iter().find(|glyph| glyph.character == character).unwrap().x;
-    assert_eq!((first('a'), first('c'), first('e'), first('k')), (54.0, 50.0, 40.0, 0.0));
+    assert_eq!((first('a'), first('c'), first('e'), first('k')), (64.0, 60.0, 40.0, 0.0));
+    // In a trimmed block (a pixel over the text) the raised letter goes over it with its line, which is a pixel over its top;
+    // the lines after go around where it was.
+    let mut trimmed = paragraph(0.0);
+    trimmed.layout.text_box = crate::flex::text_box::START;
+    let mut lines = vec![insert(None, static_block(400.0, 200.0)), insert(Some(0), trimmed), insert(Some(1), letter(1, Float::Left))];
+    lines.extend(ops[3..6].iter().cloned());
+    let (mut document, _) = self::document();
+    let ids = apply(&mut document, &lines, &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].3, rects[2].1, rects[3].1, rects[5].0), (35.0, 2.0 - 37.0, 0.0, 40.0));
+    // So does a float before the line; not one it is below.
+    for (wide, float, line) in [(40.0, -1.0, 0.0), (200.0, 0.0, 41.0)] {
+        let mut before = letter(1, Float::Left);
+        (before.layout.initial_letter, before.layout.width, before.layout.margin.top) = (None, Length::Points(wide), Length::ZERO);
+        lines[2] = insert(Some(1), before);
+        let (mut document, _) = self::document();
+        let ids = apply(&mut document, &lines, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[2].1, rects[3].1), (float, line), "{wide}");
+    }
+}
+
+/// What follows an `initial-letter` higher than its block's lines: a float of its side goes below it, one of the other side
+/// beside it; nothing clears it; a box that avoids floats goes below it, on either side (Chromium 152, WPT css-inline
+/// `initial-letter-float-002` to `-005` and `-popover`).
+#[test]
+fn an_initial_letter_is_no_float_to_what_follows() {
+    use crate::flex::{Clear, Float, InitialLetter, Position};
+    use crate::retained::Strut;
+    let laid_out = |letter_side: Float, after: Vec<Style>| {
+        let (mut document, font) = document();
+        let block = || {
+            let mut block = static_block(200.0, 0.0);
+            block.layout.height = Length::Auto;
+            block.strut = Some(Strut { font, style: SET });
+            block
+        };
+        let mut letter = sized(40.0, 42.0);
+        letter.layout.display = Display::FlowRoot;
+        letter.layout.position = Position::Static;
+        letter.layout.float = letter_side;
+        letter.layout.initial_letter = Some(InitialLetter { size_64ths: 192, sink: 3 });
+        let mut text = String::new();
+        let mut ops = vec![insert(None, static_block(200.0, 200.0)), insert(Some(0), block()), insert(Some(1), letter)];
+        ops.push(insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))));
+        ops.extend(after.into_iter().map(|element| insert(Some(0), element)));
+        let ids = apply(&mut document, &ops, &text);
+        let rects = rects_of(&document, &ids);
+        rects[4..].iter().map(|rect| (rect.0, rect.1)).collect::<Vec<_>>()
+    };
+    let float = |side: Float| {
+        let mut float = sized(20.0, 10.0);
+        float.layout.position = Position::Static;
+        float.layout.float = side;
+        float
+    };
+    assert_eq!(laid_out(Float::Left, vec![float(Float::Right), float(Float::Left)]), [(180.0, 18.0), (0.0, 42.0)]);
+    assert_eq!(laid_out(Float::Right, vec![float(Float::Left), float(Float::Right)]), [(0.0, 18.0), (180.0, 42.0)]);
+    for side in [Float::Left, Float::Right] {
+        let mut clearing = static_block(200.0, 5.0);
+        clearing.layout.clear = Clear::Both;
+        let mut apart = static_block(20.0, 5.0);
+        apart.layout.display = Display::FlowRoot;
+        assert_eq!(laid_out(side, vec![clearing, apart]), [(0.0, 18.0), (0.0, 42.0)]);
+    }
 }
 
 /// The break that ends a clamp's last line is the box of the ellipsis, when more follows and the line has room for both
@@ -12993,9 +13088,10 @@ fn the_break_of_a_clamped_line_is_as_wide_as_its_ellipsis() {
     }
 }
 
-/// What a clamp holds: a line, a block of these, a float, or a block of these in an inline box.
+/// What a clamp holds: a line, a block of these, a float, a block of these in an inline box, or an inline box of nothing.
 enum Clamped<'a> {
     Line,
+    Empty,
     Block(&'a [Clamped<'a>]),
     Float,
     Inline(&'a [Clamped<'a>]),
@@ -13003,20 +13099,32 @@ enum Clamped<'a> {
 
 /// A clamp of two lines of 18 around `content`, its lines trimmed as `trims` says.
 fn clamp_of_two(trims: u8, content: &[Clamped]) -> (UiDocument, Vec<NodeId>) {
+    held(content, |index, block| {
+        if index == 0 {
+            block.layout.display = Display::FlowRoot;
+            block.layout.line_clamp = 2;
+            block.layout.text_box = trims;
+        }
+    })
+}
+
+/// A block of 200 around `content`, in lines of 18, each of its blocks given (with the index of its node, 0 for itself) to
+/// `set`.
+fn held(content: &[Clamped], set: impl Fn(usize, &mut Style)) -> (UiDocument, Vec<NodeId>) {
     use crate::retained::Strut;
     let (mut document, font) = document();
     let mut text = String::new();
-    let block = || {
+    let block = |index: usize| {
         let mut block = static_block(200.0, 0.0);
+        if index > 0 {
+            block.layout.width = Length::Auto;
+        }
         block.layout.height = Length::Auto;
         block.strut = Some(Strut { font, style: SET });
+        set(index, &mut block);
         block
     };
-    let mut clamping = block();
-    clamping.layout.display = Display::FlowRoot;
-    clamping.layout.line_clamp = 2;
-    clamping.layout.text_box = trims;
-    let mut ops = vec![insert(None, clamping)];
+    let mut ops = vec![insert(None, block(0))];
     let mut queue = std::collections::VecDeque::from([(0, content)]);
     while let Some((parent, content)) = queue.pop_front() {
         for (index, of) in content.iter().enumerate() {
@@ -13031,26 +13139,112 @@ fn clamp_of_two(trims: u8, content: &[Clamped]) -> (UiDocument, Vec<NodeId>) {
                 }
                 Clamped::Block(inner) => {
                     queue.push_back((ops.len(), inner));
-                    ops.push(insert(Some(parent), block()));
+                    ops.push(insert(Some(parent), block(ops.len())));
                 }
                 Clamped::Float => {
-                    let mut float = block();
+                    let mut float = block(ops.len());
                     float.layout.float = flex::Float::Left;
                     (float.layout.width, float.layout.height) = (Length::Points(5.0), Length::Points(5.0));
                     ops.push(insert(Some(parent), float));
+                }
+                Clamped::Empty => {
+                    let mut empty = inline_level(Style::default());
+                    empty.strut = Some(Strut { font, style: SET });
+                    ops.push(insert(Some(parent), empty));
                 }
                 Clamped::Inline(inner) => {
                     let mut around = inline_level(Style::default());
                     around.strut = Some(Strut { font, style: SET });
                     ops.push(insert(Some(parent), around));
                     queue.push_back((ops.len(), inner));
-                    ops.push(insert(Some(ops.len() - 1), block()));
+                    ops.push(insert(Some(ops.len() - 1), block(ops.len())));
                 }
             }
         }
     }
     let ids = apply(&mut document, &ops, &text);
     (document, ids)
+}
+
+/// An inline box of nothing between two blocks in inline boxes is where the second one starts, of no height; on a line of
+/// text it is as high as its font (Chromium 152, probed; WPT css-inline `empty-span-scroll`).
+#[test]
+fn an_empty_inline_box_is_over_the_block_after_it() {
+    use Clamped::*;
+    for (content, at, expected) in [
+        (&[Inline(&[Line]), Empty, Inline(&[Line])][..], 3, (0.0, 18.0, 0.0, 0.0)),
+        (&[Empty, Inline(&[Line, Line])], 1, (0.0, 0.0, 0.0, 0.0)),
+        (&[Line, Empty, Inline(&[Line])], 2, (8.0, 1.0, 0.0, 16.0)),
+        (&[Inline(&[Line]), Empty, Line], 3, (0.0, 19.0, 0.0, 16.0)),
+    ] {
+        let (document, ids) = held(content, |_, _| {});
+        assert_eq!(rects_of(&document, &ids)[at], expected);
+    }
+}
+
+/// `text-box-trim` in columns (CSS Inline 3 §5.1; Chromium 152, probed; WPT css-inline `text-box-trim-multicol-001` to
+/// `-014`): a container's trims the first line of each column, and the last one of a column when it does not fit whole; a
+/// box's, at its own ends only, unless it clones its edges in each fragment. Lines of 18, their text from 1 to 17, in columns
+/// of 60, 70 apart.
+#[test]
+fn a_container_s_trims_are_each_column_s() {
+    use crate::flex::multicol_flags::{DECORATION_CLONE, FILL_AUTO};
+    use crate::flex::text_box::{BOTH, END, START};
+    use crate::flex::Multicol;
+    use Clamped::*;
+    const SIX: &[Clamped] = &[Line, Line, Line, Line, Line, Line];
+    let trimmed = [vec![0.0, 18.0, 36.0], vec![0.0, 18.0, 36.0]];
+    // (The container's trims, the block's, which clones its edges or not; the columns' height, theirs balanced without one;
+    // what they hold: the top of the text of each line of each column.)
+    for (trims, (own, clones), height, content, columns) in [
+        (0, (0, false), Some(53.0), SIX, vec![vec![1.0, 19.0], vec![1.0, 19.0], vec![1.0, 19.0]]),
+        (BOTH, (0, false), Some(52.0), SIX, trimmed.to_vec()),
+        (BOTH, (0, false), Some(51.0), SIX, vec![vec![0.0, 18.0], vec![0.0, 18.0], vec![0.0, 18.0]]),
+        (START, (0, false), Some(53.0), SIX, trimmed.to_vec()),
+        (END, (0, false), Some(53.0), SIX, vec![vec![1.0, 19.0, 37.0], vec![1.0, 19.0, 37.0]]),
+        (BOTH, (0, false), None, SIX, vec![vec![0.0, 18.0], vec![0.0, 18.0], vec![0.0, 18.0]]),
+        (BOTH, (0, false), None, &[Line, Line, Line, Line, Line, Line, Line], vec![vec![0.0, 18.0, 36.0], vec![0.0, 18.0, 36.0], vec![0.0]]),
+        (BOTH, (0, false), Some(52.0), &[Block(SIX)], trimmed.to_vec()),
+        (BOTH, (0, false), Some(52.0), &[Block(&[Line]), Block(&[Line]), Block(&[Line]), Block(&[Line]), Block(&[Line]), Block(&[Line])], trimmed.to_vec()),
+        (BOTH, (0, false), Some(52.0), &[Block(&[Line, Line]), Line, Line, Block(&[Line]), Line], trimmed.to_vec()),
+        (0, (BOTH, false), Some(52.5), &[Block(SIX)], vec![vec![0.0, 18.0], vec![1.0, 19.0], vec![1.0, 19.0]]),
+        (0, (BOTH, true), Some(52.0), &[Block(SIX)], trimmed.to_vec()),
+        (BOTH, (START, false), Some(52.0), &[Block(SIX)], vec![vec![0.0, 18.0, 36.0], vec![1.0, 19.0], vec![1.0]]),
+        (BOTH, (END, false), Some(53.0), &[Block(SIX)], vec![vec![0.0, 18.0, 36.0], vec![0.0, 18.0, 36.0]]),
+    ] {
+        let (document, ids) = held(content, |index, block| match index {
+            0 => {
+                block.layout.text_box = trims;
+                block.layout.height = height.map_or(Length::Auto, Length::Points);
+                block.layout.column_gap = Length::Points(10.0);
+                (block.layout.orphans, block.layout.widows) = (1, 1);
+                block.multicol = Some(Multicol { count: 3, flags: if height.is_some() { FILL_AUTO } else { 0 }, ..Multicol::default() });
+            }
+            _ => {
+                block.layout.text_box = own;
+                (block.layout.orphans, block.layout.widows) = (1, 1);
+                block.multicol = clones.then(|| Multicol { flags: DECORATION_CLONE, ..Multicol::default() });
+            }
+        });
+        let rects = rects_of(&document, &ids);
+        // (Where they are drawn: a text's box is not in the columns its block is broken in.)
+        let texts = ids.iter().zip(&rects).filter(|(_, rect)| rect.2 > 0.0 && rect.3 == 16.0);
+        let first = texts.clone().next().unwrap();
+        let over = drawn_lines(&document, *first.0)[0].1 - first.1.1;
+        let mut texts: Vec<_> = texts.flat_map(|(&id, _)| drawn_lines(&document, id)).map(|(x, y)| (x, y - over)).collect();
+        let expected: Vec<_> = columns.iter().enumerate().flat_map(|(column, tops)| tops.iter().map(move |&top| (70.0 * column as f64, top))).collect();
+        texts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(texts, expected, "{trims} {own} {clones} {height:?}");
+        // The blocks are as high as what is left of their lines.
+        let blocks: Vec<_> = rects[1..].iter().filter(|rect| rect.3 != 16.0).copied().collect();
+        if content.len() == 6 && blocks.len() == 6 {
+            assert_eq!(blocks[..4], [(0.0, 0.0, 60.0, 17.0), (0.0, 17.0, 60.0, 18.0), (0.0, 35.0, 60.0, 17.0), (70.0, 0.0, 60.0, 17.0)]);
+        }
+        if height.is_none() {
+            // (A third of the lines trimmed as they are in one column, to the next 64th; or three of them.)
+            assert_eq!(rects[0].3, if content.len() == 6 { 35.34375 } else { 52.0 });
+        }
+    }
 }
 
 /// The last line of a clamp has an ellipsis when more follows it in the clamp, in whichever block it is: an empty block too,
@@ -13084,6 +13278,38 @@ fn a_clamp_that_ends_with_a_block_has_its_ellipsis_when_more_follows() {
         }
         let dotted: Vec<i64> = lines.iter().filter(|(_, text)| *text != "a").map(|(&y, _)| y).collect();
         assert_eq!(dotted, if ellipsis { vec![18] } else { vec![] }, "{lines:?}");
+    }
+}
+
+/// The line that ends a clamp is trimmed at its box's end (`text-box-trim`) when more follows it, an empty box too, in
+/// whichever block it is (Chromium 152, WPT css-inline `text-box-trim-line-clamp-001` and `-002`). Lines of 18, their text
+/// from 1 to 17.
+#[test]
+fn a_clamp_s_last_line_is_trimmed() {
+    use crate::flex::text_box::{BOTH, END};
+    use Clamped::*;
+    let lay_out = |trims: u8, content: &[Clamped]| {
+        let (document, ids) = clamp_of_two(trims, content);
+        rects_of(&document, &ids)[0].3
+    };
+    for (content, trimmed) in [
+        (&[Line, Line][..], false),
+        (&[Line, Line, Line], true),
+        (&[Line], false),
+        (&[Line, Block(&[Line])], false),
+        (&[Line, Block(&[Line]), Line], true),
+        (&[Line, Block(&[Line, Line])], true),
+        (&[Line, Block(&[Line]), Block(&[])], true),
+        (&[Line, Block(&[Line, Block(&[Line])])], true),
+        (&[Block(&[Line, Line]), Block(&[])], true),
+        (&[Line, Inline(&[Line, Line])], true),
+    ] {
+        let lines = if content.len() == 1 { 18.0 } else { 36.0 };
+        assert_eq!(lay_out(0, content), lines);
+        // (A last line the clamp does not end is trimmed as any other.)
+        let end = if trimmed || content.len() == 1 { 1.0 } else { 0.0 };
+        assert_eq!(lay_out(END, content), lines - end);
+        assert_eq!(lay_out(BOTH, content), lines - end - 1.0);
     }
 }
 
@@ -25796,6 +26022,43 @@ fn a_word_too_wide_stays_beside_a_marker() {
     }
 }
 
+/// On a first line of its own style a block's line box is that style's, its baseline with it, unless the block's own is
+/// higher (Chromium 152: `font: 100px/1 Ahem` whose first line is in a font of another ascent is no higher than 100).
+#[test]
+fn a_first_line_s_own_line_box_takes_the_block_s_place() {
+    use crate::retained::Strut;
+    use crate::text::LineHeight;
+    // The fonts' lines: three quarters of an em over the baseline and one under it, or the other way around.
+    let lay_out = |own: (f64, f64), first: (f64, f64)| {
+        let (mut document, high) = document();
+        let metrics = FontMetrics { ascent: 4.0, descent: -12.0, ..font().metrics() };
+        let low = document.add_font(Arc::new(Font::new(metrics, &[(97, 8.0)]).unwrap())).unwrap();
+        let mut text = String::new();
+        let style = |(size, line): (f64, f64)| TextStyle { font_size: size, line_height: LineHeight::Number(line), ..SET };
+        let mut block = sized(110.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font: high, style: style(own) });
+        let mut line = Style::default();
+        line.layout.display = Display::None;
+        line.layout.contain = flex::contain::FIRST_LINE;
+        line.strut = Some(Strut { font: low, style: style(first) });
+        let atomic = || {
+            let mut atomic = inline_level(sized(5.0, 0.0));
+            atomic.layout.display = Display::FlowRoot;
+            atomic
+        };
+        let ids = apply(&mut document, &[insert(None, block), insert(Some(0), line), insert(Some(0), atomic())], &mut text);
+        let rects = rects_of(&document, &ids);
+        (rects[0].3, rects[2].1)
+    };
+    // As high as the block's: the first line's.
+    assert_eq!(lay_out((16.0, 1.0), (16.0, 1.0)), (16.0, 4.0));
+    assert_eq!(lay_out((16.0, 1.0), (16.0, 2.5)), (40.0, 16.0));
+    // The block's own, higher.
+    assert_eq!(lay_out((16.0, 2.5), (16.0, 1.0)), (40.0, 24.0));
+}
+
 /// A paragraph whose first line has a style (`contain::FIRST_LINE`): its text there from the leaf after it, in its font
 /// and colour; the text's own box around both lines; an inline box's edges and content area as they are on each line; the
 /// line's own background behind them, as wide as what it holds.
@@ -26096,6 +26359,59 @@ fn a_right_to_left_highlight_covers_each_of_its_lines() {
             .collect();
         assert_eq!(fills, expected, "rtl {rtl}");
         assert_eq!(texts_out_of_place(&document, &ids), Vec::<String>::new(), "rtl {rtl}");
+    }
+}
+
+/// `box-decoration-break: clone` on an inline box: its margin, border and padding are on each of its lines, and each part has
+/// its own background and both its ends. "ab cd ef" with 5 on the left and 3 on the right in 48: "ab cd" is 36, 44 with both.
+/// Those of its start take room on each line, those of its end go past it where a line breaks (Chromium 152, probed: its
+/// `LineBreaker` breaks where the text does not fit).
+#[test]
+fn a_box_with_cloned_edges_has_them_on_each_of_its_lines() {
+    use crate::flex::{Multicol, WritingMode, multicol_flags};
+    let lines = |margin: f64, clone: bool, rtl: bool| {
+        let size = (Length::Points(48.0), Length::Auto);
+        let (document, ids) = page_of_lines(size, WritingMode::HorizontalTb, rtl, |operations, font, text| {
+            let mut span = inline_level(Style::default());
+            span.strut = Some(crate::retained::Strut { font, style: SET });
+            span.rgba = 0xffff_00ff;
+            (span.layout.padding.left, span.layout.padding.right) = (Length::Points(5.0), Length::Points(3.0));
+            (span.layout.margin.left, span.layout.margin.right) = (Length::Points(margin), Length::Points(margin));
+            span.multicol = clone.then_some(Multicol { flags: multicol_flags::DECORATION_CLONE, ..Multicol::default() });
+            operations.push(insert(Some(1), span));
+            operations.push(insert(Some(2), inline_level(text_leaf(Style::default(), font, text, "ab cd ef"))));
+        });
+        assert_eq!(texts_out_of_place(&document, &ids), Vec::<String>::new(), "{margin} {clone} {rtl}");
+        let fills = document.display_list().commands.into_iter().filter_map(|command| match command {
+            PaintCommand::Fill { node, rect, .. } if node == ids[2] => Some((rect.x, rect.width)),
+            _ => None,
+        });
+        fills.collect::<Vec<_>>()
+    };
+    assert_eq!(lines(0.0, false, false), [(0.0, 41.0), (0.0, 19.0)]);
+    assert_eq!(lines(0.0, true, false), [(0.0, 44.0), (0.0, 24.0)]);
+    assert_eq!(lines(0.0, true, true), [(4.0, 44.0), (24.0, 24.0)]);
+    assert_eq!(lines(2.0, true, false), [(2.0, 44.0), (2.0, 24.0)]);
+    assert_eq!(lines(6.5, true, false), [(6.5, 44.0), (6.5, 24.0)]);
+    assert_eq!(lines(7.5, true, false), [(7.5, 24.0), (7.5, 24.0), (7.5, 24.0)]);
+}
+
+/// The same box alone in a block as wide as its widest word: its edges are around each of its words.
+#[test]
+fn cloned_edges_count_in_a_min_content_width() {
+    use crate::flex::{Multicol, WritingMode, multicol_flags};
+    for (clone, width) in [(false, 21.0), (true, 24.0)] {
+        let size = (Length::MinContent, Length::Auto);
+        let (document, ids) = page_of_lines(size, WritingMode::HorizontalTb, false, |operations, font, text| {
+            let mut span = inline_level(Style::default());
+            span.strut = Some(crate::retained::Strut { font, style: SET });
+            (span.layout.padding.left, span.layout.padding.right) = (Length::Points(5.0), Length::Points(3.0));
+            span.multicol = clone.then_some(Multicol { flags: multicol_flags::DECORATION_CLONE, ..Multicol::default() });
+            operations.push(insert(Some(1), span));
+            operations.push(insert(Some(2), inline_level(text_leaf(Style::default(), font, text, "ab cd ef"))));
+        });
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), (width, 54.0), "clone {clone}");
     }
 }
 

@@ -41,7 +41,8 @@ pub(super) struct Exclusion {
     pub bottom: f64,
     /// A right float (else a left one).
     pub right_side: bool,
-    /// An `initial-letter`, which the next one goes below.
+    /// An `initial-letter`: the next one, the floats of its side and the boxes that avoid floats go below it, and nothing
+    /// clears it (Chromium 152).
     pub letter: bool,
     /// The top of the line a float of a run went on beside content before it there, NaN for other floats.
     /// Chromium places such a float while it breaks that line, whose place is already chosen: the line stays there
@@ -343,7 +344,7 @@ impl crate::inline::Shape for FloatShape<'_> {
         for exclusion in self
             .exclusions
             .iter()
-            .filter(|exclusion| exclusion.top < self.top + top || from && exclusion.top <= self.top + top)
+            .filter(|exclusion| !exclusion.letter && (exclusion.top < self.top + top || from && exclusion.top <= self.top + top))
         {
             if exclusion.right_side {
                 rights = rights.max(exclusion.bottom);
@@ -423,7 +424,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         self.exclusions()
             .iter()
-            .filter(|exclusion| if exclusion.right_side { right } else { left })
+            .filter(|exclusion| !exclusion.letter && if exclusion.right_side { right } else { left })
+            .map(|exclusion| exclusion.bottom)
+            .reduce(f64::max)
+    }
+
+    /// The bottom of the current context's initial letters, `None` without any; for a float (its side and top), of those of
+    /// its side that start above it. (Chromium puts one that comes on the letter's own line before the letter; here it is
+    /// after it, the line's text where it has it.)
+    pub(super) fn letters_bottom(&self, float: Option<(bool, f64)>) -> Option<f64> {
+        self.exclusions()
+            .iter()
+            .filter(|exclusion| exclusion.letter && float.is_none_or(|(right_side, top)| right_side == exclusion.right_side && exclusion.top < top - EPSILON))
             .map(|exclusion| exclusion.bottom)
             .reduce(f64::max)
     }
@@ -450,14 +462,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         top: f64,
         (left, right): (f64, f64),
         clear: Clear,
+        letter: bool,
     ) -> Result<(f64, f64), PassError> {
-        // Not above an earlier float's top (rule 5), nor above the floats it clears.
-        let mut top = self
-            .exclusions()
-            .iter()
-            .map(|exclusion| exclusion.top)
-            .fold(top, f64::max);
-        if let Some(line) = self.clearance_line(clear) {
+        // Not above an earlier float's top (rule 5), nor above the floats it clears, nor beside a letter of its side. A
+        // letter is no float: it is on its line, below the letters before it (CSS Inline 3 §7.8).
+        let mut top = if letter {
+            top
+        } else {
+            self.exclusions().iter().map(|exclusion| exclusion.top).fold(top, f64::max)
+        };
+        for line in [self.clearance_line(clear), self.letters_bottom((!letter).then_some((right_side, top)))].into_iter().flatten() {
             top = top.max(line);
         }
         let x = loop {
@@ -475,7 +489,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 top,
                 bottom: top + height,
                 right_side,
-                letter: false,
+                letter,
                 pinned: f64::NAN,
                 shape: NO_SHAPE,
             },
@@ -534,8 +548,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Lay out an `initial-letter`, a float before `container`'s first line, as [`Self::lay_out_float`]: below the letters
-    /// of the blocks before it, indented as its line (CSS Inline 3 §7.4). Its record, and how much lower than `top` the
-    /// line starts (Chromium 152, WPT css-inline `initial-letter-short-para-initial-letter-clears`).
+    /// of the blocks before it and where the floats leave it room, indented as its line, the lines beside it as much more
+    /// (CSS Inline 3 §7.4; Chromium 152, WPT css-inline `initial-letter-indentation`). Its record, and how much lower than
+    /// `top` the line starts (`initial-letter-short-para-initial-letter-clears`).
     pub(super) fn lay_out_letter(
         &mut self,
         (container, child): (u32, u32),
@@ -543,21 +558,26 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (inner_width, inner_height): (f64, Option<f64>),
         content_left: f64,
         top: f64,
-    ) -> Result<(u32, f64), PassError> {
+    ) -> Result<(u32, [f64; 2]), PassError> {
         let style = self.style(child);
         let strut = self.measurer.as_deref().and_then(|measurer| measurer.strut(NodeId(self.source_of(container))));
         let line = strut.and_then(|strut| strut.metrics).map_or(0.0, |metrics| metrics.height);
         let raised = style.initial_letter.map_or(0.0, |letter| (f64::from(letter.size_64ths) / 64.0).ceil() - f64::from(letter.sink));
         let from = self.floats.y + top;
-        let below = self.exclusions().iter().filter(|exclusion| exclusion.letter).map(|exclusion| exclusion.bottom).fold(from, f64::max) - from;
         let indent = strut.map_or(0.0, |strut| strut.indent.resolve(inner_width));
         let left = if style.float == Float::Right { content_left } else { content_left + indent };
-        let placed = self.lay_out_float(child, depth, ((inner_width - indent).max(0.0), inner_height), left, top + below)?;
+        let placed = self.lay_out_float(child, depth, ((inner_width - indent).max(0.0), inner_height), left, top)?;
+        let mut below = 0.0;
         if let Some(exclusion) = self.ws.exclusions.last_mut() {
-            exclusion.letter = true;
+            below = exclusion.top - from;
+            if exclusion.right_side {
+                exclusion.left = (exclusion.left - indent).min(exclusion.right);
+            } else {
+                exclusion.right = (exclusion.right + indent).max(exclusion.left);
+            }
         }
         // (No longer than Blink's lengths, which saturate: a page with a vast letter is laid out all the same.)
-        Ok((placed, below + (raised.max(0.0) * line).min(crate::flex::style::LAYOUT_UNIT_MAX)))
+        Ok((placed, [below, (raised.max(0.0) * line).min(crate::flex::style::LAYOUT_UNIT_MAX)]))
     }
 
     /// A float of a run at `run_top` (in the container), after content that ends at `anchor` (its line's top and
@@ -617,6 +637,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             space.y + top,
             (left, right),
             union(style.clear, cleared),
+            style.initial_letter.is_some(),
         )?;
         if let Some(line) = beside
             && (y - line).abs() <= EPSILON

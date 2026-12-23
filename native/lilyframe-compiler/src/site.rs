@@ -1976,8 +1976,9 @@ pub fn content_area(face: &str, size: f64) -> Option<(f64, f64)> {
     Some((ascent, descent))
 }
 
-/// How far the outlines of a text in a face at a size are from its start, on the left and on the right (None: not known).
-pub fn ink(face: &str, text: &str, size: f64) -> Option<(f64, f64)> {
+/// The box of the outlines of a text in a face at a size, from its start on its baseline: left, bottom, right, top (None:
+/// not known).
+pub fn ink(face: &str, text: &str, size: f64) -> Option<[f64; 4]> {
     face_font(face)?.ink(&face_file(face)?, text, size)
 }
 

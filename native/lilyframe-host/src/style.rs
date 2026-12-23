@@ -462,6 +462,10 @@ impl Style {
     pub fn text_direction_rtl(&self) -> bool {
         self.u32_at(636) == 1
     }
+    /// Where an inline box is on its line (`LF_UI_VERTICAL_ALIGN_*`, 0 on the baseline).
+    pub fn vertical_align(&self) -> u32 {
+        self.u32_at(588)
+    }
     /// Its writing mode (`LF_UI_WRITING_MODE_*`, 0 where its lines are horizontal).
     pub fn writing_mode(&self) -> u32 {
         self.u32_at(core::mem::offset_of!(lilyframe_compiler::ui::UiStyle, writing_mode))

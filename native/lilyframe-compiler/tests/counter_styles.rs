@@ -41,7 +41,7 @@ fn markers(page: &CompiledPage) -> Vec<String> {
 
 #[test]
 fn a_lists_markers_are_its_counter_styles_representations() {
-    let cases: [(&str, i32, usize, &str); 25] = [
+    let cases: [(&str, i32, usize, &str); 31] = [
         ("etoiles", 1, 4, "*  |+  |#  |*  "),
         // Out of its symbols: the fallback's representation, inside this style's suffix (Edge 158: "4 d").
         ("etapes", 1, 4, "A |B |C |4 "),
@@ -59,9 +59,16 @@ fn a_lists_markers_are_its_counter_styles_representations() {
         ("persian", 10, 1, "۱۰. "),
         ("devanagari", 12, 1, "१२. "),
         ("thai", 7, 1, "๗. "),
-        // 15 and 16 are tet-vav and tet-zayin; past its range, decimal.
+        // Chromium 152 has these of the older drafts too.
+        ("urdu", 12, 1, "۱۲. "),
+        ("hangul", 14, 2, "하. |가가. "),
+        ("hangul-consonant", 210, 2, "ㅎㅎ. |ㄱㄱㄱ. "),
+        ("ethiopic-halehame", 26, 2, "ፐ፦|ሀሀ፦"),
+        ("ethiopic-halehame-am", 33, 2, "ፐ፦|ሀሀ፦"),
+        ("ethiopic-halehame-ti-er", 31, 2, "ፐ፦|ሀሀ፦"),
+        ("ethiopic-halehame-ti-et", 34, 2, "ፐ፦|ሀሀ፦"),
+        // 15 and 16 are tet-vav and tet-zayin.
         ("hebrew", 14, 3, "יד. |טו. |טז. "),
-        ("hebrew", 11000, 1, "11000. "),
         ("georgian", 1, 2, "ა. |ბ. "),
         ("armenian", 12, 1, "ԺԲ. "),
         ("upper-armenian", 1, 1, "Ա. "),
@@ -78,6 +85,95 @@ fn a_lists_markers_are_its_counter_styles_representations() {
         assert_eq!(markers(&page).join("|"), expected, "{style}");
         assert!(!page.elements.iter().any(|e| e.unsupported.iter().any(|r| r.starts_with("list-style-type"))), "{style}");
     }
+}
+
+/// Past the values the specification asks for, as Chromium 152 writes them (each text beside its counter, in a font where
+/// no two characters are as wide).
+#[test]
+fn a_predefined_style_goes_on_past_its_range() {
+    let cases: &[(&str, &[(i32, &str)])] = &[
+        ("simp-chinese-informal", &[(10_010, "一万零十"), (110_000, "十一万"), (100_001_000, "一亿零一千"), (123_456_789, "一亿二千三百四十五万六千七百八十九"), (-10_000, "负一万")]),
+        ("trad-chinese-formal", &[(9_999, "玖仟玖佰玖拾玖"), (10_010, "壹萬零壹拾"), (100_020_010, "壹億零貳萬零壹拾"), (1_000_000_000, "壹拾億")]),
+        ("korean-hangul-formal", &[(12_345, "일만 이천삼백사십오"), (100_001_000, "일억 일천"), (-10_000, "마이너스 일만")]),
+        ("korean-hanja-informal", &[(10_000, "萬"), (10_010, "萬 十"), (110_000, "十一萬"), (100_010_000, "一億 萬")]),
+        ("japanese-informal", &[(9_999, "九千九百九十九"), (10_010, "一〇〇一〇"), (-10_000, "-10000")]),
+        ("hebrew", &[(115, "קטו"), (999, "תתקצט"), (1_015, "א׳טו"), (11_000, "יא׳"), (999_999, "תתקצט׳תתקצט"), (1_000_000, "1000000"), (0, "0")]),
+        ("armenian", &[(9_999, "ՔՋՂԹ"), (12_345, "Ա\u{302}ՍՅԽԵ"), (100_000_000, "100000000"), (0, "0")]),
+        ("lower-armenian", &[(10_001, "ա\u{302}ա")]),
+    ];
+    for (style, values) in cases {
+        let spans: String = values.iter().map(|(n, _)| format!("<p style=\"counter-reset: n {n}\"></p>")).collect();
+        let page = page(&format!("<style>p::before {{ content: counter(n, {style}) }}</style>{spans}"), options());
+        let written: Vec<String> = page
+            .tree
+            .descendants_and_self(page.root.unwrap())
+            .into_iter()
+            .filter(|&n| page.tree[n].name.as_deref() == Some("::before"))
+            .map(|n| text_under(&page, n))
+            .collect();
+        assert_eq!(written, values.iter().map(|(_, text)| text.to_string()).collect::<Vec<_>>(), "{style}");
+    }
+}
+
+/// A value the range of an extending style lets in is written by the extended style's algorithm, with the negative sign
+/// where its system has one; one too large for a counter is the nearest there is.
+#[test]
+fn a_range_of_its_own_reaches_the_extended_style() {
+    let page = page(
+        "<style>@counter-style geez { system: extends ethiopic-numeric; range: -5 5; } @counter-style roman { system: extends lower-roman; range: -5 5; }\n\
+         @counter-style moins { system: extends lettres; range: infinite infinite; negative: \"(\" \")\"; } @counter-style lent { system: extends lettres; range: auto; }\n\
+         p { counter-reset: n -2 } #big { counter-reset: n -99999999999999999999 m 4294967296 } #big::before { content: counter(n) ' ' counter(m) }\n\
+         #a::before { content: counter(n, geez) } #b::before { content: counter(n, roman) } #c::before { content: counter(n, moins) } #d::before { content: counter(n, lent) }</style>\n\
+         <p id=a></p><p id=b></p><p id=c></p><p id=d></p><p id=big></p>",
+        options(),
+    );
+    let before = |id: &str| -> String {
+        let n = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"));
+        page.tree[n].children.iter().filter(|&&c| page.tree[c].name.as_deref() == Some("::before")).map(|&c| text_under(&page, c)).collect()
+    };
+    assert_eq!(["a", "b", "c", "d"].map(before), ["-፪", "-ii", "(b)", "-2"].map(String::from));
+    assert_eq!(before("big"), "-2147483648 2147483647");
+}
+
+/// The symbols of `disclosure-open` and `disclosure-closed`, and of a page's style that extends one, are drawn: 0.66em wide in
+/// a counter() as before a list item, with no prefix or suffix there, towards the line's end or the next lines (Chromium
+/// 152, WPT css-counter-styles `disclosure-closed-extends-direction-001`). A page does not redefine them.
+#[test]
+fn a_disclosures_symbol_is_drawn() {
+    let page = page(
+        "<style>@counter-style shut { system: extends disclosure-closed; prefix: '(('; suffix: '))' } @counter-style twice { system: extends shut }\n\
+         @counter-style disclosure-open { system: cyclic; symbols: 'W' } @counter-style square { system: cyclic; symbols: 'S' }\n\
+         p { font-size: 100px } #a::before { content: 'a' counter(n, twice) 'b' } #b::before { content: counter(n, disclosure-open) }\n\
+         #c::before { content: counter(n, square) } #d { writing-mode: vertical-rl } #d::before { content: counter(n, shut) }\n\
+         #e { writing-mode: vertical-rl } #e::before { content: counter(n, disclosure-open) } ul { list-style: inside twice; font-size: 100px }</style>\n\
+         <p id=a></p><p id=b></p><p id=c></p><p id=d></p><p id=e></p><ul><li id=f>x</li></ul>",
+        options(),
+    );
+    // The boxes of what an element's first child holds: their text, or a picture's sides and first point.
+    let parts = |id: &str| -> Vec<String> {
+        let n = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"));
+        let first = page.tree[n].children[0];
+        page.tree
+            .descendants_and_self(first)
+            .into_iter()
+            .filter_map(|n| {
+                let node = &page.tree[n];
+                let picture = node.background.as_ref().map(|image| {
+                    let drawn = image.address.replace("%20", " ");
+                    let path = drawn.split_once("path d").map_or("", |(_, path)| path).trim_start_matches(|c| c != 'M');
+                    format!("{} {}", node.style.width.value, path.split('Z').next().unwrap_or_default())
+                });
+                node.text.clone().or(picture)
+            })
+            .collect()
+    };
+    let side = |path: &str| format!("66 {path}");
+    assert_eq!(parts("a"), ["a".to_string(), side("M0 0 86 50 0 100"), "b".into()]);
+    assert_eq!(parts("b"), [side("M0 7 50 93 100 7")]);
+    assert_eq!(parts("c"), ["■".to_string()]);
+    assert_eq!(parts("d"), [side("M0 7 50 93 100 7")]);
+    assert_eq!(parts("e"), [side("M100 0 14 50 100 100")]);
+    assert_eq!(parts("f"), [side("M0 0 86 50 0 100")]);
 }
 
 #[test]

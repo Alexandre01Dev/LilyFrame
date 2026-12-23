@@ -214,7 +214,8 @@ pub(super) struct InlineExtent {
     /// An absolute box's: its end edge is where it is placed, not its start edge (`LinePlace`; `high` is the height of
     /// the line it is on).
     end_placed: bool,
-    /// A line break's: of no height, on its baseline (`inline::Sink::line_break`).
+    /// A line break's: of no height, on its baseline (`inline::Sink::line_break`). An inline box's: on a line of nothing, over
+    /// a block (`RunSink::over_block`).
     flat: bool,
     /// A ruby column's: where its line has the edge of its annotation that faces its base, from its margin box's over side
     /// (`inline::RubyLine`; NaN otherwise).
@@ -349,6 +350,8 @@ struct RunSource<'a, S: LayoutSource> {
     first: Option<(Option<LineMetrics>, Em)>,
     /// It holds annotations (`Pass::annotated_run`).
     annotated: bool,
+    /// An inline box of it has its edges on each of its lines (`Pass::cloned_run`).
+    clones: bool,
     /// The container's lines take nothing of its font where they hold none of its text.
     hollow: bool,
     /// The container sets its text right to left whatever its characters.
@@ -432,6 +435,14 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
 
     fn annotated(&self) -> bool {
         self.annotated
+    }
+
+    fn clones(&self) -> bool {
+        self.clones
+    }
+
+    fn cloned(&self, node: u32) -> bool {
+        self.source.multicol(node).is_some_and(crate::flex::Multicol::clones)
     }
 
     fn columned(&self) -> bool {
@@ -589,6 +600,29 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
 
     fn clear(&self, node: u32) -> crate::flex::Clear {
         self.source.style(node).clear
+    }
+}
+
+/// What the line that ends a line clamp depends on beside its lines: whether the clamp's box has its last line trimmed,
+/// whether something is in the clamp's flow after the box being laid out, and whether that box is in an inline box.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ClampEnd {
+    pub(super) trims: bool,
+    pub(super) followed: bool,
+    pub(super) in_line: bool,
+}
+
+impl ClampEnd {
+    /// Its bits in the key of a layout in the clamp.
+    pub(super) fn bits(self) -> u8 {
+        let of = |on: bool, bit: u8| if on { bit } else { 0 };
+        of(self.trims, text_box::CLAMPED) | of(self.followed, text_box::FOLLOWED) | of(self.trims && self.in_line, text_box::IN_LINE)
+    }
+
+    /// Whether the clamp's last line is trimmed: when more follows it, or in an inline box (Chromium 152, WPT css-inline
+    /// `text-box-trim-line-clamp-001` and `-002`).
+    pub(super) fn trimmed(self, more: bool) -> bool {
+        self.trims && (more || self.followed || self.in_line)
     }
 }
 
@@ -781,6 +815,27 @@ impl RunSink<'_> {
         }
     }
 
+    /// The inline boxes before the block `node` on its line hold nothing: Chromium 152 has them on a line of their own over
+    /// it, of no height (WPT css-inline `empty-span-scroll`: empty boxes between two blocks of 3000 are where the second one
+    /// starts, not at its last baseline).
+    #[inline(never)]
+    fn over_block(&mut self, node: u32, top: f64) {
+        let Some(&at) = self.slot.get(node as usize) else { return };
+        let before = (at as usize).min(self.entries.len()).min(self.extents.len());
+        for index in (0..before).rev() {
+            let extent = &mut self.extents[index];
+            if self.entries[index].kind == InlineKind::Box && self.entries[index].end > at {
+                continue;
+            }
+            if extent.placed && extent.line < self.line {
+                break;
+            }
+            if self.entries[index].kind == InlineKind::Box && extent.placed && extent.first_line == self.line {
+                (extent.first, extent.low, extent.high, extent.flat) = (top, top, top, true);
+            }
+        }
+    }
+
     /// Whether `entry` is inside a split inline box.
     fn in_a_split_box(&self, entry: InlineEntry) -> bool {
         let mut parent = entry.parent;
@@ -926,6 +981,7 @@ impl inline::Sink for RunSink<'_> {
     }
 
     fn block(&mut self, node: u32, x: f64, top: f64) {
+        self.over_block(node, top);
         self.atomic(node, x, top);
         // (In their order: from the one after the last.)
         if let Some(blocks) = self.blocks.get_mut(self.next_block..)
@@ -1037,6 +1093,16 @@ impl inline::Sink for RunSink<'_> {
             && let Some(extent) = self.extent(node)
         {
             extent.left = extent.left.min(x);
+        }
+    }
+
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        let Some(entry) = self.boxed(node) else {
+            return;
+        };
+        self.edge(node, if end { x + entry.inset.right } else { x + entry.margins.left }, baseline);
+        if width != 0.0 {
+            self.solid(self.slot.get(node as usize).copied().unwrap_or(NONE));
         }
     }
 }
@@ -1451,7 +1517,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 parent = self.ws.inline_entries[parent as usize].parent;
             }
         }
-        let mut annotated = false;
+        let (mut annotated, mut clones) = (false, false);
         // The next of the blocks that share the clamp's lines.
         let mut shared = self.clamp_run;
         for index in start..len {
@@ -1463,6 +1529,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let style = self.style(entry.node);
                 let padding = style.padding.resolve(inner_width);
                 let border = style.border;
+                clones |= self.source.multicol(self.source_of(entry.node)).is_some_and(crate::flex::Multicol::clones);
                 let strut = self
                     .measurer
                     .as_deref()
@@ -1553,10 +1620,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let outer_span = self.span_width.take();
                     let clamp = self.clamp;
                     let shares = block && clamp.is_some_and(|left| left > 0);
-                    let clamp_followed = self.clamp_followed;
+                    let clamp_end = self.clamp_end;
                     if shares {
                         let (given, followed) = self.clamp_given(shared, entry.node)?;
-                        (self.clamp, self.clamp_followed) = (Some(given), followed);
+                        self.clamp = Some(given);
+                        self.clamp_end = ClampEnd { followed, in_line: true, ..clamp_end };
                     }
                     // The run's first or last line is this block's (`text-box-trim`).
                     let [on_first, on_last] = self.line_trims.map(|trimmed| block && trimmed == entry.node);
@@ -1579,7 +1647,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         false,
                     )?;
                     self.span_width = outer_span;
-                    self.clamp_followed = clamp_followed;
+                    self.clamp_end = clamp_end;
                     if shares {
                         let left = std::mem::replace(&mut self.clamp, clamp).unwrap_or(0);
                         if let Some(of) = self.ws.clamped_blocks.get_mut(shared) {
@@ -1642,20 +1710,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             end: after,
             fit: 1.0,
         };
-        self.annotated_run = annotated || self.annotated;
+        (self.annotated_run, self.cloned_run) = (annotated || self.annotated, clones);
         Ok((start, run))
     }
 
     /// Lay the run out in lines `width` wide, its extents in `ws.inline_extents`.
     /// `floats`: the run's top and content box's left in the current block formatting context, to break its lines
-    /// around the context's floats. `followed`: something follows the run under a line clamp.
+    /// around the context's floats.
     fn break_run(
         &mut self,
         container: u32,
         run: Run,
         width: f64,
         floats: Option<(f64, f64)>,
-        followed: bool,
     ) -> inline::Lines {
         let base = self.floats.base;
         let owner = self.source_of(container);
@@ -1682,8 +1749,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if strut.is_some() { self.starts_content(container, run.first) } else { (false, false, None) };
         let lettered = starts && lettered;
         let indent = match strut {
-            // (An initial letter before it was indented in its place, but in a max-content size.)
-            Some(strut) if starts && (!lettered || width == INFINITY) => strut.indent.resolve(width),
+            // (An initial letter before it was indented in its place, with room for the line's own indent; not in a max-content
+            // size, which counts both.)
+            Some(strut) if lettered && width == INFINITY => 2.0 * strut.indent.resolve(width),
+            Some(strut) if starts && !lettered => strut.indent.resolve(width),
             _ => 0.0,
         };
         let rtl = self.style(container).text_direction == crate::flex::Direction::Rtl;
@@ -1696,6 +1765,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             slot: &ws.inline_slot,
             mode,
             annotated: self.annotated_run,
+            clones: self.cloned_run,
             hollow: strut.is_some_and(|strut| strut.hollow),
             overrides: rtl && strut.is_some_and(|strut| strut.bidi.overrides()),
             rtl,
@@ -1767,8 +1837,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if sink.clamped != NONE {
             lines.last_baseline = (!sink.clamped_last.is_nan()).then_some(sink.clamped_last);
         }
-        // The line the clamp ends with an ellipsis: more follows it, in the run or after it.
-        let clamped = if sink.clamped != NONE && (followed || lines.count > sink.clamped as usize + 1) { sink.clamped + 1 } else { 0 };
+        // The line the clamp ends with an ellipsis: more follows it, in the run or after it (Chromium 152, probed: an empty
+        // block does, a float does not).
+        let more = lines.count > (sink.clamped as usize).saturating_add(1) || self.clamp_end.followed;
+        let clamped = if sink.clamped != NONE && more { sink.clamped + 1 } else { 0 };
         let left = sink.clamp;
         let last = sink.clamped;
         ws.run_clamp = (left, last);
@@ -1860,7 +1932,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             return Ok((block.given, block.followed));
         }
         self.ws.clamped_blocks.truncate(at);
-        let followed = self.clamp_followed;
+        let followed = self.clamp_end.followed;
         push(&mut self.ws.clamped_blocks, ClampedBlock { node, given: u32::MAX, taken: 0, left: u32::MAX, line: 0, followed })?;
         Ok((u32::MAX, followed))
     }
@@ -1933,6 +2005,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 mode,
                 // (Their widths need nothing of it.)
                 annotated: false,
+                clones: self.cloned_run,
                 hollow: false,
                 rtl: self.style(container).text_direction == crate::flex::Direction::Rtl,
                 overrides: self.style(container).text_direction == crate::flex::Direction::Rtl
@@ -1962,7 +2035,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             .widest_segment()
         } else {
-            self.break_run(container, run, INFINITY, None, false).widest
+            self.break_run(container, run, INFINITY, None).widest
         };
         self.end_run(start);
         self.ws.clamped_blocks.truncate(blocks);
@@ -2094,8 +2167,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // A run laid out in a block formatting context with floats is broken around them.
         let floats =
             (place && self.has_floats()).then_some((self.floats.x + left, self.floats.y + top));
-        let followed = self.clamp.is_some_and(|left| left > 0) && self.clamp_followed;
-        let mut lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats, followed);
+        let mut lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats);
         let mode = self.line_mode(container);
         if mode.flipped {
             self.flip_lines(start, &mut lines);
@@ -2123,6 +2195,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 TextAlign::Center => inner_width.unwrap_or(0.0) / 2.0,
             },
         };
+        // How much of its last line is trimmed: the empty line after a break that ends it is below what is left (Chromium 152,
+        // WPT css-inline `text-box-trim-end-empty-line-001`).
+        let trimmed = if self.ends_trimmed == container && lines.count > 0 { self.trimmed_end(container, &lines, top) } else { 0.0 };
         // Each node's box in the container's coordinates, from the last entry up (an inline box after what is
         // inside it): x, y, width, height and its first baseline from its top.
         let len = self.ws.inline_entries.len();
@@ -2164,7 +2239,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // an inline box, what it holds widens it but does not make it taller (an image in a link); without
                     // a font of its own, what it holds bounds it both ways.
                     let own: Option<Rect4> = extent.placed.then(|| {
-                        let (ascent, descent) = across(entry.area);
+                        let (ascent, descent) = if extent.flat { (0.0, 0.0) } else { across(entry.area) };
                         let under = if extent.solid_last == 0 { first_line_reach(&self.ws.inline_entries, index).1 } else { 0.0 };
                         let (first, low, high, from, to) = extent.solid_pieces(&self.ws.run_baselines, under);
                         let y = top + low - ascent - entry.inset.top;
@@ -2226,7 +2301,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         // none, and the empty line it would be on is below them (Edge 158, WPT css-overflow
                         // `line-clamp/line-clamp-037`: `Line 5 <br><span></span>` at 160 under five lines of 32).
                         (None, None) if lines.count > 0 => {
-                            Rect4::at(left + empty_line, top + lines.height)
+                            Rect4::at(left + empty_line, top + lines.height - trimmed)
                         }
                         (None, None) => Rect4::at(left + empty_line, top),
                     }
@@ -2239,7 +2314,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             && let last = self.ws.run_clamp.1
             && last != NONE
         {
-            if (followed || lines.count > last as usize + 1) && let Some(width) = inner_width {
+            if (self.clamp_end.followed || lines.count > last as usize + 1) && let Some(width) = inner_width {
                 // (Its line's own offset is room too, but where the text starts.)
                 let offset = match (align, self.ws.run_lines.get(last as usize)) {
                     (TextAlign::End | TextAlign::Center, Some(&[.., offset])) if offset.is_finite() => offset.max(0.0),
@@ -2264,8 +2339,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     InlineKind::Text | InlineKind::Atomic | InlineKind::Block
                         if extent.placed && extent.line != NONE =>
                     {
-                        let forced =
-                            entry.kind == InlineKind::Text && self.ends_in_forced_break(entry.node);
+                        // (A block in an inline box ends its line as a break does.)
+                        let forced = entry.kind == InlineKind::Block
+                            || entry.kind == InlineKind::Text && self.ends_in_forced_break(entry.node);
                         before = Some((extent.line, extent.line_end, forced));
                     }
                     InlineKind::Other
@@ -2289,7 +2365,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                                         line(at + 1).map_or(0.0, |[_, _, start]| start)
                                     };
                                     let next = line(at + 1);
-                                    let below = next.map_or(line_top + height, |[next, ..]| next);
+                                    let below = next.map_or(line_top + height - trimmed, |[next, ..]| next);
                                     // (After a break it is on the next line, which holds nothing else when there is none.)
                                     (start, below, if forced { next.map_or(0.0, |[_, height, _]| height) } else { height })
                                 } else {
@@ -2660,7 +2736,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if extent.open.is_nan() {
             return None;
         }
-        let (ascent, descent) = outer.area;
+        let (ascent, descent) = if extent.flat { (0.0, 0.0) } else { outer.area };
         let border = if along { self.style(outer.node).border } else { Edges::default() };
         if outer.split {
             // Its block on a line, if one is there.
