@@ -407,6 +407,14 @@ impl Compilation {
         } else {
             self.finish(&mut c, parent, is_root, &tag, &mut own, best_effort)
         };
+        match super::finish::holds(&c, Some(element) == self.root_element) {
+            (true, fixed) => {
+                self.holders.insert(element, fixed);
+            }
+            _ => {
+                self.holders.remove(&element);
+            }
+        }
         if c.ruby != 0 && style.display == UiDisplay::Inline {
             self.annotation_line(&mut c);
         }

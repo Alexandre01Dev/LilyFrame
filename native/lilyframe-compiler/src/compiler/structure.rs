@@ -1974,6 +1974,7 @@ impl CompiledPage {
             all.extend(&c.line_starts);
             all.extend(&c.rubies);
             all.extend(&c.beside_of);
+            all.extend(c.holders.keys());
             all.extend(c.coming.keys());
             all.extend(c.order_of.keys());
             all.extend(&c.viewport_elements);
@@ -2046,6 +2047,7 @@ impl Compilation {
             self.line_starts.remove(&e);
             self.rubies.remove(&e);
             self.beside_of.remove(&e);
+            self.holders.remove(&e);
             self.coming.remove(&e);
             self.order_of.remove(&e);
             self.viewport_elements.remove(&e);

@@ -33,6 +33,12 @@ fn an_edge_goes_along_the_containing_block_s_flow() {
     assert_eq!(along("", "direction: ltr; position: relative", ""), 0.2);
     assert_eq!(along("", "direction: ltr; position: relative", "position: fixed"), 0.8);
     assert_eq!(along("", "direction: ltr; transform: translateX(0)", "position: fixed"), 0.2);
+    // (A line's box holds none by its transformation, nor by layout containment.)
+    for by in ["transform: translateX(0)", "contain: layout"] {
+        assert_eq!(along("", &format!("direction: ltr; {by}"), ""), 0.2, "{by}");
+        assert_eq!(along("", &format!("direction: ltr; display: inline; {by}"), ""), 0.8, "{by}");
+    }
+    assert_eq!(along("", "direction: ltr; display: inline; filter: blur(0)", ""), 0.2);
     assert_eq!(along("direction: ltr", "position: relative; writing-mode: vertical-rl", ""), 0.8);
 }
 

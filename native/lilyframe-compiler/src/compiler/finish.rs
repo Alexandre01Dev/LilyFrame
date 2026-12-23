@@ -704,8 +704,7 @@ impl super::Compilation {
         let (mut at, mut body, mut top) = (self.dom[element].parent, None, None);
         while let Some(e) = at {
             if let Some(c) = self.computed.get(&e) {
-                let holds = holds(c, Some(e) == self.root_element);
-                if if fixed { holds.1 } else { holds.0 } {
+                if self.holders.get(&e).is_some_and(|&holds_fixed| holds_fixed || !fixed) {
                     return flow(c);
                 }
                 (body, top) = (top, Some(flow(c)));
@@ -892,11 +891,12 @@ pub(super) fn held_by(c: &Computed, s: &UiStyle, root: bool) -> UiContain {
 }
 
 /// Whether a box is the containing block of the absolute boxes in it, and of the fixed ones (`root`: the root element's).
+/// Of values with their style made (`finish`): some hold none on an inline box.
 pub(super) fn holds(c: &Computed, root: bool) -> (bool, bool) {
     if c.display == "contents" {
         return (false, false);
     }
-    let transformed = c.motion.as_ref().is_some_and(|m| m.transform.is_some() || m.translate.is_some() || m.rotate.is_some() || m.scale.is_some());
+    let transformed = transformable(&c.style) && c.motion.as_ref().is_some_and(|m| m.transform.is_some() || m.translate.is_some() || m.rotate.is_some() || m.scale.is_some());
     let held = held_by(c, &c.style, root);
     let fixed = transformed || held.has(UiContain::HoldsFixed);
     (fixed || held.has(UiContain::HoldsAbsolutes) || c.position != "static", fixed)

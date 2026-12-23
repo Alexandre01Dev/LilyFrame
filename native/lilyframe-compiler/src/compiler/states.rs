@@ -762,6 +762,7 @@ impl Compilation {
         self.has_asked.remove(&e);
         self.pseudo_of.remove(&e);
         self.beside_of.remove(&e);
+        self.holders.remove(&e);
         self.cascade.forget(e);
     }
 

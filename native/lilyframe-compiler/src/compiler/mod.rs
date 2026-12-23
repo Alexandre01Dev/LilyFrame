@@ -593,6 +593,8 @@ pub struct Compilation {
     /// Whether the boxes asked about have a line in them (`Compilation::has_line`), while elements are built: a box built
     /// keeps what it holds until they are.
     pub(crate) lines: std::cell::RefCell<Option<HashMap<NodeId, bool>>>,
+    /// The elements whose boxes hold the absolute boxes in them, and whether the fixed ones too (`finish::holds`).
+    pub(crate) holders: std::collections::HashMap<ElementId, bool>,
     /// The elements being built, where a rule styles the parts of a scroll container (`scroll_parts`); the boxes to put
     /// beside a node just built; the elements that have such boxes.
     pub(crate) scroll_scopes: Vec<scroll_parts::Scope>,
@@ -829,6 +831,7 @@ impl Compilation {
             annotations: Default::default(),
             columns: Default::default(),
             lines: Default::default(),
+            holders: Default::default(),
             scroll_scopes: Vec::new(),
             beside: HashMap::new(),
             beside_of: Default::default(),
