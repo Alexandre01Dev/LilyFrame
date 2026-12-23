@@ -843,6 +843,12 @@ mod tests {
     /// Many planes under many boxes of many maps: what is around them is found once a paint, and once a hit test.
     #[test]
     fn many_planes_under_many_boxes_are_drawn_in_time() {
+        // (Laid out by the main thread in a program: a test's thread has a quarter of its stack, and a build that is not
+        // optimised takes 20 KB a level of it.)
+        std::thread::Builder::new().stack_size(8 << 20).spawn(many_planes_under_many_boxes).unwrap().join().unwrap();
+    }
+
+    fn many_planes_under_many_boxes() {
         const LEVELS: usize = 100;
         const PLANES: usize = 9_000;
         let factor = " 1 0 0 0 0 1 0 0 0 0 1 0.001 0 0 0 1 0 0 0 0 0 0".repeat(250);
