@@ -476,6 +476,9 @@ pub(crate) struct ParallelSet {
     pub count: u32,
     /// How many sets after it are nested in its flows.
     pub inner: u32,
+    /// The room a flex container's set keeps before it past a break (`Pass::kept_before`): when the end of the column
+    /// the fill is in falls in it, the set goes on in the column its offset reaches (`Filling::parallel`).
+    pub kept: f64,
 }
 
 /// The parallel sets among a fill's items (`ParallelSet`), in the order of their first items, their indices counted
@@ -1046,16 +1049,43 @@ impl Filling<'_, '_> {
         let set = self.flows.sets[index];
         let (first, join) = (set.first as usize - base, set.join as usize - base);
         let mut pushed = false;
+        // (Its highest flow's first item, which its alignment may put below its first item.)
+        let starts = &self.flows.starts[set.flows as usize..(set.flows + set.count) as usize];
+        let highest = starts
+            .iter()
+            .map(|&start| start as usize - base)
+            .fold(first, |high, start| if self.items[start].top < self.items[high].top { start } else { high });
+        // A flex container's set past the column's end, the end in the room it keeps before it (`ParallelSet::kept`),
+        // goes on in the column its offset reaches, from where it is in it: Blink's `FlexLayoutAlgorithm` places an
+        // item at its offset, and pushes on only one that does not fit there (Chromium 152, probed:
+        // wptfix/probe/flex/f1.html: in columns 100 high, an item 140 down a column flex container 180 high is 40 down
+        // the second column; one whose top margin of 130 starts it 80 down that column goes on to the third; WPT
+        // css-break `flexbox/single-line-column-flex-fragmentation-064`). A gap, a block's top margin or a grid row's
+        // gap is truncated at the break instead (f2.html, f3.html).
+        let top = self.items[highest].top + at.shift;
+        let kept_from = self.items[first].top + at.shift - set.kept;
+        if set.kept > 0.0
+            && first > at.start
+            && height > 0.0
+            && self.ahead.is_none()
+            && kept_from < at.top + height - 1e-9
+            && top >= at.top + height - 1e-9
+        {
+            let more = ((top - at.top) / height + 1e-9).floor().clamp(1.0, f64::from(MAX_SLICED_COLUMNS)) as u32;
+            if !parallel {
+                self.record(Tops { column: at.column + 1, top: at.top + height, step: height })?;
+            }
+            at.column += more;
+            at.top += f64::from(more) * height;
+            self.reached = self.reached.max(at.column);
+            at.start = if top > at.top + 1e-9 { first - 1 } else { first };
+            at.open = at.start;
+        }
         if first > at.start && self.breaks_first(index, at, after) {
             pushed = true;
             // The set at the next column's top from its highest flow, not from its first item, which its alignment may
             // put lower in its line (Chromium 152, WPT css-break `flexbox/multi-line-row-flex-fragmentation-030`: a line
             // pushed on whose first item is centered 20 below its top keeps it 20 below the column's top).
-            let starts = &self.flows.starts[set.flows as usize..(set.flows + set.count) as usize];
-            let highest = starts
-                .iter()
-                .map(|&start| start as usize - base)
-                .fold(first, |high, start| if self.items[start].top < self.items[high].top { start } else { high });
             self.next_column(&mut at, highest, parallel)?;
             (at.start, at.open) = (first, first);
         }
@@ -2926,6 +2956,42 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
     }
 
+    /// The room the set a flex container's child `next` starts keeps before it past a break (`ParallelSet::kept`), as
+    /// Chromium 152 breaks it (probed: wptfix/probe/flex/f1.html, f3.html): in a single-line column flex container,
+    /// from the gap after the item before it (truncated at a break) to its border box, the free room `justify-content`
+    /// leaves there and its top margin; in rows, the top margin of a line's first item. None in other writing modes or
+    /// reversed directions.
+    fn kept_before(&self, container: &BoxRecord, next: u32) -> f64 {
+        let style = self.own_style(container.node);
+        if style.display != Display::Flex || style.writing_mode != WritingMode::HorizontalTb || self.columns_mode != WritingMode::HorizontalTb {
+            return 0.0;
+        }
+        let children = &self.ws.record_children[container.children as usize..][..container.child_count as usize];
+        let Some(child) = children.get(next as usize).map(|&child| self.ws.records[child as usize]) else {
+            return 0.0;
+        };
+        match (style.direction, style.wrap) {
+            (FlexDirection::Column, FlexWrap::NoWrap) => {
+                let before = children[..next as usize]
+                    .iter()
+                    .rev()
+                    .map(|&index| &self.ws.records[index as usize])
+                    .find(|laid| self.in_flow(laid.node) && !self.placeholder(laid) && !self.not_rendered(laid));
+                let end = match before {
+                    Some(laid) => {
+                        let content = matches!(style.height, Length::Points(_))
+                            .then(|| container.height - self.head_of(container) - self.tail_of(container));
+                        laid.y + laid.height + laid.margins.bottom + style.row_gap.resolve_gap(content).max(0.0)
+                    }
+                    None => self.head_of(container),
+                };
+                (child.y - end).max(0.0)
+            }
+            (FlexDirection::Row, FlexWrap::NoWrap | FlexWrap::Wrap) => child.margins.top.max(0.0),
+            _ => 0.0,
+        }
+    }
+
     /// Whether `node` is in `outer`'s flow through in-flow blocks alone (`Pass::flows_columns`). Not yet in a flex or
     /// grid item, a float or an inline block: their pieces are broken in parallel or kept whole, not as the rows' are
     /// (Chromium 152 goes on with the rows of one in a flex item too, probed: wptfix/probe/nest/n3.html; laid out in
@@ -3151,6 +3217,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 self.own_style(record.node).display,
                 Display::Table | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup | Display::TableRow
             );
+        // A single-line row flex container is one line: one set, whatever its items' alignment leaves between them
+        // (Chromium 152, probed: wptfix/probe/flex/f2.html: in columns 100 high, an item `align-self: end` 140 down a
+        // flex row 180 high is 40 down the second column; WPT css-break `flexbox/single-line-row-flex-fragmentation-043`).
+        let single = {
+            let style = self.own_style(record.node);
+            !lines
+                && style.display == Display::Flex
+                && matches!(style.direction, FlexDirection::Row | FlexDirection::RowReverse)
+                && style.wrap == FlexWrap::NoWrap
+        };
         // The mark of the set being planned, and how many flows it has.
         let (mut set, mut flows) = (usize::MAX, 0u32);
         let alone = |marks: &mut Vec<u8>, set: usize, flows: u32| {
@@ -3172,6 +3248,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 SET_STARTS | FLOW_STARTS
             } else if lines {
                 if top >= last - 1e-6 { 0 } else { FLOW_STARTS }
+            } else if single {
+                FLOW_STARTS
             } else if top >= lowest - 1e-6 {
                 before = lowest;
                 SET_STARTS | FLOW_STARTS
@@ -4211,7 +4289,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         }
                         found.sets.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                         let flows = found.starts.len() as u32;
-                        found.sets.push(ParallelSet { first: items.len() as u32, join: NONE, flows, count: 0, inner: 0 });
+                        let kept = if order == NONE { self.kept_before(&laid, next) } else { 0.0 };
+                        found.sets.push(ParallelSet { first: items.len() as u32, join: NONE, flows, count: 0, inner: 0, kept });
                         open.last_mut().expect("an open box").set = found.sets.len() as u32 - 1;
                     }
                     if mark & FLOW_STARTS != 0 {
@@ -4226,6 +4305,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     _ => next,
                 };
                 let child = self.ws.record_children[children + at as usize];
+                // The room an item of a single-line column flex container keeps before it (`Pass::kept_before`): a
+                // piece of its own, cut as an empty block, so that the item is where its offset puts it in the columns
+                // that room reaches (Chromium 152, probed: wptfix/probe/flex/f1.html; WPT css-break
+                // `flexbox/single-line-column-flex-fragmentation-064`). Not before a forced break or one to avoid.
+                if plan == NONE
+                    && order == NONE
+                    && before.get() == 0
+                    && self.own_style(laid.node).direction == FlexDirection::Column
+                    && let kept = self.kept_before(&laid, next)
+                    && kept > 0.0
+                {
+                    let top = boxes[index].y + self.ws.records[child as usize].y - content_top - kept;
+                    items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                    items.push(ColumnItem { top, height: kept, ..rest_piece() });
+                }
                 if plan != NONE && self.own_style(laid.node).display == Display::Table {
                     let scan = &mut open.last_mut().expect("an open box").grid;
                     self.empty_grid(&laid, (index, child), content_top, boxes, items, scan)?;

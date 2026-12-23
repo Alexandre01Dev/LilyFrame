@@ -20200,6 +20200,100 @@ fn a_container_s_own_absolute_child_s_static_position_is_in_the_column_its_conte
     assert_eq!(rects[2..], [(0.0, 0.0, 50.0, 50.0), (0.0, 0.0, 50.0, 5.0), (50.0, 0.0, 50.0, 10.0), (0.0, 50.0, 10.0, 10.0)], "{rects:?}");
 }
 
+/// A flex container's item past the end of the column the fill is in goes on in the column its offset reaches, from
+/// where it is in it, as Chromium 152 places it (probed 2026-12-23: wptfix/probe/flex/f1.html; WPT css-break
+/// `flexbox/single-line-column-flex-fragmentation-064`): in three columns 50 wide and 100 high filled in turn, a column
+/// flex container 180 high, `justify-content: space-between`, its items 50 and 40 high kept whole: the second 40 down
+/// the second column, the block after the container 80 down it; an item whose top margin of 130 starts it 80 down the
+/// second column goes on to the third's top. A block's child is not: its top margin is truncated at the break
+/// (f2.html). Rects from the columns' origin: the container's (the union of its fragments), its items', the block
+/// after it.
+#[test]
+fn flex_items_go_on_at_their_offsets_past_a_column_end() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut three = static_block(150.0, 100.0);
+    three.layout.column_gap = Length::Points(0.0);
+    three.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let whole = |height: f64, margin: f64| {
+        let mut item = static_block(20.0, height);
+        item.layout.contain = crate::flex::contain::SIZE;
+        item.layout.margin.top = Length::Points(margin);
+        item
+    };
+    let lay_out = |container: Style, second: Style| {
+        let (mut page, _) = document();
+        let operations = [
+            insert(None, root.clone()),
+            insert(Some(0), three.clone()),
+            insert(Some(1), container),
+            insert(Some(2), whole(50.0, 0.0)),
+            insert(Some(2), second),
+            insert(Some(1), column_block(Some(20.0))),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[2..].to_vec()
+    };
+    let flex = |height: Option<f64>| {
+        let mut flex = column_block(height);
+        flex.layout.display = Display::Flex;
+        flex.layout.direction = FlexDirection::Column;
+        flex
+    };
+    let mut spaced = flex(Some(180.0));
+    spaced.layout.justify_content = crate::flex::JustifyContent::SpaceBetween;
+    let (two, all) = ((0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 150.0, 100.0));
+    assert_eq!(lay_out(spaced, whole(40.0, 0.0)), [two, (0.0, 0.0, 20.0, 50.0), (50.0, 40.0, 20.0, 40.0), (50.0, 80.0, 50.0, 20.0)]);
+    assert_eq!(lay_out(flex(None), whole(40.0, 130.0)), [all, (0.0, 0.0, 20.0, 50.0), (100.0, 0.0, 20.0, 40.0), (100.0, 40.0, 50.0, 20.0)]);
+    assert_eq!(lay_out(column_block(None), whole(40.0, 130.0)), [two, (0.0, 0.0, 20.0, 50.0), (50.0, 0.0, 20.0, 40.0), (50.0, 40.0, 50.0, 20.0)]);
+    // A gap is truncated at the break (f3.html, f4.html): 130 after the first item, the second at the second column's
+    // top; 30, then 130 that `space-between` leaves in a container 250 high, the second 10 down the third column.
+    let mut gap = flex(None);
+    gap.layout.row_gap = Length::Points(130.0);
+    assert_eq!(lay_out(gap, whole(40.0, 0.0)), [two, (0.0, 0.0, 20.0, 50.0), (50.0, 0.0, 20.0, 40.0), (50.0, 40.0, 50.0, 20.0)]);
+    let mut gap = flex(Some(250.0));
+    gap.layout.row_gap = Length::Points(30.0);
+    gap.layout.justify_content = crate::flex::JustifyContent::SpaceBetween;
+    assert_eq!(lay_out(gap, whole(40.0, 0.0)), [all, (0.0, 0.0, 20.0, 50.0), (100.0, 10.0, 20.0, 40.0), (100.0, 50.0, 50.0, 20.0)]);
+    // A single-line row is one line, an item `align-self: end` in a row 180 high 40 down the second column; in lines,
+    // a line's gap is truncated and an item's top margin is not (f4.html).
+    let mut row = flex(Some(180.0));
+    row.layout.direction = FlexDirection::Row;
+    let mut end = whole(40.0, 0.0);
+    end.layout.align_self = Align::FlexEnd;
+    assert_eq!(lay_out(row, end), [two, (0.0, 0.0, 20.0, 50.0), (70.0, 40.0, 20.0, 40.0), (50.0, 80.0, 50.0, 20.0)]);
+    let lines = |gap: f64| {
+        let mut lines = flex(None);
+        lines.layout.direction = FlexDirection::Row;
+        lines.layout.wrap = FlexWrap::Wrap;
+        lines.layout.row_gap = Length::Points(gap);
+        lines
+    };
+    let wide = |margin: f64| {
+        let mut item = whole(40.0, margin);
+        item.layout.width = Length::Points(50.0);
+        item
+    };
+    let rects = |container: Style, second: Style| {
+        let (mut page, _) = document();
+        let mut first = wide(0.0);
+        first.layout.height = Length::Points(50.0);
+        let operations = [
+            insert(None, root.clone()),
+            insert(Some(0), three.clone()),
+            insert(Some(1), container),
+            insert(Some(2), first),
+            insert(Some(2), second),
+            insert(Some(1), column_block(Some(20.0))),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[2..].to_vec()
+    };
+    assert_eq!(rects(lines(130.0), wide(0.0)), [two, (0.0, 0.0, 50.0, 50.0), (50.0, 0.0, 50.0, 40.0), (50.0, 40.0, 50.0, 20.0)]);
+    assert_eq!(rects(lines(0.0), wide(130.0)), [all, (0.0, 0.0, 50.0, 50.0), (100.0, 0.0, 50.0, 40.0), (100.0, 40.0, 50.0, 20.0)]);
+}
+
 /// A split box's own height past its content is broken between the columns as an empty block's is (Blink fragments a
 /// block's block size; WPT css-break `flexbox/single-line-column-flex-fragmentation-005`): a block 400 high around an
 /// empty child, in four columns 25 wide and 100 high filled in turn, is in all four (the union of its fragments 100 by
