@@ -8457,10 +8457,12 @@ impl View {
             field.set_value(v);
         }
         if let Some((start, end)) = selection {
-            // (The DOM counts UTF-16 units, the field characters: the same but past the BMP.)
-            let len = field.value.len();
-            field.anchor = start.min(len);
-            field.caret = end.min(len);
+            // (The DOM counts UTF-16 units, the field characters.)
+            let rank = |units: usize| {
+                let mut left = units;
+                field.value.iter().take_while(|c| left >= c.len_utf16() && { left -= c.len_utf16(); true }).count()
+            };
+            (field.anchor, field.caret) = (rank(start), rank(end));
         }
         self.field_changed(n);
     }

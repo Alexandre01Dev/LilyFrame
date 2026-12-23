@@ -2213,7 +2213,7 @@
         const ok = fireEvent(wrap(target), ev);
         // (Cancelled, it keeps no mousemove from the page: only a pointerdown does.)
         if (!input.suppressMouse && fireEvent(wrap(target), mouseEvent('mousemove', m)) && sliderHeld) slideToPointer();
-        if (input.buttons & 1) dragEditing();
+        if (input.buttons & 1) { dragField(); dragEditing(); }
         captureEvents(m);
         return ok ? '' : 'prevented';
       }
@@ -2237,13 +2237,14 @@
           const slides = button === 0 && pressSlider(target);
           let f = target;
           while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
+          const field = button === 0 && isTextField(target), before = field ? selectionOf(target) : null, had = focused === target;
           if (f && N.kind(f) === 1) focusElement(f, null, 'press');
           else {
             focusElement(0, null, 'press');
             focusStart = { at: wrap(target), gone: false };
           }
           if (slides) captureSlider(m);
-          editing = button === 0 && pressEditing(target, input.clicks, !!i.shiftKey);
+          editing = field ? pressField(target, input.clicks, !!i.shiftKey, before, had) : button === 0 && pressEditing(target, input.clicks, !!i.shiftKey);
         }
         captureEvents(m);
         // ('editing': the caret is placed; the host selects nothing of its own.)
@@ -2251,6 +2252,7 @@
       }
       case 'up': {
         input.buttons &= ~(BUTTON_BITS[button] || 0);
+        const placed = button === 0 ? pressing : null;
         if (button === 0) pressing = null;
         pressEnds(target, input.x, input.y);
         if (button === 0) captureSlider(m);
@@ -2272,6 +2274,8 @@
             fireEvent(wrap(clickTarget), pointerEvent('auxclick', m, { button, detail: input.clicks }));
           }
         }
+        if (button === 0) releaseField();
+        if (placed) releaseEditing(placed);
         // Windows opens the context menu when the right button goes up.
         if (button === 2) fireEvent(wrap(locked || under), pointerEvent('contextmenu', m, { button, detail: 0 }));
         if (pointerCapture) { pointerCapture = 0; pointerCaptureChanged = true; }
@@ -2333,10 +2337,10 @@
     if (data === text) data = fits;
     text = fits;
     const v = el.value;
-    const selected = [el.selectionStart, el.selectionEnd];
+    const selected = selectionOf(id).slice(0, 2);
     el.value = v.slice(0, start) + text + v.slice(end);
     const caret = start + text.length;
-    el.setSelectionRange(caret, caret);
+    selectInField(id, caret, caret);
     noteFieldEdit(el, v, { kind: inputKind, at: start, old: v.slice(start, end), text, selected });
     if (!typing || typing.id !== id) typing = { id, from: v };
     fireEvent(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType: inputKind, data: data ?? null }));
@@ -2381,8 +2385,8 @@
     h.open = false;
     const { at, old, text, selected } = edit;
     el.value = h.value = back ? v.slice(0, at) + old + v.slice(at + text.length) : v.slice(0, at) + text + v.slice(at + old.length);
-    if (back) el.setSelectionRange(...selected);
-    else el.setSelectionRange(at + text.length, at + text.length);
+    if (back) selectInField(id, ...selected);
+    else selectInField(id, at + text.length, at + text.length);
     if (!typing || typing.id !== id) typing = { id, from: v };
     fireEvent(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType: back ? 'historyUndo' : 'historyRedo', data: null }));
     return true;
@@ -2390,7 +2394,7 @@
   const WORD = /[\p{L}\p{N}_]/u;
   const wordLeft = (v, i) => { while (i > 0 && !WORD.test(v[i - 1])) i--; while (i > 0 && WORD.test(v[i - 1])) i--; return i; };
   const wordRight = (v, i) => { while (i < v.length && !WORD.test(v[i])) i++; while (i < v.length && WORD.test(v[i])) i++; return i; };
-  const lineStart = (v, i) => v.lastIndexOf('\n', i - 1) + 1;
+  const lineStart = (v, i) => (i > 0 ? v.lastIndexOf('\n', i - 1) + 1 : 0);
   const lineEnd = (v, i) => { const k = v.indexOf('\n', i); return k < 0 ? v.length : k; };
   const isLow = (c) => c >= 0xdc00 && c <= 0xdfff, isHigh = (c) => c >= 0xd800 && c <= 0xdbff;
   const charBefore = (v, i) => (i >= 2 && isLow(v.charCodeAt(i - 1)) && isHigh(v.charCodeAt(i - 2)) ? 2 : 1);
@@ -2461,14 +2465,13 @@
     // The editing commands a page calls on a text control (VS Code's Select All in an input box, a script's insertText).
     if (command === 'selectall') {
       if (!editable(id)) return false;
-      const el = wrap(id);
-      el.setSelectionRange(0, el.value.length);
+      selectInField(id, 0, fieldText(id).length, 'none', SELECT);
       return true;
     }
     if (['inserttext', 'delete', 'forwarddelete', 'undo', 'redo'].includes(command)) {
       if (!editable(id)) return false;
       const el = wrap(id), before = commanded;
-      let [s, e] = [el.selectionStart, el.selectionEnd];
+      let [s, e] = selectionOf(id);
       commanded = true;
       try {
         if (command === 'undo' || command === 'redo') return undoField(id, command === 'undo');
@@ -2477,14 +2480,14 @@
         return s === e || editText(id, s, e, '', command === 'delete' ? 'deleteContentBackward' : 'deleteContentForward');
       } finally { commanded = before; }
     }
-    if (command === 'paste') return pasteAction(id, editable(id) ? (t) => { const el = wrap(id); editText(id, el.selectionStart, el.selectionEnd, t, 'insertFromPaste', t); } : inHost ? pasteText : null);
+    if (command === 'paste') return pasteAction(id, editable(id) ? (t) => { const [s, e] = selectionOf(id); editText(id, s, e, t, 'insertFromPaste', t); } : inHost ? pasteText : null);
     if (command !== 'copy' && command !== 'cut') return false;
     // (A script's copy: with `clipboard-write` during the user's gesture only, as browsers want an activation.)
     if (!clipboardWriteAllowed()) return false;
     let selected = null, after = null;
     if (editable(id)) {
       const el = wrap(id);
-      const [s, e] = [el.selectionStart, el.selectionEnd];
+      const [s, e] = selectionOf(id);
       selected = el.value.slice(s, e);
       if (command === 'cut') after = () => editText(id, s, e, '', 'deleteByCut');
     } else {
@@ -2580,8 +2583,10 @@
     if (editable(id)) {
       const el = wrap(id);
       const v = el.value;
-      const s = el.selectionStart, e = el.selectionEnd;
-      const backward = el.selectionDirection === 'backward';
+      const [s, e, direction] = selectionOf(id);
+      // (On macOS what the pointer selected has no direction: an arrow moves the end on its side.)
+      // (Option and the left arrow alone go from its end.)
+      const backward = direction === 'backward' || (lilyMacintosh && direction === 'none' && ((shift && key === 'ArrowLeft') || key === 'ArrowUp' || key === 'Home'));
       const anchor = backward ? e : s, focusAt = backward ? s : e;
       const textarea = isHtml(id, 'textarea');
       // (macOS: Option for a word, Command for the line and the text; elsewhere Control for a word and the text.)
@@ -2590,8 +2595,8 @@
         to = Math.max(0, Math.min(v.length, to));
         // (What is typed after a move is undone on its own.)
         if (fieldEdits.has(el)) fieldEdits.get(el).open = false;
-        if (shift) el.setSelectionRange(Math.min(anchor, to), Math.max(anchor, to), to < anchor ? 'backward' : 'forward');
-        else el.setSelectionRange(to, to);
+        if (shift) selectInField(id, Math.min(anchor, to), Math.max(anchor, to), to < anchor ? 'backward' : 'forward', to === anchor ? 0 : SELECT);
+        else selectInField(id, to, to);
         return true;
       };
       switch (key) {
@@ -2645,7 +2650,7 @@
         switch (String(key).toLowerCase()) {
           case 'z': return undoField(id, !shift);
           case 'y': if (!lilyMacintosh) return undoField(id, false); break;
-          case 'a': el.setSelectionRange(0, v.length); return true;
+          case 'a': selectInField(id, 0, v.length, 'none', SELECT); return true;
           case 'c': return clipboardAction(id, 'copy', v.slice(s, e), null) || true;
           case 'x': return clipboardAction(id, 'cut', v.slice(s, e), () => editText(id, s, e, '', 'deleteByCut')) || true;
           case 'v': return pasteAction(id, (t) => editText(id, s, e, t, 'insertFromPaste', t));
@@ -2689,8 +2694,8 @@
     // (Into what has the focus now: keypress's handlers may have moved it.)
     const into = focused;
     if (!editable(into)) return typeText(data) ? 'handled' : '';
-    const el = wrap(into);
-    editText(into, el.selectionStart, el.selectionEnd, data, 'insertText', data);
+    const [start, end] = selectionOf(into);
+    editText(into, start, end, data, 'insertText', data);
     return 'handled';
   }
 

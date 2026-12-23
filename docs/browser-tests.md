@@ -355,8 +355,8 @@ types a letter: what `document.activeElement` is, the events in their order, the
 
 | Steps as in Chromium | 0.3.10 | now |
 |---|---|---|
-| V8 | 37 of 188 | 174 of 188 |
-| QuickJS | 37 of 188 | 174 of 188 |
+| V8 | 37 of 188 | 180 of 188 |
+| QuickJS | 37 of 188 | 180 of 188 |
 
 **A fault of 0.3.10 and of the versions after it, until this**: Tab in a text field moved the window's focus and not the
 page's. The letters that followed went on into the field left, under a focus drawn on the next one: a password typed after
@@ -364,8 +364,7 @@ Tab was written in clear in the field of the name. The key events of the system 
 both engines: every letter in the first field; since, each in the field that has the focus, or in none).
 
 Not as Chromium, and written in the test as it is: Tab goes neither into an iframe's page nor out of it (6 steps); an
-iframe that has the focus hears `focus` and `blur` itself, where Chromium's windows do (2 steps); a number's and a check
-box's `selectionStart` is a number, not `null` (6 steps).
+iframe that has the focus hears `focus` and `blur` itself, where Chromium's windows do (2 steps).
 
 What a removal costs, now that what has the focus is told first: nothing is looked for in the nodes removed (it is asked,
 once a removal, whether what has the focus is in them, up from it). Each time in milliseconds, the least of 7 on a busy
@@ -419,6 +418,25 @@ Not as Chromium:
 - A page address then a `mailto:`, or then `stop()`: the page goes; Chromium gives the first up.
 - What a page in a sandbox or of another site may not reach comes to nothing, without the `SecurityError`.
 - `will-redirect` prevented by the app leaves the page as it stopped.
+
+### Where a press puts the caret of a field
+
+`field-caret.test.cjs`, 119 steps, two runs of Chromium, the same each time: a press, a drag, a double press, Shift and a
+press, in a one-line field, a textarea with wrapped lines, a password field and a contenteditable, then a letter or a
+deletion; `selectionStart`, `selectionEnd`, `selectionchange` and the text after each. A script that sets the selection in
+`mousedown`, `focus` or `mouseup` has the last word, as in Chromium. A password's text never leaves its field for this.
+
+The window drew a caret where the press was, and the page's scripts, which type, were not told: a letter typed after a
+press went where the caret had been before it.
+
+| Steps like Chromium's | 0.3.10 | now |
+|---|---|---|
+| V8 | 12 of 119 | 115 of 119 |
+| QuickJS | 7 of 119 | 115 of 119 |
+
+Not as Chromium (the four left): `selectionchange` on the document comes once more where a script sets the selection in
+`mousedown`, and once less for a press on a field's `label`; a press in an iframe whose page has no script, and what is
+typed there, are not told to the page around it.
 
 ### The time of a page's first scripts
 

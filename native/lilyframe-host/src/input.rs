@@ -421,6 +421,15 @@ impl View {
             self.cursor_point = None;
             return true;
         }
+        // (A press in a text control whose page's scripts have it: they placed its caret, `script_field` shows it. The
+        // view's own went where the scripts, which type, never heard of it: what was typed next went to the old place.)
+        if e.kind == PointerKind::Down && self.press_edits && self.field_node_of(over).is_some_and(|n| self.fields.contains_key(&n)) {
+            (self.press_edits, self.selecting) = (false, false);
+            self.selection.clear();
+            self.show_caret();
+            self.cursor = CursorShape::Keyword(CURSOR_TEXT);
+            return true;
+        }
         if self.field_pointer(host, &e, (e.x, e.y), over) {
             return true;
         }
@@ -1486,12 +1495,25 @@ impl View {
 
     fn field_index_at(&self, n: usize, point: (f32, f32)) -> usize {
         let Some(field) = self.fields.get(&n) else { return 0 };
-        let Some(leaf) = field.spec.leaf.filter(|_| !field.shows_placeholder()) else { return 0 };
-        let lines = self.selection.lines_of(leaf);
-        if lines.is_empty() {
+        let Some(leaf) = field.spec.leaf else { return 0 };
+        self.field_index_in(n, point, &self.selection.lines_of(leaf))
+    }
+
+    /// The character of a field's text nearest a point of the window, `lines` its text's.
+    pub(crate) fn field_index_in(&self, n: usize, point: (f32, f32), lines: &[&Line]) -> usize {
+        if lines.is_empty() || self.fields.get(&n).is_none_or(|f| f.shows_placeholder()) {
             return 0;
         }
         let y = point.1 + self.field_scroll_y.get(&n).copied().unwrap_or(0.0);
+        // (macOS: above a text is its start and below it its end, in a field of one line too.)
+        if cfg!(target_os = "macos") {
+            if lines.iter().all(|l| y < l.top) {
+                return lines.iter().map(|l| l.start).min().unwrap_or(0);
+            }
+            if lines.iter().all(|l| y >= l.bottom) {
+                return lines.iter().map(|l| l.start + l.characters.len()).max().unwrap_or(0);
+            }
+        }
         let line = lines
             .iter()
             .min_by(|a, b| {
@@ -1507,7 +1529,9 @@ impl View {
                 d(a).total_cmp(&d(b))
             })
             .unwrap();
-        line.start + TextSelection::index_at(line, point.0 + self.field_scroll.get(&n).copied().unwrap_or(0.0))
+        let at = TextSelection::index_at(line, point.0 + self.field_scroll.get(&n).copied().unwrap_or(0.0));
+        // (Past the end of a line is before the break that ends it.)
+        line.start + at.min(line.characters.len() - usize::from(line.characters.last() == Some(&'\n')))
     }
 
     fn field_pointer(&mut self, _host: &mut dyn Host, e: &Pointer, point: (f32, f32), over: Option<usize>) -> bool {

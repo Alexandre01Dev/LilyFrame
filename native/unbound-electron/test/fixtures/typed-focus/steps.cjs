@@ -25,9 +25,11 @@ module.exports = async ({ js, down, up, move, key, text, sleep }) => {
     await type(letter);
     await say(`${name}, typed`);
   };
+  // (What the page hides loses the focus at a frame, later than 60 ms on a busy machine.)
   const run = async (code) => {
     await js(`{ ${code} } 0`);
     await sleep(60);
+    await js('new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(() => done(0))); setTimeout(() => done(0), 1000); })');
   };
 
   // Tab from one to the next, a letter typed in each, and back. (Not in the list: a letter chooses in it.)

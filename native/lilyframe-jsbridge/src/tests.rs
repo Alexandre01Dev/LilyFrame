@@ -276,6 +276,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             Some(if arg.contains("kept.html") { "1" } else { "goes" }.to_string())
         }
         "fs.available" => Some("1".to_string()),
+        // (A text control's characters, each 10 px wide.)
+        "edit.field" => crate::json::Json::parse(arg).ok().and_then(|a| a.array().first()?.num()).map(|x| ((x / 10.0).round() as i64).to_string()),
         // (Taken, as lilyframe-host takes them: frames.rs carries them to the other world; dropped, as it drops one
         // whose target origin is not the other window's.)
         "frame.post" | "frame.up" if arg.contains("\nhttps://refused.example\n") => Some("0".to_string()),
@@ -6345,6 +6347,8 @@ fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_
 mod composition;
 #[path = "tests_editing.rs"]
 mod editing;
+#[path = "tests_field_caret.rs"]
+mod field_caret;
 #[path = "tests_fields.rs"]
 mod fields;
 #[path = "tests_slider.rs"]
