@@ -74,6 +74,10 @@ class Numbers extends UniformWriter {
 
     /// The block, ready to be sent.
     fun gathered(): List<UInt32> {
+        // C copies what it is told to: both lists hold that many numbers of four bytes.
+        if (this.floats.length != this.bits.length) {
+            throw Error("EngineShader", "The block holds ${this.floats.length} numbers and has room for ${this.bits.length}.");
+        }
         copyBits(ref this.bits, ref this.floats, this.bits.length * 4);
         for (place, value in this.wholes) {
             this.bits[place] = if (value < 0) value + 4294967296 else value;
@@ -149,9 +153,15 @@ export class EngineShader {
         use_shader(this.handle, this.window);
         if (this.buffer != 0) {
             List<UInt32> bits = numbers.gathered();
+            if (bits.length * 4 < this.program.blockSize) {
+                throw Error("EngineShader", "The block of ${this.program.name} is ${this.program.blockSize} bytes and ${bits.length * 4} are ready.");
+            }
             update_uniform_buffer(this.buffer, ref bits, this.program.blockSize, this.window);
         }
         for (index, picture in numbers.pictures) {
+            if (index < 0 || index >= this.program.textures.length) {
+                throw Error("EngineShader", "${this.program.name} has no texture ${index}.");
+            }
             texture_bind(picture.id, this.program.textures[index].binding, this.window);
         }
     }

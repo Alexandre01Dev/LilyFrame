@@ -110,12 +110,14 @@ fun start() {
         read.image = squares[0];
         gl.draw(square, read);
     });
+    // (Each canvas has its own list: any of them may be the first to draw.)
+    List<DrawTarget> flat = [];
     const exchanged = Exchanged();
     scene("effect", false, fun(gl: Graphic, square: Geometry) {
-        if (targets.length == 1) {
-            targets.add(gl.target(depth: false));
+        if (flat.length == 0) {
+            flat.add(gl.target(depth: false));
         }
-        const target = targets[targets.length - 1];
+        const target = flat[0];
         gl.into(target);
         gl.clear(0.0, 0.0, 0.0);
         gl.draw(square, place, depth: false);

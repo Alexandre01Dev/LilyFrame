@@ -1,0 +1,118 @@
+// The same material as a page draws it: WebGL2 through lilyframe.webgl, into the file OUT, four bytes for each pixel, the
+// bottom row first.
+import graphic.shader.{Attribute, Program, Shader, Target, Texture, Uniform, UniformWriter};
+import lilyframe.webgl.{Gl, call, callWith, close, openContext, readPixels};
+import scene.{camera, eye, model, order, points, shown, PICTURE};
+include std.env as env;
+include std.fs as fs;
+
+fun need(good: Bool, what: String) {
+    if (!good) {
+        throw Error("page", what);
+    }
+}
+
+fun quoted(text: String): String {
+    return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"";
+}
+
+/// Puts each number at its place in the block of the program.
+class Block extends UniformWriter {
+    var gl: Gl;
+
+    init(gl: Gl) {
+        super();
+        this.gl = gl;
+    }
+
+    override fun float(place: Int, value: Float) {
+        callWith(this.gl, "bufferSubData 0x8A11 ${place} @f32 1 0 0", [value]);
+    }
+
+    override fun int(place: Int, value: Int) {
+        List<Float> one = [Float(value)];
+        callWith(this.gl, "bufferSubData 0x8A11 ${place} @i32 1 0 0", one);
+    }
+
+    override fun texture(index: Int, value: Texture?) {
+        need(false, "This test holds no picture.");
+    }
+
+    fun list(place: Int, values: List<Float>) {
+        callWith(this.gl, "bufferSubData 0x8A11 ${place} @f32 1 0 0", values);
+    }
+}
+
+fun compiled(gl: Gl, id: Int, kind: Int, text: String) {
+    need(call(gl, "createObject ${kind}") == "{\"ret\":${id}}", "Shader ${id} is not made.");
+    call(gl, "shaderSource ${id} " + quoted(text));
+    call(gl, "compileShader ${id}");
+}
+
+fun main() {
+    const out = env.get("OUT") ?? "";
+    need(out != "", "OUT is the file to write.");
+    Gl? opened = openContext(PICTURE, PICTURE, 2, depth: true);
+    if (opened == null) {
+        print("no ANGLE on this machine");
+        return;
+    }
+    const gl: Gl = opened;
+    const shader = shown();
+    const program: Program = shader.passes()[0];
+    // 1 and 2 are the shaders, 3 the program, 4 the points, 5 their order and 6 the block of numbers.
+    compiled(gl, 1, 6, program.vertex(Target.Web));
+    compiled(gl, 2, 7, program.pixel(Target.Web));
+    call(gl, "createObject 5");
+    call(gl, "attachShader 3 1");
+    call(gl, "attachShader 3 2");
+    call(gl, "linkProgram 3");
+    need(call(gl, "getProgramParameter 3 0x8B82") == "{\"ret\":true}", call(gl, "getProgramInfoLog 3") + call(gl, "getShaderInfoLog 1") + call(gl, "getShaderInfoLog 2"));
+    call(gl, "useProgram 3");
+    call(gl, "createObject 1");
+    call(gl, "bindBuffer 0x8892 4");
+    callWith(gl, "bufferData 0x8892 0 0x88E4 @f32 1 0 0", points());
+    for (attribute in program.attributes) {
+        const size = if (attribute.name == "dewVertexUv") 2 else 3;
+        const first = match (attribute.name) { "dewVertexPosition" => 0, "dewVertexNormal" => 12, _ => 24 };
+        call(gl, "attribArray ${attribute.location} 1");
+        call(gl, "vertexAttribPointer ${attribute.location} ${size} 0x1406 0 32 ${first} 0");
+    }
+    call(gl, "createObject 1");
+    call(gl, "bindBuffer 0x8893 5");
+    List<Float> turns = [];
+    for (n in order()) {
+        turns.add(Float(n));
+    }
+    callWith(gl, "bufferData 0x8893 0 0x88E4 @u32 1 0 0", turns);
+    call(gl, "createObject 1");
+    call(gl, "bindBufferBase 0x8A11 ${program.blockBinding} 6");
+    call(gl, "bufferData 0x8A11 ${program.blockSize} 0x88E8 _ 1 0 0");
+    call(gl, "uniformBlockBinding 3 0 ${program.blockBinding}");
+    const block = Block(gl);
+    shader.write(block, 0);
+    for (uniform in program.uniforms) {
+        if (uniform.name == "dewCamera") {
+            block.list(uniform.place, camera());
+        } else if (uniform.name == "dewModel") {
+            block.list(uniform.place, model());
+        } else if (uniform.name == "dewEye") {
+            block.list(uniform.place, eye());
+        }
+    }
+    call(gl, "enable 0x0B71");
+    call(gl, "clearColor 0 0 0 1");
+    call(gl, "clear 0x4100");
+    call(gl, "drawElements 4 ${turns.length} 0x1405 0 -1");
+    need(call(gl, "getError") == "{\"ret\":0}", "The draw is refused.");
+    List<UInt8> bytes = [];
+    for (part in readPixels(gl, 0, 0, PICTURE, PICTURE)) {
+        bytes.add(part);
+    }
+    need(bytes.length == PICTURE * PICTURE * 4, "The picture has ${bytes.length} bytes.");
+    fs.writeBytes(out, bytes);
+    close(gl);
+    print("drawn");
+}
+
+main();

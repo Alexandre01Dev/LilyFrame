@@ -1,0 +1,89 @@
+// The engine draws it, in a window nobody sees, with the card CARD names (opengl, metal or vulkan), into the picture OUT.
+import engine.shader.{EngineShader};
+import scene.{camera, eye, model, order, points, shown, PICTURE};
+include std.env as env;
+
+extern "engine" {
+    fun glfwInitHint(hint: Int32, value: Int32)
+    fun engine_set_threading_mode(mode: Int32)
+    fun engine_request_backend(kind: Int32)
+    fun engine_backend_kind(): Int32
+    fun engine_init(): Int32
+    fun window_set_hidden_hint(hidden: Int32)
+    fun window_create(width: Int32, height: Int32, title: String, mode: Int32): Int32
+    fun window_destroy(window: Int32)
+    fun render_make_context_current(window: Int32): Int32
+    fun buffer_create(ref numbers: List<Float32>, count: Int32, window: Int32): UInt32
+    fun index_buffer_create(ref numbers: List<UInt32>, count: Int32, window: Int32): UInt32
+    fun vertex_layout_create(buffer: UInt32, ref attributes: List<Int32>, count: Int32, window: Int32): UInt32
+    fun vertex_layout_set_index_buffer(layout: UInt32, indices: UInt32, window: Int32)
+    fun vertex_layout_bind_rt(layout: UInt32)
+    fun create_pipeline_ex(blend: Int32, depthTest: Bool, depthWrite: Bool, depthFunc: Int32, polygonMode: Int32, cull: Int32, window: Int32): UInt32
+    fun bind_pipeline_rt(pipeline: UInt32)
+    fun engine_create_render_target_ex(width: Int32, height: Int32, format: Int32, samples: Int32, depth: Int32, ref target: List<UInt32>, ref color: List<UInt32>, ref depthTexture: List<UInt32>): Int32
+    fun render_target_push_rt(target: UInt32, width: Int32, height: Int32, clears: UInt32, red: Float32, green: Float32, blue: Float32, alpha: Float32, depth: Float32)
+    fun render_target_pop_rt()
+    fun draw_elements_rt(mode: Int32, count: Int32, type: UInt32, offset: UInt64)
+    fun engine_debug_capture_framebuffer(path: String, width: Int32, height: Int32): Int32
+}
+
+fun need(good: Bool, what: String) {
+    if (!good) {
+        throw Error("card", what);
+    }
+}
+
+fun main() {
+    const wanted = match (env.get("CARD") ?? "") {
+        "opengl" => 0,
+        "vulkan" => 1,
+        "metal" => 2,
+        _ => -1
+    };
+    const out = env.get("OUT") ?? "";
+    need(wanted >= 0 && out != "", "CARD is opengl, vulkan or metal, and OUT the picture to write.");
+    // GLFW_COCOA_MENUBAR: without a menu bar the test takes no place in the Dock and leaves the keyboard where it is.
+    glfwInitHint(331778, 0);
+    engine_set_threading_mode(1);
+    engine_request_backend(wanted);
+    need(engine_init() != 0, "The engine does not start.");
+    window_set_hidden_hint(1);
+    const window = window_create(64, 64, "test", 0);
+    need(window >= 0, "The engine opens no window.");
+    render_make_context_current(window);
+    need(engine_backend_kind() == wanted, "The engine took another card: ${engine_backend_kind()}.");
+    List<Float32> places = [];
+    for (n in points()) {
+        places.add(n);
+    }
+    List<UInt32> turns = [];
+    for (n in order()) {
+        turns.add(n);
+    }
+    // For each: its attribute, how many numbers, how far apart two points are, its first number, and one for each point.
+    List<Int32> attributes = [0, 3, 8, 0, 0, 1, 3, 8, 3, 0, 2, 2, 8, 6, 0];
+    const layout = vertex_layout_create(buffer_create(ref places, places.length, window), ref attributes, 3, window);
+    vertex_layout_set_index_buffer(layout, index_buffer_create(ref turns, turns.length, window), window);
+    const pipeline = create_pipeline_ex(0, true, true, 0, 6914, 0, window);
+    // One number each, which the engine writes.
+    List<UInt32> target = [0];
+    List<UInt32> color = [0];
+    List<UInt32> depth = [0];
+    need(engine_create_render_target_ex(PICTURE, PICTURE, 1, 1, 1, ref target, ref color, ref depth) == 0, "The engine makes no picture to draw into.");
+    const drawn = EngineShader(shown(), window);
+    drawn.camera = camera();
+    drawn.model = model();
+    drawn.eye = eye();
+    render_target_push_rt(target[0], PICTURE, PICTURE, 3, 0.0, 0.0, 0.0, 1.0, 1.0);
+    bind_pipeline_rt(pipeline);
+    drawn.bind();
+    vertex_layout_bind_rt(layout);
+    draw_elements_rt(4, turns.length, 5125, 0);
+    need(engine_debug_capture_framebuffer(out, PICTURE, PICTURE) == 0, "The engine gives no picture back.");
+    render_target_pop_rt();
+    drawn.close();
+    window_destroy(window);
+    print("drawn");
+}
+
+main();
