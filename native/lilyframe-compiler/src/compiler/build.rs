@@ -597,10 +597,12 @@ impl Compilation {
                 });
                 Some(TextStyle { emphasis: self.emphasis_of(&c), ..Self::strut_with_face(&c, face) }.into())
             } else {
-                // (A line break takes the line of the box it is in; in quirks mode its own, where the line holds no text.)
-                let own = !breaks || !self.options.standards_mode.unwrap_or(self.options.xhtml || !crate::html::is_quirks_mode(&self.dom));
-                Some(self.strut_of(if own { &c } else { parent }).into())
+                Some(self.strut_of(&c).into())
             };
+            // (A line break takes the line of the box it is in; in quirks mode its own, where the line holds no text.)
+            if breaks && self.options.standards_mode.unwrap_or(self.options.xhtml || !crate::html::is_quirks_mode(&self.dom)) {
+                self.own_line(&mut node, parent);
+            }
             node.name = Some(shared_name(e.id().unwrap_or(&tag)));
             node.tag = Some(shared_name(&tag));
             node.image = picture.or_else(|| media.as_ref().and_then(|m| m.poster.clone())).map(Box::new);
@@ -2873,7 +2875,7 @@ fn anonymous_part(tree: &Tree, node: NodeId, display: UiDisplay, name: &str) -> 
         caption_side: s.caption_side,
         ..anonymous_style()
     });
-    part.strut = around.strut.clone();
+    (part.strut, part.style.line_height_unit) = (around.strut.clone(), s.line_height_unit);
     part.name = Some(shared_name(name));
     part
 }

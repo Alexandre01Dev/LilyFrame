@@ -73,7 +73,7 @@ impl Compilation {
                 ..anonymous_style()
             });
             item.name = Some(shared_name(TEXT_ITEM));
-            item.strut = Some(self.strut_of(c).into());
+            self.own_line(&mut item, c);
             let item = self.tree.add_node(item);
             self.tree.add(item, &held);
             children.splice(first..=last, [item]);
