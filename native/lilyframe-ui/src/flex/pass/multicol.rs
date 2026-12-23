@@ -1543,7 +1543,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// A1), and with spanners, its entry of rows (`Workspace::column_rows`), which its record completes. `definite` is
     /// the content box's definite height (then the columns are that tall when `column-fill: auto`, at most that tall
     /// when balanced), `maximum` its maximum. Its own runs between blocks broken between their lines come back with the
-    /// frame the painter breaks them again in ([`OwnRuns`]).
+    /// frame the painter breaks them again in ([`OwnRuns`]). Its own absolute children's static positions (theirs in
+    /// `Workspace::statics` from `statics`) go to their columns ([`OwnStatic`]).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn share_columns(
         &mut self,
@@ -1551,7 +1552,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         style: &Style,
         multicol: Multicol,
         columns: Columns,
-        (child_base, child_count, result_base, runs_at): (usize, usize, usize, usize),
+        (child_base, child_count, result_base, runs_at, statics): (usize, usize, usize, usize, usize),
         (content_top, content_left, available): (f64, f64, f64),
         definite: Option<f64>,
         maximum: Option<f64>,
@@ -1585,6 +1586,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // Flex lines and grid rows broken in parallel (`ParallelSet`): not with `column-height` (kept whole there).
         let mut parallels = Parallels::default();
         let parallel = broken;
+        // Its own absolute boxes, whose static positions go to the columns (`OwnStatic`).
+        let mut own_statics: Vec<OwnStatic> = Vec::new();
         loop {
             let mut budget = FLOAT_BAND_BUDGET.saturating_add(child_count.saturating_mul(4));
             // Its own runs between its blocks, still pending (`Pass::keep_run`), in the order of their children.
@@ -1614,6 +1617,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         && self.float_stands_alone(placed, siblings, &mut budget))
                     .then_some(placed)
                 };
+                let child = self.ws.children[child_base + index];
+                if self.own_style(child).position.out_of_flow() && self.own_style(child).display != Display::None {
+                    own_statics.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+                    own_statics.push(OwnStatic { index: statics + index, first: items.len() as u32, row: breaks.len() as u32, moved: None });
+                }
                 if let Some(placed) = moved(self, index).or_else(float) {
                     let lists = (&mut boxes, &mut items, &mut breaks, &mut runs);
                     let found = (broken.then_some(&mut absolutes), parallel.then_some(&mut parallels));
@@ -1627,7 +1635,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             // Spanners: collected again with the absolute boxes in the boxes that laid them out.
             broken = false;
-            (boxes.clear(), items.clear(), breaks.clear(), runs.clear(), absolutes.clear());
+            (boxes.clear(), items.clear(), breaks.clear(), runs.clear(), absolutes.clear(), own_statics.clear());
             parallels = Parallels::default();
         }
         self.clone_costs(&boxes, &mut items);
@@ -1661,7 +1669,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let filled = if rows > 1 { per_row } else { last };
             let last_row = (rows - 1, last_height);
             let placed = Placed { columns, rtl, available, content_top, content_left, per_row, row_pitch, last_row };
-            let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &[plan], &placed, &parallels.orders)?;
+            let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &[plan], &placed, (&parallels.orders, &mut own_statics))?;
+            self.note_own_statics(node, &own_statics)?;
             let own = (!own.is_empty())
                 .then(|| OwnRuns { frame: [if rtl { available - columns.width } else { 0.0 }, 0.0, columns.width, height], runs: own });
             let extent = f64::from(rows) * row_pitch - gap;
@@ -1741,7 +1750,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         let (per_row, row_pitch, last_row) = (u32::MAX, 0.0, (u32::MAX, 0.0));
         let placed = Placed { columns, rtl, available, content_top, content_left, per_row, row_pitch, last_row };
-        let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &rows, &placed, &parallels.orders)?;
+        let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &rows, &placed, (&parallels.orders, &mut own_statics))?;
+        self.note_own_statics(node, &own_statics)?;
         if !absolutes.is_empty() && !spanned {
             self.share_absolutes(node, &boxes, &absolutes, (&placement, &tops), plan, &placed)?;
         }
@@ -1752,6 +1762,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // Its own runs' lines are broken again in its first column (`ColumnLines`, which its record completes).
         let own = (!own.is_empty()).then(|| OwnRuns { frame: [if rtl { available - columns.width } else { 0.0 }, 0.0, columns.width, height], runs: own });
         Ok((height, filled, entry, own))
+    }
+
+    /// Keeps where the columns moved a container's own absolute boxes' static positions (`OwnStatic`) for its
+    /// `position_absolute`, which lays them out next (`Workspace::static_columns`).
+    fn note_own_statics(&mut self, node: u32, own_statics: &[OwnStatic]) -> Result<(), PassError> {
+        for own in own_statics {
+            if let Some(moved) = own.moved {
+                self.ws.static_columns.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+                self.ws.static_columns.push((own.index, moved));
+            }
+        }
+        Ok(())
     }
 
     /// Breaks the absolute boxes in the columns' content between the columns (`absolutes`: their index among the
@@ -1887,7 +1909,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let plan = RowPlan { first: 0, end: own_items.len() as u32, tops_start: 0, tops_end: own_tops.len() as u32, ..row };
         // Its parent placed it again (its copy, which nothing else refers to yet): placed from there.
         own_boxes[0].record = laid_box.record;
-        self.place_pieces(&mut own_boxes, (&own_items, &mut own_runs), &own_placement, &own_tops, &[plan], placed, &[])?;
+        self.place_pieces(&mut own_boxes, (&own_items, &mut own_runs), &own_placement, &own_tops, &[plan], placed, (&[], &mut []))?;
         // From its parent's border box, where the boxes it is in were placed.
         let (mut x, mut y, mut at) = (origin.0, origin.1, laid_box.parent);
         while at != NONE {
@@ -3127,7 +3149,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         tops: &[Tops],
         rows: &[RowPlan],
         placed: &Placed,
-        orders: &[u32],
+        (orders, own_statics): (&[u32], &mut [OwnStatic]),
     ) -> Result<Vec<ColumnRun>, PassError> {
         let Placed { columns, rtl, available, content_top, content_left, per_row, row_pitch, last_row } = *placed;
         let per_row = per_row.max(1);
@@ -3163,6 +3185,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let piece_end = |row: &RowPlan, column: u32, item: u32| {
             layout_unit(content_top + row.row_top + items[item as usize].bottom() - top_in(row, column))
         };
+        // The container's own absolute boxes: in the column the piece before them in their row ends in, else in its
+        // first one (Blink 158 lays a multi-column container's content out column by column, its absolute boxes'
+        // static positions where that layout reached them; WPT css-break `flexbox/flex-container-fragmentation-003`:
+        // after content that ends in a fifth column of four, one there).
+        for own in own_statics.iter_mut() {
+            let Some(row) = rows.get(own.row as usize) else {
+                continue;
+            };
+            let column = if own.first > row.first && (own.first as usize) <= placement.len() {
+                placement[own.first as usize - 1].1
+            } else {
+                placement.get(row.first as usize).filter(|_| row.end > row.first).map_or(0, |&(start, _)| start)
+            };
+            own.moved = Some([shift(column), row.delta - top_in(row, column), columns.width]);
+        }
         // The box of the row of columns `column` is in, as high as its content goes in the last one.
         let row_box = |row: &RowPlan, column: u32| {
             let top = layout_unit(content_top + row.row_top + lift(column));
@@ -3775,6 +3812,18 @@ struct ColumnBox {
     /// A flex or grid container whose children the columns visit in another order than theirs (`Pass::visual_order`):
     /// where it starts in `Parallels::orders` (`NONE`: theirs).
     order: u32,
+}
+
+/// A multi-column container's own absolute box (`Pass::share_columns`): its index in `Workspace::statics`, how many
+/// pieces and how many spanners come before it, and once the pieces are placed (`Pass::place_pieces`), the column its
+/// static position goes to: that column's left from the content box's, what the single column's static block position
+/// moves by, its width.
+#[derive(Clone, Copy, Debug)]
+struct OwnStatic {
+    index: usize,
+    first: u32,
+    row: u32,
+    moved: Option<[f64; 3]>,
 }
 
 /// A box `Pass::collect_pieces` is splitting (its `open` list).

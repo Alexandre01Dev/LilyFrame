@@ -793,6 +793,10 @@ pub(crate) struct Workspace {
     run_statics: Vec<(u32, f64, Option<LinePlace>)>,
     /// A block container's children's static inline positions beside `statics`, where lines give them.
     static_xs: Vec<Option<LinePlace>>,
+    /// A multi-column container's own absolute children's static positions moved to their columns, from its
+    /// `share_columns` to its `position_absolute`: the index in `statics`, and the column's left from the content box's,
+    /// what the single column's static block position moves by, the column's width (`multicol::OwnStatic`).
+    static_columns: Vec<(usize, [f64; 3])>,
     /// The floats inside a run's inline boxes the container has placed: each one's node and record (in the
     /// container's coordinates), for the run's next layout.
     nested_floats: Vec<(u32, u32)>,
@@ -1084,6 +1088,7 @@ impl Workspace {
         self.results = Vec::new();
         self.statics = Vec::new();
         self.static_xs = Vec::new();
+        self.static_columns = Vec::new();
         self.unfrozen = Vec::new();
         // (Made again whole by the next layout: no node is computed in its pass yet.)
         self.computed_stamp = Vec::new();
@@ -1397,6 +1402,7 @@ impl Workspace {
         self.float_anchors.clear();
         self.run_statics.clear();
         self.static_xs.clear();
+        self.static_columns.clear();
         self.nested_floats.clear();
         self.run_lines.clear();
         self.run_baselines.clear();
@@ -8469,7 +8475,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     &style,
                     multicol,
                     columns,
-                    (child_base, child_count, result_base, runs_at_entry),
+                    (child_base, child_count, result_base, runs_at_entry, statics),
                     (content_top, content_left, available_width),
                     inner_height,
                     maximum,
@@ -8625,6 +8631,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (gutter_width, gutter_height),
             false,
         )?;
+        // (Only its own share of the columns left any: nothing is laid out between the two.)
+        if columns.is_some() && !self.ws.static_columns.is_empty() {
+            self.ws.static_columns.clear();
+        }
         self.ws.statics.truncate(statics);
         self.ws.static_xs.truncate(statics);
         self.finish(depth, child_base, child_count, result_base)?;
@@ -8830,11 +8840,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             {
                 continue;
             }
+            // In a multi-column container: the column its static position is in, its left from the content box's,
+            // its width (`multicol::OwnStatic`).
+            let column = statics
+                .filter(|_| !self.ws.static_columns.is_empty())
+                .and_then(|base| {
+                    let found = self.ws.static_columns.binary_search_by_key(&(base + index), |&(at, _)| at);
+                    found.ok().map(|at| self.ws.static_columns[at].1)
+                });
+            let (shift, column_width) = column.map_or((0.0, None), |[x, _, width]| (x, Some(width)));
             let block_y = statics.map(|base| self.ws.statics[base + index]);
+            let block_y = match column {
+                Some([_, moved, _]) => block_y.map(|y| crate::flex::style::layout_unit(y + moved)),
+                None => block_y,
+            };
             let inline_x = statics
                 .and_then(|base| self.ws.static_xs.get(base + index).copied())
                 .flatten()
-                .map(|place| place.moved(padding.left));
+                .map(|place| place.moved(padding.left + shift));
             let contains = if fixed { self.contains_fixed(parent) } else { contains };
             if !contains {
                 let children = self.ws.record_children.len() as u32;
@@ -8842,9 +8865,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     node: child,
                     children,
                     child_count: 0,
-                    x: inline_x.map_or(0.0, |place| parent_style.border.left + place.x),
+                    x: inline_x.map_or(shift, |place| parent_style.border.left + place.x),
                     y: block_y.unwrap_or(0.0),
-                    width: 0.0,
+                    // (Block-level in a column: its static frame is that column, `COLUMN_X`.)
+                    width: column_width.map_or(0.0, |width| {
+                        width + parent_style.border.horizontal() + gutters.0 + padding.horizontal()
+                    }),
                     height: 0.0,
                     padding: Edges::default(),
                     margins: Edges::default(),
@@ -8852,16 +8878,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     baseline: inline_x.map_or(f64::NAN, |place| place.height),
                     last: NONE,
                     collapse: NONE,
-                    flags: PENDING | inline_x.map_or(0, LinePlace::flags),
+                    flags: match (inline_x, column_width) {
+                        (Some(place), _) => PENDING | place.flags(),
+                        (None, Some(_)) => PENDING | COLUMN_X,
+                        (None, None) => PENDING,
+                    },
                     columns: 0,
                 })?;
                 self.ws.results[result_base + index] = pending;
                 continue;
             }
             let frame = StaticFrame {
-                x: padding.left,
+                x: padding.left + shift,
                 y: padding.top,
-                width: cb_width - padding.horizontal(),
+                width: column_width.unwrap_or(cb_width - padding.horizontal()),
                 height: cb_height - padding.vertical(),
                 block_y: block_y.map(|y| y - parent_style.border.top),
                 inline_x,

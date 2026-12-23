@@ -18593,6 +18593,68 @@ fn an_absolute_box_laid_out_further_up_goes_with_its_static_position_s_column() 
     assert_eq!(rects[2..], [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 100.0, 100.0)], "{rects:?}");
 }
 
+/// A container's own absolute child's static position is in the column the content before it reached, its containing
+/// block the container or further up; the box is not broken between the columns (Chromium 152, probed; WPT css-break
+/// `flexbox/flex-container-fragmentation-003`). In two columns 50 wide and 100 high filled in turn, after a block 130
+/// high: 10 by 10 at 30 in the second column, its containing block the relative container or the root; `top: 0` at the
+/// second column's top; `top: 20px; left: 5px` and 150 high where its insets put it, whole. In balanced columns, after a
+/// block 100 high: at the second column's end.
+#[test]
+fn a_container_s_own_absolute_child_s_static_position_is_in_the_column_its_content_reached() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(100.0, 100.0);
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut relative = container.clone();
+    relative.layout.position = Position::Relative;
+    let absolute = |height: f64, insets: Option<(f64, f64)>| {
+        let mut absolute = sized(10.0, height);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        if let Some((top, left)) = insets {
+            absolute.layout.inset.top = Length::Points(top);
+            if left >= 0.0 {
+                absolute.layout.inset.left = Length::Points(left);
+            }
+        }
+        absolute
+    };
+    let columns = (0.0, 0.0, 100.0, 100.0);
+    for (container, own, expected) in [
+        (relative.clone(), absolute(10.0, None), (50.0, 30.0, 10.0, 10.0)),
+        (container, absolute(10.0, None), (50.0, 30.0, 10.0, 10.0)),
+        (relative.clone(), absolute(30.0, Some((0.0, -1.0))), (50.0, 0.0, 10.0, 30.0)),
+        (relative.clone(), absolute(150.0, Some((20.0, 5.0))), (5.0, 20.0, 10.0, 150.0)),
+    ] {
+        let (mut page, _) = document();
+        let operations = [
+            insert(None, root.clone()),
+            insert(Some(0), container),
+            insert(Some(1), column_block(Some(130.0))),
+            insert(Some(1), own),
+            insert(Some(1), column_block(Some(10.0))),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        assert_eq!(rects[1..], [columns, columns, expected, (50.0, 30.0, 50.0, 10.0)], "{rects:?}");
+    }
+    let mut balanced = relative;
+    balanced.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    balanced.layout.height = Length::Auto;
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), balanced),
+        insert(Some(1), column_block(Some(100.0))),
+        insert(Some(1), absolute(10.0, None)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[1..], [(0.0, 0.0, 100.0, 50.0), (0.0, 0.0, 100.0, 50.0), (50.0, 50.0, 10.0, 10.0)], "{rects:?}");
+}
+
 /// A split box's own height past its content is broken between the columns as an empty block's is (Blink fragments a
 /// block's block size; WPT css-break `flexbox/single-line-column-flex-fragmentation-005`): a block 400 high around an
 /// empty child, in four columns 25 wide and 100 high filled in turn, is in all four (the union of its fragments 100 by
