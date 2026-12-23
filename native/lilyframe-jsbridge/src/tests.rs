@@ -870,6 +870,39 @@ fn security_a_noscripts_content_is_read_as_chromium_reads_it_in_each_document() 
     );
 }
 
+/// The page's tree comes from its compiler with names alone; each element is of the namespace that the bridge's own parser
+/// gives it (Chromium's: lilyframe-html's tests), whatever it is nested in.
+#[test]
+fn a_pages_foreign_elements_are_of_the_namespaces_the_parser_gives() {
+    let names = [
+        "svg", "math", "mi", "mo", "mn", "ms", "mtext", "annotation-xml", "annotation-xml encoding=Text/HTML", "annotation-xml encoding=x", "foreignObject",
+        "desc", "title", "mglyph", "malignmark", "g", "q", "x-y",
+    ];
+    let mut seed = 5u64;
+    let mut pages = vec!["<math><mi><b></b><mglyph><q>".to_string(), "<math><svg>".into(), "<svg><math>".into(), "<math><annotation-xml><svg>".into()];
+    for n in 0..150 {
+        let mut page = String::from(if n % 2 == 0 { "<math>" } else { "<svg>" });
+        for _ in 0..2 + n % 6 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            page.push_str(&format!("<{}>", names[(seed >> 33) as usize % names.len()]));
+        }
+        pages.push(page);
+    }
+    let said = "const said = (e) => `${e.localName} ${e.namespaceURI.slice(-6)}(${[...e.children].map(said)})`;";
+    let parser = World::new();
+    parser.call("__lily_load", PAGE);
+    // (As lilyframe-host's `write_json` writes it: names in lower case, no namespace.)
+    parser.eval(&format!("{said} globalThis.said = said; const model = (e) => ({{ t: e.localName.toLowerCase(), a: Object.fromEntries([...e.attributes].map((a) => [a.name, a.value])), c: [...e.children].map(model) }}); globalThis.model = model;"));
+    for page in pages {
+        parser.eval(&format!("globalThis.read = new DOMParser().parseFromString('<!doctype html>{page}', 'text/html').documentElement"));
+        let model = parser.eval("JSON.stringify({ href: 'file:///p.html', name: 'p', viewport: [400, 300, 1], document: { i: 0, t: '#document', c: [model(read)] } })");
+        let world = World::new();
+        world.call("__lily_load", &model);
+        world.call("__lily_run", "");
+        assert_eq!(world.eval(&format!("{said} said(document.documentElement)")), parser.eval("said(read)"), "{page}");
+    }
+}
+
 /// A measure, not a test: 1,000 rows of ten elements cloned from a template and appended, ROWS_ROUNDS times (30), with an
 /// img in each when ROWS_IMG is set. In a release build, `--ignored --nocapture`; the instructions of a round are those of
 /// the process (`/usr/bin/time -l`) with rounds less those with none, over the rounds.
@@ -896,6 +929,28 @@ fn cost_of_rows_cloned_from_a_template() {
     times.sort_by(f64::total_cmp);
     if let (Some(best), Some(middle)) = (times.first(), times.get(times.len() / 2)) {
         println!("ROWS best {best:.3} median {middle:.3} ms, elements {}", w.eval("list.querySelectorAll('*').length"));
+    }
+}
+
+/// The host says the page's doctype and mode (`d`, `m`): a page without a doctype has none, is in quirks mode, and there
+/// its classes and ids match in any case, as in Chromium.
+#[test]
+fn a_pages_doctype_and_mode_are_its_documents() {
+    let page = |more: &str| PAGE.replacen("\"t\":\"#document\",", &format!("\"t\":\"#document\",{more}"), 1);
+    let asked = "[document.compatMode, document.doctype && [document.doctype.name, document.doctype.publicId, document.doctype.systemId].join('|'),
+        document.firstChild.nodeType, document.querySelectorAll('.A.B').length, document.querySelectorAll('#LABEL').length,
+        document.getElementsByClassName('A').length, document.getElementById('LABEL') === null, document.scrollingElement.localName].join()";
+    for (more, said) in [
+        ("", "CSS1Compat,html||,10,0,0,0,true,html"),
+        (r#""m":0,"d":["html","",""],"#, "CSS1Compat,html||,10,0,0,0,true,html"),
+        (r#""m":1,"d":null,"#, "BackCompat,,1,1,1,1,true,body"),
+        (r#""m":1,"d":["html","-//W3C//DTD HTML 3.2//EN",""],"#, "BackCompat,html|-//W3C//DTD HTML 3.2//EN|,10,1,1,1,true,body"),
+        (r#""m":2,"d":["html","p","s"],"#, "CSS1Compat,html|p|s,10,0,0,0,true,html"),
+    ] {
+        let w = World::new();
+        w.call("__lily_load", &page(more));
+        w.call("__lily_run", "");
+        assert_eq!(w.eval(asked), said, "{more}");
     }
 }
 

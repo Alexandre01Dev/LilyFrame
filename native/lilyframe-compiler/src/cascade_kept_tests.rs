@@ -144,6 +144,7 @@ fn rule(dice: &mut Dice) -> String {
 fn compiled(html: &str, rules: &[String], width: f64, keeper: Option<Option<Vec<u8>>>) -> (Vec<String>, Option<(Report, Option<Vec<u8>>)>) {
     let dom = parse(html, false);
     let mut cascade = Cascade::new(Media { width, height: 600.0, dark: false, scripting: true }, None);
+    cascade.any_case = dom.matches_in_any_case();
     cascade.add("div, p { display: block } a:any-link { color: blue } :disabled { color: gray }", Origin::UserAgent, "ua", None, None);
     cascade.add(&rules.join("\n"), Origin::Author, "a.css", None, None);
     let window = Default::default();
@@ -261,6 +262,22 @@ fn only_what_a_change_may_reach_is_matched_again() {
     rules.remove(1);
     let removed = load(&rows(100, ""), &rules, &data);
     assert_eq!(removed.elements - removed.reused, 100);
+}
+
+/// A page whose doctype changed since the load before: its classes and ids match in any case, or no longer do.
+#[test]
+fn nothing_kept_of_a_page_in_quirks_mode_is_taken_in_another() {
+    let rules = [".ROW { width: 7px }", "#Top a { width: 8px }", "h1 { margin: 0 }"].map(String::from);
+    let page = |doctype: &str| format!("{doctype}<html><head></head><body><div class=row id=top><a>x</a></div><p class=Row>y</p><h1>t</h1></body></html>");
+    let fresh = ["", "<!DOCTYPE html>"].map(|doctype| compiled(&page(doctype), &rules, 800.0, Some(None)));
+    assert_ne!(fresh[0].0, fresh[1].0);
+    for (now, before) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let data = fresh[before].1.as_ref().unwrap().1.clone().unwrap();
+        let (records, report) = compiled(&page(["", "<!DOCTYPE html>"][now]), &rules, 800.0, Some(Some(data)));
+        assert!(records == fresh[now].0, "{before} then {now}");
+        let report = report.unwrap().0;
+        assert_eq!((report.reused == report.elements, report.same_rules), (now == before, now == before), "{before} then {now}");
+    }
 }
 
 /// Whatever is read is this format whole, or nothing.

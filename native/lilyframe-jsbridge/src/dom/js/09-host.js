@@ -1588,9 +1588,7 @@
       return t;
     }
     let tag = String(n.t);
-    let elementNs = ns;
-    if (tag === 'svg') elementNs = SVG_NS;
-    else if (tag === 'math') elementNs = MATHML_NS;
+    const elementNs = parsedNs(ns, tag);
     if (elementNs === SVG_NS) tag = SVG_TAG_CASE.get(tag) || tag;
     const e = N.createElement(mainDocument, elementNs, tag);
     N.setHostId(e, n.i);
@@ -1611,10 +1609,23 @@
     if (n.r !== undefined && n.r !== '') N.insert(e, N.createText(mainDocument, 3, String(n.r)), 0);
     return e;
   }
+  // The model has the names alone: where an element's children are, as the HTML parser sees it (a namespace, or one of two
+  // places of MathML's), and the namespace it gives an element of that name there (the HTML Standard, 13.2.6 and
+  // 13.2.6.5: the children of a MathML text integration point are HTML's but for two, an annotation-xml's svg is SVG's).
+  const MATHML_TEXT = 'mathml text', MATHML_ANNOTATION = 'mathml annotation';
   const childNs = (e, ns) => {
-    if (ns === SVG_NS && ['foreignObject', 'desc', 'title'].includes(localNameOf(e))) return HTML_NS;
-    if (ns === MATHML_NS && localNameOf(e) === 'annotation-xml' && /^(text\/html|application\/xhtml\+xml)$/i.test(N.getAttr(e, 'encoding') || '')) return HTML_NS;
-    return N.ns(e) === 2 ? SVG_NS : N.ns(e) === 3 ? MATHML_NS : HTML_NS;
+    if (ns === HTML_NS) return ns;
+    const name = localNameOf(e);
+    if (ns === SVG_NS) return name === 'foreignObject' || name === 'desc' || name === 'title' ? HTML_NS : ns;
+    if (name === 'mi' || name === 'mo' || name === 'mn' || name === 'ms' || name === 'mtext') return MATHML_TEXT;
+    if (name !== 'annotation-xml') return ns;
+    return /^(text\/html|application\/xhtml\+xml)$/i.test(N.getAttr(e, 'encoding') || '') ? HTML_NS : MATHML_ANNOTATION;
+  };
+  const parsedNs = (place, tag) => {
+    if (place === MATHML_TEXT && (tag === 'mglyph' || tag === 'malignmark')) return MATHML_NS;
+    if (place === MATHML_ANNOTATION) return tag === 'svg' ? SVG_NS : MATHML_NS;
+    if (place === SVG_NS || place === MATHML_NS) return place;
+    return tag === 'svg' ? SVG_NS : tag === 'math' ? MATHML_NS : HTML_NS;
   };
   // A shadow root its host's template declares, attached where the parser reads the template (the scripts after it see
   // it); the host has the template as the page is written, and is told once the page is read.
@@ -2664,7 +2675,10 @@
         for (const n of nodes) N.adopt(n, mainDocument);
         moveChildren(nodes, mainDocument, later);
       } else {
-        N.insert(mainDocument, N.createDoctype(mainDocument, 'html', '', ''), 0);
+        // (Its doctype, null without one, and its mode; a host that says neither has a page in standards mode.)
+        const doctype = model.d === undefined ? ['html', '', ''] : model.d;
+        if (doctype) N.insert(mainDocument, N.createDoctype(mainDocument, ...doctype.map(String)), 0);
+        N.setQuirks(mainDocument, model.m === 1 || model.m === 2 ? model.m : 0);
         N.setHostId(mainDocument, model.i ?? 0);
         const root = model.t === 'html' ? model : (model.c || []).find((n) => n.t === 'html');
         bodyModel = (root && root.c || []).find((n) => n.t === 'body') ?? null;

@@ -756,10 +756,12 @@ pub(super) const DEFAULTS: &str = "the browser's defaults";
 impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
         apply::start_substitutions();
-        let mut options = options;
+        let (mut options, mut dom) = (options, dom);
+        dom.match_in_any_case(in_quirks_mode(&options, &dom));
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
         let mut cascade = Cascade::new(media, options.load_stylesheet.clone());
+        cascade.any_case = dom.matches_in_any_case();
         if let Some(less) = options.less_motion {
             cascade.set_less_motion(less);
         }

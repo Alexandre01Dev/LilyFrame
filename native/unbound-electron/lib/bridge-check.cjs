@@ -73,6 +73,8 @@ const STAMP_FORM = /^(?:[0-9a-f]{40}(?:-dirty)?|unknown)$/;
 const STAMP_ROOM = 64;
 /** The folder whose commits the stamp names, in a checkout. */
 const FOLDER = 'native/lilyframe-jsbridge';
+/** Its HTML parser, the page compiler's too, in a folder of its own: its commits count as the bridge's. */
+const PARSER = 'native/lilyframe-html';
 
 const scanned = new Map();
 // What earlier processes found, from the file rememberIn reads, and what this one found since (to be written there):
@@ -238,7 +240,7 @@ function headCommit(repo) {
 }
 
 /**
- * The commits of the checkout `repo` that touched FOLDER since `commit` (`{ subjects }`, each '<short hash> <subject>',
+ * The commits of the checkout `repo` that touched FOLDER or PARSER since `commit` (`{ subjects }`, each '<short hash> <subject>',
  * newest first), or why git could not say (`{ why }`). One `git log` per checkout, commit, HEAD and git, remembered;
  * a list of commits for a HEAD read from the checkout's files is kept for the next processes too (rememberIn), by
  * checkout, commit and HEAD: the commits between two commits are the same whichever git says them.
@@ -256,7 +258,7 @@ function commitsSince(repo, commit, git) {
   // (The checkout named, not one a git hook running this would point at.)
   const env = { ...process.env };
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) delete env[name];
-  const r = spawnSync(git, ['-C', repo, '--no-optional-locks', 'log', '--format=%h %s', `${commit}..HEAD`, '--', FOLDER], {
+  const r = spawnSync(git, ['-C', repo, '--no-optional-locks', 'log', '--format=%h %s', `${commit}..HEAD`, '--', FOLDER, PARSER], {
     encoding: 'utf8',
     env,
     timeout: 10000,

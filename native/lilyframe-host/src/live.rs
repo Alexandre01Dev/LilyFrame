@@ -2213,7 +2213,7 @@ impl LiveSite {
             let mut stack = vec![root];
             while let Some(e) = stack.pop() {
                 freed.push(e);
-                stack.extend(self.dom[e].children.iter().copied());
+                stack.extend(self.dom[e].held());
             }
             // Still drawn, by the compilation's map (a compilation that kept its old tree): tried again next time.
             if states.as_ref().is_some_and(|s| s.page.draws_any(&freed[start..])) {
@@ -2321,7 +2321,11 @@ impl LiveSite {
         let mut sources = HashMap::new();
         let directory = &self.directory;
         let read = self.frame.is_some() || !crate::electron::network_page();
-        for n in nodes_and_self(dom, DOCUMENT) {
+        // (What a template holds is no part of the page: where a file is asked of an authority, a script in there is asked
+        // for once a script puts it in the page, `script.load`, as Chromium does. On this disk nobody is asked, and a page
+        // compiled into a bundle has no other copy of the text.)
+        let elements = if lilyframe_compiler::site::asks_ahead() { dom.descendants_and_self(DOCUMENT) } else { nodes_and_self(dom, DOCUMENT) };
+        for n in elements {
             let e = &dom[n];
             // (Nor a module of an iframe's page: it is asked for as one.)
             let module = self.frame.is_some() && crate::electron::network_page() && e.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("module"));
@@ -2379,6 +2383,16 @@ impl LiveSite {
         }
         _ = write!(out, "{{\"i\":{id},\"t\":");
         json::quote_into(out, &e.tag);
+        if n == DOCUMENT {
+            // (`document.compatMode` and `document.doctype`: the mode the page is laid out in, 1 for quirks.)
+            let quirks = !self.options.standards_mode.unwrap_or(self.options.xhtml || !lilyframe_compiler::html::is_quirks_mode(dom));
+            let limited = !quirks && !self.options.xhtml && lilyframe_compiler::html::has_line_quirk(dom);
+            _ = write!(out, ",\"m\":{},\"d\":", if quirks { 1 } else if limited { 2 } else { 0 });
+            match lilyframe_compiler::html::doctype(dom) {
+                Some(ids) => out.push_str(&format!("[{}]", ids.map(|id| json::quote(&id)).join(","))),
+                None => out.push_str("null"),
+            }
+        }
         out.push_str(",\"a\":{");
         let mut first = true;
         for (k, v) in e.attributes.iter().filter(|(k, _)| !k.starts_with('#')) {
@@ -2406,7 +2420,7 @@ impl LiveSite {
         };
         // (A comment has no id: the host draws none, and is told of none.)
         let write = |text: &str, out: &mut String| out.push_str(&format!("{{\"t\":\"#comment\",\"x\":{}}}", json::quote(text)));
-        for &c in &e.children {
+        for c in e.held() {
             for text in comments.before.get(&c).into_iter().flatten() {
                 comma(out);
                 write(text, out);
@@ -2836,6 +2850,7 @@ impl LiveSite {
                         self.dom.el(e).remove_attr(name);
                     }
                 }
+                self.dom.dom.name(e);
                 !name.starts_with("on")
             }
             // A field's value, a checkbox's checkedness, an option's selectedness: what the page shows of them is what the
@@ -3038,7 +3053,7 @@ impl LiveSite {
 
     /// Whether a style sheet's element is at or under `e`.
     fn holds_sheet(&self, e: ElementId) -> bool {
-        nodes_and_self(&self.dom, e).into_iter().any(|n| self.is_sheet(n))
+        self.dom.descendants_and_self(e).into_iter().any(|n| self.is_sheet(n))
     }
 
     fn register(&mut self, node: ElementId, id: i32) {
@@ -3154,6 +3169,7 @@ impl LiveSite {
             for (k, v) in sent {
                 element.set_attr(k, v.to_string());
             }
+            self.dom.dom.name(node);
         }
         if let Some(raw) = raw.as_deref() {
             if self.dom[node].text.as_deref() != Some(raw) {
@@ -3245,6 +3261,7 @@ impl TrackedDom {
         match self.free.pop() {
             Some(e) => {
                 self.dom.nodes.set(e, element);
+                self.dom.name(e);
                 self.note(e);
                 e
             }
@@ -3372,6 +3389,7 @@ fn first_difference(a: &Dom, b: &Dom) -> Option<ElementId> {
             && x.namespace == y.namespace
             && x.attributes == y.attributes
             && x.children == y.children
+            && x.contents == y.contents
             && x.parent == y.parent
             && x.text == y.text
     };
@@ -3381,15 +3399,13 @@ fn first_difference(a: &Dom, b: &Dom) -> Option<ElementId> {
     })
 }
 
-/// This node and every node under it, text included, in document order.
+/// This node and every node under it, text and templates' contents included, in document order.
 fn nodes_and_self(dom: &Dom, n: ElementId) -> Vec<ElementId> {
     let mut out = Vec::new();
     let mut stack = vec![n];
     while let Some(x) = stack.pop() {
         out.push(x);
-        for &c in dom[x].children.iter().rev() {
-            stack.push(c);
-        }
+        stack.extend(dom[x].held().rev());
     }
     out
 }
@@ -3427,6 +3443,22 @@ mod tests {
         let mut options = desktop_options(800.0, 600.0);
         options.color_scheme_dark = Some(false);
         LiveSite::from_html(options, String::new(), String::new(), "about:blank".into(), source, None, 800.0, 600.0)
+    }
+
+    #[test]
+    fn the_scripts_document_has_the_pages_doctype_and_mode() {
+        let xhtml = "html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\"";
+        let limited = r#""m":2,"d":["html","-//W3C//DTD XHTML 1.0 Transitional//EN","http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"]"#;
+        for (doctype, said) in [
+            ("<!DOCTYPE HTML>", r#""m":0,"d":["html","",""]"#),
+            ("", r#""m":1,"d":null"#),
+            ("<!doctype html public \"-//W3C//DTD HTML 3.2//EN\">", r#""m":1,"d":["html","-//W3C//DTD HTML 3.2//EN",""]"#),
+            (&format!("<!doctype {xhtml}>"), limited),
+        ] {
+            let live = static_site(&format!("{doctype}<title>t</title><p>a"));
+            let document = live.tree_json(&live.dom, DOCUMENT);
+            assert!(document.starts_with(&format!("{{\"i\":0,\"t\":\"#document\",{said},\"a\":{{")), "{document}");
+        }
     }
 
     #[test]
@@ -3672,13 +3704,46 @@ mod tests {
         let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
         let bundle = live.compile().unwrap();
         let host = live.dom().find_by_id(DOCUMENT, "host").unwrap();
-        assert!(live.dom()[host].children.iter().any(|&c| live.dom()[c].tag == "template"));
+        let template = live.dom()[host].children.iter().copied().find(|&c| live.dom()[c].tag == "template").unwrap();
+        assert_eq!((live.dom()[template].contents.len(), live.dom()[template].children.len()), (3, 0));
         assert!(bundle.dom.as_ref().unwrap().document.contains("shadowrootmode"));
         let states = bundle.live.expect("a page with :hover has states");
         assert!(states.page.dom[host].shadow != 0);
         let style = &states.page.tree.nodes.iter().find(|n| n.name.as_deref() == Some("in")).expect("the shadow tree's p").style;
         assert_eq!((style.width.value, style.height.value), (20.0, 21.0));
         assert!(states.page.tree.nodes.iter().any(|n| n.name.as_deref() == Some("light")), "the slotted p");
+    }
+
+    /// A template's contents: given to the page's scripts in its place, each node with its id; a node they take out of it is
+    /// the page's; the rest is freed with the template.
+    #[test]
+    fn a_templates_contents_go_to_the_scripts_and_are_freed_with_it() {
+        let html = "<!doctype html><style>p:hover { color: red }</style><body><p>a</p><template id=t>x<!--c--><b id=in>b</b><u></u></template></body>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let mut bundle = live.compile().unwrap();
+        let states = bundle.live.as_mut().expect("a page with :hover has states");
+        let template = live.dom().find_by_id(DOCUMENT, "t").unwrap();
+        let body = live.dom()[template].parent.unwrap();
+        let [x, b, u] = live.dom()[template].contents[..] else { panic!("three nodes") };
+        let ids = [body, template, x, b, u, live.dom()[b].children[0]].map(|e| live.js_id(e).unwrap());
+        let [body_id, t_id, x_id, b_id, u_id, text_id] = ids;
+        let written = format!(
+            r##""a":{{"id":"t"}},"c":[{{"i":{x_id},"x":"x"}},{{"t":"#comment","x":"c"}},{{"i":{b_id},"t":"b","a":{{"id":"in"}},"c":[{{"i":{text_id},"x":"b"}}]}},{{"i":{u_id},"t":"u","a":{{}},"c":[]}}]"##
+        );
+        let document = &bundle.dom.as_ref().unwrap().document;
+        assert!(document.contains(&written), "{written}\n{document}");
+        live.apply(&record_of(&format!(
+            r#"{{"o":"insert","p":{body_id},"b":null,"n":{{"i":{b_id},"t":"b","a":{{"id":"in"}},"c":[{{"i":{text_id},"x":"b"}}]}}}}"#
+        )));
+        assert_eq!((live.dom()[template].contents.as_slice(), live.dom()[b].parent), ([x, u].as_slice(), Some(body)));
+        let touched = live.take_touched();
+        assert!(states.follow(live.dom(), &touched).0.is_some());
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+        live.apply(&record_of(&format!(r#"{{"o":"remove","p":{body_id},"i":{t_id}}}"#)));
+        let mut freed = live.reclaim(None);
+        freed.sort_unstable();
+        assert_eq!(freed, [t_id, x_id, u_id]);
+        assert_eq!(live.element(b_id), Some(b));
     }
 
     /// Rows asleep that a script builds again as they were (the worst-case page at each hover: its whole list made again,

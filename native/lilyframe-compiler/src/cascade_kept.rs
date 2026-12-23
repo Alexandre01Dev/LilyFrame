@@ -384,7 +384,7 @@ impl Features {
         let mut named = 0;
         for (name, value) in &e.attributes {
             if name.eq_ignore_ascii_case("id") {
-                let id = text(1, value);
+                let id = text(1, e.id_name().unwrap_or(value));
                 named = id;
                 if self.ids.contains(&id) {
                     attributes = attributes.wrapping_add(id);
@@ -467,7 +467,7 @@ fn signatures(dom: &Dom, reads: &Reads) -> Vec<u64> {
                 (place.before_of_type, place.of_type) = *t;
                 t.0 += 1;
             }
-            let (names, classes) = match dom[c].attr("class") {
+            let (names, classes) = match dom[c].class_names() {
                 None => (none.clone(), [0; 3]),
                 Some(list) => lists
                     .entry(list)
@@ -562,6 +562,10 @@ impl Rules {
             } else {
                 nth = 0;
                 of_rule = mixed(&[text(5, &e.selectors), conditions, e.origin as u64, e.sheets]);
+                // (Its names in lower case, it is another rule than the one written the same in a page of another mode.)
+                if cascade.any_case {
+                    of_rule = mixed(&[of_rule, 1]);
+                }
                 declared = e.layer.iter().fold(1, |h, &l| quick(h, &l.to_le_bytes()));
                 for d in e.declarations.iter() {
                     declared = quick(quick(declared, d.property.as_bytes()), d.value.as_bytes()).wrapping_add(d.important as u64);
