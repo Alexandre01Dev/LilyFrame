@@ -47,3 +47,39 @@ fn a_float_of_no_width_takes_no_room() {
         ],
     );
 }
+
+/// An absolute box after the space that ends a full line is on the next one.
+#[test]
+fn an_absolute_box_after_a_full_line_is_on_the_next() {
+    check(
+        "space",
+        "body{margin:0;font:12px/16px Arial}section{border-top:1px solid;margin-bottom:4px;display:flow-root}section>div{width:100px}i{display:inline-block;height:12px;width:60px}b{position:absolute;width:5px;height:5px}u{float:left;width:30px;height:10px}",
+        &[
+            ("<section><div id=a><i id=b style=width:100px></i> <b id=c></b></div></section>", &[[0.0, 1.0, 100.0, 16.0], [0.0, 1.0, 100.0, 12.0], [100.0, 1.0, 5.0, 5.0]]),
+            ("<section><div id=a><i id=b style=width:100px></i> <b id=c></b> <i id=d></i></div></section>", &[[0.0, 1.0, 100.0, 32.0], [0.0, 1.0, 100.0, 12.0], [0.0, 17.0, 5.0, 5.0], [0.0, 17.0, 60.0, 12.0]]),
+            ("<section><div id=a><i id=b style=width:99px></i> <b id=c></b> <i id=d></i></div></section>", &[[0.0, 1.0, 100.0, 32.0], [0.0, 1.0, 99.0, 12.0], [0.0, 17.0, 5.0, 5.0], [0.0, 17.0, 60.0, 12.0]]),
+            ("<section><div id=a><i id=b style=width:99px></i> <b id=c></b></div></section>", &[[0.0, 1.0, 100.0, 16.0], [0.0, 1.0, 99.0, 12.0], [99.0, 1.0, 5.0, 5.0]]),
+            ("<section><div id=a><i id=b style=width:80px></i> <b id=c></b> <i id=d></i></div></section>", &[[0.0, 1.0, 100.0, 32.0], [0.0, 1.0, 80.0, 12.0], [80.0, 1.0, 5.0, 5.0], [0.0, 17.0, 60.0, 12.0]]),
+            ("<section><div id=a><i id=b style=width:200px></i> <b id=c></b></div></section>", &[[0.0, 1.0, 100.0, 16.0], [0.0, 1.0, 200.0, 12.0], [0.0, 17.0, 5.0, 5.0]]),
+            ("<section><div id=a><i id=b style=width:200px></i><b id=c></b> <i id=d></i></div></section>", &[[0.0, 1.0, 100.0, 32.0], [0.0, 1.0, 200.0, 12.0], [0.0, 17.0, 5.0, 5.0], [0.0, 17.0, 60.0, 12.0]]),
+            ("<section><div id=a><i id=b style=width:200px></i><b id=c></b> <b id=d></b><i id=e></i></div></section>", &[[0.0, 1.0, 100.0, 32.0], [0.0, 1.0, 200.0, 12.0], [0.0, 17.0, 5.0, 5.0], [0.0, 17.0, 5.0, 5.0], [0.0, 17.0, 60.0, 12.0]]),
+            ("<section><div id=a><i id=b style=width:200px></i> <b id=c></b> <b id=d></b><i id=e></i></div></section>", &[[0.0, 1.0, 100.0, 32.0], [0.0, 1.0, 200.0, 12.0], [0.0, 17.0, 5.0, 5.0], [0.0, 17.0, 5.0, 5.0], [0.0, 17.0, 60.0, 12.0]]),
+            ("<section><div id=a><i id=b style=width:200px></i> <b id=c></b> <b id=d></b>abc</div></section>", &[[0.0, 1.0, 100.0, 32.0], [0.0, 1.0, 200.0, 12.0], [0.0, 17.0, 5.0, 5.0], [0.0, 17.0, 5.0, 5.0]]),
+            ("<section><div id=a>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa <b id=b></b> <b id=c></b>abc</div></section>", &[[0.0, 1.0, 100.0, 32.0], [0.0, 17.0, 5.0, 5.0], [0.0, 17.0, 5.0, 5.0]]),
+            ("<section><div id=a>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa <b id=b></b></div></section>", &[[0.0, 1.0, 100.0, 16.0], [0.0, 17.0, 5.0, 5.0]]),
+            ("<section><div id=a>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa<b id=b></b></div></section>", &[[0.0, 1.0, 100.0, 16.0], [0.0, 17.0, 5.0, 5.0]]),
+            ("<section><div id=a>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa <span id=b><b id=c></b></span></div></section>", &[[0.0, 1.0, 100.0, 16.0], [0.0, 17.0, 0.0, 0.0], [0.0, 17.0, 5.0, 5.0]]),
+            ("<section><div id=a><i id=b style=width:200px></i> <u id=c></u></div></section>", &[[0.0, 1.0, 100.0, 16.0], [0.0, 1.0, 200.0, 12.0], [0.0, 17.0, 30.0, 10.0]]),
+            ("<section><div id=a><i id=b style=width:200px></i> <u id=c></u><b id=d></b></div></section>", &[[0.0, 1.0, 100.0, 16.0], [0.0, 1.0, 200.0, 12.0], [0.0, 17.0, 30.0, 10.0], [30.0, 17.0, 5.0, 5.0]]),
+            ("<section><div id=a><i id=b style=width:200px></i> <b id=c></b><u id=d></u><b id=e></b>abc</div></section>", &[[0.0, 1.0, 100.0, 32.0], [0.0, 1.0, 200.0, 12.0], [30.0, 17.0, 5.0, 5.0], [0.0, 17.0, 30.0, 10.0], [30.0, 17.0, 5.0, 5.0]]),
+            ("<section><div id=a><i id=b style=width:200px></i> <span id=c></span><b id=d></b></div></section>", &[[0.0, 1.0, 100.0, 16.0], [0.0, 1.0, 200.0, 12.0], [200.0, 2.0, 0.0, 14.0], [0.0, 17.0, 5.0, 5.0]]),
+            ("<section><div id=a><i id=b style=width:200px></i> <b id=c></b><br>abc</div></section>", &[[0.0, 1.0, 100.0, 48.0], [0.0, 1.0, 200.0, 12.0], [0.0, 17.0, 5.0, 5.0]]),
+            ("<section><div id=a><i id=b style=width:200px></i> <b id=c></b><p id=d>abc</div></section>", &[[0.0, 1.0, 100.0, 44.0], [0.0, 1.0, 200.0, 12.0], [0.0, 17.0, 5.0, 5.0], [0.0, 29.0, 100.0, 16.0]]),
+            ("<section><div id=a style=text-align:right><i id=b style=width:80px></i> <b id=c></b></div></section>", &[[0.0, 1.0, 100.0, 16.0], [20.0, 1.0, 80.0, 12.0], [100.0, 1.0, 5.0, 5.0]]),
+            ("<section><div id=a style=text-align:right><i id=b style=width:80px></i> <b id=c></b> <i id=d></i></div></section>", &[[0.0, 1.0, 100.0, 32.0], [20.0, 1.0, 80.0, 12.0], [100.0, 1.0, 5.0, 5.0], [40.0, 17.0, 60.0, 12.0]]),
+            ("<section><div id=a style=white-space:nowrap><i id=b style=width:200px></i> <b id=c></b><i id=d></i></div></section>", &[[0.0, 1.0, 100.0, 16.0], [0.0, 1.0, 200.0, 12.0], [203.344, 1.0, 5.0, 5.0], [203.344, 1.0, 60.0, 12.0]]),
+            ("<section><div id=a style=white-space:pre-wrap><i id=b style=width:200px></i> <b id=c></b><i id=d></i></div></section>", &[[0.0, 1.0, 100.0, 32.0], [0.0, 1.0, 200.0, 12.0], [0.0, 17.0, 5.0, 5.0], [0.0, 17.0, 60.0, 12.0]]),
+            ("<section><div id=a style=white-space:pre-wrap><i id=b style=width:97px></i> <b id=c></b><i id=d></i></div></section>", &[[0.0, 1.0, 100.0, 32.0], [0.0, 1.0, 97.0, 12.0], [0.0, 17.0, 5.0, 5.0], [0.0, 17.0, 60.0, 12.0]]),
+        ],
+    );
+}

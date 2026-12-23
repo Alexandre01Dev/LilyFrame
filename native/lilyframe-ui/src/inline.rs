@@ -3975,7 +3975,16 @@ impl<'s, S: Source> Breaker<'s, S> {
                         soft,
                         gap,
                     } = segment;
-                    if !content {
+                    // An absolute box after a space with no room for it is after the break there, at the next line's start
+                    // (Blink's `LineBreaker::NextLine`: it is no item that can trail; Chromium 152, probed; WPT CSS2
+                    // `float-after-wrapped-out-of-flow-box`).
+                    let away = !content
+                        && !glued
+                        && inked
+                        && pending.is_some()
+                        && width + space_gap + space > line_width + text::UNIT + FIT_EPSILON
+                        && self.places(&before, pieces);
+                    if !content && !away {
                         // Edges of no width after a pending space: they wait for what follows it.
                         if inked && pending.is_some() {
                             match &mut deferred {
@@ -4016,7 +4025,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         continue;
                     }
                     // Up to one layout unit past the room still fits (`text::UNIT`).
-                    if !first && !glued && (spent || reach > line_width + text::UNIT + FIT_EPSILON) {
+                    if !first && !glued && (spent || away || reach > line_width + text::UNIT + FIT_EPSILON) {
                         // From the first edge waiting after the space, if any.
                         let from = deferred.take().map_or(before, |(from, _)| from);
                         // Kept spaces hang there with their width, inside their boxes: the edges come after them
@@ -4373,6 +4382,13 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// items that end among them goes before what follows each).
     fn emit(&self, from: &Cursor<'s, S>, pieces: usize, x: f64, line: LineBox<'_>, sink: &mut dyn Sink, snap: Snap) {
         self.emit_hyphenated(from, pieces, x, line, sink, snap, 0.0, 0.0);
+    }
+
+    /// Whether an absolute box's place is among the `pieces` from `from`.
+    #[inline(never)]
+    fn places(&self, from: &Cursor<'s, S>, pieces: usize) -> bool {
+        let mut cursor = from.clone();
+        (0..pieces).any(|_| matches!(cursor.next(), Some(Piece::Open { mark: true, .. })))
     }
 
     /// Whether a line `line_width` wide breaks after the segment that ends at `after`, `reach` from its start: what comes
