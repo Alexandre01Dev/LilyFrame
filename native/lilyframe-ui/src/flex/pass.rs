@@ -1982,6 +1982,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// The style of a pass node in the frame being laid out: borrowed from the source, or a copy of a base-size
     /// variant's, or a copy in the frame's terms (`frame.rs`).
     fn style(&self, node: u32) -> StyleView<'s> {
+        // (The height a box's content gives it, which its keyword limits are of, is within no maximum: a minimum wins over
+        // one. Edge 159, probed: `min-height: max-content; max-height: 5px` around two lines is their height.)
+        if node == self.measuring && node != NONE {
+            let style = self.style_as_given(node);
+            return StyleView::owned(Style { max_height: Length::Auto, ..*style });
+        }
+        self.style_as_given(node)
+    }
+
+    fn style_as_given(&self, node: u32) -> StyleView<'s> {
         if node & VARIANT == 0 {
             view(self.source, node, self.uniform, self.frame)
         } else {
@@ -3411,7 +3421,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // A `calc-size()` of the height its content gives it, or its ratio: what holds is of no definite height.
         let calculates = |length: Length| matches!(length, Length::CalcSize { .. });
         let by_content = calculates(style.height) || height.is_none() && (calculates(style.min_height) || calculates(style.max_height));
-        let indefinite_height = indefinite_height || by_content;
+        let mut indefinite_height = indefinite_height || by_content;
         if by_content {
             height = self.calculated_height(
                 node,
@@ -3455,6 +3465,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let parent = self.style(parent);
                 parent.display == Display::Grid || parent.display == Display::Flex && is_row(&parent)
             });
+        // An automatic height is the content's already, which its keyword minimum keeps over a maximum: found first, as a
+        // height of its own, but one that its percentages are not of.
+        let kept = height.is_none()
+            && content_keyword(style.min_height)
+            && style.min_height.basis() != Some(Length::Auto)
+            && dimension(style.max_height, cb_height, extra_height, &style).is_some();
+        if kept && style.display != Display::Table && self.measuring != node {
+            height = Some(extra_height);
+            indefinite_height = true;
+        }
         if let Some(value) = height
             && (forced_height.is_none() || stretched || style.position.out_of_flow())
             && (content_keyword(style.min_height) || content_keyword(style.max_height))
@@ -6535,12 +6555,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 ));
             }
         }
+        // A column whose content height is measured for its keyword limits has the lines its own height breaks (Edge 159,
+        // probed: `height: 0; min-height: max-content` around three items has three lines, one item high).
+        let line_cap = match main_cap {
+            None if !row && self.measuring == node => {
+                dimension(style.height, cb_height, extra_height, &style).map(|own| (own - inset_height).max(0.0))
+            }
+            cap => cap,
+        };
         let (line_base, line_count) = self.collect_lines(
             item_base,
             item_count,
             style.wrap,
             least_line_count(&style),
-            main_cap,
+            line_cap,
             main_gap,
             row,
         )?;

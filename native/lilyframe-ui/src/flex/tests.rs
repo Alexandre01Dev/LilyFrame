@@ -7678,3 +7678,39 @@ fn percentages_in_an_orthogonal_box_are_of_its_own_width() {
         }
     }
 }
+
+/// A content keyword as a minimum height wins over any maximum, with or without a height, and a column that wraps has the
+/// content height of the lines its own height breaks (Edge 159, probed on 86 cases; WPT css-flexbox
+/// `flex-container-max-content-002.tentative`).
+#[test]
+fn a_keyword_minimum_height_wins_over_a_maximum() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for display in [Display::Block, Display::FlowRoot, Display::Flex, Display::Grid] {
+        for keyword in [Length::MinContent, Length::MaxContent, Length::FitContent] {
+            for (height, maximum, expected) in [
+                (Length::Auto, p(5.0), 20.0),
+                (Length::Auto, Length::Percent(5.0), 20.0),
+                (Length::Auto, p(50.0), 20.0),
+                (p(40.0), p(30.0), 30.0),
+            ] {
+                let mut tree = FlexTree::new(Style { width: p(100.0), height: p(100.0), ..block });
+                let around = tree.add(NodeId::ROOT, Style { height: p(100.0), ..block }).unwrap();
+                let outer = tree.add(around, Style { display, height, min_height: keyword, max_height: maximum, ..Style::default() }).unwrap();
+                tree.add(outer, Style { width: p(10.0), height: p(20.0), ..block }).unwrap();
+                let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+                assert_eq!(bounds(&layout, outer).height, expected, "{display:?} {keyword:?} {height:?} {maximum:?}");
+            }
+        }
+    }
+    // Three items 20 high: a line each in a height of 0, two and one in 45.
+    for (height, expected, second) in [(0.0, 20.0, (20.0, 0.0)), (45.0, 45.0, (0.0, 20.0))] {
+        let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+        let column = Style { direction: FlexDirection::Column, wrap: FlexWrap::Wrap, align_content: AlignContent::FlexStart, ..Style::default() };
+        let column = tree.add(NodeId::ROOT, Style { height: p(height), min_height: Length::MaxContent, ..column }).unwrap();
+        let items: Vec<_> = (0..3).map(|_| tree.add(column, Style { width: p(20.0), height: p(20.0), shrink: 0.0, ..block }).unwrap()).collect();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, column).height, expected, "{height}");
+        let at = bounds(&layout, items[1]);
+        assert_eq!((at.x, at.y), second, "{height}");
+    }
+}
