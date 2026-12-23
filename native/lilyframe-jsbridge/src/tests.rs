@@ -209,10 +209,10 @@ impl HostState {
     }
 }
 
-/// The name a script of `web_scripts` is asked by: as said, or without the word before a module's (`module`) where the test
+/// The name a script of `web_scripts` is asked by: as said, or without the word before a module's or a worker's (`module`, `own`) where the test
 /// names it by its address alone.
 fn web_name(state: &HostState, arg: &str) -> String {
-    if state.web_scripts.contains_key(arg) { arg } else { arg.trim_start_matches("module+\n").trim_start_matches("module\n") }.to_owned()
+    if state.web_scripts.contains_key(arg) { arg } else { arg.trim_start_matches("module+\n").trim_start_matches("module\n").trim_start_matches("own\n") }.to_owned()
 }
 
 /// The `layouts` answer for one element: what `layout` (or, without it, `box`) would say of it.
