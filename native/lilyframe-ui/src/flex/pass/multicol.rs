@@ -18,7 +18,10 @@
 //! box, which would move line by line; one right in the run moves with its line) or a float, a box with an outline or a transformation (it stays whole), `orphans` and `widows` other than 2 (`column-span: all` splits the columns into rows, `share_columns`, from a
 //! container's own children or deeper in the blocks they split), floats with content beside them (they stay where the single
 //! column puts them; one alone in its band moves as a block), absolute boxes in rows of columns between spanners or with `column-height` (they move with the box that laid them out;
-//! in one row, `Pass::share_absolutes` breaks them on their own), columns in a vertical writing mode, a container whose content is inline-level (laid out as one column);
+//! in one row, `Pass::share_absolutes` breaks them on their own), in a vertical writing mode the painter's part of a
+//! right-to-left frame's lines (set from the column's start, not the box's), of its column rules and of its fragments'
+//! sliced edges (laid out in the frame's terms, `Pass::columns_mode`, then turned onto the page: `painted`), a container
+//! whose content is inline-level (laid out as one column);
 //! `column-height` and `column-wrap` (CSS Multi-column 2, `share_wrapped`) with spanners or inline-level content (their
 //! columns as without them).
 
@@ -230,7 +233,8 @@ pub(crate) struct BoxFragments {
 /// first `x` from its left, each next one `step` further (less in a right-to-left container), all `width` wide; the
 /// first from `top`, the last to `bottom`, the other ends at the row's `row_top` and `row_bottom`. The box's
 /// block-start edge is in its first run's first fragment only, its block-end edge in its last run's last
-/// (`box-decoration-break: slice`).
+/// (`box-decoration-break: slice`). In a vertical frame (`turned`: it, and the box's border box there, inline size
+/// then block size) all of it is in the frame's terms, which `fragment` turns onto the page.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FragmentRun {
     pub count: u32,
@@ -241,15 +245,31 @@ pub(crate) struct FragmentRun {
     pub bottom: f64,
     pub row_top: f64,
     pub row_bottom: f64,
+    pub turned: Option<(super::frame::Frame, [f64; 2])>,
 }
 
 impl FragmentRun {
-    /// Fragment `index`'s border box (x, y, width, height) from the box's.
+    /// Fragment `index`'s border box (x, y, width, height) from the box's, on the page.
     pub(crate) fn fragment(&self, index: u32) -> [f64; 4] {
         let top = if index == 0 { self.top } else { self.row_top };
         let bottom = if index + 1 == self.count { self.bottom } else { self.row_bottom };
-        [self.x + f64::from(index) * self.step, top, self.width, (bottom - top).max(0.0)]
+        let rect = [self.x + f64::from(index) * self.step, top, self.width, (bottom - top).max(0.0)];
+        match self.turned {
+            Some((frame, size)) => painted(frame, rect, size),
+            None => rect,
+        }
     }
+}
+
+/// A rectangle in a vertical frame's terms (x, y, width, height from a box `size` long in its inline then block
+/// direction, from the box's origin) on the page, from the same box's top left corner (`frame::physical_rect`); a
+/// horizontal frame's as it is (the columns place a right-to-left one's from the right as the painter takes them).
+pub(crate) fn painted(frame: super::frame::Frame, rect: [f64; 4], size: [f64; 2]) -> [f64; 4] {
+    if !frame.is_vertical() {
+        return rect;
+    }
+    let (x, y, width, height) = super::frame::physical_rect((rect[0], rect[1], rect[2], rect[3]), frame, (size[1], size[0]));
+    [x, y, width, height]
 }
 
 /// A multi-column container's own lines in its columns (`Pass::share_own_lines`): its first column from its content
@@ -1642,7 +1662,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (plan, filled) = self.share_row(node, lists, 0..end, columns.count, (0.0, 0.0, limit), sequential, (Flows::default(), None, &mut []))?;
         let height = sequential.unwrap_or(plan.height);
         let pitch = columns.width + columns.gap;
-        let rtl = style.text_direction == Direction::Rtl;
+        // (A vertical frame's columns are placed in its terms, its direction its own: `frame.rs`.)
+        let rtl = style.text_direction == Direction::Rtl && !self.frame.is_vertical();
         let shift = |column: u32| {
             if rtl {
                 (available - columns.width) - f64::from(column) * pitch
@@ -1930,7 +1951,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .try_reserve(items.len())
             .map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
         placement.resize(items.len(), (0u32, 0u32));
-        let rtl = style.text_direction == Direction::Rtl;
+        // (A vertical frame's columns are placed in its terms, its direction its own: `frame.rs`.)
+        let rtl = style.text_direction == Direction::Rtl && !self.frame.is_vertical();
         // `column-height` and `column-wrap` (CSS Multi-column 2, Chromium 152), without spanners: columns that high (or
         // as high as the content box's definite height, for `column-wrap: wrap` without one), in rows of `count`
         // columns `row-gap` apart, one under the other, when they wrap (`auto` wraps with a column height; WPT
@@ -2508,7 +2530,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
     }
 
-    /// Whether the columns may split a box, by its style: a block in the block direction of the columns, with no
+    /// Whether the columns may split a box, by its style: a block in the block direction of the columns (their
+    /// container's writing mode, `Pass::columns_mode`: a vertical one's in its frame as a horizontal one's), with no
     /// formatting context of its own (`overflow: clip` makes none and is split: Blink 158's `LayoutBox::IsMonolithic`,
     /// core/layout/layout_box.cc, keeps whole only `HasUnsplittableScrollingOverflow`, a scroll container), not to be
     /// kept whole (`break-inside: avoid`, an outline or a transformation),
@@ -2550,7 +2573,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             && !style.inline
             && matches!(style.overflow, Overflow::Visible | Overflow::Clip)
             && matches!(style.overflow_y(), Overflow::Visible | Overflow::Clip)
-            && style.writing_mode == WritingMode::HorizontalTb
+            && style.writing_mode == self.columns_mode
             && (tall || flags & multicol_flags::AVOID_BREAK_INSIDE == 0)
             // (Size containment makes it monolithic: Blink 158's `LayoutBox::IsMonolithic`; WPT css-break
             // `flexbox/monolithic-overflow-001`.)
@@ -4406,15 +4429,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let horizontal = border.left + border.right + laid.padding.left + laid.padding.right;
                     let vertical = border.top + border.bottom + laid.padding.top + laid.padding.bottom;
                     let laid_box = boxes[index];
+                    let frame = [
+                        layout_unit(laid_box.x + shift(own[0].1)) - rect.x,
+                        0.0,
+                        (laid_box.width - horizontal).max(0.0),
+                        (laid_box.height - vertical).max(0.0),
+                    ];
+                    let size = [(rect.width - horizontal).max(0.0), (rect.height - vertical).max(0.0)];
                     self.ws.column_lines.try_reserve(1).map_err(|_| allocation_failed())?;
                     self.ws.column_lines.push(ColumnLines {
                         children: start as u32,
-                        frame: [
-                            layout_unit(laid_box.x + shift(own[0].1)) - rect.x,
-                            0.0,
-                            (laid_box.width - horizontal).max(0.0),
-                            (laid_box.height - vertical).max(0.0),
-                        ],
+                        frame: painted(self.frame, frame, size),
                         start: self.ws.column_shifts.len() as u32,
                         count: 0,
                     });
@@ -4465,6 +4490,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         bottom: within(bottom),
                         row_top: within(row_top),
                         row_bottom: within(row_bottom),
+                        turned: self.frame.is_vertical().then_some((self.frame, [rect.width, rect.height])),
                     });
                 }
                 self.ws.box_fragments.try_reserve(1).map_err(|_| allocation_failed())?;
@@ -4635,10 +4661,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 previous = (column, extra);
             }
         }
+        // (On the page for the painter, which sets a vertical frame's lines in its terms: `paint::Turn`.)
+        let size = [
+            (rect.width - border.left - border.right - laid.padding.left - laid.padding.right).max(0.0),
+            (rect.height - border.top - border.bottom - laid.padding.top - laid.padding.bottom).max(0.0),
+        ];
         self.ws.column_lines.try_reserve(1).map_err(|_| allocation_failed())?;
         self.ws.column_lines.push(ColumnLines {
             children: start as u32,
-            frame,
+            frame: painted(self.frame, frame, size),
             start: shifts as u32,
             count: (self.ws.column_shifts.len() - shifts) as u32,
         });
@@ -4943,6 +4974,7 @@ mod tests {
             bottom: 20.0,
             row_top: 0.0,
             row_bottom: 40.0,
+            turned: None,
         };
         ws.fragment_runs.push(run);
         ws.box_fragments.push(BoxFragments { children: 9, start: 0, count: 1 });

@@ -1401,6 +1401,7 @@ impl Workspace {
             room: (NONE, None, None),
             cells: 0,
             columns_depth: 0,
+            columns_mode: WritingMode::HorizontalTb,
             span_width: None,
             fragmentainer: None,
             resume: None,
@@ -1805,6 +1806,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// How many multi-column containers are laying their children out around the box being laid out: inside one,
     /// a block whose content is one run keeps its line boxes, which the columns break between (multicol step 2b).
     columns_depth: u32,
+    /// The writing mode of the innermost of them, whose block direction they break boxes in (`horizontal-tb`
+    /// outside any): a box in another one stays whole (`multicol::splits_by_style`).
+    columns_mode: WritingMode,
     /// The width a spanner (`column-span: all`) among the children of the box being laid out takes: its multi-column
     /// container's content box's, while every box from there down lets spanners through
     /// (`multicol::carries_spanners`); `None` elsewhere.
@@ -7605,6 +7609,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut own_moved: Option<multicol::OwnLines> = None;
         let mut own_runs: Option<multicol::OwnRuns> = None;
         self.columns_depth += u32::from(columns.is_some());
+        let columns_mode = self.columns_mode;
+        if columns.is_some() {
+            self.columns_mode = self.frame.mode;
+        }
         let available_width = inner_width;
         let inner_width = columns.map_or(inner_width, |columns| columns.width);
         // Its spanners, and those deeper in the blocks that let them through, take its content box's width.
@@ -8723,9 +8731,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 return Err(allocation_failed());
             }
             ws.column_shifts.extend_from_slice(&own.shifts);
+            // (On the page for the painter, which sets a vertical frame's lines in its terms: `paint::Turn`.)
+            let content = [available_width, (height - extra_height - gutter_height).max(0.0)];
             ws.column_lines.push(multicol::ColumnLines {
                 children,
-                frame: own.frame,
+                frame: multicol::painted(self.frame, own.frame, content),
                 start: start as u32,
                 count: own.shifts.len() as u32,
             });
@@ -8739,9 +8749,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if ws.column_lines.try_reserve(1).is_err() || ws.column_runs.try_reserve(own.runs.len()).is_err() {
                 return Err(allocation_failed());
             }
+            let content = [available_width, (height - extra_height - gutter_height).max(0.0)];
             ws.column_lines.push(multicol::ColumnLines {
                 children,
-                frame: own.frame,
+                frame: multicol::painted(self.frame, own.frame, content),
                 start: ws.column_shifts.len() as u32,
                 count: 0,
             });
@@ -8798,6 +8809,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.column_rows[index..].rotate_left(1);
         }
         self.columns_depth -= u32::from(columns.is_some());
+        self.columns_mode = columns_mode;
         self.set_last_baseline(record, last_baseline)?;
         if self.annotated {
             let under = match under_room {
