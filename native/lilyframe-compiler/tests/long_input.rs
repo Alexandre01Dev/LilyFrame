@@ -91,6 +91,10 @@ const VALUES: &[(&str, &str, &str)] = &[
     ("width:min(", "1px,", "1px)"),
     ("width:calc(", "1px*", "1)"),
     ("width:calc(", "-", "1px)"),
+    ("width:calc(", "sibling-index()*", "1px)"),
+    ("width:calc(", "sibling-count()*", "1px)"),
+    ("width:calc(", "sibling-", "1px)"),
+    ("--a:", "sibling-index() ", ""),
     ("width:", "1", "px"),
     ("width:0.", "1", "px"),
     ("margin:", "1px ", ""),
@@ -158,6 +162,25 @@ fn long(piece: &str, length: usize) -> String {
         if piece.len() > 1 && piece.starts_with(|c: char| c.is_ascii_alphabetic()) && piece.contains('#') { out += &piece.replace('#', &i.to_string()) } else { out += piece }
     }
     out
+}
+
+/// What was once read in the square of its length: a value that counts siblings, asked of `@supports`; the first letters
+/// on a first line, each with its text cut.
+#[test]
+fn what_took_the_square_of_its_length_does_not() {
+    let page = |css: &str, body: &str| format!("<!doctype html><style>{css}</style><body>{body}");
+    let letters = |n: usize| page("i{display:inline-block}i::first-letter{color:red}p::first-line{color:blue}", &format!("<p>{}</p>", "<i>ab</i><b>c</b>".repeat(n / 17)));
+    let supports = |n: usize, name: &str| page(&format!("@supports (width:calc({}1px)){{p{{width:7px}}}}", long(name, n)), "<p>a</p>");
+    cost(&letters(100));
+    for (what, of) in [
+        ("sibling-index()", &(|n| supports(n, "sibling-index()*")) as &dyn Fn(usize) -> String),
+        ("sibling-count()", &|n| supports(n, "sibling-count()*")),
+        ("a name like theirs", &|n| supports(n, "sibling-foo()*")),
+        ("first letters", &letters),
+    ] {
+        let [short, eight] = [32_000, 256_000].map(|length| cost(&of(length)));
+        assert!(eight < 20 * short, "{what}: {short} for 32,000 bytes, {eight} for eight times as many");
+    }
 }
 
 /// Every piece: some minutes, so asked for by name (`cargo test --release --test long_input -- --ignored`).

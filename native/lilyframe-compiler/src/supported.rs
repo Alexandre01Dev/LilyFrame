@@ -64,6 +64,9 @@ pub fn declaration(property: &str, value: &str) -> bool {
     if value.is_empty() {
         return false;
     }
+    if let Some(counted) = crate::compiler::siblings_counted(value) {
+        return declaration(property, &counted);
+    }
     // (Kept until it is computed, whatever it holds.)
     if value.contains("var(") || validity::WIDE_KEYWORDS.contains(&value) {
         return true;

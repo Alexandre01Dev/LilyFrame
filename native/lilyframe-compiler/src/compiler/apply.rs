@@ -364,6 +364,11 @@ impl Compilation {
         }
         let mut substituted = false;
         if has_substitution(&value) {
+            // (A place among siblings is a number, not text to put there: where none is valid, the declaration is dropped.)
+            if siblings_counted(&lower_invariant(&value)).is_some_and(|counted| !is_valid(&property, &counted)) {
+                self.invalid(&property, &value);
+                return;
+            }
             match self.substitute(&value, &c.custom, 0) {
                 // Invalid at computed-value time: the property is unset.
                 None => value = "unset".into(),
@@ -2086,9 +2091,17 @@ pub(crate) fn siblings_counted(value: &str) -> Option<String> {
     }
     let mut rest = value;
     let mut out = String::with_capacity(value.len());
-    while let Some((at, name)) = SIBLINGS.iter().filter_map(|name| Some((rest.find(name)?, name))).min() {
-        let after = rest[at + name.len()..].trim_start();
-        out.push_str(&rest[..at]);
+    // (One search for both: the one that is not there would be looked for to the end of the value each time.)
+    while let Some(at) = rest.find("sibling-") {
+        let (before, name) = rest.split_at(at);
+        out.push_str(before);
+        let Some(after) = SIBLINGS.iter().find_map(|function| name.strip_prefix(function)) else {
+            let (start, after) = name.split_at("sibling-".len());
+            out.push_str(start);
+            rest = after;
+            continue;
+        };
+        let after = after.trim_start();
         // (An argument is no use of them: the name stays, which no property takes.)
         let Some(after) = after.strip_prefix(')') else { return Some(String::new()) };
         out.push('1');

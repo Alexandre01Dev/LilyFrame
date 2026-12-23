@@ -20,8 +20,8 @@ fn a_value_is_made_of_an_element_s_place_among_its_siblings() {
         "<div>text<p id=a></p><!-- c --><p style='display: none'></p>text<p id=b><i>x</i></p><p id=c></p></div>",
     );
     for (id, index) in [("a", 1.0), ("b", 3.0), ("c", 4.0)] {
-        let style = &node(&p, id).style;
-        assert_eq!((style.width.value, style.margin.left.value, style.zindex), (30.0, index, index as i32), "{id}");
+        let node = node(&p, id);
+        assert_eq!((node.style.width.value, node.style.margin.left.value, node.z_index), (30.0, index, Some(index as i32)), "{id}");
     }
     assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
 }
