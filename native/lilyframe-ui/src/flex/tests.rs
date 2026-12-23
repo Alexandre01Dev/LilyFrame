@@ -6115,3 +6115,17 @@ fn a_cells_height_stops_at_its_children() {
         assert_eq!(bounds(&layout, inner).height, expected, "{display:?}");
     }
 }
+
+/// A size-contained box's ratio height takes no minimum from what it holds (Edge 159, WPT css-contain
+/// `contain-size-014`).
+#[test]
+fn a_contained_box_keeps_its_ratio_height() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (contain, expected) in [(0, 200.0), (contain::BLOCK_SIZE, 100.0)] {
+        let mut tree = FlexTree::new(Style { width: p(300.0), ..block });
+        let boxed = tree.add(NodeId::ROOT, Style { width: p(100.0), aspect_ratio: Some(1.0), contain, ..block }).unwrap();
+        tree.add(boxed, Style { height: p(200.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, boxed).height, expected, "{contain}");
+    }
+}

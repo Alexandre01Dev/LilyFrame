@@ -2855,7 +2855,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     ));
                     // (An `auto` in a `calc-size()` is the content's height the box is measured for.)
                     let automatic = style.min_height.is_auto() || self.measuring == node && style.min_height.basis() == Some(Length::Auto);
-                    ratio_height = automatic && !scroll_container(&style);
+                    // (Size containment leaves no content to give it a minimum: Edge 159, WPT css-contain `contain-size-014`.)
+                    ratio_height = automatic && !scroll_container(&style) && style.contain & contain::BLOCK_SIZE == 0;
                 }
                 (None, Some(value)) => {
                     let mut ratio_width = transfer(
@@ -7546,12 +7547,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let inner_width = (width - extra_width - gutter_width).max(0.0);
         // Children resolve their percentages against it, unless it is indefinite for them (§9.8).
         let passed = passes_height(&style) && (height.is_none() || indefinite_height);
-        let inner_height = if style.anonymous || passed && style.margin_trim & margin_trim::FILLS == 0 {
         // (A cell's height goes to its own children alone: Edge 159, WPT css-tables
         // `percentages-grandchildren-quirks-mode-001`.)
         let from_cell = !style.anonymous
             && passed
             && self.source.parent(self.source_of(node)).is_some_and(|parent| self.own_style(parent).display == Display::TableCell);
+        let inner_height = if style.anonymous || passed && style.margin_trim & margin_trim::FILLS == 0 {
             cb_height.filter(|_| !from_cell)
         } else if passed {
             fill_room.map(|room| {
