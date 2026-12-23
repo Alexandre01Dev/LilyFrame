@@ -2030,6 +2030,18 @@
       for (const n of entered) fireEvent(wrap(n), mouseEvent('mouseenter', m, Object.assign({ relatedTarget: toOld }, quiet)));
     }
   }
+  // What a press holds is `:active` for the page's scripts as it is for its style sheets, the left button's: the element
+  // pressed, what it is in, a label's control. From before its `pointerdown` to before its `pointerup`, wherever the
+  // pointer goes meanwhile (asked of Chromium 152). Nothing was, for a script: `matches(':active')` said no in the press's
+  // own events.
+  let activeHeld = [];
+  function holdActive(id) {
+    for (const n of activeHeld) N.setState(n, STATE_ACTIVE, false);
+    activeHeld = id ? composedChain(id) : [];
+    const label = activeHeld.find((n) => isHtml(n, 'label')), control = label ? labelControl(label) : 0;
+    if (control) activeHeld.push(control);
+    for (const n of activeHeld) N.setState(n, STATE_ACTIVE, true);
+  }
   // gotpointercapture and lostpointercapture, when setPointerCapture or releasePointerCapture changed the capture.
   function captureEvents(m) {
     if (!pointerCaptureChanged) return;
@@ -2220,6 +2232,7 @@
       case 'down': {
         input.buttons |= BUTTON_BITS[button] || 0;
         if (!captured) hoverTo(under, m);
+        if (button === 0) holdActive(under);
         const now = Date.now();
         const again = button === input.downButton && now - input.downAt < 500 && Math.abs(input.x - input.downX) < 5 && Math.abs(input.y - input.downY) < 5;
         input.clicks = again ? input.clicks + 1 : 1;
@@ -2252,6 +2265,7 @@
       }
       case 'up': {
         input.buttons &= ~(BUTTON_BITS[button] || 0);
+        if (button === 0) holdActive(0);
         const placed = button === 0 ? pressing : null;
         if (button === 0) pressing = null;
         pressEnds(target, input.x, input.y);

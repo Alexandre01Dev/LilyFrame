@@ -6347,6 +6347,8 @@ fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_
 mod composition;
 #[path = "tests_editing.rs"]
 mod editing;
+#[path = "tests_pressed.rs"]
+mod pressed;
 #[path = "tests_field_caret.rs"]
 mod field_caret;
 #[path = "tests_fields.rs"]

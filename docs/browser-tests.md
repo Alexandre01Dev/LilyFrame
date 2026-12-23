@@ -453,6 +453,14 @@ Not as Electron: a file out of that folder is not opened, a folder is not listed
 page in place (`did-fail-load` with `ERR_FILE_NOT_FOUND`) where Chromium shows its error page. `did-navigate` is still sent
 for pages of the web alone.
 
+### What is pressed, for a page's scripts
+
+`pressed.test.cjs`, 22 steps, three runs of Chromium, the same each time: what `querySelectorAll(':active')` finds in each
+event of a press and between them, on a text, a button (disabled too), a label, a check box, a link, a field and in a shadow
+tree; the pointer moved off and let go elsewhere; what is pressed taken out; a press the page takes. It is so from before
+`pointerdown` to before `pointerup`, a label's control with it. Before, nothing was for a script, only for the style sheets:
+10 of the 22 alike (the steps when nothing is pressed), both engines; now all 22, both engines (three runs).
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first
