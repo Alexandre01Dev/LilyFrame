@@ -72,9 +72,10 @@ fn a_position_area_makes_rules_and_alignment() {
 }
 
 /// `anchor-center` in `justify-self` and `align-self`: `center` in the style; on an absolute box with a default anchor,
-/// whose insets on that axis are `auto` and whose size there is definite, centered on the anchor by two rules at its
-/// center. Without a default anchor it is `center` alone, as Chromium 152 has it (WPT css-align
-/// `abspos/justify-self-static-position-001`, `align-self-static-position-008`).
+/// a rule in each axis it aligns for the layout to center it on the anchor (6 in x, 7 in y), whatever its insets and
+/// size there, but where `position-area` centers it across all three tracks already. Without a default anchor it is
+/// `center` alone, as Chromium 152 has it (WPT css-align `abspos/justify-self-static-position-001`,
+/// `align-self-static-position-008`).
 #[test]
 fn anchor_center_centers_on_the_default_anchor_or_is_center() {
     use lilyframe_compiler::ui::{UiAlign, UiJustify};
@@ -87,12 +88,16 @@ fn anchor_center_centers_on_the_default_anchor_or_is_center() {
     assert_eq!(a("#a { position: absolute; justify-self: anchor-center; align-self: anchor-center }"), (vec![], UiJustify::Center, UiAlign::Center));
     assert_eq!(a("#a { position: absolute; place-self: anchor-center }"), (vec![], UiJustify::Center, UiAlign::Center));
     let (rules, justify, _) = a("#a { position: absolute; position-anchor: --b; justify-self: anchor-center; width: 10px; height: 10px }");
-    assert_eq!((rules, justify), (vec![(0, 0.5, 0.0), (2, 0.5, 0.0)], UiJustify::Center));
+    assert_eq!((rules, justify), (vec![(6, 0.5, 0.0)], UiJustify::Center));
     let (rules, ..) = a("#a { position: absolute; position-anchor: --b; place-self: anchor-center; width: 10px; height: 10px }");
-    assert_eq!(rules, vec![(0, 0.5, 0.0), (2, 0.5, 0.0), (1, 0.5, 0.0), (3, 0.5, 0.0)]);
-    // An inset of its own on the axis, or a size of its content's: `center` alone there.
-    let (rules, ..) = a("#a { position: absolute; position-anchor: --b; place-self: anchor-center; left: 5px; height: 10px }");
-    assert_eq!(rules, vec![(1, 0.5, 0.0), (3, 0.5, 0.0)]);
+    assert_eq!(rules, vec![(6, 0.5, 0.0), (7, 0.5, 0.0)]);
+    // An inset of its own on the axis, one an anchor gives, or a size of its content's: the same (the layout keeps the
+    // insets, its inset-modified containing block).
+    let (rules, ..) = a("#a { position: absolute; position-anchor: --b; place-self: anchor-center; left: 5px; top: anchor(top) }");
+    assert_eq!(rules, vec![(1, 0.0, 0.0), (6, 0.5, 0.0), (7, 0.5, 0.0)]);
+    // Across `position-area`'s three tracks the area's two rules at the center already.
+    let (rules, ..) = a("#a { position: absolute; position-anchor: --b; position-area: top; justify-self: anchor-center; width: 10px; height: 10px }");
+    assert!(rules.contains(&(0, 0.5, 0.0)) && rules.contains(&(2, 0.5, 0.0)) && !rules.iter().any(|rule| rule.0 == 6), "{rules:?}");
     // A later value takes it away.
     let (rules, justify, _) = a("#a { position: absolute; position-anchor: --b; justify-self: anchor-center; justify-self: end; width: 10px }");
     assert_eq!((rules, justify), (vec![], UiJustify::End));

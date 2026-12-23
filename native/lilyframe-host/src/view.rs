@@ -3669,7 +3669,8 @@ impl View {
             let mut options: Vec<Vec<(u8, f64)>> = Vec::new();
             for flips in std::iter::once(0u8).chain(spec.fallbacks.iter().copied()) {
                 let mut values = Vec::new();
-                for r in &spec.rules {
+                // (`anchor-center`'s axes, 6 and 7, are the core's alone.)
+                for r in spec.rules.iter().filter(|r| r.property <= 5) {
                     let (mut property, mut along) = (r.property, r.along);
                     if flips & 1 != 0 && (property == 1 || property == 3) {
                         (property, along) = (4 - property, 1.0 - along);

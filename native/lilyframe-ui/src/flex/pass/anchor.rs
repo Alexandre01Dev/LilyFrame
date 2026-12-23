@@ -18,8 +18,9 @@ use super::*;
 
 /// Most names a box is an anchor by in a record (`anchor-name`).
 pub const MAX_ANCHOR_NAMES: usize = 8;
-/// Most rules in a record: one an inset or a size (left, top, right, bottom, width, height).
-pub const MAX_ANCHOR_RULES: usize = 6;
+/// Most rules in a record: one an inset or a size (left, top, right, bottom, width, height), or an axis centered on
+/// an anchor (`anchor-center`, x and y).
+pub const MAX_ANCHOR_RULES: usize = 8;
 /// Most fallbacks in a record (`position-try-fallbacks`): each an option the box is laid out in until one fits.
 pub const MAX_ANCHOR_FALLBACKS: usize = 16;
 /// How many anchored boxes laying out their options one inside another leave the next its options (`anchored_box`).
@@ -38,7 +39,8 @@ pub const FLIP_INLINE: u8 = 2;
 /// An inset or a size read from an anchor's box.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AnchorRule {
-    /// 0 left, 1 top, 2 right, 3 bottom, 4 width, 5 height.
+    /// 0 left, 1 top, 2 right, 3 bottom, 4 width, 5 height; 6 and 7 the x and y axes in which the box is centered on
+    /// that point of the anchor (`anchor-center`, CSS Anchor Positioning 1 §4.1: `Pass::anchor_centered`).
     pub property: u8,
     /// The anchor's name, 0 for the box's default anchor (`position-anchor`).
     pub name: u32,
@@ -106,11 +108,11 @@ impl Anchoring {
         self.target = name;
     }
 
-    /// Adds a rule; false past [`MAX_ANCHOR_RULES`], for a second rule of its property, or for a property past 5 or a
+    /// Adds a rule; false past [`MAX_ANCHOR_RULES`], for a second rule of its property, or for a property past 7 or a
     /// fraction or offset out of range.
     pub fn add_rule(&mut self, rule: AnchorRule) -> bool {
         let at = self.rule_count as usize;
-        let valid = rule.property <= 5
+        let valid = rule.property <= 7
             && rule.along.is_finite()
             && rule.along.abs() <= 1000.0
             && rule.offset.is_finite()
@@ -136,7 +138,7 @@ impl Anchoring {
     }
 
     /// A record read whole, little-endian: entries, each a tag then its fields. 1, names: a count from 1 then each name
-    /// (a `u32`, not 0); 2, the default anchor: a name; 3, a rule: its property (a byte, 0 to 5), its anchor's name (0
+    /// (a `u32`, not 0); 2, the default anchor: a name; 3, a rule: its property (a byte, 0 to 7), its anchor's name (0
     /// for the default anchor), its fraction and its offset (`f64`, finite); 4, a fallback: its flips (a byte, bits 0
     /// and 1). A field cut short, an unknown tag, a name 0, a value out of range, names or a default anchor given twice,
     /// or two rules of one property are `Malformed`; more names, rules or fallbacks than the bounds `TooMany`. An empty record is an empty anchoring.
@@ -242,12 +244,14 @@ impl Anchoring {
 /// What an anchored box's option gives its insets (left, top, right, bottom) and sizes (width, height), in its
 /// containing block's padding box: `None` where its style stands (no rule, or a rule whose anchor is not found: its
 /// style holds the declaration's fallback), `Some(None)` for `auto` (a flipped automatic inset); the axes it flips;
-/// the insets set at their anchor's center (a bit by property).
+/// the insets set at their anchor's center (a bit by property); the point its margin box is centered on in x and y
+/// (`anchor-center`: an anchor's center, from the containing block's padding box).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct AnchorValues {
     pub values: [Option<Option<f64>>; 6],
     pub flips: u8,
     pub centered: u8,
+    pub centers: [Option<f64>; 2],
 }
 
 impl AnchorValues {
@@ -521,6 +525,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if flips & FLIP_BLOCK != 0 && (property == 1 || property == 3) {
                 (property, along) = (4 - property, 1.0 - along);
             }
+            if property >= 6 {
+                // `anchor-center`: in its inset-modified containing block, an `auto` inset 0 (Chromium 152, probed:
+                // with none, a box of an automatic width is as wide as its containing block), centered on the anchor
+                // once laid out, if it is found.
+                let axis = usize::from(property - 6);
+                let flipped = flips & if axis == 0 { FLIP_INLINE } else { FLIP_BLOCK } != 0;
+                let view = self.style(child);
+                let insets = if axis == 0 { [(0, view.inset.left), (2, view.inset.right)] } else { [(1, view.inset.top), (3, view.inset.bottom)] };
+                for (slot, own) in insets {
+                    if matches!(values.values[slot], Some(None)) || values.values[slot].is_none() && own.is_auto() {
+                        values.values[slot] = Some(Some(0.0));
+                    }
+                }
+                let along = if flipped { 1.0 - along } else { along };
+                values.centers[axis] = anchor(rule.name).map(|[x, y, width, height]| {
+                    (if axis == 0 { x + along * width } else { y + along * height }) + rule.offset
+                });
+                continue;
+            }
             let Some([x, y, width, height]) = anchor(rule.name) else {
                 continue;
             };
@@ -565,6 +588,52 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             && y + laid.height + margins.bottom <= cb.1 - bottom + slack
     }
 
+    /// An absolute box laid out at `x`, `y` (its border box `record`, its `margins`) in an option `values`, moved in
+    /// each axis whose alignment is `anchor-center` (`AnchorValues::centers`) as Chromium 152 places it (probed): its
+    /// margin box centered on the anchor's center, then back inside its inset-modified containing block when it fits
+    /// there, else inside its containing block `cb` when it fits there, else at its start; `unsafe`, not moved back;
+    /// `safe`, only off the start of its inset-modified containing block. Logical, as the box's position and its
+    /// anchor's box are (`frame.rs`), its start the inline start.
+    fn anchor_centered(&self, child: u32, values: &AnchorValues, laid: (u32, f64, f64, Edges), cb: (f64, f64)) -> (u32, f64, f64, Edges) {
+        let (record, mut x, mut y, margins) = laid;
+        if values.centers == [None, None] {
+            return laid;
+        }
+        let style = self.style(child);
+        let laid_box = self.ws.records[record as usize];
+        let inset = |slot: usize, own: Length, reference: f64| {
+            values.values[slot].unwrap_or_else(|| own.resolve(Some(reference))).unwrap_or(0.0)
+        };
+        // The margin box's start from the containing block's (`outer` long in one `size` long, between the insets).
+        let place = |center: f64, (start, end): (f64, f64), outer: f64, size: f64, (safe, stays): (bool, bool)| {
+            let at = center - outer / 2.0;
+            if stays {
+                at
+            } else if safe {
+                at.max(start)
+            } else if outer <= size - start - end {
+                at.max(start).min(size - end - outer)
+            } else if outer <= size {
+                at.max(0.0).min(size - outer)
+            } else {
+                0.0
+            }
+        };
+        if let Some(center) = values.centers[0] {
+            let insets = (inset(0, style.inset.left, cb.0), inset(2, style.inset.right, cb.0));
+            let outer = laid_box.width + margins.left + margins.right;
+            let overflow = (style.justify_self.safe, style.justify_self_unsafe);
+            x = place(center, insets, outer, cb.0, overflow) + margins.left;
+        }
+        if let Some(center) = values.centers[1] {
+            let insets = (inset(1, style.inset.top, cb.1), inset(3, style.inset.bottom, cb.1));
+            let outer = laid_box.height + margins.top + margins.bottom;
+            let overflow = (style.align_self_safe, style.align_self_unsafe);
+            y = place(center, insets, outer, cb.1, overflow) + margins.top;
+        }
+        (record, x, y, margins)
+    }
+
     /// Lays out the anchored absolute box `child` as `absolute_box` does, in each of its options in turn until one fits
     /// (`anchor_option_fits`), else in its own rules (CSS Anchor Positioning 1 §5.2: with no option that fits, the box
     /// keeps its base style); its anchors read from the boxes laid out in its containing block (`anchor_scope`).
@@ -602,7 +671,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 self.ws.anchor_layouts += 1;
             }
             let laid = match self.absolute_box_in(child, depth, cb, parent_style, frame, Some(&values)) {
-                Ok(laid) => laid,
+                Ok(laid) => self.anchor_centered(child, &values, laid, cb),
                 Err(error) => {
                     laid_out = Err(error);
                     break;
@@ -652,7 +721,7 @@ mod tests {
             }
         }
         let refused = |bytes: &[u8]| Anchoring::from_record(bytes).unwrap_err();
-        // An unknown tag, a name 0, names or a default anchor twice, a property past 5, two rules of one property, a
+        // An unknown tag, a name 0, names or a default anchor twice, a property past 7, two rules of one property, a
         // fraction not finite, another flip.
         assert_eq!(refused(&[6, 0]), AnchorRecordError::Malformed);
         assert_eq!(refused(&[1, 1, 0, 0, 0, 0]), AnchorRecordError::Malformed);
@@ -665,18 +734,21 @@ mod tests {
             bytes.extend(0f64.to_le_bytes());
             bytes
         };
-        assert_eq!(refused(&rule(6, 0.0)), AnchorRecordError::Malformed);
+        assert_eq!(refused(&rule(8, 0.0)), AnchorRecordError::Malformed);
         assert_eq!(refused(&[rule(2, 0.0), rule(2, 1.0)].concat()), AnchorRecordError::Malformed);
         assert_eq!(refused(&rule(0, f64::NAN)), AnchorRecordError::Malformed);
         assert_eq!(refused(&[4, 4]), AnchorRecordError::Malformed);
-        // Past the bounds: nine names, seven rules (the seventh, whatever it is), seventeen fallbacks.
+        // Past the bounds: nine names, nine rules (the ninth, whatever it is), seventeen fallbacks.
         let mut names = vec![1, 9];
         for name in 1..=9u32 {
             names.extend(name.to_le_bytes());
         }
         assert_eq!(refused(&names), AnchorRecordError::TooMany);
-        let rules: Vec<u8> = (0..7).flat_map(|property| rule(property % 6, 0.5)).collect();
+        let rules: Vec<u8> = (0..9).flat_map(|property| rule(property % 8, 0.5)).collect();
         assert_eq!(refused(&rules), AnchorRecordError::TooMany);
+        // Eight, one of each property (`anchor-center`'s two included), are read.
+        let rules: Vec<u8> = (0..8).flat_map(|property| rule(property, 0.5)).collect();
+        assert_eq!(Anchoring::from_record(&rules).map(|read| read.rules().len()), Ok(8));
         let fallbacks: Vec<u8> = (0..17).flat_map(|_| [4, FLIP_BLOCK]).collect();
         assert_eq!(refused(&fallbacks), AnchorRecordError::TooMany);
         let fallbacks: Vec<u8> = (0..16).flat_map(|_| [4, FLIP_BLOCK]).collect();

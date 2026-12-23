@@ -575,7 +575,8 @@ public sealed unsafe class RustUiDocument : IDisposable
 
     /// <summary>
     /// Gives a node its anchor record (CSS Anchor Positioning 1, document ABI 52): the names it is an anchor by, its
-    /// default anchor, the insets and sizes its anchors give it and its fallbacks, in the record format of
+    /// default anchor, the insets and sizes its anchors give it, the axes it is centered on one in (anchor-center) and
+    /// its fallbacks, in the record format of
     /// <c>lf_ui_document_set_anchors</c> (lilyframe_ui.h); an empty record takes it away. The record is read whole: one
     /// refused (<see cref="UiDocumentStatus.MalformedOperation"/>, <see cref="UiDocumentStatus.InvalidCount"/>) leaves
     /// the node's as it was. The next batch, an empty one too, lays the document out again.

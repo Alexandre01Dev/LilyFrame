@@ -1687,7 +1687,7 @@ impl Document {
         }
         let mut seen = 0u8;
         for rule in &spec.rules {
-            let valid = rule.property <= 5 && rule.along.is_finite() && rule.along.abs() <= 1000.0 && rule.offset.is_finite();
+            let valid = rule.property <= 7 && rule.along.is_finite() && rule.along.abs() <= 1000.0 && rule.offset.is_finite();
             if !valid || seen & (1 << rule.property) != 0 {
                 continue;
             }

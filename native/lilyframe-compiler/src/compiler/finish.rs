@@ -587,7 +587,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
 /// horizontal-tb containing block: the area of its containing block the anchor's edges cut out is where its insets
 /// start from, an `auto` one 0, each edge on the anchor a rule (`anchor::AnchorRule`), and its `normal` self-alignment
 /// goes toward the anchor: `end` in the tracks before it, `start` in those after it, `center` in its own; across all
-/// three it is centered on the anchor (`anchor-center`: between two rules at its center when its size is definite).
+/// three it is centered on the anchor (between two rules at its center when its size is definite).
 /// As Chromium 158 (WPT css-anchor-position `position-area-align-justify`: in a 300 square, an anchor at 100 to 200
 /// on both axes and insets 10 15 20 25, a box 10 square at `top span-left` is at 175, 70). An axis whose insets read an
 /// anchor already keeps them. Returns the element's spec, its area made rules.
@@ -596,7 +596,7 @@ pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc
     let applies = matches!(c.position.as_str(), "absolute" | "fixed") && spec.target.is_some() && c.writing_mode == "horizontal-tb";
     let Some(value) = spec.area.clone() else {
         if applies && c.self_sides & (ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER) != 0 {
-            anchor_center(c, s, std::rc::Rc::make_mut(&mut spec));
+            anchor_center(c, std::rc::Rc::make_mut(&mut spec));
         }
         return Some(spec);
     };
@@ -659,32 +659,23 @@ pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc
         }
     }
     if c.self_sides & (ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER) != 0 {
-        anchor_center(c, s, own);
+        anchor_center(c, own);
     }
     Some(spec)
 }
 
 /// `anchor-center` (CSS Anchor Positioning 1 §4.1) on an absolutely positioned box with a default anchor, in a
-/// horizontal-tb containing block: on an axis whose insets are both `auto` and read no anchor, and whose size is
-/// definite, centered on the anchor, between two rules at its center as `position-area` centers it across all three
-/// tracks (its self-alignment is `center` already). Without a default anchor it stays `center` (Chromium 152).
-/// Not yet: a box of an automatic size, which Chromium sizes in the room centered on the anchor (left `center`).
-fn anchor_center(c: &Computed, s: &UiStyle, own: &mut crate::anchor::AnchorSpec) {
+/// horizontal-tb containing block: in each axis it aligns, a rule for the layout to center it on the anchor's center
+/// (6 in x, 7 in y: `flex::Pass::anchor_centered`), whatever its size and insets (its self-alignment is `center`
+/// already); not where `position-area` centers it across all three tracks already. Without a default anchor it stays
+/// `center` (Chromium 152).
+fn anchor_center(c: &Computed, own: &mut crate::anchor::AnchorSpec) {
     for (axis, bit) in [(0u8, JUSTIFY_ANCHOR_CENTER), (1, ALIGN_ANCHOR_CENTER)] {
-        let (start, end) = (axis, axis + 2);
-        let (start_inset, end_inset) = if axis == 0 { (s.inset.left, s.inset.right) } else { (s.inset.top, s.inset.bottom) };
-        let definite = (if axis == 0 { s.width } else { s.height }).unit == UiLengthUnit::Points;
-        if c.self_sides & bit == 0
-            || !definite
-            || start_inset.unit != UiLengthUnit::Auto
-            || end_inset.unit != UiLengthUnit::Auto
-            || own.rules.iter().any(|rule| rule.property == start || rule.property == end)
-        {
+        let centered = |property: u8| own.rules.iter().any(|rule| rule.property == property && rule.along == 0.5);
+        if c.self_sides & bit == 0 || centered(axis) && centered(axis + 2) || own.rules.iter().any(|rule| rule.property == axis + 6) {
             continue;
         }
-        for property in [start, end] {
-            own.rules.push(crate::anchor::AnchorRule { property, name: None, along: 0.5, offset: 0.0 });
-        }
+        own.rules.push(crate::anchor::AnchorRule { property: axis + 6, name: None, along: 0.5, offset: 0.0 });
     }
 }
 

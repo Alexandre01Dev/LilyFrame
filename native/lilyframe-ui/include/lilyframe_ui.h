@@ -2023,15 +2023,19 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
 /*
  * Anchor positioning (CSS Anchor Positioning 1; document ABI 52, no member changes). A node's anchor record: the
  * names it is an anchor by and how its anchors place it, read by the layout where its containing block lays out
- * an absolute box: each rule an inset (from the containing block's padding box) or a size (the anchor's border
- * box's), the anchor the last box by that name in tree order laid out in that containing block; with fallbacks,
+ * an absolute box: each rule an inset (from the containing block's padding box), a size (the anchor's border
+ * box's) or an axis in which the box is centered on its anchor (anchor-center: its inset-modified containing block
+ * with an auto inset 0, its margin box centered on the anchor's point then kept inside that block when it fits there,
+ * else inside the containing block when it fits there, else at its start; unsafe not moved back, safe only off the
+ * start), the anchor the last box by that name in tree order laid out in that containing block; with fallbacks,
  * the first of its rules and of their flips that keeps its margin box in its inset-modified containing block.
  * Little-endian entries, each a tag then its fields:
  *   1 names: a count (1..LF_UI_MAX_ANCHOR_NAMES), then each name (uint32, not 0);
  *   2 the default anchor (position-anchor): a name;
- *   3 a rule: its property (uint8: 0 left, 1 top, 2 right, 3 bottom, 4 width, 5 height), its anchor's name
- *     (0: the default anchor), along (double: an edge's fraction of the anchor's axis, 0 its left or top; a
- *     size's axis, 0 width, 1 height) and an offset (double, pixels); one rule per property;
+ *   3 a rule: its property (uint8: 0 left, 1 top, 2 right, 3 bottom, 4 width, 5 height, 6 anchor-center in x,
+ *     7 in y), its anchor's name (0: the default anchor), along (double: an edge's or a center's fraction of the
+ *     anchor's axis, 0 its left or top; a size's axis, 0 width, 1 height) and an offset (double, pixels); one rule
+ *     per property;
  *   4 a fallback: its flips (uint8: LF_UI_ANCHOR_FLIP_BLOCK, LF_UI_ANCHOR_FLIP_INLINE).
  * Names and the default anchor at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
  * fallbacks. The record is read whole before anything is kept: one cut short, with an unknown tag or a value out
@@ -2041,7 +2045,7 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
  * with it. The next lf_ui_document_apply, of no operation too, lays the document out again.
  */
 #define LF_UI_MAX_ANCHOR_NAMES 8u
-#define LF_UI_MAX_ANCHOR_RULES 6u
+#define LF_UI_MAX_ANCHOR_RULES 8u
 #define LF_UI_MAX_ANCHOR_FALLBACKS 16u
 #define LF_UI_MAX_ANCHOR_RECORD 512u
 #define LF_UI_ANCHOR_FLIP_BLOCK 1u

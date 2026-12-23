@@ -2882,6 +2882,153 @@ fn an_anchored_box_takes_the_first_option_that_fits() {
     assert_eq!(area(80.0), (25.0, 55.0));
 }
 
+/// `anchor-center` (CSS Anchor Positioning 1 §4.1; rules 6 and 7, `Pass::anchor_centered`) as Chromium 152 places it,
+/// probed with 31 boxes (wptfix/probe/ac1 to ac3.html): in a relative block 100 square, an anchor 50 square at 40, 40
+/// (its center at 65; at 90 to 140 in a right-to-left block, its center 35 from the right), a box below it
+/// (`top: anchor(bottom)`) with `justify-self: anchor-center`. An `auto` inset is 0; the box is sized in its
+/// inset-modified containing block (an automatic width as wide as that, its content wider); its margin box is
+/// centered on the anchor's center, then kept inside that block when it fits there, else inside the containing block
+/// when it fits there, else at its start; `unsafe` is not moved back, `safe` only off the block's start. Without its
+/// anchor it is `center` between zero insets. Each row: the box's own style, then its x and width (Chromium's).
+#[test]
+fn anchor_center_places_a_box_as_chromium_does() {
+    struct Row {
+        rtl: bool,
+        width: Option<f64>,
+        max_width: Option<f64>,
+        insets: [Option<f64>; 2],
+        margins: [f64; 2],
+        // (safe, unsafe)
+        overflow: (bool, bool),
+        // `left: anchor(left)`
+        anchored_left: bool,
+        found: bool,
+        expected: (f64, f64),
+    }
+    let row = |width: Option<f64>, expected: (f64, f64)| Row {
+        rtl: false,
+        width,
+        max_width: None,
+        insets: [None, None],
+        margins: [0.0, 0.0],
+        overflow: (false, false),
+        anchored_left: false,
+        found: true,
+        expected,
+    };
+    let rows = [
+        // ac1.html
+        row(None, (0.0, 100.0)),
+        Row { max_width: Some(60.0), ..row(None, (35.0, 60.0)) },
+        row(Some(30.0), (50.0, 30.0)),
+        row(Some(140.0), (0.0, 140.0)),
+        row(Some(80.0), (20.0, 80.0)),
+        Row { rtl: true, max_width: Some(60.0), ..row(None, (40.0, 60.0)) },
+        Row { rtl: true, ..row(Some(80.0), (20.0, 80.0)) },
+        Row { margins: [10.0, 0.0], ..row(Some(30.0), (55.0, 30.0)) },
+        Row { insets: [Some(0.0), Some(0.0)], ..row(Some(30.0), (50.0, 30.0)) },
+        Row { insets: [Some(10.0), Some(10.0)], ..row(Some(140.0), (0.0, 140.0)) },
+        Row { overflow: (false, true), ..row(Some(30.0), (50.0, 30.0)) },
+        Row { overflow: (true, false), ..row(Some(80.0), (25.0, 80.0)) },
+        // ac2.html
+        Row { insets: [Some(10.0), Some(60.0)], ..row(Some(50.0), (40.0, 50.0)) },
+        Row { insets: [Some(30.0), Some(0.0)], ..row(Some(50.0), (40.0, 50.0)) },
+        Row { insets: [Some(60.0), Some(0.0)], ..row(Some(50.0), (40.0, 50.0)) },
+        Row { insets: [None, Some(60.0)], ..row(Some(30.0), (10.0, 30.0)) },
+        Row { insets: [Some(60.0), None], ..row(Some(50.0), (40.0, 50.0)) },
+        Row { insets: [None, Some(-50.0)], ..row(Some(200.0), (0.0, 200.0)) },
+        Row { insets: [Some(10.0), Some(60.0)], ..row(None, (10.0, 30.0)) },
+        Row { margins: [0.0, 20.0], ..row(Some(30.0), (40.0, 30.0)) },
+        Row { insets: [Some(60.0), None], ..row(None, (60.0, 40.0)) },
+        Row { found: false, ..row(Some(30.0), (35.0, 30.0)) },
+        // ac3.html
+        Row { overflow: (false, true), ..row(Some(80.0), (25.0, 80.0)) },
+        Row { overflow: (false, true), ..row(Some(140.0), (-5.0, 140.0)) },
+        Row { overflow: (true, false), ..row(Some(140.0), (0.0, 140.0)) },
+        Row { rtl: true, ..row(Some(140.0), (-40.0, 140.0)) },
+        Row { rtl: true, insets: [Some(10.0), Some(60.0)], ..row(Some(50.0), (50.0, 50.0)) },
+        Row { rtl: true, margins: [10.0, 0.0], ..row(Some(30.0), (70.0, 30.0)) },
+        Row { anchored_left: true, ..row(Some(30.0), (50.0, 30.0)) },
+        Row { insets: [Some(10.0), Some(60.0)], overflow: (true, false), ..row(Some(50.0), (40.0, 50.0)) },
+    ];
+    let direction = |rtl: bool| if rtl { Direction::Rtl } else { Direction::Ltr };
+    let lay_out = |row: &Row, vertical: bool| {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            position: Position::Relative,
+            width: p(100.0),
+            height: p(100.0),
+            text_direction: direction(row.rtl),
+            ..Style::default()
+        });
+        let mut margin = EdgeLengths::all(p(0.0));
+        margin.top = p(40.0);
+        // (Chromium's anchor is moved by `left: 40px`, which moves it right in either direction.)
+        if row.rtl {
+            margin.right = p(-40.0);
+        } else {
+            margin.left = p(40.0);
+        }
+        let anchor = Style { width: p(50.0), height: p(50.0), margin, text_direction: direction(row.rtl), ..Style::default() };
+        let anchor = tree.add(NodeId::ROOT, block(anchor)).unwrap();
+        tree.set_anchoring(anchor, anchor_named(&[1])).unwrap();
+        let mut inset = EdgeLengths::all(Length::Auto);
+        let mut margin = EdgeLengths::all(p(0.0));
+        (margin.left, margin.right) = (p(row.margins[0]), p(row.margins[1]));
+        let mut style = Style {
+            display: Display::Block,
+            position: Position::Absolute,
+            text_direction: direction(row.rtl),
+            justify_self: JustifyAlign { value: Justify::Center, safe: row.overflow.0 },
+            justify_self_unsafe: row.overflow.1,
+            ..Style::default()
+        };
+        // `align-self: anchor-center` on a box 20 × 60 at `left: anchor(right)` (Chromium's is `vertical-rl` text
+        // with `max-height: 60px`: as high).
+        let rules: Vec<(u8, u32, f64, f64)> = if vertical {
+            (style.width, style.height, style.align_self) = (p(20.0), p(60.0), Align::Center);
+            vec![(0, 0, 1.0, 0.0), (7, 0, 0.5, 0.0)]
+        } else {
+            (inset.left, inset.right) = (row.insets[0].map_or(Length::Auto, p), row.insets[1].map_or(Length::Auto, p));
+            style.width = row.width.map_or(Length::Auto, p);
+            style.max_width = row.max_width.map_or(Length::Auto, p);
+            style.height = p(20.0);
+            if row.width.is_none() {
+                // Content wider than any room (Chromium's is a line of 18 words): fit-content, as wide as the room.
+                (style.display, style.wrap) = (Display::Flex, FlexWrap::Wrap);
+            }
+            let mut rules = vec![(1, 0, 1.0, 0.0), (6, 0, 0.5, 0.0)];
+            if row.anchored_left {
+                rules.insert(0, (0, 0, 0.0, 0.0));
+            }
+            rules
+        };
+        style.inset = inset;
+        style.margin = margin;
+        let positioned = tree.add(NodeId::ROOT, style).unwrap();
+        if !vertical && row.width.is_none() {
+            for _ in 0..18 {
+                tree.add(positioned, block(Style { width: p(10.0), height: p(10.0), ..Style::default() })).unwrap();
+            }
+        }
+        let mut anchoring = anchor_placed(&rules, &[]);
+        anchoring.set_target(if row.found { 1 } else { 9 });
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        bounds(&layout, positioned)
+    };
+    for (index, row) in rows.iter().enumerate() {
+        let rect = lay_out(row, false);
+        assert_eq!((rect.x, rect.width), row.expected, "row {index}");
+        if row.found && !row.anchored_left {
+            assert_eq!(rect.y, 90.0, "row {index}");
+        }
+    }
+    // ac1.html's eleventh: in y, from 65 less half its 60, inside its block (0 to 100).
+    let rect = lay_out(&row(None, (0.0, 0.0)), true);
+    assert_eq!((rect.x, rect.y, rect.width, rect.height), (90.0, 35.0, 20.0, 60.0));
+}
+
 /// Anchored boxes with fallbacks inside one another, none of whose options fits (each 200 × 100 in a box as big, below
 /// or above an anchor inside it), with sixteen fallbacks each (three flips, the others again): each option tried once,
 /// and only the base rules inside two boxes trying theirs (`anchor::MAX_TRIED_NESTING`), so the layouts grow with the

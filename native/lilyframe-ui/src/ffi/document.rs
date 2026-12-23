@@ -1843,7 +1843,8 @@ pub unsafe extern "C" fn lf_ui_document_want_scene(document: *mut UiDocumentHand
 pub(crate) const MAX_ANCHOR_RECORD: u32 = 512;
 
 /// Give a node its anchor record (CSS Anchor Positioning 1, `UiDocument::set_anchors`): the names it is an anchor by,
-/// its default anchor, the insets and sizes its anchors give it and its fallbacks, as `flex::Anchoring::from_record`
+/// its default anchor, the insets and sizes its anchors give it, the axes it is centered on one in (`anchor-center`)
+/// and its fallbacks, as `flex::Anchoring::from_record`
 /// reads them; `length` 0 takes its record away. The next `lf_ui_document_apply`, of no operation too, lays it out.
 /// The record is read whole before anything is kept: one cut short, with an unknown tag or a value out of range is
 /// `LF_UI_MALFORMED_OPERATION`, one past the bounds (or longer than `LF_UI_MAX_ANCHOR_RECORD`) `LF_UI_INVALID_COUNT`,

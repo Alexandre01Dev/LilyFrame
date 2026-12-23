@@ -10,7 +10,8 @@
 /// An inset or a size read from an anchor's box.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnchorRule {
-    /// The property: 0 left, 1 top, 2 right, 3 bottom, 4 width, 5 height.
+    /// The property: 0 left, 1 top, 2 right, 3 bottom, 4 width, 5 height; 6 and 7 the x and y axes in which the box
+    /// is centered on that point of the anchor (`anchor-center`: `compiler::finish::anchor_center`).
     pub property: u8,
     /// The anchor it names (`--a`), else the element's position-anchor.
     pub name: Option<String>,
@@ -73,7 +74,7 @@ impl AnchorSpec {
                     let name = words.next()?;
                     let along: f64 = words.next()?.parse().ok()?;
                     let offset: f64 = words.next()?.parse().ok()?;
-                    if property > 5 || !along.is_finite() || !offset.is_finite() {
+                    if property > 7 || !along.is_finite() || !offset.is_finite() {
                         return None;
                     }
                     spec.rules.push(AnchorRule { property, name: (name != "-").then(|| name.to_string()), along, offset });
