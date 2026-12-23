@@ -718,6 +718,42 @@ fn edges_before_a_break_stay_with_the_word_before_them() {
     );
 }
 
+/// The start edges after a word and before a space are on the word's line, and take the word along where they have no room; end
+/// edges with no room take the last character of a word alone on its line that may break anywhere.
+#[test]
+fn edges_with_no_room_take_what_they_are_joined_to() {
+    check(
+        "joined",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:100px;margin-left:100px;border-top:1px solid}s{text-decoration:none}.l{padding-left:20px}.r{padding-right:20px}.b{padding:0 20px}.i{display:inline-block;width:30px;height:9px}n{white-space:nowrap}.w{overflow-wrap:break-word}.a{overflow-wrap:anywhere}",
+        &[
+            ("<section style=width:60px><s id=a class=r>abc fghijk lm</s><s id=b class=l> pq</s></section>", &[[100.0, 2.0, 37.359, 57.0], [100.0, 42.0, 56.891, 37.0]]),
+            ("<section style=width:50px>abc lm<s id=a class=l> pq</s></section>", &[[100.0, 22.0, 36.891, 37.0]]),
+            ("<section style=width:70px>abc lm<s id=a class=l> pq</s></section>", &[[100.0, 2.0, 67.125, 37.0]]),
+            ("<section style=width:20px>lm<s id=a class=l> pq</s></section>", &[[100.0, 22.0, 37.797, 17.0]]),
+            ("<section style=width:20px>lm<s id=a class=l> pq</s> rs</section>", &[[100.0, 22.0, 37.797, 17.0]]),
+            ("<section style=width:30px>ab lm<s id=a class=l> </s>rs</section>", &[[116.891, 22.0, 20.0, 17.0]]),
+            ("<section class=w><s id=a class=r>abcdefghijkl</s></section>", &[[100.0, 2.0, 80.953, 37.0]]),
+            ("<section class=w><s id=a class=r>abcdefghijklm</s></section>", &[[100.0, 2.0, 84.5, 37.0]]),
+            ("<section class=w><s id=a class=r>abc abcdefghijkl</s></section>", &[[100.0, 2.0, 80.953, 57.0]]),
+            ("<section class=w><s id=a class=b>abcdefghi</s></section>", &[[100.0, 2.0, 85.844, 37.0]]),
+            ("<section class=w><s id=a class=b>abc abcdefghi</s></section>", &[[100.0, 2.0, 89.391, 37.0]]),
+            ("<section class=w><s id=a class=b>abc abcdefghi</s>mn</section>", &[[100.0, 2.0, 89.391, 37.0]]),
+            ("<section class=w><s id=a class=b>abc abcdefg</s>mnopqrst</section>", &[[100.0, 2.0, 76.938, 37.0]]),
+            ("<section class=a><s id=a class=r>abcdefghijkl</s></section>", &[[100.0, 2.0, 80.953, 37.0]]),
+            ("<section style='word-break:break-all'><s id=a class=r>abcdefghijkl</s></section>", &[[100.0, 2.0, 80.953, 37.0]]),
+            ("<section><s id=a class=r>abcdefghijkl</s></section>", &[[100.0, 2.0, 104.5, 17.0]]),
+            ("<section class=w><s id=a class=r><b id=b>abcdefghijkl</b></s></section>", &[[100.0, 2.0, 88.906, 37.0], [100.0, 2.0, 88.906, 37.0]]),
+            ("<section class=w><s id=a class=r>abc <b id=b>abcdefghijkl</b></s></section>", &[[100.0, 2.0, 88.906, 57.0], [100.0, 22.0, 88.906, 37.0]]),
+            ("<section class=w><s id=a style='padding-right:120px'>abc</s></section>", &[[100.0, 2.0, 128.0, 37.0]]),
+            ("<section class=w><s id=a style='padding-right:120px'>abc def</s></section>", &[[100.0, 2.0, 124.453, 57.0]]),
+            ("<section class=w><s id=a class=l>abcdefghijkl</s><i id=b class=i></i></section>", &[[100.0, 2.0, 92.953, 37.0], [111.563, 27.0, 30.0, 9.0]]),
+            ("<section class=w><s id=a class=r>abcdefghijkl<br></s></section>", &[[100.0, 2.0, 104.5, 17.0]]),
+            ("<section class=w><s id=a class=r>abcdefghijk </s></section>", &[[100.0, 2.0, 72.953, 37.0]]),
+            ("<section class=w><s id=a class=r>abcdefghijk </s>x</section>", &[[100.0, 2.0, 100.953, 17.0]]),
+        ],
+    );
+}
+
 /// A float after the last break of a block is under its last line as that one is trimmed.
 #[test]
 fn a_float_after_the_last_break_is_under_the_trimmed_line() {

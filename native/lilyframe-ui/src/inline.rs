@@ -3256,6 +3256,8 @@ struct Segment<'s, S: Source> {
     soft: Option<u32>,
     /// The room `text-autospace` puts after its last word, in its width: none where the line breaks.
     gap: f64,
+    /// It ends with start edges that take room, before a space (`Breaker::segment_before`).
+    starts: bool,
 }
 
 /// A segment's measure so far.
@@ -3488,6 +3490,37 @@ impl<'s, S: Source> Breaker<'s, S> {
         Some(start)
     }
 
+    /// The cursor at `from` with the last word of its segment broken before its last character, where the end edges after it,
+    /// in the segment or `beyond` it, have no room and its text allows it (Blink's `LineBreaker::HandleOverflow` takes the
+    /// last item that can break; Chromium 152, probed: a `<code>` with a padding whose word is as wide as its line).
+    #[cold]
+    #[inline(never)]
+    fn cut_before_edges(&self, from: &Cursor<'s, S>, beyond: bool) -> Option<Cursor<'s, S>> {
+        let mut probe = from.clone();
+        let mut cut: Option<Cut> = None;
+        let mut edges = 0.0;
+        loop {
+            match probe.next() {
+                Some(Piece::Open { .. }) => {}
+                Some(Piece::Close { width, .. }) => edges += width,
+                Some(Piece::Word { node, text, width, .. }) => {
+                    let reading = probe.reading.as_ref().filter(|reading| reading.node == node)?;
+                    cut = if reading.breaks && reading.style.wrap.breaks_overflowing() {
+                        text::split_point(reading.font, reading.style, text, width, width - 2.0 * text::UNIT)
+                            .map(|head| Cut { at: text.as_ptr() as usize, head })
+                    } else {
+                        None
+                    };
+                    edges = 0.0;
+                }
+                _ => break,
+            }
+        }
+        let mut start = from.clone();
+        start.cut = Some(cut.filter(|_| beyond || edges > 0.0)?);
+        Some(start)
+    }
+
     /// The boxes with edges on each of their lines that are open at `at`, the innermost first (Blink's
     /// `cloned_box_decorations_initial_size_` and `cloned_box_decorations_end_size_`). `starts`: at the start of a line,
     /// which is not one of a block in an inline box.
@@ -3551,6 +3584,12 @@ impl<'s, S: Source> Breaker<'s, S> {
     }
 
     fn segment(&self, from: &Cursor<'s, S>, snap: Snap, start: f64) -> Segment<'s, S> {
+        self.segment_before(from, snap, start, true)
+    }
+
+    /// The same: start edges that take room and come right before a space are at its end when it `keeps` them, else they go
+    /// with the text that space is of.
+    fn segment_before(&self, from: &Cursor<'s, S>, snap: Snap, start: f64, keeps: bool) -> Segment<'s, S> {
         let mut cursor = from.clone();
         let mut at = Measure {
             width: 0.0,
@@ -3571,6 +3610,8 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut gap = 0.0;
         // Where its texts end, the farthest.
         let mut crest = f64::NEG_INFINITY;
+        // It ends with start edges that take room, before a space.
+        let mut starts = false;
         loop {
             let mark = cursor.mark();
             let piece = cursor.next();
@@ -3646,6 +3687,15 @@ impl<'s, S: Source> Breaker<'s, S> {
                     (width, Extent::NONE, false, Some(node))
                 }
                 _ => {
+                    // A line breaks at a space, not before the start edges it comes after: they are on the line of the word
+                    // before them (Chromium 152, probed; WPT css-sizing `slice-intrinsic-size`).
+                    if matches!(piece, Some(Piece::Space { breaks: true, .. }))
+                        && opened.as_ref().is_some_and(|(before, _)| before.content && before.width != at.width)
+                        // (A space alone in their box has nothing to take them along.)
+                        && (keeps || matches!(cursor.clone().next(), None | Some(Piece::Close { .. })))
+                    {
+                        (starts, opened) = (true, None);
+                    }
                     if let Some(piece) = piece {
                         cursor.unread(piece, mark);
                     }
@@ -3688,6 +3738,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             snap: measure.snap,
             soft,
             gap,
+            starts,
         }
     }
 
@@ -3999,7 +4050,12 @@ impl<'s, S: Source> Breaker<'s, S> {
                         } else {
                             0.0
                         };
-                        let segment = self.segment(&before, ahead, indent + width + space_gap + space + edges_gap);
+                        let x = width + space_gap + space + edges_gap;
+                        let mut segment = self.segment(&before, ahead, indent + x);
+                        // On a line that holds nothing yet, start edges with no room after a word go to the next one.
+                        if segment.starts && !placed && x + segment.width > line_width + text::UNIT + FIT_EPSILON {
+                            segment = self.segment_before(&before, ahead, indent + x, false);
+                        }
                         // Before a kept newline alone in its text, the space ends the line too.
                         if collapses && !trailing {
                             let ends = if segment.content && !segment.inked { self.closes_the_run(&before) } else { None };
@@ -4025,6 +4081,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         snap: segment_snap,
                         soft,
                         gap,
+                        starts: _,
                     } = segment;
                     // An absolute box after a space with no room for it is after the break there, at the next line's start
                     // (Blink's `LineBreaker::NextLine`: it is no item that can trail; Chromium 152, probed; WPT CSS2
@@ -4070,7 +4127,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                     let first = !placed || marked && !inked;
                     if first
                         && reach > line_width + text::UNIT + FIT_EPSILON
-                        && let Some(cut) = self.cut_overflowing(&before, line_width - (width + edges_gap), false)
+                        && let Some(cut) = self
+                            .cut_overflowing(&before, line_width - (width + edges_gap), false)
+                            .or_else(|| self.cut_before_edges(&before, false))
                     {
                         cursor = cut;
                         continue;
@@ -4084,12 +4143,17 @@ impl<'s, S: Source> Breaker<'s, S> {
                         && trailing
                         && !spent
                         && place.is_none()
-                        && let Some(last) = before_last
                         && self.ends_past(deferred.as_ref().map_or(&before, |(from, _)| from), line_width - width)
                     {
-                        let narrowed = last - 2.0 * text::UNIT;
-                        let line = self.walk(&start, None, forced_start, narrowed, indent)?;
-                        return Some(Line { narrowed: Some(narrowed), ..line });
+                        if let Some(last) = before_last {
+                            let narrowed = last - 2.0 * text::UNIT;
+                            let line = self.walk(&start, None, forced_start, narrowed, indent)?;
+                            return Some(Line { narrowed: Some(narrowed), ..line });
+                        }
+                        // The line's only word: its last character, where it may break anywhere.
+                        if let Some(cut) = self.cut_before_edges(&start, true) {
+                            return self.walk(&cut, None, forced_start, line_width, indent);
+                        }
                     }
                     if ends && !held {
                         // From the first edge waiting after the space, if any.
