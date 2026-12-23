@@ -139,7 +139,7 @@ fn avoids_break_before(items: &[ColumnItem], index: usize) -> bool {
 
 /// The line boxes a block whose content is one run got inside columns (`Pass::keep_lines`): its record's children
 /// (its layout identity, [`NONE`] until the record is made) and its lines in `Workspace::line_boxes` (their tops
-/// from its border box's top, and heights).
+/// and baselines from its border box's top, and heights).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LineSet {
     pub children: u32,
@@ -149,7 +149,8 @@ pub(crate) struct LineSet {
 
 /// A run of a block that also holds blocks, laid out inside columns (`Pass::keep_run`): the block's record's children
 /// (its layout identity; while the block is laid out, its node), the run's children `first..end` and its line boxes
-/// (`Workspace::line_boxes`, `start` and `count`: their tops from the block's border box's top, and heights). Blink
+/// (`Workspace::line_boxes`, `start` and `count`: their tops and baselines from the block's border box's top, and
+/// heights). Blink
 /// puts such a run in an anonymous block (`LayoutBlock::CreateAnonymousChild`, core/layout/layout_block.h, read),
 /// whose lines the columns break between: its children go to their columns by the lines they are on, each piece as
 /// tall as its lines, not as its text (Edge 158, WPT css-multicol `baseline-005`: a run of one line 18 high before a
@@ -182,8 +183,8 @@ pub(crate) struct ColumnRun {
 }
 
 /// A run `Pass::push_run` broke into a piece a line: its parent among the boxes (`NONE`: the container), its pieces
-/// (`first..first + count`), its first inline-level child, and where its own coordinates start in the single column,
-/// from the container's border box's top.
+/// (`first..first + count`), its first inline-level child, where its own coordinates start in the single column,
+/// from the container's border box's top, and its first line in `Workspace::line_boxes`.
 #[derive(Clone, Copy, Debug)]
 struct RunPiece {
     parent: u32,
@@ -191,6 +192,7 @@ struct RunPiece {
     count: u32,
     lead: u32,
     origin: f64,
+    lines: u32,
 }
 
 /// A multi-column container's own runs between its blocks, broken between their lines (`Pass::share_columns`): the
@@ -1784,7 +1786,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (content_top, content_left, available): (f64, f64, f64),
         definite: Option<f64>,
         maximum: Option<f64>,
-    ) -> Result<(f64, u16, Option<usize>, Option<OwnRuns>), PassError> {
+    ) -> Result<(f64, u16, Option<usize>, Option<OwnRuns>, [Option<f64>; 2]), PassError> {
         let mut boxes: Vec<ColumnBox> = Vec::new();
         let mut items: Vec<ColumnItem> = Vec::new();
         // The runs between blocks broken a piece a line (`Pass::push_run`), for the painter.
@@ -1916,10 +1918,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let placed = Placed { columns, rtl, available, content_top, content_left, per_row, row_pitch, last_row };
             let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &[plan], &placed, (&parallels.orders, &mut own_statics))?;
             self.note_own_statics(node, &own_statics)?;
+            let baselines = self
+                .column_baselines(&boxes, (&items, &runs), (&placement, &tops), &[plan], &placed)
+                .map_err(|error| self.fail(node, error))?;
             let own = (!own.is_empty())
                 .then(|| OwnRuns { frame: [if rtl { available - columns.width } else { 0.0 }, 0.0, columns.width, height], runs: own });
             let extent = f64::from(rows) * row_pitch - gap;
-            return Ok((extent, u16::try_from(filled).unwrap_or(u16::MAX), entry, own));
+            return Ok((extent, u16::try_from(filled).unwrap_or(u16::MAX), entry, own, baselines));
         }
         // Rows of columns between spanners, as Blink's column rows: each balanced on its own, a spanner below the row
         // before it across the content box, its margins its own (Edge 158: six blocks 20 high in three columns, a
@@ -2024,6 +2029,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let placed = Placed { columns, rtl, available, content_top, content_left, per_row, row_pitch, last_row };
         let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &rows, &placed, (&parallels.orders, &mut own_statics))?;
         self.note_own_statics(node, &own_statics)?;
+        let baselines = self
+            .column_baselines(&boxes, (&items, &runs), (&placement, &tops), &rows, &placed)
+            .map_err(|error| self.fail(node, error))?;
         for (row, &from) in row_absolutes.iter().enumerate() {
             let to = row_absolutes.get(row + 1).copied().unwrap_or(absolutes.len());
             if from < to {
@@ -2036,7 +2044,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         // Its own runs' lines are broken again in its first column (`ColumnLines`, which its record completes).
         let own = (!own.is_empty()).then(|| OwnRuns { frame: [if rtl { available - columns.width } else { 0.0 }, 0.0, columns.width, height], runs: own });
-        Ok((height, filled, entry, own))
+        Ok((height, filled, entry, own, baselines))
     }
 
     /// Keeps where the columns moved a container's own absolute boxes' static positions (`OwnStatic`) for its
@@ -2779,7 +2787,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let at = self.ws.line_sets.partition_point(|set| set.children < record.children);
         let set = self.ws.line_sets.get(at).copied().filter(|set| set.children == record.children && set.count >= 1)?;
         if set.count == 1
-            && let Some(&[top, height]) = self.ws.line_boxes.get(set.start as usize)
+            && let Some(&[top, height, _]) = self.ws.line_boxes.get(set.start as usize)
             && record.height - self.tail_of(record) <= top + height + 1e-9
         {
             return None;
@@ -3091,8 +3099,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         {
             return;
         }
-        for &[top, height, _] in &ws.run_lines {
-            ws.line_boxes.push([run_top + top, height]);
+        for (line, &[top, height, _]) in ws.run_lines.iter().enumerate() {
+            let baseline = ws.run_baselines.get(line).map_or(f64::NAN, |&baseline| run_top + baseline);
+            ws.line_boxes.push([run_top + top, height, baseline]);
         }
         ws.line_sets.push(LineSet { children: NONE, start: start as u32, count: count as u32 });
     }
@@ -3119,8 +3128,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         {
             return;
         }
-        for &[top, height, _] in &ws.run_lines {
-            ws.line_boxes.push([run_top + top, height.max(0.0)]);
+        for (line, &[top, height, _]) in ws.run_lines.iter().enumerate() {
+            let baseline = ws.run_baselines.get(line).map_or(f64::NAN, |&baseline| run_top + baseline);
+            ws.line_boxes.push([run_top + top, height.max(0.0), baseline]);
         }
         ws.pending_runs.push(RunExtent {
             children: node,
@@ -3229,7 +3239,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         items.try_reserve(lines.len()).map_err(|_| FlexError::AllocationFailed)?;
         runs.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-        for (line, &[top, height]) in lines.iter().enumerate() {
+        for (line, &[top, height, _]) in lines.iter().enumerate() {
             items.push(ColumnItem {
                 top: origin.1 + top - content_top,
                 height,
@@ -3248,7 +3258,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             });
         }
         // The line a block offset is on: the first that ends below it.
-        let line_of = |y: f64| lines.partition_point(|&[top, height]| top + height <= y + 1e-9).min(last_line);
+        let line_of = |y: f64| lines.partition_point(|&[top, height, _]| top + height <= y + 1e-9).min(last_line);
         let mut previous = 0usize;
         for record in records {
             boxes.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
@@ -3285,7 +3295,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if let Some(holder) = boxes.get_mut(parent as usize) {
             holder.holds_runs = true;
         }
-        runs.push(RunPiece { parent, first: base, count: run.count, lead: run.lead, origin: origin.1 + run.origin });
+        runs.push(RunPiece { parent, first: base, count: run.count, lead: run.lead, origin: origin.1 + run.origin, lines: run.start });
         Ok(())
     }
 
@@ -3487,7 +3497,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 items.try_reserve(lines.len() + 1).map_err(|_| FlexError::AllocationFailed)?;
                 let style = pass.style(laid.node);
                 let (orphans, widows) = (style.orphans, style.widows);
-                for (line, &[top, height]) in lines.iter().enumerate() {
+                for (line, &[top, height, _]) in lines.iter().enumerate() {
                     let last = line + 1 == lines.len() && tail <= 0.0;
                     items.push(ColumnItem {
                         top: y - content_top + top,
@@ -3730,6 +3740,122 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(())
     }
 
+    /// The container's first and last baselines once its content is in its columns, from its border box's top (as
+    /// `place_pieces` placed the pieces; none when nothing in its columns or spanners has one): the highest first
+    /// baseline of its columns and spanners and the lowest last one, as Blink's `ColumnLayoutAlgorithm` propagates its
+    /// fragments' (`PropagateBaselineFromChild`; Chromium 152, WPT css-multicol `baseline-002`: of a line below a block
+    /// in the first column and one at the second's top, the second's). A line gives its own baseline; a box kept whole
+    /// its record's, in the column the piece holding it goes to; so does a flex, grid or table box the columns break,
+    /// its content none (its baselines are its own algorithm's); a float and an absolute box none, nor what they hold.
+    fn column_baselines(
+        &self,
+        boxes: &[ColumnBox],
+        (items, runs): (&[ColumnItem], &[RunPiece]),
+        (placement, tops): (&[(u32, u32)], &[Tops]),
+        rows: &[RowPlan],
+        placed: &Placed,
+    ) -> Result<[Option<f64>; 2], FlexError> {
+        let mut found: [Option<f64>; 2] = [None, None];
+        let row_at = |item: usize| rows.partition_point(|row| (row.end as usize) <= item).min(rows.len().saturating_sub(1));
+        // The single column's `y` (from the content box's top) of piece `item`, in its column: the last of those a
+        // piece cut across columns goes to whose top is above `y`.
+        let place = |item: usize, y: f64| -> Option<f64> {
+            let &(start, end) = placement.get(item)?;
+            let row = rows.get(row_at(item))?;
+            let in_row = tops.get(row.tops_start as usize..row.tops_end as usize)?;
+            let (mut low, mut high) = (start, end.max(start));
+            while low < high {
+                let middle = low + (high - low).div_ceil(2);
+                if top_of(in_row, middle) <= y + 1e-9 {
+                    low = middle;
+                } else {
+                    high = middle - 1;
+                }
+            }
+            Some(placed.y_in(tops, row, low, y + placed.content_top))
+        };
+        let take = |found: &mut [Option<f64>; 2], which: usize, y: Option<f64>| {
+            if let Some(y) = y.filter(|y| y.is_finite()) {
+                found[which] = Some(found[which].map_or(y, |own| if which == 0 { own.min(y) } else { own.max(y) }));
+            }
+        };
+        // The piece of `first..last` a block offset is in (from the content box's top).
+        let piece_at = |first: usize, last: usize, y: f64| {
+            first + items[first..last].partition_point(|item| item.bottom() <= y + 1e-9).min(last - first - 1)
+        };
+        // Whether a box gives no baseline, nor what it holds (`skipped`), or gives its own for what it holds.
+        let container = |laid_box: &ColumnBox| {
+            laid_box.split
+                && matches!(
+                    self.own_style(self.ws.records[laid_box.record as usize].node).display,
+                    Display::Flex
+                        | Display::Grid
+                        | Display::Table
+                        | Display::TableRowGroup
+                        | Display::TableHeaderGroup
+                        | Display::TableFooterGroup
+                        | Display::TableRow
+                )
+        };
+        let mut skipped: Vec<bool> = Vec::new();
+        skipped.try_reserve(boxes.len()).map_err(|_| FlexError::AllocationFailed)?;
+        for laid_box in boxes {
+            let record = &self.ws.records[laid_box.record as usize];
+            let parent = boxes.get(laid_box.parent as usize);
+            let skip = parent.is_some_and(|parent| skipped.get(laid_box.parent as usize).copied().unwrap_or(true) || container(parent))
+                || laid_box.inline
+                || record.node == NONE
+                || record.flags & PENDING != 0
+                || self.laid_absolute(record)
+                || self.floating(record.node);
+            skipped.push(skip);
+            if skip {
+                continue;
+            }
+            let (high, low) = (record.first_baseline(), self.ws.last_baseline(record));
+            if laid_box.spanner {
+                let top = placed.content_top + laid_box.span_top;
+                take(&mut found, 0, high.map(|high| top + high));
+                take(&mut found, 1, low.map(|low| top + low));
+                continue;
+            }
+            let (first, last) = (laid_box.first as usize, (laid_box.last as usize).min(items.len()));
+            if last <= first {
+                continue;
+            }
+            if laid_box.lines != NONE {
+                let Some(set) = self.ws.line_sets.get(laid_box.lines as usize) else {
+                    continue;
+                };
+                let lines = self.ws.line_boxes.get(set.start as usize..set.start as usize + set.count as usize).unwrap_or(&[]);
+                for (line, &[top, _, baseline]) in lines.iter().enumerate().take(last - first) {
+                    let y = (!baseline.is_nan()).then(|| place(first + line, items[first + line].top + baseline - top)).flatten();
+                    take(&mut found, 0, y);
+                    take(&mut found, 1, y);
+                }
+            } else if !laid_box.split || container(laid_box) {
+                let y = laid_box.y - placed.content_top;
+                take(&mut found, 0, high.and_then(|high| place(piece_at(first, last, y + high), y + high)));
+                take(&mut found, 1, low.and_then(|low| place(piece_at(first, last, y + low), y + low)));
+            }
+        }
+        for run in runs {
+            if boxes.get(run.parent as usize).is_some_and(|parent| skipped.get(run.parent as usize).copied().unwrap_or(true) || container(parent)) {
+                continue;
+            }
+            let lines = self.ws.line_boxes.get(run.lines as usize..run.lines as usize + run.count as usize).unwrap_or(&[]);
+            for (line, &[top, _, baseline]) in lines.iter().enumerate() {
+                let item = run.first as usize + line;
+                if let Some(piece) = items.get(item).filter(|_| !baseline.is_nan()) {
+                    let y = place(item, piece.top + baseline - top);
+                    take(&mut found, 0, y);
+                    take(&mut found, 1, y);
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// Moves the collected boxes to their columns (the pieces' `placement`, each row's columns' `tops`, the `rows`): a
     /// box in one column moves with it; a box in several fragments is their union, as Edge's `getBoundingClientRect`
     /// (in each row it is in, from its first column there to its last: its first fragment from where the single column
@@ -3775,7 +3901,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // moves up by.
         let top_in = |row: &RowPlan, column: u32| flow_in(row, column) - lift(column);
         // Where the single column's `y` goes in `column` of `row`, from the container's border-box origin.
-        let y_in = |row: &RowPlan, column: u32, y: f64| layout_unit(y - top_in(row, column) + row.delta);
+        let y_in = |row: &RowPlan, column: u32, y: f64| placed.y_in(tops, row, column, y);
         // Where piece `item` of `row` ends in `column` (a spanner after it ends the row there: Edge 158 ends a box's
         // last fragment before a spanner with its content, not at the row's end).
         let piece_end = |row: &RowPlan, column: u32, item: u32| {
@@ -4300,7 +4426,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if let Some(set) = set {
             let own = &self.ws.line_boxes[set.start as usize..(set.start + set.count) as usize];
             lines.try_reserve(own.len()).map_err(|_| allocation_failed())?;
-            lines.extend_from_slice(own);
+            lines.extend(own.iter().map(|&[top, height, _]| [top, height]));
         }
         let first_top = items.get(laid_box.first as usize).map_or(0.0, |item| item.top);
         let moved = |line: usize| {
@@ -4599,6 +4725,16 @@ struct Placed {
     per_row: u32,
     row_pitch: f64,
     last_row: (u32, f64),
+}
+
+impl Placed {
+    /// Where the single column's `y` (from the container's border-box origin) goes in `column` of `row`, whose
+    /// columns' tops are in `tops`.
+    fn y_in(&self, tops: &[Tops], row: &RowPlan, column: u32, y: f64) -> f64 {
+        let lift = f64::from(column / self.per_row.max(1)) * self.row_pitch;
+        let top_in = top_of(&tops[row.tops_start as usize..row.tops_end as usize], column) - lift;
+        layout_unit(y - top_in + row.delta)
+    }
 }
 
 /// A row of columns `Pass::share_columns` shared out: its pieces (`first..end` in the items), its columns' tops

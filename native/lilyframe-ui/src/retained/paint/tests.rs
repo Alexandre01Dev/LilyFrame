@@ -17586,6 +17586,58 @@ fn a_container_s_own_lines_give_it_its_columns_baselines() {
     assert_eq!(rects[2].1, 0.0, "{rects:?}");
 }
 
+/// A multi-column container whose content went to its columns has its columns' baselines (`Pass::column_baselines`):
+/// the highest of their first ones and the lowest of their last ones, as Blink's `ColumnLayoutAlgorithm` propagates them
+/// (Chromium 152, probed: three lines after a block 30 high in two columns 60 high, one in the first column and two at
+/// the second's top, give the second's first and the first's last; WPT css-multicol `baseline-001`, `baseline-002`). A
+/// block 10 high beside it in a flex row sits as it does beside the lines at the top of the first column: by first
+/// baselines, as high; by last ones, 10 higher. Lines of a block of their own and of the container's own run alike;
+/// a block of three lines that `orphans: 2` pushes to the second column gives that column's.
+#[test]
+fn a_container_s_content_gives_it_its_columns_baselines() {
+    use crate::flex::{Multicol, multicol_flags};
+    // (The block's y beside the container, the x of the lines.)
+    let lay_out = |align: Align, above: bool, own: bool, orphans: u16| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut row = sized(1000.0, 0.0);
+        row.layout.height = Length::Auto;
+        row.layout.align_items = align;
+        let mut container = static_block(196.0, 60.0);
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let (mut block, leaf) = column_paragraph(font, &mut text, 3);
+        (block.layout.orphans, block.layout.widows) = (orphans, orphans);
+        (container.layout.orphans, container.layout.widows) = (orphans, orphans);
+        container.strut = block.strut;
+        let mut operations = vec![insert(None, row), insert(Some(0), static_block(40.0, 10.0)), insert(Some(0), container)];
+        if above {
+            operations.push(insert(Some(2), column_block(Some(30.0))));
+        }
+        if !own {
+            operations.push(insert(Some(2), block));
+        }
+        let parent = operations.len() - 1;
+        operations.push(insert(Some(if own { 2 } else { parent }), leaf));
+        let ids = apply(&mut document, &operations, &text);
+        let lines: Vec<f64> = drawn_lines(&document, ids[operations.len() - 1]).iter().map(|line| line.0).collect();
+        (rects_of(&document, &ids)[1].1, lines)
+    };
+    // (Lines 20 high of a font 16 high, 12 above its baseline: their baseline 14 below their top.)
+    let (first, lines) = lay_out(Align::Baseline, false, false, 1);
+    assert_eq!((first, lines), (4.0, vec![40.0, 40.0, 40.0]));
+    let (last, _) = lay_out(Align::LastBaseline, false, false, 1);
+    for own in [false, true] {
+        let (moved, lines) = lay_out(Align::Baseline, true, own, 1);
+        assert_eq!(lines, [40.0, 144.0, 144.0], "own {own}");
+        assert_eq!(moved, first, "own {own}");
+        assert_eq!(lay_out(Align::LastBaseline, true, own, 1).0, last - 10.0, "own {own}");
+    }
+    let (pushed, lines) = lay_out(Align::Baseline, true, false, 2);
+    assert_eq!(lines, [144.0, 144.0, 144.0]);
+    assert_eq!(pushed, first);
+}
+
 /// A multi-column container of lines (three columns 92 wide, 12 apart, lines 20 high) with its children, for the
 /// tests of the lines a container shares out: `children(font, text)` gives its children, each with its own children
 /// (index into the list, or `None` for the container), and `tune` its style. Returns the document and the ids (root,

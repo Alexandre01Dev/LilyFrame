@@ -823,7 +823,9 @@ pub(crate) struct Workspace {
     /// The line boxes of blocks whose content is one run, laid out inside columns (`multicol::LineSet`, era-scoped,
     /// by the block's record's children, in their order): where the columns may break between lines.
     line_sets: Vec<multicol::LineSet>,
-    line_boxes: Vec<[f64; 2]>,
+    /// Their lines and those of `run_extents`: top, height and baseline (NaN for none), from the block's border box's
+    /// top.
+    line_boxes: Vec<[f64; 3]>,
     /// The runs of blocks that also hold blocks, laid out inside columns (`multicol::RunExtent`, era-scoped, by the
     /// block's record's children and the run's first child, in that order): the anonymous block each would be in
     /// Blink, as tall as its lines (`pending_runs`: those of the blocks being laid out, which their records complete).
@@ -8470,7 +8472,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 own_moved = Some(own);
                 (height, filled, None)
             } else {
-                let (height, filled, entry, own) = self.share_columns(
+                let (height, filled, entry, own, [first, last]) = self.share_columns(
                     node,
                     &style,
                     multicol,
@@ -8480,6 +8482,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     inner_height,
                     maximum,
                 )?;
+                // Its baselines are its columns' (`Pass::column_baselines`).
+                if first.is_some() || last.is_some() {
+                    (first_baseline, last_baseline) = (first, last);
+                }
                 own_runs = own;
                 (height, filled, entry)
             };
