@@ -194,26 +194,55 @@ pub struct WebFrame {
     pub url: String,
 }
 
+/// Who a page asks the main process as: the iframe it is the document of (`frame`; None: the window's page, its main
+/// frame), and whether its origin is opaque although that frame's is not (`apart`). Such a page has no frame of its own
+/// there: a sandboxed srcdoc's, a data: URL's, a srcdoc within one. It asks as the frame around it, which is where it
+/// is, but from no origin: before, what a site put in a sandboxed srcdoc to keep it apart (another's mail, an
+/// advertisement) read that site with its user's cookies, as the page around it does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asker {
+    pub frame: Option<WebFrame>,
+    pub apart: bool,
+}
+
 thread_local! {
     /// The iframe the calls of this thread are for (`in_frame`); None for the page's own (its main frame).
     static FRAME: std::cell::RefCell<Option<WebFrame>> = const { std::cell::RefCell::new(None) };
+    /// Whether they are for a page of an opaque origin within it (`Asker::apart`).
+    static APART: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `f` with this thread's calls for the iframe `frame` of the page (None: as they were, the main frame's outside
-/// any), as each of a page's frames asks its network as itself in Chromium (a request's initiator, its
-/// `details.frame`); a frame of no address of its own (a srcdoc's) asks as the frame around it. Nested calls restore
-/// the frame before them.
-pub fn in_frame<R>(frame: Option<&WebFrame>, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<WebFrame>);
+/// Runs `f` with this thread's calls for the page `asker` says, whatever they were for. Nested calls restore the one
+/// before them.
+pub fn asked_by<R>(asker: &Asker, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<WebFrame>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             let before = self.0.take();
             FRAME.with(|c| *c.borrow_mut() = before);
+            APART.with(|c| c.set(self.1));
         }
     }
-    let Some(frame) = frame else { return f() };
-    let _restore = Restore(FRAME.with(|c| c.replace(Some(frame.clone()))));
+    let _restore = Restore(FRAME.with(|c| c.replace(asker.frame.clone())), APART.with(|c| c.replace(asker.apart)));
     f()
+}
+
+/// Runs `f` with this thread's calls for the iframe `frame` of the page (None: as they were, the main frame's outside
+/// any), as each of a page's frames asks its network as itself in Chromium (a request's initiator, its
+/// `details.frame`). A page's own calls are made by `asked_by`: this is for a document that has no view yet.
+pub fn in_frame<R>(frame: Option<&WebFrame>, f: impl FnOnce() -> R) -> R {
+    let Some(frame) = frame else { return f() };
+    asked_by(&Asker { frame: Some(frame.clone()), apart: false }, f)
+}
+
+/// Runs `f` with this thread's calls for the same page, but from no origin: a data: URL's worker's, whatever its page's.
+pub fn from_no_origin<R>(f: impl FnOnce() -> R) -> R {
+    asked_by(&Asker { frame: current_frame(), apart: true }, f)
+}
+
+/// Whether this thread's calls are from no origin (`Asker::apart`).
+pub fn apart() -> bool {
+    APART.with(Cell::get)
 }
 
 /// The iframe this thread's calls are for (`in_frame`), None for the page's main frame.
@@ -221,9 +250,11 @@ pub fn current_frame() -> Option<WebFrame> {
     FRAME.with(|c| c.borrow().clone())
 }
 
-/// `,"frame":<id>` for a request made for an iframe (`in_frame`), empty for the main frame's.
+/// `,"frame":<id>` for a request made for an iframe (`in_frame`), empty for the main frame's; `,"opaque":true` after it for
+/// a page of an opaque origin there (`Asker::apart`).
 fn frame_member() -> String {
-    current_frame().map(|f| format!(",\"frame\":{}", f.id)).unwrap_or_default()
+    let frame = current_frame().map(|f| format!(",\"frame\":{}", f.id)).unwrap_or_default();
+    if apart() { frame + ",\"opaque\":true" } else { frame }
 }
 
 /// What the main process's answer for `name` is kept under (`Link`'s `files`, `ahead`, `asking`): the name alone for the
@@ -264,7 +295,7 @@ pub fn ask_frame(url: &str, name: &str, opaque: bool) -> Result<ComingFrame, Str
     }
     let parent = current_frame().map_or(0, |f| f.id);
     let link = link().ok_or("no main process")?;
-    let id = send_request(&link, &frame_load_request(url, name, parent, opaque), false).ok_or("the main process is gone")?;
+    let id = send_request(&link, &frame_load_request(url, name, parent, opaque, apart()), false).ok_or("the main process is gone")?;
     Ok(ComingFrame { link, id, taken: false })
 }
 
@@ -327,12 +358,14 @@ fn frame_gone_event(id: u64) -> String {
 }
 
 /// What `ask_frame` asks of the main process.
-fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool) -> String {
+/// `apart`: the page it is in is of an opaque origin its frame does not say (`Asker::apart`), so another site's to it.
+fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool, apart: bool) -> String {
     format!(
-        "{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}{}}}",
+        "{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}{}{}}}",
         crate::json::quote(url),
         crate::json::quote(name),
-        if opaque { ",\"opaque\":true" } else { "" }
+        if opaque { ",\"opaque\":true" } else { "" },
+        if apart { ",\"apart\":true" } else { "" }
     )
 }
 
@@ -637,7 +670,7 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
         out.push_str(&format!(",\"standardSchemes\":[{}]", list.join(",")));
     }
     let scheme = href.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
-    if scheme.is_some_and(|s| own_scheme(href) && init.secure_schemes.contains(&s)) {
+    if scheme.as_ref().is_some_and(|s| own_scheme(href) && init.secure_schemes.contains(s)) {
         out.push_str(",\"secureContext\":true");
     }
     // (A page from the web: its navigations and its document.cookie are the main process's, as its network.)
@@ -646,6 +679,9 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
         if init.no_web_security {
             out.push_str(",\"noWebSecurity\":true");
         }
+    } else if init.network && scheme.is_some_and(|s| matches!(s.as_str(), "about" | "data")) {
+        // (A srcdoc's or a data: URL's document in it: what it names is asked of the main process too, in the same words.)
+        out.push_str(",\"ofNetwork\":true");
     }
     // (Its webContents' user agent, navigator's: a Chromium renderer takes its frame's at commit, an iframe's included.)
     if let Some(agent) = &init.user_agent {
@@ -1507,21 +1543,37 @@ mod tests {
     #[test]
     fn a_frame_load_says_when_the_frames_origin_is_opaque() {
         assert_eq!(
-            frame_load_request("https://other.example/f?a=\"b\"", "challenge", 7, true),
+            frame_load_request("https://other.example/f?a=\"b\"", "challenge", 7, true, false),
             r#"{"t":"frame-load","url":"https://other.example/f?a=\"b\"","name":"challenge","parent":7,"opaque":true}"#
         );
-        assert_eq!(frame_load_request("https://other.example/", "", 0, false), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0}"#);
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, false), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0}"#);
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, true), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0,"apart":true}"#);
         assert!(crate::frames::is_opaque(Some(true)) && crate::frames::is_opaque(None), "a record that does not say: opaque");
         assert!(!crate::frames::is_opaque(Some(false)));
     }
 
-    /// What the main process answered a page is kept for it alone, and a module is asked for as one.
+    /// Each page asks as itself, whatever page's turn it is asked in: a sandboxed srcdoc's within another site's iframe as
+    /// that iframe, from no origin; what the main process answered it is kept for it alone.
     #[test]
-    fn a_pages_answers_are_its_own_and_a_module_is_asked_as_one() {
-        let kept = || kept_as("https://a.example/x.js").into_owned();
-        assert_eq!(kept(), "https://a.example/x.js");
-        in_frame(Some(&WebFrame { id: 7, url: "https://other.example/".into() }), || assert_eq!(kept(), "https://a.example/x.js\n,\"frame\":7"));
-        assert_eq!(kept(), "https://a.example/x.js");
+    fn a_page_asks_as_itself_and_its_answers_are_its_own() {
+        let frame = |id| Some(WebFrame { id, url: "https://other.example/".into() });
+        let told = || (frame_member(), kept_as("https://a.example/x.js").into_owned());
+        let plain = (String::new(), "https://a.example/x.js".to_owned());
+        assert_eq!(told(), plain);
+        asked_by(&Asker { frame: frame(7), apart: true }, || {
+            assert_eq!(told(), (r#","frame":7,"opaque":true"#.into(), "https://a.example/x.js\n,\"frame\":7,\"opaque\":true".into()));
+            asked_by(&Asker::default(), || assert_eq!(told(), plain, "the window's page, in the turn of a page in it"));
+            in_frame(frame(9).as_ref(), || assert_eq!(frame_member(), r#","frame":9"#, "a frame of its own says its origin itself"));
+            in_frame(None, || assert_eq!(frame_member(), r#","frame":7,"opaque":true"#));
+        });
+        // (A data: URL's worker, whatever its page's origin; a worker of another kind as its page.)
+        use crate::scripts::{REALM_WORKER, REALM_WORKER_APART, with_calling_realm};
+        with_calling_realm(REALM_WORKER_APART, || assert_eq!(told(), (r#","opaque":true"#.into(), "https://a.example/x.js\n,\"opaque\":true".into())));
+        in_frame(frame(9).as_ref(), || {
+            with_calling_realm(REALM_WORKER_APART, || assert_eq!(frame_member(), r#","frame":9,"opaque":true"#));
+            with_calling_realm(REALM_WORKER, || assert_eq!(frame_member(), r#","frame":9"#));
+        });
+        assert_eq!(told(), plain);
         assert_eq!(protocol_request("https://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js"}"#);
         assert_eq!(protocol_request("module\nhttps://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js","module":"same-origin"}"#);
         assert_eq!(protocol_request("module+\nhttps://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js","module":"include"}"#);

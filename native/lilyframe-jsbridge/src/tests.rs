@@ -3553,10 +3553,11 @@ fn a_classic_script_in_a_folder_imports_from_its_folder() {
     assert!(w.host.asked.iter().any(|(op, arg)| op == "script.load" && arg == "/site/lib/counter.js"), "{:?}", w.host.asked);
 }
 
-/// A page from the web says to its host which script is a module (its page reads what it exports, another origin's only as
-/// CORS lets it): the page's own, one inserted, what they import and import(), each asked ahead in the same words; with the
-/// user's cookies (`module+`) one whose element says crossorigin="use-credentials", and what it imports. A classic script,
-/// and any script of a page that is not from the web, by its name.
+/// A page from the web, and a document of no address within one, says to its host which script is a module (its page reads
+/// what it exports, another origin's only as CORS lets it): the page's own, one inserted, what they import and import(),
+/// each asked ahead in the same words; with the user's cookies (`module+`) one whose element says
+/// crossorigin="use-credentials", and what it imports. A classic script, and any script of a page that is not from the
+/// web, by its name.
 #[test]
 fn a_module_of_the_web_is_asked_as_one() {
     const PAGE: &str = r##"{"href":"HREF"FLAG,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[
@@ -3565,6 +3566,7 @@ fn a_module_of_the_web_is_asked_as_one() {
       {"i":7,"t":"script","a":{"type":"module","crossorigin":"use-credentials","src":"https://cdn.test/mine.js"},"c":[]}]},{"i":6,"t":"body","a":{},"c":[]}]}]}}"##;
     for (href, flag, marked) in [
         ("https://net.test/app/page", r#","network":true"#, true),
+        ("about:srcdoc", r#","ofNetwork":true"#, true),
         ("file:///site/page.html", "", false),
     ] {
         let mut w = World::new();
@@ -3799,6 +3801,40 @@ fn the_host_is_told_which_realm_asks() {
     assert!(asked(0) >= 1 && asked(1) >= 1 && asked(2) >= 1, "{:?}", w.host.realms);
     assert!(w.host.realms.iter().all(|(_, k)| (0..=2).contains(k)), "{:?}", w.host.realms);
     assert_eq!(unsafe { lfjs_calling_realm(w.js) }, 0, "outside a call: the host's own");
+}
+
+/// The host is told which workers are of an opaque origin whatever their page's (`trust::REALM_WORKER_APART`): a data:
+/// URL's, one made by it, and one such made by a worker of the page's own origin; not the page's blob: workers.
+#[test]
+fn the_host_is_told_which_workers_have_no_origin() {
+    let w = World::new();
+    w.eval(
+        r#"const blob = (text) => `URL.createObjectURL(new Blob([${JSON.stringify(text)}]))`;
+        const data = (text) => JSON.stringify('data:text/javascript,' + encodeURIComponent(text));
+        const says = (what) => `fetch('https://net.test/${what}').catch(() => {}); console.log('${what}');`;
+        const made = (at) => `new Worker(${at});`;
+        (0, eval)(made(data(says('data') + made(blob(says('blob-of-data') + made(blob(says('blob-of-blob-of-data'))))))));
+        (0, eval)(made(blob(says('blob') + made(data(says('data-of-blob'))) + made(blob(says('blob-of-blob'))))));"#,
+    );
+    const SAID: [(&str, i32); 6] = [("blob", 2), ("blob-of-blob", 2), ("blob-of-blob-of-data", 3), ("blob-of-data", 3), ("data", 3), ("data-of-blob", 3)];
+    let told = |op: &str| {
+        let both = w.host.asked.iter().zip(&w.host.realms).filter(|((o, _), _)| o == op);
+        let mut told: Vec<(String, i32)> = both.map(|((_, arg), (_, kind))| (SAID.iter().map(|s| s.0).filter(|s| arg.contains(&format!("{s}\""))).max_by_key(|s| s.len()).unwrap_or("?").to_owned(), *kind)).collect();
+        told.sort();
+        told
+    };
+    let all: Vec<(String, i32)> = SAID.iter().map(|&(s, k)| (s.to_owned(), k)).collect();
+    for t in 1..3000 {
+        w.call("__lily_pump", &(t * 10).to_string());
+        if told("console").len() >= SAID.len() && told("fetch").len() >= SAID.len() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(w.host.asked.len(), w.host.realms.len());
+    assert_eq!(told("console"), all);
+    assert_eq!(told("fetch"), all);
+    assert_eq!(unsafe { lfjs_calling_realm(w.js) }, 0, "after them: the host's own");
 }
 
 /// R5-bis (the counter-check 2 of 2026-11-25, its probe r5.html): a script of the page that does not hold `lilyframe`

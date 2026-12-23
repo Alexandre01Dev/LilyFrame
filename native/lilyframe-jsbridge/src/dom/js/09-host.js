@@ -1185,10 +1185,10 @@
       return href === src ? null : href;
     } catch { return null; }
   }
-  // What the host is asked for a module with, in a page from the web: its own words (`module`, `script.load`),
-  // for its page reads what a module exports, another origin's only as CORS lets it: without the user's cookies there
-  // (`module+`: with them), but for a script whose element says crossorigin="use-credentials", and for what it imports
-  // (`withCookies`, by their names).
+  // What the host is asked for a module with, in a page from the web and its documents of no address: its own words
+  // (`module`, `script.load`), for its page reads what a module exports, another origin's only as CORS lets it: without
+  // the user's cookies there (`module+`: with them), but for a script whose element says crossorigin="use-credentials",
+  // and for what it imports (`withCookies`, by their names).
   const withCookies = new Set();
   const asksCookies = (id) => (N.getAttr(id, 'crossorigin') || '').toLowerCase() === 'use-credentials';
   const asModule = (name, cookies) => (shared.network ? (cookies ? 'module+\n' : 'module\n') + name : name);
@@ -2708,7 +2708,8 @@
         // (A page from the web whose network is an Electron app's main process: its cookies and navigations are its.)
         networkPage = !!m.network;
         // (Of all this world's realms: an iframe's asks for its iframes' and its workers' texts as this page does.)
-        if (networkPage) shared.network = true;
+        // (So does one of no address, a srcdoc or a data: URL's document, within a page from the web: `ofNetwork`.)
+        if (networkPage || m.ofNetwork === true) shared.network = true;
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
         frameCrossOrigin = frameWorld && !!m.crossOrigin;

@@ -177,14 +177,17 @@ pub(crate) fn calling_realm(js: *mut Lfjs) -> (i32, i32) {
 }
 
 /// For the host, during its callback: the kind of the realm whose script asks (0 the page's, 1 an iframe's realm, 2 a
-/// worker's; 0 outside a call). A host serves another realm nothing the page was granted (the counter-check of
-/// 2026-11-25, R1: a worker read the page's granted folders through `fetch('file:…')`).
+/// worker's, 3 that of a worker of an opaque origin, `trust::REALM_WORKER_APART`; 0 outside a call). A host serves another
+/// realm nothing the page was granted (the counter-check of 2026-11-25, R1: a worker read the page's granted folders
+/// through `fetch('file:…')`).
 ///
 /// # Safety
 /// `js` is a live world.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_calling_realm(js: *mut Lfjs) -> c_int {
-    calling_realm(js).1
+    let kind = calling_realm(js).1;
+    let apart = kind == trust::REALM_WORKER && world::World::of(js).is_some_and(|w| w.serving_apart.get());
+    if apart { trust::REALM_WORKER_APART } else { kind }
 }
 
 /// Starts a Node program on an isolate and a thread of its own (src/node): `options` is JSON (UTF-8, `length` bytes):

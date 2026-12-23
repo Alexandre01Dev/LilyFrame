@@ -656,7 +656,7 @@ class WebContents extends EventEmitter {
    */
   _storageOf(msg) {
     const frame = msg.frame ? this._subframe(msg.frame) : null;
-    if ((msg.frame && !frame) || (frame && frame._opaque)) return null;
+    if (msg.opaque || (msg.frame && !frame) || (frame && frame._opaque)) return null;
     const origin = frameOrigin(frame ? frame.url : this._url);
     if (origin === 'null' || frameOrigin(msg.url) !== origin) return null;
     return { origin, store: msg.kind === 'session' ? this._sessionStorage : this.session._localStorage };
@@ -666,7 +666,7 @@ class WebContents extends EventEmitter {
   _storageChange(msg) {
     const change = msg.change || {};
     const text = (v) => v === null || typeof v === 'string';
-    const of = text(change.key) && text(change.value) ? this._storageOf({ ...change, frame: msg.frame }) : null;
+    const of = text(change.key) && text(change.value) ? this._storageOf({ ...change, frame: msg.frame, opaque: msg.opaque }) : null;
     const done = of && of.store.change(of.origin, change.key, change.value);
     if (!done) return;
     const kind = change.kind === 'session' ? 'session' : 'local';
@@ -1540,11 +1540,13 @@ class BrowserWindow extends EventEmitter {
     // (Asked by an iframe the window loaded through this process (`frame-load`): as that frame's, its address the
     // initiator, its origin its cookies', as each frame asks Chromium's network as itself. A frame of an opaque origin,
     // a sandbox's without allow-same-origin (`frame-load`'s opaque): its requests made from the origin `null`, as
-    // Chromium's, so that no same-origin credentials go with them; its script reads and sets no cookie.)
+    // Chromium's, so that no same-origin credentials go with them; its script reads and sets no cookie. So is a page of an
+    // opaque origin that has no frame here, a sandboxed srcdoc's or a data: URL's: `msg.opaque`, the window's host's word.)
     const frame = msg && msg.frame ? wc._subframe(msg.frame) : null;
     const initiator = frame ? frame.url : wc._url;
-    const opaque = !!(frame && frame._opaque);
-    const by = frame ? (opaque ? { frame, opaque } : { frame }) : {};
+    // (A frame that is gone asks from no origin either: its page's script, still running, was answered as the window's.)
+    const opaque = !!(frame && frame._opaque) || !!(msg && (msg.opaque || (msg.frame && !frame)));
+    const by = { ...(frame ? { frame } : {}), ...(opaque ? { opaque } : {}) };
     // (The address whose cookies a script of its page has, and how it stands to it.)
     const cookiesOf = msg && pageCookieURL(wc, msg.url, frame);
     const script = () => ({ http: false, site: lazy.protocol.sameSiteOf(cookiesOf, { webContents: wc, initiator, ...by }) });
@@ -1558,8 +1560,8 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'protocol':
         // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type. `module`: a
-        // module's credentials.)
-        ((!frame && !msg.module && this._early && this._early.take(String(msg.url), initiator)) ||
+        // module's credentials. What was asked before the page came is the page's alone.)
+        ((!frame && !opaque && !msg.module && this._early && this._early.take(String(msg.url), initiator)) ||
           resolvePage(String(msg.url), {
             webContents: wc,
             resourceType: msg.module ? 'script' : resourceTypeOf(String(msg.url)),
@@ -1635,6 +1637,8 @@ class BrowserWindow extends EventEmitter {
     const frame = subframe(wc, parent, String(msg.name || ''), url);
     // (Its sandbox, without allow-same-origin: an opaque origin, `null`, for its cookies and its requests, `_request`.)
     if (msg.opaque === true) frame._opaque = true;
+    // (Its iframe is in a page of an opaque origin that has no frame here: another site's to its address.)
+    if (msg.apart === true) frame._apart = true;
     wc._subframes.push(frame);
     emitNative(wc, 'frame-created', cancelable(), { frame });
     const details = (to) => ({ url: to, isSameDocument: false, isMainFrame: false, frame, initiator: parent });

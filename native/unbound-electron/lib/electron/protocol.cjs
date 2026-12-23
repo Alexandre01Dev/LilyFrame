@@ -740,8 +740,9 @@ function sameSiteOf(url, context, { navigates = false, method = 'GET' } = {}) {
   }
   // (An iframe's document is asked by the frame around it, whatever the iframe showed or is to be.)
   if (context.opaque && !navigates) return 'cross';
-  for (let f = navigates ? context.frame && context.frame.parent : context.frame; f && f !== wc.mainFrame; f = f.parent) {
-    if (f._opaque || !near(f.url)) return 'cross';
+  // (`_apart`: within a page of an opaque origin that has no frame of its own.)
+  for (let f = context.frame; f && f !== wc.mainFrame; f = f.parent) {
+    if (f._apart || ((f !== context.frame || !navigates) && (f._opaque || !near(f.url)))) return 'cross';
   }
   const page = context.coming || (wc.getURL && wc.getURL()) || context.initiator;
   return !page || (near(page) && (!context.initiator || near(context.initiator))) ? 'strict' : 'cross';
@@ -846,7 +847,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
     // url_request_http_job.cc): Fetch Metadata, for a request whose destination is known, and Accept-Encoding. A
     // redirect to an address that is not potentially trustworthy carries none of the Sec- headers of the hops before.)
     const chain = Array.isArray(init.urlChain) ? init.urlChain : [];
-    const meta = destination ? network.fetchMetadata(url, { chain, initiator: initiator || null, mode, destination, userActivation: !!init.userActivation }) : null;
+    const meta = destination ? network.fetchMetadata(url, { chain, initiator: context && context.opaque ? 'null' : initiator || null, mode, destination, userActivation: !!init.userActivation }) : null;
     if (meta) {
       // (Sec-Fetch-User only for a request with the user's activation: a request's own is removed, as
       // SetSecFetchUserHeader does.)
@@ -922,7 +923,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
       if (names.length) preflightHeaders['Access-Control-Request-Headers'] = names.join(',');
       if (referrer) preflightHeaders['Referer'] = referrer;
       // (A preflight's own Fetch Metadata: mode cors, the destination of the page's fetch it is for, empty.)
-      Object.assign(preflightHeaders, network.fetchMetadata(url, { chain: Array.isArray(init.urlChain) ? init.urlChain : [], initiator, mode: 'cors', destination: 'empty' }) || {});
+      Object.assign(preflightHeaders, network.fetchMetadata(url, { chain: Array.isArray(init.urlChain) ? init.urlChain : [], initiator: context && context.opaque ? 'null' : initiator, mode: 'cors', destination: 'empty' }) || {});
       preflightHeaders['Accept-Encoding'] = network.acceptEncoding(url, preflightHeaders);
       // (One answered a moment ago for this origin and address is not asked again, if it allows this request too.)
       const key = JSON.stringify([siteOf(url, wc, resourceType, initiator, context && context.coming), pageOrigin, credentials, url]);

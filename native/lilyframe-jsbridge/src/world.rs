@@ -52,6 +52,8 @@ pub struct World {
     /// While this world's thread serves a request of one of its workers (workers.rs): the realm that asks, as the host
     /// reads it (`lfjs_calling_realm`: a worker's), and the host's answer (`lfjs_result`), kept for the worker.
     pub serving: Cell<Option<(i32, i32)>>,
+    /// Whether that worker's origin is opaque whatever its page's (`trust::REALM_WORKER_APART`).
+    pub serving_apart: Cell<bool>,
     pub served: RefCell<Option<String>>,
     /// The engine's memory limit and stack size the world was made with (the limit as a grant raised it): its workers
     /// get the same.
@@ -85,6 +87,7 @@ impl World {
             web_origin: RefCell::new(None),
             link: RefCell::new(None),
             serving: Cell::new(None),
+            serving_apart: Cell::new(false),
             served: RefCell::new(None),
             limits: Cell::new((0, 0)),
             memory: RefCell::new(crate::memory::Family::new(0)),
