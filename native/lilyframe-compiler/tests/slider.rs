@@ -45,6 +45,7 @@ fn keys_and_places_give_values() {
     assert_eq!([Move::More, Move::Less, Move::MuchMore, Move::Most, Move::Least].map(|m| tenths.moved(0.2, m)), [0.3, 0.1, 0.3, 1.0, 0.0]);
     let any = slider(&[("max", "10"), ("step", "any")]);
     assert_eq!([Move::More, Move::MuchLess].map(|m| any.moved(5.0, m)), [5.1, 4.0]);
+    assert_eq!([22.0, 39.5, 72.0, 105.0].map(|x| slider(&[("step", "any")]).at(x / 113.0)), [19.4690265486726, 34.9557522123894, 63.716814159292, 92.9203539823009]);
     let short = slider(&[("max", "3")]);
     assert_eq!([Move::MuchMore, Move::MuchLess].map(|m| short.moved(1.0, m)), [2.0, 0.0]);
     assert_eq!([0.0, 0.196, 1.0, 7.0].map(|f| slider(&[]).at(f)), [0.0, 20.0, 100.0, 100.0]);

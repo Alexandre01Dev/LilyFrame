@@ -986,16 +986,17 @@
   // most decimals its values have.
   const numberOf = (text) => (text !== null && /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?$/i.test(text) && Number.isFinite(+text) ? +text + 0 : null);
   const decimalsOf = (n) => { const [m, e] = String(n).split('e'); return Math.max(0, (m.split('.')[1] ?? '').length - (e | 0)); };
-  function sliderOf(id) {
-    const least = numberOf(getA(id, 'min')), min = least ?? 0, asked = getA(id, 'step'), given = numberOf(asked);
+  function sliderOf(id, read = (name) => getA(id, name)) {
+    const least = numberOf(read('min')), min = least ?? 0, asked = read('step'), given = numberOf(asked);
     const step = asked !== null && asciiLower(asked) === 'any' ? 0 : given > 0 ? given : 1;
-    const base = least ?? numberOf(getA(id, 'value')) ?? 0;
-    return { min, max: Math.max(min, numberOf(getA(id, 'max')) ?? 100), step, base, decimals: Math.min(100, Math.max(decimalsOf(step), decimalsOf(base))) };
+    const base = least ?? numberOf(read('value')) ?? 0;
+    return { min, max: Math.max(min, numberOf(read('max')) ?? 100), step, base, decimals: Math.min(100, Math.max(decimalsOf(step), decimalsOf(base))) };
   }
   // The value nearest to `v` in the range and on the steps; in the range alone when no step falls there.
   function sliderValue({ min, max, step, base, decimals }, v) {
     const held = Math.max(min, Math.min(max, v));
-    if (!step) return held;
+    // (Blink writes a number with 15 digits.)
+    if (!step) return +held.toPrecision(15);
     // (0.1 three times is 0.3; halfway goes away from the steps' start, whatever the division's last bit says.)
     const tidy = (n) => +n.toFixed(decimals) + 0;
     const n = (held - base) / step, far = Math.abs(n);
@@ -1005,9 +1006,18 @@
     return on < min || on > max ? held : on;
   }
   const isSlider = (id) => isHtml(id, 'input') && inputType(id) === 'range';
-  function sliderText(id, text) {
-    const s = sliderOf(id);
+  function sliderText(id, text, read) {
+    const s = sliderOf(id, read);
     return String(sliderValue(s, numberOf(text) ?? s.min + (s.max - s.min) / 2));
+  }
+  // A slider's attribute `local` (its min, max or step) was `old`: the value it had stays, as near as it may, whether a
+  // script gave it or not (Blink's SanitizeValueInResponseToMinOrMaxAttributeChange): one made with a max of 1000 is at
+  // 50, where the page's source would have it at 500.
+  function sliderChanged(id, local, old) {
+    const c = control(id);
+    if (c.dirty) return setInputValue(id, c.value, false);
+    c.kept = sliderText(id, c.kept ?? sliderText(id, getA(id, 'value'), (name) => (name === local ? old : getA(id, name))));
+    hostProperty(id, 'value', c.kept);
   }
   function sanitize(type, v, id) {
     switch (type) {
@@ -1029,7 +1039,10 @@
     const type = inputType(id);
     const mode = valueMode(type);
     const c = controls.get(id);
-    if (mode === 'value') return c && c.dirty ? (type === 'range' ? sliderText(id, c.value) : c.value) : sanitize(type, getA(id, 'value') ?? '', id);
+    if (mode === 'value') {
+      if (c && type === 'range' && c.dirty) return sliderText(id, c.value);
+      return c && c.dirty ? c.value : sanitize(type, c?.kept ?? getA(id, 'value') ?? '', id);
+    }
     if (mode === 'default') return getA(id, 'value') ?? '';
     if (mode === 'default/on') return getA(id, 'value') ?? 'on';
     return c && c.files && c.files.length ? 'C:\\fakepath\\' + c.files[0].name : '';

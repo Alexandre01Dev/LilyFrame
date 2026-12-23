@@ -118,6 +118,7 @@
       const c = controls.size ? controls.get(id) : undefined;
       if (!c) return;
       if (c.dirty) hostProperty(id, 'value', c.value);
+      else if (c.kept !== undefined && isSlider(id)) hostProperty(id, 'value', c.kept);
       if (c.checkedDirty) hostProperty(id, 'checked', !!c.checked);
       if (c.selectedDirty) hostProperty(id, 'selected', !!c.selected);
       if (c.indeterminate) hostProperty(id, 'indeterminate', true);
@@ -1340,9 +1341,11 @@
       previous(e, local, ns, old, value);
       handlerAttributeChanged(e, local, ns, value);
       if (ns === null && local === 'src' && isHtml(e, 'script') && old === null && !alreadyStarted.has(e) && !parserInserted.has(e) && isConnected(e)) connectedSteps(e);
-      if (ns === null && local === 'value' && isHtml(e, 'input')) hostProperty(e, 'value', inputValue(e));
-      // (A slider's value kept in the range it is given, as Blink sets it again.)
-      if (ns === null && (local === 'min' || local === 'max' || local === 'step') && isSlider(e) && controls.get(e)?.dirty) setInputValue(e, controls.get(e).value, false);
+      if (ns === null && local === 'value' && isHtml(e, 'input')) {
+        if (controls.get(e)?.kept !== undefined) controls.get(e).kept = undefined;
+        hostProperty(e, 'value', inputValue(e));
+      }
+      if (ns === null && (local === 'min' || local === 'max' || local === 'step') && isSlider(e)) sliderChanged(e, local, old);
     };
   }
   // A link the page's source holds, once it is in its place; and the events of those, which the window's own `load` waits

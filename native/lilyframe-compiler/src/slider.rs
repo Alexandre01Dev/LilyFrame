@@ -76,7 +76,8 @@ impl Slider {
     pub fn clamp(&self, v: f64) -> f64 {
         let held = v.min(self.max).max(self.min);
         if self.step == 0.0 {
-            return held;
+            // (Blink writes a number with 15 digits.)
+            return format!("{held:.14e}").parse().unwrap_or(held);
         }
         // (Halfway goes away from the steps' start, whatever the last bit of the division says.)
         let n = (held - self.base) / self.step;

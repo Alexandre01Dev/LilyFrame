@@ -107,3 +107,36 @@ fn a_slider_moves_and_tells_as_chromium_s() {
     }
     assert!(count > 200 && wrong.is_empty(), "{} of {count} differ\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// The value of a slider a script makes: what Chromium 152 answers to the same lines.
+#[test]
+fn a_slider_keeps_its_value_when_its_range_changes() {
+    let w = page("0,0", "", "");
+    let made = |given: &str| w.eval(&format!("Object.assign(document.createElement('input'), {{ type: 'range' }}, {given}).value"));
+    let cases = [
+        ("{}", "50"), ("{ min: 10, max: 5 }", "10"), ("{ min: 200 }", "200"), ("{ max: 9 }", "9"), ("{ max: 10, step: 3 }", "9"), ("{ step: 7 }", "49"),
+        ("{ step: 'any', max: 1 }", "1"), ("{ min: -5, max: 5 }", "5"), ("{ min: 0, max: 1, step: 0.1 }", "1"), ("{ min: 1.5, max: 4 }", "3.5"), ("{ min: 'x', max: 'y' }", "50"),
+    ];
+    for (given, value) in cases {
+        assert_eq!(made(given), value, "{given}");
+    }
+    let read = |tag: &str| w.eval(&format!("(() => {{ const d = document.createElement('div'); d.innerHTML = '<input type=range {tag}>'; return d.firstChild.value; }})()"));
+    let cases = [
+        ("", "50"), ("max=1000", "500"), ("min=1e1 max=2e1", "15"), ("value=5.5", "5.5"), ("value=5 min=0 step=2", "6"), ("min=0 max=10 step=4 value=10", "8"), ("min=0 max=10 step=20 value=6", "0"),
+        ("max=1e21 value=1e21", "1e+21"), ("min=0 max=0.0000001 step=any", "5e-8"), ("min=0 max=3 step=any value=1.23456789012345678", "1.23456789012346"),
+    ];
+    for (tag, value) in cases {
+        assert_eq!(read(tag), value, "{tag}");
+    }
+    // One given its value, then another range and other steps; its own attribute and a reset give it another.
+    let told = w.eval(
+        "(() => { const e = Object.assign(document.createElement('input'), { type: 'range', value: 80 }), r = [e.value];
+           for (const [n, v] of [['max', 50], ['max', 100], ['min', 60], ['min', 0], ['step', 7]]) { e[n] = v; r.push(e.value); }
+           e.removeAttribute('step'); r.push(e.value);
+           const f = Object.assign(document.createElement('input'), { type: 'range', max: 1000 }), g = document.createElement('form'); g.append(f); r.push(f.value, f.cloneNode().value);
+           f.setAttribute('value', '700'); r.push(f.value); f.removeAttribute('value'); g.reset(); r.push(f.value);
+           const k = Object.assign(document.createElement('input'), { type: 'range', max: 1000 }); k.type = 'text'; r.push(k.value); k.type = 'range'; r.push(k.value);
+           return r.join(' '); })()",
+    );
+    assert_eq!(told, "80 50 50 60 60 63 63 50 50 700 500 50 50");
+}
