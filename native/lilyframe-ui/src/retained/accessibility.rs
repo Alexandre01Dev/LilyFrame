@@ -189,7 +189,7 @@ impl UiDocument {
                 closed: parent.closed,
                 ..parent
             };
-            if parent.closed || excluded(style) {
+            if parent.closed || excluded(style) || self.unseen(current) {
                 frame.closed = true;
             } else if depth == 0
                 || style.role != Role::None
@@ -318,7 +318,7 @@ impl UiDocument {
                 return;
             };
             // An excluded node gives nothing; one without a name of its own, its descendants'.
-            let descend = !excluded(&self.styles[current as usize]) && !self.own_name_into(current, name);
+            let descend = !excluded(&self.styles[current as usize]) && !self.unseen(current) && !self.own_name_into(current, name);
             if descend && let Some(child) = node.first_child {
                 current = child;
                 continue;

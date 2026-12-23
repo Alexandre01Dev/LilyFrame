@@ -2882,6 +2882,285 @@ fn an_anchored_box_takes_the_first_option_that_fits() {
     assert_eq!(area(80.0), (25.0, 55.0));
 }
 
+/// The scrollable containing block (CSS Anchor Positioning 1 §3.1) as Chromium 152 has it, probed: a box whose default
+/// anchor is found in a scroll container, or in the window, is laid out in all its in-flow content, with that content's end
+/// margins and the end padding, before `position: relative` moves it; not what overflows a child, nor the absolute boxes.
+/// Without a default anchor, with one that is not found, or in a box that does not scroll: the padding box.
+#[test]
+fn a_box_with_a_default_anchor_has_the_scrollable_area_as_its_containing_block() {
+    let lay_out = |scroller: Style, child: Style, inside: f64, target: u32| {
+        let mut tree = FlexTree::new(Style { display: Display::Block, width: p(1000.0), height: p(1000.0), ..Style::default() });
+        let scroller = tree
+            .add(NodeId::ROOT, Style { position: Position::Relative, width: p(100.0), height: p(100.0), shrink: 0.0, ..scroller })
+            .unwrap();
+        let anchor = tree.add(scroller, block(Style { width: p(20.0), height: p(20.0), shrink: 0.0, ..Style::default() })).unwrap();
+        tree.set_anchoring(anchor, anchor_named(&[1])).unwrap();
+        let child = tree.add(scroller, block(Style { width: p(300.0), height: p(200.0), shrink: 0.0, ..child })).unwrap();
+        tree.add(child, block(Style { width: p(inside), height: p(inside), ..Style::default() })).unwrap();
+        let far = EdgeLengths { left: p(700.0), top: p(700.0), right: Length::Auto, bottom: Length::Auto };
+        tree.add(scroller, block(Style { position: Position::Absolute, width: p(9.0), height: p(9.0), inset: far, ..Style::default() })).unwrap();
+        let inset = EdgeLengths::all(p(0.0));
+        let positioned = tree.add(scroller, block(Style { position: Position::Absolute, inset, ..Style::default() })).unwrap();
+        let mut anchoring = Anchoring::default();
+        if target != 0 {
+            anchoring.set_target(target);
+        }
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, positioned);
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    let scrolling = || block(Style { overflow: Overflow::Hidden, ..Style::default() });
+    assert_eq!(lay_out(scrolling(), Style::default(), 0.0, 1), (0.0, 0.0, 300.0, 220.0));
+    assert_eq!(lay_out(scrolling(), Style::default(), 0.0, 0), (0.0, 0.0, 100.0, 100.0));
+    assert_eq!(lay_out(scrolling(), Style::default(), 0.0, 9), (0.0, 0.0, 100.0, 100.0));
+    assert_eq!(lay_out(block(Style::default()), Style::default(), 0.0, 1), (0.0, 0.0, 100.0, 100.0));
+    // A grandchild past its parent adds nothing; margins and padding do; a relative offset does not.
+    assert_eq!(lay_out(scrolling(), Style::default(), 500.0, 1), (0.0, 0.0, 300.0, 220.0));
+    let margin = EdgeLengths { left: p(7.0), top: p(5.0), right: p(7.0), bottom: p(9.0) };
+    let padded = Style { padding: EdgeLengths::all(p(10.0)), box_sizing: BoxSizing::ContentBox, ..scrolling() };
+    assert_eq!(lay_out(padded, Style { margin, ..Style::default() }, 0.0, 1), (0.0, 0.0, 334.0, 254.0));
+    let inset = EdgeLengths { left: p(30.0), top: p(20.0), right: Length::Auto, bottom: Length::Auto };
+    let moved = Style { position: Position::Relative, inset, ..Style::default() };
+    assert_eq!(lay_out(scrolling(), moved, 0.0, 1), (0.0, 0.0, 300.0, 220.0));
+    // From the right: what overflows to the left.
+    let reversed = Style { display: Display::Flex, direction: FlexDirection::RowReverse, overflow: Overflow::Hidden, ..Style::default() };
+    assert_eq!(lay_out(reversed, Style::default(), 0.0, 1), (-220.0, 0.0, 320.0, 200.0));
+}
+
+/// `position-area` (CSS Anchor Positioning 1 §3.1) is the box's containing block, as Chromium 152 has it, probed with 70
+/// boxes: here in a block 400 × 300, an anchor 60 × 40 at `at`. Its percentages are of the area; `normal` puts it toward
+/// the anchor, or centered on it over the three tracks; an automatic inset is 0, but beside one that is not when it is
+/// aligned `normal`; an automatic margin is 0; larger than its area, it is moved back inside the block; an anchor outside
+/// the block takes the grid's edge out with it; without its anchor, it is laid out as if no area was written.
+#[test]
+fn a_position_area_is_the_box_s_containing_block() {
+    const NORMAL: u8 = 3;
+    let lay_out = |at: (f64, f64), tracks: [u8; 2], ways: u8, change: &dyn Fn(&mut Style)| {
+        let root = Style { display: Display::Block, position: Position::Relative, width: p(400.0), height: p(300.0), ..Style::default() };
+        // (Not the page's root, which is the window: it scrolls.)
+        let mut tree = FlexTree::new(Style { display: Display::Block, width: p(400.0), height: p(300.0), ..Style::default() });
+        let root = tree.add(NodeId::ROOT, block(root)).unwrap();
+        let inset = EdgeLengths { left: p(at.0), top: p(at.1), right: Length::Auto, bottom: Length::Auto };
+        let anchor = Style { position: Position::Absolute, inset, width: p(60.0), height: p(40.0), ..Style::default() };
+        let anchor = tree.add(root, block(anchor)).unwrap();
+        tree.set_anchoring(anchor, anchor_named(&[1])).unwrap();
+        let mut style = block(Style { position: Position::Absolute, width: p(20.0), height: p(20.0), inset: EdgeLengths::all(Length::Auto), ..Style::default() });
+        change(&mut style);
+        let insets = [style.inset.left, style.inset.top, style.inset.right, style.inset.bottom];
+        let autos = (0..4).map(|slot| u8::from(insets[slot].is_auto()) << slot).sum();
+        let positioned = tree.add(root, style).unwrap();
+        let mut anchoring = Anchoring::default();
+        anchoring.set_target(if ways > NORMAL { 2 } else { 1 });
+        assert!(anchoring.set_zone(AnchorZone { tracks, autos, ways: ways & NORMAL }));
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, positioned);
+        [rect.x, rect.y, rect.width, rect.height]
+    };
+    let inside = (150.0, 100.0);
+    let size = |width: Length, height: Length| move |s: &mut Style| (s.width, s.height) = (width, height);
+    let (half, whole) = (Length::Percent(50.0), Length::Percent(100.0));
+    // `bottom right; width: 100%; height: 50%`, `top left`, `center`, `top`, `span-all`.
+    assert_eq!(lay_out(inside, [4, 4], NORMAL, &size(whole, half)), [210.0, 140.0, 190.0, 80.0]);
+    assert_eq!(lay_out(inside, [1, 1], NORMAL, &|_| {}), [130.0, 80.0, 20.0, 20.0]);
+    assert_eq!(lay_out(inside, [2, 2], NORMAL, &size(Length::Percent(200.0), whole)), [120.0, 100.0, 120.0, 40.0]);
+    assert_eq!(lay_out(inside, [7, 1], NORMAL, &size(p(200.0), p(20.0))), [80.0, 80.0, 200.0, 20.0]);
+    assert_eq!(lay_out(inside, [7, 7], NORMAL, &size(half, half)), [80.0, 45.0, 200.0, 150.0]);
+    // Larger than its area: back inside the block; than the block: from its start.
+    assert_eq!(lay_out(inside, [4, 4], NORMAL, &size(p(350.0), p(250.0))), [50.0, 50.0, 350.0, 250.0]);
+    assert_eq!(lay_out(inside, [1, 1], NORMAL, &size(p(600.0), p(20.0))), [0.0, 80.0, 600.0, 20.0]);
+    // An inset given: the box is at it, or aligned in what it leaves when an alignment is written (`justify-self: center`).
+    let left = |value: Length| move |s: &mut Style| s.inset.left = value;
+    assert_eq!(lay_out(inside, [1, 1], NORMAL, &left(p(10.0))), [10.0, 80.0, 20.0, 20.0]);
+    assert_eq!(lay_out(inside, [1, 1], NORMAL, &left(Length::Percent(10.0))), [15.0, 80.0, 20.0, 20.0]);
+    let centered = |s: &mut Style| {
+        s.inset.left = p(10.0);
+        s.justify_self.value = Justify::Center;
+    };
+    assert_eq!(lay_out(inside, [1, 1], 2, &centered), [70.0, 80.0, 20.0, 20.0]);
+    assert_eq!(lay_out(inside, [4, 4], NORMAL, &|s| s.margin = EdgeLengths::all(Length::Auto)), [210.0, 140.0, 20.0, 20.0]);
+    // An anchor past the block's edges.
+    let gone = (-100.0, 350.0);
+    assert_eq!(lay_out(gone, [4, 1], NORMAL, &|_| {}), [-40.0, 330.0, 20.0, 20.0]);
+    assert_eq!(lay_out(gone, [1, 4], NORMAL, &|_| {}), [-100.0, 370.0, 20.0, 20.0]);
+    assert_eq!(lay_out(gone, [7, 7], NORMAL, &|_| {}), [-80.0, 360.0, 20.0, 20.0]);
+    // Its anchor not found (the last way, here, names another): `left: 3px; width: 50%` of the block.
+    let lost = |s: &mut Style| (s.inset.left, s.width) = (p(3.0), half);
+    assert_eq!(lay_out(inside, [4, 4], 4 | NORMAL, &lost), [3.0, 0.0, 200.0, 20.0]);
+}
+
+/// A fixed box is laid out as if the window had not scrolled, then follows its default anchor (`Anchoring::set_scroll`), but
+/// one that is fixed too; what is left around the anchor as it is seen says which option fits (Chromium 152, probed). No
+/// margin of an axis centered on an anchor is automatic.
+#[test]
+fn a_fixed_box_is_placed_in_the_scrolled_window() {
+    let lay_out = |name: u32, scroll: [f64; 2], change: &dyn Fn(&mut Style, &mut Anchoring)| {
+        let mut tree = FlexTree::new(Style { display: Display::Block, width: p(200.0), height: p(300.0), ..Style::default() });
+        for (name, position) in [(1, Position::Absolute), (2, Position::Fixed)] {
+            let inset = EdgeLengths { left: p(20.0), top: p(100.0), right: Length::Auto, bottom: Length::Auto };
+            let anchor = tree.add(NodeId::ROOT, block(Style { position, inset, width: p(40.0), height: p(20.0), ..Style::default() })).unwrap();
+            tree.set_anchoring(anchor, anchor_named(&[name])).unwrap();
+        }
+        let mut style = Style { position: Position::Fixed, inset: EdgeLengths::all(Length::Auto), ..anchored_box(20.0) };
+        let mut anchoring = Anchoring::default();
+        anchoring.set_target(name);
+        assert!(anchoring.set_scroll(scroll));
+        change(&mut style, &mut anchoring);
+        let positioned = tree.add(NodeId::ROOT, style).unwrap();
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, positioned);
+        (rect.y, rect.height)
+    };
+    let half = Length::Percent(50.0);
+    let below = |_: &mut Style, anchoring: &mut Anchoring| assert!(anchoring.add_rule(AnchorRule { property: 1, name: 0, along: 1.0, offset: 0.0 }));
+    let area = |rows: u8| move |style: &mut Style, anchoring: &mut Anchoring| {
+        style.height = half;
+        assert!(anchoring.set_zone(AnchorZone { tracks: [7, rows], autos: 15, ways: 3 }));
+        assert!(anchoring.add_fallback(FLIP_BLOCK));
+    };
+    let centered = |style: &mut Style, anchoring: &mut Anchoring| {
+        style.margin = EdgeLengths::all(Length::Auto);
+        assert!(anchoring.add_rule(AnchorRule { property: 7, name: 0, along: 0.5, offset: 0.0 }));
+    };
+    let (still, scrolled) = ([0.0; 2], [0.0, 60.0]);
+    assert_eq!([lay_out(1, still, &below), lay_out(1, scrolled, &below), lay_out(2, scrolled, &below)], [(120.0, 20.0), (60.0, 20.0), (120.0, 20.0)]);
+    // Half of what is below the anchor before it scrolled; above it, no room once it has: below.
+    assert_eq!([lay_out(1, still, &area(4)), lay_out(1, scrolled, &area(4))], [(120.0, 90.0), (60.0, 90.0)]);
+    assert_eq!([lay_out(1, still, &area(1)), lay_out(1, scrolled, &area(1))], [(50.0, 50.0), (60.0, 90.0)]);
+    assert_eq!([lay_out(1, still, &centered), lay_out(1, [0.0, 105.0], &centered)], [(100.0, 20.0), (-5.0, 20.0)]);
+}
+
+/// Anchored boxes in every direction (`Anchoring::framed`): a rule and an area are physical, what overflows goes past the end
+/// of the containing block's flow when that scrolls, and centering moves back from its start. In the page, whose flow is
+/// its root element's, and in a block of it (Chromium 152, probed, in a window 1000 square).
+#[test]
+fn anchored_boxes_are_placed_in_their_block_s_flow() {
+    type Change<'a> = &'a dyn Fn(&mut Style, &mut Anchoring);
+    let lay_out = |mode: WritingMode, text_direction: Direction, in_page: bool, change: Change| {
+        let (width, height) = (p(1000.0), p(1000.0));
+        let flow = Style { display: Display::Block, writing_mode: mode, text_direction, width, height, ..Style::default() };
+        let mut tree = FlexTree::new(Style { display: Display::Block, overflow: Overflow::Hidden, width, height, ..Style::default() });
+        let position = if in_page { Position::Static } else { Position::Relative };
+        let overflow = if in_page { Overflow::Visible } else { Overflow::Hidden };
+        let around = tree.add(NodeId::ROOT, block(Style { position, overflow, ..flow })).unwrap();
+        let inset = EdgeLengths { left: p(480.0), top: p(480.0), right: Length::Auto, bottom: Length::Auto };
+        let anchor = Style { position: Position::Absolute, inset, width: p(40.0), height: p(40.0), ..flow };
+        let anchor = tree.add(around, block(anchor)).unwrap();
+        tree.set_anchoring(anchor, anchor_named(&[1])).unwrap();
+        let mut style = block(Style { position: Position::Absolute, inset: EdgeLengths::all(Length::Auto), width: p(600.0), height: p(10.0), ..flow });
+        let mut anchoring = Anchoring::default();
+        anchoring.set_target(1);
+        change(&mut style, &mut anchoring);
+        let positioned = tree.add(around, style).unwrap();
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let rect = bounds(&compute_layout(&tree, Constraints::default(), None).unwrap(), positioned);
+        (rect.x, rect.y)
+    };
+    let area = |tracks: [u8; 2]| move |style: &mut Style, anchoring: &mut Anchoring| {
+        if tracks[0] == 2 {
+            (style.width, style.height) = (p(10.0), p(600.0));
+        }
+        assert!(anchoring.set_zone(AnchorZone { tracks, autos: 15, ways: 3 }));
+    };
+    let beside = |style: &mut Style, anchoring: &mut Anchoring| {
+        (style.width, style.height) = (p(20.0), p(20.0));
+        for property in [0, 1] {
+            assert!(anchoring.add_rule(AnchorRule { property, name: 0, along: 1.0, offset: 5.0 }));
+        }
+    };
+    let centered = |style: &mut Style, anchoring: &mut Anchoring| {
+        (style.width, style.height) = (p(1200.0), p(1200.0));
+        for property in [6, 7] {
+            assert!(anchoring.add_rule(AnchorRule { property, name: 0, along: 0.5, offset: 0.0 }));
+        }
+    };
+    let changes: [Change; 6] = [&area([1, 2]), &area([4, 2]), &area([2, 1]), &area([2, 4]), &beside, &centered];
+    for in_page in [true, false] {
+        let places = |mode, direction| changes.map(|change| lay_out(mode, direction, in_page, change));
+        let (tb, rl, lr) = (WritingMode::HorizontalTb, WritingMode::VerticalRl, WritingMode::VerticalLr);
+        let beside = (525.0, 525.0);
+        assert_eq!(places(tb, Direction::Ltr), [(0.0, 495.0), (520.0, 495.0), (495.0, 0.0), (495.0, 520.0), beside, (0.0, 0.0)]);
+        assert_eq!(places(tb, Direction::Rtl), [(-120.0, 495.0), (400.0, 495.0), (495.0, 0.0), (495.0, 520.0), beside, (-200.0, 0.0)]);
+        assert_eq!(places(rl, Direction::Ltr), [(-120.0, 495.0), (400.0, 495.0), (495.0, 0.0), (495.0, 520.0), beside, (-200.0, 0.0)]);
+        assert_eq!(places(lr, Direction::Rtl), [(0.0, 495.0), (520.0, 495.0), (495.0, -120.0), (495.0, 400.0), beside, (0.0, -200.0)]);
+    }
+}
+
+/// A box larger than what is left beside its anchor is moved back inside its containing block, but on the side a scroll
+/// container scrolls to (Chromium 152, probed).
+#[test]
+fn a_position_area_overflows_where_its_block_scrolls() {
+    let lay_out = |overflow: Overflow, reverse: bool, at: f64, rows: u8, height: f64| {
+        let root = Style { display: Display::Block, width: p(400.0), height: p(400.0), ..Style::default() };
+        let mut tree = FlexTree::new(root);
+        let (display, direction) = if reverse { (Display::Flex, FlexDirection::ColumnReverse) } else { (Display::Block, FlexDirection::Row) };
+        let around = Style { display, direction, position: Position::Relative, overflow, width: p(300.0), height: p(300.0), ..Style::default() };
+        let around = tree.add(NodeId::ROOT, around).unwrap();
+        let inset = EdgeLengths { left: p(140.0), top: p(at), right: Length::Auto, bottom: Length::Auto };
+        let anchor = tree.add(around, block(Style { position: Position::Absolute, inset, width: p(20.0), height: p(20.0), ..Style::default() })).unwrap();
+        tree.set_anchoring(anchor, anchor_named(&[1])).unwrap();
+        let style = Style { position: Position::Absolute, inset: EdgeLengths::all(Length::Auto), width: p(10.0), height: p(height), ..Style::default() };
+        let positioned = tree.add(around, block(style)).unwrap();
+        let mut anchoring = Anchoring::default();
+        anchoring.set_target(1);
+        assert!(anchoring.set_zone(AnchorZone { tracks: [2, rows], autos: 15, ways: 3 }));
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        bounds(&compute_layout(&tree, Constraints::default(), None).unwrap(), positioned).y
+    };
+    let (visible, hidden) = (Overflow::Visible, Overflow::Hidden);
+    assert_eq!([lay_out(visible, false, 140.0, 4, 180.0), lay_out(hidden, false, 140.0, 4, 180.0)], [120.0, 160.0]);
+    assert_eq!([lay_out(visible, false, 140.0, 1, 180.0), lay_out(hidden, false, 140.0, 1, 180.0)], [0.0, 0.0]);
+    assert_eq!([lay_out(hidden, true, 260.0, 4, 120.0), lay_out(hidden, true, 10.0, 1, 290.0)], [180.0, -280.0]);
+}
+
+/// An @position-try rule among the options (CSS Anchor Positioning 1 §5.3): what it gives stands in place of the box's own
+/// insets, sizes, margins, alignment and rules, a percentage of the containing block; the flips after it. The box, below
+/// an anchor at 80 to 90 in a block 200 × 100, overflows by its own rules.
+#[test]
+fn an_anchored_box_takes_the_lengths_of_a_try() {
+    let lay_out = |tried: &[AnchorTry]| {
+        let (mut tree, _) = anchor_root(100.0, 80.0);
+        let positioned = tree.add(NodeId::ROOT, anchored_box(25.0)).unwrap();
+        let mut anchoring = anchor_placed(&[(1, 1, 1.0, 0.0)], &[]);
+        for tried in tried {
+            assert!(anchoring.add_try(tried.clone()));
+        }
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, positioned);
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    let of = |lengths: &[(usize, Option<(f64, f64)>)]| {
+        let mut tried = AnchorTry::default();
+        for &(at, length) in lengths {
+            tried.lengths[at] = Some(length);
+        }
+        tried
+    };
+    // left: 7px; top: 20%; width: 50%; margin-top: 3px.
+    let placed = of(&[(0, Some((7.0, 0.0))), (1, Some((0.0, 20.0))), (4, Some((0.0, 50.0))), (7, Some((3.0, 0.0)))]);
+    assert_eq!(lay_out(std::slice::from_ref(&placed)), (7.0, 23.0, 100.0, 25.0));
+    // One that does not fit (left: 190px) is passed over; when none does, the box's own rules.
+    let out = of(&[(0, Some((190.0, 0.0))), (1, Some((0.0, 0.0)))]);
+    assert_eq!(lay_out(&[out.clone(), placed]), (7.0, 23.0, 100.0, 25.0));
+    assert_eq!(lay_out(&[out]), (0.0, 90.0, 30.0, 25.0));
+    // Its flips swap what it gives: top: 10px becomes bottom: 10px.
+    let mut flipped = of(&[(1, Some((10.0, 0.0)))]);
+    flipped.flips = FLIP_BLOCK;
+    assert_eq!(lay_out(&[flipped]).1, 65.0);
+    // Its own rule and default anchor: top: auto; bottom: anchor(top).
+    let mut above = of(&[(1, None)]);
+    above.target = 1;
+    assert!(above.add_rule(AnchorRule { property: 3, name: 0, along: 0.0, offset: 0.0 }));
+    assert_eq!(lay_out(&[above]).1, 55.0);
+    // Its alignment, between the insets it gives.
+    let mut ended = of(&[(0, Some((0.0, 0.0))), (2, Some((0.0, 0.0))), (1, Some((0.0, 0.0)))]);
+    ended.alignment = [2, 0];
+    assert_eq!(lay_out(&[ended]).0, 170.0);
+}
+
 /// `anchor-center` (CSS Anchor Positioning 1 §4.1; rules 6 and 7, `Pass::anchor_centered`) as Chromium 152 places it,
 /// probed with 31 boxes (wptfix/probe/ac1 to ac3.html): in a relative block 100 square, an anchor 50 square at 40, 40
 /// (its center at 65), a box below it (`top: anchor(bottom)`) with `justify-self: anchor-center`. The 5 in
@@ -3045,6 +3324,59 @@ fn anchored_boxes_with_fallbacks_inside_one_another_are_laid_out_a_bounded_numbe
         let layouts = layouts(depth);
         assert!(layouts <= 4 + 16 * (depth - 1), "{layouts} layouts at depth {depth}");
     }
+}
+
+/// Values no rule says (`AnchorFormula`): several anchors, `min()` and its like, a percentage, a fallback read when an anchor is
+/// not found, the property's initial value without one; margins, minimums and maximums. A flip turns an edge into the opposite
+/// one. As Chromium 152 places them (probed: two anchors at 20, 30 and 100, 60, both 40 × 10, in a block 200 square).
+#[test]
+fn a_formula_reads_anchors_where_no_rule_can() {
+    use AnchorTerm::{Add, Anchor, Length as Of, Max, Min, Multiply};
+    let lay_out = |style: Style, inner: (f64, f64), formulas: &[(u8, &[AnchorTerm])], fallbacks: &[u8], tried: Option<AnchorTry>| {
+        let (mut tree, _) = anchor_root(200.0, 30.0);
+        let inset = EdgeLengths { left: p(100.0), top: p(60.0), right: Length::Auto, bottom: Length::Auto };
+        let second = tree.add(NodeId::ROOT, block(Style { position: Position::Absolute, inset, width: p(40.0), height: p(10.0), ..Style::default() })).unwrap();
+        tree.set_anchoring(second, anchor_named(&[2])).unwrap();
+        let positioned = tree.add(NodeId::ROOT, style).unwrap();
+        let child = tree.add(positioned, block(Style { width: p(inner.0), height: p(inner.1), ..Style::default() })).unwrap();
+        let mut anchoring = anchor_placed(&[], fallbacks);
+        for &(property, terms) in formulas {
+            assert!(anchoring.add_formula(AnchorFormula { property, terms: terms.to_vec() }));
+        }
+        assert!(tried.is_none_or(|tried| anchoring.add_try(tried)));
+        assert_eq!(Anchoring::from_record(&anchoring.to_record()).as_ref(), Ok(&anchoring));
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, child).width, inner.0);
+        let rect = bounds(&layout, positioned);
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    let edge = |name: u32, along: f64, fallback: u8| Anchor { size: false, name, along, fallback };
+    let size = |name: u32, along: f64| Anchor { size: true, name, along, fallback: 0 };
+    let fixed = anchored_box(25.0);
+    // left: min(anchor(--a right), anchor(--b left)); top: calc(max(anchor(--a top), anchor(--b top)) * 2 + 5%).
+    let (left, top) = ([edge(1, 1.0, 0), edge(2, 0.0, 0), Min], [edge(1, 0.0, 0), edge(2, 0.0, 0), Max, Multiply(2.0), Of(0.0, 5.0), Add]);
+    assert_eq!(lay_out(fixed, (0.0, 0.0), &[(0, &left), (1, &top)], &[], None), (60.0, 130.0, 30.0, 25.0));
+    // An anchor that is not found: its fallback, 10%, or anchor(--b left); without one, auto, though the style has `top: 5px`.
+    assert_eq!(lay_out(fixed, (0.0, 0.0), &[(0, &[edge(9, 0.0, 1), Of(0.0, 10.0)])], &[], None).0, 20.0);
+    assert_eq!(lay_out(fixed, (0.0, 0.0), &[(0, &[edge(9, 0.0, 1), edge(2, 0.0, 0)])], &[], None).0, 100.0);
+    assert_eq!(lay_out(fixed, (0.0, 0.0), &[(1, &[edge(9, 0.0, 0), Of(3.0, 0.0), Add])], &[], None).1, 40.0);
+    // margin-left: anchor-size(--a width); margin-top: anchor-size(--none).
+    assert_eq!(lay_out(fixed, (0.0, 0.0), &[(6, &[size(1, 0.0)]), (7, &[size(9, 0.0)])], &[], None), (40.0, 5.0, 30.0, 25.0));
+    // Minimums and maximums, of a given size and of the content's.
+    assert_eq!(lay_out(fixed, (0.0, 0.0), &[(10, &[size(1, 0.0)]), (13, &[size(1, 1.0)])], &[], None), (0.0, 5.0, 40.0, 10.0));
+    let auto = Style { width: Length::Auto, height: Length::Auto, ..fixed };
+    assert_eq!(lay_out(auto, (90.0, 70.0), &[(12, &[size(1, 0.0)]), (13, &[size(9, 0.0)])], &[], None), (0.0, 5.0, 40.0, 70.0));
+    // bottom: calc(anchor(--a top) + 1px), 40 high in the 30 above: flipped, top: calc(anchor(--a bottom) + 1px).
+    let mut above = fixed;
+    (above.inset.top, above.height) = (Length::Auto, p(40.0));
+    assert_eq!(lay_out(above, (0.0, 0.0), &[(3, &[edge(1, 0.0, 0), Of(1.0, 0.0), Add])], &[FLIP_BLOCK], None).1, 41.0);
+    // A try's: min-height: 150px does not fit below 100, the try's anchor-size(--b width) does; its own minimum is not kept.
+    let mut tall = Style { min_height: p(150.0), ..auto };
+    tall.inset.top = p(100.0);
+    let mut tried = AnchorTry::default();
+    assert!(tried.add_formula(AnchorFormula { property: 11, terms: vec![size(2, 0.0)] }));
+    assert_eq!(lay_out(tall, (10.0, 0.0), &[], &[], Some(tried)), (0.0, 100.0, 10.0, 40.0));
 }
 
 /// A flex row in balanced columns whose pieces, broken side by side, end in an earlier column than the first starts

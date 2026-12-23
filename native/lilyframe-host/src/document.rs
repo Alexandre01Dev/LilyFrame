@@ -510,14 +510,10 @@ pub struct Document {
     /// paints.
     restore: Option<(Vec<(usize, f64, f64)>, Option<(f64, f64)>)>,
     /// The anchor records the core holds (`sync_anchors`), by node; the numbers anchor names are sent as; and what they
-    /// were made for (the view's subtrees' version, `frames_sent`).
+    /// were made for (the view's subtrees' version, the window's scroll when one is a fixed box's).
     anchor_records: HashMap<NodeId, Vec<u8>>,
     anchor_names: HashMap<String, u32>,
-    anchors_for: Option<(u64, bool)>,
-    /// A style the core was given had a writing mode or a direction of its own: from then on the core leaves anchored
-    /// boxes to their styles (`flex::pass::anchor`, as it reads styles in frames for good), and the view resolves
-    /// them (`View::resolve_anchors`).
-    frames_sent: bool,
+    anchors_for: Option<(u64, Option<[f64; 2]>)>,
 }
 
 /// A document holding this many times fewer nodes than it once held, past `AFRESH_MIN` nodes, is made again from
@@ -645,7 +641,6 @@ impl Document {
             anchor_records: HashMap::new(),
             anchor_names: HashMap::new(),
             anchors_for: None,
-            frames_sent: false,
         })
     }
 
@@ -934,7 +929,6 @@ impl Document {
     fn style_of(&mut self, page: &Page, n: usize) -> Style {
         let node: &Node = &page.nodes[n];
         let mut style: Style = (*node.style).clone();
-        self.note_frame(&style);
         style.set_u32(752, node.cursor.keyword as u32 + 1);
         let image = if node.cursor.images.is_empty() { 0 } else { self.cursor_image_id(&node.cursor.clone()) };
         let node = &page.nodes[n];
@@ -1606,35 +1600,23 @@ impl Document {
         Ok(())
     }
 
-    /// A style sent to the core (all of it or some of its fields): `frames_sent` once it has a direction (the word at
-    /// 636) or a writing mode (at 772) of its own.
-    fn note_frame(&mut self, style: &Style) {
-        self.frames_sent |= style.u32_at(636) != 0 || style.u32_at(772) != 0;
-    }
-
-    /// Whether the core reads styles in frames (a style it was given had a writing mode or a direction of its own): it
-    /// then leaves anchored boxes to their styles (`frames_sent`).
-    pub(crate) fn frames_sent(&self) -> bool {
-        self.frames_sent
-    }
-
-    /// Whether the anchor records were made for this version of the view's subtrees and this `frames_sent`.
-    pub(crate) fn anchors_current(&self, version: u64) -> bool {
-        self.anchors_for == Some((version, self.frames_sent))
+    /// Whether the anchor records were made for this version of the view's subtrees, the window scrolled so.
+    pub(crate) fn anchors_current(&self, version: u64, scroll: [f64; 2]) -> bool {
+        self.anchors_for.is_some_and(|(at, scrolled)| at == version && scrolled.is_none_or(|by| by == scroll))
     }
 
     /// Gives the core the anchor records of `nodes` (each a page node with an anchor spec, and whether the core places
     /// it: its rules and fallbacks sent, else only its names), made for `version` of the view's subtrees; those it held
-    /// for other nodes are taken away. What changed is sent, and laid out by the next `layout`. Returns whether a
+    /// for other nodes are taken away. `window`: those fixed in the window, in order, and how far it is scrolled. What changed is sent, and laid out by the next `layout`. Returns whether a
     /// record changed.
-    pub(crate) fn sync_anchors(&mut self, page: &Page, nodes: &[(usize, bool)], version: u64) -> bool {
-        self.anchors_for = Some((version, self.frames_sent));
-        let (mut records, used) = self.anchor_records_of(page, nodes);
+    pub(crate) fn sync_anchors(&mut self, page: &Page, nodes: &[(usize, bool)], window: (&[usize], [f64; 2]), version: u64) -> bool {
+        self.anchors_for = Some((version, (!window.0.is_empty()).then_some(window.1)));
+        let (mut records, used) = self.anchor_records_of(page, nodes, window);
         // The names no record uses forgotten once they are many (a script naming its anchors anew each frame): all
         // numbered again, every record made again with them (those whose bytes stay the same mean the same).
         if self.anchor_names.len() > 2 * used + 64 {
             self.anchor_names.clear();
-            records = self.anchor_records_of(page, nodes).0;
+            records = self.anchor_records_of(page, nodes, window).0;
         }
         let held = std::mem::take(&mut self.anchor_records);
         let mut changed = false;
@@ -1656,12 +1638,16 @@ impl Document {
     }
 
     /// The records of `nodes` (`sync_anchors`) by their core identifiers, and how many names they use.
-    fn anchor_records_of(&mut self, page: &Page, nodes: &[(usize, bool)]) -> (HashMap<NodeId, Vec<u8>>, usize) {
+    fn anchor_records_of(&mut self, page: &Page, nodes: &[(usize, bool)], (fixed, scroll): (&[usize], [f64; 2])) -> (HashMap<NodeId, Vec<u8>>, usize) {
         let mut records = HashMap::with_capacity(nodes.len());
         let mut used = std::collections::HashSet::new();
         for &(n, places) in nodes {
             let (Some(spec), Some(&id)) = (page.nodes[n].anchor.as_deref(), self.ids.get(n)) else { continue };
-            let record = self.anchor_record(spec, places, &mut used);
+            let mut record = self.anchor_record(spec, places, &mut used);
+            if scroll != [0.0; 2] && fixed.binary_search(&n).is_ok() {
+                record.push(7);
+                scroll.iter().for_each(|by| record.extend(by.to_le_bytes()));
+            }
             if !record.is_empty() && id != NodeId::default() {
                 records.insert(id, record);
             }
@@ -1670,7 +1656,7 @@ impl Document {
     }
 
     /// The core's record of an anchor spec (`lf_ui_document_set_anchors`): its names and, when `places`, its default
-    /// anchor, its rules (the first of each property, its numbers finite) and its fallbacks, within the core's bounds.
+    /// anchor, its rules (the first of each property, its numbers finite), its fallbacks and its tries, within the core's bounds.
     /// The numbers of the names it uses are noted in `used`.
     fn anchor_record(&mut self, spec: &lilyframe_compiler::anchor::AnchorSpec, places: bool, used: &mut std::collections::HashSet<u32>) -> Vec<u8> {
         let names = &mut self.anchor_names;
@@ -1688,6 +1674,9 @@ impl Document {
                 bytes.extend(intern(name).to_le_bytes());
             }
         }
+        if spec.visibility != 0 {
+            bytes.extend([9, spec.visibility & 7]);
+        }
         if !places {
             return bytes;
         }
@@ -1695,21 +1684,100 @@ impl Document {
             bytes.push(2);
             bytes.extend(intern(target).to_le_bytes());
         }
-        let mut seen = 0u8;
-        for rule in &spec.rules {
-            let valid = rule.property <= 7 && rule.along.is_finite() && rule.along.abs() <= 1000.0 && rule.offset.is_finite();
-            if !valid || seen & (1 << rule.property) != 0 {
-                continue;
+        // (The core's coordinate range, `LAYOUT_UNIT_MAX`.)
+        let pixels = |v: f64| v.clamp(-33_554_431.0, 33_554_431.0).to_le_bytes();
+        let mut numbers = HashMap::new();
+        for formula in spec.formulas.iter().chain(spec.tries.iter().flat_map(|tried| &tried.formulas)) {
+            for name in formula.names() {
+                numbers.insert(name, intern(name));
             }
-            seen |= 1 << rule.property;
-            bytes.extend([3, rule.property]);
-            bytes.extend(rule.name.as_deref().map_or(0, &mut intern).to_le_bytes());
-            bytes.extend(rule.along.to_le_bytes());
-            // (The core's coordinate range, `LAYOUT_UNIT_MAX`.)
-            bytes.extend(rule.offset.clamp(-33_554_431.0, 33_554_431.0).to_le_bytes());
         }
-        for &flips in spec.fallbacks.iter().filter(|&&flips| flips & !3 == 0).take(core::MAX_ANCHOR_FALLBACKS) {
-            bytes.extend([4, flips]);
+        // The rules it takes, the first of each property, each without its tag; and a default anchor's number.
+        let mut rules_of = |rules: &[lilyframe_compiler::anchor::AnchorRule], target: Option<&str>| {
+            let (mut seen, mut out) = (0u8, Vec::new());
+            for rule in rules {
+                let valid = rule.property <= 7 && rule.along.is_finite() && rule.along.abs() <= 1000.0 && rule.offset.is_finite();
+                if !valid || seen & (1 << rule.property) != 0 {
+                    continue;
+                }
+                seen |= 1 << rule.property;
+                let mut bytes = vec![rule.property];
+                bytes.extend(rule.name.as_deref().map_or(0, &mut intern).to_le_bytes());
+                bytes.extend(rule.along.to_le_bytes());
+                bytes.extend(pixels(rule.offset));
+                out.push(bytes);
+            }
+            (out, target.map_or(0, &mut intern))
+        };
+        // (Each without its tag.)
+        let formula_of = |formula: &lilyframe_compiler::anchor::AnchorFormula, numbers: &HashMap<&str, u32>| {
+            use lilyframe_compiler::anchor::AnchorTerm;
+            let mut out = vec![formula.property, formula.terms.len() as u8];
+            for term in &formula.terms {
+                match term {
+                    AnchorTerm::Length(px, percent) => {
+                        out.push(0);
+                        out.extend(pixels(*px));
+                        out.extend(percent.clamp(-1e6, 1e6).to_le_bytes());
+                    }
+                    AnchorTerm::Anchor { size, name, along, fallback } => {
+                        out.push(1 + u8::from(*size));
+                        out.extend(name.as_ref().map_or(0, |name| numbers[name.as_str()]).to_le_bytes());
+                        out.extend(along.clamp(-1000.0, 1000.0).to_le_bytes());
+                        out.push(*fallback);
+                    }
+                    AnchorTerm::Add => out.push(3),
+                    AnchorTerm::Subtract => out.push(4),
+                    AnchorTerm::Multiply(by) => {
+                        out.push(5);
+                        out.extend(pixels(*by));
+                    }
+                    AnchorTerm::Min => out.push(6),
+                    AnchorTerm::Max => out.push(7),
+                }
+            }
+            out
+        };
+        for rule in rules_of(&spec.rules, None).0 {
+            bytes.push(3);
+            bytes.extend(rule);
+        }
+        for formula in &spec.formulas {
+            bytes.push(8);
+            bytes.extend(formula_of(formula, &numbers));
+        }
+        let zone = |zone: lilyframe_compiler::anchor::AnchorZone| [zone.tracks[0], zone.tracks[1], zone.autos, zone.ways];
+        if let Some(own) = spec.zone {
+            bytes.push(6);
+            bytes.extend(zone(own));
+        }
+        let mut tries = spec.tries.iter();
+        for &flips in spec.fallbacks.iter().take(core::MAX_ANCHOR_FALLBACKS) {
+            let tried = if flips & lilyframe_compiler::anchor::TRY != 0 { tries.next() } else { None };
+            let flips = flips & !lilyframe_compiler::anchor::TRY;
+            let Some(tried) = tried else {
+                if flips & !3 == 0 {
+                    bytes.extend([4, flips]);
+                }
+                continue;
+            };
+            let (rules, target) = rules_of(&tried.rules, tried.target.as_deref());
+            bytes.extend([5, flips & 3]);
+            bytes.extend(target.to_le_bytes());
+            bytes.extend(tried.alignment);
+            bytes.push(tried.lengths.len() as u8);
+            for (property, length) in &tried.lengths {
+                bytes.extend([*property, length.is_some() as u8]);
+                if let Some([px, percent]) = length {
+                    bytes.extend(pixels(*px));
+                    bytes.extend(percent.clamp(-1e6, 1e6).to_le_bytes());
+                }
+            }
+            bytes.push(rules.len() as u8);
+            bytes.extend(rules.concat());
+            bytes.extend(zone(tried.zone.unwrap_or_default()));
+            bytes.push(tried.formulas.len() as u8);
+            tried.formulas.iter().for_each(|formula| bytes.extend(formula_of(formula, &numbers)));
         }
         bytes
     }
@@ -1763,7 +1831,6 @@ impl Document {
         } else {
             (*page.nodes[n].style).clone()
         };
-        self.note_frame(&style);
         if let Some(rgba) = p.rgba {
             style.set_rgba(rgba);
         }
@@ -2016,7 +2083,7 @@ impl Document {
     /// laid out). Its state after; None for a node with no box. The C# `LilyDocument.Scroll`.
     pub fn scroll(&mut self, n: usize, x: f64, y: f64) -> Option<core::Scroll> {
         let id = *self.ids.get(n)?;
-        let entry = core::Scroll { node: id, x, y, max_x: 0.0, max_y: 0.0 };
+        let entry = core::Scroll { node: id, x, y, ..core::Scroll::default() };
         let mut state = core::Scroll::default();
         let mut out = core::PointerResult::default();
         // SAFETY: one entry and room for one state, as passed.
@@ -2030,6 +2097,8 @@ impl Document {
             self.scrolled.push(n);
         }
         self.set_offset(id, state.x, state.y);
+        // (The core lays out again what is anchored in it, and nothing when nothing is.)
+        self.layout_owed |= !self.anchor_records.is_empty();
         Some(state)
     }
 
@@ -2154,6 +2223,16 @@ impl Document {
         }
         let parent = if b.offset_parent.is_none() { None } else { self.node_of(b.offset_parent) };
         Some((b, parent))
+    }
+
+    /// The containing block an inline box is for the absolute boxes in it, from its first line's start to its last one's
+    /// end, where `read_box` has its box: x, y, width and height. None for a node that is no such block.
+    pub fn read_inline_containing_block(&self, n: usize) -> Option<(f64, f64, f64, f64)> {
+        let id = *self.ids.get(n)?;
+        let mut block = [0.0f64; 4];
+        // SAFETY: a live document, and four values to fill.
+        let status = unsafe { core::lf_ui_document_inline_containing_block(self.doc, id, block.as_mut_ptr()) };
+        (status == core::OK).then(|| block.into())
     }
 
     /// Where nodes' boxes are: `read_box`'s records with the flags, the border and drawn boxes, the border widths and
@@ -2473,7 +2552,7 @@ mod recolour_tests {
             let name = format!("--n{frame}");
             view.page.nodes[b].anchor.as_mut().unwrap().names = vec![name.clone()];
             view.page.nodes[t].anchor.as_mut().unwrap().target = Some(name);
-            view.doc.sync_anchors(&view.page, &[(b, true), (t, true)], u64::MAX - frame);
+            view.doc.sync_anchors(&view.page, &[(b, true), (t, true)], (&[], [0.0; 2]), u64::MAX - frame);
             most = most.max(view.doc.anchor_names.len());
         }
         assert_eq!(most, 2 + 64);

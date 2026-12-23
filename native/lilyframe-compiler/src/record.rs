@@ -154,7 +154,7 @@ pub mod prop {
     /// readers (drawn as a box). 59 is BACKGROUND_BOXES.
     pub const BORDER_SHAPE: u16 = 60;
     /// An element's anchor positioning (`anchor::AnchorSpec::to_bytes`): the names it anchors by, its default anchor,
-    /// its insets and sizes read from an anchor, its fallbacks' flips. Skipped by older readers (the insets' fallbacks
+    /// its insets and sizes read from an anchor, its fallbacks (flips, and @position-try rules). Skipped by older readers (the insets' fallbacks
     /// stay).
     pub const ANCHOR: u16 = 61;
     /// A text leaf's underline offset (text-underline-offset) when not auto: how far under the baseline its underline

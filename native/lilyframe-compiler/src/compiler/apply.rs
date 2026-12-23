@@ -440,6 +440,26 @@ impl Compilation {
         if property == "display" && (value == "-webkit-flex" || value == "-webkit-inline-flex") {
             value = value[8..].to_string();
         }
+        // The shorthand of the four insets or margins, each its own when one reads an anchor.
+        if matches!(property.as_str(), "inset" | "margin") && value.contains("anchor") {
+            let sides = crate::values::words(&value);
+            if (1..=4).contains(&sides.len()) {
+                let side = |at: usize| sides.get(at).or_else(|| sides.get(at.wrapping_sub(2))).unwrap_or(&sides[0]).to_string();
+                for (at, name) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
+                    let one = Declaration { property: if property == "margin" { format!("margin-{name}").into() } else { name.into() }, value: side(at), important: d.important };
+                    self.apply_unsure(c, parent, &one, None, sink, not_drawn, is_root_element);
+                }
+                return;
+            }
+        }
+        // (Its own properties' CSS-wide keywords: none of them is inherited. `revert`: no browser style sets one.)
+        if crate::anchor::names_one(&property) && WIDE_KEYWORDS.contains(&value.as_str()) {
+            let from = if value == "inherit" { parent.anchor.clone() } else { None };
+            if c.anchor.is_some() || from.is_some() {
+                crate::anchor::copy(&property, from.as_deref().unwrap_or(&crate::anchor::AnchorSpec::default()), Rc::make_mut(c.anchor.get_or_insert_default()));
+            }
+            return;
+        }
         // Anchor positioning: kept as the element's spec; an inset or size read from an anchor compiles its fallback.
         let anchored = if crate::anchor::names_one(&property)
             || (value.contains("anchor") && crate::anchor::anchored_property(&property).is_some())
@@ -458,7 +478,11 @@ impl Compilation {
                 return;
             }
             Some(crate::anchor::Anchored::Fallbacks(flips)) => {
-                Rc::make_mut(c.anchor.get_or_insert_default()).fallbacks = flips;
+                Rc::make_mut(c.anchor.get_or_insert_default()).declared = flips;
+                return;
+            }
+            Some(crate::anchor::Anchored::Visibility(visibility)) => {
+                Rc::make_mut(c.anchor.get_or_insert_default()).visibility = visibility;
                 return;
             }
             Some(crate::anchor::Anchored::Area(area)) => {
@@ -467,9 +491,27 @@ impl Compilation {
             }
             Some(crate::anchor::Anchored::Rule(rule, fallback)) => {
                 let spec = Rc::make_mut(c.anchor.get_or_insert_default());
-                spec.rules.retain(|r| r.property != rule.property);
+                spec.forget(&[rule.property]);
                 spec.rules.push(rule);
                 value = fallback;
+            }
+            Some(crate::anchor::Anchored::Formula(mut formula)) => {
+                // (Its lengths in pixels: those of the element's font, its zoom.)
+                let rem = if is_root_element { 16.0 } else { self.root_font_size };
+                let lengths = self.resolve_units_lh(&value, c.font_size, rem, c, c);
+                if lengths != value
+                    && let Some(crate::anchor::Anchored::Formula(resolved)) = crate::anchor::declaration(&property, &lengths)
+                {
+                    formula = resolved;
+                }
+                let spec = Rc::make_mut(c.anchor.get_or_insert_default());
+                spec.forget(&[formula.property]);
+                spec.formulas.push(formula);
+                value = crate::anchor::initial(&property).into();
+            }
+            Some(crate::anchor::Anchored::Invalid) => {
+                drop_anchor(c, &property);
+                value = crate::anchor::initial(&property).into();
             }
             None => drop_anchor(c, &property),
         }
@@ -2009,17 +2051,25 @@ fn is_box_length(property: &str) -> bool {
         || ["margin", "padding"].iter().any(|p| property.strip_prefix(p).is_some_and(|side| matches!(side, "" | "-left" | "-top" | "-right" | "-bottom")))
 }
 
-/// A font size's kind, from the value as written; a keyword's size in its family.
 /// A later value of a property: the anchor an earlier one of it read is gone.
 fn drop_anchor(c: &mut Computed, property: &str) {
-    if let Some(spec) = c.anchor.as_mut()
-        && let Some(p) = crate::anchor::anchored_property(property)
-        && spec.rules.iter().any(|r| r.property == p)
-    {
-        Rc::make_mut(spec).rules.retain(|r| r.property != p);
+    let Some(spec) = c.anchor.as_mut() else { return };
+    let one;
+    let properties: &[u8] = match property {
+        "inset" => &[0, 1, 2, 3],
+        "margin" => &[6, 7, 8, 9],
+        _ => {
+            let Some(p) = crate::anchor::anchored_property(property) else { return };
+            one = [p];
+            &one
+        }
+    };
+    if spec.anchors(properties) {
+        Rc::make_mut(spec).forget(properties);
     }
 }
 
+/// A font size's kind, from the value as written; a keyword's size in its family.
 fn font_size_kind(c: &mut Computed, value: &str) {
     if let Some(k) = FONT_SIZE_KEYWORDS.iter().position(|w| *w == value) {
         let keyword = k as i32 + 1;

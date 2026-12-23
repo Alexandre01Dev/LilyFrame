@@ -59,8 +59,8 @@ public readonly struct UiSceneItem
     public readonly double Height;
     /// <summary>Packed straight RGBA.</summary>
     public readonly uint Rgba;
-    /// <summary>Reserved; zero.</summary>
-    public readonly uint Reserved;
+    /// <summary>1 (<c>LF_UI_SCENE_UNSEEN</c>) for a box laid out but neither drawn nor hit; else zero.</summary>
+    public readonly uint Flags;
 
     /// <summary>Constructs an item value, for renderer-side display lists and tests.</summary>
     public UiSceneItem(UiNodeId id, double x, double y, double width, double height, uint rgba)
@@ -71,7 +71,7 @@ public readonly struct UiSceneItem
         Width = width;
         Height = height;
         Rgba = rgba;
-        Reserved = 0;
+        Flags = 0;
     }
 }
 

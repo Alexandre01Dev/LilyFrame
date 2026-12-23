@@ -113,7 +113,7 @@ const OTHER_PROPERTIES: &[&str] = &[
     // to (their values: `is_valid`).
     "font-synthesis", "font-variation-settings", "font-size-adjust",
     // CSS Anchor Positioning 1 (RECORD prop ANCHOR, resolved by the host).
-    "anchor-name", "position-anchor", "position-try-fallbacks", "position-try",
+    "anchor-name", "position-anchor", "position-try-fallbacks", "position-try", "position-visibility",
     // CSS Scroll Snap 1 (RECORD prop SCROLL_SNAP, their values read by `compiler/snap.rs`).
     "scroll-snap-type", "scroll-snap-align", "scroll-snap-stop", "scroll-margin", "scroll-margin-left",
     "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-inline",
@@ -318,11 +318,18 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     }
     // (Most values name no anchor: the scan only for those that may.)
     // Anchor positioning's (CSS Anchor Positioning 1): its functions in the insets and sizes the host resolves.
-    if matches!(property, "anchor-name" | "position-anchor" | "position-try-fallbacks" | "position-try") {
+    if matches!(property, "anchor-name" | "position-anchor" | "position-try-fallbacks" | "position-try" | "position-visibility") {
         return crate::anchor::declaration(property, value).is_some();
     }
     if value.contains("anchor") && calls_unresolved(value) {
-        return matches!(crate::anchor::declaration(property, value), Some(crate::anchor::Anchored::Rule(..)));
+        // (A shorthand of four sides: each as its own; `apply` splits it so.)
+        if matches!(property, "inset" | "margin") {
+            let sides = crate::values::words(value);
+            let own = |at: usize| if property == "margin" { ["margin-top", "margin-right", "margin-bottom", "margin-left"][at] } else { ["top", "right", "bottom", "left"][at] };
+            let side = |at: usize| sides.get(at).or_else(|| sides.get(at.wrapping_sub(2))).unwrap_or(&sides[0]);
+            return (1..=4).contains(&sides.len()) && (0..4).all(|at| is_valid(own(at), side(at)));
+        }
+        return matches!(crate::anchor::declaration(property, value), Some(crate::anchor::Anchored::Rule(..) | crate::anchor::Anchored::Formula(_) | crate::anchor::Anchored::Invalid));
     }
     // Edge 158 has neither fit-content() nor stretch() on a box's size: dropped, as it drops them.
     if SIZE_PROPERTIES.contains(&property) && (value.starts_with("fit-content(") || value.starts_with("stretch(")) {

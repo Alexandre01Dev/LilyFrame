@@ -132,7 +132,7 @@ the page is laid out (`View::resolve_anchors`): each inset from the containing b
 positioned ancestor's, the viewport for a fixed box), each size the anchor's, and with fallbacks the first of the given
 rules and their flips (flip-block, flip-inline) that keeps the box inside its containing block; then lays the page out
 again. The anchor a name points to is the last element in tree order by that name, outside the anchored element.
-Limits: no position-area, no anchor-center, no @position-try rules, no flip-start; margins and the other insets are
+Limits: no position-area, no anchor-center, no flip-start; margins and the other insets are
 not flipped; anchor() elsewhere (margins, inset shorthands) is still dropped; a scrolled containing block is not
 accounted for; the anchors' order and acceptability (CSS Anchor 1 §3.2) are not checked.
 

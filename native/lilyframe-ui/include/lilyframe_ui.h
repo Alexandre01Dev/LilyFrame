@@ -1397,8 +1397,12 @@ typedef struct lf_ui_scene_item {
     double width;           /* offset 32 */
     double height;          /* offset 40 */
     uint32_t rgba;          /* offset 48 */
-    uint32_t reserved;      /* offset 52: zero */
+    uint32_t flags;         /* offset 52: LF_UI_SCENE_UNSEEN, else zero */
 } lf_ui_scene_item;         /* size 56 */
+
+/* The box is laid out but neither drawn nor hit: position-visibility hides it, or a box it is in (entry 9 of an anchor
+ * record). */
+#define LF_UI_SCENE_UNSEEN 1u
 
 typedef struct lf_ui_batch_result {
     uint64_t document_revision;  /* offset 0: committed revision after the call */
@@ -1596,20 +1600,23 @@ uint32_t lf_ui_document_hit_test(lf_ui_document *document, const lf_ui_point *po
                                  uint32_t point_count, lf_ui_node_id *hits, uint32_t hit_capacity,
                                  lf_ui_pointer_result *out_result);
 
-/* A node's scroll position (ABI 18): where to scroll it (max_x and max_y ignored), or where it is
+/* A node's scroll position (ABI 18; min_x and min_y since ABI 52): where to scroll it (its limits ignored), or where it is
  * scrolled and how far it scrolls: its scrollable overflow (its children's border boxes, the in-flow
  * ones with its end padding after them, and what their descendants reach while no box clips them)
- * past its scrollport (its padding box less its scrollbars), right and down; 0 for a box that is not
- * a scroll container. */
+ * past its scrollport (its padding box less its scrollbars), right and down (max_x, max_y, 0 or more), or left
+ * and up on an axis whose content goes that way (min_x, min_y, 0 or less: direction rtl, vertical-rl, a reversed flex
+ * container), never both; 0 for a box that is not a scroll container. */
 typedef struct lf_ui_scroll {
     lf_ui_node_id node;     /* offset 0 */
     double x;               /* offset 16 */
     double y;               /* offset 24 */
     double max_x;           /* offset 32 */
     double max_y;           /* offset 40 */
-} lf_ui_scroll;             /* size 48 */
+    double min_x;           /* offset 48 */
+    double min_y;           /* offset 56 */
+} lf_ui_scroll;             /* size 64 */
 
-/* Scroll each entry's node to its x and y, each clamped between 0 and how far it scrolls, in order,
+/* Scroll each entry's node to its x and y, each clamped to how far it scrolls, in order,
  * and write one state per entry (all zero for an identifier naming no live node, which changes
  * nothing); state_capacity must be at least scroll_count. A non-finite offset is
  * LF_UI_MALFORMED_INPUT at its entry (out_result->error_input) and changes nothing. The host draws
@@ -1679,6 +1686,18 @@ uint32_t lf_ui_document_read_boxes(lf_ui_document *document, const lf_ui_node_id
 uint32_t lf_ui_document_read_places(lf_ui_document *document, const lf_ui_node_id *nodes,
                                    uint32_t node_count, lf_ui_box *boxes, uint32_t box_capacity,
                                    lf_ui_pointer_result *out_result);
+
+/*
+ * The containing block an inline box is for the absolute boxes in it (CSS 2.1 10.1; additive to document ABI 52:
+ * absent from older libraries, resolve it explicitly): from the start padding edge of its first fragment to the end
+ * one of its last, a negative size taken as zero, in lf_ui_document_read_boxes' coordinates. out takes four values:
+ * x, y, width, height; it is written for LF_UI_OK alone. LF_UI_INVALID_ARGUMENT for a null or overlapping pointer;
+ * LF_UI_INVALID_REFERENCE for a node that is no such block (not an inline box; neither positioned nor made to hold
+ * absolute boxes; on no line; without such a box in it); LF_UI_WRONG_DOCUMENT or LF_UI_STALE_ID for an identifier
+ * that names no live node of the document; LF_UI_STALE_REVISION while changes wait for their layout
+ * (lf_ui_document_hold_layout).
+ */
+uint32_t lf_ui_document_inline_containing_block(lf_ui_document *document, lf_ui_node_id node, double *out);
 
 /* Each node's committed style as the host sent it (getComputedStyle's declared values; used sizes
  * and edges are read_boxes'), its string offsets zero (they named the batch's text; lengths are kept);
@@ -2054,6 +2073,8 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
  * else inside the containing block when it fits there, else at its start; unsafe not moved back, safe only off the
  * start), the anchor the last box by that name in tree order laid out in that containing block; with fallbacks,
  * the first of its rules and of their flips that keeps its margin box in its inset-modified containing block.
+ * A box whose default anchor is found in a scroll container (or the window) has all its in-flow content as its
+ * containing block, not its scrollport.
  * Little-endian entries, each a tag then its fields:
  *   1 names: a count (1..LF_UI_MAX_ANCHOR_NAMES), then each name (uint32, not 0);
  *   2 the default anchor (position-anchor): a name;
@@ -2061,8 +2082,33 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
  *     7 in y), its anchor's name (0: the default anchor), along (double: an edge's or a center's fraction of the
  *     anchor's axis, 0 its left or top; a size's axis, 0 width, 1 height) and an offset (double, pixels); one rule
  *     per property;
- *   4 a fallback: its flips (uint8: LF_UI_ANCHOR_FLIP_BLOCK, LF_UI_ANCHOR_FLIP_INLINE).
- * Names and the default anchor at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
+ *   4 a fallback: its flips (uint8: LF_UI_ANCHOR_FLIP_BLOCK, LF_UI_ANCHOR_FLIP_INLINE);
+ *   5 a fallback that is an @position-try rule: its flips, its default anchor's name (0: none), its justify-self and
+ *     its align-self (uint8 each: 1 start, 2 end, 3 center, 4 stretch, 5 normal, 0 as the style has it), a count
+ *     (uint8) of lengths, each its property (uint8: 0 left, 1 top, 2 right, 3 bottom, 4 width, 5 height, 6 to 9 the
+ *     left, top, right and bottom margins, 10 and 11 the minimum width and height, 12 and 13 the maximum ones) then 0 for auto or 1, pixels and a percentage of the containing block
+ *     (doubles), a count (uint8) of rules, each as in 3 without its tag, its area as in 6 without its tag (all 0:
+ *     none), and a count (uint8) of formulas, each as in 8 without its tag: they stand in place of the node's;
+ *   6 its position-area, the node's containing block once its default anchor is found: the columns, then the rows it spans
+ *     (uint8 each: a mask of 1 left or top, 2 center, 4 right or bottom), the insets the page left auto (uint8: a bit by
+ *     property, 0 to 3) whatever the style has, and its ways (uint8: bits 0 and 1, justify-self and align-self are
+ *     normal, whatever the style has; bits 2 and 3, the rules of the insets in x and in y are the area's own, for a host
+ *     that places the node itself, and are not read);
+ *   7 how far the window is scrolled, for a node fixed in it: across, then down (doubles, finite, not both 0): it
+ *     is moved that much left and up with its default anchor, unless that is fixed. (Of the scroll containers in the page, the document knows:
+ *     lf_ui_document_set_scroll.)
+ *   8 a formula, the value of a property that no rule says: its property (uint8, one of the lengths' of 5, none a rule gives),
+ *     a count (uint8, 1..LF_UI_MAX_ANCHOR_TERMS) of terms in postfix order that leave one value, each a tag then its fields:
+ *     0 a length, pixels and a percentage of the containing block (doubles); 1 an anchor's edge, 2 an anchor's size, its name and
+ *     its along as in 3, then how many of the next terms are its fallback (uint8): one value, read when the anchor is not
+ *     found; without one, the property has its initial value; 3 add; 4 subtract; 5 multiply by a number (double); 6 the
+ *     smaller; 7 the greater.
+ *   9 what shows the node (uint8, a mask, not 0): 1 it shows wherever its default anchor is (position-visibility without
+ *     anchors-visible); 2 it does not where it overflows its inset-modified containing block (no-overflow); 4 the node is
+ *     itself not visible (visibility), for the nodes anchored to it. Without this entry, the initial anchors-visible: a node
+ *     an edge or the center of its default anchor places does not show while that anchor is not visible, is in a node that does
+ *     not show, or is scrolled out of a scroll container inside the containing block (LF_UI_SCENE_UNSEEN).
+ * Names, the default anchor, the area, the window's scroll and what shows the node at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
  * fallbacks. The record is read whole before anything is kept: one cut short, with an unknown tag or a value out
  * of range is LF_UI_MALFORMED_OPERATION, one past the bounds (or longer than LF_UI_MAX_ANCHOR_RECORD bytes)
  * LF_UI_INVALID_COUNT, and the node keeps the record it had; LF_UI_WRONG_DOCUMENT or LF_UI_STALE_ID for an
@@ -2072,7 +2118,8 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
 #define LF_UI_MAX_ANCHOR_NAMES 8u
 #define LF_UI_MAX_ANCHOR_RULES 8u
 #define LF_UI_MAX_ANCHOR_FALLBACKS 16u
-#define LF_UI_MAX_ANCHOR_RECORD 512u
+#define LF_UI_MAX_ANCHOR_TERMS 48u
+#define LF_UI_MAX_ANCHOR_RECORD 8192u
 #define LF_UI_ANCHOR_FLIP_BLOCK 1u
 #define LF_UI_ANCHOR_FLIP_INLINE 2u
 uint32_t lf_ui_document_set_anchors(lf_ui_document *document, lf_ui_node_id node, const uint8_t *record,

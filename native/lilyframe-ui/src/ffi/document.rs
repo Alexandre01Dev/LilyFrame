@@ -44,7 +44,9 @@ mod record;
 mod tree;
 pub use accessibility::lf_ui_document_read_accessibility;
 pub use tree::lf_ui_document_read_tree;
-pub use cssom::{lf_ui_document_read_boxes, lf_ui_document_read_places, lf_ui_document_read_styles};
+pub use cssom::{
+    lf_ui_document_inline_containing_block, lf_ui_document_read_boxes, lf_ui_document_read_places, lf_ui_document_read_styles,
+};
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
     lf_ui_document_cursor_at, lf_ui_document_hit_test, lf_ui_document_node_states,
@@ -952,7 +954,8 @@ pub struct RawSceneItem {
     pub width: f64,
     pub height: f64,
     pub rgba: u32,
-    pub reserved: u32,
+    /// `LF_UI_SCENE_UNSEEN`.
+    pub flags: u32,
 }
 
 /// `lf_ui_batch_result`.
@@ -1406,6 +1409,7 @@ pub unsafe extern "C" fn lf_ui_document_read_scene(
         if (item_capacity as usize) < count {
             BUFFER_TOO_SMALL
         } else {
+            let any_unseen = handle.document.unseen_slots().next().is_some();
             for (index, rect) in scene.enumerate().take(count) {
                 let item = RawSceneItem {
                     id: raw_id(Some(rect.id)),
@@ -1414,7 +1418,7 @@ pub unsafe extern "C" fn lf_ui_document_read_scene(
                     width: rect.width,
                     height: rect.height,
                     rgba: rect.rgba,
-                    reserved: 0,
+                    flags: (any_unseen && handle.document.in_unseen(rect.id.slot())) as u32,
                 };
                 // SAFETY: index < len <= capacity; checked disjoint writable range.
                 unsafe { items.add(index).write(item) };
@@ -1841,7 +1845,7 @@ pub unsafe extern "C" fn lf_ui_document_want_scene(document: *mut UiDocumentHand
 }
 
 /// The longest anchor record `lf_ui_document_set_anchors` reads: more than the bounds let one hold.
-pub(crate) const MAX_ANCHOR_RECORD: u32 = 512;
+pub(crate) const MAX_ANCHOR_RECORD: u32 = 8192;
 
 /// Give a node its anchor record (CSS Anchor Positioning 1, `UiDocument::set_anchors`): the names it is an anchor by,
 /// its default anchor, the insets and sizes its anchors give it, the axes it is centered on one in (`anchor-center`)

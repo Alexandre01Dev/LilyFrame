@@ -253,6 +253,37 @@ impl UiDocument {
         }
     }
 
+    /// The containing block a live inline box is for the absolute boxes in it, where `node_boxes` has its border box
+    /// (`Pass::inline_box_bounds`: from its first fragment's start to its last one's end): x, y, width and height. None
+    /// for a box that is no such block, or that holds no such box.
+    pub fn inline_containing_block(&self, node: NodeId) -> Option<[f64; 4]> {
+        let entry = committed_node(&self.slots, self.epoch, node)?;
+        let (rect, identity) = (entry.rect?, entry.layout?);
+        // (The first layout, which does not know yet what is in a box, keeps the block of one without absolute boxes too.)
+        let holds = entry.absolute_inside || self.styles[node.slot as usize].layout.contain & crate::flex::contain::HOLDS_FIXED != 0;
+        if !holds || self.boxless(node.slot) {
+            return None;
+        }
+        let [x, y, width, height] = self.engine.inline_block(identity.era, identity.children, identity.child_count)?;
+        let NodePlace { border_box, .. } = self.placed(node.slot, rect, entry.scroller, self.way_walked(node.slot));
+        Some([border_box.x + x, border_box.y + y, width, height])
+    }
+
+    /// The document's epoch, which its identifiers bear (`NodeId::document`).
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Whether an identifier names a live node of this document.
+    pub(crate) fn is_live(&self, node: NodeId) -> bool {
+        committed_node(&self.slots, self.epoch, node).is_some()
+    }
+
+    /// Whether committed changes wait for their layout (`hold_layout`): the boxes are those before them.
+    pub fn owes_layout(&self) -> bool {
+        self.layout_owed
+    }
+
     /// A live node's boxes; `None` for an identifier naming no live node of this document.
     pub fn node_boxes(&self, node: NodeId) -> Option<NodeBoxes> {
         let entry = committed_node(&self.slots, self.epoch, node)?;
@@ -265,8 +296,8 @@ impl UiDocument {
         }
         let NodePlace { flags, border_box, drawn_box, border, client } = self.placed(slot, rect, entry.scroller, self.way_walked(slot));
         let (margin, padding) = self.used_edges(slot, rect.width);
-        let (max_x, max_y) = if flags & (box_flags::INLINE | box_flags::SCROLLS) != 0 {
-            self.scroll_max(slot)
+        let [across, down] = if flags & (box_flags::INLINE | box_flags::SCROLLS) != 0 {
+            self.scroll_range(slot)
         } else {
             self.overflow_past(slot, client)
         };
@@ -295,7 +326,7 @@ impl UiDocument {
             border,
             padding,
             client,
-            scroll_size: (client.0 + max_x, client.1 + max_y),
+            scroll_size: (client.0 + across.1 - across.0, client.1 + down.1 - down.0),
             scroll,
             offset_parent: offset_parent.map(|parent| NodeId {
                 epoch: self.epoch,

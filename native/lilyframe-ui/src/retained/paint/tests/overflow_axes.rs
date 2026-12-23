@@ -567,3 +567,45 @@ fn overflow_axes_sticky_boxes_stick_on_each_axis_to_the_scroller_of_that_axis() 
     assert_eq!(room(&document, ids[2]), (0.0, 0.0));
     assert_eq!(room(&document, ids[0]), (0.0, 250.0));
 }
+
+/// Each axis scrolls to the side its content goes to, and to that one only (Chromium 152, probed: a 100 square scroller
+/// holding a box 300 × 200). What is past the other side cannot be scrolled to, and an offset is clamped to that range.
+#[test]
+fn a_box_scrolls_to_the_side_its_content_goes() {
+    use crate::flex::{Direction, Display, FlexDirection, FlexWrap, WritingMode};
+    type Layout = crate::flex::Style;
+    let range = |change: &dyn Fn(&mut Layout)| {
+        let mut scroller = axes(block(Some(100.0), Some(100.0)), Overflow::Hidden, Overflow::Hidden);
+        change(&mut scroller.layout);
+        let mut inside = block(Some(300.0), Some(200.0));
+        inside.layout.shrink = 0.0;
+        (inside.layout.writing_mode, inside.layout.text_direction) = (scroller.layout.writing_mode, scroller.layout.text_direction);
+        let (mut document, ids) = build(&[(None, scroller), (Some(0), inside)]);
+        let ScrollState { min_x, max_x, min_y, max_y, .. } = document.scroll(ids[0]).unwrap();
+        assert_eq!(document.node_boxes(ids[0]).unwrap().scroll_size, (300.0, 200.0));
+        let least = document.set_scroll(ids[0], -9999.0, -9999.0).unwrap().unwrap();
+        assert_eq!((least.x, least.y), (min_x, min_y));
+        let most = document.set_scroll(ids[0], 9999.0, 9999.0).unwrap().unwrap();
+        assert_eq!((most.x, most.y), (max_x, max_y));
+        [min_x, max_x, min_y, max_y]
+    };
+    let flex = |s: &mut Layout, direction: FlexDirection| (s.display, s.direction) = (Display::Flex, direction);
+    assert_eq!(range(&|_| {}), [0.0, 200.0, 0.0, 100.0]);
+    assert_eq!(range(&|s| s.text_direction = Direction::Rtl), [-200.0, 0.0, 0.0, 100.0]);
+    assert_eq!(range(&|s| s.writing_mode = WritingMode::VerticalRl), [-200.0, 0.0, 0.0, 100.0]);
+    assert_eq!(range(&|s| s.writing_mode = WritingMode::VerticalLr), [0.0, 200.0, 0.0, 100.0]);
+    let turned = |s: &mut Layout| (s.writing_mode, s.text_direction) = (WritingMode::VerticalRl, Direction::Rtl);
+    assert_eq!(range(&turned), [-200.0, 0.0, -100.0, 0.0]);
+    assert_eq!(range(&|s| flex(s, FlexDirection::RowReverse)), [-200.0, 0.0, 0.0, 100.0]);
+    assert_eq!(range(&|s| flex(s, FlexDirection::ColumnReverse)), [0.0, 200.0, -100.0, 0.0]);
+    let both = |s: &mut Layout| {
+        flex(s, FlexDirection::RowReverse);
+        s.text_direction = Direction::Rtl;
+    };
+    assert_eq!(range(&both), [0.0, 200.0, 0.0, 100.0]);
+    let wrapped = |s: &mut Layout| {
+        flex(s, FlexDirection::Row);
+        s.wrap = FlexWrap::WrapReverse;
+    };
+    assert_eq!(range(&wrapped), [0.0, 200.0, -100.0, 0.0]);
+}

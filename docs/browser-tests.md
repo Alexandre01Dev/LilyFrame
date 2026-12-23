@@ -94,6 +94,20 @@ starts, while its drawing has it (checked on `offset-path-ray-011`: it says 60, 
 In 38 of them we follow the specification of `margin-trim`, as Safari does, and Chromium 152 does not have it. The list of
 pages is never shortened: the share is always over 30,822.
 
+**The runner does not compare what is painted.** A page whose box should be hidden and is not, or the reverse, passes: all
+the `position-visibility-*` pages of css-anchor-position passed before anything implemented the property. On 2026-12-23
+those 37 pages were compared apart, by `native/lilyframe-wpt/paint-compare.py`: Chromium 152 ran their scripts and gave its
+screenshot (800 x 600), and the engine's draw list for the same document, scrolled the same, was filled in pixel by pixel.
+The boxes' colours were the same on 37 pages of 37 (34 before two repairs this found). Not compared: text (made transparent
+in both), images, scroll bars, and the changes a script makes seen as they happen: the engine drew the document as the
+scripts left it.
+
+**Fallbacks while scrolling.** Chromium keeps the last `position-try-fallbacks` option that fitted until it no longer
+fits; we take the first that fits at each layout, so a box goes back to its own place sooner. Measured: a 300 x 200
+`position: relative` box holds a scroller of the same size with an anchor 40 px high, 300 px down, and a box 50 px high with
+`top: anchor(top); position-try-fallbacks: flip-block`. Unscrolled, both flip it, to 290. Scrolled by 150 once shown,
+Chromium keeps it flipped, at 140; ours is back at 150.
+
 ### Rules measured in Chromium, not written in a specification
 
 Where the specifications leave the choice, or Chromium does otherwise, small pages of our own were laid out by both and

@@ -9,10 +9,15 @@
 //! - by proximity, a candidate less than a third of the snapport away;
 //! - of two boxes that are not seen together, the one down the page is kept;
 //! - with none on either axis, the nearest down the page of the boxes aligned along both.
+//!
+//! Limit: a trackpad's momentum runs to its end before the container rests. Chromium aims it at the snap position from its
+//! first event; how it foresees the momentum's end could not be measured without a trackpad's events. (A finger's fling on
+//! a touch screen, measured: aimed at once, each 16 ms 0.92 times as far as the one before.)
 use std::time::{Duration, Instant};
 
 use lilyframe_compiler::node::{ScrollSnap, SnapAlign};
 
+use crate::scroll::ScrollAnimation;
 use crate::view::View;
 
 /// How long a container's offset has not changed when its scroll is over.
@@ -31,6 +36,8 @@ pub(crate) struct Snapping {
     pub(crate) at_once: bool,
     /// The last scroll of the user was by a notch or a key: it goes on in its direction.
     pub(crate) directed: bool,
+    /// A container is on its way to where it rests: the window is drawn again.
+    pub(crate) gliding: bool,
 }
 
 struct Container {
@@ -46,6 +53,16 @@ struct Container {
     geometry: u64,
     /// Where it was last seen on its way, and since when.
     seen: ([f64; 2], Instant),
+    glide: Option<Glide>,
+}
+
+/// A container's way to where it rests once a scroll of the user is over, as Chromium 152 goes there (measured): the
+/// curve and the duration of a notch of the wheel over that distance (0.2 s up to 120 px, 0.15 s for 300), from where
+/// it was let go. Another scroll, whoever's, takes the container from it.
+struct Glide {
+    along: [ScrollAnimation; 2],
+    /// The offset it last gave the container.
+    last: [f64; 2],
 }
 
 /// A scroll container's snapport and offset, along x and y.
@@ -57,6 +74,7 @@ struct Port {
     /// scroll-padding, at its start and its end.
     padding: [[f64; 2]; 2],
     at: [f64; 2],
+    least: [f64; 2],
     most: [f64; 2],
 }
 
@@ -83,6 +101,7 @@ struct Area {
 struct Search {
     axes: [bool; 2],
     at: [f64; 2],
+    least: [f64; 2],
     most: [f64; 2],
     reach: [f64; 2],
     from: Option<[f64; 2]>,
@@ -96,13 +115,13 @@ impl Search {
             Some((first, last)) => self.at[axis].clamp(first, last),
             None => aligned,
         };
-        Some(place.clamp(0.0, self.most[axis]))
+        Some(place.clamp(self.least[axis], self.most[axis]))
     }
 
     fn shown(&self, area: &Area, axis: usize, offset: f64) -> bool {
         let (first, last) = area.shown[axis];
         // (Within what the container scrolls.)
-        first.clamp(0.0, self.most[axis]) <= offset && offset <= last.clamp(0.0, self.most[axis])
+        first.clamp(self.least[axis], self.most[axis]) <= offset && offset <= last.clamp(self.least[axis], self.most[axis])
     }
 
     /// The nearest area along an axis, the container at `across` along the other.
@@ -134,7 +153,7 @@ impl Search {
 
     /// Where it rests along x and y, and at which boxes.
     fn rest(&self, areas: &[Area]) -> [Option<(f64, usize)>; 2] {
-        let within = |axis: usize| self.at[axis].clamp(0.0, self.most[axis]);
+        let within = |axis: usize| self.at[axis].clamp(self.least[axis], self.most[axis]);
         let along = |axis: usize| if self.axes[axis] { self.nearest(areas, axis, within(1 - axis)) } else { None };
         let (x, y) = (along(0), along(1));
         match (x, y) {
@@ -143,7 +162,7 @@ impl Search {
                 let mut best: Option<([f64; 2], usize)> = None;
                 for area in areas {
                     let [Some(x), Some(y)] = area.aligned else { continue };
-                    let to = [x.clamp(0.0, self.most[0]), y.clamp(0.0, self.most[1])];
+                    let to = [x.clamp(self.least[0], self.most[0]), y.clamp(self.least[1], self.most[1])];
                     let far = |to: &[f64; 2], axis: usize| (to[axis] - self.at[axis]).abs();
                     if far(&to, 0) < self.reach[0] && far(&to, 1) < self.reach[1] && best.is_none_or(|(b, _)| far(&to, 1) < far(&b, 1)) {
                         best = Some((to, area.node));
@@ -186,7 +205,7 @@ impl View {
             if n.snap.as_deref().is_some_and(|s| s.axes != [false; 2]) && (node == root || scrolls(&n.style)) && containers.len() < MOST_CONTAINERS {
                 containers.push(match before.iter().position(|c| c.node == node) {
                     Some(i) => Container { of, areas: Vec::new(), geometry: 0, ..before.swap_remove(i) },
-                    None => Container { node, of, areas: Vec::new(), at: None, targets: [None; 2], geometry: 0, seen: ([0.0; 2], Instant::now()) },
+                    None => Container { node, of, areas: Vec::new(), at: None, targets: [None; 2], geometry: 0, seen: ([0.0; 2], Instant::now()), glide: None },
                 });
             }
         }
@@ -229,12 +248,15 @@ impl View {
         };
         if node == self.page.root() {
             let size = self.scroller_size().0.map(f64::from);
+            let at = [self.scroll_x as f64, self.scroll_y as f64];
             return Some(Port {
-                from: [0.0; 2],
+                // (Its scroll moves no box where the core draws it: `box_shown`.)
+                from: at,
                 size,
                 scale: [1.0; 2],
                 padding: sides(size),
-                at: [self.scroll_x as f64, self.scroll_y as f64],
+                at,
+                least: [0.0; 2],
                 most: [self.max_scroll_x() as f64, self.max_scroll_y() as f64],
             });
         }
@@ -248,6 +270,7 @@ impl View {
             scale,
             padding: sides(size),
             at: [state.x, state.y],
+            least: [state.min_x, state.min_y],
             most: [state.max_x, state.max_y],
         })
     }
@@ -292,6 +315,17 @@ impl View {
             || node == self.page.root() && (self.motion.running || self.bounce.is_some() || self.bar.dragging || self.hbar.dragging)
     }
 
+    /// Scrolls a container, the window too, to `to`: where that leaves it.
+    fn rest_at(&mut self, node: usize, to: [f64; 2]) -> [f64; 2] {
+        if node == self.page.root() {
+            self.set_scroll_x(to[0] as f32);
+            self.set_scroll_y(to[1] as f32);
+            // (As the view keeps it.)
+            return [self.scroll_x as f64, self.scroll_y as f64];
+        }
+        self.doc.scroll(node, to[0], to[1]).map_or(to, |state| [state.x, state.y])
+    }
+
     /// Brings the page's snap containers to rest: those laid out for the first time or again, and those a scroll left
     /// elsewhere, once it is over.
     pub(crate) fn snap(&mut self) {
@@ -301,9 +335,24 @@ impl View {
         let geometry = self.doc.geometry_revision();
         let (at_once, directed) = (std::mem::take(&mut self.snapping.at_once) || self.motion_virtual_clock, self.snapping.directed);
         let mut containers = std::mem::take(&mut self.snapping.containers);
+        self.snapping.gliding = false;
         for c in &mut containers {
             let Some(snap) = self.page.nodes[c.of].snap.as_deref().copied() else { continue };
             let Some(port) = self.snap_port(c.node, &snap) else { continue };
+            // On its way, unless something else moved it or the user holds it.
+            if let Some(mut glide) = c.glide.take().filter(|glide| glide.last == port.at && !at_once && !self.scroll_held(c.node)) {
+                let at = [glide.along[0].position(), glide.along[1].position()];
+                glide.last = self.rest_at(c.node, at);
+                if glide.along.iter().any(|along| along.running) {
+                    c.glide = Some(glide);
+                    self.snapping.gliding = true;
+                } else {
+                    // (A layout on the way is answered at the next frame.)
+                    c.at = Some(glide.last);
+                    self.snapping.gliding |= c.geometry != geometry;
+                }
+                continue;
+            }
             let moved = c.at.is_some_and(|at| at != port.at);
             if !moved && c.at.is_some() && c.geometry == geometry {
                 continue;
@@ -327,6 +376,7 @@ impl View {
             let search = Search {
                 axes: snap.axes,
                 at: port.at,
+                least: port.least,
                 most: port.most,
                 reach: [0, 1].map(|axis| if snap.mandatory { f64::INFINITY } else { port.inner(axis) / 3.0 }),
                 from: c.at.filter(|_| moved && directed && !at_once),
@@ -343,20 +393,19 @@ impl View {
             if to == port.at {
                 continue;
             }
-            if c.node != self.page.root() {
-                if let Some(state) = self.doc.scroll(c.node, to[0], to[1]) {
-                    c.at = Some([state.x, state.y]);
-                }
+            let behavior = &self.options.behavior;
+            if moved && !at_once && behavior.smooth_wheel && !lilyframe_compiler::motion_preference::reduced_motion() {
+                let duration = behavior.wheel_duration(f64::hypot(to[0] - port.at[0], to[1] - port.at[1]));
+                let along = [0, 1].map(|axis| {
+                    let mut along = ScrollAnimation::default();
+                    along.start(port.at[axis], to[axis], duration);
+                    along
+                });
+                c.glide = Some(Glide { along, last: port.at });
+                self.snapping.gliding = true;
                 continue;
             }
-            self.set_scroll_x(to[0] as f32);
-            if moved && !at_once && self.options.behavior.smooth_keyboard {
-                self.motion.start(port.at[1], to[1], self.options.behavior.keyboard_duration);
-            } else {
-                self.set_scroll_y(to[1] as f32);
-            }
-            // (As the view keeps it.)
-            c.at = Some([self.scroll_x as f64, to[1] as f32 as f64]);
+            c.at = Some(self.rest_at(c.node, to));
         }
         self.snapping.containers = containers;
     }
@@ -455,6 +504,8 @@ mod tests {
         let rest = |view: &mut View| {
             std::thread::sleep(super::AT_REST + std::time::Duration::from_millis(20));
             view.snap();
+            std::thread::sleep(std::time::Duration::from_millis(220));
+            view.snap();
         };
         rest(view);
         assert_eq!(offset(view, "c"), (0.0, 200.0), "the nearest");
@@ -467,5 +518,86 @@ mod tests {
         view.doc.scroll(c, 0.0, 90.0);
         view.snap();
         assert_eq!(offset(view, "c"), (0.0, 0.0), "a script's");
+    }
+
+    /// A right to left container scrolls to the left, by the wheel too, and rests there.
+    #[test]
+    fn a_right_to_left_container_scrolls_and_snaps_to_the_left() {
+        let css = ".r { direction: rtl; display: flex; width: 100px; overflow: scroll; scrollbar-width: none; scroll-snap-type: x mandatory } .r p { flex: none; margin: 0; width: 100%; height: 20px; scroll-snap-align: start }";
+        let mut opened = opened("rtl", css, "<div class=r id=c><p></p><p></p><p></p></div>");
+        let view = &mut opened.view;
+        let c = node(view, "c");
+        let state = view.doc.scroll_state(c).unwrap();
+        assert_eq!((state.x, state.max_x), (0.0, 0.0));
+        let page = -state.min_x / 2.0;
+        assert!(page > 0.0);
+        view.doc.scroll(c, 5.0, 0.0);
+        assert_eq!(offset(view, "c"), (0.0, 0.0), "nothing on the right");
+        assert!(view.box_wheel((10.0, 10.0), -(page * 0.8), true, true));
+        assert_eq!(offset(view, "c").0, -page * 0.8);
+        view.snapping.at_once = true;
+        view.snap();
+        assert_eq!(offset(view, "c").0, -page);
+    }
+
+    /// Let go by the user, a container goes to where it rests as Chromium 152 does (measured: 120 px in 0.2 s, eased), the
+    /// window drawn on the way; another scroll on the way takes it over, a script's place is
+    /// kept and snaps at once.
+    #[test]
+    fn a_container_let_go_glides_to_where_it_rests() {
+        let boxes = "<b></b><i style='top: 0'></i><i style='top: 200px'></i><i style='top: 400px'></i>";
+        let mut opened = opened("glide", "", &format!("<div class=s id=c style='scroll-snap-type: y mandatory'>{boxes}</div>"));
+        let view = &mut opened.view;
+        let c = node(view, "c");
+        let after = |view: &mut View, ms: u64| {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            view.snap();
+            offset(view, "c").1
+        };
+        let let_go = |view: &mut View, y: f64| {
+            view.doc.scroll(c, 0.0, y);
+            view.snap();
+            assert_eq!(after(view, 120), y, "from where it was let go");
+            assert!(view.animating());
+        };
+        let_go(view, 120.0);
+        let on_its_way = after(view, 60);
+        assert!(on_its_way > 120.0 && on_its_way < 200.0, "{on_its_way}");
+        assert_eq!(after(view, 220), 200.0);
+        assert!(!view.snapping.gliding);
+        // Another scroll of the user's on the way.
+        let_go(view, 280.0);
+        after(view, 60);
+        view.doc.scroll(c, 0.0, 330.0);
+        assert_eq!(after(view, 1), 330.0);
+        assert!(!view.snapping.gliding);
+        after(view, 120);
+        assert_eq!(after(view, 220), 400.0);
+        // A script's.
+        let_go(view, 280.0);
+        view.snapping.at_once = true;
+        view.doc.scroll(c, 0.0, 90.0);
+        assert_eq!(after(view, 1), 0.0);
+        assert!(!view.snapping.gliding);
+    }
+
+    /// So does the window, from where its scroll left it: its boxes are found where the page has them.
+    #[test]
+    fn the_window_let_go_glides_to_where_it_rests() {
+        let css = "html { scroll-snap-type: y mandatory } p { margin: 0 0 880px; height: 20px; scroll-snap-align: start }";
+        let mut opened = opened("glide-window", css, "<p></p><p></p><p></p>");
+        let view = &mut opened.view;
+        assert_eq!(view.scroll_y(), 0.0);
+        view.set_scroll_y(820.0);
+        view.snap();
+        let after = |view: &mut View, ms: u64| {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            view.snap();
+            view.scroll_y()
+        };
+        assert_eq!(after(view, 120), 820.0);
+        let on_its_way = after(view, 60);
+        assert!(on_its_way > 820.0 && on_its_way < 900.0, "{on_its_way}");
+        assert_eq!(after(view, 220), 900.0);
     }
 }

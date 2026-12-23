@@ -27,6 +27,8 @@ pub enum Rule {
     /// `@property`: the custom property it registers (the prelude) and its descriptors (syntax, inherits,
     /// initial-value), read as declarations.
     Property { name: String, descriptors: Vec<Declaration> },
+    /// `@position-try`: its name (the prelude) and its declarations (CSS Anchor Positioning 1 §5.3).
+    PositionTry { name: String, declarations: Vec<Declaration> },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -231,6 +233,7 @@ fn at_rule(s: &str, i: &mut usize, depth: usize, budget: &mut Budget) -> Option<
         }
         // Its descriptors (system, symbols, prefix, suffix…), read as declarations.
         "counter-style" => Rule::CounterStyle { name: prelude, descriptors: descriptors(s, i) },
+        "position-try" => Rule::PositionTry { name: prelude, declarations: descriptors(s, i) },
         "property" => Rule::Property { name: prelude, descriptors: descriptors(s, i) },
         _ => {
             *i = block_end(s, *i);

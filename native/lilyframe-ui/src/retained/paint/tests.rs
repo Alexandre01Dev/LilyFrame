@@ -6485,7 +6485,7 @@ fn scroll_containers_draw_and_hit_their_content_where_it_scrolls() {
         ],
         &text,
     );
-    let state = |x: f64, y: f64, max_x: f64, max_y: f64| Some(ScrollState { x, y, max_x, max_y });
+    let state = |x: f64, y: f64, max_x: f64, max_y: f64| Some(ScrollState { x, y, max_x, max_y, ..ScrollState::default() });
     // c ends at 410, the page's end padding 10 after it: 220 past the scrollport's 200; nothing across.
     assert_eq!(document.scroll(ids[0]), state(0.0, 0.0, 0.0, 220.0));
     assert_eq!(
@@ -17502,6 +17502,208 @@ fn an_anchored_box_follows_its_anchor_through_the_layout_cache() {
     assert_eq!(document.set_anchors(ids[2], &record), Err(AnchorError::StaleId));
 }
 
+/// A box follows its default anchor as a scroll container scrolls it, at the next batch, though none of its operations moves
+/// a box; and so does one anchored to that box. It is laid out as if nothing had scrolled (its height stays), then moved.
+/// Without a default anchor it stays, as does one whose anchor is an absolute box in the scroll container but not of its
+/// content (Chromium 152, probed).
+#[test]
+fn a_box_follows_its_default_anchor_as_a_scroll_container_scrolls_it() {
+    use crate::flex::{AnchorRule, Anchoring, Overflow, Position};
+    let (mut document, _) = document();
+    let mut root = sized(400.0, 300.0);
+    root.layout.display = Display::Block;
+    root.layout.position = Position::Relative;
+    let mut scroller = static_block(200.0, 100.0);
+    scroller.layout.overflow = Overflow::Hidden;
+    let mut out = static_block(10.0, 10.0);
+    out.layout.position = Position::Absolute;
+    (out.layout.inset.left, out.layout.inset.top) = (Length::Points(300.0), Length::Points(200.0));
+    let mut positioned = static_block(10.0, 10.0);
+    positioned.layout.position = Position::Absolute;
+    let mut stretched = positioned;
+    stretched.layout.height = Length::Auto;
+    stretched.layout.inset.bottom = Length::Points(10.0);
+    let operations = [
+        insert(None, root),
+        insert(Some(0), scroller),
+        insert(Some(1), static_block(200.0, 60.0)),
+        insert(Some(1), static_block(50.0, 20.0)),
+        insert(Some(1), static_block(200.0, 500.0)),
+        // (In a block of the scroll container, whose content alone it scrolls.)
+        insert(Some(4), out),
+        insert(Some(0), stretched),
+        insert(Some(0), positioned),
+        insert(Some(0), positioned),
+        // (Out of a block too, as its anchor is: those are placed after the ones right in the containing block.)
+        insert(Some(0), static_block(200.0, 0.0)),
+        insert(Some(9), positioned),
+    ];
+    let ids = apply(&mut document, &operations, "");
+    let anchoring = |own: u32, anchor: u32, default: bool| {
+        let mut anchoring = Anchoring::default();
+        assert!(own == 0 || anchoring.add_name(own));
+        if default {
+            anchoring.set_target(anchor);
+        }
+        assert!(anchor == 0 || anchoring.add_rule(AnchorRule { property: 1, name: anchor, along: 1.0, offset: 0.0 }));
+        anchoring.to_record()
+    };
+    let records = [(3, anchoring(1, 0, false)), (5, anchoring(2, 0, false)), (6, anchoring(3, 1, true)), (7, anchoring(0, 1, false)), (8, anchoring(0, 3, true)), (10, anchoring(0, 2, true))];
+    for (at, record) in records {
+        document.set_anchors(ids[at], &record).unwrap();
+    }
+    // Each one's top and height: following, without a default anchor, after the first, after the absolute one.
+    let places = |document: &mut UiDocument| {
+        apply(document, &[], "");
+        [6, 7, 8, 10].map(|at| rects_of(document, &ids[at..=at])[0]).map(|rect| (rect.1, rect.3))
+    };
+    let laid_out = [(80.0, 210.0), (80.0, 10.0), (290.0, 10.0), (210.0, 10.0)];
+    assert_eq!(places(&mut document), laid_out);
+    document.set_scroll(ids[1], 0.0, 40.0).unwrap().unwrap();
+    assert_eq!(places(&mut document), [(40.0, 210.0), (80.0, 10.0), (250.0, 10.0), (210.0, 10.0)]);
+    document.set_scroll(ids[1], 0.0, 0.0).unwrap().unwrap();
+    assert_eq!(places(&mut document), laid_out);
+}
+
+/// An anchor is the rectangle around its corners as the transformations on it and around it draw it, below its containing
+/// block (`flex::pass::anchor::add_anchor_boxes`; the numbers are Chromium 152's, probed), and the box it places follows
+/// when one of them changes, though no other box moves then. The containing block's own does not count.
+#[test]
+fn an_anchor_is_where_its_transformations_draw_it() {
+    use crate::flex::{AnchorRule, Anchoring, Position};
+    use crate::retained::Transform;
+    let (mut document, _) = document();
+    let mut root = sized(400.0, 200.0);
+    root.layout.display = Display::Block;
+    root.layout.position = Position::Relative;
+    let around = static_block(400.0, 20.0);
+    let mut anchor = static_block(40.0, 20.0);
+    anchor.layout.margin.left = Length::Points(100.0);
+    let mut positioned = static_block(30.0, 30.0);
+    positioned.layout.position = Position::Absolute;
+    let operations =
+        [insert(None, root), insert(Some(0), static_block(400.0, 50.0)), insert(Some(0), around), insert(Some(2), anchor), insert(Some(0), positioned)];
+    let ids = apply(&mut document, &operations, "");
+    let mut named = Anchoring::default();
+    assert!(named.add_name(1));
+    let mut placed = Anchoring::default();
+    // `left: anchor(left); top: anchor(top); width: anchor-size(width); height: anchor-size(height)`.
+    for (property, along) in [(0, 0.0), (1, 0.0), (4, 0.0), (5, 1.0)] {
+        assert!(placed.add_rule(AnchorRule { property, name: 1, along, offset: 0.0 }));
+    }
+    document.set_anchors(ids[3], &named.to_record()).unwrap();
+    document.set_anchors(ids[4], &placed.to_record()).unwrap();
+    apply(&mut document, &[], "");
+    // `transform: matrix(a, b, c, d, 0, 0)` about a point of the box, in fractions of its size.
+    let about = |[a, b, c, d]: [f64; 4], (ox, oy): (f64, f64)| {
+        let (ew, eh, fw, fh) = (ox - a * ox, -c * oy, -b * ox, oy - d * oy);
+        Some(Transform { a, b, c, d, ew, eh, fw, fh, ..Transform::IDENTITY })
+    };
+    let mut place = |slot: usize, mut style: Style, transform: Option<Transform>| {
+        style.transform = transform;
+        apply(&mut document, &[patch(ids[slot], fields::POSITION, style)], "");
+        let (x, y, width, height) = rects_of(&document, &ids[4..])[0];
+        // (Laid out in 64ths of a pixel.)
+        [x, y, width, height].map(|value| (value * 10.0).round() / 10.0)
+    };
+    let center = (0.5, 0.5);
+    let turned = std::f64::consts::FRAC_1_SQRT_2;
+    let turn = [turned, turned, -turned, turned];
+    assert_eq!(place(3, anchor, None), [100.0, 50.0, 40.0, 20.0]);
+    assert_eq!(place(3, anchor, about([2.0, 0.0, 0.0, 2.0], center)), [80.0, 40.0, 80.0, 40.0]);
+    assert_eq!(place(3, anchor, about(turn, center)), [98.8, 38.8, 42.4, 42.4]);
+    assert_eq!(place(3, anchor, about([0.0; 4], center)), [120.0, 60.0, 0.0, 0.0]);
+    assert_eq!(place(3, anchor, None), [100.0, 50.0, 40.0, 20.0]);
+    // One around the anchor, then both: a quarter turn, about the outer box's center (200, 60) and the anchor's.
+    assert_eq!(place(2, around, about([2.0, 0.0, 0.0, 2.0], (0.0, 0.0))), [200.0, 50.0, 80.0, 40.0]);
+    place(2, around, about(turn, center));
+    assert_eq!(place(3, anchor, about(turn, center)), [133.4, -16.6, 20.0, 40.0]);
+    place(2, around, None);
+    place(3, anchor, None);
+    // The containing block's own: nothing moves in it.
+    assert_eq!(place(0, root, about([2.0, 0.0, 0.0, 2.0], center)), [100.0, 50.0, 40.0, 20.0]);
+}
+
+/// A scroll container that holds no anchor scrolls without a layout: the next batch, of no operation, has none to make. One
+/// that holds an anchor lays its containing block out again.
+#[test]
+fn scrolling_lays_out_again_only_around_an_anchor() {
+    use crate::flex::{Anchoring, Overflow};
+    let (mut document, _) = document();
+    let mut scroller = static_block(100.0, 50.0);
+    scroller.layout.overflow = Overflow::Hidden;
+    let ids = apply(&mut document, &[insert(None, sized(400.0, 200.0)), insert(Some(0), scroller), insert(Some(1), static_block(80.0, 300.0))], "");
+    document.set_scroll(ids[1], 0.0, 20.0).unwrap();
+    assert!(document.anchor_dirty.is_empty());
+    let mut named = Anchoring::default();
+    assert!(named.add_name(1));
+    document.set_anchors(ids[2], &named.to_record()).unwrap();
+    apply(&mut document, &[], "");
+    assert!(document.anchor_dirty.is_empty());
+    document.set_scroll(ids[1], 0.0, 30.0).unwrap();
+    assert_eq!(document.anchor_dirty.len(), 1);
+}
+
+/// `position-visibility` (entry 9 of an anchor record): a box whose anchor is scrolled out of sight keeps its place, but is
+/// neither drawn nor hit, with what it holds; it is again when the anchor comes back, and with 1 (`always`) all the time.
+#[test]
+fn a_box_whose_anchor_is_scrolled_out_of_sight_is_not_drawn() {
+    use crate::flex::{Anchoring, Length, Overflow, Position};
+    let (mut document, _) = document();
+    let mut scroller = static_block(100.0, 50.0);
+    scroller.layout.overflow = Overflow::Hidden;
+    let mut positioned = static_block(30.0, 10.0);
+    positioned.layout.position = Position::Absolute;
+    positioned.layout.inset.left = Length::Points(150.0);
+    positioned.rgba = 0x00FF_00FF;
+    let operations = [
+        insert(None, sized(400.0, 200.0)),
+        insert(Some(0), scroller),
+        insert(Some(1), static_block(80.0, 20.0)),
+        insert(Some(1), static_block(80.0, 300.0)),
+        insert(Some(0), positioned),
+        insert(Some(4), static_block(30.0, 10.0)),
+    ];
+    let ids = apply(&mut document, &operations, "");
+    // top: calc(anchor(top) + 100px).
+    let record = |visibility: Option<u8>| {
+        let rule = [&[2u8, 1, 0, 0, 0, 3, 1, 0, 0, 0, 0][..], &0f64.to_le_bytes(), &100f64.to_le_bytes()].concat();
+        visibility.map_or(rule.clone(), |visibility| [&rule[..], &[9, visibility]].concat())
+    };
+    let mut named = Anchoring::default();
+    assert!(named.add_name(1));
+    document.set_anchors(ids[2], &named.to_record()).unwrap();
+    document.set_anchors(ids[4], &record(None)).unwrap();
+    apply(&mut document, &[], "");
+    // (Whether it is told unseen, whether anything of it or in it is drawn, what is hit where it is.)
+    let state = |document: &UiDocument| {
+        let drawn = document.display_list().commands.iter().any(|command| matches!(command, PaintCommand::Fill { node, .. } if *node == ids[4] || *node == ids[5]));
+        let rect = document.snapshot().rects.iter().find(|rect| rect.id == ids[4]).copied().unwrap();
+        let hit = document.hit_test(rect.x + 5.0, rect.y + 5.0) == Some(ids[5]);
+        (document.in_unseen(ids[5].slot), drawn, hit, rect.y)
+    };
+    let scroll = |document: &mut UiDocument, y: f64| {
+        document.set_scroll(ids[1], 0.0, y).unwrap();
+        let revision = document.snapshot().scene_revision;
+        apply(document, &[], "");
+        assert!(document.snapshot().scene_revision > revision);
+    };
+    assert_eq!(state(&document), (false, true, true, 100.0));
+    scroll(&mut document, 19.0);
+    assert_eq!(state(&document), (false, true, true, 81.0));
+    scroll(&mut document, 20.0);
+    assert_eq!(state(&document), (true, false, false, 80.0));
+    scroll(&mut document, 10.0);
+    assert_eq!(state(&document), (false, true, true, 90.0));
+    // The anchor not visible itself (4), then the box shown all the same (1), with no box moved.
+    document.set_anchors(ids[2], &[&named.to_record()[..], &[9, 4]].concat()).unwrap();
+    apply(&mut document, &[], "");
+    assert_eq!(state(&document), (true, false, false, 90.0));
+    document.set_anchors(ids[4], &record(Some(1))).unwrap();
+    apply(&mut document, &[], "");
+    assert_eq!(state(&document), (false, true, true, 90.0));
+}
+
 /// The records given between two batches are put in place by the next, all at once (`UiDocument::merge_anchors`: one
 /// put in a sorted list at a time moved those after it): given in any order, the last of a node's kept, an empty one
 /// taking its record away; past as many changes as slots, those given are put in place before the batch.
@@ -17519,7 +17721,7 @@ fn anchor_records_given_between_batches_are_put_in_place_together() {
         assert!(anchoring.add_name(name));
         anchoring
     };
-    let held = |document: &UiDocument| (1..=100).map(|at| document.anchoring(ids[at].slot).copied()).collect::<Vec<_>>();
+    let held = |document: &UiDocument| (1..=100).map(|at| document.anchoring(ids[at].slot).cloned()).collect::<Vec<_>>();
     // From the last node to the first.
     for at in (1..=100).rev() {
         document.set_anchors(ids[at], &named(at as u32).to_record()).unwrap();
@@ -26483,5 +26685,123 @@ fn a_contained_grid_is_as_large_as_its_tracks() {
         let ids = apply(&mut document, &[insert(None, row), insert(Some(0), grid), insert(Some(1), item)], &text);
         let rects = rects_of(&document, &ids);
         assert_eq!((rects[1].2, rects[1].3), expected, "{columns} / {rows}");
+    }
+}
+
+/// The containing block an inline box is (`UiDocument::inline_containing_block`) is the one its own absolute child is laid
+/// out in: over one, two and three lines, from a first fragment right of the last one's end, split by a block, in the four
+/// frames, with borders and padding or none, moved by its insets, inside another one; after a change elsewhere (the layout
+/// answered from the cache) and after refused batches (its identity of an older era). Chromium 152 gives the same
+/// boxes (probed: the absolute child, 40 cases; a block that would be of negative width has none).
+#[test]
+fn the_block_an_inline_box_is_for_its_absolute_boxes_is_read() {
+    use crate::flex::{Direction, Position, WritingMode};
+    let widths: [(f64, &[f64]); 5] = [(10.0, &[30.0]), (60.0, &[30.0, 30.0]), (10.0, &[50.0, 50.0, 80.0]), (10.0, &[50.0, 90.0, 20.0]), (70.0, &[20.0, 10.0])];
+    let mut wrapped = 0;
+    for case in 0..widths.len() * 32 {
+        let (before, inside) = widths[case % widths.len()];
+        let bits = case / widths.len();
+        let (rtl, vertical, edges, split, nested) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0, bits & 16 != 0);
+        let framed = |mut style: Style| {
+            if rtl {
+                style.layout.text_direction = Direction::Rtl;
+            }
+            if vertical {
+                style.layout.writing_mode = WritingMode::VerticalRl;
+            }
+            style
+        };
+        let atom = |along: f64| {
+            let mut style = framed(if vertical { static_block(10.0, along) } else { static_block(along, 10.0) });
+            (style.layout.display, style.layout.inline) = (Display::FlowRoot, true);
+            style
+        };
+        let mut boxed = framed(inline_level(Style::default()));
+        boxed.layout.position = Position::Relative;
+        boxed.layout.inset.left = Length::Points(7.0);
+        if edges {
+            boxed.layout.border = Edges { left: 5.0, top: 2.0, right: 2.0, bottom: 2.0 };
+            boxed.layout.padding = EdgeLengths { left: Length::Points(6.0), top: Length::Points(3.0), right: Length::Points(4.0), bottom: Length::Points(1.0) };
+        }
+        let mut filling = Style::default();
+        (filling.layout.display, filling.layout.position) = (Display::Block, Position::Absolute);
+        filling.layout.inset = padding(Length::Points(0.0));
+        let mut root = framed(sized(300.0, 300.0));
+        root.layout.display = Display::Block;
+        let mut operations = vec![insert(None, root), insert(Some(0), static_block(20.0, 20.0)), insert(Some(0), framed(static_block(100.0, 100.0)))];
+        operations.push(insert(Some(2), atom(before)));
+        let mut parent = 2;
+        if nested {
+            operations.push(insert(Some(2), boxed));
+            parent = 4;
+        }
+        let at = operations.len();
+        operations.push(insert(Some(parent), boxed));
+        operations.push(insert(Some(at), filling));
+        operations.extend(inside.iter().map(|&along| insert(Some(at), atom(along))));
+        if split {
+            operations.push(insert(Some(at), framed(static_block(40.0, 40.0))));
+        }
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &operations, "");
+        let check = |document: &UiDocument, when: &str| {
+            let [x, y, width, height] = document.inline_containing_block(ids[at]).unwrap();
+            assert_eq!((x, y, width, height), rects_of(document, &ids[at + 1..])[0], "case {case}, {when}");
+        };
+        check(&document, "first");
+        wrapped += usize::from(rects_of(&document, &ids[at..])[0].3 > 25.0);
+        // The box before the paragraph 10 taller and wider: the paragraph moves, its layout is not made again.
+        apply(&mut document, &[patch(ids[1], fields::HEIGHT | fields::WIDTH, static_block(30.0, 30.0))], "");
+        check(&document, "moved");
+        for _ in 0..3 {
+            let revision = document.document_revision();
+            let refused = [patch(ids[1], fields::WIDTH, static_block(50.0, 30.0)), patch(ids[1], fields::WIDTH, static_block(f64::NAN, 30.0))];
+            assert!(document.apply_batch(revision, &refused).is_err());
+            check(&document, "refused");
+        }
+        for other in [0, 1, 2, 3, at + 1, at + 2] {
+            assert_eq!(document.inline_containing_block(ids[other]), None, "case {case}, node {other}");
+        }
+        // Not positioned, it holds none.
+        let mut still = boxed;
+        still.layout.position = Position::Static;
+        apply(&mut document, &[patch(ids[at], fields::POSITION, still)], "");
+        assert_eq!(document.inline_containing_block(ids[at]), None, "case {case}");
+    }
+    assert!(wrapped > 40, "{wrapped} of the boxes are on several lines");
+}
+
+/// The table of those blocks goes with its era: a page laid out again and again keeps no more of them after hours than after
+/// minutes; and an inline box with no absolute box in it has no entry once a layout knew it.
+#[test]
+fn the_blocks_of_inline_boxes_do_not_pile_up() {
+    use crate::flex::Position;
+    for holds in [true, false] {
+        let (mut document, _) = document();
+        document.verify_commits = false;
+        let mut root = sized(300.0, 300.0);
+        root.layout.display = Display::Block;
+        let mut boxed = inline_level(Style::default());
+        boxed.layout.position = Position::Relative;
+        let mut inside = static_block(10.0, 10.0);
+        (inside.layout.display, inside.layout.inline) = (Display::FlowRoot, true);
+        let mut absolute = static_block(5.0, 5.0);
+        absolute.layout.position = if holds { Position::Absolute } else { Position::Static };
+        let mut operations = vec![insert(None, root)];
+        for _ in 0..20 {
+            operations.push(insert(Some(0), boxed));
+            let at = operations.len() - 1;
+            operations.extend([insert(Some(at), inside), insert(Some(at), absolute)]);
+        }
+        let ids = apply(&mut document, &operations, "");
+        let mut most = [0usize; 2];
+        for turn in 0..4000usize {
+            let width = 100.0 + (turn % 97) as f64;
+            apply(&mut document, &[patch(ids[0], fields::WIDTH, sized(width, 300.0))], "");
+            most[turn / 2000] = most[turn / 2000].max(document.engine.inline_block_count());
+        }
+        assert!(most[1] <= most[0], "{most:?}");
+        assert_eq!(most[1] > 0, holds, "{most:?}");
+        assert_eq!(document.inline_containing_block(ids[1]).is_some(), holds);
     }
 }

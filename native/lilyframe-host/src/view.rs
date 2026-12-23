@@ -424,15 +424,41 @@ fn anchor_centered(center: f64, (start, end): (f64, f64), outer: f64, size: f64,
     }
 }
 
-/// The nodes by each anchor name they have, among `nodes` (`View::anchor_nodes`), in tree order.
-fn anchor_names(page: &Page, nodes: &[usize]) -> HashMap<String, Vec<usize>> {
-    let mut named: HashMap<String, Vec<usize>> = HashMap::new();
+/// The nodes by each anchor name they have, in tree order; and, once an absolute box asks, those of each name in each
+/// containing block (a list whose rows each hold an anchor by one name and a box anchored to it reads each row's at once).
+struct AnchorNames {
+    all: HashMap<String, Vec<usize>>,
+    in_block: std::cell::OnceCell<HashMap<(usize, String), BlockAnchors>>,
+}
+
+/// The anchors by one name in one containing block, in tree order. In an inline box, those in its absolute boxes are apart
+/// (`held`), each after the box it is in: a box anchored there reads the last one laid out before it at once, however many
+/// boxes have the name.
+#[derive(Default)]
+struct BlockAnchors {
+    flow: Vec<usize>,
+    held: Vec<(usize, usize)>,
+}
+
+/// The anchors among `nodes` (`View::anchor_nodes`) by their names.
+fn anchor_names(page: &Page, nodes: &[usize]) -> AnchorNames {
+    let mut all: HashMap<String, Vec<usize>> = HashMap::new();
     for &n in nodes {
         for name in page.nodes[n].anchor.as_ref().map_or(&[][..], |a| &a.names[..]) {
-            named.entry(name.clone()).or_default().push(n);
+            all.entry(name.clone()).or_default().push(n);
         }
     }
-    named
+    AnchorNames { all, in_block: std::cell::OnceCell::new() }
+}
+
+/// The containing block of the absolute node `n`: the nearest node around it that holds absolute boxes, else the page's
+/// root.
+fn absolute_block(page: &Page, n: usize) -> usize {
+    let mut at = page.nodes[n].parent;
+    while let Some(p) = at.filter(|&p| !page.nodes[p].style.contains_absolute()) {
+        at = page.nodes[p].parent;
+    }
+    at.unwrap_or(page.root())
 }
 
 /// Whether node `n` is `of` or inside it.
@@ -448,55 +474,110 @@ fn inside(page: &Page, mut n: usize, of: usize) -> bool {
     }
 }
 
-/// The anchor a name points to for node `n`: the last node in tree order by that name, outside `n`.
-fn anchor_named(page: &Page, named: &HashMap<String, Vec<usize>>, name: &str, n: usize) -> Option<usize> {
-    named.get(name)?.iter().rev().copied().find(|&a| !inside(page, a, n))
+/// The anchor a name points to for node `n`: the last node in tree order by that name, outside `n`; for an absolute box,
+/// of those in its containing block (CSS Anchor Positioning 1 §2.4: an anchor is laid out before the box).
+fn anchor_named(page: &Page, named: &AnchorNames, name: &str, n: usize) -> Option<usize> {
+    let all = named.all.get(name)?;
+    let block = Some(page).filter(|page| page.nodes[n].style.position() == crate::style::POSITION_ABSOLUTE).map(|page| absolute_block(page, n));
+    let Some(block) = block.filter(|&block| page.nodes[block].parent.is_some()) else {
+        return all.iter().rev().copied().find(|&a| !inside(page, a, n));
+    };
+    let in_block = named.in_block.get_or_init(|| {
+        let mut blocks: HashMap<(usize, String), BlockAnchors> = HashMap::new();
+        for (name, anchors) in &named.all {
+            for &anchor in anchors {
+                let mut at = page.nodes[anchor].parent;
+                while let Some(p) = at {
+                    if page.nodes[p].style.contains_absolute() {
+                        let block = blocks.entry((p, name.clone())).or_default();
+                        // (In an inline box, whose absolute boxes the view places.)
+                        let inline = page.nodes[p].style.display() == crate::style::DISPLAY_INLINE;
+                        match inline.then(|| laid_out_by(page, anchor, p)).flatten() {
+                            Some(holder) => block.held.push((holder, anchor)),
+                            None => block.flow.push(anchor),
+                        }
+                    }
+                    at = page.nodes[p].parent;
+                }
+            }
+        }
+        blocks
+    });
+    let anchors = in_block.get(&(block, name.to_string()))?;
+    // (Not in an absolute box laid out after `n`, as the core has it elsewhere, nor in `n`.)
+    let before = anchors.held.partition_point(|&(holder, _)| holder < n);
+    let held = before.checked_sub(1).map(|at| anchors.held[at].1);
+    anchors.flow.iter().rev().copied().find(|&a| !inside(page, a, n)).max(held)
+}
+
+/// The absolute box `anchor` is or is in that its containing block `block` lays out after what is in flow, if any.
+fn laid_out_by(page: &Page, anchor: usize, block: usize) -> Option<usize> {
+    #[cfg(test)]
+    HOLDERS_ASKED.with(|asked| asked.set(asked.get() + 1));
+    std::iter::successors(Some(anchor), |&at| page.nodes[at].parent)
+        .take_while(|&at| at != block)
+        .find(|&at| page.nodes[at].style.position() == crate::style::POSITION_ABSOLUTE && absolute_block(page, at) == block)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times `laid_out_by` was asked.
+    static HOLDERS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many times a layout is given what the view reads from its anchors: a chain of as many boxes, each anchored to the
 /// one before it, is in place; two boxes that would follow each other stop there.
 const ANCHOR_ROUNDS: usize = 8;
 
-/// Whether the core places the anchored node `n` (its rules and fallbacks sent): an absolute box, but one whose
-/// containing block is an inline box (the core lays that out on its lines, where it reads no anchors), or one an anchor
-/// of which is in a scroll container its containing block is not in (the core's boxes are not scrolled: its place
-/// follows the anchor's scroll as the view reads it, as Chromium 152, probed: a box at `anchor(bottom)` of an anchor
-/// in an `overflow: auto` block scrolled by 40 is 40 higher).
-fn core_places(page: &Page, n: usize, named: &HashMap<String, Vec<usize>>) -> bool {
-    use crate::style::{DISPLAY_INLINE, OVERFLOW_AUTO, OVERFLOW_HIDDEN, OVERFLOW_SCROLL, POSITION_ABSOLUTE, POSITION_STATIC};
-    if page.nodes[n].style.position() != POSITION_ABSOLUTE {
+/// Whether the core places the anchored node `n` (its rules and fallbacks sent): an absolute or a fixed box, but one whose
+/// containing block is an inline box (the core lays that out on its lines, where it reads no anchors), or one right in
+/// its containing block anchored to what a box between them leaves to that block (`core_places_later`).
+fn core_places(page: &Page, n: usize, named: &AnchorNames) -> bool {
+    use crate::style::{DISPLAY_INLINE, POSITION_ABSOLUTE, POSITION_FIXED};
+    let position = page.nodes[n].style.position();
+    if !matches!(position, POSITION_ABSOLUTE | POSITION_FIXED) {
         return false;
     }
-    // Its containing block and the nodes it is in.
-    let mut chain = Vec::new();
-    let mut at = page.nodes[n].parent;
-    while let Some(p) = at {
-        if !chain.is_empty() || page.nodes[p].style.position() != POSITION_STATIC {
-            chain.push(p);
-        }
-        at = page.nodes[p].parent;
-    }
-    if chain.first().is_some_and(|&cb| page.nodes[cb].style.display() == DISPLAY_INLINE) {
+    let block = positioned_block(page, n);
+    if position == POSITION_ABSOLUTE && page.nodes[block].parent.is_some() && page.nodes[block].style.display() == DISPLAY_INLINE {
         return false;
     }
     let Some(spec) = page.nodes[n].anchor.as_deref() else { return false };
-    let scrolls = |p: usize| {
-        let style = &page.nodes[p].style;
-        [style.overflow(), style.overflow_y()].iter().any(|&o| matches!(o, OVERFLOW_HIDDEN | OVERFLOW_SCROLL | OVERFLOW_AUTO))
-    };
-    let names = spec.rules.iter().map(|rule| rule.name.as_deref().or(spec.target.as_deref()));
-    for name in names.chain(std::iter::once(spec.target.as_deref())).flatten() {
-        let Some(anchor) = anchor_named(page, named, name, n) else { continue };
-        let mut at = page.nodes[anchor].parent;
-        // (Not the viewport's node: the window's scroll moves the box's containing block as much.)
-        while let Some(p) = at.filter(|p| !chain.contains(p)) {
-            if page.nodes[p].parent.is_some() && scrolls(p) {
-                return false;
-            }
-            at = page.nodes[p].parent;
-        }
+    if page.nodes[n].parent != Some(block) {
+        return true;
     }
-    true
+    let tries = spec.tries.iter().map(|tried| (&tried.rules, &tried.formulas, tried.target.as_deref()));
+    let options = std::iter::once((&spec.rules, &spec.formulas, spec.target.as_deref())).chain(tries);
+    let mut names = options.flat_map(|(rules, formulas, target)| {
+        let named = formulas.iter().flat_map(|formula| formula.names()).map(Some);
+        rules.iter().map(move |rule| rule.name.as_deref().or(target)).chain(named).chain(std::iter::once(target))
+    });
+    !names.any(|name| name.and_then(|name| anchor_named(page, named, name, n)).is_some_and(|anchor| core_places_later(page, anchor, block)))
+}
+
+/// Whether `anchor` is in an absolute or fixed box of the containing block `block` that is not right in it: the core
+/// places those after the ones that are.
+fn core_places_later(page: &Page, anchor: usize, block: usize) -> bool {
+    std::iter::successors(Some(anchor), |&at| page.nodes[at].parent).take_while(|&at| at != block).any(|at| {
+        matches!(page.nodes[at].style.position(), crate::style::POSITION_ABSOLUTE | crate::style::POSITION_FIXED)
+            && page.nodes[at].parent != Some(block)
+            && positioned_block(page, at) == block
+    })
+}
+
+/// The containing block of the absolute or fixed node `n`: a fixed one's, the nearest transformed node around it, else the
+/// page's root.
+fn positioned_block(page: &Page, n: usize) -> usize {
+    if page.nodes[n].style.position() != crate::style::POSITION_FIXED {
+        return absolute_block(page, n);
+    }
+    let mut above = std::iter::successors(page.nodes[n].parent, |&p| page.nodes[p].parent);
+    above.find(|&p| page.nodes[p].style.transformed()).unwrap_or(page.root())
+}
+
+/// Whether the fixed node `n` stays where it is in the window: no box around it is transformed.
+fn fixed_in_window(page: &Page, n: usize) -> bool {
+    page.nodes[n].style.position() == crate::style::POSITION_FIXED && positioned_block(page, n) == page.root()
 }
 
 /// Keep the default control frame only when the page has not styled the control's box.
@@ -2797,6 +2878,9 @@ impl View {
     /// The nodes whose boxes hold a point where they are drawn, the last in tree order first.
     fn boxes_at<'a>(&'a self, x: f64, y: f64, moved: &'a Moved) -> impl Iterator<Item = usize> + 'a {
         self.doc.scene.iter().enumerate().rev().filter_map(move |(i, item)| {
+            if item.flags & crate::core::SCENE_UNSEEN != 0 {
+                return None;
+            }
             // (Most boxes are elsewhere: one that nothing moves is asked first, whosever it is.)
             let still = moved.leaves(i);
             if still && !holds(item, (x, y)) {
@@ -3603,6 +3687,7 @@ impl View {
     pub fn animating_why(&self) -> String {
         let flags = [
             ("motion", self.motion.running),
+            ("snapping", self.snapping.gliding),
             ("bounce", self.bounce.is_some()),
             ("arrows", self.bar.pressed_arrow != 0 || self.hbar.pressed_arrow != 0),
             ("selecting", self.selecting || self.field_selecting),
@@ -3627,6 +3712,7 @@ impl View {
     /// Whether the window has to be drawn again although nothing happened.
     pub fn animating(&self) -> bool {
         self.motion.running
+            || self.snapping.gliding
             || self.bounce.is_some()
             || self.bar.pressed_arrow != 0
             || self.hbar.pressed_arrow != 0
@@ -3646,6 +3732,7 @@ impl View {
     /// a drag): what a capture waits for (it takes transitions and animations where its clock has them).
     pub fn settling(&self) -> bool {
         self.motion.running
+            || self.snapping.gliding
             || self.bounce.is_some()
             || self.bar.pressed_arrow != 0
             || self.hbar.pressed_arrow != 0
@@ -3802,9 +3889,9 @@ impl View {
         // most pages have none (reading every node's record took 13 % of an animated page's frames).
         if self.anchored.as_ref().is_none_or(|(version, _)| *version != self.subtrees_version) {
             let anchors: Vec<usize> = (0..self.page.nodes.len())
-                .filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.names.is_empty() || !a.rules.is_empty()))
+                .filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.is_empty()))
                 .collect();
-            let found = anchors.iter().copied().filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.rules.is_empty())).collect();
+            let found = anchors.iter().copied().filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| a.places())).collect();
             self.anchored = Some((self.subtrees_version, found));
             self.anchor_written.retain(|n, _| anchors.binary_search(n).is_ok());
             self.anchor_nodes = anchors;
@@ -3812,18 +3899,20 @@ impl View {
         }
         let Some((_, anchored)) = &self.anchored else { return false };
         // The core places an absolute box by its anchors where its containing block lays it out (`flex::pass::anchor`),
-        // in a document without writing modes (`Document::frames_sent`): its record is sent, and the page laid out again
+        // (`core_places`): its record is sent, and the page laid out again
         // when one changed (`Document::sync_anchors`). The view resolves the others (`view_anchored`), found with them.
         let (mut sent, mut taken) = (false, Vec::new());
-        if self.core_anchors && !self.doc.anchors_current(self.subtrees_version) {
-            let core = !self.doc.frames_sent();
+        // (A fixed box's anchors move with the window's scroll.)
+        let scroll = [self.scroll_x as f64, self.scroll_y as f64];
+        if self.core_anchors && !self.doc.anchors_current(self.subtrees_version, scroll) {
             let named = anchor_names(&self.page, &self.anchor_nodes);
             let placed: Vec<(usize, bool)> =
-                self.anchor_nodes.iter().map(|&n| (n, core && core_places(&self.page, n, &named))).collect();
+                self.anchor_nodes.iter().map(|&n| (n, core_places(&self.page, n, &named))).collect();
+            let fixed: Vec<usize> = placed.iter().filter(|(n, core)| *core && fixed_in_window(&self.page, *n)).map(|p| p.0).collect();
             let before = std::mem::take(&mut self.view_anchored);
             self.view_anchored = anchored.iter().copied().filter(|n| placed.binary_search(&(*n, true)).is_err()).collect();
             taken = before.into_iter().filter(|n| self.view_anchored.binary_search(n).is_err()).collect();
-            sent = self.doc.sync_anchors(&self.page, &placed, self.subtrees_version);
+            sent = self.doc.sync_anchors(&self.page, &placed, (&fixed, scroll), self.subtrees_version);
         }
         let anchored = if self.core_anchors { self.view_anchored.clone() } else { anchored.clone() };
         // A box the core takes over gets back what the view wrote over (its record does not read those).
@@ -3850,7 +3939,12 @@ impl View {
                 let mut found = None;
                 while let Some(p) = at {
                     if self.page.nodes[p].style.position() != 2 {
-                        found = self.doc.read_box(p).map(|(b, _)| (b.x + b.border[0], b.y + b.border[1], b.client_width, b.client_height));
+                        // (An inline box goes from its first line's start to its last one's end, CSS 2.1 §10.1.)
+                        let inline = self.page.nodes[p].style.display() == crate::style::DISPLAY_INLINE;
+                        let block = if inline { self.doc.read_inline_containing_block(p) } else { None };
+                        found = block.or_else(|| {
+                            self.doc.read_box(p).map(|(b, _)| (b.x + b.border[0], b.y + b.border[1], b.client_width, b.client_height))
+                        });
                         break;
                     }
                     at = self.page.nodes[p].parent;
@@ -3858,17 +3952,45 @@ impl View {
                 found.or(Some((0.0, 0.0, viewport_w, viewport_h)))
             };
             let Some((cx, cy, cw, ch)) = cb else { continue };
-            let anchor_box = |view: &mut View, name: Option<&str>| -> Option<(f64, f64, f64, f64)> {
-                let name = name.or(spec.target.as_deref())?;
+            let anchor_box = |view: &mut View, name: Option<&str>, target: Option<&str>| -> Option<(f64, f64, f64, f64)> {
+                let name = name.or(target)?;
                 let a = anchor_named(&view.page, &named, name, n)?;
                 view.doc.read_box(a).map(|(b, _)| (b.x, b.y, b.width, b.height))
             };
+            let now = anchor_lengths(&self.page.nodes[n].style);
+            let given = match self.anchor_written.get(&n) {
+                Some(&(given, written)) if written == now => given,
+                _ => now,
+            };
             // The rules' values, as given and as each fallback flips them: (property, pixels).
             let mut options: Vec<Vec<(u8, f64)>> = Vec::new();
+            let mut tries = spec.tries.iter();
             for flips in std::iter::once(0u8).chain(spec.fallbacks.iter().copied()) {
                 let mut values = Vec::new();
-                    // (`anchor-center`'s axes, 6 and 7, after the option is chosen.)
-                for r in spec.rules.iter().filter(|r| r.property <= 5) {
+                // An @position-try rule's: its rules, and the insets and sizes it gives (its margins and its alignment are
+                // the core's alone).
+                let tried = if flips & lilyframe_compiler::anchor::TRY != 0 { tries.next() } else { None };
+                let (rules, target) = tried.map_or((&spec.rules, spec.target.as_deref()), |t| (&t.rules, t.target.as_deref()));
+                for &(property, length) in tried.iter().flat_map(|t| &t.lengths).filter(|l| l.0 <= 5) {
+                    let of = if matches!(property, 1 | 3 | 5) { ch } else { cw };
+                    let property = match property {
+                        1 | 3 if flips & 1 != 0 => 4 - property,
+                        0 | 2 if flips & 2 != 0 => 2 - property,
+                        _ => property,
+                    };
+                    if let Some([px, percent]) = length {
+                        values.push((property, px + percent / 100.0 * of));
+                    }
+                }
+                // (Those another option gives stay the box's own in this one.)
+                for property in spec.tries.iter().flat_map(|t| &t.lengths).map(|l| l.0).filter(|&p| p <= 5) {
+                    let own = given[property as usize];
+                    if tried.is_none_or(|t| t.lengths.iter().all(|l| l.0 != property)) && !matches!(own, Length::Auto) && !values.iter().any(|v| v.0 == property) {
+                        values.push((property, own.resolve(if matches!(property, 1 | 3 | 5) { ch } else { cw })));
+                    }
+                }
+                // (`anchor-center`'s axes, 6 and 7, after the option is chosen.)
+                for r in rules.iter().filter(|r| r.property <= 5) {
                     let (mut property, mut along) = (r.property, r.along);
                     if flips & 1 != 0 && (property == 1 || property == 3) {
                         (property, along) = (4 - property, 1.0 - along);
@@ -3876,7 +3998,7 @@ impl View {
                     if flips & 2 != 0 && (property == 0 || property == 2) {
                         (property, along) = (2 - property, 1.0 - along);
                     }
-                    let Some((ax, ay, aw, ah)) = anchor_box(self, r.name.as_deref()) else { continue };
+                    let Some((ax, ay, aw, ah)) = anchor_box(self, r.name.as_deref(), target) else { continue };
                     let value = match property {
                         0 => ax + along * aw - cx,
                         1 => ay + along * ah - cy,
@@ -3886,6 +4008,7 @@ impl View {
                             if along == 0.0 { aw } else { ah }
                         }
                     } + r.offset;
+                    values.retain(|v| v.0 != property);
                     values.push((property, value));
                 }
                 options.push(values);
@@ -3910,16 +4033,11 @@ impl View {
                 .filter(|r| r.property >= 6)
                 .filter_map(|r| {
                     let axis = usize::from(r.property - 6);
-                    let (ax, ay, aw, ah) = anchor_box(self, r.name.as_deref())?;
+                    let (ax, ay, aw, ah) = anchor_box(self, r.name.as_deref(), spec.target.as_deref())?;
                     Some((axis, if axis == 0 { ax + r.along * aw - cx } else { ay + r.along * ah - cy } + r.offset))
                 })
                 .collect();
             let at = |p: u8| [344usize, 360, 376, 392][p as usize];
-            let now = anchor_lengths(&self.page.nodes[n].style);
-            let given = match self.anchor_written.get(&n) {
-                Some(&(given, written)) if written == now => given,
-                _ => now,
-            };
             self.anchor_written.insert(n, (given, now));
             if !centers.is_empty() {
                 let style = &self.page.nodes[n].style;
@@ -7419,7 +7537,7 @@ impl View {
     /// `PaintBoxBars`.
     fn paint_box_bars(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, port: Rect, seen: Rect, scale: f32) {
         let Some(state) = self.doc.scroll_state(n) else { return };
-        if state.max_x <= 0.0 && state.max_y <= 0.0 {
+        if !state.moves(true) && !state.moves(false) {
             return;
         }
         // The box's own bars: none drawn (scrollbar-width: none, ::-webkit-scrollbar not drawn), the box still scrolling.
@@ -7471,16 +7589,23 @@ impl View {
         }
         let thick = if down.style.gutter > 0.0 { down.style.gutter } else { down.style.width };
         let wide = if across.style.gutter > 0.0 { across.style.gutter } else { across.style.width };
-        let both = state.max_x > 0.0 && state.max_y > 0.0;
-        let upright = if state.max_y > 0.0 {
+        let both = state.moves(true) && state.moves(false);
+        // (Where the bar is counts from the start of what is scrolled, on the left and at the top.)
+        let along = |across: bool| {
+            let ((least, most), at) = (state.range(across), if across { state.x } else { state.y });
+            ((at - least) as f32, (most - least) as f32)
+        };
+        let upright = if state.moves(false) {
+            let (at, room) = along(false);
             let bounds = Rect::new(port.x, port.y, port.w, port.h - if both { wide } else { 0.0 });
-            down.measure(bounds, down.style.gutter, port.h + state.max_y as f32, state.y as f32, state.max_y as f32)
+            down.measure(bounds, down.style.gutter, port.h + room, at, room)
         } else {
             Geometry::default()
         };
-        let sideways = if state.max_x > 0.0 {
+        let sideways = if state.moves(true) {
+            let (at, room) = along(true);
             let bounds = Rect::new(port.x, port.y, port.w - if both { thick } else { 0.0 }, port.h);
-            across.measure(bounds, across.style.gutter, port.w + state.max_x as f32, state.x as f32, state.max_x as f32)
+            across.measure(bounds, across.style.gutter, port.w + room, at, room)
         } else {
             Geometry::default()
         };
@@ -8839,6 +8964,71 @@ mod anchor_tests {
         assert_eq!((ub.x, ub.y + ub.height), (250.0, 280.0));
     }
 
+    /// The options of @position-try rules, for an absolute box (the core's to place) and a fixed one (the view's): the
+    /// first that fits gives its insets, its rules and its width, a percentage of the containing block; a name without a
+    /// rule is passed over (Chromium 152 on this page).
+    #[test]
+    fn an_anchored_box_takes_a_position_try_rule_when_its_own_does_not_fit() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } #w { position: relative; width: 200px; height: 100px }\
+            #a { position: absolute; left: 50px; top: 80px; width: 40px; height: 10px; anchor-name: --a }\
+            #b { position: fixed; left: 20px; top: 280px; width: 50px; height: 10px; anchor-name: --b }\
+            #t, #u { position: absolute; position-anchor: --a; top: anchor(bottom); left: 3px; width: 30px; height: 25px;\
+                 position-try-fallbacks: --gone, --above }\
+            #u { position: fixed; position-anchor: --b }\
+            @position-try --above { inset: auto; bottom: anchor(top); left: anchor(right); width: 10% }\
+            </style></head><body><div id=w><div id=a></div><div id=t></div></div><div id=b></div><div id=u></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-position-try-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        let of = |view: &mut super::View, id: &str| {
+            let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            let (b, _) = view.doc.read_box(n).unwrap();
+            (b.x, b.y, b.width, b.height)
+        };
+        assert_eq!(of(view, "t"), (90.0, 55.0, 20.0, 25.0));
+        assert_eq!(of(view, "u"), (70.0, 255.0, 40.0, 25.0));
+        assert!(!view.resolve_anchors(400.0, 300.0), "resolved once");
+    }
+
+    /// Rows that each scroll and hold an anchor by the same name: each row's box reads its own row's, laid out in all the
+    /// row's content, not the last of the page (Chromium 152: 300 wide in each). In the window, a box below its anchor at the
+    /// bottom of the first screen of a longer page stays there: the page goes on below.
+    #[test]
+    fn an_absolute_box_reads_the_anchor_of_its_own_containing_block() {
+        let row = |id: &str| format!("<div class=r><div class=a></div><div class=w></div><div class=t id={id}></div></div>");
+        let page = format!(
+            "<!doctype html><html><head><style>body {{ margin: 0 }}\
+            .r {{ position: relative; overflow: hidden; width: 100px; height: 50px }} .w {{ width: 300px; height: 20px }}\
+            .a {{ width: 20px; height: 10px; anchor-name: --row }}\
+            .t {{ position: absolute; position-anchor: --row; inset: 0; top: anchor(bottom) }}\
+            #b {{ position: absolute; left: 0; top: 280px; width: 9px; height: 10px; anchor-name: --b }}\
+            #u {{ position: absolute; position-anchor: --b; top: anchor(bottom); height: 40px; width: 9px;\
+                 position-try-fallbacks: flip-block }}\
+            </style></head><body>{}{}<div style='height: 900px'></div><div id=b></div><div id=u></div></body></html>",
+            row("t1"),
+            row("t2")
+        );
+        let dir = std::env::temp_dir().join(format!("lf-anchor-rows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        let of = |view: &mut super::View, id: &str| {
+            let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            let (b, _) = view.doc.read_box(n).unwrap();
+            (b.x, b.y, b.width, b.height)
+        };
+        assert_eq!(of(view, "t1"), (0.0, 10.0, 300.0, 40.0));
+        assert_eq!(of(view, "t2"), (0.0, 60.0, 300.0, 40.0));
+        assert_eq!(of(view, "u").1, 290.0);
+    }
+
     /// A box on an offset path of its containing block's: put where that is once both are laid out, moved with it, and
     /// itself no other box's place.
     #[test]
@@ -8874,12 +9064,10 @@ mod anchor_tests {
         assert_eq!(drawn(view, "r").0, 310.0);
     }
 
-    /// The core places an absolute anchored box (`Document::sync_anchors`: its record sent, the page laid out again),
-    /// the view a fixed one (the window's scroll moves it against its anchor), and all of them in a page whose styles
-    /// have a direction or a writing mode (`Document::frames_sent`: the core leaves them to their styles there). An
-    /// anchor moved by a restyle moves the box the core places.
+    /// The core places the anchored boxes (`Document::sync_anchors`: their records sent, the page laid out again), absolute
+    /// or fixed, in a page whose styles have a direction too. An anchor moved by a restyle moves its box.
     #[test]
-    fn the_core_places_absolute_anchored_boxes_and_the_view_the_others() {
+    fn the_core_places_absolute_and_fixed_anchored_boxes() {
         let lay_out = |rtl: bool| {
             let page = format!(
                 "<!doctype html><html><head><style>body {{ margin: 0 }} {}\
@@ -8902,11 +9090,11 @@ mod anchor_tests {
                 let (laid, _) = view.doc.read_box(named(view, id)).unwrap();
                 (laid.x, laid.y)
             };
-            let boxes = (at(&mut view, "t"), at(&mut view, "f"), view.doc.frames_sent());
+            let boxes = (at(&mut view, "t"), at(&mut view, "f"), view.view_anchored.is_empty());
             (view, boxes)
         };
         let (mut view, boxes) = lay_out(false);
-        assert_eq!(boxes, ((140.0, 50.0), (40.0, 50.0), false));
+        assert_eq!(boxes, ((140.0, 50.0), (40.0, 50.0), true));
         assert_eq!(lay_out(true).1, ((140.0, 50.0), (40.0, 50.0), true));
         // The anchor 20 lower: the box the core places with it, the page laid out as shown once more.
         let b = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("b")).unwrap();
@@ -8918,12 +9106,334 @@ mod anchor_tests {
         assert_eq!((laid.x, laid.y), (140.0, 70.0));
     }
 
-    /// A fixed box centered on its anchor (`anchor-center`, rule properties 6 and 7) is the view's: placed as Chromium 152
+    /// A box its `position-visibility` hides draws nothing of its own nor of what it holds, controls, shadows, pictures and
+    /// media included, and takes no pointer: the frame is that of the page without it; it is back with its anchor.
+    #[test]
+    fn a_box_hidden_with_its_anchor_leaves_nothing_drawn() {
+        let open = |style: &str| {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} #r {{ position: relative; width: 300px; height: 280px }}\
+                 #s {{ overflow: hidden; width: 200px; height: 100px; background: #eee }} #b {{ anchor-name: --a; width: 50px; height: 20px }}\
+                 #t {{ position: absolute; position-anchor: --a; left: 60px; top: calc(anchor(top) + 100px); width: 220px; height: 150px;\
+                 border: 2px solid red; border-radius: 9px; box-shadow: 0 0 9px 4px blue, inset 0 0 5px lime; outline: 3px dotted black;\
+                 background: linear-gradient(red, blue); {style} }}</style></head><body><div id=r><div id=s><div id=b></div><div style='height: 900px'></div></div>\
+                 <div id=t>text<button>go</button><input value=in><select><option>one</select><input type=checkbox checked>\
+                 <video controls width=50 height=30></video><audio controls></audio><p style='visibility: visible; position: relative; z-index: 3; background: lime'>on top</p>\
+                 <ul><li>item</ul></div></div></body></html>"
+            );
+            let dir = std::env::temp_dir().join(format!("lf-hidden-with-anchor-{}-{}", std::process::id(), style.len()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap().view;
+            std::fs::remove_dir_all(&dir).ok();
+            view.lay_out_as_shown(400.0, 300.0).unwrap();
+            view
+        };
+        // What a frame draws with #s scrolled so, and what is under a point in the box.
+        let frame = |view: &mut super::View, scroll: f64| {
+            let named = |id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            let (s, r) = (named("s"), named("r"));
+            assert_eq!(view.doc.scroll(s, 0.0, scroll).unwrap().y, scroll);
+            let mut list = crate::draw::DrawList::new();
+            // (Twice: the scroll's layout, then a frame at rest.)
+            for _ in 0..2 {
+                list.clear();
+                view.frame(&mut crate::test_host::FakeHost, &mut list, crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+            }
+            (list.items.len(), format!("{:?}", list.items), view.hit_test_page(270.0, 200.0, &|_| true) == Some(r))
+        };
+        let (mut view, mut without) = (open(""), open("display: none"));
+        let (hidden, none) = (frame(&mut view, 50.0), frame(&mut without, 50.0));
+        assert_eq!(hidden, none);
+        assert!(hidden.2);
+        let (shown, none) = (frame(&mut view, 10.0), frame(&mut without, 10.0));
+        assert!(shown.0 > none.0 + 10 && !shown.2, "{} {}", shown.0, none.0);
+        assert_eq!(frame(&mut view, 50.0), hidden);
+        assert!(frame(&mut open("position-visibility: always"), 50.0).0 > hidden.0 + 10);
+    }
+
+    /// A box anchored in an inline box is placed from that box's padding edges, and reads an absolute anchor only when it is
+    /// laid out before it (Chromium 152, measured on each).
+    #[test]
+    fn a_box_is_anchored_in_an_inline_box() {
+        // (The box's style; where it is from the page's corner, and its size.)
+        let cases = [
+            ("left: anchor(right); right: 0; top: 0; height: 5px", [122.0, 2.0, 38.0, 5.0]),
+            ("right: anchor(left); width: 9px; top: 0; height: 5px", [83.0, 2.0, 9.0, 5.0]),
+            ("left: 0; width: 50%; bottom: anchor(top); height: 4px", [32.0, 3.0, 64.0, 4.0]),
+            ("left: 0; width: anchor-size(--b width); top: 0; height: 4px", [32.0, 2.0, 7.0, 4.0]),
+        ];
+        for (index, (style, [x, y, width, height])) in cases.into_iter().enumerate() {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} #c {{ position: relative; border: 2px solid }} i {{ display: inline-block; width: 128px;\
+                 height: 20px; vertical-align: top }} .a {{ position: absolute; left: 60px; top: 5px; width: 30px; height: 10px; anchor-name: --a }}\
+                 .b {{ position: absolute; anchor-name: --b; height: 1px }} #t {{ position: absolute; position-anchor: --a }}</style></head><body>\
+                 <div style='line-height: 20px; font-size: 16px; padding-left: 30px'><span id=c><i></i><b class=a></b><b class=b style='width: 7px'></b>\
+                 <b id=t style='{style}'></b><b class=b style='width: 11px'></b></span></div></body></html>"
+            );
+            let dir = std::env::temp_dir().join(format!("lf-inline-anchor-{}-{index}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
+            std::fs::remove_dir_all(&dir).ok();
+            view.lay_out_as_shown(800.0, 600.0).unwrap();
+            let named = |id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            let (c, t) = (view.doc.read_box(named("c")).unwrap().0, view.doc.read_box(named("t")).unwrap().0);
+            // (The span's own top is the font's: from its padding edge.)
+            assert_eq!([t.x, t.y - c.y, t.width, t.height], [x, y, width, height], "{style}");
+        }
+    }
+
+    /// An `@position-try` rule that makes the box's own width or height automatic sizes it by its content, or between its
+    /// insets, as a box without that size (Chromium 152, measured on each: the option taken is at 22, 11).
+    #[test]
+    fn a_position_try_rule_makes_a_size_automatic() {
+        // (The box's own style, the sizes and insets its option gives; its width and height.)
+        let cases = [
+            ("", "width: auto; height: auto", [30.0, 7.0]),
+            ("", "width: 40px; height: auto", [40.0, 7.0]),
+            ("", "right: 30px; width: auto; height: auto", [148.0, 7.0]),
+            ("", "width: auto; height: auto; min-width: 0", [30.0, 7.0]),
+            ("min-width: 60px; max-height: 5px", "width: auto; height: auto", [60.0, 5.0]),
+            ("box-sizing: border-box; padding: 3px; border: 2px solid", "width: auto; height: auto", [40.0, 17.0]),
+            ("writing-mode: vertical-rl", "width: 40px; height: auto", [40.0, 7.0]),
+            ("aspect-ratio: 2", "width: auto; height: auto", [30.0, 15.0]),
+            ("aspect-ratio: 2", "width: 40px; height: auto", [40.0, 20.0]),
+            ("display: flex", "width: auto; height: auto", [30.0, 7.0]),
+        ];
+        for (index, (own, option, size)) in cases.into_iter().enumerate() {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} #c {{ width: 200px; height: 200px; position: relative }}\
+                 .s {{ height: 50px }} .a {{ width: 100px; height: 100px; margin-left: 50px; anchor-name: --a }} i {{ display: block; width: 30px; height: 7px }}\
+                 #t {{ position: absolute; width: 100px; height: 50px; left: 0; right: anchor(--a left); position-try-fallbacks: --one; {own} }}\
+                 @position-try --one {{ inset: auto; top: 11px; left: 22px; {option} }}</style></head><body>\
+                 <div id=c><div class=s></div><div class=a></div><div id=t><i></i></div></div></body></html>"
+            );
+            let dir = std::env::temp_dir().join(format!("lf-try-auto-{}-{index}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
+            std::fs::remove_dir_all(&dir).ok();
+            view.lay_out_as_shown(800.0, 600.0).unwrap();
+            let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
+            let t = view.doc.read_box(t).unwrap().0;
+            assert_eq!([t.x, t.y, t.width, t.height], [22.0, 11.0, size[0], size[1]], "{own}, {option}");
+        }
+    }
+
+    /// Each of many boxes anchored in one inline box to the one before it, all by one name, finds it at once: 40,000 took
+    /// over 45 s when each looked through those after it.
+    #[test]
+    fn boxes_that_share_a_name_in_an_inline_box_find_their_anchor_at_once() {
+        let count = 400;
+        let boxes = "<b class=t></b>".repeat(count);
+        let page = format!(
+            "<!doctype html><html><head><style>body {{ margin: 0 }} #c {{ position: relative }} i {{ display: inline-block; width: 50px; height: 20px }}\
+             b {{ position: absolute; anchor-name: --a; width: 3px; height: 3px; left: 1px }} .t {{ left: anchor(--a right) }}</style></head><body>\
+             <div style='font-size: 0'><span id=c><i></i><b></b><b class=t id=first></b>{boxes}</span></div></body></html>"
+        );
+        let dir = std::env::temp_dir().join(format!("lf-inline-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        super::HOLDERS_ASKED.with(|asked| asked.set(0));
+        let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
+        std::fs::remove_dir_all(&dir).ok();
+        view.lay_out_as_shown(800.0, 600.0).unwrap();
+        let first = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("first")).unwrap();
+        assert_eq!(view.doc.read_box(first).unwrap().0.x, 4.0);
+        let asked = super::HOLDERS_ASKED.with(|asked| asked.get());
+        // (Once for each anchor in each round of each of a few layouts.)
+        assert!(asked > 0 && asked < count * 40, "{asked}");
+    }
+
+    /// A box anchored in an inline box over several lines: its containing block goes from the first line's start padding edge
+    /// to the last one's end (Chromium 152, measured on each; three boxes of 60 in a row 200 wide, one before the inline box).
+    #[test]
+    fn a_box_is_anchored_in_an_inline_box_over_several_lines() {
+        // (The paragraph's style, how many boxes are in the inline box, the anchored box's style; where it is and its width.)
+        let cases = [
+            ("", 2, "left: anchor(right); right: 0; top: 0", [95.0, 9.0, 100.0]),
+            ("", 2, "left: 0; width: 50%; bottom: anchor(top)", [65.0, 8.0, 65.0]),
+            ("", 4, "left: anchor(right); right: 0; top: 0", [95.0, 9.0, 29.0]),
+            ("", 4, "right: anchor(left); width: 9px; bottom: 0", [76.0, 28.0, 9.0]),
+            ("direction: rtl", 4, "left: anchor(right); right: 0; top: 0", [104.0, 9.0, 34.0]),
+            ("direction: rtl", 4, "left: 0; width: 50%; bottom: anchor(top)", [74.0, 8.0, 32.0]),
+        ];
+        for (index, (block, count, style, expected)) in cases.into_iter().enumerate() {
+            let boxes = "<i></i>".repeat(count);
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} .d {{ width: 200px; height: 200px; line-height: 20px; font-size: 0 }}\
+                 .c {{ position: relative; border: 2px solid; border-left-width: 5px; padding: 1px 4px 3px 6px }}\
+                 i {{ display: inline-block; width: 60px; height: 20px; vertical-align: top }} .c > b {{ position: absolute; height: 5px }}\
+                 .a {{ left: 20px; top: 4px; width: 10px; height: 6px !important; anchor-name: --a }} #t {{ position-anchor: --a }}</style></head><body>\
+                 <div class=d style='{block}'><i></i><span class=c>{boxes}<b class=a></b><b id=t style='{style}'></b></span></div></body></html>"
+            );
+            let dir = std::env::temp_dir().join(format!("lf-inline-lines-{}-{index}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
+            std::fs::remove_dir_all(&dir).ok();
+            view.lay_out_as_shown(800.0, 600.0).unwrap();
+            let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
+            let t = view.doc.read_box(t).unwrap().0;
+            assert_eq!([t.x, t.y, t.width], expected, "{block}, {count}: {style}");
+        }
+    }
+
+    /// An anchored box in a grid area is moved back inside the whole padding box of its grid, not its area (Chromium 152,
+    /// measured: `position-area` and `anchor-center`, a child of the grid or below one).
+    #[test]
+    fn an_anchored_box_in_a_grid_area_stays_in_its_grid() {
+        // (The box's column and row, its style, its anchor's column and row, where it is from the grid's border box.)
+        let cases = [
+            ("1/2", "1/2", "position-area: right; width: 50px", "2/3", 221.0),
+            ("1/2", "1/2", "position-area: right; width: 250px", "2/3", 91.0),
+            ("1/2", "1/2", "position-area: right; width: 50px; justify-self: center", "2/3", 196.0),
+            ("2/3", "2/3", "position-area: left; width: 130px", "1/2", 1.0),
+            ("2/3", "2/3", "position-area: center; width: 130px", "1/2", 6.0),
+            ("1/2", "1/2", "justify-self: anchor-center; width: 130px", "1/2", 6.0),
+            ("1/2", "1/2", "justify-self: anchor-center; width: 260px", "3/4", 81.0),
+        ];
+        // (In a grid that scrolls, a box may go past its end.)
+        let scrolled = [("1/2", "1/2", "position-area: right; width: 250px; --scrolls: 1", "2/3", 221.0)];
+        let cases = cases.into_iter().chain(scrolled);
+        for (index, (column, row, style, anchor, x)) in cases.enumerate() {
+            let overflow = if style.contains("--scrolls") { "hidden" } else { "visible" };
+            for (open, close) in [("", ""), ("<div style='grid-area: 1/1/2/2'>", "</div>")] {
+                if !open.is_empty() && column != "1/2" {
+                    continue;
+                }
+                let page = format!(
+                    "<!doctype html><html><head><style>body {{ margin: 0 }} #g {{ display: grid; grid: 100px 100px 100px / 100px 100px 100px; width: 300px;\
+                     height: 300px; padding: 20px; border: 1px solid; position: relative; overflow: {overflow} }} #t {{ position: absolute; position-anchor: --f; height: 15px }}\
+                     </style></head><body><div id=g><div style='grid-column: {anchor}; grid-row: 2/3; anchor-name: --f'></div>{open}\
+                     <div id=t style='grid-column: {column}; grid-row: {row}; {style}'></div>{close}</div></body></html>"
+                );
+                let dir = std::env::temp_dir().join(format!("lf-grid-area-{}-{index}", std::process::id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("index.html"), page).unwrap();
+                let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
+                std::fs::remove_dir_all(&dir).ok();
+                view.lay_out_as_shown(800.0, 600.0).unwrap();
+                let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
+                assert_eq!(view.doc.read_box(t).unwrap().0.x, x, "{style}, {open:?}");
+            }
+        }
+    }
+
+    /// `position-visibility: no-overflow` with its anchor scrolled: whether the box shows, in pages shown then scrolled in
+    /// Chromium 152. The edges its insets set go with the anchor, those of its `auto` insets stay.
+    #[test]
+    fn a_box_that_overflows_is_hidden_as_its_anchor_scrolls() {
+        // (The box's insets; how far down its anchor is, how far #s is scrolled, whether the box shows.)
+        type Shown = (u32, u32, bool);
+        let cases: [(&str, &[Shown]); 9] = [
+            ("top:anchor(top)", &[(100, 0, true), (100, 60, true), (100, 130, true), (100, 160, true), (300, 0, false), (300, 150, true), (300, 180, true), (300, 290, true)]),
+            ("top:anchor(bottom)", &[(100, 0, true), (100, 60, true), (100, 130, true), (100, 160, true), (300, 0, false), (300, 150, false), (300, 180, false), (300, 290, true)]),
+            ("bottom:anchor(top)", &[(100, 0, true), (100, 60, false), (100, 130, false), (100, 160, false), (300, 0, true), (300, 150, true), (300, 180, true), (300, 290, false)]),
+            ("bottom:anchor(bottom)", &[(100, 0, true), (100, 60, true), (100, 130, false), (100, 160, false), (300, 0, true), (300, 150, true), (300, 180, true), (300, 290, true)]),
+            ("top:anchor(top);bottom:0;height:auto;min-height:50px", &[(100, 0, true), (100, 60, true), (100, 130, true), (100, 160, true), (300, 0, false), (300, 150, false), (300, 180, false), (300, 290, false)]),
+            ("position-area:bottom;left:auto", &[(100, 0, true), (100, 60, true), (100, 130, true), (100, 160, true), (300, 0, false), (300, 150, false), (300, 180, false), (300, 290, false)]),
+            ("position-area:top;left:auto", &[(100, 0, true), (100, 60, false), (100, 130, false), (100, 160, false), (300, 0, true), (300, 150, true), (300, 180, true), (300, 290, false)]),
+            ("top:0;bottom:anchor(top)", &[(100, 0, true), (100, 60, true), (300, 0, true)]),
+            ("top:20px;left:anchor(right)", &[(100, 0, true), (100, 60, true), (100, 130, true), (100, 160, true), (300, 0, true), (300, 150, true), (300, 180, true), (300, 290, true)]),
+        ];
+        for (index, (style, shown)) in cases.into_iter().enumerate() {
+            for &(down, scroll, shown) in shown {
+                let page = format!(
+                    "<!doctype html><html><head><style>body {{ margin: 0 }} .r {{ position: relative; width: 300px; height: 200px; margin-top: 100px }}\
+                     #s {{ overflow: hidden; width: 300px; height: 200px }} .a {{ anchor-name: --a; width: 50px; height: 40px }}\
+                     #t {{ position: absolute; position-anchor: --a; width: 60px; height: 50px; left: anchor(right) }}</style></head><body><div class=r>\
+                     <div id=s><div style='height: {down}px'></div><div class=a></div><div style='height: 900px'></div></div>\
+                     <div id=t style='{style}; position-visibility: no-overflow'></div></div></body></html>"
+                );
+                let dir = std::env::temp_dir().join(format!("lf-no-overflow-{}-{index}-{down}-{scroll}", std::process::id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("index.html"), page).unwrap();
+                let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
+                std::fs::remove_dir_all(&dir).ok();
+                view.lay_out_as_shown(800.0, 600.0).unwrap();
+                let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+                let (s, t) = (named(&view, "s"), named(&view, "t"));
+                view.doc.scroll(s, 0.0, scroll as f64).unwrap();
+                view.lay_out_as_shown(800.0, 600.0).unwrap();
+                view.doc.refresh_scene().unwrap();
+                let item = view.doc.scene.iter().find(|item| view.doc.node_of(item.id) == Some(t)).unwrap();
+                assert_eq!(item.flags, u32::from(!shown), "{style:?}, {down} down, scrolled by {scroll}");
+            }
+        }
+    }
+
+    /// `position-visibility`: whether the box `t` shows, in pages laid out and scrolled in Chromium 152 (its answers, by
+    /// `elementFromPoint`), and what it holds with it, though that is `visibility: visible`. It keeps its place.
+    #[test]
+    fn a_box_is_hidden_as_its_position_visibility_says() {
+        // (The box's style over the common one, the page, how far #s is scrolled, whether it shows.)
+        let cases = [
+            ("", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, false),
+            ("position-visibility: always", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 19.0, true),
+            ("", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 20.0, false),
+            ("left: 80px; top: 120px", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("left: 80px; top: 120px; width: anchor-size(width)", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("left: 0; right: 0; top: 120px; justify-self: anchor-center", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, false),
+            ("position-anchor: auto; left: anchor(--a right); top: 120px", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("left: anchor(--a right); top: 120px", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, false),
+            ("left: auto; top: auto; position-area: right", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, false),
+            ("position: fixed", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, false),
+            ("position-visibility: no-overflow", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("", "<div class=r><div class=s id=s><div class=a style='visibility: hidden'></div><div class=d></div></div>{t}</div>", 0.0, false),
+            ("", "<div class=r><div class=s id=s><div class=a style='opacity: 0'></div><div class=d></div></div>{t}</div>", 0.0, true),
+            ("", "<div class=r><div class=s id=s style='overflow: clip'><div class=a style='margin-top: 120px'></div><div class=d></div></div>{t}</div>", 0.0, true),
+            ("", "<div class=r><div class=s id=s style='overflow: hidden'><div class=a style='margin-top: 120px'></div><div class=d></div></div>{t}</div>", 0.0, false),
+            ("", "<div class=r><div class=s id=s><div class=a style='height: 0; margin-top: 100px'></div><div class=d></div></div>{t}</div>", 0.0, true),
+            ("", "<div class=r><div class=s id=s><div class=a style='margin-top: 100px'></div><div class=d></div></div>{t}</div>", 0.0, false),
+            ("", "<div class=r><div class=s id=s><div class=a style='transform: translateY(60px)'></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("", "<div class='r s' id=s style='height: 180px'><div class=a></div><div class=d></div>{t}</div>", 60.0, true),
+            ("left: calc(anchor(right) + 100px)", "<div class=r><div class=s id=s><div class=a style='anchor-name: --z'></div><div class=d></div></div><div class=t style='position-anchor: --z'><div class=a></div></div>{t}</div>", 60.0, false),
+            ("position-visibility: no-overflow; width: 280px", "<div class=r><div class=a></div>{t}</div>", 0.0, false),
+            ("position-visibility: no-overflow; width: 250px", "<div class=r><div class=a></div>{t}</div>", 0.0, true),
+            ("width: 280px", "<div class=r><div class=a></div>{t}</div>", 0.0, true),
+            ("position-visibility: no-overflow; position-anchor: auto; left: 250px; top: 0", "<div class=r>{t}</div>", 0.0, false),
+            ("position-visibility: no-overflow; margin-right: 250px", "<div class=r><div class=a></div>{t}</div>", 0.0, false),
+            ("position-visibility: no-overflow; top: calc(anchor(top) + 40px)", "<div class=r><div class=s id=s><div class=a></div><div class=d></div></div>{t}</div>", 60.0, true),
+            ("position-anchor: --none; left: anchor(left, 5px)", "<div class=r>{t}</div>", 0.0, true),
+        ];
+        for (index, (style, body, scroll, shown)) in cases.into_iter().enumerate() {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0; padding-top: 200px }}\
+                 .r {{ position: relative; width: 300px; height: 200px }} .s {{ overflow: hidden; width: 200px; height: 100px }}\
+                 .d {{ height: 400px }} .a {{ anchor-name: --a; width: 50px; height: 20px }}\
+                 .t {{ position: absolute; position-anchor: --a; width: 60px; height: 30px; left: anchor(right); top: calc(anchor(top) + 100px) }}\
+                 #k {{ visibility: visible; height: 30px; background: lime }}</style></head><body>{}</body></html>",
+                body.replace("{t}", &format!("<div id=t class=t style='{style}'><div id=k></div></div>"))
+            );
+            let dir = std::env::temp_dir().join(format!("lf-position-visibility-{}-{index}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 1000.0, 800.0, None).unwrap().view;
+            std::fs::remove_dir_all(&dir).ok();
+            view.lay_out_as_shown(1000.0, 800.0).unwrap();
+            let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id));
+            if let Some(s) = named(&view, "s").filter(|_| scroll != 0.0) {
+                view.doc.scroll(s, 0.0, scroll).unwrap();
+                view.lay_out_as_shown(1000.0, 800.0).unwrap();
+            }
+            view.doc.refresh_scene().unwrap();
+            let k = named(&view, "k").unwrap();
+            let item = view.doc.scene.iter().find(|item| view.doc.node_of(item.id) == Some(k)).copied().unwrap();
+            let case = format!("{style:?} in {body}, scrolled by {scroll}");
+            assert!(item.width > 0.0 && item.height == 30.0, "{case}");
+            assert_eq!(item.flags, u32::from(!shown), "{case}");
+        }
+    }
+
+    /// A fixed box centered on its anchor (`anchor-center`, rule properties 6 and 7) is placed as Chromium 152
     /// places it (probed, wptfix/tw/acf.html: an anchor 100 × 30 at 200, 0; boxes 40 × 60 at 230, then 0 `safe`, -15
     /// `unsafe`, 0 by default, moved back inside the viewport; one with `left: 240px; top: 100px` at 240, 100, kept
     /// inside its inset-modified containing block), and placed once: the insets it was given stay its own.
     #[test]
-    fn the_view_centers_a_fixed_box_on_its_anchor() {
+    fn a_fixed_box_is_centered_on_its_anchor() {
         let page = "<!doctype html><html><head><style>body { margin: 0 }\
             #a { position: fixed; left: 200px; top: 0; width: 100px; height: 30px; anchor-name: --a }\
             .f { position: fixed; position-anchor: --a; width: 40px; height: 60px; justify-self: anchor-center }\
@@ -8950,13 +9460,12 @@ mod anchor_tests {
         assert_eq!(placed(view), [(230.0, 0.0), (230.0, -15.0), (230.0, 0.0), (240.0, 100.0)]);
     }
 
-    /// Boxes centered on their anchors (`justify-self: anchor-center`) in right-to-left containing blocks are the view's
-    /// (a pass with writing modes leaves anchors to the host: `Document::frames_sent`), placed as Chromium 152 places
+    /// Boxes centered on their anchors (`justify-self: anchor-center`) in right-to-left containing blocks are placed as Chromium 152 places
     /// them (probed: wptfix/probe/ac1.html and ac3.html): in relative blocks 100 square, an anchor 50 square at `left:
     /// 40px; top: 40px` (90 to 140), a box below it with content 180 wide: `max-width: 60px` at 40, 80 wide at 20, 140
     /// wide at -40, 50 wide between insets 10 and 60 at 50, 30 wide with a left margin of 10 at 70.
     #[test]
-    fn the_view_centers_boxes_in_a_right_to_left_block_on_their_anchors() {
+    fn boxes_in_a_right_to_left_block_are_centered_on_their_anchors() {
         let boxes = ["max-width: 60px", "width: 80px", "width: 140px", "left: 10px; right: 60px; width: 50px", "width: 30px; margin-left: 10px"];
         let mut page = "<!doctype html><html><head><style>body { margin: 0 }\
             .c { position: relative; width: 100px; height: 100px; margin-bottom: 10px; direction: rtl }\
@@ -8993,16 +9502,14 @@ mod anchor_tests {
         assert_eq!(placed, expected);
     }
 
-    /// A box the view placed by its anchors, taken over by the core (here its anchor's scroll container no longer
-    /// scrolls), gets back the lengths it was given: the insets the view wrote are not its own (`restore_declared`).
+    /// A box the view placed by its anchors, taken over by the core, gets back the lengths it was given: the insets the view wrote are not its own (`restore_declared`).
     #[test]
     fn a_box_the_core_takes_over_gets_its_own_insets_back() {
         let page = "<!doctype html><html><head><style>body { margin: 0 }\
             #cb { position: relative; width: 300px; height: 300px }\
-            #sc { overflow: auto; width: 200px; height: 100px }\
             #a { anchor-name: --x; width: 50px; height: 20px; margin: 60px 0 0 30px }\
             #p { position: absolute; position-anchor: --x; top: anchor(bottom); left: anchor(left); width: 10px; height: 10px }\
-            </style></head><body><div id=cb><div id=sc><div id=a></div></div><div id=p></div></div></body></html>";
+            </style></head><body><div id=cb><div style=\"display: flow-root\"><div id=a></div></div><div id=p></div></div></body></html>";
         let dir = std::env::temp_dir().join(format!("lf-anchor-back-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("index.html"), page).unwrap();
@@ -9010,20 +9517,19 @@ mod anchor_tests {
         std::fs::remove_dir_all(&dir).ok();
         let view = &mut opened.view;
         let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
-        let (sc, p) = (named(view, "sc"), named(view, "p"));
+        let p = named(view, "p");
         let given = super::anchor_lengths(&view.page.nodes[p].style);
+        view.core_anchors = false;
         view.lay_out_as_shown(400.0, 300.0).unwrap();
-        assert!(view.view_anchored.contains(&p));
         assert_ne!(super::anchor_lengths(&view.page.nodes[p].style), given, "the view wrote its insets");
         let at = |view: &mut super::View| {
             let (laid, _) = view.doc.read_box(p).unwrap();
             (laid.x, laid.y)
         };
         assert_eq!(at(view), (30.0, 80.0));
-        // Its anchor's block no longer scrolls: the core places it, in the lengths it was given.
-        let overflow = view.page.nodes[sc].style.u32_at(32) & !0xfff;
-        view.page.nodes[sc].style.set_u32(32, overflow | crate::style::OVERFLOW_VISIBLE);
-        view.doc.restyle(&view.page, sc, crate::style::field::OVERFLOW, 0);
+        // The core places it now, in the lengths it was given.
+        view.core_anchors = true;
+        view.view_anchored = vec![p];
         view.subtrees_version += 1;
         view.lay_out_as_shown(400.0, 300.0).unwrap();
         assert!(!view.view_anchored.contains(&p));
@@ -9031,10 +9537,10 @@ mod anchor_tests {
         assert_eq!(at(view), (30.0, 80.0));
     }
 
-    /// An anchor in a scroll container that its anchored box's containing block is not in: the view places that box
-    /// (`core_places`: the core's boxes are not scrolled), and it follows the scroll, as Chromium 152 (probed: a box at
+    /// An anchor in a scroll container that its anchored box's containing block is not in: the box follows the scroll,
+    /// as Chromium 152 (probed: a box at
     /// `anchor(bottom)` of an anchor scrolled up by 40 in an `overflow: auto` block is 40 higher); one whose anchor is
-    /// outside the scroll container is the core's, and stays.
+    /// outside the scroll container stays. The core places both.
     #[test]
     fn a_box_anchored_in_a_scroll_container_follows_its_scroll() {
         let page = "<!doctype html><html><head><style>body { margin: 0 }\
@@ -9056,7 +9562,7 @@ mod anchor_tests {
         let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
         let (sc, p1, p2) = (named(view, "sc"), named(view, "p1"), named(view, "p2"));
         let names = super::anchor_names(&view.page, &view.anchor_nodes);
-        assert!(!super::core_places(&view.page, p1, &names));
+        assert!(super::core_places(&view.page, p1, &names));
         assert!(super::core_places(&view.page, p2, &names));
         let at = |view: &mut super::View, n: usize| {
             let (laid, _) = view.doc.read_box(n).unwrap();
@@ -9068,14 +9574,40 @@ mod anchor_tests {
         assert_eq!((at(view, p1), at(view, p2)), ((30.0, 40.0), (250.0, 120.0)));
     }
 
+    /// A fixed box follows its anchor as the window scrolls, but one that is fixed too (Chromium 152, probed).
+    #[test]
+    fn a_fixed_box_follows_its_anchor_as_the_window_scrolls() {
+        let page = "<!doctype html><html><head><style>body { margin: 0; height: 3000px }\
+            #a { position: absolute; left: 100px; top: 200px; width: 50px; height: 20px; anchor-name: --a }\
+            #f { position: fixed; left: 200px; top: 40px; width: 50px; height: 20px; anchor-name: --f }\
+            .t { position: fixed; width: 10px; height: 10px; left: anchor(right); top: anchor(bottom) }\
+            #t1 { position-anchor: --a } #t2 { position-anchor: --f }\
+            </style></head><body><div id=a></div><div id=f></div><div id=t1 class=t></div><div id=t2 class=t></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-anchor-fixed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        // (A fixed box is laid out from the window's corner.)
+        let places = |view: &super::View| ["t1", "t2"].map(|id| view.doc.read_box(named(view, id)).map(|(b, _)| (b.x, b.y)).unwrap());
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert!(view.view_anchored.is_empty(), "the core's");
+        assert_eq!(places(view), [(150.0, 220.0), (250.0, 60.0)]);
+        view.scroll_y = 120.0;
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!(places(view), [(150.0, 100.0), (250.0, 60.0)]);
+    }
+
     /// Boxes each anchored to the one before it, all following one that a scroll moved: in place after one layout; two that
     /// follow each other end.
     #[test]
     fn a_chain_of_anchored_boxes_is_in_place_after_one_layout() {
         let page = "<!doctype html><html><head><style>body { margin: 0 } #sc { overflow: auto; width: 200px; height: 100px }\
             #a { anchor-name: --a; width: 50px; height: 20px; margin-top: 60px } .p { position: fixed; width: 10px; height: 10px }\
-            #b1 { anchor-name: --b1; top: anchor(--a bottom) } #b2 { anchor-name: --b2; top: anchor(--b1 bottom) }\
-            #b3 { top: anchor(--b2 bottom) } #x { anchor-name: --x; top: calc(anchor(--y bottom) + 1px) }\
+            #b1 { anchor-name: --b1; position-anchor: --a; top: anchor(bottom) } #b2 { anchor-name: --b2; position-anchor: --b1; top: anchor(bottom) }\
+            #b3 { position-anchor: --b2; top: anchor(bottom) } #x { anchor-name: --x; top: calc(anchor(--y bottom) + 1px) }\
             #y { anchor-name: --y; top: calc(anchor(--x bottom) + 1px) }\
             </style></head><body><div id=sc><div id=a></div><div style='height: 500px'></div></div>\
             <div id=b1 class=p></div><div id=b2 class=p></div><div id=b3 class=p></div><div id=x class=p></div><div id=y class=p></div></body></html>";

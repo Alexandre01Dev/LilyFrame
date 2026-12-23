@@ -40,7 +40,7 @@ public sealed class RustUiDocumentTests
         Assert.Equal(28, (int)Marshal.OffsetOf<UiMulticol>(nameof(UiMulticol.RuleStyle)));
         Assert.Equal(64, Unsafe.SizeOf<UiMath>());
         Assert.Equal(24, Unsafe.SizeOf<UiCursorHit>());
-        Assert.Equal(48, Unsafe.SizeOf<UiScroll>());
+        Assert.Equal(64, Unsafe.SizeOf<UiScroll>());
         Assert.Equal(16, Unsafe.SizeOf<UiGridLine>());
         AssertOffsets<UiGridLine>(("Kind", 0), ("Integer", 4), ("NameOffset", 8), ("NameLength", 12));
         Assert.Equal(16, Unsafe.SizeOf<UiMeasureAxis>());

@@ -2143,7 +2143,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// Lay a run out in `width` from `(left, top)` in its container's box: fill `results` for its inline-level
     /// children and return its lines. `own_height` is the container's content height when it is its own, which a
-    /// relatively positioned inline box's `top` and `bottom` are of (the painter goes by `BoxRecord::definite`).
+    /// relatively positioned inline box's `top` and `bottom` are of (the painter goes by `super::DEFINITE`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn lay_out_run(
         &mut self,
@@ -2636,7 +2636,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 collapse: NONE,
                 flags: super::PENDING | place.flags(),
                 columns: 0,
-                definite: false,
+                marks: 0,
             });
         };
         let frame = super::StaticFrame {
@@ -2698,6 +2698,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // (Its anchors are the host's to resolve, as for the inline box's own children: `absolute_in_inline_box`.)
             scope: (NONE, 0, 0),
             child: 0,
+            padding: Edges::default(),
+            size: (0.0, 0.0),
         };
         self.resolve_below(record, depth, cb, rect.x, rect.y, None, None)
     }
@@ -2933,12 +2935,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             collapse: NONE,
                             flags: 0,
                             columns: 0,
-                            definite: false,
+                            marks: 0,
                         },
                         base,
                         count,
                     )?;
                     self.ws.results.truncate(base);
+                    self.note_inline_block(index, record, (left, top), (inner_width, baselines))?;
                     record
                 }
                 InlineKind::Text => {
@@ -2962,7 +2965,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         collapse: NONE,
                         flags: 0,
                         columns: 0,
-                        definite: false,
+                        marks: 0,
                     })?
                 }
             };
@@ -3205,5 +3208,44 @@ impl Rect4 {
             },
             placed: true,
         }
+    }
+}
+
+/// The containing block an inline box is for the absolute boxes in it (`Workspace::inline_block`): its record's children
+/// and their count (its layout identity), and that block, physical, from its border box's corner.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InlineBlock {
+    pub children: u32,
+    pub child_count: u32,
+    pub rect: [f64; 4],
+}
+
+impl<S: LayoutSource> Pass<'_, '_, '_, S> {
+    /// Keeps the containing block the inline box at entry `index` (its `record` just made, in the run laid out from
+    /// `(left, top)`) is for the absolute boxes in it, for a host that reads it; none when no such box is in it.
+    fn note_inline_block(
+        &mut self,
+        index: usize,
+        record: u32,
+        (left, top): (f64, f64),
+        (inner_width, baselines): (Option<f64>, &[f64]),
+    ) -> Result<(), PassError> {
+        let BoxRecord { node, children, child_count, width, height, .. } = self.ws.records[record as usize];
+        let style = self.own_style(node);
+        let holds = style.contain & crate::flex::contain::HOLDS_ABSOLUTES != 0 || style.position != crate::flex::Position::Static;
+        // (Whether a fixed box is below is not known: a box that would hold one is kept.)
+        let any = style.contain & crate::flex::contain::HOLDS_FIXED != 0 || self.source.may_hold_absolutes(self.ws.source_of(node));
+        if child_count == 0 || !holds || !any {
+            return Ok(());
+        }
+        let Some((start, end)) = self.inline_box_bounds(index, top, inner_width, baselines) else {
+            return Ok(());
+        };
+        let rect = self.ws.inline_rects[index];
+        // (One that ends before it starts, on a later line, has no width: Chromium 152, probed.)
+        let block = (left + start.0 - rect.x, top + start.1 - rect.y, (end.0 - start.0).max(0.0), (end.1 - start.1).max(0.0));
+        let size = if self.frame.is_vertical() { (height, width) } else { (width, height) };
+        let rect = super::frame::physical_rect(block, self.frame, size).into();
+        push(&mut self.ws.inline_blocks, InlineBlock { children, child_count, rect })
     }
 }

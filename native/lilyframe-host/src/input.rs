@@ -768,7 +768,7 @@ impl View {
                 continue;
             }
             let Some(state) = self.doc.scroll_state(n) else { continue };
-            if state.max_x <= 0.0 && state.max_y <= 0.0 {
+            if !state.moves(true) && !state.moves(false) {
                 continue;
             }
             let port = self.scrollports.get(&n).map_or(self.bounds, |p| p.0);
@@ -779,9 +779,9 @@ impl View {
                 self.options.behavior.wheel_delta(amount, if across { port.w } else { port.h } as f64) / self.pinch.scale() as f64
             };
             let (x, y) = if across {
-                ((state.x + delta).clamp(0.0, state.max_x), state.y)
+                ((state.x + delta).clamp(state.min_x, state.max_x), state.y)
             } else {
-                (state.x, (state.y + delta).clamp(0.0, state.max_y))
+                (state.x, (state.y + delta).clamp(state.min_y, state.max_y))
             };
             if x == state.x && y == state.y {
                 continue;
@@ -811,7 +811,7 @@ impl View {
             if !self.user_scrolls(n) {
                 continue;
             }
-            let Some(state) = self.doc.scroll_state(n).filter(|s| s.max_y > 0.0) else { continue };
+            let Some(state) = self.doc.scroll_state(n).filter(|s| s.moves(false)) else { continue };
             let b = &self.options.behavior;
             let page = self.scrollports.get(&n).map_or(self.bounds.h, |p| p.0.h) as f64 * b.page_fraction;
             let y = match key {
@@ -819,10 +819,10 @@ impl View {
                 UP => state.y - b.arrow_step,
                 PAGE_DOWN => state.y + page,
                 PAGE_UP => state.y - page,
-                HOME => 0.0,
+                HOME => state.min_y,
                 _ => state.max_y,
             }
-            .clamp(0.0, state.max_y);
+            .clamp(state.min_y, state.max_y);
             if y == state.y {
                 continue;
             }
@@ -851,7 +851,8 @@ impl View {
                 if let (Some((_, upright, sideways, _)), Some(now)) = (at, self.doc.scroll_state(n)) {
                     let g = if across { sideways } else { upright };
                     let room = if across { g.bar.w - g.up.w - g.down.w - g.thumb.w } else { g.bar.h - g.up.h - g.down.h - g.thumb.h };
-                    let max = if across { now.max_x } else { now.max_y };
+                    let (least, most) = now.range(across);
+                    let max = most - least;
                     let to = scroll + ((if across { p.0 } else { p.1 }) - from) as f64 * if room > 0.0 { max / room as f64 } else { 0.0 };
                     self.doc.scroll(n, if across { to } else { now.x }, if across { now.y } else { to });
                     if let Some(bars) = self.box_bars.get_mut(&n) {

@@ -989,7 +989,7 @@ impl UiDocument {
         let entry: &Slot = &self.slots[slot as usize];
         let style: &Style = &self.styles[slot as usize];
         let rect = entry.node.and_then(|node| node.rect)?;
-        if style.layout.display == Display::None {
+        if style.layout.display == Display::None || self.unseen(slot) {
             return None;
         }
         // A table's captions are outside its border: its background, border and clip go around its grid.

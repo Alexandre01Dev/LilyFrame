@@ -418,6 +418,14 @@ impl Compilation {
         } else {
             self.finish(&mut c, parent, is_root, &tag, &mut own, best_effort)
         };
+        match super::finish::holds(&c, Some(element) == self.root_element) {
+            (true, fixed) => {
+                self.holders.insert(element, fixed);
+            }
+            _ => {
+                self.holders.remove(&element);
+            }
+        }
         if c.ruby != 0 && style.display == UiDisplay::Inline {
             self.annotation_line(&mut c);
         }
@@ -592,9 +600,18 @@ impl Compilation {
             style.baseline_flags.0 ^= UiBaselineFlags::SourceLast.0 | UiBaselineFlags::SourceFirst.0;
         }
         // `position-area`: its insets and self-alignment in the area of its containing block its anchor cuts out.
-        let anchor = super::finish::position_area(&c, &mut style);
+        let tried = self.position_tries(element, &c, parent, &style);
+        let around = if c.anchor.is_some() { self.flow_around(element, c.is_fixed) } else { Default::default() };
+        let mut anchor = super::finish::position_area(&c, around, &mut style);
+        if let Some(anchor) = &mut anchor {
+            super::finish::position_fallbacks(std::rc::Rc::make_mut(anchor), around, &style, tried);
+        }
         if top_layer != 0 {
             super::finish::layered_insets(&mut style, anchor.as_deref());
+        }
+        // (An anchor out of sight hides the boxes anchored to it.)
+        if let Some(anchor) = anchor.as_mut().filter(|anchor| !anchor.names.is_empty() && !c.visible) {
+            std::rc::Rc::make_mut(anchor).visibility |= 4;
         }
         let mut node = Node::new(style);
         node.top_layer = top_layer;
