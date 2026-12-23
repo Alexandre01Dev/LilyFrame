@@ -1,7 +1,7 @@
 //! What an item's edges give its tracks, and where a grid without a baseline has one, against Chromium 152 (WPT css-grid).
 
 use super::*;
-use crate::flex::{GridLine, Overflow, Position, WritingMode};
+use crate::flex::{AlignContent, GridLine, Overflow, Position, WritingMode};
 use crate::retained::{Strut, grid_part};
 
 const AUTO: (GridLine, GridLine) = (GridLine::Auto, GridLine::Auto);
@@ -62,4 +62,60 @@ fn a_vertical_grid_s_baseline_is_its_item_s_middle() {
     );
     let rects = rects_of(&document, &ids);
     assert_eq!((rects[1], rects[2], rects[3]), ((0.0, 0.0, 50.0, 10.0), (20.0, 10.0, 40.0, 30.0), (20.0, 10.0, 10.0, 10.0)));
+}
+
+/// A subgrid in one axis alone whose writing mode is across its parent's: its rows are its parent's columns, its columns
+/// its own (CSS Grid 2 §9; WPT css-grid `subgrid/orthogonal-writing-mode-005`).
+#[test]
+fn a_vertical_subgrid_in_its_rows_alone_takes_its_parent_s_columns() {
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let grid = grid_container(&mut text, 100.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "40px 60px")]);
+    let mut subgrid = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_ROWS, "subgrid")]);
+    subgrid.layout.width = Length::Auto;
+    subgrid.layout.align_self = Align::Auto;
+    subgrid.layout.writing_mode = WritingMode::VerticalLr;
+    subgrid.layout.grid.column_end = GridLine::Span { count: 2, named: false };
+    let mut item = grid_item(10.0, AUTO, AUTO);
+    item.layout.writing_mode = WritingMode::VerticalLr;
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), subgrid), insert(Some(1), item), insert(Some(1), item)],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2], rects[3]), ((0.0, 0.0, 40.0, 10.0), (40.0, 0.0, 60.0, 10.0)));
+}
+
+/// An upright item's lines are as long as its rows are with the space `align-content` puts between them: five words 40
+/// long make one line 10 wide down two 50 px rows spread over 200, in a grid of a given width and in one that fits its
+/// content (WPT css-grid `layout-algorithm/grid-content-distribution-must-account-for-track-sizing-002`).
+#[test]
+fn rows_spread_apart_give_an_upright_item_longer_lines() {
+    for (align, width) in [(AlignContent::SpaceBetween, 10.0), (AlignContent::FlexStart, 30.0)] {
+        for own in [Length::Points(300.0), Length::MaxContent] {
+            let (mut document, _) = document();
+            let mut text = String::new();
+            let mut root = sized(1000.0, 600.0);
+            root.layout.display = Display::Block;
+            let mut grid = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_ROWS, "50px 50px")]);
+            grid.layout.position = Position::Static;
+            (grid.layout.width, grid.layout.height) = (own, Length::Points(200.0));
+            grid.layout.justify_content = flex::JustifyContent::FlexStart;
+            grid.layout.align_content = align;
+            let across = (GridLine::Auto, GridLine::Span { count: 2, named: false });
+            let mut item = grid_item(0.0, AUTO, across);
+            item.layout.display = Display::Block;
+            item.layout.position = Position::Static;
+            item.layout.height = Length::Auto;
+            item.layout.writing_mode = WritingMode::VerticalLr;
+            let mut word = sized(10.0, 40.0);
+            word.layout.display = Display::FlowRoot;
+            word.layout.position = Position::Static;
+            let mut operations = vec![insert(None, root), insert(Some(0), grid), insert(Some(1), item)];
+            operations.extend((0..5).map(|_| insert(Some(2), inline_level(word))));
+            let ids = apply(&mut document, &operations, &text);
+            assert_eq!(rects_of(&document, &ids)[2].2, width, "{align:?} {own:?}");
+        }
+    }
 }

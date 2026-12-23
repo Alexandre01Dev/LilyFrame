@@ -2624,12 +2624,16 @@ pub(super) fn background_clip_of(c: &Computed) -> u8 {
     }
 }
 
-/// A grid container's tracks and areas.
+/// A grid container's tracks and areas. One that is a formatting context of its own whatever its parent (layout or paint
+/// containment, content-visibility, a query container) is no subgrid: `subgrid` is `none` there (CSS Grid 2 §9).
 fn grid_of(c: &Computed, style: &UiStyle) -> Option<Box<Grid>> {
+    use crate::computed::context::{CONTAIN_LAYOUT, CONTENT_VISIBILITY};
+    let apart = c.context_reasons & (CONTAIN_LAYOUT | CONTENT_VISIBILITY) != 0 || c.container_type != 0;
+    let tracks = |list: &Option<String>| list.clone().filter(|list| !apart || !list.starts_with("subgrid"));
     (style.display == UiDisplay::Grid || style.display == UiDisplay::InlineGrid).then(|| {
         Box::new(Grid {
-            columns: c.grid_columns.clone(),
-            rows: c.grid_rows.clone(),
+            columns: tracks(&c.grid_columns),
+            rows: tracks(&c.grid_rows),
             areas: c.grid_areas.clone(),
             auto_columns: c.grid_auto_columns.clone(),
             auto_rows: c.grid_auto_rows.clone(),

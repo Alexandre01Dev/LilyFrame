@@ -759,7 +759,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let row_space = inner_height.map_or(Space::MaxContent, Space::Definite);
         self.size_axis(&frame, 1, row_space, row_gaps, percent_height, depth)?;
         // Items whose widths follow their rows' height: the columns again, then the rows (CSS Grid 2 §12.1).
-        if self.rows_known(&frame, gaps, depth)? {
+        if self.rows_known(&frame, gaps, inner_height, depth)? {
             let space = Space::Definite(inner_width);
             self.size_axis(&frame, 0, space, gaps, Some(inner_width), depth)?;
             self.forget_rows(&frame);
@@ -1079,7 +1079,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             });
             let rows = own.map_or(Space::MaxContent, Space::Definite);
             self.size_axis(&frame, 1, rows, gaps, own, depth)?;
-            if self.rows_known(&frame, gaps, depth)? {
+            if self.rows_known(&frame, gaps, own, depth)? {
                 self.size_axis(&frame, 0, space, gaps, None, depth)?;
             }
         }
@@ -1693,7 +1693,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// The axes a grid item is a subgrid in (bit 0 columns, bit 1 rows; CSS Grid 2 §9.1): a grid container whose
-    /// track list there is `subgrid`, in this grid's writing mode and direction.
+    /// track list there is `subgrid`; this grid's axes, one across its writing mode in the other one.
     fn subgrid_axes(&self, child: u32) -> u8 {
         let style = self.style(child);
         if style.display != Display::Grid {
@@ -1702,11 +1702,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let own = parts(self.grid_text(child));
         let bits = u8::from(strings::is_subgrid(own[0])) | (u8::from(strings::is_subgrid(own[1])) << 1);
         let turn = self.subgrid_turn(child);
-        // Orthogonal, only in both axes for now: its items are then sized in this grid's tracks alone, never in
-        // tracks of its own.
-        if turn.swap && bits != 3 {
-            return 0;
-        }
         turn.bits(bits)
     }
 
@@ -4187,7 +4182,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// Give the items whose widths follow their rows' height that height, forgetting their column contributions;
     /// whether there is any.
-    fn rows_known(&mut self, frame: &GridFrame<'s>, gaps: [f64; 2], depth: usize) -> Result<bool, PassError> {
+    fn rows_known(
+        &mut self,
+        frame: &GridFrame<'s>,
+        mut gaps: [f64; 2],
+        height: Option<f64>,
+        depth: usize,
+    ) -> Result<bool, PassError> {
+        if let Some(height) = height {
+            let align = Distribute::from_content(self.style(frame.node).align_content);
+            gaps[1] = self.distributed_gap(frame, 1, height, gaps[1], align);
+        }
         let (items, count) = frame.items;
         let mut any = false;
         for item in items..items + count {
