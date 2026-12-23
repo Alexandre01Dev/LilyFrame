@@ -48,6 +48,35 @@ fn a_float_of_no_width_takes_no_room() {
     );
 }
 
+/// An inline box goes from where its line is at its start edge to where it is at its end edge: what a negative margin takes out
+/// of there is out of it.
+#[test]
+fn an_inline_box_is_between_its_edges_on_the_line() {
+    check(
+        "sides",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:400px;margin-left:100px;border-top:1px solid}i{display:inline-block;width:40px;height:10px}span{background:#ccc}",
+        &[
+            ("<section><span id=a><i id=b style=margin-left:-30px></i>abc</span></section>", &[[100.0, 2.0, 35.797, 17.0], [70.0, 6.0, 40.0, 10.0]]),
+            ("<section><span id=a><b id=b style=margin-left:-30px>x</b>abc</span></section>", &[[100.0, 2.0, 4.703, 17.0], [70.0, 2.0, 8.906, 17.0]]),
+            ("<section><span id=a>abc<i id=b style=margin-right:-30px></i></span></section>", &[[100.0, 2.0, 35.797, 17.0], [125.797, 6.0, 40.0, 10.0]]),
+            ("<section><span id=a>abc<b id=b style=margin-right:-30px>xyzxyz</b></span></section>", &[[100.0, 2.0, 47.391, 17.0], [125.797, 2.0, 51.594, 17.0]]),
+            ("<section><span id=a>abc<b id=b style=margin-right:-90px>xyz</b></span>def</section>", &[[100.0, 2.0, 0.0, 17.0], [125.797, 2.0, 25.797, 17.0]]),
+            ("<section><span id=a>abc<b id=b style=margin-right:-10px>xyz</b>def</span></section>", &[[100.0, 2.0, 63.844, 17.0], [125.797, 2.0, 25.797, 17.0]]),
+            ("<section><span id=a>abc<b id=b style=margin:-10px>xyz</b>def<br>def<b id=c style=margin:-10px>xyz</b></span></section>", &[[100.0, 2.0, 53.844, 37.0], [115.797, 2.0, 25.797, 17.0], [112.25, 22.0, 25.797, 17.0]]),
+            ("<section><span id=a><i id=b style=margin-left:-30px></i><br>abc</span></section>", &[[100.0, 2.0, 25.797, 37.0], [70.0, 6.0, 40.0, 10.0]]),
+            ("<section><span id=a><i id=b style=margin-left:-30px></i></span></section>", &[[100.0, 2.0, 10.0, 17.0], [70.0, 6.0, 40.0, 10.0]]),
+            ("<section><span id=a style=padding:3px><i id=b style=margin-left:-30px></i></span></section>", &[[100.0, -1.0, 16.0, 23.0], [73.0, 6.0, 40.0, 10.0]]),
+            ("<section><span id=a style=padding:3px>a<i id=b style=margin-right:-60px></i></span></section>", &[[100.0, -1.0, 0.0, 23.0], [111.906, 6.0, 40.0, 10.0]]),
+            ("<section dir=rtl><span id=a>abc<b id=b style=margin-right:-30px>xyzxyz</b></span></section>", &[[452.609, 2.0, 47.391, 17.0], [478.406, 2.0, 51.594, 17.0]]),
+            ("<section dir=rtl><span id=a>abc<b id=b style=margin-left:-30px>xyzxyz</b></span></section>", &[[452.609, 2.0, 47.391, 17.0], [448.406, 2.0, 51.594, 17.0]]),
+            ("<section dir=rtl><span id=a><i id=b style=margin-left:-30px></i>abc</span></section>", &[[464.203, 2.0, 35.797, 17.0], [460.0, 6.0, 40.0, 10.0]]),
+            ("<section><span id=a style=letter-spacing:-5px>abcdef</span></section>", &[[100.0, 2.0, 18.047, 17.0]]),
+            ("<section><span id=a><b id=b><i id=c style=margin-left:-30px></i>abc</b></span></section>", &[[100.0, 2.0, 37.578, 17.0], [100.0, 2.0, 37.578, 17.0], [70.0, 6.0, 40.0, 10.0]]),
+            ("<section><span id=a style=margin-left:-10px><b id=b><i id=c style=margin-left:-30px></i>abc</b></span></section>", &[[90.0, 2.0, 37.578, 17.0], [90.0, 2.0, 37.578, 17.0], [60.0, 6.0, 40.0, 10.0]]),
+        ],
+    );
+}
+
 /// A relative size of an absolute one is absolute: `monospace` alone does not make it smaller.
 #[test]
 fn a_relative_size_of_a_told_one_is_told() {

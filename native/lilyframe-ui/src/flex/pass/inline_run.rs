@@ -2302,6 +2302,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // bidi algorithm may have it at the other end of its line, a piece of the box of its own there that
                     // is empty (Chromium 152: `XXX<span>XX<br>XXXX</span>` right to left).
                     let mut narrow: Option<Rect4> = None;
+                    // What it holds goes back on the line, by a negative margin: a piece of the box is from where the line is at
+                    // its start to where it is at its end, whatever reaches out of them (Blink's `InlineLayoutStateStack::
+                    // ComputeInlinePositions`; Chromium 152, WPT CSS2 `containing-block-017`, `negative-margin-inline-005`).
+                    let mut back = false;
                     let mut child = index + 1;
                     while child < entry.end as usize {
                         let mut inner = self.ws.inline_rects[child];
@@ -2309,8 +2313,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             narrow = Some(narrow.map_or(inner, |outer| outer.union(inner)));
                         } else if inner.placed {
                             // (Of a ruby column, the room it takes: its annotation may reach over what is beside the ruby.)
-                            if !self.ws.inline_extents[child].annotation.is_nan() {
-                                let margins = self.ws.inline_entries[child].margins;
+                            let (within, margins) = (self.ws.inline_extents[child], self.ws.inline_entries[child].margins);
+                            let returns = (margins.left < 0.0 || margins.right < 0.0)
+                                && match self.ws.inline_entries[child].kind {
+                                    InlineKind::Atomic => true,
+                                    InlineKind::Box => within.first_line == within.line,
+                                    _ => false,
+                                };
+                            back |= returns;
+                            if returns || !within.annotation.is_nan() {
                                 inner.x -= margins.left;
                                 inner.width += margins.left + margins.right;
                             }
@@ -2329,6 +2340,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         None => Rect4 { x: left + empty_line, width: 0.0, ..own },
                     });
                     match (own, content) {
+                        // (Both its edges on one line.)
+                        (Some(own), Some(_)) if back && extent.first_line == extent.line && !extent.open.is_nan() && !extent.close.is_nan() && entry.strut.is_some() => {
+                            let turned = entry.embedding.is_some() || self.style(container).text_direction == crate::flex::Direction::Rtl;
+                            if turned { own } else { Rect4 { x: left + extent.open, width: (extent.close - extent.open).max(0.0), ..own } }
+                        }
                         (Some(own), Some(content)) if entry.strut.is_some() => {
                             let x = own.x.min(content.x);
                             let right = (own.x + own.width).max(content.x + content.width);
