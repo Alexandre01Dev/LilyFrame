@@ -110,6 +110,7 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
     ("childCount", Place::Dom, |w, a| link(w, a, dom::lfdom_child_count)),
     ("templateContent", Place::Dom, |w, a| link(w, a, dom::lfdom_template_content)),
     ("quirks", Place::Dom, |w, a| link(w, a, dom::lfdom_quirks)),
+    ("isHtmlDocument", Place::Dom, |w, a| link(w, a, dom::lfdom_is_html_document)),
     ("nameKey", Place::Dom, |w, a| link(w, a, dom::lfdom_name_key)),
     ("main", Place::Dom, |w, _| Ret::Num(unsafe { dom::lfdom_main(w.dom) } as f64)),
     ("contains", Place::Dom, contains),

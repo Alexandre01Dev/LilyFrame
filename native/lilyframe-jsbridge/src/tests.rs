@@ -652,6 +652,50 @@ const PAGE: &str = r##"{"href":"file:///site/page.html","name":"frame","viewport
    {"i":14,"t":"script","a":{},"r":"shared++; console.log('ready', document.readyState, shared, fromFile);"}
   ]}]}]}}"##;
 
+/// What a script of `src/tests/` answers on an ordinary page, held to what Chromium 152 answered.
+fn as_chromium(script: &str, chromium: &str) {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let said = w.eval(script);
+    let (said, chromium): (Vec<&str>, Vec<&str>) = (said.lines().collect(), chromium.lines().collect());
+    let differing: Vec<_> = chromium.iter().enumerate().filter(|(i, line)| said.get(*i) != Some(*line)).map(|(i, line)| format!("Chromium {line}\n    here {}", said.get(i).unwrap_or(&""))).collect();
+    assert!(differing.is_empty() && said.len() == chromium.len(), "{}", differing.join("\n"));
+}
+
+/// A template's contents belong to a document without a window; nodes are adopted as they come and go.
+#[test]
+fn security_a_templates_contents_have_a_document_of_their_own() {
+    as_chromium(include_str!("tests/template_document.js"), include_str!("tests/template_document.txt"));
+}
+
+/// A handler attribute (`onclick`) is a text until its element is in a document with a window.
+#[test]
+fn security_the_handler_attributes_of_inert_nodes_are_not_compiled() {
+    as_chromium(include_str!("tests/inert_handlers.js"), include_str!("tests/inert_handlers.txt"));
+}
+
+/// A template the page's own markup has: its contents, made from what the host gives, are as inert.
+#[test]
+fn security_the_contents_of_a_template_in_the_page_are_inert() {
+    let w = World::new();
+    w.call("__lily_load", r##"{"href":"file:///site/t.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+        {"i":3,"t":"template","a":{"id":"t"},"c":[{"i":4,"t":"p","a":{"id":"named","onclick":"globalThis.clicks = (globalThis.clicks ?? 0) + 1"},"c":[{"i":5,"x":"x"}]},{"i":6,"t":"x-made","a":{},"c":[]}]}
+    ]}]}]}}"##);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.made = [];
+         customElements.define('x-made', class extends HTMLElement { constructor() { super(); made.push('made'); } connectedCallback() { made.push('connected'); } });
+         globalThis.t = document.getElementById('t'); globalThis.p = t.content.firstChild; globalThis.copy = t.content.cloneNode(true).firstChild;
+         globalThis.facts = [t.content.ownerDocument !== document, typeof named, made.length];
+         p.click(); facts.push(typeof clicks);
+         document.body.append(copy); copy.click(); facts.push(clicks);
+         document.body.append(t.content); p.click(); facts.push(clicks, typeof p.onclick, made.join('+'), typeof named);",
+    );
+    // (Chromium 152's answers for the page `<template id=t>…` with the same script.)
+    assert_eq!(w.eval("facts.join(' ')"), "true undefined 0 undefined 1 1 object made+connected object");
+}
+
 /// What the engine's version starts with, and what its envelopes' engine field does.
 #[cfg(not(any(feature = "bellard", feature = "v8")))]
 const ENGINE: (&str, &[u8]) = ("0.18", b"0.18.0");

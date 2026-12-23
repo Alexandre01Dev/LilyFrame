@@ -2463,10 +2463,11 @@ macro_rules! paste_lfdom {
     (child_count) => { dom::lfdom_child_count };
     (template_content) => { dom::lfdom_template_content };
     (quirks) => { dom::lfdom_quirks };
+    (is_html_document) => { dom::lfdom_is_html_document };
     (name_key) => { dom::lfdom_name_key };
 }
 
-link!(parent, first, last, prev, next, owner, kind, ns, root, index, child_count, template_content, quirks, name_key);
+link!(parent, first, last, prev, next, owner, kind, ns, root, index, child_count, template_content, quirks, is_html_document, name_key);
 
 /// The functions a page's scripts call the most, from a node's number (or nothing) to a number: V8's optimised code calls
 /// each straight, with its arguments in registers, and one called otherwise (`$slow`) takes the DOM it was made with
@@ -3084,7 +3085,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "setHtmlDocument" => set_html_document, "setShadow" => set_shadow, "adoptSheets" => adopt_sheets, "resend" => resend,
         "sheetText" => sheet_text, "parent" => parent, "first" => first,
         "last" => last, "prev" => prev, "next" => next, "owner" => owner, "kind" => kind, "ns" => ns, "root" => root,
-        "index" => index, "childCount" => child_count, "templateContent" => template_content, "quirks" => quirks,
+        "index" => index, "childCount" => child_count, "templateContent" => template_content, "quirks" => quirks, "isHtmlDocument" => is_html_document,
         "nameKey" => name_key,
         "main" => main_fn, "contains" => contains, "compare" => compare, "childAt" => child_at, "string" => string,
         "setData" => set_data, "setTextContent" => set_text_content, "attrCount" => attr_count, "attrAt" => attr_at,

@@ -557,11 +557,18 @@
     if (kind === 0) return null;
     const doc = kind === 9 ? id : N.owner(id);
     const maker = shared.realms.get(doc);
+    if (!maker && !documents.has(doc)) inertDocumentMet(doc);
     return maker && maker !== makeWrapper ? maker(id) : makeWrapper(id);
   }
   const ownDocument = (doc) => { if (!shared.realms.has(doc)) shared.realms.set(doc, makeWrapper); };
   // Documents: their kind ('html' or 'xml'), content type, URL.
   const documents = new Map();
+  // The document that the contents of a document's templates belong to (dom/mod.rs makes it), first reached by script.
+  function inertDocumentMet(doc) {
+    const html = N.isHtmlDocument(doc) !== 0;
+    ownDocument(doc);
+    documents.set(doc, { kind: html ? 'html' : 'xml', type: html ? 'text/html' : 'application/xml', url: 'about:blank', base: 'about:blank' });
+  }
   const shadowRoots = new Map(); // shadow root id -> { host, mode, delegatesFocus, slotAssignment }
   const hostOf = (id) => shadowRoots.get(id)?.host || 0;
 
@@ -1159,13 +1166,15 @@
     if (N.kind(id) === 9) return;
     if (old === doc) return;
     N.adopt(id, doc);
+    const roots = [id];
     for (const d of inclusiveDescendantsShadowIncluding(id)) {
       const attrs = attrsOf(d);
       if (attrs) for (const a of attrs.values()) attrState.get(a).document = doc;
       const sr = shadowOf.get(d);
-      if (sr) N.adopt(sr, doc);
+      if (sr) { N.adopt(sr, doc); roots.push(sr); }
       adoptedSteps(d, old, doc);
     }
+    for (const root of roots) picturesBrought(root);
   }
   function cloneId(id, deep, owner) {
     const k = N.kind(id);
@@ -1191,6 +1200,10 @@
         if (ta) for (let x = N.first(ta), y = N.first(N.templateContent(b)); x && y; x = N.next(x), y = N.next(y)) next.push([x, y]);
         for (let k = next.length - 1; k >= 0; k--) stack.push(next[k]);
       }
+    }
+    if (k !== 9 && !noScripting(owner)) {
+      if (N.owner(id) !== owner) picturesBrought(copy);
+      else for (const img of imagesIn(copy)) updateImageData(img);
     }
     return copy;
   }

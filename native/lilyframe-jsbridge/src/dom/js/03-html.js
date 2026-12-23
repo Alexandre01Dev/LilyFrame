@@ -1893,15 +1893,33 @@
     if (rec.kind === 'raster' && !imagePixelsOf(rec)) return reject(decodeRefused());
     resolve();
   }
+  // What an img has of its image, let go of.
+  function forgetImage(id) {
+    imageNaturals.delete(id);
+    const before = imageStates.get(id);
+    imageStates.delete(id);
+    if (before) for (const [, reject] of before.waiters) reject(decodeRefused());
+  }
+  const imagesIn = (root) => (isHtml(root, 'img') ? [root, ...N.elements(root, 1, 'img')] : N.elements(root, 1, 'img'));
+  // A subtree (not its shadow trees) that came from another document, or is a copy of one there: its images are asked
+  // for in this one, and let go of in a document without a window (a template's contents), which asks for nothing; the
+  // pictures of its styles and svg images are asked for too.
+  function picturesBrought(root) {
+    for (const img of imagesIn(root)) {
+      imageRequests.delete(img); // (one on its way ends with no event)
+      forgetImage(img);
+      updateImageData(img);
+    }
+    if (N.owner(root) !== N.main()) return;
+    if (N.kind(root) === 1) { loadStyleImages(root); loadSvgImage(root); }
+    for (const e of N.query(root, '[style*="url("], image', true)) { loadStyleImages(e); loadSvgImage(e); }
+  }
   function updateImageData(id) {
     const doc = N.owner(id);
     if (doc !== N.main() && !isFrameDocument(doc)) return;
     const src = N.getAttr(id, 'src');
     const srcset = N.getAttr(id, 'srcset');
-    imageNaturals.delete(id);
-    const before = imageStates.get(id);
-    imageStates.delete(id);
-    if (before) for (const [, reject] of before.waiters) reject(decodeRefused());
+    forgetImage(id);
     if (src === null && srcset === null && !pictureOf(id)) return;
     const [chosen, density] = chosenImage(id);
     // (A picture whose sources are none for this window yet, and an img that has nothing itself: no image, no event.)

@@ -24,7 +24,7 @@ int lilyjs_past_budget(JSContext *ctx);
 
 #define LINK(name) uint32_t lfdom_##name(DomWorld *w, uint32_t id);
 LINK(parent) LINK(first) LINK(last) LINK(prev) LINK(next) LINK(owner) LINK(kind) LINK(ns) LINK(root) LINK(index)
-LINK(child_count) LINK(template_content) LINK(quirks) LINK(name_key)
+LINK(child_count) LINK(template_content) LINK(quirks) LINK(is_html_document) LINK(name_key)
 #undef LINK
 uint32_t lfdom_main(DomWorld *w);
 uint32_t lfdom_contains(DomWorld *w, uint32_t a, uint32_t b);
@@ -148,7 +148,7 @@ static void sfree(JSContext *ctx, str *s)
 
 #define LINKFN(name) FN(name) { (void)this_val; return JS_NewUint32(ctx, lfdom_##name(W, u(ctx, argc, argv, 0))); }
 LINKFN(parent) LINKFN(first) LINKFN(last) LINKFN(prev) LINKFN(next) LINKFN(owner) LINKFN(kind) LINKFN(ns) LINKFN(root)
-LINKFN(index) LINKFN(child_count) LINKFN(template_content) LINKFN(quirks) LINKFN(name_key)
+LINKFN(index) LINKFN(child_count) LINKFN(template_content) LINKFN(quirks) LINKFN(is_html_document) LINKFN(name_key)
 
 FN(main) { (void)this_val; (void)argc; (void)argv; return JS_NewUint32(ctx, lfdom_main(W)); }
 FN(contains) { (void)this_val; return JS_NewBool(ctx, lfdom_contains(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
@@ -1334,6 +1334,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("childCount", 1, js_child_count),
     JS_CFUNC_DEF("templateContent", 1, js_template_content),
     JS_CFUNC_DEF("quirks", 1, js_quirks),
+    JS_CFUNC_DEF("isHtmlDocument", 1, js_is_html_document),
     JS_CFUNC_DEF("nameKey", 1, js_name_key),
     JS_CFUNC_DEF("main", 0, js_main),
     JS_CFUNC_DEF("contains", 2, js_contains),

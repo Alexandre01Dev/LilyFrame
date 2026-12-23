@@ -290,6 +290,8 @@ pub struct Dom {
     free_attrs: Vec<u32>,
     pub templates: HashMap<Id, Id>,
     pub shadows: HashMap<Id, Id>,
+    /// The document that the contents of a document's templates belong to, by it (its own: that document's).
+    inert: HashMap<Id, Id>,
     /// The constructed style sheets each shadow root, or the main document, adopted, in order, by their numbers.
     adopted: HashMap<Id, Vec<u32>>,
     /// Those sheets' texts, and whether the host was sent each as it is now.
@@ -398,6 +400,7 @@ impl Dom {
             detached_cap: DETACHED_CAP,
             quarantine: std::collections::VecDeque::new(),
             outer: HashMap::new(),
+            inert: HashMap::new(),
             weak_wrappers: false,
             held_report: Vec::new(),
             promoted: Vec::new(),
@@ -443,6 +446,22 @@ impl Dom {
         id
     }
 
+    /// The document that the contents of `document`'s templates belong to (HTML's "appropriate template contents owner
+    /// document"): one without a window, so what is in it asks for nothing and runs nothing until it is adopted. Made
+    /// with its first template, kept as long as it.
+    fn inert_document(&mut self, document: Id) -> Id {
+        if let Some(&inert) = self.inert.get(&document) {
+            return inert;
+        }
+        let inert = self.create_document();
+        if self.html_documents.contains(&document) {
+            self.html_documents.insert(inert);
+        }
+        self.inert.insert(document, inert);
+        self.inert.insert(inert, inert);
+        inert
+    }
+
     pub fn create_element(&mut self, owner: Id, ns: u8, prefix: &str, local: &str) -> Id {
         let (name, prefix) = (self.atoms.intern(local), self.atoms.intern(prefix));
         let data = if let Some(i) = self.free_attrs.pop() {
@@ -456,7 +475,8 @@ impl Dom {
         let id = self.alloc(Node { kind: ELEMENT, ns, name, prefix, data, owner, flags, ..Node::default() });
         if flags & TEMPLATE != 0 {
             // Its contents belong to a document of their own (the template contents owner document), as in a browser.
-            let fragment = self.alloc(Node { kind: FRAGMENT, owner, ..Node::default() });
+            let inert = self.inert_document(owner);
+            let fragment = self.alloc(Node { kind: FRAGMENT, owner: inert, ..Node::default() });
             self.templates.insert(id, fragment);
             self.outer.insert(fragment, id);
         }
@@ -1295,6 +1315,11 @@ impl Dom {
             self.quirks.remove(&id);
             self.html_documents.remove(&id);
             self.ids.remove(&id);
+            if let Some(inert) = self.inert.remove(&id)
+                && inert != id
+            {
+                self.note_detached(inert);
+            }
         }
         self.host_ids.remove(id);
         if self.pending_raw == Some(id) {
@@ -1308,15 +1333,27 @@ impl Dom {
         self.nodes.len() - 1 - self.free.len() - self.quarantine.len()
     }
 
-    /// Gives `node` and its subtree to `document` (`adoptNode`'s tree part).
+    /// Gives `node` and its subtree to `document` (`adoptNode`'s tree part), the contents of the templates in it to the
+    /// document of `document`'s. From a stack: templates are nested as deep as a page likes.
     pub fn adopt(&mut self, node: Id, document: Id) {
         if self.nodes[node as usize].owner == document {
             return;
         }
-        self.nodes[node as usize].owner = document;
-        let under: Vec<Id> = self.descendants(node).collect();
-        for d in under {
-            self.nodes[d as usize].owner = document;
+        let mut tops = vec![(node, document)];
+        while let Some((top, document)) = tops.pop() {
+            if self.nodes[top as usize].owner == document {
+                continue;
+            }
+            let subtree: Vec<Id> = std::iter::once(top).chain(self.descendants(top)).collect();
+            for id in subtree {
+                self.nodes[id as usize].owner = document;
+                if self.nodes[id as usize].flags & TEMPLATE != 0
+                    && let Some(&contents) = self.templates.get(&id)
+                {
+                    let inert = self.inert_document(document);
+                    tops.push((contents, inert));
+                }
+            }
         }
     }
 
@@ -1401,7 +1438,8 @@ impl Dom {
         let mut items: Vec<(Id, Id, Id)> = Vec::new();
         if kind == ELEMENT {
             if let (Some(&from), Some(&to)) = (self.templates.get(&source), self.templates.get(&copy)) {
-                items.extend(self.children(from).map(|k| (k, to, owner)));
+                let inert = self.nodes[to as usize].owner;
+                items.extend(self.children(from).map(|k| (k, to, inert)));
             }
         }
         let doc = if kind == DOCUMENT { copy } else { owner };

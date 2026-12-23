@@ -573,6 +573,15 @@ pub unsafe extern "C" fn lfdom_quirks(w: *mut DomWorld, doc: u32) -> u32 {
     world!(w).dom.quirks.get(&doc).copied().unwrap_or(0) as u32
 }
 
+/// Whether `doc` is an HTML document (1), not an XML one.
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_is_html_document(w: *mut DomWorld, doc: u32) -> u32 {
+    world!(w).dom.html_documents.contains(&doc) as u32
+}
+
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]

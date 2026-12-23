@@ -1,0 +1,43 @@
+document: true null true 9 0 null null about:blank text/html CSS1Compat complete UTF-8 null
+template: page inert true
+parsed: inert inert inert inert inert inert
+of inert: true inert
+image: /x.png /x.png true about:blank false
+put in: inert
+its markup: inert
+taken out: page page page
+cloned: inert inert inert inert
+template cloned: page inert inert 4 0
+imported: page page page inert inert
+appended: inert page page inert
+adopted: page page null
+moved: other true true true
+moved back: page inert inert
+custom: none HTMLElement
+custom cloned: none
+custom imported: made false
+custom appended out of the page: none
+custom appended to the page: made,connected
+custom imported appended: connected
+custom put in: made,adopted inert
+custom taken out: adopted,connected page
+handler: null null
+handler moved: object
+handler put in: true function onclick(event) {
+2
+}
+handler taken out: true function
+listener put in: true () => {}
+listener taken out: true
+handler of an inert node: 0
+handler once moved: 0
+mode: false 0
+parsed script moved: 0
+range: inert inert inert
+range of a template: inert
+kept: text/html about:blank  false I
+kept elsewhere: text/html about:blank  false I
+kept in xml: application/xml about:blank  false i
+of xml: application/xml true
+shadow: inert inert
+shadow moved: page page
