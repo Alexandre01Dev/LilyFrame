@@ -2962,6 +2962,11 @@ fn anonymous_part(tree: &Tree, node: NodeId, display: UiDisplay, name: &str) -> 
     part
 }
 
+/// An absolute or a fixed box: a block, whatever part of a table it asks to be (CSS 2.1 §9.7).
+fn out_of_flow(tree: &Tree, n: NodeId) -> bool {
+    tree[n].text.is_none() && matches!(tree[n].style.position, UiPosition::Absolute | UiPosition::Fixed)
+}
+
 /// A box shown as a part of a table: a row, a row group, a cell, a caption, a column or a column group.
 fn is_table_part(tree: &Tree, n: NodeId) -> bool {
     tree[n].text.is_none()
@@ -2982,13 +2987,13 @@ fn is_table_part(tree: &Tree, n: NodeId) -> bool {
 /// anonymous row when it is their last box, else to a new one; Edge 158 measured): a cell, or anything that is no part of
 /// a table (a text, a block, a float, an image), goes into the anonymous row open before it, else opens one; what `ends`
 /// it stands beside it: a row, and in a table a row group, a caption or a column. The core gives a row's content outside cells its anonymous cells. Hidden
-/// and absolute boxes open no row: between two that go into a row they go into it too, after the last one they stay
-/// outside it (an absolute box in an anonymous cell would take the cell's place as its own). A figure's image beside its
+/// boxes open no row: between two that go into a row they go into it too, after the last one they stay outside it. An
+/// absolute box is content like another (Edge 159, probed: alone between rows, it adds a row 0 high and its spacing). A figure's image beside its
 /// `display: table-caption` (Wikipedia's thumbnails): an anonymous row, not a box the table leaves out.
 fn anonymous_rows(tree: &mut Tree, node: NodeId, children: &mut Vec<NodeId>, ends: &dyn Fn(&Tree, NodeId) -> bool) {
     let mut out: Vec<NodeId> = Vec::with_capacity(children.len());
     let mut row: Vec<NodeId> = Vec::new();
-    // Hidden and absolute boxes met while a row is open.
+    // Hidden boxes met while a row is open.
     let mut hidden: Vec<NodeId> = Vec::new();
     let close = |tree: &mut Tree, out: &mut Vec<NodeId>, row: &mut Vec<NodeId>, hidden: &mut Vec<NodeId>| {
         if !row.is_empty() {
@@ -3003,9 +3008,7 @@ fn anonymous_rows(tree: &mut Tree, node: NodeId, children: &mut Vec<NodeId>, end
     };
     for &n in children.iter() {
         let node = &tree[n];
-        if node.text.is_none()
-            && (makes_no_box(tree, n) || matches!(node.style.position, UiPosition::Absolute | UiPosition::Fixed))
-        {
+        if node.text.is_none() && makes_no_box(tree, n) {
             if row.is_empty() {
                 out.push(n);
             } else {
@@ -3013,7 +3016,7 @@ fn anonymous_rows(tree: &mut Tree, node: NodeId, children: &mut Vec<NodeId>, end
             }
             continue;
         }
-        if ends(tree, n) {
+        if ends(tree, n) && !out_of_flow(tree, n) {
             close(tree, &mut out, &mut row, &mut hidden);
             out.push(n);
         } else {
