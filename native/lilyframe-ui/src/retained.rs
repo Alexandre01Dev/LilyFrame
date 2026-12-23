@@ -3586,10 +3586,14 @@ impl UiDocument {
     /// Publish a staged batch. Infallible: everything that can fail happened while staging.
     pub(crate) fn commit_staged(&mut self) -> BatchSummary {
         let summary = self.commit_staged_batch();
-        // LF_TEST_REST: every batch followed by a rest (`trim_idle`), the whole suite run so once.
+        // LF_TEST_REST: every batch followed by a rest (`trim_idle`), the whole suite run so once. (Asked once: Windows
+        // allocates to read it, which the tests that count allocations counted.)
         #[cfg(test)]
-        if std::env::var_os("LF_TEST_REST").is_some() {
-            self.trim_idle();
+        {
+            static REST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("LF_TEST_REST").is_some());
+            if *REST {
+                self.trim_idle();
+            }
         }
         summary
     }
