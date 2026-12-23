@@ -726,6 +726,7 @@ impl Compilation {
         self.count_list_item(parent.unwrap_or(element), Some(element), c);
         let at = self.innermost("list-item", parent.unwrap_or(element), Some(element));
         if parent.is_some_and(|p| self.dom[p].tag == "ol")
+            && !names(c.counter_set.as_deref(), "list-item")
             && let Some(set) = self.dom[element].attr("value").and_then(|v| signed(v.trim()))
         {
             self.counters[at].value = set;
@@ -733,11 +734,15 @@ impl Compilation {
         Some(self.counters[at].value)
     }
 
-    /// A list item's step of its counter, unless its own counter-increment names it; its number then.
+    /// A list item's step of its counter, unless its own counter-increment names it, then its counter-set (CSS Lists 3 §4.6: it
+    /// comes after every increment); its number then.
     fn count_list_item(&mut self, scope_end: ElementId, own: Option<ElementId>, c: &Computed) -> i32 {
         let at = self.innermost("list-item", scope_end, own);
         if !names(c.counter_increment.as_deref(), "list-item") {
             self.counters[at].value = self.counters[at].value.wrapping_add(self.counters[at].step);
+        }
+        if let Some((_, set)) = counter_pairs(c.counter_set.as_deref(), 0).into_iter().rfind(|(name, _)| name == "list-item") {
+            self.counters[at].value = set;
         }
         self.counters[at].value
     }
