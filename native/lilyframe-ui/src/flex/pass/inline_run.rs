@@ -1825,6 +1825,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         sizes: (Option<f64>, Option<f64>),
         minimum: bool,
     ) -> Result<f64, PassError> {
+        // (Its blocks are not those of the run it is measured in.)
+        let blocks = self.ws.clamped_blocks.len();
+        let outer_blocks = std::mem::replace(&mut self.clamp_run, blocks);
         let (start, run) = self.prepare_run(
             container,
             depth,
@@ -1884,6 +1887,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.break_run(container, run, INFINITY, None, false).widest
         };
         self.end_run(start);
+        self.ws.clamped_blocks.truncate(blocks);
+        self.clamp_run = outer_blocks;
         Ok(size)
     }
 
