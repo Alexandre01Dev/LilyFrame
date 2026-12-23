@@ -1179,6 +1179,11 @@ pub mod text_box {
     pub const EX: u8 = 1 << 3;
     pub const ALPHABETIC: u8 = 1 << 4;
     pub const ALL: u8 = (1 << 5) - 1;
+    /// Of a layout only (`ClampEnd`): the line that ends the clamp around it is trimmed, more follows it in the clamp, it is
+    /// in an inline box.
+    pub const CLAMPED: u8 = 1 << 5;
+    pub const FOLLOWED: u8 = 1 << 6;
+    pub const IN_LINE: u8 = 1 << 7;
 }
 
 /// [`Style::margin_trim`] bits.

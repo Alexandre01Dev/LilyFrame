@@ -659,12 +659,12 @@ struct LayoutEntry {
 }
 
 /// What a layout with [`HELD`] in its key was given besides: the lines the clamp of its formatting context had left,
-/// those its container trims (`Pass::trims`), and whether something follows it under the clamp (`Pass::clamp_followed`);
-/// and the lines the clamp has left after it.
+/// those its container trims (`Pass::trims`) with what the clamp's last line depends on (`Pass::clamp_end`), and the lines
+/// the clamp has left after it.
 #[derive(Clone, Copy, Debug)]
 struct HeldLayout {
     entry: u32,
-    given: (Option<u32>, u8, bool),
+    given: (Option<u32>, u8),
     left: Option<u32>,
 }
 
@@ -1429,6 +1429,8 @@ impl Workspace {
             under_room: (NONE, 0.0),
             annotated: source.annotated(),
             line_trims: [NONE; 2],
+            clamp_end: inline_run::ClampEnd::default(),
+            ends_trimmed: NONE,
             clamp_run: 0,
             frame: frame::Frame::HORIZONTAL,
             uniform: !source.writing_modes(),
@@ -1439,7 +1441,6 @@ impl Workspace {
             rooms_above: 0,
             basis: None,
             clamp: None,
-            clamp_followed: false,
             measuring: NONE,
             restricted: NONE,
             flexed: NONE,
@@ -1815,6 +1816,10 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The same of the blocks in the inline boxes of the run being laid out: the one on its first line and the one on its
     /// last ([`NONE`]: it is not trimmed, or not a block's).
     line_trims: [u32; 2],
+    /// What the line that ends the line clamp being laid out (`clamp`) depends on.
+    clamp_end: inline_run::ClampEnd,
+    /// The box whose run being laid out has its last line trimmed.
+    ends_trimmed: u32,
     /// Where the blocks of the run being laid out start in `Workspace::clamped_blocks`.
     clamp_run: usize,
     /// The frame (writing mode and direction) of the box being laid out: styles are read in its terms (`frame.rs`).
@@ -1840,9 +1845,6 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The lines a line-clamping box (`-webkit-line-clamp`) still lets its formatting context have: 0 once the last
     /// one is laid out, none outside such a box or in a formatting context of another.
     clamp: Option<u32>,
-    /// Whether something follows, in its line-clamping box, the block being laid out: its last line is then clamped
-    /// even when it is the clamp's last.
-    clamp_followed: bool,
     /// The box whose content height a keyword minimum or maximum height is measuring: its own limits wait.
     measuring: u32,
     /// The table cell laid out without a height its children's percentages could be of, whose scrolled children of a
@@ -2709,7 +2711,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// The entry of the layout of `node` with that key, `held` what it was given besides (`HeldLayout`).
-    fn lookup_layout(&mut self, node: u32, key: [u64; 7], present: u16, held: (Option<u32>, u8, bool)) -> Option<u32> {
+    fn lookup_layout(&mut self, node: u32, key: [u64; 7], present: u16, held: (Option<u32>, u8)) -> Option<u32> {
         let mut entry = self.heads(node).layout;
         while entry != NONE {
             let candidate = &self.ws.layout_entries[entry as usize];
@@ -2802,11 +2804,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if clamp.is_some() && !self.joins_clamp(&self.style(node)) {
             self.clamp = None;
         }
-        // The lines it was given, those its container trims (`Pass::trims`), and whether something follows it: with its
-        // key, beside the entry.
-        let followed = self.clamp.is_some_and(|left| left > 0) && self.clamp_followed;
-        let held = (self.clamp, if self.trims.0 == node { self.trims.1 } else { 0 }, followed);
-        if held != (None, 0, false) {
+        // The lines it was given, those its container trims (`Pass::trims`), and what the clamp's last line depends on: with
+        // its key, beside the entry.
+        let mut held = (self.clamp, if self.trims.0 == node { self.trims.1 } else { 0 });
+        if self.clamp.is_some_and(|left| left > 0) {
+            held.1 |= self.clamp_end.bits();
+        }
+        if held != (None, 0) {
             present |= HELD;
         }
         // A subgrid lays out in its parent's tracks, which the key does not hold.
@@ -4023,13 +4027,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // A layout source never shows a `display: contents` node, but for a root: laid out as a block.
             || style.display == Display::Contents
         {
-            let (outer, followed) = (self.clamp, self.clamp_followed);
+            let outer = (self.clamp, self.clamp_end);
             let entered = self.enter_clamp(style, sizes.height.is_none());
             let record = self.block(node, depth, sizes, limit_width, collapse);
             if entered {
-                self.clamp = outer;
+                (self.clamp, self.clamp_end) = outer;
             }
-            self.clamp_followed = followed;
             record?
         } else {
             let outer = self.clamp.take();
@@ -4103,7 +4106,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let joins = self.joins_clamp(style);
         if opens {
             self.clamp = Some(style.line_clamp);
-            self.clamp_followed = false;
+            self.clamp_end = inline_run::ClampEnd { trims: style.text_box & text_box::END != 0, ..Default::default() };
         } else if !joins {
             self.clamp = None;
         }
@@ -7668,7 +7671,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// How far above the bottom of its lines, which start at `top`, it ends: not above the floats that a break there clears.
-    fn trimmed_end(&self, node: u32, lines: &crate::inline::Lines, top: f64) -> f64 {
+    pub(super) fn trimmed_end(&self, node: u32, lines: &crate::inline::Lines, top: f64) -> f64 {
         let (Some(baseline), Some(strut)) = (lines.last_baseline, self.line_strut(node, lines.count == 1)) else {
             return 0.0;
         };
@@ -7845,13 +7848,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (trims(text_box::START, bare_start), trims(text_box::END, bare_end))
         };
         // The children its first and last lines are in: the first and last ones in its flow, lines or none in them.
-        let flows = |index: &usize| {
-            let child = self.ws.children[child_base + *index];
-            self.in_flow(child) && !self.floating(child)
+        let flows_in = |pass: &Self, index: usize| {
+            let child = pass.ws.children[child_base + index];
+            pass.in_flow(child) && !pass.floating(child)
         };
-        let first_in_flow = if trim_first { (0..child_count).find(flows) } else { None };
-        let clamping = self.clamp.is_some_and(|left| left > 0);
-        let last_of_all = if trim_last || clamping { (0..child_count).rev().find(flows) } else { None };
+        let first_in_flow = if trim_first { (0..child_count).find(|&index| flows_in(self, index)) } else { None };
+        let clamping = self.clamp.is_some();
+        let last_of_all = if trim_last || clamping { (0..child_count).rev().find(|&index| flows_in(self, index)) } else { None };
         let last_in_flow = last_of_all.filter(|_| trim_last);
         // Whether something follows, under a clamp, what ends before the child `end`.
         let followed = |end: usize| clamping && last_of_all.is_some_and(|last| last >= end);
@@ -7956,8 +7959,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let scratch = self.ws.float_children.len();
                 let anchors = self.ws.float_anchors.len();
                 let statics_mark = self.ws.run_statics.len();
-                let clamp_followed = self.clamp_followed;
-                self.clamp_followed |= followed(end);
+                let ends_run = if last_in_flow.is_some_and(|last| last < end) { node } else { NONE };
+                let outer_ends = std::mem::replace(&mut self.ends_trimmed, ends_run);
+                let outer_end = self.clamp_end;
+                self.clamp_end.followed |= followed(end);
                 let mut lines = self.lay_out_run(
                     node,
                     depth,
@@ -8196,14 +8201,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 if self.clamp.is_some_and(|left| left > 0) && lines.count > 0 {
                     let (left, last) = self.ws.run_clamp;
                     if let Some([top, height, _]) = self.ws.run_lines.get(last as usize).copied() {
-                        clamp_end = clamp_end.or(Some(run_top + top + height));
+                        // (A block in an inline box that has it trimmed it itself.)
+                        let own = !self.ws.clamped_blocks[blocks..].iter().any(inline_run::ClampedBlock::ends_clamp);
+                        let trimmed = left == 0 && own && self.clamp_end.trimmed(lines.count > last as usize + 1);
+                        let trimmed = if trimmed { self.trimmed_end(node, &lines, run_top) } else { 0.0 };
+                        clamp_end = clamp_end.or(Some(run_top + top + height - trimmed));
                     }
                     self.clamp = Some(left);
                 }
                 self.ws.clamped_blocks.truncate(blocks);
                 self.clamp_run = outer_blocks;
-                self.clamp_followed = clamp_followed;
                 self.line_trims = outer_trims;
+                (self.ends_trimmed, self.clamp_end) = (outer_ends, outer_end);
                 // Only blocks that margins collapse through: they go through the run too, as through those blocks among
                 // its container's (Chromium 152, probed: `<p>` then `<span><div></div></span>` then `<p>` are 16 apart).
                 if let Some(brought) = self.ws.run_through {
@@ -8394,8 +8403,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let mut band = 0.0;
             // Each try lays the box out with the lines the clamp had left before it.
             let clamp_before = self.clamp;
-            let clamp_followed = self.clamp_followed;
-            self.clamp_followed |= followed(index + 1);
             // Each try resolves the automatic margins in its own room.
             let given_margin = child_margin;
             loop {
@@ -8480,6 +8487,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 if self.annotated && shares && let Some(under) = under_room.filter(|&under| under > 0.0) {
                     self.under_room = (child, under);
                 }
+                let outer_end = self.clamp_end;
+                self.clamp_end.followed |= followed(index + 1);
                 let record = self.compute(
                     child,
                     depth + 1,
@@ -8495,6 +8504,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 self.shared = None;
                 self.trims = (NONE, 0);
                 self.under_room = (NONE, 0.0);
+                self.clamp_end = outer_end;
                 let record = record?;
                 let line_room = if self.annotated && shares { self.ws.line_room(record) } else { LineRoom::default() };
                 let laid_out = self.ws.records[record as usize];
@@ -8635,7 +8645,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 )?;
                 self.ws.results[result_base + index] = placed;
                 under_room = Some(if through { 0.0 } else { line_room.under });
-                self.clamp_followed = clamp_followed;
                 // The clamp's last line in this child: this box ends where the child does.
                 if clamp_end.is_none()
                     && clamp_before.is_some_and(|left| left > 0)

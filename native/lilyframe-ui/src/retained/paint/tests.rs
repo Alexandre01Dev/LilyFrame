@@ -5100,6 +5100,21 @@ fn the_ends_of_a_blocks_lines_are_trimmed() {
     assert_eq!(in_line(&[&["aaaabbbb ", "ccccdddd"]]), (34.0, vec![(0.0, 34.0)]));
     assert_eq!(in_line(&[&["a"], &["b"], &["c"]]), (52.0, vec![(0.0, 17.0), (17.0, 18.0), (35.0, 17.0)]));
 
+    // An empty inline box after a break that ends its lines is on none: below what is left of the last one.
+    let after_a_break = |text_box: u8| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut br = inline_level(Style::default());
+        br.line_break = true;
+        let mut empty = inline_level(Style::default());
+        empty.strut = Some(Strut { font, style: SET });
+        let word = inline_level(text_leaf(Style::default(), font, &mut text, "a"));
+        let ids = apply(&mut document, &[insert(None, block(font, text_box)), insert(Some(0), word), insert(Some(0), br), insert(Some(0), empty)], &text);
+        let rects = rects_of(&document, &ids);
+        (rects[0].3, rects[3].1)
+    };
+    assert_eq!((after_a_break(0), after_a_break(END), after_a_break(BOTH)), ((18.0, 18.0), (17.0, 17.0), (16.0, 16.0)));
+
     // A break that clears floats: the end is trimmed as far as they reach.
     let cleared = |float: f64| {
         let (mut document, font) = document();
@@ -13059,6 +13074,38 @@ fn a_clamp_that_ends_with_a_block_has_its_ellipsis_when_more_follows() {
         }
         let dotted: Vec<i64> = lines.iter().filter(|(_, text)| *text != "a").map(|(&y, _)| y).collect();
         assert_eq!(dotted, if ellipsis { vec![18] } else { vec![] }, "{lines:?}");
+    }
+}
+
+/// The line that ends a clamp is trimmed at its box's end (`text-box-trim`) when more follows it, an empty box too, in
+/// whichever block it is (Chromium 152, WPT css-inline `text-box-trim-line-clamp-001` and `-002`). Lines of 18, their text
+/// from 1 to 17.
+#[test]
+fn a_clamp_s_last_line_is_trimmed() {
+    use crate::flex::text_box::{BOTH, END};
+    use Clamped::*;
+    let lay_out = |trims: u8, content: &[Clamped]| {
+        let (document, ids) = clamp_of_two(trims, content);
+        rects_of(&document, &ids)[0].3
+    };
+    for (content, trimmed) in [
+        (&[Line, Line][..], false),
+        (&[Line, Line, Line], true),
+        (&[Line], false),
+        (&[Line, Block(&[Line])], false),
+        (&[Line, Block(&[Line]), Line], true),
+        (&[Line, Block(&[Line, Line])], true),
+        (&[Line, Block(&[Line]), Block(&[])], true),
+        (&[Line, Block(&[Line, Block(&[Line])])], true),
+        (&[Block(&[Line, Line]), Block(&[])], true),
+        (&[Line, Inline(&[Line, Line])], true),
+    ] {
+        let lines = if content.len() == 1 { 18.0 } else { 36.0 };
+        assert_eq!(lay_out(0, content), lines);
+        // (A last line the clamp does not end is trimmed as any other.)
+        let end = if trimmed || content.len() == 1 { 1.0 } else { 0.0 };
+        assert_eq!(lay_out(END, content), lines - end);
+        assert_eq!(lay_out(BOTH, content), lines - end - 1.0);
     }
 }
 
