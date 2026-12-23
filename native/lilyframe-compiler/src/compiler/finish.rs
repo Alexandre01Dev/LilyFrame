@@ -621,12 +621,18 @@ pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc
     own.area = None;
     let Some(tracks) = tracks else { return Some(spec) };
     let px = |length: UiLength| if length.unit == UiLengthUnit::Points { length.value } else { 0.0 };
+    // (What the page wrote, for the core: it lays the box out in the area itself.)
+    let insets = [s.inset.left, s.inset.top, s.inset.right, s.inset.bottom];
+    let autos = insets.iter().enumerate().map(|(at, inset)| u8::from(inset.unit == UiLengthUnit::Auto) << at).sum();
+    let normal = [matches!(UiJustify(s.justify_self.0 & 0xff), UiJustify::Auto | UiJustify::Normal), matches!(s.align_self, UiAlign::Auto | UiAlign::Normal)];
+    let mut zone = crate::anchor::AnchorZone { tracks, autos, ways: u8::from(normal[0]) | u8::from(normal[1]) << 1 };
     for (axis, mask) in tracks.into_iter().enumerate() {
         // Rule properties: 0 left, 1 top, 2 right, 3 bottom.
         let (start, end) = (axis as u8, axis as u8 + 2);
         if own.rules.iter().any(|rule| rule.property == start || rule.property == end) {
             continue;
         }
+        zone.ways |= 4 << axis;
         let insets = &mut s.inset;
         let (start_inset, end_inset) = if axis == 0 { (&mut insets.left, &mut insets.right) } else { (&mut insets.top, &mut insets.bottom) };
         let definite = (if axis == 0 { s.width } else { s.height }).unit == UiLengthUnit::Points;
@@ -675,7 +681,12 @@ pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc
     }
     if c.self_sides & (ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER) != 0 {
         anchor_center(c, own);
+        // (Centered on the anchor over the three tracks already, as `normal` is there.)
+        for (axis, bit) in [(0, JUSTIFY_ANCHOR_CENTER), (1, ALIGN_ANCHOR_CENTER)] {
+            zone.ways |= u8::from(c.self_sides & bit != 0 && !own.rules.iter().any(|rule| rule.property == axis + 6)) << axis;
+        }
     }
+    own.zone = Some(zone);
     Some(spec)
 }
 
@@ -769,7 +780,7 @@ pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, style: &U
         };
         let alignment = [if of.justify_self == style.justify_self { 0 } else { justify }, if of.align_self == style.align_self { 0 } else { align }];
         spec.fallbacks.push(TRY | flips);
-        spec.tries.push(AnchorTry { target: own.target, rules: own.rules, lengths, alignment });
+        spec.tries.push(AnchorTry { target: own.target, rules: own.rules, lengths, alignment, zone: own.zone });
     }
 }
 

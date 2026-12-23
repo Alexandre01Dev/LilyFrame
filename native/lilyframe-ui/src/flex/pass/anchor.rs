@@ -32,6 +32,7 @@ const TAG_TARGET: u8 = 2;
 const TAG_RULE: u8 = 3;
 const TAG_FALLBACK: u8 = 4;
 const TAG_TRY: u8 = 5;
+const TAG_ZONE: u8 = 6;
 /// The lengths a try gives: the insets, the sizes and the margins.
 const TRY_LENGTHS: usize = 10;
 
@@ -68,6 +69,37 @@ pub struct AnchorTry {
     pub lengths: [Option<Option<(f64, f64)>>; TRY_LENGTHS],
     /// `justify-self` and `align-self`: 1 start, 2 end, 3 center, 4 stretch, 5 normal; 0 as the style has it.
     pub alignment: [u8; 2],
+    /// Its `position-area`, all zero for none.
+    pub zone: AnchorZone,
+}
+
+/// A `position-area` (CSS Anchor Positioning 1 §3.1): the box's containing block is what it spans of the grid its default
+/// anchor's edges and its containing block's make, and what the page wrote where the host's style has something else.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AnchorZone {
+    /// The columns, then the rows it spans: a mask of 1 (left, top), 2 (center) and 4 (right, bottom).
+    pub tracks: [u8; 2],
+    /// The insets written `auto`, a bit by property (`AnchorRule::property`).
+    pub autos: u8,
+    /// Bits 0 and 1: `justify-self` and `align-self` are `normal`. Bits 2 and 3: the rules of the insets in x and in y
+    /// are the area's own, for a host that places the box itself, and are not read here.
+    pub ways: u8,
+}
+
+impl AnchorZone {
+    fn valid(&self) -> bool {
+        self.tracks.iter().all(|tracks| (1..=7).contains(tracks)) && self.autos <= 15 && self.ways <= 15
+    }
+
+    fn bytes(&self) -> [u8; 4] {
+        [self.tracks[0], self.tracks[1], self.autos, self.ways]
+    }
+
+    /// The tracks an option of `flips` spans.
+    fn flipped(&self, flips: u8) -> [u8; 2] {
+        let turn = |tracks: u8, flip: u8| if flips & flip != 0 { tracks & 2 | tracks >> 2 | (tracks & 1) << 2 } else { tracks };
+        [turn(self.tracks[0], FLIP_INLINE), turn(self.tracks[1], FLIP_BLOCK)]
+    }
 }
 
 impl AnchorTry {
@@ -90,6 +122,8 @@ pub struct Anchoring {
     fallback_count: u8,
     /// Those of its fallbacks that are @position-try rules, in their order ([`TRY`] among a fallback's flips).
     tries: Option<std::sync::Arc<Vec<AnchorTry>>>,
+    /// Its `position-area`, all zero for none.
+    zone: AnchorZone,
 }
 
 /// Among a fallback's flips, never in a record: the next of the record's tries.
@@ -139,7 +173,7 @@ impl Anchoring {
     /// Adds a try to its fallbacks; false past [`MAX_ANCHOR_FALLBACKS`].
     pub fn add_try(&mut self, tried: AnchorTry) -> bool {
         let at = self.fallback_count as usize;
-        if tried.flips & !(FLIP_BLOCK | FLIP_INLINE) != 0 || at >= MAX_ANCHOR_FALLBACKS {
+        if tried.zone != AnchorZone::default() && !tried.zone.valid() || tried.flips & !(FLIP_BLOCK | FLIP_INLINE) != 0 || at >= MAX_ANCHOR_FALLBACKS {
             return false;
         }
         self.fallbacks[at] = tried.flips | TRY;
@@ -161,6 +195,19 @@ impl Anchoring {
 
     pub fn set_target(&mut self, name: u32) {
         self.target = name;
+    }
+
+    /// Its `position-area`; false for one out of range.
+    pub fn set_zone(&mut self, zone: AnchorZone) -> bool {
+        if zone.valid() {
+            self.zone = zone;
+        }
+        zone.valid()
+    }
+
+    /// The `position-area` of its option `at`, if it has one.
+    fn zone(&self, at: usize) -> Option<AnchorZone> {
+        Some(self.option(at).1.map_or(self.zone, |tried| tried.zone)).filter(AnchorZone::valid)
     }
 
     /// Adds a rule; false past [`MAX_ANCHOR_RULES`], for a second rule of its property, or for a property past 7 or a
@@ -187,7 +234,8 @@ impl Anchoring {
     /// and 1); 5, a try among the fallbacks: its flips, its default anchor's name or 0, its `justify-self` and
     /// `align-self` (`AnchorTry::alignment`, a byte each), a count of lengths then each (its place in
     /// `AnchorTry::lengths`, a byte; 0 for auto, or 1 and its pixels and percentage, `f64`), a count of rules then each
-    /// as in 3 without the tag. A field cut short, an unknown tag, a name 0, a value out of range, names or a default anchor given twice,
+    /// as in 3 without the tag, then its area as in 6, all zero for none; 6, its `position-area` (once): the columns and the
+    /// rows, the automatic insets and the ways (`AnchorZone`, a byte each). A field cut short, an unknown tag, a name 0, a value out of range, names or a default anchor given twice,
     /// or two rules of one property are `Malformed`; more names, rules or fallbacks than the bounds `TooMany`. An empty record is an empty anchoring.
     pub fn from_record(bytes: &[u8]) -> Result<Anchoring, AnchorRecordError> {
         use AnchorRecordError::{Malformed, TooMany};
@@ -277,10 +325,18 @@ impl Anchoring {
                             return Err(Malformed);
                         }
                     }
+                    let [x, y, autos, ways] = reader.take::<4>()?;
+                    tried.zone = AnchorZone { tracks: [x, y], autos, ways };
                     if anchoring.fallback_count as usize >= MAX_ANCHOR_FALLBACKS {
                         return Err(TooMany);
                     }
                     if !anchoring.add_try(tried) {
+                        return Err(Malformed);
+                    }
+                }
+                TAG_ZONE => {
+                    let [x, y, autos, ways] = reader.take::<4>()?;
+                    if anchoring.zone != AnchorZone::default() || !anchoring.set_zone(AnchorZone { tracks: [x, y], autos, ways }) {
                         return Err(Malformed);
                     }
                 }
@@ -308,6 +364,10 @@ impl Anchoring {
             bytes.extend(rule.name.to_le_bytes());
             bytes.extend(rule.along.to_le_bytes());
             bytes.extend(rule.offset.to_le_bytes());
+        }
+        if self.zone != AnchorZone::default() {
+            bytes.push(TAG_ZONE);
+            bytes.extend(self.zone.bytes());
         }
         for at in 1..=self.fallback_count as usize {
             let (flips, tried) = self.option(at);
@@ -337,6 +397,7 @@ impl Anchoring {
                 bytes.extend(rule.along.to_le_bytes());
                 bytes.extend(rule.offset.to_le_bytes());
             }
+            bytes.extend(tried.zone.bytes());
         }
         bytes
     }
@@ -372,6 +433,9 @@ pub(super) struct AnchorValues {
     pub flips: u8,
     pub centered: u8,
     pub centers: [Option<f64>; 2],
+    /// In a `position-area`: its edges' distances from those of the containing block it is in (left, top, right, bottom,
+    /// negative outside it), and that block's size.
+    pub area: Option<([f64; 4], (f64, f64))>,
 }
 
 impl AnchorValues {
@@ -724,8 +788,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// What an option of `anchoring` (its fallback's `flips`, none for its own rules) gives its box's insets and sizes
     /// in a containing block `cb` wide and high (`AnchorValues`). A flip swaps the box's insets in that axis, its
-    /// rules' edges too (`anchor(top)` for its bottom becomes `anchor(bottom)` for its top); its sizes stay.
-    fn anchor_values(&self, child: u32, anchoring: &Anchoring, option: usize, start: (usize, usize), origin: (f64, f64), cb: (f64, f64)) -> AnchorValues {
+    /// rules' edges too (`anchor(top)` for its bottom becomes `anchor(bottom)` for its top); its sizes stay. `in_area`: `cb`
+    /// is its `position-area`; without its default anchor it has none, and is laid out as if it wrote no area.
+    fn anchor_values(&self, child: u32, anchoring: &Anchoring, option: usize, start: (usize, usize), origin: (f64, f64), cb: (f64, f64), in_area: bool) -> AnchorValues {
         let (flips, tried) = anchoring.option(option);
         let mut values = AnchorValues { flips, ..AnchorValues::default() };
         let style = self.own_style(child);
@@ -740,6 +805,26 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 match slot.checked_sub(6) {
                     Some(margin) => values.margins[margin] = length,
                     None => values.values[slot] = length,
+                }
+            }
+        }
+        // In a `position-area`, what the page wrote: the host's style and rules are for one that places the box itself.
+        let zone = anchoring.zone(option);
+        if let Some(zone) = zone {
+            for slot in 0..4 {
+                if zone.autos & 1 << slot != 0 {
+                    values.values[slot] = Some(None);
+                }
+            }
+            for axis in 0..2 {
+                if zone.ways & 1 << axis != 0 {
+                    // (`normal`: toward the anchor, or centered; `restyled` flips it with the axis.)
+                    values.alignment[axis] = match zone.tracks[axis] {
+                        _ if !in_area => 5,
+                        1 | 3 => 2,
+                        4 | 6 => 1,
+                        _ => 3,
+                    };
                 }
             }
         }
@@ -758,6 +843,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         for rule in rules {
             let (mut property, mut along) = (rule.property, rule.along);
+            if property < 4 && zone.is_some_and(|zone| zone.ways & 4 << (property & 1) != 0) {
+                continue;
+            }
             if flips & FLIP_INLINE != 0 && (property == 0 || property == 2) {
                 (property, along) = (2 - property, 1.0 - along);
             }
@@ -799,6 +887,30 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 values.centered |= 1 << property;
             }
         }
+        if let Some(zone) = zone.filter(|_| in_area) {
+            let insets = [style.inset.left, style.inset.top, style.inset.right, style.inset.bottom];
+            let margins = [style.margin.left, style.margin.top, style.margin.right, style.margin.bottom];
+            for slot in 0..4 {
+                // (An automatic margin is none in it.)
+                if values.margins[slot].map_or(margins[slot].is_auto(), |margin| margin.is_none()) {
+                    values.margins[slot] = Some(Some(0.0));
+                }
+            }
+            for axis in 0..2 {
+                let auto = [axis, axis + 2].map(|slot| values.values[slot].map_or(insets[slot].is_auto(), |inset| inset.is_none()));
+                // An automatic inset is 0 in it, but beside one that is not when the box is aligned `normal`: it is at that one.
+                let normal = zone.ways & 1 << axis != 0;
+                if auto[0] == auto[1] || !normal {
+                    for (slot, _) in [axis, axis + 2].into_iter().zip(auto).filter(|(_, auto)| *auto) {
+                        values.values[slot] = Some(Some(0.0));
+                    }
+                    // Over the three tracks, `normal` is `anchor-center`.
+                    if normal && zone.tracks[axis] == 7 && values.centers[axis].is_none() {
+                        values.centers[axis] = anchor(0).map(|[x, y, width, height]| if axis == 0 { x + width / 2.0 } else { y + height / 2.0 });
+                    }
+                }
+            }
+        }
         values
     }
 
@@ -833,16 +945,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// there, else inside its containing block `cb` when it fits there, else at its start; `unsafe`, not moved back;
     /// `safe`, only off the start of its inset-modified containing block. Logical, as the box's position and its
     /// anchor's box are (`frame.rs`), its start the inline start.
+    /// In a `position-area`, whatever its alignment, the block it is moved back inside is the one the area is in.
     fn anchor_centered(&self, child: u32, values: &AnchorValues, laid: (u32, f64, f64, Edges), cb: (f64, f64)) -> (u32, f64, f64, Edges) {
         let (record, mut x, mut y, margins) = laid;
-        if values.centers == [None, None] {
+        if values.centers == [None, None] && values.area.is_none() {
             return laid;
         }
-        let style = self.style(child);
+        let (area, whole) = values.area.unwrap_or(([0.0; 4], cb));
+        let own = self.style(child);
+        let style = values.restyled(&own);
         let laid_box = self.ws.records[record as usize];
-        let inset = |slot: usize, own: Length, reference: f64| {
-            values.values[slot].unwrap_or_else(|| own.resolve(Some(reference))).unwrap_or(0.0)
-        };
+        let inset = |own: Length, reference: f64| own.resolve(Some(reference));
+        let across = (inset(style.inset.left, cb.0), inset(style.inset.right, cb.0));
+        let down = (inset(style.inset.top, cb.1), inset(style.inset.bottom, cb.1));
+        // An axis's insets from the whole block's edges.
+        let from = |(start, end): (Option<f64>, Option<f64>), axis: usize| (area[axis] + start.unwrap_or(0.0), area[axis + 2] + end.unwrap_or(0.0));
         // The margin box's start from the containing block's (`outer` long in one `size` long, between the insets).
         let place = |center: f64, (start, end): (f64, f64), outer: f64, size: f64, (safe, stays): (bool, bool)| {
             let at = center - outer / 2.0;
@@ -858,17 +975,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 0.0
             }
         };
+        let (inline, block) = abspos_alignments(&style);
+        let outer = laid_box.width + margins.left + margins.right;
         if let Some(center) = values.centers[0] {
-            let insets = (inset(0, style.inset.left, cb.0), inset(2, style.inset.right, cb.0));
-            let outer = laid_box.width + margins.left + margins.right;
-            let overflow = (style.justify_self.safe, style.justify_self_unsafe);
-            x = place(center, insets, outer, cb.0, overflow) + margins.left;
+            let overflow = (own.justify_self.safe, own.justify_self_unsafe);
+            x = place(center + area[0], from(across, 0), outer, whole.0, overflow) + margins.left - area[0];
+        } else if let (Some(_), (Some(_), Some(_)), false) = (values.area, across, inline.0 == AbsAlign::Fill) {
+            x = abspos_aligned_start(inline, from(across, 0), outer, whole.0) + margins.left - area[0];
         }
+        let outer = laid_box.height + margins.top + margins.bottom;
         if let Some(center) = values.centers[1] {
-            let insets = (inset(1, style.inset.top, cb.1), inset(3, style.inset.bottom, cb.1));
-            let outer = laid_box.height + margins.top + margins.bottom;
-            let overflow = (style.align_self_safe, style.align_self_unsafe);
-            y = place(center, insets, outer, cb.1, overflow) + margins.top;
+            let overflow = (own.align_self_safe, own.align_self_unsafe);
+            y = place(center + area[1], from(down, 1), outer, whole.1, overflow) + margins.top - area[1];
+        } else if let (Some(_), (Some(_), Some(_)), false) = (values.area, down, block.0 == AbsAlign::Fill) {
+            y = abspos_aligned_start(block, from(down, 1), outer, whole.1) + margins.top - area[1];
         }
         (record, x, y, margins)
     }
@@ -969,11 +1089,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 tried |= 1 << flips;
             }
             let target = anchoring.option(option).1.map_or(anchoring.target(), |own| (own.target != 0).then_some(own.target));
-            let (from, cb) = if target.is_some_and(|name| self.anchor_rect(start, name, site.origin).is_some()) {
+            let found = target.and_then(|name| self.anchor_rect(start, name, site.origin));
+            let (mut from, mut cb) = if found.is_some() {
                 *scrollable.get_or_insert_with(|| self.scrollable_block(site, port))
             } else {
                 ((0.0, 0.0), port)
             };
+            // Its `position-area`: the tracks between the block's edges and the anchor's, those of an anchor outside the
+            // block moving out with it.
+            let area = anchoring.zone(option).zip(found).map(|(zone, [x, y, width, height])| {
+                let [columns, rows] = zone.flipped(anchoring.option(option).0);
+                let span = |tracks: u8, (from, length): (f64, f64), size: f64| {
+                    let (near, far) = (from, from + length);
+                    let lines = [near.min(0.0), near, far, far.max(size)];
+                    (lines[tracks.trailing_zeros() as usize], lines[8 - tracks.leading_zeros() as usize])
+                };
+                let (left, right) = span(columns, (x - from.0, width), cb.0);
+                let (top, bottom) = span(rows, (y - from.1, height), cb.1);
+                let whole = std::mem::replace(&mut cb, (right - left, bottom - top));
+                from = (from.0 + left, from.1 + top);
+                ([left, top, whole.0 - right, whole.1 - bottom], whole)
+            });
             let frame = StaticFrame {
                 x: frame.x - from.0,
                 y: frame.y - from.1,
@@ -982,7 +1118,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 ..frame
             };
             let origin = (site.origin.0 + from.0, site.origin.1 + from.1);
-            let values = self.anchor_values(child, &anchoring, option, start, origin, cb);
+            let mut values = self.anchor_values(child, &anchoring, option, start, origin, cb, area.is_some());
+            values.area = area;
             #[cfg(test)]
             {
                 self.ws.anchor_layouts += 1;
@@ -1042,7 +1179,12 @@ mod tests {
         let refused = |bytes: &[u8]| Anchoring::from_record(bytes).unwrap_err();
         // An unknown tag, a name 0, names or a default anchor twice, a property past 7, two rules of one property, a
         // fraction not finite, another flip.
-        assert_eq!(refused(&[6, 0]), AnchorRecordError::Malformed);
+        assert_eq!(refused(&[7, 0]), AnchorRecordError::Malformed);
+        // An area of no column, past the bits it has, cut short, or twice.
+        assert!(Anchoring::from_record(&[6, 1, 7, 15, 15]).is_ok_and(|read| read.to_record() == [6, 1, 7, 15, 15]));
+        for bytes in [&[6, 0, 1, 0, 0][..], &[6, 1, 8, 0, 0], &[6, 1, 1, 16, 0], &[6, 1, 1, 0, 16], &[6, 1, 1, 0], &[6, 1, 1, 0, 0, 6, 1, 1, 0, 0]] {
+            assert_eq!(refused(bytes), AnchorRecordError::Malformed, "{bytes:?}");
+        }
         assert_eq!(refused(&[1, 1, 0, 0, 0, 0]), AnchorRecordError::Malformed);
         assert_eq!(refused(&[1, 0]), AnchorRecordError::Malformed);
         assert_eq!(refused(&[1, 1, 1, 0, 0, 0, 1, 1, 2, 0, 0, 0]), AnchorRecordError::Malformed);
@@ -1079,6 +1221,7 @@ mod tests {
     #[test]
     fn a_try_is_read_whole_or_refused() {
         let mut tried = AnchorTry { flips: FLIP_INLINE, target: 9, alignment: [2, 0], ..AnchorTry::default() };
+        tried.zone = AnchorZone { tracks: [4, 2], autos: 3, ways: 1 };
         tried.lengths[0] = Some(None);
         tried.lengths[7] = Some(Some((3.0, 50.0)));
         assert!(tried.add_rule(AnchorRule { property: 1, name: 0, along: 1.0, offset: 4.0 }));
@@ -1094,15 +1237,17 @@ mod tests {
         }
         // Its flips, its alignment, a length's place, one given twice, its kind.
         for bytes in [
-            &[5, 4, 0, 0, 0, 0, 0, 0, 0, 0][..],
-            &[5, 0, 0, 0, 0, 0, 6, 0, 0, 0],
-            &[5, 0, 0, 0, 0, 0, 0, 0, 1, 10, 0, 0],
-            &[5, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 1, 0, 0],
-            &[5, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 0],
+            &[5, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..],
+            &[5, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0],
+            &[5, 0, 0, 0, 0, 0, 0, 0, 1, 10, 0, 0, 0, 0, 0, 0],
+            &[5, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 1, 0, 0, 0, 0, 0, 0],
+            &[5, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 0, 0, 0, 0, 0],
+            // An area with columns and no row.
+            &[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
         ] {
             assert_eq!(Anchoring::from_record(bytes), Err(AnchorRecordError::Malformed), "{bytes:?}");
         }
-        let empty = [5u8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let empty = [5u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         assert!(Anchoring::from_record(&empty.repeat(16)).is_ok());
         assert_eq!(Anchoring::from_record(&empty.repeat(17)), Err(AnchorRecordError::TooMany));
     }

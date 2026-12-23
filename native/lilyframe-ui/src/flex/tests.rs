@@ -2928,6 +2928,66 @@ fn a_box_with_a_default_anchor_has_the_scrollable_area_as_its_containing_block()
     assert_eq!(lay_out(reversed, Style::default(), 0.0, 1), (-220.0, 0.0, 320.0, 200.0));
 }
 
+/// `position-area` (CSS Anchor Positioning 1 §3.1) is the box's containing block, as Chromium 152 has it, probed with 70
+/// boxes: here in a block 400 × 300, an anchor 60 × 40 at `at`. Its percentages are of the area; `normal` puts it toward
+/// the anchor, or centered on it over the three tracks; an automatic inset is 0, but beside one that is not when it is
+/// aligned `normal`; an automatic margin is 0; larger than its area, it is moved back inside the block; an anchor outside
+/// the block takes the grid's edge out with it; without its anchor, it is laid out as if no area was written.
+#[test]
+fn a_position_area_is_the_box_s_containing_block() {
+    const NORMAL: u8 = 3;
+    let lay_out = |at: (f64, f64), tracks: [u8; 2], ways: u8, change: &dyn Fn(&mut Style)| {
+        let root = Style { display: Display::Block, position: Position::Relative, width: p(400.0), height: p(300.0), ..Style::default() };
+        let mut tree = FlexTree::new(root);
+        let inset = EdgeLengths { left: p(at.0), top: p(at.1), right: Length::Auto, bottom: Length::Auto };
+        let anchor = Style { position: Position::Absolute, inset, width: p(60.0), height: p(40.0), ..Style::default() };
+        let anchor = tree.add(NodeId::ROOT, block(anchor)).unwrap();
+        tree.set_anchoring(anchor, anchor_named(&[1])).unwrap();
+        let mut style = block(Style { position: Position::Absolute, width: p(20.0), height: p(20.0), inset: EdgeLengths::all(Length::Auto), ..Style::default() });
+        change(&mut style);
+        let insets = [style.inset.left, style.inset.top, style.inset.right, style.inset.bottom];
+        let autos = (0..4).map(|slot| u8::from(insets[slot].is_auto()) << slot).sum();
+        let positioned = tree.add(NodeId::ROOT, style).unwrap();
+        let mut anchoring = Anchoring::default();
+        anchoring.set_target(if ways > NORMAL { 2 } else { 1 });
+        assert!(anchoring.set_zone(AnchorZone { tracks, autos, ways: ways & NORMAL }));
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, positioned);
+        [rect.x, rect.y, rect.width, rect.height]
+    };
+    let inside = (150.0, 100.0);
+    let size = |width: Length, height: Length| move |s: &mut Style| (s.width, s.height) = (width, height);
+    let (half, whole) = (Length::Percent(50.0), Length::Percent(100.0));
+    // `bottom right; width: 100%; height: 50%`, `top left`, `center`, `top`, `span-all`.
+    assert_eq!(lay_out(inside, [4, 4], NORMAL, &size(whole, half)), [210.0, 140.0, 190.0, 80.0]);
+    assert_eq!(lay_out(inside, [1, 1], NORMAL, &|_| {}), [130.0, 80.0, 20.0, 20.0]);
+    assert_eq!(lay_out(inside, [2, 2], NORMAL, &size(Length::Percent(200.0), whole)), [120.0, 100.0, 120.0, 40.0]);
+    assert_eq!(lay_out(inside, [7, 1], NORMAL, &size(p(200.0), p(20.0))), [80.0, 80.0, 200.0, 20.0]);
+    assert_eq!(lay_out(inside, [7, 7], NORMAL, &size(half, half)), [80.0, 45.0, 200.0, 150.0]);
+    // Larger than its area: back inside the block; than the block: from its start.
+    assert_eq!(lay_out(inside, [4, 4], NORMAL, &size(p(350.0), p(250.0))), [50.0, 50.0, 350.0, 250.0]);
+    assert_eq!(lay_out(inside, [1, 1], NORMAL, &size(p(600.0), p(20.0))), [0.0, 80.0, 600.0, 20.0]);
+    // An inset given: the box is at it, or aligned in what it leaves when an alignment is written (`justify-self: center`).
+    let left = |value: Length| move |s: &mut Style| s.inset.left = value;
+    assert_eq!(lay_out(inside, [1, 1], NORMAL, &left(p(10.0))), [10.0, 80.0, 20.0, 20.0]);
+    assert_eq!(lay_out(inside, [1, 1], NORMAL, &left(Length::Percent(10.0))), [15.0, 80.0, 20.0, 20.0]);
+    let centered = |s: &mut Style| {
+        s.inset.left = p(10.0);
+        s.justify_self.value = Justify::Center;
+    };
+    assert_eq!(lay_out(inside, [1, 1], 2, &centered), [70.0, 80.0, 20.0, 20.0]);
+    assert_eq!(lay_out(inside, [4, 4], NORMAL, &|s| s.margin = EdgeLengths::all(Length::Auto)), [210.0, 140.0, 20.0, 20.0]);
+    // An anchor past the block's edges.
+    let gone = (-100.0, 350.0);
+    assert_eq!(lay_out(gone, [4, 1], NORMAL, &|_| {}), [-40.0, 330.0, 20.0, 20.0]);
+    assert_eq!(lay_out(gone, [1, 4], NORMAL, &|_| {}), [-100.0, 370.0, 20.0, 20.0]);
+    assert_eq!(lay_out(gone, [7, 7], NORMAL, &|_| {}), [-80.0, 360.0, 20.0, 20.0]);
+    // Its anchor not found (the last way, here, names another): `left: 3px; width: 50%` of the block.
+    let lost = |s: &mut Style| (s.inset.left, s.width) = (p(3.0), half);
+    assert_eq!(lay_out(inside, [4, 4], 4 | NORMAL, &lost), [3.0, 0.0, 200.0, 20.0]);
+}
+
 /// An @position-try rule among the options (CSS Anchor Positioning 1 §5.3): what it gives stands in place of the box's own
 /// insets, sizes, margins, alignment and rules, a percentage of the containing block; the flips after it. The box, below
 /// an anchor at 80 to 90 in a block 200 × 100, overflows by its own rules.

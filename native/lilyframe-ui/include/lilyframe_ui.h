@@ -2046,8 +2046,14 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
  *     its align-self (uint8 each: 1 start, 2 end, 3 center, 4 stretch, 5 normal, 0 as the style has it), a count
  *     (uint8) of lengths, each its property (uint8: 0 left, 1 top, 2 right, 3 bottom, 4 width, 5 height, 6 to 9 the
  *     left, top, right and bottom margins) then 0 for auto or 1, pixels and a percentage of the containing block
- *     (doubles), and a count (uint8) of rules, each as in 3 without its tag: they stand in place of the node's.
- * Names and the default anchor at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
+ *     (doubles), a count (uint8) of rules, each as in 3 without its tag, and its area as in 6 without its tag (all 0:
+ *     none): they stand in place of the node's;
+ *   6 its position-area, the node's containing block once its default anchor is found: the columns, then the rows it spans
+ *     (uint8 each: a mask of 1 left or top, 2 center, 4 right or bottom), the insets the page left auto (uint8: a bit by
+ *     property, 0 to 3) whatever the style has, and its ways (uint8: bits 0 and 1, justify-self and align-self are
+ *     normal, whatever the style has; bits 2 and 3, the rules of the insets in x and in y are the area's own, for a host
+ *     that places the node itself, and are not read).
+ * Names, the default anchor and the area at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
  * fallbacks. The record is read whole before anything is kept: one cut short, with an unknown tag or a value out
  * of range is LF_UI_MALFORMED_OPERATION, one past the bounds (or longer than LF_UI_MAX_ANCHOR_RECORD bytes)
  * LF_UI_INVALID_COUNT, and the node keeps the record it had; LF_UI_WRONG_DOCUMENT or LF_UI_STALE_ID for an

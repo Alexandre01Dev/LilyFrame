@@ -40,6 +40,27 @@ pub struct AnchorSpec {
     /// `position-area`, its keywords as written: made rules and self-alignment when the element's node is built
     /// (`compiler::finish::position_area`), never in its record.
     pub area: Option<String>,
+    /// That area as the core lays the box out in it.
+    pub zone: Option<AnchorZone>,
+}
+
+/// A `position-area` as the box's containing block (CSS Anchor Positioning 1 §3.1), and what the page wrote that its rules
+/// and self-alignment (for a host that places the box itself) are over.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AnchorZone {
+    /// The columns, then the rows it spans ([`area`]).
+    pub tracks: [u8; 2],
+    /// The insets written `auto`, a bit by property (0 left, 1 top, 2 right, 3 bottom).
+    pub autos: u8,
+    /// Bits 0 and 1: `justify-self` and `align-self` are `normal`. Bits 2 and 3: the rules of the insets in x and in y are the
+    /// area's.
+    pub ways: u8,
+}
+
+impl AnchorZone {
+    fn line(&self) -> String {
+        format!("a {} {} {} {}\n", self.tracks[0], self.tracks[1], self.autos, self.ways)
+    }
 }
 
 /// Among a fallback's flips: they are of an @position-try rule.
@@ -56,6 +77,8 @@ pub struct AnchorTry {
     pub lengths: Vec<(u8, Option<[f64; 2]>)>,
     /// `justify-self` and `align-self`: 1 start, 2 end, 3 center, 4 stretch, 5 normal; 0 as its style has it.
     pub alignment: [u8; 2],
+    /// Its `position-area` ([`AnchorSpec::zone`]).
+    pub zone: Option<AnchorZone>,
 }
 
 impl AnchorSpec {
@@ -70,8 +93,8 @@ impl AnchorSpec {
     }
 
     /// Its record's body: lines of text (`n <names>`, `t <name>`, `r <property> <name or -> <along> <offset>`,
-    /// `f <flips>`; each try after them, `y <name or -> <justify> <align>`, its lengths `l <property> auto` or `l
-    /// <property> <pixels> <percentage>`, and its rules).
+    /// `a <columns> <rows> <automatic insets> <ways>`, `f <flips>`; each try after them, `y <name or -> <justify> <align>`, its lengths `l <property> auto` or `l
+    /// <property> <pixels> <percentage>`, its rules and its area).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut s = String::new();
         if !self.names.is_empty() {
@@ -82,6 +105,9 @@ impl AnchorSpec {
         }
         for r in &self.rules {
             s += &format!("r {} {} {} {}\n", r.property, r.name.as_deref().unwrap_or("-"), r.along, r.offset);
+        }
+        if let Some(zone) = &self.zone {
+            s += &zone.line();
         }
         if !self.fallbacks.is_empty() {
             s += &format!("f {}\n", self.fallbacks.iter().map(u8::to_string).collect::<Vec<_>>().join(" "));
@@ -96,6 +122,9 @@ impl AnchorSpec {
             }
             for r in &t.rules {
                 s += &format!("r {} {} {} {}\n", r.property, r.name.as_deref().unwrap_or("-"), r.along, r.offset);
+            }
+            if let Some(zone) = &t.zone {
+                s += &zone.line();
             }
         }
         s.into_bytes()
@@ -119,6 +148,15 @@ impl AnchorSpec {
                     }
                     let rules = spec.tries.last_mut().map_or(&mut spec.rules, |t| &mut t.rules);
                     rules.push(AnchorRule { property, name: (name != "-").then(|| name.to_string()), along, offset });
+                }
+                "a" => {
+                    let numbers: Vec<u8> = words.map(|w| w.parse().ok()).collect::<Option<_>>()?;
+                    let &[x, y, autos, ways] = &numbers[..] else { return None };
+                    if !(1..=7).contains(&x) || !(1..=7).contains(&y) || autos > 15 || ways > 15 {
+                        return None;
+                    }
+                    let zone = spec.tries.last_mut().map_or(&mut spec.zone, |t| &mut t.zone);
+                    *zone = Some(AnchorZone { tracks: [x, y], autos, ways });
                 }
                 "y" => {
                     let target = Some(words.next()?).filter(|t| *t != "-").map(str::to_string);
@@ -390,7 +428,7 @@ mod tests {
         let Some(Anchored::Fallbacks(f)) = declaration("position-try", "most-width --a flip-block, --b") else { panic!() };
         assert_eq!(f, vec![(Some("--a".into()), 1), (Some("--b".into()), 0)]);
         assert!(declaration("position-try-fallbacks", "--a --b").is_none());
-        let tried = AnchorTry { target: None, rules: vec![r.clone()], lengths: vec![(0, None), (6, Some([1.5, 20.0]))], alignment: [2, 0] };
+        let tried = AnchorTry { target: None, rules: vec![r.clone()], lengths: vec![(0, None), (6, Some([1.5, 20.0]))], alignment: [2, 0], zone: Some(AnchorZone { tracks: [7, 1], autos: 5, ways: 9 }) };
         let mut spec = AnchorSpec { names: vec!["--a".into()], target: Some("--b".into()), rules: vec![r], fallbacks: vec![1, TRY | 2], tries: vec![tried], ..AnchorSpec::default() };
         assert_eq!(AnchorSpec::from_bytes(&spec.to_bytes()), Some(spec.clone()));
         spec.tries.clear();

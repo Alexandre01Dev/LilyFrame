@@ -1711,6 +1711,11 @@ impl Document {
             bytes.push(3);
             bytes.extend(rule);
         }
+        let zone = |zone: lilyframe_compiler::anchor::AnchorZone| [zone.tracks[0], zone.tracks[1], zone.autos, zone.ways];
+        if let Some(own) = spec.zone {
+            bytes.push(6);
+            bytes.extend(zone(own));
+        }
         let mut tries = spec.tries.iter();
         for &flips in spec.fallbacks.iter().take(core::MAX_ANCHOR_FALLBACKS) {
             let tried = if flips & lilyframe_compiler::anchor::TRY != 0 { tries.next() } else { None };
@@ -1735,6 +1740,7 @@ impl Document {
             }
             bytes.push(rules.len() as u8);
             bytes.extend(rules.concat());
+            bytes.extend(zone(tried.zone.unwrap_or_default()));
         }
         bytes
     }

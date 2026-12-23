@@ -1479,7 +1479,9 @@ keeps the style's value (the declaration's fallback). With fallbacks, the box is
 each flip of them, until its margin box stays in its inset-modified containing block; with none that fits, in its own.
 Absolute boxes placed earlier in the same containing block are anchors for the later ones (chains in one layout).
 A box whose default anchor is found in a scroll container's padding box, or in the root's, has all the in-flow content as
-its containing block (`Pass::scrollable_block`).
+its containing block (`Pass::scrollable_block`). With a `position-area` (entry 6), its containing block is that area: its
+percentages, margins and insets are of it, `normal` aligns it toward its anchor, and a box larger than its area is moved
+back inside the block the area is in.
 
 The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
 `stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is

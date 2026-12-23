@@ -495,19 +495,22 @@ static int check_document(void *module)
     }
     uint8_t unknown[22];
     anchor_rule(unknown, 8);
-    /* A try (an @position-try rule): its flips, default anchor and alignment, one length (left: 3px) and no rule; cut
+    /* A try (an @position-try rule): its flips, default anchor and alignment, one length (left: 3px), no rule and no area; cut
      * anywhere it refuses the record; at most LF_UI_MAX_ANCHOR_FALLBACKS of them. */
-    uint8_t tried[28 * (LF_UI_MAX_ANCHOR_FALLBACKS + 1u)];
+    uint8_t tried[32 * (LF_UI_MAX_ANCHOR_FALLBACKS + 1u)];
     memset(tried, 0, sizeof tried);
     for (uint32_t index = 0; index <= LF_UI_MAX_ANCHOR_FALLBACKS; index++) {
         const double left = 3.0;
-        tried[28 * index] = 5;
-        tried[28 * index + 8] = 1;
-        tried[28 * index + 10] = 1;
-        memcpy(tried + 28 * index + 11, &left, sizeof left);
+        tried[32 * index] = 5;
+        tried[32 * index + 8] = 1;
+        tried[32 * index + 10] = 1;
+        memcpy(tried + 32 * index + 11, &left, sizeof left);
     }
+    /* A position-area: right of the anchor and below it, every inset automatic, both alignments normal; one of no column. */
+    const uint8_t area[5] = {6, 4, 4, 15, 15};
+    const uint8_t no_area[5] = {6, 0, 4, 15, 15};
     int cut_tries_refused = set_anchors != NULL;
-    for (uint32_t length = 1; cut_tries_refused && length < 28; length++) {
+    for (uint32_t length = 1; cut_tries_refused && length < 32; length++) {
         /* In a buffer of its length, so that a read past it is one past the allocation. */
         uint8_t *cut = malloc(length);
         if (cut == NULL) {
@@ -526,7 +529,10 @@ static int check_document(void *module)
         || set_anchors(document, text_id, ruled, (uint32_t)ruled_length) != LF_UI_INVALID_COUNT
         || set_anchors(document, text_id, unknown, sizeof unknown) != LF_UI_MALFORMED_OPERATION
         || !cut_tries_refused
-        || set_anchors(document, text_id, tried, 28u * LF_UI_MAX_ANCHOR_FALLBACKS) != LF_UI_OK
+        || set_anchors(document, text_id, area, sizeof area) != LF_UI_OK
+        || set_anchors(document, text_id, area, sizeof area - 1u) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, no_area, sizeof no_area) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, tried, 32u * LF_UI_MAX_ANCHOR_FALLBACKS) != LF_UI_OK
         || set_anchors(document, text_id, tried, sizeof tried) != LF_UI_INVALID_COUNT
         || set_anchors(document, text_id, named, LF_UI_MAX_ANCHOR_RECORD + 1u) != LF_UI_INVALID_COUNT
         || set_anchors(document, stale, named, 6) != LF_UI_STALE_ID
