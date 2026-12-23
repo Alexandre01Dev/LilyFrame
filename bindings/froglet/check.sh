@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Builds the examples and the logic of their page with frog, runs them as native programs, without a window, and reads what
-# they print. $FROG names the frog to use, else the one on PATH.
+# they print. $FROG, or $LILYFRAME_FROG, names the frog to use, else the one on PATH.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-frog="${FROG:-frog}"
+frog="${FROG:-${LILYFRAME_FROG:-frog}}"
+"$frog" help 2>&1 | grep -q embed || { echo "$(command -v "$frog") does not know \"frog embed\": name another in \$LILYFRAME_FROG" >&2; exit 2; }
 cd "$here/example"
 mkdir -p native out
 cp "$here/../lib/"*.* native/
