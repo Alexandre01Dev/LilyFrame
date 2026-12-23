@@ -1967,7 +1967,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // The fixed layout needs the table's width; without one, the table is laid out as auto.
         let fixed_layout = style.table.fixed && width.is_some();
         let mut used_width = match width {
-            Some(width) if fixed_layout => width,
+            Some(width) if fixed_layout => width.max(grid.captions),
             Some(width) => width.max(outer_min),
             None => {
                 // What its columns' percentages ask: Blink's layout pass always takes them (Edge 158, WPT css-tables
@@ -2058,8 +2058,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child = self.ws.children[child_base + index];
             let child_style = self.source.style(child);
             if child_style.display == Display::TableCaption && !child_style.table.caption_bottom {
-                let record = self.table_caption(child, depth, used_width)?;
-                let margins = child_style.margin.resolve(Some(used_width));
+                let (record, margins) = self.table_caption(child, depth, used_width)?;
                 top_captions += self.ws.records[record as usize].height + margins.vertical();
             }
         }
@@ -2231,8 +2230,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child = self.ws.children[child_base + index];
             let child_style = self.source.style(child);
             if child_style.display == Display::TableCaption && child_style.table.caption_bottom {
-                let record = self.table_caption(child, depth, used_width)?;
-                let margins = child_style.margin.resolve(Some(used_width));
+                let (record, margins) = self.table_caption(child, depth, used_width)?;
                 bottom_captions += self.ws.records[record as usize].height + margins.vertical();
             }
         }
@@ -2402,8 +2400,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child_style = self.source.style(child);
             let placed = match child_style.display {
                 Display::TableCaption => {
-                    let record = self.table_caption(child, depth, used_width)?;
-                    let margins = child_style.margin.resolve(Some(used_width));
+                    let (record, margins) = self.table_caption(child, depth, used_width)?;
                     let height = self.ws.records[record as usize].height + margins.vertical();
                     let top = if child_style.table.caption_bottom {
                         let top = caption_bottom;
@@ -2873,21 +2870,32 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
     }
 
-    /// A caption laid out at the table's inner width.
-    fn table_caption(&mut self, caption: u32, depth: usize, width: f64) -> Result<u32, PassError> {
-        let margins = self.source.style(caption).margin.resolve(Some(width));
-        self.compute(
+    /// A caption laid out as a block in the table's border box, and its margins: as wide as it when it has no width of its
+    /// own, its automatic margins sharing what it leaves (Chromium 152, probed: `width: 100px; margin: 0 auto` in the
+    /// middle of a table of 230; WPT CSS2 `floats-wrap-bfc-006`).
+    fn table_caption(&mut self, caption: u32, depth: usize, width: f64) -> Result<(u32, Edges), PassError> {
+        let style = self.source.style(caption);
+        let margins = style.margin.resolve(Some(width));
+        let room = (width - margins.horizontal()).max(0.0);
+        let fills = style.width.is_auto() && (style.aspect_ratio.is_none() || style.height.is_auto());
+        let record = self.compute(
             caption,
             depth + 1,
             Some(width),
             None,
-            Some((width - margins.horizontal()).max(0.0)),
+            fills.then_some(room),
             None,
-            None,
+            (!fills).then_some(room),
             None,
             false,
             false,
-        )
+        )?;
+        let free = width - self.ws.records[record as usize].width - margins.horizontal();
+        let auto = super::auto_count(&style.margin, true);
+        if auto == 0 || free <= 0.0 {
+            return Ok((record, margins));
+        }
+        Ok((record, super::auto_margins(margins, &style.margin, true, unit_div(free, auto))))
     }
 
     /// A row's record, its cells placed in it at their columns, aligned in their rows.
