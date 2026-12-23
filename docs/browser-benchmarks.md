@@ -442,6 +442,37 @@ same pages opened without their style sheets, as the table of saved pages above.
 on the pages as they are, at their top and 2,400 px lower: the same but for the page's scroll bar, which is fading when
 the picture is taken and differs as much between two runs of one build (99.8 % of the pixels at least).
 
+## Laying out text
+
+**A slowdown caught before it was pushed.** The layout batch that brought the WPT to 91.9 % (`2c40a130`) made laying out
+saved pages 3 to 18 % dearer in instructions. The comparison of the two builds, run before each push, showed it, and the
+batch was held. Two causes, both in the walk over a line's letters: a check for spacing and joined scripts on every
+letter, and a look ahead of five letters kept by copying. Plain text now takes a short way that skips both, and the look
+ahead is a ring that nothing moves. The result is cheaper than what it replaces.
+
+Saved pages with their style sheets, no network, 1280 x 800, `kit-b14` (`60f56dfc`) against `kit-b17` (`5a6bd867`), builds in
+turn, median of 3 rounds, 2026-12-23 06:02, Mac on mains but busy (load average above 30: **the milliseconds are rough,
+the instructions are not**). Laying out the page once it is open, the second time in the same process:
+
+| Page | Before, M instructions | After | |
+|---|---|---|---|
+| fr.wikipedia.org/wiki/France | 4,022 | 3,485 | -13 % |
+| en.wikipedia.org/wiki/Frog | 1,345 | 1,131 | -16 % |
+| react.dev | 1,009 | 867 | -14 % |
+| www.lemonde.fr | 379 | 354 | -7 % |
+| github.com/facebook/react | 257 | 246 | -4 % |
+| developer.mozilla.org | 217 | 208 | -4 % |
+| www.apple.com | 89 | 85 | -4 % |
+| news.ycombinator.com | 109 | 108 | -1 % |
+| youtube.com, no film listed | 12 | 12 | 0 |
+
+Not everything is cheaper: the first layout of GitHub takes 3 to 13 % more (1,023 to 1,055 in one run of the comparison, 953
+to 1,074 in the other), and compiling a page takes 0 to 4 % more instructions, for the properties that are now followed.
+
+The core alone (`cargo test --release --lib perf_tests -- --ignored`, one core, no window), 1,000 blocks of prose with
+links: first layout 49.3 to 23.2 ms, a whole relayout 44.8 to 19.5 ms, 97.0 to 47.2 G instructions. Plain text: 69.0 to
+44.7 ms, 0.86 to 1.00 ms, 12.9 to 10.7 G.
+
 ## Scrolling
 
 The page scrolls itself by 24 px a frame for 2.5 s, twice, and counts its own frames with `requestAnimationFrame`. The
