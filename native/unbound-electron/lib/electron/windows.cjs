@@ -198,7 +198,7 @@ class WebContents extends EventEmitter {
     this._audioMuted = false;
     this._userAgent = null; // (its session's until it is set)
     this.ipc = new IpcMain();
-    this.session = lazy.protocol.session.defaultSession;
+    this.session = lazy.protocol.sessionNamed(this._prefs);
     this.hostWebContents = null;
     this.devToolsWebContents = null;
     this.debugger = {

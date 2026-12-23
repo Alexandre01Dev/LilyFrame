@@ -1105,6 +1105,13 @@ async function loadPage(url, context = {}, options = {}) {
   return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {} };
 }
 
+/** The session that options name (`webPreferences`, a request's): `session`, else `partition`, else the default one
+ *  (web_contents.cc, net-client-request.ts). */
+function sessionNamed({ session: given, partition } = {}) {
+  if (given instanceof Session) return given;
+  return Session.fromPartition(typeof partition === 'string' ? partition : '');
+}
+
 const session = {
   get defaultSession() {
     return Session.fromPartition('');
@@ -1119,6 +1126,7 @@ module.exports = {
   session,
   Protocol,
   Session,
+  sessionNamed,
   privileged,
   schemesWith,
   spoolSite,

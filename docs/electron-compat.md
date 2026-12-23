@@ -848,6 +848,10 @@ main process is the page's network, as Chromium's network service is a renderer'
   Electron's messages, a signal aborts the request on the wire, a failure rejects with `net::ERR_…`, and the cache
   modes `no-cache` and `reload` add `max-age=0` and `no-cache`, as their load flags do. The response's `Set-Cookie`
   lines stay readable. Before, both were Node's fetch: no cookies, no `webRequest`, no protocol handler.
+- **A window's or a view's session is the one its `webPreferences` name**: `session`, else `partition`, else the default
+  one. Before, both were ignored and every page had the default session's cookies, storage, caches, protocol handlers
+  and `webRequest` listeners, a page of a partition in memory included. An app that gives a `persist:` partition finds
+  it empty once: what its pages had kept is in the default session's files, left where they are.
 - **Cookies are one store**: the session's (`session.cookies`: `get`, `set`, `remove`, `flushStore`, the `changed`
   event; those with an expiry kept in `unbound-cookies.json` under `userData` for the default session and a `persist:`
   partition, everything in memory for the others). The servers' `Set-Cookie` goes there, `document.cookie` reads and
