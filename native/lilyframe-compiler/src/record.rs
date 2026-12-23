@@ -93,6 +93,16 @@ pub mod prop {
     /// keyframe the count of its shadows (i32, -1 for none known) and each shadow as BOX_SHADOW lays one out (format 14
     /// too: an older reader skips it, the shadows then not animated).
     pub const ANIMATION_SHADOWS: u16 = 58;
+    /// After ANIMATIONS, when one of them gives custom properties something reads (`motion::Animation::discrete`): an
+    /// i32, the animations' count, then for each its properties' count (i32) and for each its name, its keys' count
+    /// (i32) and for each key its offset, its easing and its value (none: the element's own) (format 14 too: an older
+    /// reader skips it, the custom properties then not animated).
+    pub const ANIMATION_CUSTOM: u16 = 70;
+    /// How a box snaps what it scrolls, or is snapped to (`node::ScrollSnap`, CSS Scroll Snap 1): a byte (1 along x, 2
+    /// along y, 4 mandatory, 8 scroll-snap-stop: always), its alignments along the block and the inline axis (a byte
+    /// each: 0 none, 1 start, 2 end, 3 center), its scroll-padding (pixels and a percentage a side: left, top,
+    /// right, bottom) and its scroll-margin (a side each), all doubles. An older reader skips it: nothing snaps.
+    pub const SCROLL_SNAP: u16 = 71;
     /// An element's group opacity (format 12).
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix (format 13 too: an older reader skips it).
@@ -475,6 +485,16 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
             }
         });
     }
+    if let Some(s) = n.snap.as_deref() {
+        add(prop::SCROLL_SNAP, &|b| {
+            b.u8(s.axes[0] as u8 | (s.axes[1] as u8) << 1 | (s.mandatory as u8) << 2 | (s.always as u8) << 3);
+            b.u8(s.align[0] as u8);
+            b.u8(s.align[1] as u8);
+            for v in s.padding.into_iter().flatten().chain(s.margin) {
+                b.f64(v);
+            }
+        });
+    }
     // Its visibility when it is not visible, as drawn and as computed (a transition of it runs while they differ).
     if n.visibility != [crate::node::VISIBLE; 2] {
         add(prop::VISIBILITY, &|b| {
@@ -606,6 +626,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         }
         if animations.iter().any(|a| a.fields & crate::motion::field::VISIBILITY != 0) {
             add(prop::ANIMATION_VISIBILITY, &|b| write_animation_visibility(b, animations));
+        }
+        if animations.iter().any(|a| !a.discrete.is_empty()) {
+            add(prop::ANIMATION_CUSTOM, &|b| write_animation_custom(b, animations));
         }
     }
     // A date or time input's fields (DATE_INPUT, 44): FrogLight edits them as the C# view does.
@@ -957,6 +980,26 @@ fn write_animation_visibility(b: &mut Writer, animations: &[crate::motion::Anima
         b.i32(a.frames.len() as i32);
         for k in &a.frames {
             b.u8(k.visibility);
+        }
+    }
+}
+
+/// ANIMATION_CUSTOM's body: each animation's custom properties and their keys.
+fn write_animation_custom(b: &mut Writer, animations: &[crate::motion::Animation]) {
+    b.i32(animations.len() as i32);
+    for a in animations {
+        b.i32(a.discrete.len() as i32);
+        for d in &a.discrete {
+            b.str(Some(&d.property));
+            b.i32(d.keys.len() as i32);
+            for (offset, easing, value) in &d.keys {
+                b.f64(*offset);
+                easing_of(b, easing);
+                b.u8(value.is_some() as u8);
+                if let Some(value) = value {
+                    b.str(Some(value));
+                }
+            }
         }
     }
 }

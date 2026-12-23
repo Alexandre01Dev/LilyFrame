@@ -453,6 +453,10 @@ fn anchor_named(page: &Page, named: &HashMap<String, Vec<usize>>, name: &str, n:
     named.get(name)?.iter().rev().copied().find(|&a| !inside(page, a, n))
 }
 
+/// How many times a layout is given what the view reads from its anchors: a chain of as many boxes, each anchored to the
+/// one before it, is in place; two boxes that would follow each other stop there.
+const ANCHOR_ROUNDS: usize = 8;
+
 /// Whether the core places the anchored node `n` (its rules and fallbacks sent): an absolute box, but one whose
 /// containing block is an inline box (the core lays that out on its lines, where it reads no anchors), or one an anchor
 /// of which is in a scroll container its containing block is not in (the core's boxes are not scrolled: its place
@@ -825,12 +829,14 @@ pub struct View {
     /// page's zoom, as a browser's `devicePixelRatio`). 1 until the first frame.
     pub(crate) pixel_ratio: f32,
     pub frames: u64,
-    wake: Option<Instant>,
+    pub(crate) wake: Option<Instant>,
+    /// The page's snap containers (`snap`).
+    pub(crate) snapping: crate::snap::Snapping,
     fonts_for_faces: HashMap<String, String>,
     /// What the content's height was walked for (the boxes' revision, what is fixed and clipped).
     height_for: Option<(u64, u64)>,
     /// Bumped each time what is fixed and clipped is looked for again.
-    subtrees_version: u64,
+    pub(crate) subtrees_version: u64,
     /// The nodes whose places are by anchors (`resolve_anchors`), as found at that `subtrees_version`; with those that
     /// are anchors, all the nodes with an anchor spec.
     anchored: Option<(u64, Vec<usize>)>,
@@ -1538,6 +1544,7 @@ impl View {
             pixel_ratio: 1.0,
             frames: 0,
             wake: None,
+            snapping: Default::default(),
             fonts_for_faces: HashMap::new(),
             height_for: None,
             subtrees_version: 0,
@@ -1669,9 +1676,39 @@ impl View {
         }
     }
 
+    /// The page laid out with its animations and transitions at this moment, as the next frame shows it, without drawing
+    /// it: its first frame's when none was drawn.
+    pub fn lay_out_in_motion(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
+        self.lay_out_as_shown(viewport_w, viewport_h)?;
+        if self.advance_motion() {
+            self.lay_out_as_shown(viewport_w, viewport_h)?;
+        }
+        // Its scroll containers where they rest (`snap`), the window's too.
+        if self.snaps() {
+            self.bounds = Rect::new(0.0, 0.0, viewport_w as f32, viewport_h as f32);
+            self.doc.refresh_scene()?;
+            self.fixed = Some(self.subtrees(|n| self.page.nodes[n].fixed));
+            self.clipped = Some(self.clipped_nodes());
+            if self.holds_scroll() {
+                (self.content_width, self.content_height) = self.content_extent();
+            }
+            self.snap();
+        }
+        Ok(())
+    }
+
+    /// A node's box where the window shows it, through the transformations and the scrolls (its left, top, width and
+    /// height); None without one.
+    pub fn box_shown(&self, n: usize) -> Option<[f64; 4]> {
+        let (b, _) = self.doc.read_box(n)?;
+        let up = self.shift(Some(n)) as f64;
+        let left = if self.scroll_x == 0.0 || self.fixed.as_ref().is_some_and(|f| f.contains(&n)) { 0.0 } else { self.scroll_x as f64 };
+        Some([b.drawn_x - left, b.drawn_y + up, b.drawn_width, b.drawn_height])
+    }
+
     /// The page's animations started with its first frame, then the animated nodes and those transitions move given their
-    /// values of this moment, sent to the core (the C# host's frame).
-    fn advance_motion(&mut self) {
+    /// values of this moment, sent to the core (the C# host's frame). Whether one was given another.
+    fn advance_motion(&mut self) -> bool {
         let now = self.motion_now();
         // A page compiled again carries on its previous page's (`adopted`, after its states).
         if !self.animations_started {
@@ -1709,13 +1746,15 @@ impl View {
         }
         // An element drawn with another visibility is compiled again: the animations' values of this moment written
         // over what that restyled (its own values, under them), not drawn for a frame without them.
-        if self.draw_visibility_wanted() {
+        let shown = self.draw_visibility_wanted();
+        if shown {
             self.animations.rewrite();
             moved.extend(self.animations.advance(now, &mut self.page));
         }
-        // An element given other declarations by a script animation (its discrete properties) is compiled again: the
-        // same, the animations' values written over what that restyled.
-        if self.draw_declarations_wanted() {
+        // An element given other declarations by an animation (its discrete properties) is compiled again: the same, the
+        // animations' values written over what that restyled.
+        let declared = self.draw_declarations_wanted();
+        if declared {
             self.animations.rewrite();
             moved.extend(self.animations.advance(now, &mut self.page));
         }
@@ -1723,6 +1762,7 @@ impl View {
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
             self.layers_changed();
         }
+        let any = shown || declared || !moved.is_empty();
         for (n, fields, toggled) in moved {
             *self.motion_stale.entry(n).or_default() |= fields;
             // Becoming transformed or no longer: until it is sent, the core still has it as it was (what the paint order
@@ -1741,13 +1781,14 @@ impl View {
             }
         }
         if self.motion_stale.is_empty() {
-            return;
+            return any;
         }
         // Sent now what is in or near the window; the rest waits until it comes near it (nothing of it is seen meanwhile).
         let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
         for (n, fields) in near {
             self.send_motion(n, fields);
         }
+        any
     }
 
     /// The elements whose visibility a transition or an animation has otherwise than they are drawn
@@ -1775,7 +1816,7 @@ impl View {
         restyled
     }
 
-    /// The elements a script animation gives other declarations (`Animations::declarations_wanted`, its discrete
+    /// The elements an animation gives other declarations (`Animations::declarations_wanted`, its discrete
     /// properties): restyled by their page's compilation (`Page::animate_declarations`), what that restyled told the
     /// document; whether one was. A change that gives the page another tree places its nodes again: the rest wait for
     /// the next frame, which asks for them again.
@@ -2107,12 +2148,12 @@ impl View {
     /// The room a classic sideways bar takes at the bottom of the window, so that what is under it can still be
     /// scrolled to; none for an overlay bar or a page that fits sideways.
     fn bottom_gutter(&self) -> f32 {
-        if self.hbar.style.gutter > 0.0 && self.max_scroll_x() > 0.0 { self.hbar.style.gutter / self.bar_zoom() } else { 0.0 }
+        if self.hbar.style.gutter > 0.0 && self.scrolls() && self.max_scroll_x() > 0.0 { self.hbar.style.gutter / self.bar_zoom() } else { 0.0 }
     }
 
     /// How thick the sideways bar is where it is shown (0 without it).
     fn sideways_thickness(&self) -> f32 {
-        if self.max_scroll_x() <= 0.0 {
+        if !self.scrolls() || self.max_scroll_x() <= 0.0 {
             0.0
         } else if self.hbar.style.gutter > 0.0 {
             self.hbar.style.gutter
@@ -2121,8 +2162,15 @@ impl View {
         }
     }
 
+    /// Whether the user scrolls the window (its wheel, its keys, its bars).
     pub(crate) fn scrolls(&self) -> bool {
         self.page.nodes[self.page.root()].style.user_scrolls()
+    }
+
+    /// Whether the window has a scroll position: with `overflow: hidden` too, where only scripts, links and snapping move
+    /// it (CSS Overflow 3 §3.1), and where a page that stops its scrolls under a dialog stays.
+    pub(crate) fn holds_scroll(&self) -> bool {
+        self.scrolls() || self.page.nodes[self.page.root()].style.overflow_y() == crate::style::OVERFLOW_HIDDEN
     }
 
     /// A precise scroll (a trackpad, a Magic Mouse) as macOS gives it (the engine's window_scroll_event): `dy` pixels,
@@ -2186,6 +2234,7 @@ impl View {
     /// the momentum, up to an end, where the page bounces. A root with `overscroll-behavior-y: none` has no band: the
     /// page stops at its ends.
     pub(crate) fn scroll_pixels(&mut self, delta: f32) {
+        self.snapping.directed = false;
         self.motion.stop();
         let max = self.max_scroll_y();
         // The system buttons stay in the window. Keep the page's draggable title
@@ -2353,6 +2402,7 @@ impl View {
 
     /// Scrolls by `delta` from where the motion is going, animated as the wheel or the keyboard animates.
     pub(crate) fn scroll_by(&mut self, delta: f64, wheel: bool) {
+        self.snapping.directed = true;
         let from = if self.motion.running { self.motion.target() } else { self.scroll_y as f64 };
         let target = (from + delta).clamp(0.0, self.max_scroll_y() as f64);
         let smooth = if wheel { self.options.behavior.smooth_wheel } else { self.options.behavior.smooth_keyboard };
@@ -2389,7 +2439,7 @@ impl View {
     /// How far a node's commands move up: the scroll, unless it is the window's own box or placed in the window.
     pub(crate) fn shift(&self, n: Option<usize>) -> f32 {
         match n {
-            Some(n) if self.scrolls() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => {
+            Some(n) if self.holds_scroll() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => {
                 // A sticky box, and what is under it, held where its inset keeps it (place_sticky).
                 if !self.sticky_of.is_empty()
                     && let Some(box_node) = self.sticky_of.get(&n)
@@ -2581,7 +2631,7 @@ impl View {
     pub fn max_scroll_x(&self) -> f32 {
         // Snapped to whole pixels, as the height (`max_scroll_y`).
         let room = (self.content_width + 0.5).floor() - (self.bounds.w - self.vertical_gutter());
-        if self.scrolls() && room >= 1.0 { room } else { 0.0 }
+        if self.holds_scroll() && room >= 1.0 { room } else { 0.0 }
     }
 
     /// The window as a scroller, in CSS pixels: what it shows of the page (less its classic bars), and the page's content
@@ -2598,7 +2648,7 @@ impl View {
     /// C# host's 49435a85).
     fn vertical_gutter(&self) -> f32 {
         let root = &self.page.nodes[self.page.root()].style;
-        if root.overflow_y() == crate::style::OVERFLOW_SCROLL || self.content_height > self.bounds.h {
+        if root.overflow_y() == crate::style::OVERFLOW_SCROLL || self.scrolls() && self.content_height > self.bounds.h {
             root.scrollbar_width() as f32
         } else {
             0.0
@@ -2852,7 +2902,7 @@ impl View {
 
     /// Whether a node is the containing block of the absolute boxes in it, as the core has it (`contains_absolute` in
     /// lilyframe-ui): the boxes between such a box and its containing block neither clip nor scroll it (CSS 2 §11.1.1).
-    fn contains_absolute(&self, n: usize) -> bool {
+    pub(crate) fn contains_absolute(&self, n: usize) -> bool {
         n == self.page.root() || self.page.nodes[n].style.contains_absolute()
     }
 
@@ -3103,6 +3153,7 @@ impl View {
 
     /// Scrolls the page to the node named `id`, or to the top for `#` or `#top`.
     pub fn scroll_to_id(&mut self, id: &str) {
+        self.snapping.at_once = true;
         if id.is_empty() || id.eq_ignore_ascii_case("top") {
             self.set_scroll_y(0.0);
             return;
@@ -3546,6 +3597,7 @@ impl View {
             || self.selecting
             || self.field_selecting
             || (self.bar.style.hide_after > 0.0
+                && self.scrolls()
                 && (self.max_scroll_y() > 0.0 && self.bar.visibility() > 0.0
                     || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
@@ -3584,12 +3636,14 @@ impl View {
     fn bars_changing(&self) -> bool {
         let changing = Scrollbar::fading;
         self.bar.style.hide_after > 0.0
+            && self.scrolls()
             && (self.max_scroll_y() > 0.0 && changing(&self.bar) || self.max_scroll_x() > 0.0 && changing(&self.hbar))
     }
 
     /// When the overlay scroll bars shown at rest start to fade.
     fn bars_held_until(&self) -> Option<Instant> {
-        let held = |bar: &Scrollbar, scrolls: bool| if scrolls { bar.held_until() } else { None };
+        let user = self.scrolls();
+        let held = |bar: &Scrollbar, scrolls: bool| if user && scrolls { bar.held_until() } else { None };
         [held(&self.bar, self.max_scroll_y() > 0.0), held(&self.hbar, self.max_scroll_x() > 0.0)].into_iter().flatten().min()
     }
 
@@ -3601,11 +3655,21 @@ impl View {
     /// (`resolve_motion_paths`). What a page's boxes are once it is shown.
     pub fn lay_out_as_shown(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
         self.lay_out(viewport_w, viewport_h)?;
-        if self.resolve_anchors(viewport_w, viewport_h) {
-            self.lay_out(viewport_w, viewport_h)?;
-        }
+        self.follow_anchors(viewport_w, viewport_h)?;
         if self.resolve_motion_paths(viewport_w, viewport_h) {
             self.doc.layout(&self.page, viewport_w, viewport_h)?;
+        }
+        Ok(())
+    }
+
+    /// The page laid out again with what the view reads from its anchors, until none moves: an anchor may itself be placed
+    /// by anchors.
+    fn follow_anchors(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
+        for _ in 0..ANCHOR_ROUNDS {
+            if !self.resolve_anchors(viewport_w, viewport_h) {
+                break;
+            }
+            self.lay_out(viewport_w, viewport_h)?;
         }
         Ok(())
     }
@@ -4205,9 +4269,7 @@ impl View {
             self.lay_out(bounds.w as f64, bounds.h as f64)?;
         }
         // Anchor positioning: the insets and sizes read from anchors, now laid out; the page laid out again with them.
-        if self.resolve_anchors(bounds.w as f64, bounds.h as f64) {
-            self.lay_out(bounds.w as f64, bounds.h as f64)?;
-        }
+        self.follow_anchors(bounds.w as f64, bounds.h as f64)?;
         if self.resolve_motion_paths(bounds.w as f64, bounds.h as f64) {
             self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         }
@@ -4244,7 +4306,7 @@ impl View {
         }
         // The content's height: walked again only when boxes may have moved or what is fixed and clipped changed.
         let height_key = (self.doc.geometry_revision(), self.subtrees_version);
-        if !self.scrolls() {
+        if !self.holds_scroll() {
             (self.content_width, self.content_height) = (0.0, 0.0);
             self.height_for = None;
         } else if self.height_for != Some(height_key) {
@@ -4263,6 +4325,7 @@ impl View {
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+        self.snapping.at_once |= !self.script_box_scrolls.is_empty();
         // Initial scrolls report the clamped offsets. Single-axis writes
         // behave like the bridge's scroll operation without an echo event.
         for (n, x, y) in self.script_box_scrolls.drain(..) {
@@ -4273,6 +4336,7 @@ impl View {
                 self.doc.scrolled.retain(|&m| m != n);
             }
         }
+        self.snap();
         self.place_sticky();
         self.select_step();
 
@@ -4447,7 +4511,7 @@ impl View {
         let first_matrix = list.matrices.len();
         // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
         // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).
-        let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
+        let sideways = if self.holds_scroll() { round(self.scroll_x * scale) / scale } else { 0.0 };
         let (first_item, first_clip) = (list.items.len(), list.clips.len());
         let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
         self.box_geometry.clear();
@@ -6100,7 +6164,7 @@ impl View {
         // The root element's background images (its own, or the body's the compiler moved to it) are the canvas's: painted
         // over all of it that is seen, the window's area where the page has scrolled to (the C# host's d3979b61).
         let canvas = (self.page.nodes[self.page.root()].children.first() == Some(&n)).then(|| {
-            let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
+            let sideways = if self.holds_scroll() { round(self.scroll_x * scale) / scale } else { 0.0 };
             Rect::new(self.bounds.x + sideways, self.bounds.y, self.bounds.w, self.bounds.h)
         });
         // As they were drawn in the last frame, when nothing they come from changed (not the canvas's, which are the
@@ -8949,6 +9013,67 @@ mod anchor_tests {
         assert_eq!((at(view, p1), at(view, p2)), ((30.0, 40.0), (250.0, 120.0)));
     }
 
+    /// Boxes each anchored to the one before it, all following one that a scroll moved: in place after one layout; two that
+    /// follow each other end.
+    #[test]
+    fn a_chain_of_anchored_boxes_is_in_place_after_one_layout() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } #sc { overflow: auto; width: 200px; height: 100px }\
+            #a { anchor-name: --a; width: 50px; height: 20px; margin-top: 60px } .p { position: fixed; width: 10px; height: 10px }\
+            #b1 { anchor-name: --b1; top: anchor(--a bottom) } #b2 { anchor-name: --b2; top: anchor(--b1 bottom) }\
+            #b3 { top: anchor(--b2 bottom) } #x { anchor-name: --x; top: calc(anchor(--y bottom) + 1px) }\
+            #y { anchor-name: --y; top: calc(anchor(--x bottom) + 1px) }\
+            </style></head><body><div id=sc><div id=a></div><div style='height: 500px'></div></div>\
+            <div id=b1 class=p></div><div id=b2 class=p></div><div id=b3 class=p></div><div id=x class=p></div><div id=y class=p></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-anchor-chain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let tops = |view: &super::View| ["b1", "b2", "b3"].map(|id| view.doc.read_box(named(view, id)).unwrap().0.y);
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!(tops(view), [80.0, 90.0, 100.0]);
+        let sc = named(view, "sc");
+        view.doc.scroll(sc, 0.0, 40.0);
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!(tops(view), [40.0, 50.0, 60.0]);
+    }
+
+    /// A page whose overflow is hidden stays where it is scrolled, and scripts scroll it (Chromium 152); the wheel does
+    /// not, nor has it bars.
+    #[test]
+    fn a_window_of_hidden_overflow_keeps_its_scroll() {
+        use crate::input::{Pointer, PointerKind};
+        let page = "<!doctype html><html><head><style>body { margin: 0; height: 3000px; width: 900px } .lock { overflow: hidden }</style></head><body class=LOCK id=b></body></html>";
+        let mut at = Vec::new();
+        for class in ["lock", "free"] {
+            let dir = std::env::temp_dir().join(format!("lf-locked-{class}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page.replace("LOCK", class)).unwrap();
+            let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+            std::fs::remove_dir_all(&dir).ok();
+            let view = &mut opened.view;
+            view.options.behavior.smooth_wheel = false;
+            let mut host = crate::test_host::FakeHost;
+            let bounds = super::Rect::new(0.0, 0.0, 400.0, 300.0);
+            let mut frame = |view: &mut super::View| {
+                view.frame(&mut host, &mut crate::draw::DrawList::new(), bounds, 1.0).unwrap();
+                (view.scroll_x(), view.scroll_y())
+            };
+            frame(view);
+            view.set_scroll_x(70.0);
+            view.set_scroll_y(500.0);
+            let scripted = frame(view);
+            let body = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("b")).unwrap();
+            assert_eq!(view.box_shown(body).map(|b| (b[0], b[1])), Some((-70.0, -500.0)), "drawn there");
+            view.pointer(&mut crate::test_host::FakeHost, Pointer { kind: PointerKind::Scroll, x: 50.0, y: 50.0, button: 0, notches: -1.0, shift: false });
+            let wheeled = frame(view);
+            at.push((scripted, wheeled != scripted));
+        }
+        assert_eq!(at, [((70.0, 500.0), false), ((70.0, 500.0), true)]);
+    }
+
     /// A page laid out as shown (`lay_out_as_shown`, what the WPT runner reads): its anchored box against its anchor
     /// after the one call, as after a frame.
     #[test]
@@ -8967,6 +9092,85 @@ mod anchor_tests {
         let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
         let (tb, _) = view.doc.read_box(t).unwrap();
         assert_eq!((tb.x, tb.y), (140.0, 50.0));
+    }
+
+    /// A page laid out in motion (`lay_out_in_motion`, what the WPT runner reads) has the boxes of its first frame:
+    /// its animations at their start, one past its delay where it is by then, paused or not.
+    #[test]
+    fn a_page_laid_out_in_motion_is_at_its_animations_first_frame() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } div { width: 50px; height: 20px }\
+            @keyframes move { from { transform: translateX(40px) } to { transform: none } }\
+            @keyframes grow { from { width: 100px } to { width: 200px } }\
+            #a { animation: move 100s } #b { animation: grow 100s linear -50s } #c { animation: grow 100s paused }\
+            #d { animation: grow 100s 5s }</style></head><body><div id=a></div><div id=b></div><div id=c></div><div id=d></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-in-motion-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.motion_virtual_clock = true;
+        view.lay_out_in_motion(400.0, 300.0).unwrap();
+        let drawn = ["a", "b", "c", "d"].map(|id| {
+            let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            let (b, _) = view.doc.read_box(n).unwrap();
+            (b.drawn_x, b.drawn_width)
+        });
+        assert_eq!(drawn, [(40.0, 50.0), (0.0, 150.0), (0.0, 100.0), (0.0, 50.0)]);
+    }
+
+    /// An unregistered custom property in keyframes switches halfway through each interval (Chromium 152, probed): for
+    /// what reads it on the element or only under it, the last of two animations of it winning. The page is restyled at
+    /// a switch, not in between; keyframes of one that nothing reads are no animation.
+    #[test]
+    fn an_animated_custom_property_switches_halfway_for_what_reads_it() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } div, p { margin: 0; height: 20px }\
+            @keyframes x { from { --x: 50px } to { --x: 150px } } @keyframes y { from { --x: 60px } to { --x: 160px } }\
+            @keyframes unread { from { --u: 1px } to { --u: 2px } }\
+            .r { width: var(--x, 33px) } #a, #b { animation: x 100s linear -20s paused } #c { animation: x 100s linear -60s paused }\
+            #d { animation: x 100s linear -20s paused, y 100s linear -60s paused } #e { animation: x 100s linear }\
+            #f { animation: unread 100s }</style></head><body><div id=a class=r></div><div id=b><p id=in class=r></p></div>\
+            <div id=c class=r></div><div id=d class=r></div><div id=e class=r></div><div id=f></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-animated-custom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.motion_virtual_clock = true;
+        view.lay_out_in_motion(400.0, 300.0).unwrap();
+        let node = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let widths = ["a", "in", "c", "d", "e"].map(|id| view.doc.read_box(node(view, id)).unwrap().0.width);
+        assert_eq!(widths, [50.0, 50.0, 150.0, 160.0, 50.0]);
+        assert!(view.page.nodes[node(view, "f")].motion.as_ref().is_none_or(|m| m.animations.is_none()));
+        // The running one: told to the page once in a hundred frames, at its half.
+        let e = node(view, "e");
+        let now = view.motion_now();
+        let mut told = Vec::new();
+        for second in 1..100 {
+            view.animations.advance(now + 1000.0 * second as f64, &mut view.page);
+            told.extend(view.animations.declarations_wanted.drain(..).map(|(n, list)| (second, n, list)));
+        }
+        assert_eq!(told, [(50, e, vec![("--x".to_string(), "150px".to_string())])]);
+    }
+
+    /// An animation whose keyframes compute other values after a restyle moves to those, at the time it was (Chromium 152,
+    /// probed): from what a variable another animation switched gives them.
+    #[test]
+    fn an_animation_follows_what_a_restyle_gives_its_keyframes() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } div { height: 20px; --x: 44px }\
+            @keyframes x { from { --x: 50px } to { --x: 150px } } @keyframes s { from { width: var(--x) } to { width: 200px } }\
+            #a { animation: x 100s linear -60s paused, s 100s linear -50s paused }</style></head><body><div id=a></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-restyled-keyframes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.motion_virtual_clock = true;
+        view.lay_out_in_motion(400.0, 300.0).unwrap();
+        let a = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("a")).unwrap();
+        assert_eq!(view.doc.read_box(a).unwrap().0.width, 175.0);
     }
 
     /// A line break in a line height of 0 adds none of its font's height to its line, as a text there: two lines of

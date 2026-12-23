@@ -618,6 +618,7 @@ impl Compilation {
             node.z_index = c.z_index;
             node.motion = node_motion(&c, animations, animated_opacity);
             node.transform_source = transform_source_of(&c, &node.style);
+            node.snap = super::snap::snap_of(&c);
             node.depth = if inside { None } else { super::finish::depth_of(&c, &node.style, group_opacity.is_some()) };
             node.group_opacity = if none { None } else { group_opacity };
             // A filter that draws (even brightness(1) or opacity() alone): a filtered layer, an empty filter at least, so its
@@ -3261,6 +3262,7 @@ impl Compilation {
         use crate::motion::{field, Animation, Easing, Keyframe};
         let lists = before.motion.as_ref()?.animations.clone()?;
         let dependents = self.var_dependents.get(&element).cloned().unwrap_or_default();
+        let important = self.important_of(element);
         let mut result: Option<Vec<Animation>> = None;
         for (i, name) in lists.names.iter().enumerate() {
             if name == "none" {
@@ -3289,7 +3291,7 @@ impl Compilation {
                 let easing = keyframe_easing(declarations, timing.easing.clone(), not_drawn);
                 let declarations: Vec<&crate::css_parser::Declaration> =
                     declarations.iter().filter(|d| d.property != "animation-timing-function").collect();
-                this.keyframe_of(before, parent, is_root, tag, own_opacity, offset, &declarations, easing, fields, lengths, &dependents)
+                this.keyframe_of(before, parent, is_root, tag, own_opacity, offset, &declarations, easing, fields, lengths, &dependents, &important)
             };
             let mut frames: Vec<Keyframe> = Vec::new();
             for (offset, declarations) in &by_offset {
@@ -3304,7 +3306,8 @@ impl Compilation {
                 let last = frame(self, 1.0, &[], &mut fields, &mut lengths);
                 frames.push(last);
             }
-            if fields == field::NONE {
+            let discrete = self.custom_keys(element, &rules, &timing.easing);
+            if fields == field::NONE && discrete.is_empty() {
                 continue;
             }
             finish_frames(&mut frames, fields);
@@ -3322,9 +3325,58 @@ impl Compilation {
                 iteration_start: 0.0,
                 end_delay: 0.0,
                 easing: Easing::linear(),
+                discrete,
             });
         }
         result
+    }
+
+    /// The unregistered custom properties a @keyframes rule gives, with their keys, those that nothing under the element
+    /// reads left out: such an animation would have its page drawn for nothing.
+    fn custom_keys(
+        &mut self,
+        element: ElementId,
+        rules: &[(String, Vec<crate::css_parser::Declaration>)],
+        easing: &crate::motion::Easing,
+    ) -> Vec<crate::motion::Discrete> {
+        let mut names: Vec<&str> = Vec::new();
+        for d in rules.iter().flat_map(|(_, declarations)| declarations) {
+            let name = d.property.as_str();
+            if name.starts_with("--") && !names.contains(&name) && !self.cascade.registered.contains_key(name) {
+                names.push(name);
+            }
+        }
+        names.retain(|name| self.reads_custom(element, name));
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let keyframes: Vec<crate::motion::ScriptKeyframe> = keyframes_by_offset(rules)
+            .into_iter()
+            .map(|(offset, declarations)| crate::motion::ScriptKeyframe {
+                offset,
+                easing: keyframe_easing(&declarations, easing.clone(), &mut HashSet::new()),
+                declarations: declarations.into_iter().map(|d| (d.property, d.value)).collect(),
+            })
+            .collect();
+        names
+            .into_iter()
+            .map(|name| {
+                let mut keys = discrete_keys(&keyframes, name);
+                // (The implicit first keyframe is eased as the animation is.)
+                if let Some(first) = keys.first_mut().filter(|k| k.2.is_none()) {
+                    first.1 = easing.clone();
+                }
+                crate::motion::Discrete { property: name.to_string(), keys }
+            })
+            .collect()
+    }
+
+    /// Whether a rule reads a custom property, or an attribute of the element or of one under it.
+    fn reads_custom(&mut self, element: ElementId, name: &str) -> bool {
+        self.cascade.reads_custom(name)
+            || self.dom.descendants_and_self(element).into_iter().any(|e| {
+                self.dom[e].attributes.iter().any(|(_, value)| value.contains(name) && super::apply::has_substitution(value))
+            })
     }
 
     /// What an element's first style transitions from (CSS Transitions 2 §3.2): for each of its transitions, the
@@ -3366,8 +3418,8 @@ impl Compilation {
         for (i, (duration, delay, easing, ds)) in groups.into_iter().enumerate() {
             let (mut fields, mut lengths) = (field::NONE, std::collections::BTreeSet::new());
             let refs: Vec<&crate::css_parser::Declaration> = ds.iter().collect();
-            let first = self.keyframe_of(before, parent, is_root, tag, own_opacity, 0.0, &refs, easing, &mut fields, &mut lengths, &[]);
-            let last = self.keyframe_of(before, parent, is_root, tag, own_opacity, 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[]);
+            let first = self.keyframe_of(before, parent, is_root, tag, own_opacity, 0.0, &refs, easing, &mut fields, &mut lengths, &[], &[]);
+            let last = self.keyframe_of(before, parent, is_root, tag, own_opacity, 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[], &[]);
             if fields == field::NONE || duration <= 0.0 {
                 continue;
             }
@@ -3387,6 +3439,7 @@ impl Compilation {
                 iteration_start: 0.0,
                 end_delay: 0.0,
                 easing: Easing::linear(),
+                discrete: Vec::new(),
             });
         }
         (!out.is_empty()).then_some(out)
@@ -3474,9 +3527,19 @@ impl Compilation {
         Some(out)
     }
 
+    /// The important declarations of an element, which win over its animations (CSS Cascade 5 §6.1; Chromium 152, probed;
+    /// WPT css-animations `translation-animation-on-important-property`), its custom properties' left out.
+    fn important_of(&mut self, element: ElementId) -> Vec<std::rc::Rc<crate::css_parser::Declaration>> {
+        let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style").map(str::to_string) };
+        let (own, _) = self.cascade.cascade_shared(&self.dom, element, inline.as_deref());
+        let important = own.iter().map(|d| &d.declaration).filter(|d| d.important && !d.property.starts_with("--")).cloned().collect();
+        self.expand_shared(important, &mut HashSet::new())
+    }
+
     /// A keyframe of an element's animation, a CSS one's or a script's: the element's values (`before`, its computed
-    /// values) with the keyframe's declarations applied over them, finished as the element is built; the fields and the
-    /// lengths the declarations name are added to `fields` and `lengths`.
+    /// values) with the keyframe's declarations applied over them, then its own important ones over those
+    /// (`important_of`), finished as the element is built; the fields and the lengths the keyframe's declarations name are
+    /// added to `fields` and `lengths`.
     #[allow(clippy::too_many_arguments)]
     fn keyframe_of(
         &mut self,
@@ -3491,6 +3554,7 @@ impl Compilation {
         fields: &mut u32,
         lengths: &mut std::collections::BTreeSet<u8>,
         dependents: &[crate::css_parser::Declaration],
+        important: &[std::rc::Rc<crate::css_parser::Declaration>],
     ) -> crate::motion::Keyframe {
         use crate::motion::{fields_of, Keyframe};
         let mut k = before.clone();
@@ -3525,6 +3589,9 @@ impl Compilation {
             *fields |= fields_of(&d.property);
             lengths.extend(crate::motion::lengths_of(&d.property).iter().copied());
             opacity |= d.property == "opacity";
+            self.apply(&mut k, parent, d, &mut ignored, &mut unseen, is_root);
+        }
+        for d in important {
             self.apply(&mut k, parent, d, &mut ignored, &mut unseen, is_root);
         }
         let key_opacity = if opacity { k.opacity } else { own_opacity.unwrap_or(before.opacity) };
@@ -3619,6 +3686,7 @@ impl Compilation {
         }
         let tag = self.dom[element].tag.clone();
         let transformable = self.node_of.get(&element).is_none_or(|node| super::finish::transformable(&self.tree[node].style));
+        let important = self.important_of(element);
         let mut effect = ScriptEffect::default();
         // The properties the keyframes name, in their order, and the fields each writes.
         let properties = keyframe_properties(keyframes);
@@ -3654,16 +3722,16 @@ impl Compilation {
                     continue;
                 }
                 let refs: Vec<&crate::css_parser::Declaration> = declarations.iter().collect();
-                let frame = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), k.offset, &refs, k.easing.clone(), &mut fields, &mut lengths, &[]);
+                let frame = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), k.offset, &refs, k.easing.clone(), &mut fields, &mut lengths, &[], &important);
                 frames.push(frame);
             }
             // The neutral keyframes: the element's own values (Blink's synthetic keyframes, eased linearly).
             if frames.first().is_none_or(|f| f.offset > 0.0) {
-                let first = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 0.0, &[], Easing::linear(), &mut fields, &mut lengths, &[]);
+                let first = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 0.0, &[], Easing::linear(), &mut fields, &mut lengths, &[], &important);
                 frames.insert(0, first);
             }
             if frames.last().is_none_or(|f| f.offset < 1.0) {
-                let last = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[]);
+                let last = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[], &important);
                 frames.push(last);
             }
             if !transformable {
@@ -3687,6 +3755,7 @@ impl Compilation {
                 iteration_start: timing.iteration_start,
                 end_delay: timing.end_delay,
                 easing: timing.easing.clone(),
+                discrete: Vec::new(),
             });
         }
         Ok(effect)

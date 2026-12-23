@@ -1633,6 +1633,12 @@ impl Sink for StretchedLine<'_> {
     }
 }
 
+/// An ellipsis in a font, three dots where it has none, and its width.
+pub(crate) fn ellipsis_of(font: &Font, style: &TextStyle) -> (&'static str, f64) {
+    let dots = if font.advance('…') > 0.0 { "…" } else { "..." };
+    (dots, text::word_width(font, style, dots))
+}
+
 /// The painter's last visible line, before bidi reordering or column shifts.
 /// Trim only the words emitted to the painter, at the same cluster boundaries
 /// used when breaking a long word. The marker shares the final text run.
@@ -1649,8 +1655,7 @@ struct EllipsizedLine<'a> {
 
 impl EllipsizedLine<'_> {
     fn marker(font: &Font, style: &TextStyle) -> (&'static str, f64) {
-        let dots = if font.advance('…') > 0.0 { "…" } else { "..." };
-        (dots, text::word_width(font, style, dots))
+        ellipsis_of(font, style)
     }
 
     fn text_node(&self, node: u32) -> u32 {

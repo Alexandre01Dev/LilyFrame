@@ -461,6 +461,13 @@ impl Style {
     pub fn writing_mode(&self) -> u32 {
         self.u32_at(core::mem::offset_of!(lilyframe_compiler::ui::UiStyle, writing_mode))
     }
+    /// Its writing mode's axes: whether its lines run down or up the page, whether they start at the end of that axis (the
+    /// right, or the bottom), and whether its blocks do (they start at the right).
+    pub fn axes(&self) -> (bool, bool, bool) {
+        use lilyframe_compiler::ui::UiWritingMode;
+        let (vertical, reversed) = self.line_axis();
+        (vertical, reversed, [UiWritingMode::VerticalRl, UiWritingMode::SidewaysRl].contains(&UiWritingMode(self.writing_mode())))
+    }
     /// Where its lines run (CSS Writing Modes 4 §2.1): whether down or up the page, and whether they start at the end of
     /// that axis (the right, or the bottom).
     pub fn line_axis(&self) -> (bool, bool) {

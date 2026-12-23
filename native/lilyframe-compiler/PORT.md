@@ -414,6 +414,12 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
     `ShadowInterpolationFunctions::ShadowsAreCompatible`), in transitions and keyframes (`ANIMATION_SHADOWS`, 58). Lists
     are padded with transparent zero shadows of the other's inset, colours are premultiplied, and blur stays at 0 or
     more. An inset mismatch does not transition, and in keyframes it is discrete at 0.5. See `motion::mix_shadows`.
+  - An unregistered custom property in keyframes switches at 0.5 of each interval, as a script's discrete properties do
+    (`motion::Discrete`; `ANIMATION_CUSTOM`, 70). The host has the element restyled at a switch only, and keyframes of
+    one that no rule, keyframe or attribute under the element reads record nothing (`Compilation::custom_keys`).
+  - Scroll snapping (CSS Scroll Snap 1; the C# ignores it): `scroll-snap-*`, `scroll-margin` and `scroll-padding` computed to
+    physical sides and recorded where a box snaps or is snapped to (`compiler/snap.rs`; `SCROLL_SNAP`, 71). The host finds
+    where a container rests (`snap.rs`), as Chromium 152 does.
   - `outline-color` (`CSSColorInterpolationType`) in transitions. The host paints it. `outline`, `all` and `opacity` name
     it too.
   - Opacity is clamped to [0,1] after an overshooting easing (Blink's style builder).

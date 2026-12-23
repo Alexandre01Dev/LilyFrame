@@ -1075,6 +1075,8 @@ pub struct Rare {
     pub transform_source: Option<Box<crate::compiler::transform::TransformSource>>,
     /// What it is to the depth of those it holds, and its back (record DEPTH).
     pub depth: Option<Box<Depth>>,
+    /// How it snaps what it scrolls, or is snapped to (record SCROLL_SNAP).
+    pub snap: Option<Box<ScrollSnap>>,
     pub motion: Option<Box<NodeMotion>>,
     /// An element drawn as one picture faded as a whole (CSS's group opacity: its opacity under 1, or moved by an
     /// animation): its own opacity, everything inside it compiled unfaded (the C# `LilyNode.GroupOpacity`).
@@ -1112,6 +1114,44 @@ pub struct Rare {
     /// A MathML box's layout (MathML Core, document ABI 42): its kind and distances in points, which the core lays it
     /// out by (a `display: math` box, or an `mtable`'s inline table); None for any other node (the C# `MathLayout`).
     pub math: Option<Box<crate::ui::UiMath>>,
+}
+
+/// What a box declares of scroll snapping (CSS Scroll Snap 1): of what it scrolls, and of itself in what scrolls it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollSnap {
+    /// scroll-snap-type's axes, x then y, and whether it is mandatory (else by proximity).
+    pub axes: [bool; 2],
+    pub mandatory: bool,
+    /// scroll-snap-align: along the block axis, then the inline one (whose writing mode: the host knows by its size).
+    pub align: [SnapAlign; 2],
+    /// scroll-snap-stop: always.
+    pub always: bool,
+    /// scroll-padding (pixels and a percentage of the scrollport; auto: 0) and scroll-margin, left, top, right, bottom.
+    pub padding: [[f64; 2]; 4],
+    pub margin: [f64; 4],
+}
+
+impl Default for ScrollSnap {
+    fn default() -> Self {
+        Self {
+            axes: [false; 2],
+            mandatory: false,
+            align: [SnapAlign::None; 2],
+            always: false,
+            padding: [[0.0; 2]; 4],
+            margin: [0.0; 4],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SnapAlign {
+    #[default]
+    None = 0,
+    Start = 1,
+    End = 2,
+    Center = 3,
 }
 
 /// What a box says of depth beside its transformation (CSS Transforms 2).
@@ -1206,6 +1246,7 @@ impl Rare {
         iframe: None,
         transform_source: None,
         depth: None,
+        snap: None,
         motion: None,
         group_opacity: None,
         filter: None,

@@ -152,3 +152,27 @@ fn a_state_turning_an_element_gives_it_its_functions() {
     assert!(patched.contains(&v));
     assert_ne!(p.tree[v].transform_source, before);
 }
+
+/// An element's important declarations win over its animation (CSS Cascade 5 §6.1; Chromium 152, probed), whichever way
+/// the two are written: a shorthand, a logical property; what they do not name still moves.
+#[test]
+fn an_important_declaration_wins_over_an_animation() {
+    let css = "@keyframes turn { from { transform: rotate(90deg) } to { transform: rotate(180deg) } }
+        @keyframes grow { from { width: 70px; margin-left: 10px } to { width: 90px; margin-left: 30px } }
+        div { height: 9px; width: 50px } #a { transform: none !important; animation: turn 1s } #b { animation: turn 1s }";
+    let p = page(css, "<div id=a></div><div id=b></div>");
+    let none = animation(&p, "a").at(0.5).transform;
+    assert_eq!(none, UiTransform::default());
+    assert_ne!(animation(&p, "b").at(0.5).transform, none);
+    // (What its first and last keyframes make of its lengths.)
+    let ends = |style: &str| {
+        let p = page(css, &format!("<div id=c style='animation: grow 1s; {style}'></div>"));
+        let a = animation(&p, "c");
+        (a.at(0.0).lengths, a.at(1.0).lengths)
+    };
+    let still = |style: &str| ends(style).0 == ends(style).1;
+    assert!(still("width: 44px !important; margin: 0 !important"));
+    assert!(still("inline-size: 44px !important; margin-inline-start: 0 !important"));
+    assert!(!still("width: 44px !important") && !still("margin: 0 !important"));
+    assert!(!still("width: 44px; margin: 0"));
+}

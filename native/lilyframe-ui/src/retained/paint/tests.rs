@@ -12793,6 +12793,63 @@ fn line_clamp_keeps_clusters_and_preserved_spaces() {
     assert_eq!(blank.glyphs.iter().map(|g| g.character).collect::<String>(), "a…b");
 }
 
+/// The forced break that ends a clamp's last line is as wide as the ellipsis there (Chromium 152, probed; WPT css-overflow
+/// `line-clamp/webkit-line-clamp-051`): when something follows it, in its run, after it or after its block, and there is
+/// room; an inline box around it is too.
+#[test]
+fn a_break_at_a_clamped_line_is_as_wide_as_its_ellipsis() {
+    use crate::retained::Strut;
+    // The second line's break and the inline box around it, 100 of room, words 8 a letter, 12 for the ellipsis.
+    let widths = |word: &str, after_run: bool, after_block: bool| {
+        let (mut document, _) = document();
+        let mut glyphs = vec![(32, 4.0)];
+        glyphs.extend(('a'..='z').map(|c| (c as u32, 8.0)));
+        glyphs.push(('…' as u32, 12.0));
+        let font = document.add_font(Arc::new(Font::new(font().metrics(), &glyphs).unwrap())).unwrap();
+        let mut clamp = static_block(100.0, 0.0);
+        clamp.layout.display = Display::FlowRoot;
+        clamp.layout.height = Length::Auto;
+        clamp.layout.line_clamp = 2;
+        clamp.strut = Some(Strut { font, style: SET });
+        let mut inner = clamp;
+        inner.layout.display = Display::Block;
+        inner.layout.line_clamp = 0;
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.strut = Some(Strut { font, style: SET });
+        let mut br = inline_level(Style::default());
+        br.line_break = true;
+        let mut text = String::new();
+        let first = inline_level(text_leaf(Style::default(), font, &mut text, "aa"));
+        let second = inline_level(text_leaf(Style::default(), font, &mut text, word));
+        let mut ops = vec![
+            insert(None, static_block(400.0, 200.0)),
+            insert(Some(0), clamp),
+            insert(Some(1), inner),
+            insert(Some(2), first),
+            insert(Some(2), br),
+            insert(Some(2), span),
+            insert(Some(5), second),
+            insert(Some(5), br),
+        ];
+        if after_run {
+            ops.push(insert(Some(2), first));
+        }
+        if after_block {
+            ops.push(insert(Some(1), static_block(9.0, 0.0)));
+        }
+        let ids = apply(&mut document, &ops, &text);
+        let rects = rects_of(&document, &ids);
+        (rects[4].2, rects[7].2, rects[5].2)
+    };
+    assert_eq!(widths("bb", true, false), (0.0, 12.0, 28.0));
+    assert_eq!(widths("bb", false, true), (0.0, 12.0, 28.0));
+    assert_eq!(widths("bb", false, false), (0.0, 0.0, 16.0));
+    assert_eq!(widths("bbbbbbbbbbb", true, false), (0.0, 12.0, 100.0));
+    assert_eq!(widths("bbbbbbbbbbbb", true, false), (0.0, 0.0, 96.0));
+}
+
 /// `-webkit-line-clamp` (document ABI 32) as Edge 158 lays it out: a clamping box with an automatic height counts the
 /// line boxes of its formatting context (into its in-flow blocks, not into a flex box) and ends after the Nth, its
 /// bottom padding after it; a block holding that line ends there too; what comes after keeps its place and overflows;

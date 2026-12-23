@@ -1741,6 +1741,7 @@ impl Compilation {
                 c.with_motion(|m| m.transform_origin = Some(value.to_string()));
                 true
             }
+            name if super::snap::is_snap(name) => super::snap::apply(c, name, value),
             "transform-box" => {
                 let content = matches!(value, "content-box" | "fill-box");
                 c.with_motion(|m| m.transform_box_content = content);
@@ -1963,6 +1964,7 @@ fn text(c: &mut Computed, property: &str, value: &str, initial: &[&str]) -> bool
 fn is_box_length(property: &str) -> bool {
     matches!(property, "width" | "height" | "left" | "top" | "right" | "bottom" | "inset" | "flex" | "flex-basis" | "gap" | "row-gap" | "column-gap")
         || ["min-", "max-"].iter().any(|p| property.strip_prefix(p).is_some_and(|side| matches!(side, "width" | "height")))
+        || property.starts_with("scroll-padding")
         || ["margin", "padding"].iter().any(|p| property.strip_prefix(p).is_some_and(|side| matches!(side, "" | "-left" | "-top" | "-right" | "-bottom")))
 }
 
@@ -2827,6 +2829,7 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
                 })
             });
         }
+        name if super::snap::is_snap(name) => return super::snap::copy(c, source, name),
         "transform-box" => {
             let content = source.motion.as_ref().is_some_and(|m| m.transform_box_content);
             c.with_motion(|m| m.transform_box_content = content);

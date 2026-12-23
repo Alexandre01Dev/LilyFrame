@@ -1485,6 +1485,17 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
     h
 }
 
+/// The declarations an animation's discrete properties give its node at a progress, over those before them.
+fn declare(declared: &mut HashMap<usize, Vec<(String, String)>>, node: usize, discrete: &[Discrete], progress: f64) {
+    for d in discrete {
+        if let Some(value) = d.at(progress) {
+            let list = declared.entry(node).or_default();
+            list.retain(|(p, _)| p != &d.property);
+            list.push((d.property.clone(), value.to_string()));
+        }
+    }
+}
+
 /// An animation's values at a keyframe written to its node's held values (None: none, its node's own).
 fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: &Playing, at: Option<&Keyframe>) {
     let a = &p.animation;
@@ -2138,19 +2149,20 @@ impl Animations {
                 write_at(&mut self.held, &mut frame, page, part, at.as_ref());
             }
         }
-        // Their discrete properties: the declarations each gives its element at this moment (a later animation's over an
-        // earlier one's), told to the page's compilation where they changed.
+        // The discrete properties of both: the declarations each gives its element at this moment (a later animation's
+        // over an earlier one's), told to the page's compilation where they changed.
         let mut declared: HashMap<usize, Vec<(String, String)>> = HashMap::new();
+        let ended = self.filled.iter().map(|p| (p, p.animation.progress(p.time(now))));
+        let running = self.playing.iter().map(|p| (p, p.animation.sample(p.time(now), p.rate >= 0.0).progress));
+        for (p, progress) in ended.chain(running) {
+            if let Some(progress) = progress.filter(|_| p.node < page.nodes.len()) {
+                declare(&mut declared, p.node, &p.animation.discrete, progress);
+            }
+        }
         for s in self.scripted.iter().filter(|s| !s.discrete.is_empty() && s.node != NO_NODE && s.node < page.nodes.len()) {
             let Some(local) = s.clock.local(now) else { continue };
             let Some(progress) = s.sampler.sample(local, s.clock.rate >= 0.0).progress else { continue };
-            for d in &s.discrete {
-                if let Some(value) = d.at(progress) {
-                    let list = declared.entry(s.node).or_default();
-                    list.retain(|(p, _)| p != &d.property);
-                    list.push((d.property.clone(), value.to_string()));
-                }
-            }
+            declare(&mut declared, s.node, &s.discrete, progress);
         }
         for (&n, list) in &declared {
             if self.declared.get(&n) != Some(list) {
@@ -2316,6 +2328,7 @@ mod tests {
             iteration_start: 0.0,
             end_delay: 0.0,
             easing: Easing::linear(),
+            discrete: Vec::new(),
         }
     }
 

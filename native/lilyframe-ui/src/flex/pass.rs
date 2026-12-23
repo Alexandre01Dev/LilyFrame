@@ -1400,6 +1400,7 @@ impl Workspace {
             rooms_above: 0,
             basis: None,
             clamp: None,
+            clamp_followed: false,
             measuring: NONE,
             restricted: NONE,
             flexed: NONE,
@@ -1793,6 +1794,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The lines a line-clamping box (`-webkit-line-clamp`) still lets its formatting context have: 0 once the last
     /// one is laid out, none outside such a box or in a formatting context of another.
     clamp: Option<u32>,
+    /// Whether something follows, in its line-clamping box, the block being laid out: its last line is then clamped
+    /// even when it is the clamp's last.
+    clamp_followed: bool,
     /// The box whose content height a keyword minimum or maximum height is measuring: its own limits wait.
     measuring: u32,
     /// The table cell laid out without a height its children's percentages could be of, whose scrolled children of a
@@ -3934,12 +3938,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // A layout source never shows a `display: contents` node, but for a root: laid out as a block.
             || style.display == Display::Contents
         {
-            let outer = self.clamp;
+            let (outer, followed) = (self.clamp, self.clamp_followed);
             let entered = self.enter_clamp(style, sizes.height.is_none());
             let record = self.block(node, depth, sizes, limit_width, collapse);
             if entered {
                 self.clamp = outer;
             }
+            self.clamp_followed = followed;
             record?
         } else {
             let outer = self.clamp.take();
@@ -3995,6 +4000,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
     }
 
+    /// Whether one of a block's children from `index` on is in its flow (a line, a block, not a float).
+    fn followed_in_flow(&self, base: usize, index: usize, count: usize) -> bool {
+        (index..count).any(|at| {
+            let child = self.ws.children[base + at];
+            self.in_flow(child) && !self.floating(child)
+        })
+    }
+
     /// Sets the line clamp a block box lays its content out in, and whether it changed it (the caller puts the outer
     /// one back after). A line clamp counts the lines of its own formatting context: a clamping box with an
     /// automatic height opens one (`-webkit-line-clamp`), a block in it joins it, any other box lays its content
@@ -4008,6 +4021,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             && !style.position.out_of_flow();
         if opens {
             self.clamp = Some(style.line_clamp);
+            self.clamp_followed = false;
         } else if !joins {
             self.clamp = None;
         }
@@ -8243,6 +8257,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let mut band = 0.0;
             // Each try lays the box out with the lines the clamp had left before it.
             let clamp_before = self.clamp;
+            let clamp_followed = self.clamp_followed;
+            if clamp_before.is_some_and(|left| left > 0) {
+                self.clamp_followed |= self.followed_in_flow(child_base, index + 1, child_count);
+            }
             // Each try resolves the automatic margins in its own room.
             let given_margin = child_margin;
             // The room under the last line before it, once its own first line is known to want it.
@@ -8490,6 +8508,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 )?;
                 self.ws.results[result_base + index] = placed;
                 under_room = Some(if through { 0.0 } else { line_room.under });
+                self.clamp_followed = clamp_followed;
                 // The clamp's last line in this child: this box ends where the child does.
                 if clamp_end.is_none()
                     && clamp_before.is_some_and(|left| left > 0)

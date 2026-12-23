@@ -1067,6 +1067,10 @@ impl Compilation {
                 self.tree[old].transform_source = self.tree[fresh].transform_source.clone();
                 changed = true;
             }
+            if self.tree[old].snap != self.tree[fresh].snap {
+                self.tree[old].snap = self.tree[fresh].snap.clone();
+                changed = true;
+            }
             if self.tree[old].depth != self.tree[fresh].depth {
                 self.tree[old].depth = self.tree[fresh].depth.clone();
                 changed = true;

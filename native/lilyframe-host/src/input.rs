@@ -785,6 +785,7 @@ impl View {
             if x == state.x && y == state.y {
                 continue;
             }
+            self.snapping.directed = !pixels;
             self.doc.scroll(n, x, y);
             if let Some((down, sideways)) = self.box_bars.get_mut(&n) {
                 down.touch();
@@ -824,6 +825,7 @@ impl View {
             if y == state.y {
                 continue;
             }
+            self.snapping.directed = true;
             self.doc.scroll(n, state.x, y);
             if let Some(bars) = self.box_bars.get_mut(&n) {
                 bars.0.touch();
