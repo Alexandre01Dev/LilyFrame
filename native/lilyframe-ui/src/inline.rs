@@ -4501,6 +4501,36 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
     }
 
+    /// What the first line holds: of a word cut where it overflows, which is whole from the line's start, what is before the
+    /// rest that follows the line.
+    #[cold]
+    #[inline(never)]
+    fn first_line_holds(&self, line: &Line<'s, S>) -> Tally {
+        let mut end = line.end.clone();
+        let rest = loop {
+            match end.next() {
+                Some(Piece::Opportunity { .. }) => {}
+                Some(Piece::Word { text, .. }) => break text.as_ptr() as usize,
+                _ => break 0,
+            }
+        };
+        let mut tally = Tally::default();
+        let mut cursor = line.start.clone();
+        while cursor.given < line.end.given
+            && let Some(piece) = cursor.next()
+        {
+            if let Piece::Word { text, .. } = piece
+                && let Some(head) = rest.checked_sub(text.as_ptr() as usize).filter(|&head| head > 0).and_then(|head| text.get(..head))
+                && head.len() < text.len()
+            {
+                tally.letters += head.chars().count() as u32;
+                break;
+            }
+            tally.count(&piece);
+        }
+        tally
+    }
+
     /// The end of the first line, read on in the style of the lines after it: what that line holds, `to`, passed over. The
     /// word it ends in is cut after as many characters (Chromium 152 keeps one text for both, `inline/inline_node.cc`,
     /// `ShapeTextForFirstLineIfNeeded`: its first line's `text-transform` may not change its length).
@@ -4550,9 +4580,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut stretches: Option<bool> = None;
         while let Some((mut line, left, line_width)) = next {
             if line.end.first {
-                let mut tally = Tally::default();
-                self.tally(&line.start, line.end.given, &mut tally);
-                line.end = self.after_first_line(tally);
+                line.end = self.after_first_line(self.first_line_holds(&line));
             }
             let height = line.ascent + line.descent;
             // Blocks in inline boxes one after the other are block siblings: their margins collapse (CSS 2.1 §8.3.1;
