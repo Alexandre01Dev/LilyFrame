@@ -418,7 +418,12 @@ pub fn shape_rows(address: &str, threshold: f64, root: &str, frame: bool) -> Opt
     }
     let read = || {
         let bytes = lilyframe_compiler::site::read_image(address)?;
-        let (width, height, rgba) = crate::decode::as_shown(crate::decode::decode(&bytes)?, crate::decode::orientation(&bytes));
+        let drawn = || svg_of_its_size(&lilyframe_compiler::site::decode_text(&bytes));
+        let picture = match crate::decode::decode(&bytes) {
+            Some(picture) => crate::decode::as_shown(picture, crate::decode::orientation(&bytes)),
+            None => drawn()?,
+        };
+        let (width, height, rgba) = picture;
         let (w, h) = (width as usize, height as usize);
         if w == 0 || h == 0 || rgba.len() < w.checked_mul(h)?.checked_mul(4)? {
             return None;
@@ -445,6 +450,16 @@ pub fn shape_rows(address: &str, threshold: f64, root: &str, frame: bool) -> Opt
         seen.insert(key, (stamp, rows.clone()));
     });
     rows
+}
+
+/// An SVG image drawn at its own size, a pixel to a unit: None for one without a size, or larger than a picture shown
+/// whole on a screen would be.
+fn svg_of_its_size(text: &str) -> Option<(u32, u32, Vec<u8>)> {
+    const MOST: f64 = 4096.0;
+    let (w, h) = Some(text).filter(|text| crate::svg::is_svg_text(text)).and_then(crate::svg::natural_size)?;
+    let side = |size: f64| (size >= 1.0 && size <= MOST).then(|| size.round() as u32);
+    let (w, h) = (side(w)?, side(h)?);
+    Some((w, h, crate::svg::render(text, w, h)?))
 }
 
 pub struct ImageStore {
@@ -2198,6 +2213,13 @@ mod tests {
         let ask = || super::shape_rows(&long, 0.0, "/nowhere", true).unwrap().rows;
         assert!(std::rc::Rc::ptr_eq(&ask(), &ask()));
         assert_eq!(ask()[0], [0.25, 0.75]);
+        // An SVG image, drawn at its size.
+        let svg = |size: &str| {
+            let text = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' {size}><rect x='2' y='1' width='4' height='1'/></svg>");
+            super::shape_rows(&text, 0.0, "/nowhere", true).map(|r| (r.size, r.rows.to_vec()))
+        };
+        assert_eq!(svg("width='8' height='2'"), Some(((8.0, 2.0), vec![[1.0, 0.0], [0.25, 0.75]])));
+        assert_eq!((svg(""), svg("width='8' height='1e9'")), (None, None));
         // A file: the site's, not one beside its folder, nor any in an iframe.
         let folder = std::env::temp_dir().join(format!("lily-rows-{}", std::process::id()));
         let (site, other) = (folder.join("page.test"), folder.join("other.test"));
