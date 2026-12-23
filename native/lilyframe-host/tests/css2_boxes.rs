@@ -794,6 +794,32 @@ fn edges_with_no_room_take_what_they_are_joined_to() {
     );
 }
 
+/// An inline box on a `::first-line` smaller than its own font is as high there as the font it has on it.
+#[test]
+fn an_inline_box_has_the_first_line_s_font_there() {
+    check(
+        "first-line",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:200px;border-top:1px solid;font:40px/normal Arial}section::first-line{font-size:10px}.b::first-line{font-size:60px!important}s{text-decoration:none}.b{border-left:1em solid}",
+        &[
+            ("<section>ab <s id=a>cd</s></section>", &[[13.906, 28.0, 10.563, 11.0]]),
+            ("<section>ab <s id=a>cd<br>ef</s></section>", &[[0.0, 28.0, 33.359, 62.0]]),
+            ("<section>ab <s id=a class=b>cd<br>ef</s></section>", &[[0.0, 28.0, 34.469, 62.0]]),
+            ("<section>ab <s id=a class=b>cd</s><br>ef</section>", &[[13.906, 28.0, 20.563, 11.0]]),
+            ("<section><s id=a>cd<br>ef</s></section>", &[[0.0, 28.0, 33.359, 62.0]]),
+            ("<section>ab <s id=a>cd ef gh ij kl mn op cd ef gh ij kl mn op</s></section>", &[[13.906, 28.0, 169.531, 11.0]]),
+            ("<section>ab <s id=a style='padding:1em'>cd<br>ef</s></section>", &[[0.0, 6.0, 73.359, 124.0]]),
+            ("<section>ab <s id=a><b id=b>cd</b><br>ef</s></section>", &[[0.0, 28.0, 33.359, 62.0], [13.906, 28.0, 11.672, 11.0]]),
+            ("<section style='line-height:50px'>ab <s id=a>cd<br>ef</s></section>", &[[0.0, 20.0, 33.359, 78.0]]),
+            ("<section>ab <s id=a>cd<br><br>ef</s></section>", &[[0.0, 28.0, 33.359, 107.0]]),
+            ("<section class=b>ab <s id=a>cd</s></section>", &[[123.422, 2.0, 63.375, 67.0]]),
+            ("<section>ab <s id=a style='background:red'>cd</s></section>", &[[13.906, 28.0, 10.563, 11.0]]),
+            ("<section>ab <s id=a style='font-size:20px'>cd</s></section>", &[[13.906, 19.0, 21.125, 22.0]]),
+            ("<section class=b>ab <s id=a style='font-size:20px'>cd</s></section>", &[[123.422, 38.0, 21.125, 22.0]]),
+            ("<section>ab <s id=a style='font-size:.5em'>cd</s></section>", &[[13.906, 32.0, 5.281, 6.0]]),
+        ],
+    );
+}
+
 /// A float after the last break of a block is under its last line as that one is trimmed.
 #[test]
 fn a_float_after_the_last_break_is_under_the_trimmed_line() {

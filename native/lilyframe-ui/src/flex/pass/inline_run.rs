@@ -891,7 +891,8 @@ impl RunSink<'_> {
     fn in_open_boxes(&mut self, entry: InlineEntry, baseline: f64) {
         let mut parent = entry.parent;
         while let Some(&box_entry) = self.entries.get(parent as usize) {
-            let (over, under) = self.reach(box_entry.node);
+            // (With the font it has there, which may be smaller than its own.)
+            let (over, under) = if self.first { first_line_reach(self.entries, parent as usize) } else { self.reach(box_entry.node) };
             if let Some(extent) = self.extents.get_mut(parent as usize)
                 && extent.placed
                 && !box_entry.split
