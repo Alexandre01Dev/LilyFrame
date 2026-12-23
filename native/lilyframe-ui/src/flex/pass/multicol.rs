@@ -1284,7 +1284,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child = &self.ws.records[child as usize];
             if child.flags & PENDING != 0
                 || child.node & VARIANT != 0
-                || !matches!(self.inline_kind(child.node), super::inline_run::InlineKind::Text | super::inline_run::InlineKind::Box)
+                || !matches!(
+                    self.inline_kind(child.node),
+                    super::inline_run::InlineKind::Text | super::inline_run::InlineKind::Box | super::inline_run::InlineKind::First
+                )
             {
                 return false;
             }
@@ -2302,7 +2305,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child = &self.ws.records[child as usize];
             if child.flags & PENDING != 0
                 || child.node & VARIANT != 0
-                || !matches!(self.inline_kind(child.node), super::inline_run::InlineKind::Text | super::inline_run::InlineKind::Box)
+                || !matches!(
+                    self.inline_kind(child.node),
+                    super::inline_run::InlineKind::Text | super::inline_run::InlineKind::Box | super::inline_run::InlineKind::First
+                )
             {
                 return None;
             }

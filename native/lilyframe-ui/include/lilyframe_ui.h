@@ -820,6 +820,10 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * between its baseline and the base, and past it; bottom, from its baseline to its box's edge that faces the base. Its
  * basis: how far its base's texts reach on the other side (auto: as its strut's em). */
 #define LF_UI_CONTAIN_RUBY_COLUMN (1u << 5)
+/* Document ABI 52, no containment: a node of display none that its block's first line takes in place of the one before
+ * it, a text (or the box around its runs) or a break, as CSS ::first-line changes them; with no content and first in its
+ * box, what the box itself is on that line (its font, its colours, an inline box's edges). */
+#define LF_UI_CONTAIN_FIRST_LINE (1u << 6)
 /* Not CSS contain (document ABI 49): a compressible form control's percentage width (see above). */
 #define LF_UI_CONTAIN_COMPRESSIBLE (1u << 8)
 /* Nor this one (document ABI 51, added to it): an anonymous block a compiler puts around a box's content; percentage

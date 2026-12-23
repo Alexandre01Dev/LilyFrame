@@ -1142,7 +1142,11 @@ pub mod contain {
     /// baseline and the base, and past it; `bottom`, from its baseline to its box's edge that faces the base. Its
     /// `basis`: how far its base's texts reach on the other side (`auto`: as its strut's em).
     pub const RUBY_COLUMN: u8 = 1 << 5;
-    pub const ALL: u8 = (1 << 6) - 1;
+    /// No containment: a hidden node of its block's first line, whose style `::first-line` changes. A text (or the box
+    /// around its runs) is on that line in place of the one before it; a break gives the one before it its font there;
+    /// a node with neither content nor children, first in its box, gives it its edges and its font there.
+    pub const FIRST_LINE: u8 = 1 << 6;
+    pub const ALL: u8 = (1 << 7) - 1;
 }
 
 /// [`Style::text_box`] bits.

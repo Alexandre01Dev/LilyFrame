@@ -74,6 +74,7 @@ _Static_assert(LF_UI_LENGTH_MIN == 8u && LF_UI_LENGTH_MAX == 9u && LF_UI_LENGTH_
 _Static_assert(LF_UI_MULTICOL_AVOID_BREAK_BEFORE == 128u && LF_UI_MULTICOL_AVOID_BREAK_AFTER == 256u, "avoid breaks (document ABI 50)");
 _Static_assert(LF_UI_ALIGN_SAFE == 0x100u && LF_UI_JUSTIFY_BASELINE == 7u && LF_UI_JUSTIFY_LAST_BASELINE == 8u && LF_UI_ALIGN_CONTENT_BASELINE == 7u && LF_UI_ALIGN_CONTENT_LAST_BASELINE == 8u && LF_UI_FLEX_LINE_COUNT_SHIFT == 16u, "safe, content baselines, flex-line-count (lot 48)");
 _Static_assert(LF_UI_INITIAL_LETTER_SIZE_SHIFT == 8u && LF_UI_INITIAL_LETTER_SINK_SHIFT == 24u, "initial-letter in float_side (lot 48)");
+_Static_assert(LF_UI_CONTAIN_FIRST_LINE == 0x40u, "the first line's nodes (document ABI 52)");
 _Static_assert(LF_UI_CONTAIN_COMPRESSIBLE == 0x100u && (LF_UI_CONTAIN_COMPRESSIBLE & LF_UI_CONTAIN_SIZE) == 0u, "a compressible form control (document ABI 49)");
 _Static_assert(offsetof(lf_ui_style, justify_items) == 444 && LF_UI_JUSTIFY_SELF_CENTER == 5u && LF_UI_JUSTIFY_SELF_SAFE == 0x100u && LF_UI_DISPLAY_FLOW_ROOT == 3u, "block alignment (document ABI 10)");
 _Static_assert(offsetof(lf_ui_style, border_rgba) == 456 && offsetof(lf_ui_style, radii) == 464, "style paint");

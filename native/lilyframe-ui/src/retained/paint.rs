@@ -1581,11 +1581,14 @@ impl UiDocument {
             central: matches!(self.styles[slot as usize].layout.writing_mode, crate::flex::WritingMode::VerticalRl | crate::flex::WritingMode::VerticalLr),
             flipped: self.styles[slot as usize].layout.writing_mode == crate::flex::WritingMode::VerticalLr,
             lettered: false,
+            first: None,
         };
         let mut child = boxes.first_child(slot);
         // The container's first child that is shown, in flow and not a float: its first line's (`text-indent`); and whether
         // an `initial-letter` comes before it.
+        // And what gives the container its style on that line, if anything does.
         let mut lettered = false;
+        let mut dressed = None;
         let starts = {
             let mut current = child;
             let mut steps = self.live_count;
@@ -1595,6 +1598,9 @@ impl UiDocument {
                 && steps > 0
             {
                 lettered |= self.styles[node as usize].layout.initial_letter.is_some();
+                if self.first_line_node(node) {
+                    dressed = Some(node);
+                }
                 current = next(node);
                 steps -= 1;
             }
@@ -1637,6 +1643,9 @@ impl UiDocument {
                 next: std::cell::Cell::new(0),
             });
             source.lettered = lettered && starts == Some(first);
+            source.first = dressed.filter(|_| starts == Some(first));
+            // (A first line may have a background of its own.)
+            fragments |= source.first.is_some_and(|node| has_paint(&self.styles[node as usize]));
             let breaker = Breaker {
                 source: &source,
                 run: Run {
@@ -1695,7 +1704,8 @@ impl UiDocument {
                     open: [OpenBox::NONE; MAX_OPEN],
                     depth: 0,
                     lost: 0,
-                    order: 0,
+                    first: source.first,
+                    order: 1,
                     fragments: [Fragment::NONE; MAX_FRAGMENTS],
                     count: 0,
                     line_left: f64::INFINITY,
@@ -1774,6 +1784,22 @@ impl UiDocument {
             };
             cur = next;
         }
+    }
+
+    /// Whether a node is on its container's first line only, in place of another (`contain::FIRST_LINE`).
+    fn first_line_node(&self, slot: u32) -> bool {
+        let layout = &self.styles[slot as usize].layout;
+        layout.display == Display::None && layout.contain & crate::flex::contain::FIRST_LINE != 0
+    }
+
+    /// What is on the first line in place of the text, or the break, `slot`.
+    fn stand_in(&self, slot: u32) -> Option<u32> {
+        self.boxes().next_sibling(slot).filter(|&next| self.first_line_node(next))
+    }
+
+    /// What gives the inline box `slot` its look on the first line.
+    fn dressing(&self, slot: u32) -> Option<u32> {
+        self.boxes().first_child(slot).filter(|&first| self.first_line_node(first))
     }
 
     /// The font a box's inline-level children align to (its strut's), as the pass reads it; `None` without a font.
@@ -1857,6 +1883,28 @@ struct PaintSource<'d> {
     containing: f64,
     /// Whether the run goes on from an `initial-letter`.
     lettered: bool,
+    /// What gives the container its style on the run's first line, when it is the container's and has its own.
+    first: Option<u32>,
+}
+
+impl PaintSource<'_> {
+    /// An inline box, with the edges and the font of `node`.
+    fn boxed(&self, node: u32) -> Item<'_> {
+        let layout = &self.document.styles[node as usize].layout;
+        let margins = layout.margin.resolve(Some(self.containing));
+        let padding = layout.padding.resolve(Some(self.containing));
+        Item::Inline {
+            start: margins.left + layout.border.left + padding.left,
+            end: padding.right + layout.border.right + margins.right,
+            strut: self.document.inline_font(node).0,
+            em: self.document.em(node),
+        }
+    }
+
+    fn text(&self, node: u32) -> Option<Item<'_>> {
+        let leaf = self.document.styles[node as usize].text.as_ref()?;
+        Some(Item::Text { font: self.document.font(leaf.font)?, text: &self.document.texts[node as usize], style: &leaf.style })
+    }
 }
 
 impl inline::Source for PaintSource<'_> {
@@ -1902,6 +1950,38 @@ impl inline::Source for PaintSource<'_> {
 
     fn turned_over(&self) -> bool {
         self.flipped
+    }
+
+    fn first_line(&self) -> Option<(Option<text::LineMetrics>, Em)> {
+        let node = self.first?;
+        Some((self.document.inline_font(node).0, self.document.em_of(node)))
+    }
+
+    // (As the layout's, `flex/pass/inline_run.rs`.)
+    fn first_item(&self, node: u32) -> Item<'_> {
+        let document = self.document;
+        let style = &document.styles[node as usize];
+        let holds = || document.boxes().first_child(node).is_some();
+        if document.first_line_node(node) {
+            return match self.text(node) {
+                Some(text) => text,
+                None if holds() => Item::Inline { start: 0.0, end: 0.0, strut: None, em: None },
+                None => Item::Skip,
+            };
+        }
+        match document.stand_in(node) {
+            Some(first) if style.line_break => return Item::Break { strut: document.inline_font(first).0 },
+            Some(_) => return Item::Skip,
+            None => {}
+        }
+        match document.dressing(node) {
+            Some(first) if style.layout.inline && style.layout.display == Display::Block => self.boxed(first),
+            _ => self.item(node),
+        }
+    }
+
+    fn first_vertical_align(&self, node: u32) -> crate::flex::VerticalAlign {
+        self.vertical_align(self.document.stand_in(node).or_else(|| self.document.dressing(node)).unwrap_or(node))
     }
 
     fn embedding(&self, node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
@@ -1960,39 +2040,23 @@ impl inline::Source for PaintSource<'_> {
         if layout.display != Display::Block {
             return atomic();
         }
-        let boxed = || {
-            let margins = layout.margin.resolve(Some(self.containing));
-            let padding = layout.padding.resolve(Some(self.containing));
-            Item::Inline {
-                start: margins.left + layout.border.left + padding.left,
-                end: padding.right + layout.border.right + margins.right,
-                strut: document.inline_font(node).0,
-                em: document.em(node),
-            }
-        };
         if entry.first_child.is_some() {
-            return boxed();
+            return self.boxed(node);
         }
         if style.line_break {
             return Item::Break {
                 strut: document.inline_font(node).0,
             };
         }
-        if let Some(leaf) = style.text.as_ref()
-            && let Some(font) = document.font(leaf.font)
-        {
-            return Item::Text {
-                font,
-                text: &document.texts[node as usize],
-                style: &leaf.style,
-            };
+        if let Some(text) = self.text(node) {
+            return text;
         }
         if style.content.is_some() || layout.has_size() {
             // Measured content, or a leaf with a size of its own (a replaced element).
             atomic()
         } else {
             // An empty inline box: its edges, where the line puts it.
-            boxed()
+            self.boxed(node)
         }
     }
 
@@ -2260,6 +2324,8 @@ struct FragmentPainter<'d, 'a, 'b, S: PaintSink> {
     depth: usize,
     /// Boxes open beyond `MAX_OPEN` (not painted).
     lost: usize,
+    /// While the container's first line is set, when it has a style of its own: what gives it to it.
+    first: Option<u32>,
     order: u32,
     fragments: [Fragment; MAX_FRAGMENTS],
     count: usize,
@@ -2278,6 +2344,11 @@ struct FragmentPainter<'d, 'a, 'b, S: PaintSink> {
 }
 
 impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
+    /// What an inline box looks like on the line being set: itself, or what a first line has for it.
+    fn look(&self, node: u32) -> u32 {
+        self.first.and_then(|_| self.document.dressing(node)).unwrap_or(node)
+    }
+
     fn hold(&mut self, from: f64, to: f64) {
         self.line_left = self.line_left.min(from);
         self.line_right = self.line_right.max(to);
@@ -2485,7 +2556,7 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
     fn open(&mut self, node: u32, x: f64, baseline: f64) {
         self.anchor_at(node, baseline);
         self.flush_text(true);
-        let layout = &self.document.styles[node as usize].layout;
+        let layout = &self.document.styles[self.look(node) as usize].layout;
         let margin = layout.margin.resolve(Some(self.containing)).left;
         self.hold(x, x);
         if self.depth == MAX_OPEN {
@@ -2504,7 +2575,7 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
 
     fn close(&mut self, node: u32, x: f64, baseline: f64) {
         self.flush_text(true);
-        let layout = &self.document.styles[node as usize].layout;
+        let layout = &self.document.styles[self.look(node) as usize].layout;
         let padding = layout.padding.resolve(Some(self.containing));
         let right = x + padding.right + layout.border.right;
         self.hold(x, right);
@@ -2515,7 +2586,7 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
         self.depth -= 1;
         let open = self.open[self.depth];
         self.push(Fragment {
-            node,
+            node: self.look(node),
             order: open.order,
             left: if open.first {
                 open.left
@@ -2536,7 +2607,7 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
             let open = self.open[index];
             if self.line_left <= self.line_right {
                 self.push(Fragment {
-                    node: open.node,
+                    node: self.look(open.node),
                     order: open.order,
                     left: if open.first {
                         open.left
@@ -2550,6 +2621,14 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
                 });
             }
             self.open[index].first = false;
+        }
+        // A first line's own background, behind all it holds: as an inline box around it (Chromium 152
+        // `line_box_fragment_painter.cc`, `PaintBackgroundBorderShadow`).
+        if let Some(node) = self.first.take()
+            && self.line_left <= self.line_right
+            && has_paint(&self.document.styles[node as usize])
+        {
+            self.push(Fragment { node, order: 0, left: self.line_left, right: self.line_right, baseline, first: true, last: true });
         }
         self.middle = Some(top + height / 2.0);
         self.paint_line();

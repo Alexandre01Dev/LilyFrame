@@ -1873,8 +1873,10 @@ fn the_compressible_flag_round_trips_through_the_abi() {
         (2, contain::BLOCK_SIZE, false),
         // Document ABI 52: the containing blocks a style makes, and layout containment's lack of a baseline.
         (4, contain::HOLDS_ABSOLUTES, false),
-        (0x3C, contain::ALL & !contain::SIZE, false),
+        (0x1C, contain::HOLDS_ABSOLUTES | contain::HOLDS_FIXED | contain::NO_BASELINE, false),
         (0x20, contain::RUBY_COLUMN, false),
+        // And a node of a first line only.
+        (0x40, contain::FIRST_LINE, false),
     ] {
         let raw = RawStyle { contain: word, ..base };
         let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();

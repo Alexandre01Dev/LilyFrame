@@ -2081,7 +2081,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // inline offset on the line; Edge 158, WPT css-writing-modes `abs-pos-non-replaced-vlr-003`); a
                 // block-level one's is below it, aligned in as much as that line's height.
                 let style = self.own_style(child);
-                if style.position.out_of_flow() && style.display != Display::None {
+                if style.position.out_of_flow() && style.display != Display::None || self.first_line_node(child) {
                     last = end;
                 }
             } else {
@@ -7429,7 +7429,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// How far below the top of its first line the text of `node` starts, by its `text-box-edge` (Chromium 152
     /// `inline_layout_algorithm.cc`, `ApplyTextBoxTrim`).
     fn trimmed_start(&self, node: u32, lines: &crate::inline::Lines) -> f64 {
-        let (Some(baseline), Some(strut)) = (lines.first_baseline, self.measurer.as_deref().and_then(|measurer| measurer.strut(NodeId(self.source_of(node))))) else {
+        let (Some(baseline), Some(strut)) = (lines.first_baseline, self.line_strut(node, true)) else {
             return 0.0;
         };
         let over = match self.style(node).text_box & (text_box::CAP | text_box::EX) {
@@ -7442,7 +7442,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// How far above the bottom of its lines it ends: nothing past a clearing break, whose clearance stays.
     fn trimmed_end(&self, node: u32, lines: &crate::inline::Lines) -> f64 {
-        let (Some(baseline), Some(strut)) = (lines.last_baseline, self.measurer.as_deref().and_then(|measurer| measurer.strut(NodeId(self.source_of(node))))) else {
+        let (Some(baseline), Some(strut)) = (lines.last_baseline, self.line_strut(node, lines.count == 1)) else {
             return 0.0;
         };
         if lines.height > lines.last_bottom {
@@ -7910,7 +7910,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // A run that is all this box holds, inside columns: its line boxes, where the columns may break
                 // (multicol step 2b; none kept when there is no room for them, and the box stays whole). One line
                 // too: a block taller than it is broken through its own height (`Pass::lines_of`).
-                if self.columns_depth > 0 && index == 0 && end == child_count && lines.count > 0 {
+                // (What gives the block its first line's style comes before it.)
+                let whole = |pass: &Self| index == 0 || index == 1 && pass.first_line_node(pass.ws.children[child_base]);
+                if self.columns_depth > 0 && whole(self) && end == child_count && lines.count > 0 {
                     self.keep_lines(run_top);
                 }
                 if own_run {

@@ -22767,3 +22767,92 @@ fn an_empty_editing_host_is_a_line_high() {
         assert_eq!(height(display, 0, None, None), 3.0, "{display:?}");
     }
 }
+
+/// A paragraph whose first line has a style (`contain::FIRST_LINE`): its text there from the leaf after it, in its font
+/// and colour; the text's own box around both lines; an inline box's edges and content area as they are on each line; the
+/// line's own background behind them, as wide as what it holds.
+#[test]
+fn a_first_line_of_its_own_style_is_laid_out_and_painted() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let tall = TextStyle { font_size: 32.0, ..SET };
+    let there = |mut style: Style| {
+        style.layout.inline = false;
+        style.layout.display = Display::None;
+        style.layout.contain = flex::contain::FIRST_LINE;
+        style
+    };
+    let in_tall = |mut style: Style| {
+        style.text.as_mut().unwrap().style = tall;
+        style.text_rgba = 0xff00_00ff;
+        style
+    };
+    let mut block = sized(110.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut line = Style { rgba: 0x00ff_00ff, ..Style::default() };
+    line.strut = Some(Strut { font, style: tall });
+    let boxed = |size: TextStyle, edge: f64| {
+        let mut style = Style { rgba: 0x0000_ffff, ..Style::default() };
+        style.layout.padding = EdgeLengths { left: Length::Points(edge), right: Length::Points(edge), ..padding(Length::Points(0.0)) };
+        style.strut = Some(Strut { font, style: size });
+        style
+    };
+    let operations = [
+        insert(None, block),
+        insert(Some(0), there(line)),
+        insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "ab "))),
+        insert(Some(0), there(in_tall(text_leaf(Style::default(), font, &mut text, "ab ")))),
+        insert(Some(0), inline_level(boxed(SET, 2.0))),
+        insert(Some(4), there(boxed(tall, 4.0))),
+        insert(Some(4), inline_level(text_leaf(Style::default(), font, &mut text, "cd ef"))),
+        insert(Some(4), there(in_tall(text_leaf(Style::default(), font, &mut text, "cd ef")))),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rect_of = |document: &UiDocument, index: usize| {
+        let rects = document.snapshot().rects.to_vec();
+        let rect = rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    // "ab" (32), a space (8), the edge (4), "cd" (76); "ef" on the next line, 16, then the box's own edge, 2.
+    assert_eq!(rect_of(&document, 0), (0.0, 0.0, 110.0, 54.0));
+    assert_eq!(rect_of(&document, 2), (0.0, 2.0, 32.0, 32.0));
+    assert_eq!(rect_of(&document, 4), (0.0, 2.0, 76.0, 51.0));
+    assert_eq!(rect_of(&document, 6), (0.0, 2.0, 76.0, 51.0));
+    let painted = |document: &UiDocument| {
+        let mut out = Vec::new();
+        for command in &document.display_list().commands {
+            match *command {
+                PaintCommand::Fill { node, rect, .. } => out.push((node, "fill", rect.x, rect.width)),
+                PaintCommand::Text { node, line, .. } => out.push((node, "text", line.x, line.width)),
+                _ => {}
+            }
+        }
+        out
+    };
+    assert_eq!(
+        painted(&document),
+        [
+            (ids[1], "fill", 0.0, 76.0),
+            (ids[5], "fill", 40.0, 36.0),
+            (ids[4], "fill", 0.0, 18.0),
+            (ids[3], "text", 0.0, 40.0),
+            (ids[7], "text", 44.0, 32.0),
+            (ids[6], "text", 0.0, 16.0),
+        ]
+    );
+    // Wide enough for one line: none of the texts themselves is drawn; the boxes are those of the line.
+    let mut wide = Style::default();
+    wide.layout.width = Length::Points(400.0);
+    apply(&mut document, &[patch(ids[0], fields::WIDTH, wide)], "");
+    assert_eq!(rect_of(&document, 0), (0.0, 0.0, 400.0, 36.0));
+    assert_eq!(rect_of(&document, 4), (40.0, 2.0, 80.0, 32.0));
+    assert!(painted(&document).iter().all(|p| ![ids[2], ids[6], ids[4]].contains(&p.0)));
+    // A change of what stands on the first line lays the paragraph out again.
+    let mut smaller = there(text_leaf(Style::default(), font, &mut String::new(), "ab "));
+    smaller.text.as_mut().unwrap().style = SET;
+    apply(&mut document, &[patch(ids[3], fields::CONTENT, smaller)], "ab ");
+    assert_eq!(rect_of(&document, 4).0, 20.0);
+}

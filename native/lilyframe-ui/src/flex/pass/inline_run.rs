@@ -22,6 +22,9 @@ pub(super) enum InlineKind {
     Block,
     /// Not on the lines: out of flow, not displayed, an empty inline box.
     Other,
+    /// On the first line only (`contain::FIRST_LINE`): a text set there in place of the one before it, a box around its
+    /// runs, or what gives the box it is in, or the break before it, the style they have there.
+    First,
 }
 
 /// How a frame's lines hold what is on them (CSS Writing Modes 3 §4.2, §4.3), as Chromium does:
@@ -84,7 +87,9 @@ pub(super) struct InlineEntry {
     /// The entry after its subtree.
     end: u32,
     kind: InlineKind,
-    /// An atomic inline's record (not placed yet) and margins, and its margin box's size and baseline.
+    /// An atomic inline's record (not placed yet) and margins, and its margin box's size and baseline. Until it has its
+    /// own, a first line's: the entry of the text or the break before it (`NONE` for the box it is in). The width and
+    /// height of a text set there: how much higher and deeper its content area is than that text's.
     record: u32,
     margins: Edges,
     width: f64,
@@ -177,8 +182,8 @@ impl InlineExtent {
     /// `InlineLayoutStateStack::AddBoxData`, and bounds it by those that are not empty; Edge 158, WPT CSS2
     /// `iframe-in-wrapped-span`: `<span><br><iframe></iframe></span>` is the 17 high piece on the iframe's line).
     /// The box's baseline is as far from its line's on each line (`baselines`), but for a box aligned to its line's
-    /// top or bottom, taken as such here.
-    fn solid_pieces(&self, baselines: &[f64]) -> (f64, f64, f64, f64, f64) {
+    /// top or bottom, taken as such here. `under`: how much deeper it is on its last solid line (`first_line_reach`).
+    fn solid_pieces(&self, baselines: &[f64], under: f64) -> (f64, f64, f64, f64, f64) {
         let whole = (self.first, self.low, self.high, self.left.min(self.right), self.left.max(self.right));
         let at = |line: u32| baselines.get(line as usize).copied();
         let (Some(opened), Some(first), Some(last)) = (at(self.first_line), at(self.solid_first), at(self.solid_last))
@@ -191,7 +196,7 @@ impl InlineExtent {
         }
         let shift = self.first - opened;
         let (first, low) = if starts { (first + shift, first + shift) } else { (self.first, self.low) };
-        let high = if ends { last + shift } else { self.high };
+        let high = if ends { last + shift + under } else { self.high };
         // The edges on the lines that are left: none is no side at all (what the box holds bounds it).
         let sides = [(starts, self.open), (ends, self.close)];
         let kept = sides.iter().filter(|(dropped, side)| !dropped && !side.is_nan()).map(|&(_, side)| side);
@@ -214,6 +219,49 @@ impl InlineExtent {
     }
 }
 
+/// What gives the inline box `index` its edges and its font on the first line.
+fn dressing(entries: &[InlineEntry], index: usize) -> Option<&InlineEntry> {
+    entries
+        .get(index + 1)
+        .filter(|first| first.kind == InlineKind::First && first.record == NONE && first.parent as usize == index)
+}
+
+/// What is on the first line in place of the text, or the break, `index`.
+fn stand_in(entries: &[InlineEntry], index: usize) -> Option<&InlineEntry> {
+    let entry = entries.get(index)?;
+    entries.get(entry.end as usize).filter(|first| first.kind == InlineKind::First && first.record as usize == index)
+}
+
+/// How much higher and deeper the inline box, or the break, `index` is about its baseline on the first line.
+#[inline(never)]
+fn first_line_reach(entries: &[InlineEntry], index: usize) -> (f64, f64) {
+    let Some(entry) = entries.get(index) else { return (0.0, 0.0) };
+    let first = if entry.kind == InlineKind::Box { dressing(entries, index) } else { stand_in(entries, index) };
+    first.map_or((0.0, 0.0), |first| {
+        (
+            first.area.0 + first.inset.top - entry.area.0 - entry.inset.top,
+            first.area.1 + first.inset.bottom - entry.area.1 - entry.inset.bottom,
+        )
+    })
+}
+
+/// An inline box as the line breaker reads it.
+fn inline_box(entry: &InlineEntry) -> Item<'static> {
+    Item::Inline {
+        start: entry.margins.left + entry.inset.left,
+        end: entry.inset.right + entry.margins.right,
+        strut: entry.strut,
+        em: entry.strut.map(|_| Em {
+            size: entry.size,
+            x_height: entry.x_height,
+            ascent: entry.area.0,
+            descent: entry.area.1,
+            // (What aligns to it does not read it.)
+            em_ascent: 0.0,
+        }),
+    }
+}
+
 /// A run's nodes as the line breaker reads them.
 struct RunSource<'a, S: LayoutSource> {
     source: &'a S,
@@ -222,6 +270,8 @@ struct RunSource<'a, S: LayoutSource> {
     slot: &'a [u32],
     mode: LineMode,
     lettered: bool,
+    /// The container's line box and font on its first line, when it is the run's and has a style of its own.
+    first: Option<(Option<LineMetrics>, Em)>,
     /// It holds annotations (`Pass::annotated_run`).
     annotated: bool,
     /// The container's lines take nothing of its font where they hold none of its text.
@@ -250,6 +300,45 @@ impl<S: LayoutSource> RunSource<'_, S> {
 impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
     fn lettered(&self) -> bool {
         self.lettered
+    }
+
+    fn first_line(&self) -> Option<(Option<LineMetrics>, Em)> {
+        self.first
+    }
+
+    fn first_item(&self, node: u32) -> Item<'_> {
+        let Some(&index) = self.slot.get(node as usize).filter(|&&index| index != NONE) else {
+            return Item::Skip;
+        };
+        let index = index as usize;
+        let entry = &self.entries[index];
+        let content = || self.measurer.and_then(|measurer| measurer.inline_content(NodeId(node)));
+        match entry.kind {
+            InlineKind::First if entry.record == NONE => Item::Skip,
+            InlineKind::First => match content() {
+                Some(InlineContent::Text { font, text, style }) => Item::Text { font, text, style },
+                Some(InlineContent::Break) => Item::Skip,
+                // The box around the text's runs.
+                None => Item::Inline { start: 0.0, end: 0.0, strut: None, em: None },
+            },
+            InlineKind::Text | InlineKind::Box => match (stand_in(self.entries, index), dressing(self.entries, index)) {
+                (Some(first), _) => match content() {
+                    Some(InlineContent::Break) => Item::Break { strut: first.strut },
+                    _ => Item::Skip,
+                },
+                (None, Some(first)) if entry.kind == InlineKind::Box => inline_box(first),
+                _ => self.item(node),
+            },
+            _ => self.item(node),
+        }
+    }
+
+    fn first_vertical_align(&self, node: u32) -> crate::flex::VerticalAlign {
+        let first = self.slot.get(node as usize).filter(|&&index| index != NONE).and_then(|&index| {
+            let index = index as usize;
+            stand_in(self.entries, index).or_else(|| dressing(self.entries, index))
+        });
+        self.vertical_align(first.map_or(node, |first| first.node))
     }
 
     fn text_area(&self, font: &crate::text::Font, style: &crate::text::TextStyle) -> (f64, f64) {
@@ -327,19 +416,7 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
                 Some(InlineContent::Break) => Item::Break { strut: entry.strut },
                 None => Item::Skip,
             },
-            InlineKind::Box => Item::Inline {
-                start: entry.margins.left + entry.inset.left,
-                end: entry.inset.right + entry.margins.right,
-                strut: entry.strut,
-                em: entry.strut.map(|_| Em {
-                    size: entry.size,
-                    x_height: entry.x_height,
-                    ascent: entry.area.0,
-                    descent: entry.area.1,
-                    // (What aligns to it does not read it.)
-                    em_ascent: 0.0,
-                }),
-            },
+            InlineKind::Box => inline_box(entry),
             InlineKind::Atomic => Item::Atomic {
                 width: entry.width,
                 height: entry.height,
@@ -375,6 +452,7 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
                 baselines: [entry.baseline, entry.last_baseline],
             },
             InlineKind::Other => self.place_of(node),
+            InlineKind::First => Item::Skip,
         }
     }
 
@@ -431,6 +509,8 @@ struct RunSink<'a> {
     entries: &'a [InlineEntry],
     extents: &'a mut [InlineExtent],
     line: u32,
+    /// Whether it is the container's first line and has a style of its own.
+    first: bool,
     /// Where the current line's content starts (its first piece, after its alignment's offset).
     line_start: f64,
     lines: &'a mut Vec<[f64; 3]>,
@@ -477,6 +557,7 @@ impl RunSink<'_> {
     fn edge(&mut self, node: u32, side: f64, baseline: f64) {
         self.line_start = self.line_start.min(side);
         let line = self.line;
+        let (over, under) = if self.first { self.first_reach(node) } else { (0.0, 0.0) };
         if let Some(extent) = self.extent(node) {
             if !extent.placed {
                 extent.first = baseline;
@@ -484,14 +565,58 @@ impl RunSink<'_> {
             extent.placed = true;
             extent.left = extent.left.min(side);
             extent.right = extent.right.max(side);
-            extent.low = extent.low.min(baseline);
-            extent.high = extent.high.max(baseline);
+            extent.low = extent.low.min(baseline - over);
+            extent.high = extent.high.max(baseline + under);
             extent.reach(line, side);
         }
     }
 
     fn entry(&self, node: u32) -> Option<&InlineEntry> {
         self.entries.get(*self.slot.get(node as usize)? as usize)
+    }
+
+    /// An inline box's entry, with the edges it has on the line.
+    fn boxed(&self, node: u32) -> Option<InlineEntry> {
+        let entry = *self.entry(node)?;
+        if !self.first {
+            return Some(entry);
+        }
+        let first = dressing(self.entries, self.slot[node as usize] as usize);
+        Some(first.map_or(entry, |first| InlineEntry { margins: first.margins, inset: first.inset, ..entry }))
+    }
+
+    fn first_reach(&self, node: u32) -> (f64, f64) {
+        self.slot.get(node as usize).map_or((0.0, 0.0), |&index| first_line_reach(self.entries, index as usize))
+    }
+
+    /// A word of the first line, of a text that is there in place of another: that one's box holds it, as far from the
+    /// baseline as the font it has there reaches.
+    #[inline(never)]
+    fn in_place(&mut self, node: u32, x: f64, right: f64, baseline: f64) {
+        let Some(&entry) = self.entry(node) else { return };
+        let of = match entry.kind {
+            InlineKind::First => entry.record,
+            _ => self
+                .entries
+                .get(entry.parent as usize)
+                .filter(|outer| outer.kind == InlineKind::First)
+                .map_or(NONE, |outer| outer.record),
+        };
+        let Some(text) = self.entries.get(of as usize) else { return };
+        // (Its first run's.)
+        let at = of as usize + usize::from(text.kind == InlineKind::Box);
+        let line = self.line;
+        if let Some(extent) = self.extents.get_mut(at) {
+            if !extent.placed {
+                extent.first = baseline;
+            }
+            extent.placed = true;
+            extent.left = extent.left.min(x);
+            extent.right = extent.right.max(right);
+            extent.low = extent.low.min(baseline - entry.width);
+            extent.high = extent.high.max(baseline + entry.height);
+            extent.reach(line, right);
+        }
     }
 
     /// The inline boxes from the entry `parent` up hold something that takes room on the current line (those above
@@ -580,6 +705,7 @@ impl RunSink<'_> {
         let mut parent = entry.parent;
         while let Some(&box_entry) = self.entries.get(parent as usize) {
             if box_entry.split
+                && let (over, under) = if self.first { first_line_reach(self.entries, parent as usize) } else { (0.0, 0.0) }
                 && let Some(extent) = self.extents.get_mut(parent as usize)
             {
                 if !extent.placed {
@@ -588,8 +714,8 @@ impl RunSink<'_> {
                 extent.placed = true;
                 extent.left = extent.left.min(x);
                 extent.right = extent.right.max(right);
-                extent.low = extent.low.min(baseline);
-                extent.high = extent.high.max(baseline);
+                extent.low = extent.low.min(baseline - over);
+                extent.high = extent.high.max(baseline + under);
             }
             parent = box_entry.parent;
         }
@@ -619,6 +745,9 @@ impl inline::Sink for RunSink<'_> {
             }
             self.in_split_boxes(entry, x, x + width, baseline);
             self.in_open_boxes(entry, baseline);
+        }
+        if self.first {
+            self.in_place(node, x, x + width, baseline);
         }
     }
 
@@ -687,6 +816,7 @@ impl inline::Sink for RunSink<'_> {
             }
         }
         self.line += 1;
+        self.first = false;
         self.line_start = INFINITY;
     }
 
@@ -710,7 +840,7 @@ impl inline::Sink for RunSink<'_> {
     }
 
     fn open(&mut self, node: u32, x: f64, baseline: f64) {
-        let Some(&entry) = self.entry(node) else {
+        let Some(entry) = self.boxed(node) else {
             return;
         };
         let margin = entry.margins.left;
@@ -738,7 +868,7 @@ impl inline::Sink for RunSink<'_> {
     }
 
     fn close(&mut self, node: u32, x: f64, baseline: f64) {
-        let Some(&entry) = self.entry(node) else {
+        let Some(entry) = self.boxed(node) else {
             return;
         };
         let inset = entry.inset.right;
@@ -808,9 +938,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// Whether the run that starts at `first` holds its container's first line: the container's first child that is
     /// shown, in flow and not a float is the run's first that is not a float (`text-indent` indents that line only).
-    /// And whether an `initial-letter` comes before it, which was indented for it.
-    pub(super) fn starts_content(&self, container: u32, first: u32) -> (bool, bool) {
+    /// And whether an `initial-letter` comes before it, which was indented for it; and what gives the container its style
+    /// on that line, if anything does.
+    pub(super) fn starts_content(&self, container: u32, first: u32) -> (bool, bool, Option<u32>) {
         let mut lettered = false;
+        let mut dressed = None;
         let real = |pass: &Self, child: u32| {
             let style = pass.own_style(child);
             style.display != Display::None
@@ -825,6 +957,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 break;
             }
             lettered |= self.own_style(current).initial_letter.is_some();
+            if self.first_line_node(current) {
+                dressed = Some(current);
+            }
             child = self.source.next_sibling(current);
         }
         let mut run = Some(first);
@@ -835,7 +970,29 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             run = self.source.next_sibling(current);
         }
-        (child.is_some() && child == run, lettered)
+        let starts = child.is_some() && child == run;
+        (starts, lettered, dressed.filter(|_| starts))
+    }
+
+    /// Whether a child is on its container's first line only, in place of another (`contain::FIRST_LINE`).
+    pub(super) fn first_line_node(&self, node: u32) -> bool {
+        let style = self.own_style(node);
+        style.display == Display::None && style.contain & crate::flex::contain::FIRST_LINE != 0
+    }
+
+    /// The font a block's lines have, or its first one, for `text-box-trim`.
+    pub(super) fn line_strut(&self, container: u32, first: bool) -> Option<Strut> {
+        let measurer = self.measurer.as_deref()?;
+        let mut child = if first { self.source.first_child(self.source_of(container)) } else { None };
+        let mut budget = self.source.capacity();
+        while let Some(current) = child.filter(|&current| budget > 0 && !self.in_flow(current)) {
+            if self.first_line_node(current) {
+                return measurer.strut(NodeId(self.source_of(current)));
+            }
+            budget -= 1;
+            child = self.source.next_sibling(current);
+        }
+        measurer.strut(NodeId(self.source_of(container)))
     }
 
     /// Where an inline-level absolute box (before the entry `after` of a run that ends at `len`) has its static position on
@@ -945,6 +1102,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     pub(super) fn inline_kind(&self, node: u32) -> InlineKind {
         let style = self.own_style(node);
+        if self.first_line_node(node) {
+            return InlineKind::First;
+        }
         // A float is not on the lines: the container places it (`float.rs`).
         if style.display == Display::None
             || style.position.out_of_flow()
@@ -1024,7 +1184,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 shifted,
             },
         )?;
-        if kind == InlineKind::Box {
+        if kind == InlineKind::First {
+            self.ws.inline_entries[index].record = self.entry_before(index, parent);
+        }
+        if matches!(kind, InlineKind::Box | InlineKind::First) {
             let mut child = self.source.first_child(node);
             let mut budget = self.source.capacity();
             while let Some(current) = child {
@@ -1039,6 +1202,33 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let end = self.ws.inline_entries.len() as u32;
         self.ws.inline_entries[index].end = end;
         Ok(())
+    }
+
+    /// The entry of the sibling before the entry `index`, a child of `parent`; `NONE` when it is the first.
+    fn entry_before(&self, index: usize, parent: u32) -> u32 {
+        let mut at = (index as u32).checked_sub(1).unwrap_or(NONE);
+        while at != parent && at != NONE {
+            let up = self.ws.inline_entries[at as usize].parent;
+            if up == parent {
+                return at;
+            }
+            at = up;
+        }
+        NONE
+    }
+
+    /// How much higher and deeper than the text it replaces on the first line each text of the entry `index` reaches.
+    #[inline(never)]
+    fn measure_stand_in(&mut self, index: usize, mode: LineMode) {
+        let of = self.ws.inline_entries[index].record as usize;
+        let Some(text) = self.ws.inline_entries.get(of) else { return };
+        let text = self.ws.inline_entries.get(of + usize::from(text.kind == InlineKind::Box)).map_or(NONE, |text| text.node);
+        let own = mode.area(self.content_area(text));
+        for at in index..self.ws.inline_entries[index].end as usize {
+            let area = mode.area(self.content_area(self.ws.inline_entries[at].node));
+            let entry = &mut self.ws.inline_entries[at];
+            (entry.width, entry.height) = (area.0 - own.0, area.1 - own.1);
+        }
     }
 
     /// Whether a container's text lies on its side in vertical lines (`text-orientation: sideways`).
@@ -1081,7 +1271,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mode = self.line_mode(container);
         for index in first..end {
             let child = self.ws.children[base + index];
-            if self.inline_level(child) {
+            if self.inline_level(child) || self.first_line_node(child) {
                 self.collect_inline(child, NONE, depth + 1)?;
             }
         }
@@ -1124,7 +1314,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let entry = self.ws.inline_entries[index];
             self.ws.inline_slot[entry.node as usize] = index as u32;
             self.ws.inline_extents[index] = InlineExtent::EMPTY;
-            if entry.kind == InlineKind::Box {
+            if matches!(entry.kind, InlineKind::Box | InlineKind::First) {
                 // Its edges (auto margins are 0; percentages of the container's width) and its own font.
                 let style = self.style(entry.node);
                 let padding = style.padding.resolve(inner_width);
@@ -1151,6 +1341,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     .map(|strut| strut.bidi)
                     .filter(|bidi| *bidi != crate::text::UnicodeBidi::Normal)
                     .map(|bidi| (bidi, style.text_direction == crate::flex::Direction::Rtl));
+                if entry.kind == InlineKind::First && entry.record != NONE {
+                    self.measure_stand_in(index, mode);
+                }
                 continue;
             }
             if entry.kind == InlineKind::Text {
@@ -1362,7 +1555,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut em = em_of(strut);
         (em.ascent, em.descent) = mode.area((em.ascent, em.descent));
         // `text-indent`: the container's first line's, so only for the run its content starts with.
-        let (starts, lettered) = if strut.is_some() { self.starts_content(container, run.first) } else { (false, false) };
+        let (starts, lettered, dressed) =
+            if strut.is_some() { self.starts_content(container, run.first) } else { (false, false, None) };
         let lettered = starts && lettered;
         let indent = match strut {
             // (An initial letter before it was indented in its place, but in a max-content size.)
@@ -1370,6 +1564,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             _ => 0.0,
         };
         let rtl = self.style(container).text_direction == crate::flex::Direction::Rtl;
+        let first_line = dressed.map(|node| self.first_line_font(node, mode));
         let ws = &mut *self.ws;
         let source = RunSource {
             source: self.source,
@@ -1386,6 +1581,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .is_some_and(|column| self.source.style(column).contain & crate::flex::contain::RUBY_COLUMN != 0),
             places: true,
             lettered,
+            first: first_line,
         };
         let shape = floats.map(|(left, top)| super::float::RecordingShape {
             inner: super::float::FloatShape {
@@ -1422,6 +1618,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             entries: &ws.inline_entries,
             extents: &mut ws.inline_extents[..len],
             line: 0,
+            first: first_line.is_some(),
             line_start: INFINITY,
             lines: &mut ws.run_lines,
             baselines: &mut ws.run_baselines,
@@ -1477,6 +1674,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         lines
     }
 
+    /// The line box and the font a container has on its first line, from what gives it its style there.
+    #[inline(never)]
+    fn first_line_font(&self, node: u32, mode: LineMode) -> (Option<LineMetrics>, Em) {
+        let strut = self.measurer.as_deref().and_then(|measurer| measurer.strut(NodeId(self.source_of(node))));
+        let mut em = em_of(strut);
+        (em.ascent, em.descent) = mode.area((em.ascent, em.descent));
+        (strut.and_then(|strut| Some(mode.metrics(strut.metrics?, strut.area))), em)
+    }
+
     /// The lines a line clamp gives a block in an inline box: as many as it has, until the lines before it are known.
     #[inline(never)]
     fn clamp_given(&mut self, node: u32) -> Result<u32, PassError> {
@@ -1530,18 +1736,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             0.0
         } else if minimum {
             // A percentage indent of an indefinite width is nothing.
-            let indent = match self
-                .measurer
-                .as_deref()
-                .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
-            {
-                Some(strut) if self.starts_content(container, run.first).0 => {
-                    strut.indent.resolve(f64::INFINITY)
-                }
-                _ => 0.0,
-            };
             let measurer = self.measurer.as_deref();
             let mode = self.line_mode(container);
+            let (indent, first) = match measurer.and_then(|measurer| measurer.strut(NodeId(self.source_of(container)))) {
+                Some(strut) if let (true, _, dressed) = self.starts_content(container, run.first) => {
+                    (strut.indent.resolve(f64::INFINITY), dressed.map(|node| self.first_line_font(node, mode)))
+                }
+                _ => (0.0, None),
+            };
             let ws = &*self.ws;
             let source = RunSource {
                 source: self.source,
@@ -1559,6 +1761,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 columned: false,
                 places: false,
                 lettered: false,
+                first,
             };
             Breaker {
                 source: &source,
@@ -1739,7 +1942,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let entry = self.ws.inline_entries[index];
             let extent = self.ws.inline_extents[index];
             let rect = match entry.kind {
-                InlineKind::Text if extent.placed => {
+                InlineKind::Text | InlineKind::First if extent.placed => {
                     let (ascent, descent) =
                         if extent.flat { (0.0, 0.0) } else { across(mode.area(self.content_area(entry.node))) };
                     let y = top + extent.low - ascent;
@@ -1774,7 +1977,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // a font of its own, what it holds bounds it both ways.
                     let own: Option<Rect4> = extent.placed.then(|| {
                         let (ascent, descent) = across(entry.area);
-                        let (first, low, high, from, to) = extent.solid_pieces(&self.ws.run_baselines);
+                        let under = if extent.solid_last == 0 { first_line_reach(&self.ws.inline_entries, index).1 } else { 0.0 };
+                        let (first, low, high, from, to) = extent.solid_pieces(&self.ws.run_baselines, under);
                         let y = top + low - ascent - entry.inset.top;
                         let bottom = top + high + descent + entry.inset.bottom;
                         Rect4 {
@@ -2020,6 +2224,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         None => (y.unwrap_or(0.0), Some(super::LinePlace { x, end: false, height })),
                     };
                     push(&mut self.ws.run_statics, (index as u32, y, x))?;
+                } else if self.first_line_node(child) {
+                    self.ws.results[result_base + index] = self.ws.inline_entries[entry].record;
+                    entry = self.ws.inline_entries[entry].end as usize;
                 }
                 continue;
             }
@@ -2329,7 +2536,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     self.span_width = outer_span;
                     self.place(record, x, y, Edges::default(), inner_width, inner_height)?
                 }
-                InlineKind::Box => {
+                InlineKind::Box | InlineKind::First => {
                     // Its children's records, in order, are those of its direct child entries.
                     let base = self.ws.results.len();
                     let mut child = index + 1;

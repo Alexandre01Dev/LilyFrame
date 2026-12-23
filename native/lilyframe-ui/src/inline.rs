@@ -321,6 +321,26 @@ pub(crate) trait Source {
     fn turned_over(&self) -> bool {
         false
     }
+    /// The container's own line box and font on the run's first line, when a `::first-line` styles it (`None` inside:
+    /// without a font); its nodes are then read with `first_item` and `first_vertical_align` until that line ends.
+    fn first_line(&self) -> Option<(Option<LineMetrics>, Em)> {
+        None
+    }
+    /// What a node is on that line: a text that another stands for there is skipped, and the other one read.
+    fn first_item(&self, node: u32) -> Item<'_> {
+        self.item(node)
+    }
+    fn first_vertical_align(&self, node: u32) -> VerticalAlign {
+        self.vertical_align(node)
+    }
+}
+
+/// What `node` is on the line it was given on: a text that is only on a first line has no other item.
+fn given_item<S: Source + ?Sized>(source: &S, node: u32) -> Item<'_> {
+    match source.item(node) {
+        Item::Skip => source.first_item(node),
+        item => item,
+    }
 }
 
 /// A font as an inline box's children align to it: its size, its x-height and its content area (ascent above the
@@ -1397,7 +1417,7 @@ impl Reach<'_> {
 
     /// Text of `node` on `baseline`, `marked` when it has a character that emphasis marks are drawn over.
     fn text(&mut self, node: u32, baseline: f64, marked: bool) {
-        if let Item::Text { font, style, .. } = self.source.item(node) {
+        if let Item::Text { font, style, .. } = given_item(self.source, node) {
             let traits = text::scaled_traits(font, style);
             let edges = em_edges(style.font_size, traits.em_ascent, self.area(node).unwrap_or_else(|| self.source.text_area(font, style)), self.source.central());
             self.hold(baseline, edges);
@@ -1417,7 +1437,7 @@ impl Sink for Reach<'_> {
     fn space(&mut self, node: u32, _x: f64, _width: f64, baseline: f64) {
         // Marks are not drawn over spaces, but a line of kept ones has their room; one of tabs alone has not (Chromium
         // 152, WPT css-text-decor `text-emphasis-style-property-010*`).
-        let marked = matches!(self.source.item(node), Item::Text { text, .. }
+        let marked = matches!(given_item(self.source, node), Item::Text { text, .. }
             if text.chars().any(|c| c.is_whitespace() && !matches!(c, '\t' | '\n' | '\r')));
         self.text(node, baseline, marked);
     }
@@ -1547,7 +1567,7 @@ struct StretchedLine<'a> {
 
 impl Sink for StretchedLine<'_> {
     fn word(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64) {
-        let Item::Text { font, style, .. } = self.source.item(node) else { return };
+        let Item::Text { font, style, .. } = given_item(self.source, node) else { return };
         self.shares.of(style.justify);
         let StretchedLine { sink, shares, moved, .. } = self;
         let mut at = x + *moved;
@@ -1574,7 +1594,7 @@ impl Sink for StretchedLine<'_> {
 
     fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
         // Each kept space is one.
-        let count = match self.source.item(node) {
+        let count = match given_item(self.source, node) {
             Item::Text { font, style, .. } => {
                 self.shares.of(style.justify);
                 if style.white_space.keeps_spaces() {
@@ -1657,7 +1677,8 @@ impl EllipsizedLine<'_> {
     fn text_node(&self, node: u32) -> u32 {
         // A link's own colour and font stop with the link. Use a direct text
         // child of the block for the marker when the run starts with one.
-        if self.source.parent(node) != Some(self.run.container)
+        // One that stands for a text on the first line has that line's.
+        if (self.source.parent(node) != Some(self.run.container) || matches!(self.source.item(node), Item::Skip))
             && matches!(self.source.item(self.run.first), Item::Text { .. })
         {
             self.run.first
@@ -1667,7 +1688,7 @@ impl EllipsizedLine<'_> {
     }
 
     fn room(&self, owner: u32, x: f64) -> f64 {
-        let Item::Text { font, style, .. } = self.source.item(owner) else { return 0.0 };
+        let Item::Text { font, style, .. } = given_item(self.source, owner) else { return 0.0 };
         let width = ellipsis(font, style).1;
         // Chromium keeps the existing alignment when the complete text and
         // marker fit the line, even when end alignment clips the marker.
@@ -1677,7 +1698,7 @@ impl EllipsizedLine<'_> {
     fn finish(self, baseline: f64) {
         // A blank line between two forced breaks can use the run's first face.
         let node = self.owner.unwrap_or(self.run.first);
-        if let Item::Text { font, style, .. } = self.source.item(node) {
+        if let Item::Text { font, style, .. } = given_item(self.source, node) {
             let (dots, width) = ellipsis(font, style);
             self.sink.word(node, dots, self.end, width, baseline);
         }
@@ -1689,7 +1710,7 @@ impl Sink for EllipsizedLine<'_> {
         if self.trimmed {
             return;
         }
-        let Item::Text { font, style, .. } = self.source.item(node) else { return };
+        let Item::Text { font, style, .. } = given_item(self.source, node) else { return };
         let owner = self.text_node(node);
         let room = self.room(owner, x);
         let (word, width) = if width > room + FIT_EPSILON {
@@ -1722,7 +1743,7 @@ impl Sink for EllipsizedLine<'_> {
         if self.trimmed {
             return;
         }
-        let Item::Text { style, .. } = self.source.item(node) else { return };
+        let Item::Text { style, .. } = given_item(self.source, node) else { return };
         let owner = self.text_node(node);
         let room = self.room(owner, x);
         let kept = width.min(room.max(0.0));
@@ -1947,6 +1968,31 @@ struct Cursor<'s, S: Source> {
     last: Option<(&'s str, Option<(text::TextWrap, bool)>)>,
     /// How many pieces `next` gave: where the cursor is in the run.
     given: usize,
+    /// It is on the run's first line, which has a style of its own (`Source::first_line`).
+    first: bool,
+}
+
+/// How far a cursor is on a first line, whatever the style its texts have there (which may cut them in other runs): how
+/// many edges, atomic inlines, blocks and breaks it gave, the words between white space since the last of them, and the
+/// characters of the last word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Tally {
+    marks: u32,
+    words: u32,
+    letters: u32,
+}
+
+impl Tally {
+    fn count(&mut self, piece: &Piece<'_>) {
+        match *piece {
+            Piece::Word { text, .. } => self.letters += text.chars().count() as u32,
+            Piece::Space { .. } if self.letters > 0 => (self.words, self.letters) = (self.words + 1, 0),
+            Piece::Space { .. } | Piece::Opportunity { .. } => {}
+            // The box around a text's runs, which has no font.
+            Piece::Open { width: 0.0, ascent: f64::NEG_INFINITY, .. } | Piece::Close { width: 0.0, ascent: f64::NEG_INFINITY, .. } => {}
+            _ => *self = Tally { marks: self.marks + 1, words: 0, letters: 0 },
+        }
+    }
 }
 
 /// What `Cursor::next` changes when it gives a piece, but for what it has read (`Cursor::unread`).
@@ -2008,6 +2054,7 @@ impl<S: Source> Clone for Cursor<'_, S> {
             gap: self.gap,
             last: self.last,
             given: self.given,
+            first: self.first,
         }
     }
 }
@@ -2043,7 +2090,17 @@ impl<'s, S: Source> Cursor<'s, S> {
             gap: 0.0,
             last: None,
             given: 0,
+            first: false,
         }
+    }
+
+    /// What `node` is on the line being read.
+    fn item(&self, node: u32) -> Item<'s> {
+        if self.first { self.source.first_item(node) } else { self.source.item(node) }
+    }
+
+    fn vertical_align(&self, node: u32) -> VerticalAlign {
+        if self.first { self.source.first_vertical_align(node) } else { self.source.vertical_align(node) }
     }
 
     /// The kerning after `last`, the last character of a text in `font` with `style` at `place`, with the first
@@ -2071,7 +2128,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                 // CSS2 `line-height-125`: the L of `<span>FAIL</span> <span>` is 1.86 narrower at 50 px, Times New
                 // Roman's "L, space" pair).
                 Some(Piece::Space { node, kept: false, .. }) if last != ' ' && peek.context.place == place => {
-                    let Item::Text { font: next, style: next_style, .. } = self.source.item(node) else {
+                    let Item::Text { font: next, style: next_style, .. } = self.item(node) else {
                         return 0.0;
                     };
                     let same = std::ptr::eq(next, font)
@@ -2163,7 +2220,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             return self.root;
         };
         let outer = self.context_of(parent);
-        match self.source.item(node) {
+        match self.item(node) {
             Item::Inline { strut, em, .. } => self.inside(outer, node, strut, em),
             _ => outer,
         }
@@ -2183,7 +2240,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             place: align(
                 outer,
                 node,
-                self.source.vertical_align(node),
+                self.vertical_align(node),
                 ascent,
                 descent,
                 line_height,
@@ -2591,7 +2648,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                 if self.closing.is_none() && std::mem::take(&mut self.owed) {
                     queue(&mut self.queued, Piece::OPPORTUNITY);
                 }
-                let (end, strut, mark) = match self.source.item(boxed) {
+                let (end, strut, mark) = match self.item(boxed) {
                     Item::Inline { end, strut, .. } => (end, strut, false),
                     Item::Place => (0.0, None, true),
                     _ => continue,
@@ -2607,7 +2664,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                 });
             }
             let node = self.node?;
-            match self.source.item(node) {
+            match self.item(node) {
                 Item::Text { font, text, style } => {
                     // Its segments between newlines when it keeps them, else the whole text.
                     let white_space = style.white_space;
@@ -2626,7 +2683,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                     let place = align(
                         self.context,
                         node,
-                        self.source.vertical_align(node),
+                        self.vertical_align(node),
                         metrics.baseline,
                         metrics.height - metrics.baseline,
                         metrics.height,
@@ -2664,7 +2721,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                     let place = align(
                         self.context,
                         node,
-                        self.source.vertical_align(node),
+                        self.vertical_align(node),
                         baseline,
                         height - baseline,
                         line_height,
@@ -2694,7 +2751,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                     let place = align(
                         self.context,
                         node,
-                        self.source.vertical_align(node),
+                        self.vertical_align(node),
                         ascent,
                         descent,
                         strut.map_or(0.0, |strut| strut.height),
@@ -3018,7 +3075,7 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// The width of kept white space with a tab in it, `x` from its line's start.
     #[inline(never)]
     fn tabs_width(&self, node: u32, tabs: &str, x: f64) -> f64 {
-        match self.source.item(node) {
+        match given_item(self.source, node) {
             Item::Text { font, style, .. } => text::gap_width(font, style, tabs, x),
             _ => 0.0,
         }
@@ -3187,7 +3244,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         let start = cursor.clone();
         let mut place = place;
         let mut width = 0.0;
-        let mut extent = if self.source.hollow(self.run.container) { Extent::NONE } else { Extent::of(self.strut) };
+        let mut extent = if self.source.hollow(self.run.container) { Extent::NONE } else { Extent::of(self.strut_at(from)) };
         let mut spaces = 0;
         // The white space waiting for what follows it, and the text it is in (the first one's: the others collapse).
         let mut pending: Option<Pending> = None;
@@ -3235,7 +3292,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 extent = extent.join(self.space_extent(&cursor, node));
                 ending = kept;
                 // (An ideographic space among collapsible white space always hangs, CSS Text 3 §4.1.3.)
-                hangs = matches!(self.source.item(node), Item::Text { style, .. } if !style.white_space.keeps_spaces());
+                hangs = matches!(given_item(self.source, node), Item::Text { style, .. } if !style.white_space.keeps_spaces());
                 pending = None;
             }
             // What ends the line or the run, or more white space: the waiting edges where they are now.
@@ -3700,7 +3757,7 @@ impl<'s, S: Source> Breaker<'s, S> {
     #[cold]
     #[inline(never)]
     fn hyphen_at(&self, node: u32, after: &Cursor<'s, S>, reach: f64, line_width: f64) -> f64 {
-        let width = |node| match self.source.item(node) {
+        let width = |node| match given_item(self.source, node) {
             Item::Text { font, style, .. } => text::hyphen_width(font, style),
             _ => 0.0,
         };
@@ -3744,7 +3801,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         let Some(parent) = self.source.parent(node).filter(|&parent| self.source.hollow(parent)) else {
             return Extent::NONE;
         };
-        let Item::Text { font, style, .. } = self.source.item(node) else {
+        let Item::Text { font, style, .. } = cursor.item(node) else {
             return Extent::NONE;
         };
         let (ascent, descent) = strut_extent(Some(self.source.text_metrics(font, style)));
@@ -3939,7 +3996,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 .walk(from, None, forced_start, (width - narrower).max(0.0), indent)
                 .map(|line| (line, indent, width));
         };
-        let least = self.strut.filter(|_| !self.source.hollow(self.run.container)).map_or(0.0, |strut| strut.height);
+        let least = self.strut_at(from).filter(|_| !self.source.hollow(self.run.container)).map_or(0.0, |strut| strut.height);
         loop {
             // The room over the line's own height: a float that starts or ends within it narrows the whole line (as
             // Edge 158 lays out WPT CSS2 `floats-wrap-top-below-inline-001l`), so a taller line is broken again in
@@ -4027,7 +4084,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 embeddings: crate::bidi::Embeddings::default(),
                 embedding: &|node| self.source.embedding(node),
                 passing: false,
-                measure: &|node, part| match self.source.item(node) {
+                measure: &|node, part| match given_item(self.source, node) {
                     Item::Text { font, style, .. } => text::word_width(font, style, part),
                     _ => 0.0,
                 },
@@ -4145,7 +4202,9 @@ impl<'s, S: Source> Breaker<'s, S> {
         const PRETTY: usize = 4;
         const TIE: f64 = 1e-6;
         let balance = self.wrap_style == text::WrapStyle::Balance;
+        // (Nor where the first line's texts are not the others'.)
         if self.wrap_style == text::WrapStyle::Auto
+            || from.first
             || self.shape.is_some()
             || !self.width.is_finite()
             || self.width <= 0.0
@@ -4280,8 +4339,64 @@ impl<'s, S: Source> Breaker<'s, S> {
         if self.source.turned_over() { [under, over] } else { [over, under] }
     }
 
+    /// The start of the run: of its container's first line when that has a style of its own.
+    fn start(&self) -> Cursor<'s, S> {
+        let mut start = Cursor::new(self.source, self.run, self.em);
+        if let Some((_, em)) = self.source.first_line() {
+            start.first = true;
+            start.root.em = em;
+            start.context = start.root;
+        }
+        start
+    }
+
+    /// The container's own line box on the line that starts at `from`.
+    fn strut_at(&self, from: &Cursor<'s, S>) -> Option<LineMetrics> {
+        if from.first { self.source.first_line().and_then(|(strut, _)| strut) } else { self.strut }
+    }
+
+    /// `tally` gone on to where the first line's cursor `from` is once it has given `to` pieces.
+    #[cold]
+    #[inline(never)]
+    fn tally(&self, from: &Cursor<'s, S>, to: usize, tally: &mut Tally) {
+        let mut cursor = from.clone();
+        while cursor.given < to
+            && let Some(piece) = cursor.next()
+        {
+            tally.count(&piece);
+        }
+    }
+
+    /// The end of the first line, read on in the style of the lines after it: what that line holds, `to`, passed over. The
+    /// word it ends in is cut after as many characters (Chromium 152 keeps one text for both, `inline/inline_node.cc`,
+    /// `ShapeTextForFirstLineIfNeeded`: its first line's `text-transform` may not change its length).
+    #[cold]
+    #[inline(never)]
+    fn after_first_line(&self, to: Tally) -> Cursor<'s, S> {
+        let mut cursor = Cursor::new(self.source, self.run, self.em);
+        let mut at = Tally::default();
+        while at < to {
+            let mark = cursor.mark();
+            let Some(piece) = cursor.next() else { break };
+            let mut after = at;
+            after.count(&piece);
+            if after > to
+                && let Piece::Word { text, .. } = piece
+            {
+                let stays = (to.letters - at.letters) as usize;
+                let head = text.char_indices().nth(stays).map_or(text.len(), |(head, _)| head);
+                cursor.unread(piece, mark);
+                cursor.cut = Some(Cut { at: text.as_ptr() as usize, head });
+                cursor.next();
+                break;
+            }
+            at = after;
+        }
+        cursor
+    }
+
     fn lay_out_into(&self, sink: &mut dyn Sink, limit: usize) -> Lines {
-        let start = Cursor::new(self.source, self.run, self.em);
+        let start = self.start();
         let mut narrowings = self.narrowings(&start, true, self.indent).into_iter();
         let mut narrower = narrowings.next().unwrap_or(0.0);
         let mut lines = Lines::default();
@@ -4299,7 +4414,12 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut turned = false;
         // Whether a justified line takes room elsewhere than at the spaces between its words, once one is met.
         let mut stretches: Option<bool> = None;
-        while let Some((line, left, line_width)) = next {
+        while let Some((mut line, left, line_width)) = next {
+            if line.end.first {
+                let mut tally = Tally::default();
+                self.tally(&line.start, line.end.given, &mut tally);
+                line.end = self.after_first_line(tally);
+            }
             let height = line.ascent + line.descent;
             // Blocks in inline boxes one after the other are block siblings: their margins collapse (CSS 2.1 §8.3.1;
             // Chromium 158 carries the margin strut from one to the next, WPT CSS2
@@ -4452,7 +4572,9 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// piece before the space, as the line they end (Edge 158: `<span style="padding-right: 30px">ab </span>cd` is as
     /// wide as "ab" and 30).
     pub(crate) fn widest_segment(&self) -> f64 {
-        let mut cursor = Cursor::new(self.source, self.run, self.em);
+        let mut cursor = self.start();
+        // Whether something that ends a first line of its own style was read, and how far that line goes.
+        let (mut left, mut tally) = (false, Tally::default());
         let mut widest = 0.0f64;
         // The last piece's width, while only white space came after it.
         let mut last: Option<f64> = None;
@@ -4462,8 +4584,14 @@ impl<'s, S: Source> Breaker<'s, S> {
         // The first piece starts the first line, `text-indent` in.
         let mut indent = self.indent;
         loop {
+            if left && cursor.first {
+                cursor = self.after_first_line(tally);
+            }
             let mark = cursor.mark();
             let Some(piece) = cursor.next() else { return widest };
+            if cursor.first && !matches!(piece, Piece::Word { .. } | Piece::Atomic { .. } | Piece::Open { .. } | Piece::Close { .. }) {
+                tally.count(&piece);
+            }
             match piece {
                 Piece::Word { .. } | Piece::Atomic { .. } | Piece::Open { .. } | Piece::Close { .. } => {
                     cursor.unread(piece, mark);
@@ -4474,6 +4602,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                         if closes > 0 {
                             widest = widest.max(last + edges);
                             ended = Some(last + edges);
+                            if from.first {
+                                self.tally(&from, after.given, &mut tally);
+                            }
                             from = after;
                         }
                     }
@@ -4485,6 +4616,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                     }
                     // Alone on a line: its text items rounded as they end.
                     let segment = self.segment(&from, Snap::NONE, lead);
+                    if from.first {
+                        self.tally(&from, segment.after.given, &mut tally);
+                    }
                     let mut width = segment.width - segment.gap + segment.snap.gap() + std::mem::take(&mut indent) + std::mem::take(&mut lead);
                     // (A line no wider than it breaks at its soft hyphen, whatever follows.)
                     if let Some(node) = segment.soft {
@@ -4496,6 +4630,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     } else {
                         Some(width)
                     };
+                    left |= segment.content;
                     cursor = segment.after;
                 }
                 Piece::Space { node, width, breaks: false, kept: true, tabs } => {
@@ -4508,9 +4643,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                 // icon, `<a><img style="display: block">` in a cell 18 wide, lost its border).
                 Piece::Block { width, .. } => {
                     widest = widest.max(width);
-                    (last, lead) = (None, 0.0);
+                    (last, lead, left) = (None, 0.0, true);
                 }
-                _ => (last, lead) = (None, 0.0),
+                _ => (last, lead, left) = (None, 0.0, true),
             }
         }
     }
