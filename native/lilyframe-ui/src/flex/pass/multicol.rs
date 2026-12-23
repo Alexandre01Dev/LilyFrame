@@ -1631,8 +1631,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // one, as high as the lines (within the maximum), all of them in the first column, as Blink's `LayoutLine`
         // gives without `balance_columns` (column_layout_algorithm.cc @158.0.8127.100). Before 4aab748 such a
         // container was one column, so this is what it gave (WPT css-break `widows-orphans-017`, lost while its lines
-        // were balanced). Only for the container's own lines: blocks in such a container are still balanced, until
-        // `column-height` comes (abi-champs-demandes.md, batch 48; `column-height-001` passes by that balancing).
+        // were balanced). So are a container's blocks (`share_row`; `column-height` has its own path, `share_wrapped`).
         let content = lines.last().map_or(0.0, |last| (last[0] + last[1]).max(0.0));
         let sequential = multicol.fills_sequentially().then(|| match definite {
             Some(definite) => definite.max(0.0),
@@ -2047,17 +2046,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             flow_top = single + laid.height + laid.margins.bottom;
             start = at;
         }
-        // The last row: `column-fill: auto` in a definite height fills it one column after the other, in the height
-        // the rows and spanners above leave (Edge 158).
+        // The last row: `column-fill: auto` fills it one column after the other, in a definite height in the height
+        // the rows and spanners above leave (Edge 158), in an automatic one as high as its content (`share_row`).
         let spanned = !breaks.is_empty();
-        let sequential = definite.filter(|_| multicol.fills_sequentially()).map(|definite| (definite - row_top).max(0.0));
+        let sequential =
+            multicol.fills_sequentially().then(|| definite.map_or(f64::INFINITY, |definite| (definite - row_top).max(0.0)));
         let end = items.len();
         // The absolute boxes broken on their own take part in balancing the row they are in (`AbsoluteFlow`).
         if !absolutes.is_empty() {
             row_absolutes.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
             row_absolutes.push(absolute);
         }
-        let mut flows_of_absolutes = if absolute < absolutes.len() && sequential.is_none() {
+        let mut flows_of_absolutes = if absolute < absolutes.len() && sequential.is_none_or(f64::is_infinite) {
             self.absolute_flows(&boxes, &absolutes[absolute..], content_top + flow_top, bound).map_err(|error| self.fail(node, error))?
         } else {
             Vec::new()
@@ -2364,7 +2364,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// Shares the pieces `range` of a row out between its columns (`row`: its top from the content box's top, where
     /// its content starts in the single column, and the height left to it): balanced within that height, or filled in
-    /// turn `sequential` high. Writes their columns into the placement and the row's columns' tops after the others.
+    /// turn `sequential` high (infinite: as high as its content, within that height). Writes their columns into the placement and the row's columns' tops after the others.
     /// Returns the row and how many columns hold content (at most `u16::MAX`).
     fn share_row(
         &mut self,
@@ -2398,6 +2398,31 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         let mut row_tops = Vec::new();
         plan.height = match sequential {
+            // `column-fill: auto` in an automatic height: in turn, as Blink lays a row out without `balance_columns`
+            // (column_layout_algorithm.cc @158.0.8127.100; Chromium 152, probed: a block of three lines in three columns
+            // is one column): its content in the first column, the rest after each forced break in the next, the row as
+            // high as the tallest; which balancing in as many columns gives, none left to cut a column with. Within the
+            // height left (`limit`, a maximum height), filled in turn that high.
+            Some(turn) if turn.is_infinite() => {
+                let content = items.iter().map(|item| item.bottom()).fold(0.0, f64::max);
+                match limit.filter(|&limit| content > limit) {
+                    Some(limit) => {
+                        let whole = items.iter().filter(|item| !item.sliceable).map(|item| item.height);
+                        let height = limit.max(whole.fold(0.0, f64::max));
+                        fill_flows(items, flows, height, placement, Some(&mut row_tops), shifts).map_err(|error| self.fail(node, error))?;
+                        limit
+                    }
+                    None => {
+                        let used = if content > 0.0 {
+                            fill_flows(items, flows, content, placement, None, None).map_err(|error| self.fail(node, error))?.0
+                        } else {
+                            1
+                        };
+                        balanced_height_flows(items, flows, used.clamp(1, count.max(1)), limit, placement, &mut row_tops, shifts, absolutes)
+                            .map_err(|error| self.fail(node, error))?
+                    }
+                }
+            }
             // `column-fill: auto` in a definite height: one column after the other, as many as the content needs.
             Some(definite) => {
                 let whole = items.iter().filter(|item| !item.sliceable).map(|item| item.height);

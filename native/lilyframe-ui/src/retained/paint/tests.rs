@@ -17861,6 +17861,45 @@ fn column_fill_auto_keeps_a_container_s_own_lines_in_turn() {
     }
 }
 
+/// `column-fill: auto` in an automatic height fills a container's blocks in turn as its own lines, as Chromium 152 does
+/// (probed: a block of three lines in three columns is one column), not balanced: a block of seven lines is one column
+/// 140 high; within a maximum height of 40, two lines a column; after a forced break, the next block whole in the next
+/// column, the container as high as the tallest (two lines, then six: 120, where balancing gave 60).
+#[test]
+fn column_fill_auto_fills_a_container_s_blocks_in_turn() {
+    use crate::flex::{Multicol, multicol_flags};
+    for (maximum, height, columns) in [(None, 140.0, [0.0; 7]), (Some(40.0), 40.0, [0.0, 0.0, 104.0, 104.0, 208.0, 208.0, 312.0])] {
+        let (document, ids) = lines_container(
+            |container| {
+                container.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+                if let Some(maximum) = maximum {
+                    container.layout.max_height = Length::Points(maximum);
+                }
+            },
+            |font, text| {
+                let (block, leaf) = column_paragraph(font, text, 7);
+                vec![(None, block), (Some(0), leaf)]
+            },
+        );
+        assert_eq!(rects_of(&document, &ids)[1].3, height, "maximum {maximum:?}");
+        let lines: Vec<f64> = drawn_lines(&document, ids[3]).iter().map(|line| line.0).collect();
+        assert_eq!(lines, columns, "maximum {maximum:?}");
+    }
+    let (document, ids) = lines_container(
+        |container| container.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() }),
+        |font, text| {
+            let (first, first_leaf) = column_paragraph(font, text, 2);
+            let (mut second, second_leaf) = column_paragraph(font, text, 6);
+            second.multicol = Some(Multicol { flags: multicol_flags::BREAK_BEFORE, ..Multicol::default() });
+            vec![(None, first), (Some(0), first_leaf), (None, second), (Some(2), second_leaf)]
+        },
+    );
+    assert_eq!(rects_of(&document, &ids)[1].3, 120.0);
+    assert!(drawn_lines(&document, ids[3]).iter().all(|line| line.0 == 0.0));
+    let second: Vec<(f64, f64)> = drawn_lines(&document, ids[5]);
+    assert_eq!(second, (0..6).map(|line| (104.0, 20.0 * f64::from(line))).collect::<Vec<_>>());
+}
+
 /// A container of lines after an empty decorated block in the same parent: the block is painted once, over its own
 /// box, and the container's lines in their columns (their identity is taken past an entry no record counts, so that it
 /// is never the empty block's: the audit of step 2c, C2, for lines).
