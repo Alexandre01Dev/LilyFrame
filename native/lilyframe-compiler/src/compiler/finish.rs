@@ -507,8 +507,10 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         s.align_self.0 |= UiAlign::Unsafe.0;
     }
     s.align_content.0 |= safe(SAFE_CONTENT);
-    // (Written, it lets a block's content out above its start, where the default keeps it: `LF_UI_ALIGN_UNSAFE`.)
-    if c.safe & crate::computed::UNSAFE_CONTENT != 0 {
+    // (Written, it lets a block's content out above its start, where the default keeps it: `LF_UI_ALIGN_UNSAFE`. In a flex
+    // or a grid container it is the default.)
+    let lines = matches!(s.display, UiDisplay::Flex | UiDisplay::InlineFlex | UiDisplay::Grid | UiDisplay::InlineGrid);
+    if c.safe & crate::computed::UNSAFE_CONTENT != 0 && !lines {
         s.align_content.0 |= UiAlign::Unsafe.0;
     }
     s.justify_content.0 |= safe(SAFE_JUSTIFY);
