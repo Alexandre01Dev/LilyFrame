@@ -1377,22 +1377,29 @@ fn the_deepest_auto_sized_tree_lays_out_on_a_two_mebibyte_stack() {
 /// Every kind of box, one in another down to the deepest level, lays out on the stack of a thread that has 2 MiB: what a
 /// program that takes LilyFrame in gives it may be that (FrogLight's own has 64). In a release build on an M1 (23 December
 /// 2026) the least that did was 1,094 KiB for absolute boxes, 1,020 for inline blocks, 990 for writing modes in turn, 871 for
-/// grids, 782 for floats, 707 for blocks, 604 for tables, 545 for flex containers.
+/// grids, 782 for floats, 707 for blocks, 604 for tables, 545 for flex containers; and 709 for multi-column containers,
+/// balanced or filled in turn (measured later that day, absolute boxes taking 1,095 then).
 #[test]
 fn every_kind_of_box_at_the_deepest_level_lays_out_on_a_thread_s_stack() {
     let block = Style { display: Display::Block, padding: EdgeLengths::all(p(1.0)), ..Style::default() };
-    let kinds: [(&str, Vec<Style>); 9] = [
-        ("blocks", vec![block]),
-        ("flex containers", vec![Style { padding: EdgeLengths::all(p(1.0)), ..Style::default() }]),
-        ("floats", vec![Style { float: Float::Left, ..block }]),
-        ("grids", vec![Style { display: Display::Grid, ..block }]),
-        ("inline blocks", vec![Style { display: Display::FlowRoot, inline: true, ..block }]),
-        ("inline flex containers", vec![Style { inline: true, ..Style::default() }]),
-        ("tables", vec![Style { display: Display::Table, ..Style::default() }, Style { display: Display::TableCell, ..Style::default() }]),
-        ("absolute boxes", vec![Style { position: Position::Absolute, ..block }]),
-        ("writing modes in turn", vec![Style { writing_mode: WritingMode::VerticalRl, ..block }, block]),
+    // (Multi-column containers: balanced, and filled in turn in a definite height, which lays those nested in them out
+    // in rows, `Band`, down to `MAX_BAND_LEVELS`.)
+    let balanced = Multicol { count: 2, ..Multicol::default() };
+    let in_turn = Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() };
+    let kinds: [(&str, Vec<Style>, Option<Multicol>); 11] = [
+        ("blocks", vec![block], None),
+        ("flex containers", vec![Style { padding: EdgeLengths::all(p(1.0)), ..Style::default() }], None),
+        ("floats", vec![Style { float: Float::Left, ..block }], None),
+        ("grids", vec![Style { display: Display::Grid, ..block }], None),
+        ("inline blocks", vec![Style { display: Display::FlowRoot, inline: true, ..block }], None),
+        ("inline flex containers", vec![Style { inline: true, ..Style::default() }], None),
+        ("tables", vec![Style { display: Display::Table, ..Style::default() }, Style { display: Display::TableCell, ..Style::default() }], None),
+        ("absolute boxes", vec![Style { position: Position::Absolute, ..block }], None),
+        ("writing modes in turn", vec![Style { writing_mode: WritingMode::VerticalRl, ..block }, block], None),
+        ("multi-column containers", vec![block], Some(balanced)),
+        ("multi-column containers filled in turn", vec![Style { height: p(300.0), ..block }], Some(in_turn)),
     ];
-    for (name, styles) in kinds {
+    for (name, styles, columns) in kinds {
         let worker = std::thread::Builder::new()
             .name(name.into())
             .stack_size(if cfg!(debug_assertions) { 16 << 20 } else { 2 << 20 })
@@ -1401,6 +1408,9 @@ fn every_kind_of_box_at_the_deepest_level_lays_out_on_a_thread_s_stack() {
                 let mut last = NodeId::ROOT;
                 for level in 0..MAX_FLEX_DEPTH {
                     last = tree.add(last, styles[level % styles.len()]).unwrap();
+                    if let Some(columns) = columns {
+                        tree.set_multicol(last, columns).unwrap();
+                    }
                 }
                 compute_layout(&tree, Constraints { width: Some(1000.0), height: None }, None).unwrap();
             })
