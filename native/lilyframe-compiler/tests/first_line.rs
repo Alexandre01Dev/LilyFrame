@@ -144,3 +144,34 @@ fn the_case_and_the_joined_letters_of_the_line() {
     assert_eq!(apart, together);
     assert_eq!(apart[0], apart[1]);
 }
+
+/// `::first-letter`, `::first-line` and `::marker` take a few properties alone (CSS Pseudo-Elements 4 §2.1.1, §2.3.2 and §4.2).
+/// Chromium 152, measured: the paragraph "pq rs" and the item of the marker "ab" are 35.58 wide, 10 more with one of the
+/// first declarations, as wide with any of the others.
+#[test]
+fn a_pseudo_element_drops_what_it_does_not_take() {
+    let compiled = |pseudo: &str, declaration: &str| {
+        let css = format!("{BASE} li {{ list-style: inside 'ab' }} {pseudo} {{ color: red; {declaration} }}");
+        page(&css, "<p>pq rs</p><ul><li>pq</li></ul>").tree.nodes
+    };
+    let taken = [
+        ("p::first-letter", ["padding-left: 10px", "margin-inline-start: 10px", "letter-spacing: 10px"]),
+        ("p::first-line", ["letter-spacing: 2px", "word-spacing: 10px", "font-size: 13px"]),
+        ("li::marker", ["letter-spacing: 5px", "font-size: 20px", "content: 'abc'"]),
+    ];
+    let dropped = [
+        ("p::first-letter", ["padding-inline-start: 10px", "position: absolute", "display: block"]),
+        ("p::first-line", ["padding-left: 10px", "text-emphasis: dot", "text-indent: 10px"]),
+        ("li::marker", ["padding-left: 10px", "display: none", "vertical-align: 20px"]),
+    ];
+    for (pseudo, declarations) in taken {
+        for declaration in declarations {
+            assert!(compiled(pseudo, declaration) != compiled(pseudo, ""), "{pseudo} {declaration}");
+        }
+    }
+    for (pseudo, declarations) in dropped {
+        for declaration in declarations {
+            assert!(compiled(pseudo, declaration) == compiled(pseudo, ""), "{pseudo} {declaration}");
+        }
+    }
+}
