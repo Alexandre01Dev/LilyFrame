@@ -569,6 +569,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // (Asks nothing of the page: any realm, any view, or none.)
         return css_supports(arg).map(|yes| yes.to_string());
     }
+    if op == "css.refused" {
+        // Whether a browser throws away a value a script sets, or reads in a style attribute: `property\nvalue`.
+        let (property, value) = arg.split_once('\n')?;
+        return Some(lilyframe_compiler::cascade::refused_declaration(property, value).to_string());
+    }
     let (data, view, scripts) = HOST.with(|h| h.borrow().clone())?;
     // SAFETY: the pointers are set only for the duration of a call made by `Scripts` with an exclusive borrow of the
     // view, which uses the view and itself for nothing else meanwhile.
@@ -1766,7 +1771,7 @@ fn text_leaves(page: &crate::page::Page, node: usize) -> Vec<usize> {
     let mut out = Vec::new();
     let mut stack = vec![node];
     while let Some(n) = stack.pop() {
-        let Some(node) = page.nodes.get(n) else { continue };
+        let Some(node) = page.nodes.get(n).filter(|node| !node.style.first_line()) else { continue };
         if node.text.is_some() {
             out.push(n);
         }
@@ -3478,6 +3483,25 @@ mod tests {
     }
 
     #[test]
+    fn a_page_starts_an_engine_for_its_scripts_alone() {
+        let of = |document: &str| super::Dom { document: document.into(), ..Default::default() }.has_scripts();
+        for needs in [
+            r#"{"i":1,"t":"script","a":{},"c":[]}"#,
+            r#"{"i":1,"t":"p","a":{"id":"a","onclick":"b()"},"c":[]}"#,
+        ] {
+            assert!(of(needs), "{needs}");
+        }
+        for without in [
+            r#"{"i":1,"t":"p","a":{"title":"\"onclick\":"},"c":[{"i":2,"x":"\"t\":\"script\""}]}"#,
+            r#"{"i":1,"t":"details","a":{},"c":[{"i":2,"t":"summary","a":{},"c":[]}]}"#,
+            r#"{"i":1,"t":"button","a":{"popovertarget":"menu"},"c":[]}"#,
+            r#"{"i":1,"t":"button","a":{"commandfor":"box","command":"show-modal"},"c":[]}"#,
+        ] {
+            assert!(!of(without), "{without}");
+        }
+    }
+
+    #[test]
     fn script_buffers_keep_the_site_decoders_bom_and_replacement_rules() {
         for bytes in [b"".as_slice(), "const a = '🐸'".as_bytes(), b"\xef\xbb\xbftext", b"\xff\xfet\x00", b"\xfe\xff\x00t",
                       b"\xff\xfe\x00\x00t\x00\x00\x00", b"\x00\x00\xfe\xff\x00\x00\x00t", b"malformed\xff"] {
@@ -3553,6 +3577,21 @@ mod tests {
         }
         assert_eq!(asked("not json"), None);
         assert_eq!(asked(r#"{"property":"top"}"#), None);
+    }
+
+    #[test]
+    fn css_refused_says_which_values_a_script_sets_for_nothing() {
+        let asked = |arg: &str| super::host_op("css.refused", arg);
+        for (arg, answer) in [
+            ("left\nNaNpx", "true"),
+            ("bottom\ncalc(100% + )", "true"),
+            ("left\n1px", "false"),
+            ("--x\nNaNpx", "false"),
+            ("not-a-property\nNaNpx", "false"),
+        ] {
+            assert_eq!(asked(arg).as_deref(), Some(answer), "{arg}");
+        }
+        assert_eq!(asked("left"), None);
     }
 
     #[test]

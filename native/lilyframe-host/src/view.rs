@@ -1214,6 +1214,10 @@ impl View {
         (self.frame_posts, self.frame_messages) = (std::mem::take(&mut old.frame_posts), std::mem::take(&mut old.frame_messages));
         (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
         self.document_icons = icons;
+        // (And who it asks the main process as, with the sandbox it is in: an iframe's page compiled again asked as the
+        // window's own page, so another site's iframe read the window's site with its user's cookies, and a sandboxed
+        // srcdoc the page it is kept apart from.)
+        (self.asker, self.sandboxed) = (std::mem::take(&mut old.asker), old.sandboxed);
         // The shadows' textures and script canvases' bitmaps go on with the page compiled again (`Scripts::recompile`
         // remaps `canvas_at` to the new page's nodes right after).
         std::mem::swap(&mut self.shadow_textures, &mut old.shadow_textures);

@@ -220,8 +220,9 @@ reader `VERSION`, the C# `LilyBundle.Version`); the host still reads 6 to 14. Te
 - `flex-line-count` (`wrap` bits 16 to 31): not inherited, an integer from 1 (`+` taken, no fraction, no exponent; a
   `uint16_t` in Blink, clamped to 65 535), 1 written as 0; `calc()` not taken here.
 - `initial-letter` (`float_side` bits 8 to 23 the size in 64ths of a line, 24 to 31 the sink): on a `::first-letter`
-  that does not float only (Blink's `LayoutBlockFlow::IsInitialLetterBox`; the core refuses it with a float), parsed
-  as `ConsumeInitialLetter`: a number from 1 and a sink, `drop` or omitted the size's whole lines, `raise` 1, or an
+  that does not float only (Blink's `LayoutBlockFlow::IsInitialLetterBox`), sent as a float from document ABI 52 on,
+  its font size, its line height and its top margin set for that size and sink (`set_initial_letter`), parsed
+  as `ConsumeInitialLetter`: a number from 1 and a sink, `drop` or omitted the size rounded up, `raise` 1, or an
   integer from 1; at most 65 535 and 255. Whatever tests whether a box floats reads the low byte (`UiStyle::floats`).
 - Not in 48 (the core's `wip/core-lot49-fields`, unfinished): `text-orientation`, `text-combine-upright`,
   `column-height` / `column-wrap` (`lf_ui_multicol` 40 bytes), `scrollbar-gutter`, `overflow-clip-margin`, the

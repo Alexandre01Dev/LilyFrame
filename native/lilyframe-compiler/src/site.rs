@@ -1895,6 +1895,11 @@ pub fn site_faces() -> Vec<String> {
     site_face_table().lock().unwrap().keys().cloned().collect()
 }
 
+/// Whether a site has faces of its own.
+pub fn has_site_faces() -> bool {
+    !site_face_table().lock().unwrap().is_empty()
+}
+
 /// The file of a site's own face.
 pub fn site_face_file(face: &str) -> Option<String> {
     site_face_entry(face)?.get().cloned()
@@ -1950,7 +1955,7 @@ fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
 }
 
 /// A face's font, with the line metrics of the font it stands in for (`fallback::stand_in_lines`).
-fn face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
+pub(crate) fn face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
     let file = face_file(face)?;
     let Some((ascent, descent, gap, em)) = crate::fallback::stand_in_lines(face) else { return loaded_font(&file) };
     static STAND_INS: OnceLock<Mutex<HashMap<String, Option<std::sync::Arc<TrueType>>>>> = OnceLock::new();
@@ -1963,6 +1968,17 @@ pub fn font_metrics(face: &str, size: f64) -> Option<(f64, f64)> {
     let font = face_font(face)?;
     let (ascent, descent, gap) = font.line_metrics(size);
     Some((font.advance('0' as u32, size).unwrap_or(size / 2.0), ascent + descent + gap))
+}
+
+/// The ascent and the descent (positive) of a face at a size, as its lines have them.
+pub fn content_area(face: &str, size: f64) -> Option<(f64, f64)> {
+    let (ascent, descent, _) = face_font(face)?.line_metrics(size);
+    Some((ascent, descent))
+}
+
+/// How far the outlines of a text in a face at a size are from its start, on the left and on the right (None: not known).
+pub fn ink(face: &str, text: &str, size: f64) -> Option<(f64, f64)> {
+    face_font(face)?.ink(&face_file(face)?, text, size)
 }
 
 /// The x-height of a face, in ems: None for a face the host does not have or whose file does not say it.
@@ -2550,12 +2566,13 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
         load_stylesheet: Some(Rc::new(move |href: &str| {
             crate::prepared::linked(d1.strip_prefix(&r1).unwrap_or(&d1), href, || Some(match resolve(&r1, &d1, href) {
                 Some(css) => match crate::held::read(&css).map(|b| decode_text(&b)).inspect(|text| crate::keep::fonts_of(&css, text)) {
-                    // (A sheet of another origin, named by its address and kept outside the site (a page from the web's
-                    // CDN): its relative names are its own address's, made whole.)
-                    Ok(text) if !lexically_within(&r1, &css) && sheet_address(&d1, href).is_some() => {
-                        rebase_urls_to_address(&text, &sheet_address(&d1, href).unwrap_or_default())
-                    }
-                    Ok(text) => rebase_urls(&text, &directory_of(&css), &r1),
+                    // (A sheet kept outside the page's folder: one of another origin (a page from the web's CDN), and every
+                    // sheet of a document that has a folder of its own, its other files being in the mirror all share. Its
+                    // relative names are its own address's, made whole.)
+                    Ok(text) => match (!lexically_within(&r1, &css)).then(|| sheet_address(&r1, &d1, href, &css)).flatten() {
+                        Some(address) => rebase_urls_to_address(&text, &address),
+                        None => rebase_urls(&text, &directory_of(&css), &r1),
+                    },
                     Err(_) => String::new(),
                 },
                 None => String::new(),
@@ -2573,18 +2590,15 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     }
 }
 
-/// The address of a style sheet named `href` with a scheme of its own (`https://cdn/x.css`) or scheme-relative
-/// (`//cdn/x.css`, the scheme of the folder `directory` stands for); None for a path.
-fn sheet_address(directory: &str, href: &str) -> Option<String> {
-    let href = href.trim();
-    if has_scheme(href) {
-        return Some(href.to_string());
-    }
-    if href.starts_with("//") {
-        let scheme = scheme_site_address(&full_path(directory))?.split_once(':')?.0.to_string();
-        return Some(format!("{scheme}:{href}"));
-    }
-    None
+/// The address of the style sheet a page names `href`, whose answer is kept in `file`: the one the file stands for (where
+/// a redirect inside its site ended), else the one it was asked by. None for a file no address names.
+///
+/// Only an address written whole was read here before, when a page's own sheets were in its folder. Since each document has
+/// a folder of its own (`06c43213`), `/static/a.css` was in neither: its `url()`s and `@import`s were left as written, and
+/// read from the page's address (archlinux.org without its logo nor its navigation's border).
+fn sheet_address(root: &str, directory: &str, href: &str, file: &str) -> Option<String> {
+    let Resolved::Address(asked) = resolve_to(root, directory, href)? else { return None };
+    Some(scheme_site_address(&full_path(file)).filter(|kept| !kept.contains("/.other/")).unwrap_or(asked))
 }
 
 /// Compiles the page `page` of the site in `folder` with `options` (as `StaticSite.Compile`, offline).
@@ -2795,6 +2809,12 @@ mod tests {
         }
         // (And `https://app.test/…`'s, an address its server sends on kept at the other site's place.)
         if let Some(rest) = address.strip_prefix("https://app.test/") {
+            // (The mirror every page shares; what `moved/` names is sent on to `now/`.)
+            if rest.starts_with("shared/") {
+                let rest = rest.replace("moved/", "now/deep/");
+                let file = std::env::temp_dir().join(format!("lf-site-shared-{}", std::process::id())).join("https").join("app.test");
+                return Some(file.join(rest.split('?').next().unwrap_or("")).to_string_lossy().into_owned());
+            }
             let site = if rest.starts_with("sent-on") { "other.test" } else { "app.test" };
             let file = std::env::temp_dir().join(format!("lf-site-frames-{}", std::process::id())).join("https").join(site).join(rest);
             return Some(file.to_string_lossy().into_owned());
@@ -2857,10 +2877,37 @@ mod tests {
         assert_eq!(image_address(&root, &docs, "//cdn.test/img/b.png"), Some(full_path("/web/img/b.png")));
         assert_eq!(image_address(&root, &docs, "https://elsewhere.test/a.png"), None, "what the authority does not answer");
         assert_eq!(resolve(&root, &docs, "//cdn.test/a.css?v=1"), Some(full_path("/web/a.css")));
-        assert_eq!(sheet_address(&docs, "//cdn.test/a.css").as_deref(), Some("https://cdn.test/a.css"));
-        assert_eq!(sheet_address(&docs, "/a.css"), None);
+        assert_eq!(sheet_address(&root, &docs, "//cdn.test/a.css", "/web/a.css").as_deref(), Some("https://cdn.test/a.css"));
         let plain = full_path(&dir.to_string_lossy());
         assert_eq!(resolve(&plain, &plain, "//cdn.test/a.css"), None, "a folder that stands for no scheme: no scheme to take");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A document that has a folder of its own, its site's other files in the mirror every page shares: its style sheets'
+    /// relative names are their own addresses', whatever way the page names the sheet. (They were read from the page's
+    /// address: a sheet in another folder than its page lost its pictures, its fonts and the sheets it imports.)
+    #[test]
+    fn a_sheet_kept_outside_its_documents_folder_keeps_its_own_address() {
+        set_scheme_files(test_authority);
+        let dir = std::env::temp_dir().join(format!("lf-site-shared-{}", std::process::id()));
+        let shared = dir.join("https").join("app.test");
+        let own = dir.join("document").join("https").join("app.test");
+        for folder in ["shared/css", "shared/now/deep"] {
+            std::fs::create_dir_all(shared.join(folder)).unwrap();
+            std::fs::write(shared.join(folder).join("a.css"), "@import \"b.css\";a{b:url(../c.png) url(/d.png) url(#e)}").unwrap();
+        }
+        std::fs::create_dir_all(own.join("docs")).unwrap();
+        let root = full_path(&own.to_string_lossy());
+        set_scheme_site(&root, "https://app.test");
+        set_scheme_site(&full_path(&shared.to_string_lossy()), "https://app.test");
+        let options = page_options(&root, &format!("{root}\\docs"), CompileOptions::default());
+        let load = options.load_stylesheet.as_ref().unwrap();
+        let read = "@import \"https://app.test/shared/css/b.css\";a{b:url(https://app.test/shared/c.png) url(https://app.test/d.png) url(#e)}";
+        for href in ["/shared/css/a.css", "../shared/css/a.css?v=2", "https://app.test/shared/css/a.css", "//app.test/shared/css/a.css"] {
+            assert_eq!(load(href).as_deref(), Some(read), "{href}");
+        }
+        let moved = "@import \"https://app.test/shared/now/deep/b.css\";a{b:url(https://app.test/shared/now/c.png) url(https://app.test/d.png) url(#e)}";
+        assert_eq!(load("/shared/moved/a.css").as_deref(), Some(moved), "where its server sent it on");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

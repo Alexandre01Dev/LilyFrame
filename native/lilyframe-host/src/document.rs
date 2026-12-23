@@ -856,11 +856,16 @@ impl Document {
     // The face of the element a text is in: its nearest box with a font of its own (a strut).
     fn element_face(page: &Page, n: usize) -> Option<String> {
         let mut at = page.nodes[n].parent;
+        let mut first_line = page.nodes[n].style.first_line();
         while let Some(p) = at {
-            if let Some(strut) = &page.nodes[p].strut {
+            let node = &page.nodes[p];
+            // (On the first line, the one the element has there: the first node in its box.)
+            let there = node.children.first().filter(|_| first_line).map(|&c| &page.nodes[c]).filter(|c| c.style.first_line());
+            if let Some(strut) = there.and_then(|c| c.strut.as_ref()).or(node.strut.as_ref()) {
                 return Some(strut.face.clone());
             }
-            at = page.nodes[p].parent;
+            first_line |= node.style.first_line();
+            at = node.parent;
         }
         None
     }
@@ -993,7 +998,9 @@ impl Document {
                 }
                 _ => set_strut(&mut style, 0, None),
             }
-            style.set_u32(0, DISPLAY_INLINE);
+            if !node.style.first_line() {
+                style.set_u32(0, DISPLAY_INLINE);
+            }
             style.set_u32(440, CONTENT_BREAK);
         } else if node.text.is_none()
             && let Some(&(width, height)) = node.natural.as_deref()

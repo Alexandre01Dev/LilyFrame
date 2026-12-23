@@ -4,7 +4,7 @@
 //! positioned-grid-items-023.html, where a 25x25 marquee is the positioned item. The C# host's UserAgentMarqueeTests.
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::Node;
-use lilyframe_compiler::ui::{UiDisplay, UiLength};
+use lilyframe_compiler::ui::{UiDisplay, UiLength, UiOverflow, UiWhiteSpace};
 
 fn page(body: &str) -> CompiledPage {
     compile(
@@ -23,6 +23,17 @@ fn a_marquee_is_an_inline_block_filling_its_line() {
     let m = node(&p, "m");
     assert_eq!(m.style.display, UiDisplay::InlineBlock);
     assert_eq!(m.style.width, UiLength::Stretch);
+}
+
+/// On one line, cut to its box, whose bottom is its baseline then (Blink's HTMLMarqueeElement, whose shadow tree says so;
+/// Chromium 152, WPT filter-effects `filter-url-to-non-existent-filter-001`); one that goes up or down wraps.
+#[test]
+fn a_marquee_cuts_its_one_line() {
+    let p = page("<marquee id=\"m\">a b</marquee><marquee id=\"u\" direction=\"Up\">a b</marquee>");
+    let of = |id: &str| node(&p, id).style.overflow;
+    assert!(of("m") == UiOverflow::Hidden && of("u") != UiOverflow::Visible, "{:?}", of("u"));
+    let texts: Vec<UiWhiteSpace> = p.tree.nodes.iter().filter(|n| n.text.is_some()).map(|n| n.style.white_space).collect();
+    assert_eq!((texts.len(), texts[0] != texts[1]), (2, true));
 }
 
 #[test]

@@ -337,6 +337,8 @@ pub struct RareComputed {
     pub app_region: u8,
     /// `scroll-marker-group` (not inherited): 0 none, else `scroll_parts::GROUP_BEFORE` or `GROUP_AFTER`.
     pub scroll_marker_group: u8,
+    /// `field-sizing: content` (not inherited): a control as large as what it shows (`compiler::build`, `size_field`).
+    pub field_sizing: bool,
     /// Transforms, animations and transitions (none for most elements).
     pub motion: Option<Box<ComputedMotion>>,
     pub scrollbar: Option<CompiledScrollbar>,
@@ -638,6 +640,8 @@ pub struct Computed {
     /// Inside an element whose background is clipped to its text (background-clip: text, its own or an ancestor's): its
     /// transparent text still goes to the core, which paints no transparent text, as the mask.
     pub in_text_clip: bool,
+    /// It takes values of its parent's by name that are not inherited (`padding: inherit`, `Compilation::taken`).
+    pub takes: bool,
     /// What few elements have (`RareComputed`; read as the style's own members).
     pub rare: Apart<RareComputed>,
 }
@@ -675,6 +679,7 @@ impl RareComputed {
             decoration_style: None,
             app_region: 0,
             scroll_marker_group: 0,
+            field_sizing: false,
             motion: None,
             scrollbar: None,
             paint_contained: false,
@@ -825,7 +830,8 @@ impl Computed {
     }
 
     /// All its lengths in a box's geometry times `r`: what `inherit` copies to a child of another zoom (the column gap
-    /// too, not the row gap, which Chromium 152 copies as it is: WPT css-viewport `zoom/column-gap`, `zoom/row-gap`).
+    /// too, not the row gap nor `shape-outside`, which Chromium 152 copies as they are: WPT css-viewport `zoom/column-gap`,
+    /// `zoom/row-gap`, `zoom/shape-outside-inset`).
     pub fn rezoomed(&self, r: f64) -> Computed {
         use crate::ui::{UiLength, UiLengthUnit};
         let mut c = self.clone();
@@ -1036,6 +1042,7 @@ impl Computed {
             list_style_image: None,
             text_fill_color: None,
             in_text_clip: false,
+            takes: false,
             rare: Apart::default(),
         }
     }

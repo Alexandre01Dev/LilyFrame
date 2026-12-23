@@ -25,6 +25,7 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
         "font-synthesis-style" => vec!["auto", "none", "oblique-only"],
         "image-orientation" => vec!["none", "from-image"],
         "baseline-source" => vec!["auto", "first", "last"],
+        "field-sizing" => vec!["fixed", "content"],
         "backface-visibility" => vec!["visible", "hidden"],
         "transform-box" => vec!["content-box", "border-box", "fill-box", "stroke-box", "view-box"],
         "ruby-align" => vec!["start", "center", "space-between", "space-around"],
@@ -108,8 +109,9 @@ const OTHER_PROPERTIES: &[&str] = &[
     "contain-intrinsic-block-size",
     // MathML Core §4: math-depth, math-style, math-shift (MathML boxes, document ABI 42).
     "math-depth", "math-style", "math-shift",
-    // Whether a missing bold, italic or small capital is made (its values: `is_valid`).
-    "font-synthesis",
+    // Whether a missing bold, italic or small capital is made; a variable font's axes; the size its glyphs are brought
+    // to (their values: `is_valid`).
+    "font-synthesis", "font-variation-settings", "font-size-adjust",
     // CSS Anchor Positioning 1 (RECORD prop ANCHOR, resolved by the host).
     "anchor-name", "position-anchor", "position-try-fallbacks", "position-try", "position-visibility",
     // CSS Scroll Snap 1 (RECORD prop SCROLL_SNAP, their values read by `compiler/snap.rs`).
@@ -310,6 +312,9 @@ pub(crate) fn past_string(b: &[u8], mut i: usize, quote: u8) -> usize {
 pub fn is_valid(property: &str, value: &str) -> bool {
     if value.is_empty() {
         return false;
+    }
+    if value.contains('(') && let Some(counted) = crate::compiler::siblings_counted(value) {
+        return is_valid(property, &counted);
     }
     // (Most values name no anchor: the scan only for those that may.)
     // Anchor positioning's (CSS Anchor Positioning 1): its functions in the insets and sizes the host resolves.

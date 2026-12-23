@@ -13,7 +13,11 @@ use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+mod kept;
 mod ligatures;
+
+pub use kept::written_whole;
+use kept::{Kept, Map};
 
 /// How many of the screen's pixels a CSS pixel covers (a double's bits; 1 unless the host says otherwise): what
 /// `line_metrics` rounds to. Chromium lays a page out in the screen's pixels, so on a Retina screen a line's ascent and
@@ -290,9 +294,9 @@ fn os_path(path: &str) -> std::borrow::Cow<'_, str> {
     if cfg!(windows) { std::borrow::Cow::Borrowed(path) } else { std::borrow::Cow::Owned(path.replace('\\', "/")) }
 }
 
-/// The top of the box of `glyph` in face `face`, from the TrueType outlines (`head`, `loca`, `glyf`): None for a font of
-/// other outlines, or an empty glyph.
-fn glyph_top(face: usize, glyph: u32, read: &mut dyn FnMut(u64, &mut [u8]) -> Option<()>) -> Option<i16> {
+/// The box of `glyph` in face `face` (its left, bottom, right and top), from the TrueType outlines (`head`, `loca`,
+/// `glyf`): None for a font of other outlines, or an empty glyph.
+fn glyph_box(face: usize, glyph: u32, read: &mut dyn FnMut(u64, &mut [u8]) -> Option<()>) -> Option<[i16; 4]> {
     let mut word = |at: u64| -> Option<u32> {
         let mut bytes = [0; 4];
         read(at, &mut bytes)?;
@@ -324,7 +328,11 @@ fn glyph_top(face: usize, glyph: u32, read: &mut dyn FnMut(u64, &mut [u8]) -> Op
         (u64::from(word(loca + 4 * glyph)?), u64::from(word(loca + 4 * glyph + 4)?))
     };
     // (Its header: the number of contours, then xMin, yMin, xMax and yMax.)
-    (from + 10 <= to && to <= glyf_length).then(|| word(glyf + from + 6))?.map(|sides| sides as u16 as i16)
+    if from + 10 > to || to > glyf_length {
+        return None;
+    }
+    let (low, high) = (word(glyf + from + 2)?, word(glyf + from + 6)?);
+    Some([(low >> 16) as u16 as i16, low as u16 as i16, (high >> 16) as u16 as i16, high as u16 as i16])
 }
 
 /// Of the font file `file`, `length` bytes long, what `TrueType::parse_face` reads of its face `face`: a font of that
@@ -393,6 +401,11 @@ impl<M: Measure> TrueType<M> {
         if M::MAX_FILE.is_some_and(|max| length > max) {
             return None;
         }
+        if kept::lasting(path)
+            && let Some(map) = Map::over(&file, length).map(Arc::new)
+        {
+            return Self::parse_from(map.bytes(), face, Some(&map));
+        }
         let (tables, index) = face_tables(&mut file, length, face, M::GDI_CLASSIC)?;
         let mut font = Self::parse_face(&tables, index)?;
         // (The outlines are not among those tables.)
@@ -408,11 +421,37 @@ impl<M: Measure> TrueType<M> {
     /// `x_height` from the glyph of `x`, where it is what counts: `read` fills bytes from an offset of the whole font.
     fn measure_x(&mut self, face: usize, read: &mut dyn FnMut(u64, &mut [u8]) -> Option<()>) {
         if (cfg!(target_os = "macos") || self.x_height == 0)
-            && let Some(top) = self.glyphs.get('x' as u32).filter(|&glyph| glyph != 0).and_then(|glyph| glyph_top(face, glyph, read))
+            && let Some([.., top]) = self.glyphs.get('x' as u32).filter(|&glyph| glyph != 0).and_then(|glyph| glyph_box(face, glyph, read))
             && top > 0
         {
             self.x_height = top;
         }
+    }
+
+    /// How far from the start of `text`, on one line at `size` pixels in this font (loaded from `path`), its outlines are
+    /// on the left and on the right. None for a font of other outlines, a character without a glyph, or a text that draws
+    /// nothing.
+    pub fn ink(&self, path: &str, text: &str, size: f64) -> Option<(f64, f64)> {
+        use std::io::{Read, Seek};
+        let (file, face) = split_face(path);
+        let mut file = std::fs::File::open(&*os_path(&file)).ok()?;
+        let mut read = |at: u64, bytes: &mut [u8]| -> Option<()> {
+            file.seek(std::io::SeekFrom::Start(at)).ok()?;
+            file.read_exact(bytes).ok()
+        };
+        let unit = size / f64::from(self.units_per_em);
+        let (mut at, mut before, mut sides) = (0.0, None, None::<(f64, f64)>);
+        for c in text.chars() {
+            let glyph = self.glyph(c as u32)?;
+            at += before.map_or(0.0, |before| self.glyph_kerning(before, glyph, size));
+            if let Some([left, _, right, _]) = glyph_box(face, glyph, &mut read) {
+                let (left, right) = (at + f64::from(left) * unit, at + f64::from(right) * unit);
+                sides = Some(sides.map_or((left, right), |(least, most)| (least.min(left), most.max(right))));
+            }
+            at += self.advance(c as u32, size)?;
+            before = Some(glyph);
+        }
+        sides
     }
 
     pub fn parse(font: &[u8]) -> Option<Self> {
@@ -421,6 +460,11 @@ impl<M: Measure> TrueType<M> {
 
     /// A single font, or face `face` of a collection ('ttcf': its tables at the face's offset).
     pub fn parse_face(font: &[u8], face: usize) -> Option<Self> {
+        Self::parse_from(font, face, None)
+    }
+
+    /// `parse_face`, `font` being the whole of `map` when there is one.
+    fn parse_from(font: &[u8], face: usize, map: Option<&Arc<Map>>) -> Option<Self> {
         let at = if u32_at(font, 0)? == 0x7474_6366 {
             if face >= u32_at(font, 8)? as usize {
                 return None;
@@ -478,7 +522,7 @@ impl<M: Measure> TrueType<M> {
         // (sxHeight: in version 2 of the table and later. The glyph of x tells better: `measure_x`.)
         let x_height = table(b"OS/2").filter(|t| t.len() >= 88 && u16_at(t, 0).is_some_and(|v| v >= 2)).and_then(|t| i16_at(t, 86)).unwrap_or(0) as i16;
         let cap_height = table(b"OS/2").filter(|t| t.len() >= 90 && u16_at(t, 0).is_some_and(|v| v >= 2)).and_then(|t| i16_at(t, 88)).unwrap_or(0) as i16;
-        let kerning = Kerning::read(table(b"GPOS").unwrap_or(&[]), table(b"kerx").unwrap_or(&[]), table(b"kern").unwrap_or(&[]));
+        let kerning = Kerning::read_from(Kept::of(table(b"GPOS").unwrap_or(&[]), map), table(b"kerx").unwrap_or(&[]), table(b"kern").unwrap_or(&[]));
         let gdi = if M::GDI_CLASSIC {
             // Blink asks no embedded bitmaps of two families (`BLOCKED_FAMILIES`): they keep their fractional advances at
             // every size.
@@ -990,7 +1034,7 @@ fn feature_lookups(
 }
 
 struct Kerning {
-    gpos: Arc<Vec<u8>>,
+    gpos: Kept,
     /// Of `gpos` (`TrueType::kerning_table`).
     fingerprint: u64,
     lookups: Vec<Vec<usize>>,
@@ -1011,20 +1055,24 @@ impl Kerning {
         !self.lookups.is_empty() || !self.classes.is_empty() || self.legacy.as_ref().is_some_and(|l| !l.is_empty())
     }
 
+    #[cfg(test)]
     fn read(gpos: &[u8], kerx: &[u8], kern: &[u8]) -> Kerning {
-        static TABLES: GposCache = GposCache::new();
-        let mut k = Kerning { gpos: TABLES.share(gpos), fingerprint: 0, lookups: Vec::new(), legacy: None, classes: Vec::new() };
+        Self::read_from(Kept::of(gpos, None), kerx, kern)
+    }
+
+    fn read_from(gpos: Kept, kerx: &[u8], kern: &[u8]) -> Kerning {
+        let mut k = Kerning { gpos, fingerprint: 0, lookups: Vec::new(), legacy: None, classes: Vec::new() };
         if k.read_gpos().is_none() {
             k.lookups.clear();
         }
         if !k.lookups.is_empty() {
-            k.fingerprint = fingerprint(gpos);
+            k.fingerprint = fingerprint(&k.gpos);
             return k;
         }
         // No kerning lookup in it: the table is not read again, and not kept (a GPOS of mark positioning alone can be a
         // font's largest table, and every face read held a copy).
         if !k.gpos.is_empty() {
-            k.gpos = Arc::default();
+            k.gpos = Kept::default();
         }
         // (HarfBuzz's order, and so Blink's: `kerx` before `kern`; Helvetica Light, a page's weight 300, has no other.)
         if !kerx.is_empty()
@@ -1489,7 +1537,7 @@ mod tests {
         let changed = Kerning::read(&bytes, &[], &[]);
         assert_eq!(changed.pair(5, 7), Some(-79));
         assert_eq!(original.pair(5, 7), Some(-80));
-        assert!(!Arc::ptr_eq(&original.gpos, &changed.gpos));
+        assert!(!std::ptr::eq(&*original.gpos, &*changed.gpos));
     }
 
     #[test]
@@ -1509,7 +1557,7 @@ mod tests {
         // 'A' and 'x' are glyphs 1 and 2 of three: an empty one, then boxes of 700 and 480 units above the baseline.
         let mut glyf = Vec::new();
         for top in [700i16, 480] {
-            glyf.extend([1i16, 0, -20, 500, top].iter().flat_map(|v| v.to_be_bytes()));
+            glyf.extend([1i16, -30, -20, 500, top].iter().flat_map(|v| v.to_be_bytes()));
         }
         let long: Vec<u8> = [0u32, 0, 10, 20].iter().flat_map(|v| v.to_be_bytes()).collect();
         let short: Vec<u8> = [0u16, 0, 5, 10].iter().flat_map(|v| v.to_be_bytes()).collect();
@@ -1525,13 +1573,14 @@ mod tests {
                 at += bytes.len();
             }
             tables.iter().for_each(|(_, bytes)| font.extend_from_slice(bytes));
-            let top = |glyph| {
-                glyph_top(0, glyph, &mut |at, bytes: &mut [u8]| {
+            let sides = |glyph| {
+                glyph_box(0, glyph, &mut |at, bytes: &mut [u8]| {
                     bytes.copy_from_slice(font.get(at as usize..at as usize + bytes.len())?);
                     Some(())
                 })
             };
-            assert_eq!([top(0), top(1), top(2), top(3), top(u32::MAX)], [None, Some(700), Some(480), None, None], "{format}");
+            let boxes = [None, Some([-30, -20, 500, 700]), Some([-30, -20, 500, 480]), None, None];
+            assert_eq!([0, 1, 2, 3, u32::MAX].map(sides), boxes, "{format}");
         }
     }
 

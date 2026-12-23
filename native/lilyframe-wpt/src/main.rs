@@ -11,6 +11,7 @@
 
 mod page;
 mod paint;
+mod painted;
 mod report;
 mod run;
 mod select;

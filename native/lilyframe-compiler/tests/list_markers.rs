@@ -3,7 +3,7 @@
 //! their compiled boxes (Times New Roman 16px: ascent 14, the disc 5 by 5 at 16 px before the content edge).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::NodeId;
-use lilyframe_compiler::ui::{UiDisplay, UiEdges, UiLength, UiPosition, UiTextFlags, UiWhiteSpace};
+use lilyframe_compiler::ui::{UiContain, UiDisplay, UiEdges, UiLength, UiPosition, UiTextFlags, UiWhiteSpace};
 use std::rc::Rc;
 
 fn page(body: &str) -> CompiledPage {
@@ -96,11 +96,13 @@ fn the_marker_goes_in_the_first_line_even_in_a_block_and_at_the_top_over_a_flex_
     assert_eq!(p.tree[f[0]].parent, Some(node(&p, "f")));
     assert_eq!(p.tree[f[0]].style.position, UiPosition::Absolute);
     assert!(markers(&p, node(&p, "n")).is_empty());
-    // Inside: the first box of the line, taking two thirds of the ascent and 13 px.
+    // Inside: the first box of the line, a pixel and the font size before the text.
     let inside = markers(&p, node(&p, "in"));
     assert_eq!(inside.len(), 1);
     assert_eq!(p.tree[inside[0]].style.margin.left, UiLength::Points(0.0));
-    assert_eq!(p.tree[inside[0]].style.margin.right, UiLength::Points((9 + 13 - 5) as f64));
+    assert_eq!(p.tree[inside[0]].style.margin.right, UiLength::Points(17.0));
+    let small = page(r#"<ul><li id="in" style="font-size: 12.5px; list-style-position: inside">inside</li></ul>"#);
+    assert_eq!(small.tree[markers(&small, node(&small, "in"))[0]].style.margin.right, UiLength::Points(13.5));
     assert!(!p.elements.iter().any(|e| e.not_drawn.iter().any(|r| r.starts_with("list-item markers"))));
 }
 
@@ -296,6 +298,20 @@ fn a_summary_has_its_triangle_on_the_baseline() {
     }
     // It counts for no item of a list.
     assert_eq!((marker_text(&p, "one"), marker_text(&p, "two")), ("1. ".into(), "2. ".into()));
+}
+
+/// White space after an outside marker, or a symbol inside, collapses in the core as at the line's start, in the inline boxes
+/// that begin the line too; an inside number ends with its own space.
+#[test]
+fn white_space_after_a_marker_is_told_to_the_core() {
+    let told = |css: &str| {
+        let html = format!("<!DOCTYPE html><style>li {{ {css} }}</style><ol><li>\n <a>\n x</a></li></ol>");
+        let p = compile(&html, CompileOptions { viewport_width: 400.0, viewport_height: 300.0, best_effort: true, ..CompileOptions::default() });
+        let marker = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("::marker")).expect("a marker");
+        marker.style.contain.has(UiContain::Spaced)
+    };
+    assert!(told("") && told("list-style-type: disc") && told("list-style: square inside") && told("list-style-type: '- '"));
+    assert!(!told("list-style-position: inside"));
 }
 
 /// A marker's text has a value the text is not drawn with yet, or one it is: the marker is there all the same, and its line.

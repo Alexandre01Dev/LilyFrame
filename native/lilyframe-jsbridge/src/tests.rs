@@ -43,6 +43,8 @@ mod id_index;
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;
+#[cfg(test)]
+mod until_found;
 
 /// The DOM's files share one function scope, where a second function of a name takes the first one's place without a word:
 /// document.fonts' parseFont was the canvas's too, whose text was lost.
@@ -113,6 +115,8 @@ struct HostState {
     /// What the host answers `css.supports` (lilyframe-host's `css_supports`, the compiler's); None: nothing, as a host
     /// without it.
     supports_answer: Option<&'static str>,
+    /// The declarations the host refuses (`css.refused`, `property\nvalue`); None: it does not answer.
+    refused_values: Option<&'static [&'static str]>,
     /// A page from the web's session's cookies, as lilyframe-host answers `cookie.get` for one (an Electron app's main
     /// process keeps them); `cookie.set` adds the cookie's pair. None: the host answers neither, as for any other page.
     web_cookies: Option<String>,
@@ -273,6 +277,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "frame.find" if arg == "other" => Some("8\nother\n".to_string()),
         "frame.find" => Some(String::new()),
         "css.supports" => state.supports_answer.map(str::to_owned),
+        "css.refused" => state.refused_values.map(|refused| refused.contains(&arg).to_string()),
         // An animation's values at its time (commitStyles), as lilyframe-host interpolates them.
         "anim.values" => Some(r#"{"opacity":"0.3"}"#.to_string()),
         "anim.list" => state.anim_list.clone(),
@@ -6369,6 +6374,44 @@ fn a_page_without_capabilities_gets_the_desktop_alone() {
         w.call("__lily_pump", &(t * 10).to_string());
     }
     assert_eq!(w.eval("[keys, String(globalThis.framed)].join()"), "dialog,menu,undefined");
+}
+
+/// A value a browser throws away changes nothing when a script sets it, nor is it read in a style attribute: the host
+/// says which (`css.refused`), asked once for the values of one shape. A host that says nothing: they are kept.
+#[test]
+fn a_value_css_refuses_leaves_what_the_style_had() {
+    let page = r#"window.e = document.createElement('div'); e.style.left = '10px'; e.style.left = 'NaNpx'; e.style.left = 'NaNpx';
+        const kept = e.style.left + '|' + e.getAttribute('style');
+        e.setAttribute('style', 'top: 5px; top: nonsense; left: 12.5px'); const read = e.style.cssText;
+        e.style.cssText = 'left: 7px; left: NaNpx; --x: NaNpx'; const text = e.style.cssText;
+        for (let i = 1; i < 40; i++) e.style.transform = `translate(${i}px, ${-i}px)`;
+        [kept, read, text, e.style.transform].join(' / ')"#;
+    let mut w = World::new();
+    w.host.refused_values = Some(&["left\nNaNpx", "top\nnonsense"]);
+    assert_eq!(
+        w.eval(page),
+        "10px|left: 10px; / top: 5px; left: 12.5px; / left: 7px; --x: NaNpx; / translate(39px, -39px)"
+    );
+    let asked: Vec<&str> = w.host.asked.iter().filter(|(op, _)| op == "css.refused").map(|(_, a)| a.as_str()).collect();
+    assert_eq!(
+        asked,
+        ["left\n1px", "left\nNaNpx", "top\n1px", "top\nnonsense", "left\n1.5px", "transform\ntranslate(1px, -1px)"]
+    );
+    let mut w = World::new();
+    assert_eq!(w.eval("window.e = document.createElement('div'); e.style.left = 'NaNpx'; e.style.left"), "NaNpx");
+}
+
+/// A value that leaves a bracket or a string open has it closed: what is set after it stays its own (Chromium 152).
+#[test]
+fn a_value_left_open_is_closed() {
+    let mut w = World::new();
+    let page = r#"window.e = document.createElement('div'); e.style.transform = 'rotate(calc(1deg * 2'; e.style.left = '4px';
+        e.style.setProperty('--x', '[a (b'); e.style.backgroundImage = 'url("a).png'; const set = e.getAttribute('style');
+        e.style.cssText = 'left: 7px; width: calc(1px + 2px'; [set, e.getAttribute('style'), e.style.length].join(' / ')"#;
+    assert_eq!(
+        w.eval(page),
+        r#"transform: rotate(calc(1deg * 2)); left: 4px; --x: [a (b)]; background-image: url("a).png"); / left: 7px; width: calc(1px + 2px); / 2"#
+    );
 }
 
 /// CSS.supports asks the host (`css.supports`: lilyframe-host answers with the compiler that answers the page's

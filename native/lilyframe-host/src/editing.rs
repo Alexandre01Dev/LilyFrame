@@ -228,7 +228,7 @@ fn own_leaves(page: &Page, nodes: &Places, node: usize) -> Vec<usize> {
     let mut stack = vec![node];
     while let Some(n) = stack.pop() {
         let Some(it) = page.nodes.get(n) else { continue };
-        if n != node && (nodes.node_element.contains_key(&n) || generated(page, n)) {
+        if n != node && (nodes.node_element.contains_key(&n) || generated(page, n) || it.style.first_line()) {
             continue;
         }
         if it.text.is_some() {

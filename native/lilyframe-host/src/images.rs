@@ -397,59 +397,145 @@ pub fn live_image_size(src: &str) -> Option<(f64, f64)> {
     within_granted_image_roots(&full).then(|| lilyframe_compiler::site::image_size(&full)).flatten()
 }
 
-/// What a picture covers above an alpha (`shape-image-threshold`), for a float's `shape-outside`: one of the page's own
-/// only, a data: URL or a file of its site's folder `root` (another origin's is kept outside it, a redirect's too: CSS
-/// Shapes 1 §3.2 asks it with CORS, which the store does not know of), its data: URLs alone in an iframe (`frame`), whose
-/// origin is not known here. As the picture shows, turned by its EXIF orientation; at most as many rows as the core reads,
-/// each then all that several of the picture's cover.
-pub fn shape_rows(address: &str, threshold: f64, root: &str, frame: bool) -> Option<lilyframe_compiler::clip_path::ImageRows> {
-    use std::hash::BuildHasher;
-    const MOST_ROWS: usize = 4096;
-    type Seen = HashMap<([u64; 3], u64), (Option<(u64, std::time::SystemTime)>, Option<lilyframe_compiler::clip_path::ImageRows>)>;
-    type Hash = std::collections::hash_map::RandomState;
-    thread_local! {
-        static SEEN: std::cell::RefCell<Seen> = std::cell::RefCell::default();
-        static HASHES: [Hash; 2] = std::array::from_fn(|_| Hash::new());
+/// The pixels a page's pictures may have together to be read for the shapes of its floats, drawn or decoded where its
+/// styles are computed: four SVG images 4,000 pixels a side. A float has none past them, until some are no longer asked for
+/// (`ShapePictures::room`).
+const PAGE_SHAPE_PIXELS: u64 = 1 << 26;
+
+/// What is kept of a picture in the same pixels: for itself, and for each of its rows (16 MB of rows in all).
+const KEPT_PICTURE: u64 = 4096;
+const KEPT_ROW: u64 = 32;
+
+/// How long a picture is held to be in use after a style asked for it: what a page asks to be read in that time is bounded.
+const SHAPE_IN_USE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What a picture covers, as it was read.
+struct SeenPicture {
+    /// Its file's length and time.
+    stamp: Option<(u64, std::time::SystemTime)>,
+    rows: Option<lilyframe_compiler::clip_path::ImageRows>,
+    /// Of `PAGE_SHAPE_PIXELS`.
+    cost: u64,
+    asked: std::time::Instant,
+    /// When there was no room to read it.
+    refused: Option<std::time::Instant>,
+}
+
+/// The pictures a page's floats take their shapes from.
+#[derive(Default)]
+pub struct ShapePictures {
+    /// What each covers, by its address (its length and two hashes) and the alpha asked.
+    seen: RefCell<HashMap<([u64; 3], u64), SeenPicture>>,
+    hashes: [std::collections::hash_map::RandomState; 2],
+    /// Of `PAGE_SHAPE_PIXELS`, and when those no longer asked for were last let go.
+    spent: std::cell::Cell<u64>,
+    swept: std::cell::Cell<Option<std::time::Instant>>,
+}
+
+impl ShapePictures {
+    /// Takes `pixels` of the page's, those of the pictures no style asked for lately given back when they are needed: no
+    /// more often than such a picture may be let go, so that a page has at most `PAGE_SHAPE_PIXELS` read in that time.
+    fn room(&self, pixels: u64, now: std::time::Instant) -> Option<()> {
+        let fits = || self.spent.get().checked_add(pixels).filter(|&spent| spent <= PAGE_SHAPE_PIXELS);
+        if fits().is_none() && !self.swept.get().is_some_and(|last| now.duration_since(last) < SHAPE_IN_USE) {
+            self.swept.set(Some(now));
+            self.seen.borrow_mut().retain(|_, picture| {
+                let used = now.duration_since(picture.asked) < SHAPE_IN_USE;
+                if !used {
+                    self.spent.set(self.spent.get() - picture.cost);
+                }
+                used
+            });
+        }
+        fits().map(|spent| self.spent.set(spent))
     }
-    let data = address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
-    if !data && (frame || !lilyframe_compiler::site::within_root(root, address)) {
-        return None;
+
+    /// What a picture covers above an alpha (`shape-image-threshold`), for a float's `shape-outside`: one of the page's own
+    /// only, a data: URL or a file of its site's folder `root` (another origin's is kept outside it, a redirect's too: CSS
+    /// Shapes 1 §3.2 asks it with CORS, which the store does not know of), its data: URLs alone in an iframe (`frame`), whose
+    /// origin is not known here. As the picture shows, turned by its EXIF orientation; at most as many rows as the core reads,
+    /// each then all that several of the picture's cover.
+    pub fn rows(&self, address: &str, threshold: f64, root: &str, frame: bool) -> Option<lilyframe_compiler::clip_path::ImageRows> {
+        self.rows_at(std::time::Instant::now(), address, threshold, root, frame)
     }
-    let stamp = if data { None } else { lilyframe_compiler::held::stamp(address).and_then(|(length, modified)| Some((length, modified?))) };
-    // (By its length and two hashes: a data: URL may be long, and is asked again at each style of its float.)
-    let key = HASHES.with(|h| ([address.len() as u64, h[0].hash_one(address), h[1].hash_one(address)], threshold.to_bits()));
-    if let Some((_, rows)) = SEEN.with(|seen| seen.borrow().get(&key).filter(|(was, _)| *was == stamp).cloned()) {
-        return rows;
-    }
-    let read = || {
-        let bytes = lilyframe_compiler::site::read_image(address)?;
-        let (width, height, rgba) = crate::decode::as_shown(crate::decode::decode(&bytes)?, crate::decode::orientation(&bytes));
-        let (w, h) = (width as usize, height as usize);
-        if w == 0 || h == 0 || rgba.len() < w.checked_mul(h)?.checked_mul(4)? {
+
+    fn rows_at(&self, now: std::time::Instant, address: &str, threshold: f64, root: &str, frame: bool) -> Option<lilyframe_compiler::clip_path::ImageRows> {
+        use std::hash::BuildHasher;
+        const MOST_ROWS: usize = 4096;
+        let data = address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+        if !data && (frame || !lilyframe_compiler::site::within_root(root, address)) {
             return None;
         }
-        let count = h.min(MOST_ROWS);
-        let mut rows = vec![[1.0f32, 0.0]; count];
-        for (y, pixels) in rgba.chunks_exact(w * 4).take(h).enumerate() {
-            let over = |pixel: &[u8]| f64::from(pixel[3]) > (threshold * 255.0).round();
-            let Some(first) = pixels.chunks_exact(4).position(over) else { continue };
-            let last = pixels.chunks_exact(4).rposition(over).unwrap_or(first) + 1;
-            let row = &mut rows[y * count / h];
-            let (from, to) = (first as f32 / w as f32, last as f32 / w as f32);
-            *row = if row[0] > row[1] { [from, to] } else { [row[0].min(from), row[1].max(to)] };
+        let stamp = if data { None } else { lilyframe_compiler::held::stamp(address).and_then(|(length, modified)| Some((length, modified?))) };
+        // (By its length and two hashes: a data: URL may be long, and is asked again at each style of its float.)
+        let [a, b] = &self.hashes;
+        let key = ([address.len() as u64, a.hash_one(address), b.hash_one(address)], threshold.to_bits());
+        if let Some(seen) = self.seen.borrow_mut().get_mut(&key) {
+            let again = seen.refused.is_some_and(|then| now.duration_since(then) >= SHAPE_IN_USE);
+            if seen.stamp == stamp && !again {
+                seen.asked = now;
+                return seen.rows.clone();
+            }
         }
-        Some(lilyframe_compiler::clip_path::ImageRows { size: (f64::from(width), f64::from(height)), rows: rows.into() })
-    };
-    let rows = read();
-    // (A few pictures' at a time.)
-    SEEN.with(|seen| {
-        let mut seen = seen.borrow_mut();
-        if seen.len() >= 64 {
-            seen.clear();
+        // (Another picture in its place, or one there was no room for.)
+        if let Some(was) = self.seen.borrow_mut().remove(&key) {
+            self.spent.set(self.spent.get() - was.cost);
         }
-        seen.insert(key, (stamp, rows.clone()));
-    });
-    rows
+        let (cost, full) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+        let spend = |pixels: u64| {
+            let room = self.room(pixels, now);
+            full.set(full.get() || room.is_none());
+            room.map(|()| cost.set(cost.get() + pixels))
+        };
+        // (A picture that is none counts as well: what is kept of it.)
+        spend(KEPT_PICTURE)?;
+        let read = || {
+            let bytes = lilyframe_compiler::site::read_image(address)?;
+            if let Some((width, height)) = crate::decode::size(&bytes) {
+                spend(u64::from(width) * u64::from(height))?;
+            }
+            let drawn = || svg_of_its_size(&lilyframe_compiler::site::decode_text(&bytes), &spend);
+            let picture = match crate::decode::decode(&bytes) {
+                Some(picture) => crate::decode::as_shown(picture, crate::decode::orientation(&bytes)),
+                None => drawn()?,
+            };
+            let (width, height, rgba) = picture;
+            let (w, h) = (width as usize, height as usize);
+            if w == 0 || h == 0 || rgba.len() < w.checked_mul(h)?.checked_mul(4)? {
+                return None;
+            }
+            let count = h.min(MOST_ROWS);
+            spend(count as u64 * KEPT_ROW)?;
+            let mut rows = vec![[1.0f32, 0.0]; count];
+            for (y, pixels) in rgba.chunks_exact(w * 4).take(h).enumerate() {
+                let over = |pixel: &[u8]| f64::from(pixel[3]) > (threshold * 255.0).round();
+                let Some(first) = pixels.chunks_exact(4).position(over) else { continue };
+                let last = pixels.chunks_exact(4).rposition(over).unwrap_or(first) + 1;
+                let row = &mut rows[y * count / h];
+                let (from, to) = (first as f32 / w as f32, last as f32 / w as f32);
+                *row = if row[0] > row[1] { [from, to] } else { [row[0].min(from), row[1].max(to)] };
+            }
+            Some(lilyframe_compiler::clip_path::ImageRows { size: (f64::from(width), f64::from(height)), rows: rows.into() })
+        };
+        let rows = read();
+        if full.get() {
+            self.spent.set(self.spent.get() - (cost.get() - KEPT_PICTURE));
+            cost.set(KEPT_PICTURE);
+        }
+        self.seen.borrow_mut().insert(key, SeenPicture { stamp, rows: rows.clone(), cost: cost.get(), asked: now, refused: full.get().then_some(now) });
+        rows
+    }
+}
+
+/// An SVG image drawn at its own size, a pixel to a unit, once `spend` takes its pixels: None for one without a size, or
+/// larger than a picture shown whole on a screen would be.
+fn svg_of_its_size(text: &str, spend: &dyn Fn(u64) -> Option<()>) -> Option<(u32, u32, Vec<u8>)> {
+    const MOST: f64 = 4096.0;
+    let (w, h) = Some(text).filter(|text| crate::svg::is_svg_text(text)).and_then(crate::svg::natural_size)?;
+    let side = |size: f64| (size >= 1.0 && size <= MOST).then(|| size.round() as u32);
+    let (w, h) = (side(w)?, side(h)?);
+    spend(u64::from(w) * u64::from(h))?;
+    Some((w, h, crate::svg::render(text, w, h)?))
 }
 
 pub struct ImageStore {
@@ -506,6 +592,8 @@ pub struct ImageStore {
     /// decoded for it so far.
     pub raster_texture_pixels: u64,
     pub raster_decoded_pixels: u64,
+    /// `PAGE_TEXTURE_PIXELS` (less, in a test).
+    pub most_raster_pixels: u64,
     /// Where each address asked so far may be read from (`raster_address`'s answer, None: nowhere), found once: the
     /// file system is asked for an address never seen only, not at every draw (É1 of the check of 61935a0: two
     /// canonicalize a draw, 0.3 ms: a file named 10,000 times took 5.3 s a frame for ever). `address_checks` counts
@@ -615,8 +703,8 @@ struct Decoded {
     motion: Option<Motion>,
 }
 
-/// The most pixels the textures of a page's raster images may hold together (256 MB of RGBA): past it, an image is not
-/// shown. (A bundle's images are its writer's: not counted.)
+/// The most pixels the textures of a page's raster images may hold together (256 MB of RGBA): past it, those off screen
+/// give their place, and an image is not shown when none is. (A bundle's images are its writer's: not counted.)
 pub const PAGE_TEXTURE_PIXELS: u64 = 1 << 26;
 /// The most pixels decoded for a page in all (each image as often as it is decoded: a rounded variant, another size):
 /// a page cannot keep the workers decoding for ever.
@@ -752,6 +840,7 @@ impl ImageStore {
             queued: AddressSet::default(),
             refused: AddressSet::default(),
             raster_texture_pixels: 0,
+            most_raster_pixels: PAGE_TEXTURE_PIXELS,
             raster_decoded_pixels: 0,
             addresses: RefCell::new(SharedMap::default()),
             address_checks: std::cell::Cell::new(0),
@@ -856,6 +945,46 @@ impl ImageStore {
             }
         }
         (textures, freed)
+    }
+
+    /// The textures of raster images not drawn since the frame `since` began, the one drawn longest ago first, until `max`
+    /// bytes. Such an image is decoded again when it is drawn again, on a worker (nothing is shown of it meanwhile), so
+    /// only those whose file is still to be read go, and none once a page has spent half its decodes. An animated one
+    /// keeps its own.
+    fn release_rasters(&mut self, max: u64, since: u64) -> (Vec<u32>, u64) {
+        if self.raster_decoded_pixels > PAGE_DECODED_PIXELS / 2 {
+            return (Vec::new(), 0);
+        }
+        let mut undrawn: Vec<(u64, String, u32)> = self
+            .variants
+            .iter()
+            .filter(|(of, all)| all.iter().any(|v| v.frame < since) && !self.animations.contains_key(*of) && self.is_readable(of))
+            .flat_map(|(of, all)| all.iter().filter(|v| v.frame < since).map(|v| (v.used, of.clone(), v.texture)))
+            .collect();
+        undrawn.sort_unstable();
+        let (mut textures, mut freed) = (Vec::new(), 0u64);
+        for (_, of, texture) in undrawn {
+            if freed >= max {
+                break;
+            }
+            let Some(all) = self.variants.get_mut(&of) else { continue };
+            let Some(v) = all.iter().position(|v| v.texture == texture).map(|at| all.swap_remove(at)) else { continue };
+            self.uploaded.remove(&v.key);
+            self.raster_texture_pixels = self.raster_texture_pixels.saturating_sub(v.pixels);
+            if let Some(&(bytes, _)) = self.held.get(&texture) {
+                self.uncount(texture);
+                textures.push(texture);
+                freed += bytes as u64;
+            }
+        }
+        (textures, freed)
+    }
+
+    /// Whether a raster image's file can still be read.
+    fn is_readable(&self, address: &str) -> bool {
+        self.raster_address(address).is_some_and(|from| {
+            has_web_image(&from) || from.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) || lilyframe_compiler::held::is_file(&from)
+        })
     }
 
     /// The site's folder (for a bundle opened alone, its own): the only place an SVG image the bundle names by its
@@ -1677,8 +1806,15 @@ impl ImageStore {
             }
         }
         let pixels = u64::from(tw) * u64::from(th);
-        if self.raster_texture_pixels + pixels > PAGE_TEXTURE_PIXELS {
-            trace_image!("textures", key, "{}: refused, the page's textures hold {} pixels already", traced(key), self.raster_texture_pixels);
+        // Past what they may hold together, those off screen go first. (Not one the last frame drew: this one may draw it
+        // yet.)
+        let over = (self.raster_texture_pixels + pixels).saturating_sub(self.most_raster_pixels);
+        if over > 0 {
+            let (gone, _) = self.release_rasters(over * 4, self.frame.saturating_sub(1));
+            self.dropped.extend(gone);
+        }
+        if self.raster_texture_pixels + pixels > self.most_raster_pixels {
+            trace_image!("textures", key, "{}: refused, the page's textures hold {} pixels, all on screen or not to be read again", traced(key), self.raster_texture_pixels);
             self.refused.insert(key.to_owned());
             return None;
         }
@@ -2194,16 +2330,24 @@ mod tests {
     fn a_picture_s_rows_are_what_it_covers() {
         // 4 by 3, its alpha 0 255 128 0, then 0 0 0 0, then 51 0 0 255.
         const PICTURE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAHklEQVR42mPgEpFjAOL/QNwAYjNABeAYRBgjCfwHAIpOBYIVCXrhAAAAAElFTkSuQmCC";
-        let rows = |threshold| super::shape_rows(PICTURE, threshold, "/nowhere", true).map(|r| (r.size, r.rows.to_vec()));
+        let pictures = super::ShapePictures::default();
+        let rows = |threshold| pictures.rows(PICTURE, threshold, "/nowhere", true).map(|r| (r.size, r.rows.to_vec()));
         assert_eq!(rows(0.0), Some(((4.0, 3.0), vec![[0.25, 0.75], [1.0, 0.0], [0.0, 1.0]])));
         assert_eq!(rows(0.2), Some(((4.0, 3.0), vec![[0.25, 0.75], [1.0, 0.0], [0.75, 1.0]])), "51 is not above 0.2");
         assert_eq!(rows(0.6), Some(((4.0, 3.0), vec![[0.25, 0.5], [1.0, 0.0], [0.75, 1.0]])));
         assert_eq!(rows(1.0), Some(((4.0, 3.0), vec![[1.0, 0.0]; 3])));
         // One of a long address is read once too.
         let long = PICTURE.replace(',', &format!(",{}", "\n".repeat(20_000)));
-        let ask = || super::shape_rows(&long, 0.0, "/nowhere", true).unwrap().rows;
+        let ask = || pictures.rows(&long, 0.0, "/nowhere", true).unwrap().rows;
         assert!(std::rc::Rc::ptr_eq(&ask(), &ask()));
         assert_eq!(ask()[0], [0.25, 0.75]);
+        // An SVG image, drawn at its size.
+        let svg = |size: &str| {
+            let text = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' {size}><rect x='2' y='1' width='4' height='1'/></svg>");
+            pictures.rows(&text, 0.0, "/nowhere", true).map(|r| (r.size, r.rows.to_vec()))
+        };
+        assert_eq!(svg("width='8' height='2'"), Some(((8.0, 2.0), vec![[1.0, 0.0], [0.25, 0.75]])));
+        assert_eq!((svg(""), svg("width='8' height='1e9'")), (None, None));
         // A file: the site's, not one beside its folder, nor any in an iframe.
         let folder = std::env::temp_dir().join(format!("lily-rows-{}", std::process::id()));
         let (site, other) = (folder.join("page.test"), folder.join("other.test"));
@@ -2213,7 +2357,7 @@ mod tests {
             std::fs::write(at.join("a.png"), &bytes).unwrap();
         }
         let full = |path: &std::path::Path| lilyframe_compiler::site::full_path(&path.to_string_lossy());
-        let ask = |at: &std::path::Path, frame| super::shape_rows(&full(&at.join("a.png")), 0.0, &full(&site), frame);
+        let ask = |at: &std::path::Path, frame| pictures.rows(&full(&at.join("a.png")), 0.0, &full(&site), frame);
         assert!(ask(&site, false).is_some());
         assert_eq!(ask(&other, false), None);
         assert_eq!(ask(&site, true), None);
@@ -2231,6 +2375,54 @@ mod tests {
         hold(b"no picture", 2);
         assert_eq!(ask(&site, false), None);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A page's pictures are read for its floats' shapes while they have few enough pixels together, each once.
+    #[test]
+    fn a_page_draws_so_many_pixels_for_its_floats_shapes() {
+        let pictures = super::ShapePictures::default();
+        let clock = std::cell::Cell::new(std::time::Instant::now());
+        let of = |side: u32, what: usize| {
+            let text = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='{side}' height='{side}'><rect width='{what}' height='9'/></svg>");
+            pictures.rows_at(clock.get(), &text, 0.0, "/nowhere", true)
+        };
+        let large = (1..=5).filter(|&what| of(4000, what).is_some()).count();
+        assert_eq!(large, 4);
+        // One that is refused is asked for again without a cost, and there is room for smaller ones.
+        let spent = pictures.spent.get();
+        assert!(of(4000, 5).is_none() && of(4000, 1).is_some());
+        assert_eq!(pictures.spent.get(), spent);
+        assert!((1..=100).all(|what| of(100, what).is_some()));
+        // Each picture that is none has its cost too: what is kept of them is bounded.
+        for what in 0..20_000 {
+            pictures.rows_at(clock.get(), &format!("data:image/png,{what}"), 0.0, "/nowhere", true);
+        }
+        assert!(pictures.seen.borrow().len() <= (super::PAGE_SHAPE_PIXELS / super::KEPT_PICTURE) as usize);
+        assert!(of(100, 101).is_none() && of(100, 1).is_some());
+        // Those it asks for no longer give theirs back: it may show others, as many again, those still asked for kept.
+        let later = |seconds: f32| clock.set(clock.get() + super::SHAPE_IN_USE.mul_f32(seconds));
+        for round in 1..=3 {
+            later(0.6);
+            assert!(of(4000, 1).is_some());
+            later(0.6);
+            let more: Vec<bool> = (1..=5).map(|what| of(4000, 10 * round + what).is_some()).collect();
+            assert_eq!(more, [true, true, true, false, false]);
+            assert!(of(4000, 1).is_some());
+        }
+        // One there was no room for is read once there is.
+        later(1.2);
+        assert!(of(4000, 35).is_some());
+        later(1.2);
+        assert!((1..=4).all(|what| of(4096, what).is_none() == (what == 4)));
+        assert!(pictures.spent.get() <= super::PAGE_SHAPE_PIXELS);
+        // What is kept of narrow ones is bounded as well: a tall one keeps as many rows as a large one.
+        let pictures = super::ShapePictures::default();
+        for what in 0..600 {
+            let text = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='1' height='4096'><rect y='{what}' width='1' height='9'/></svg>");
+            pictures.rows_at(clock.get(), &text, 0.0, "/nowhere", true);
+        }
+        let rows: usize = pictures.seen.borrow().values().filter_map(|picture| Some(picture.rows.as_ref()?.rows.len())).sum();
+        assert!(rows <= (super::PAGE_SHAPE_PIXELS / super::KEPT_ROW) as usize && rows > 1 << 20, "{rows}");
     }
 
     #[test]

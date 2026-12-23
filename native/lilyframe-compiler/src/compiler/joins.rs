@@ -15,11 +15,11 @@ enum End {
 
 impl Compilation {
     /// The letters at the ends of the texts of `children`, one after the other in an element, in the forms they have beside
-    /// each other.
-    pub(super) fn join_texts(&mut self, children: &[NodeId]) {
+    /// each other: `there`, those that stand for them on a first line (`first_line.rs`).
+    pub(super) fn join_texts(&mut self, children: &[NodeId], there: bool) {
         let mut before = None;
         for &child in children {
-            match self.end_of(child, false) {
+            match self.end_of(child, false, there) {
                 End::Nothing => continue,
                 End::Text(first) => {
                     if let Some(last) = before {
@@ -28,7 +28,7 @@ impl Compilation {
                 }
                 End::Box => {}
             }
-            before = match self.end_of(child, true) {
+            before = match self.end_of(child, true, there) {
                 End::Text(last) => Some(last),
                 _ => None,
             };
@@ -43,19 +43,23 @@ impl Compilation {
         }
     }
 
-    fn end_of(&self, node: NodeId, last: bool) -> End {
+    fn end_of(&self, node: NodeId, last: bool, there: bool) -> End {
         let n = &self.tree[node];
+        let first = super::first_line::is_first_line(n);
+        if first != there && (first || n.text.is_some()) {
+            return End::Nothing;
+        }
         if let Some(text) = n.text.as_deref() {
             return if text.is_empty() { End::Nothing } else { End::Text(node) };
         }
-        if matches!(n.style.position, UiPosition::Absolute | UiPosition::Fixed) || n.style.float != UiFloat::None || n.style.display == UiDisplay::None {
+        if matches!(n.style.position, UiPosition::Absolute | UiPosition::Fixed) || n.style.float != UiFloat::None || n.style.display == UiDisplay::None && !first {
             return End::Nothing;
         }
         // (An isolate's letters join nothing outside it; Chromium 152.)
-        if matches!(n.style.text_flags.0 >> 4 & 7, 2 | 4 | 5 | 6) || n.style.display != UiDisplay::Inline || n.children.is_empty() && n.image.is_some() {
+        if matches!(n.style.text_flags.0 >> 4 & 7, 2 | 4 | 5 | 6) || n.style.display != UiDisplay::Inline && !first || n.children.is_empty() && n.image.is_some() {
             return End::Box;
         }
-        let end = |&child: &NodeId| match self.end_of(child, last) {
+        let end = |&child: &NodeId| match self.end_of(child, last, there && !first) {
             End::Nothing => None,
             end => Some(end),
         };

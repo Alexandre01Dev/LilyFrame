@@ -3,7 +3,7 @@
 
 mod apply;
 mod border_image;
-pub(crate) use apply::computed_where_declared;
+pub(crate) use apply::{computed_where_declared, siblings_counted};
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod combine;
@@ -16,6 +16,7 @@ mod density;
 pub mod emphasis;
 mod facts;
 mod finish;
+mod first_line;
 pub(crate) mod grid;
 mod hints;
 mod joins;
@@ -32,6 +33,7 @@ mod snap;
 pub mod spatial;
 mod states;
 mod structure;
+mod taken;
 mod text_case;
 mod text_items;
 
@@ -596,6 +598,11 @@ pub struct Compilation {
     pub(crate) said: Said,
     pub(crate) annotations: HashMap<NodeId, ruby::Annotation>,
     pub(crate) columns: HashMap<NodeId, ruby::Column>,
+    /// The elements whose first line had a style when they were last built, and what those being built hold for it
+    /// (`first_line.rs`).
+    pub(crate) first_lined: std::collections::HashSet<ElementId>,
+    pub(crate) first_lines: first_line::FirstLines,
+    pub(crate) taken: taken::Taken,
     /// Whether the boxes asked about have a line in them (`Compilation::has_line`), while elements are built: a box built
     /// keeps what it holds until they are.
     pub(crate) lines: std::cell::RefCell<Option<HashMap<NodeId, bool>>>,
@@ -639,6 +646,10 @@ pub struct Compilation {
     pub(crate) viewport_elements: HashSet<ElementId>,
     /// The elements sized in container query units: styled again as their containers are laid out at other sizes.
     pub(crate) container_units: HashSet<ElementId>,
+    /// What is applied is a pseudo-element's of `current_element`, which may be its container (`query_size`).
+    pub(crate) of_pseudo: bool,
+    /// The elements whose values read `sibling-index()` or `sibling-count()`: styled again as their siblings come and go.
+    pub(crate) sibling_readers: HashSet<ElementId>,
     /// The containers the layouts measured (`containers`).
     pub(crate) measured: HashMap<ElementId, containers::Measured>,
     /// Those of them the last layout gave another size than what they hold is styled for, first those no layout before
@@ -647,15 +658,10 @@ pub struct Compilation {
     pub(crate) counters: Vec<pseudo::Counter>,
     pub(crate) elements_by_id: Option<HashMap<String, ElementId>>,
     pub(crate) uses_viewport: bool,
-    /// Whether the element being computed reads its place among its siblings, `sibling-index()` or `sibling-count()`; the
-    /// elements that do, restyled when their parent's children change (`reach_of_children`); and the places read in the
-    /// pass, each with how many there are, those of a parent's children found at once.
-    pub(crate) uses_siblings: bool,
-    pub(crate) sibling_elements: HashSet<ElementId>,
-    pub(crate) sibling_places: HashMap<ElementId, (u32, u32)>,
     /// The element being computed (`compute`): where a container query unit looks for its container.
     pub(crate) current_element: Option<ElementId>,
-    /// Whether what is being computed read an attribute (`attr()`): not another element's then.
+    /// Whether what is being computed read an attribute (`attr()`) or the element's place among its siblings: not another
+    /// element's then.
     pub(crate) reads_attributes: bool,
     /// The last `content` declared to what declarations were just applied to.
     pub(crate) content_declared: Option<Rc<crate::css_parser::Declaration>>,
@@ -729,10 +735,13 @@ pub struct Compilation {
     pub(crate) around: Vec<u32>,
     pub(crate) around_mark: u32,
     /// The faces `face_of` found, by family list, then language, weight and slant; for the site's faces and the
-    /// installed families as they were counted (both only grow: once either has, the memo starts again).
+    /// installed families as they were counted (both only grow: once either has, the memo starts again); with each, the
+    /// place of its @font-face rule in the cascade's when that has settings of its own (`face_settings`).
     pub(crate) face_memo: FaceMemo,
     /// Whether a text's list began with a family without the space, passed over for its first font (`family_of`).
     pub(crate) spaceless: std::cell::Cell<bool>,
+    /// Whether a text's face came of an @font-face rule with settings of its own (`face_settings`).
+    pub(crate) rules_set: std::cell::Cell<bool>,
     /// By a platform face: the characters past ASCII known to stay in it (`engine_runs`).
     pub(crate) own_characters: std::cell::RefCell<HashMap<String, HashSet<char>>>,
     /// How many nodes the tree's top reaches, when known: kept by `structure::rebuild_reconciling`, forgotten by a
@@ -740,8 +749,11 @@ pub struct Compilation {
     pub(crate) live_nodes: Option<usize>,
 }
 
+/// A text's face, and the place in the cascade of the @font-face rule it came of when that has settings of its own.
+pub(crate) type FoundFace = (String, Option<usize>);
+
 /// `Compilation::face_memo`.
-pub(crate) type FaceMemo = RefCell<((usize, usize), HashMap<String, Vec<(Option<String>, i32, (bool, bool, bool), String)>>)>;
+pub(crate) type FaceMemo = RefCell<((usize, usize), HashMap<String, Vec<(Option<String>, i32, (bool, bool, bool), FoundFace)>>)>;
 
 /// How many cascades a compilation keeps beside its own (`Compilation::set_aside`).
 pub(crate) const KEPT_CASCADES: usize = 4;
@@ -844,6 +856,9 @@ impl Compilation {
             said: Said::Nothing,
             annotations: Default::default(),
             columns: Default::default(),
+            first_lined: Default::default(),
+            first_lines: Default::default(),
+            taken: Default::default(),
             lines: Default::default(),
             holders: Default::default(),
             scroll_scopes: Vec::new(),
@@ -863,6 +878,8 @@ impl Compilation {
             reading_late: false,
             viewport_elements: HashSet::new(),
             container_units: HashSet::new(),
+            of_pseudo: false,
+            sibling_readers: HashSet::new(),
             measured: HashMap::new(),
             moved_containers: Default::default(),
             current_element: None,
@@ -874,9 +891,6 @@ impl Compilation {
             counters: Vec::new(),
             elements_by_id: None,
             uses_viewport: false,
-            uses_siblings: false,
-            sibling_elements: HashSet::new(),
-            sibling_places: HashMap::new(),
             natural: None,
             file_size: None,
             built: Default::default(),
@@ -904,6 +918,7 @@ impl Compilation {
             around_mark: 0,
             face_memo: Default::default(),
             spaceless: Default::default(),
+            rules_set: Default::default(),
             own_characters: Default::default(),
             live_nodes: None,
         }

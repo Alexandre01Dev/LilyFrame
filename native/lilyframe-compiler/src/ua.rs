@@ -38,6 +38,7 @@ td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
 th { font-weight: bold; text-align: center; }
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title,
 [hidden]:not([hidden=until-found i]) { display: none; }
+[hidden=until-found i]:not(script, style, template) { content-visibility: hidden; }
 dialog:not([open]), [popover]:not(:popover-open):not(dialog[open]) { display: none; }
 slot { display: contents; }
 dialog { position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto; padding: 1em;
@@ -143,7 +144,8 @@ input[type="color" i] { inline-size: 50px; block-size: 27px; border: 1px solid l
   background-color: light-dark(#efefef, #6b6b6b); }
 progress { display: inline-block; box-sizing: border-box; inline-size: 10em; block-size: 1em; vertical-align: -0.2em; }
 meter { display: inline-block; box-sizing: border-box; inline-size: 5em; block-size: 1em; vertical-align: -0.2em; }
-marquee { display: inline-block; width: -webkit-fill-available; }
+marquee { display: inline-block; width: -webkit-fill-available; overflow: hidden; text-align: initial; white-space: nowrap; }
+marquee[direction="up" i], marquee[direction="down" i] { overflow: visible hidden; white-space: initial; }
 :focus-visible { outline: auto 1px light-dark(#101010, #99c8ff); }
 math { direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal; font-family: math;
   font-size: inherit; font-style: normal; font-weight: normal; display: inline math; math-shift: normal; math-style: compact;

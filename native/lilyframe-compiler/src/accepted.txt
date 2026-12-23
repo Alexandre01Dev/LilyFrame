@@ -1,0 +1,326 @@
+colours|accentcolor accentcolortext activeborder activecaption activetext aliceblue antiquewhite appworkspace aqua aquamarine azure background beige bisque black blanchedalmond blue blueviolet brown burlywood buttonborder buttonface buttonhighlight buttonshadow buttontext cadetblue canvas canvastext captiontext chartreuse chocolate coral cornflowerblue cornsilk crimson currentcolor cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue field fieldtext firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray graytext green greenyellow grey highlight highlighttext honeydew hotpink inactiveborder inactivecaption inactivecaptiontext indianred indigo infobackground infotext ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen linktext magenta mark marktext maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred menu menutext midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red revert-rule rosybrown royalblue saddlebrown salmon sandybrown scrollbar seagreen seashell selecteditem selecteditemtext sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle threeddarkshadow threedface threedhighlight threedlightshadow threedshadow tomato transparent turquoise violet visitedtext wheat white whitesmoke window windowframe windowtext yellow yellowgreen
+-webkit-align-content align-content|+|||baseline center end flex-end flex-start normal space-around space-between space-evenly start stretch|first safe unsafe
+-webkit-align-items align-items|+|||baseline center end flex-end flex-start normal self-end self-start start stretch|first last safe unsafe
+-webkit-align-self align-self|+|||anchor-center auto baseline center end flex-end flex-start normal self-end self-start start stretch|first last safe unsafe
+-webkit-animation animation|+|Thistuvwz|n||
+-webkit-animation-delay -webkit-transition-delay animation-delay transition-delay|+|Tt|||
+-webkit-animation-direction animation-direction|+|||alternate alternate-reverse normal reverse|
+-webkit-animation-duration animation-duration|+|t||auto|
+-webkit-animation-fill-mode animation-fill-mode|+|||backwards both forwards none|
+-webkit-animation-iteration-count animation-iteration-count|+|hiuz||infinite|
+-webkit-animation-name animation-name font-family list-style|+|svw|n||
+-webkit-animation-play-state animation-play-state|+|||paused running|
+-webkit-animation-timing-function -webkit-transition-timing-function animation-timing-function transition-timing-function|+|||ease ease-in ease-in-out ease-out linear step-end step-start|
+-webkit-app-region app-region||||drag none|
+-webkit-appearance appearance||||auto base-select button checkbox listbox menulist menulist-button meter none progress-bar radio searchfield slider-vertical textarea textfield|
+-webkit-backface-visibility backface-visibility||||hidden visible|
+-webkit-background-clip|+|||border-box content-box padding-box text|
+-webkit-background-origin -webkit-mask-origin|+|||border border-box content content-box padding padding-box|
+-webkit-background-size -webkit-mask-size background-size mask-size|+|cpz||auto contain cover|
+-webkit-border-after -webkit-border-before -webkit-border-end -webkit-border-start -webkit-column-rule border border-block border-block-end border-block-start border-bottom border-inline border-inline-end border-inline-start border-left border-right border-top column-rule row-rule rule|+|knpz||dashed dotted double groove hidden inset medium none outset ridge solid thick thin|
+-webkit-border-after-color -webkit-border-before-color -webkit-border-end-color -webkit-border-start-color -webkit-tap-highlight-color -webkit-text-emphasis-color -webkit-text-fill-color -webkit-text-stroke-color border-block-end-color border-block-start-color border-inline-end-color border-inline-start-color border-left-color border-right-color flood-color stop-color text-emphasis-color||kn|||
+-webkit-border-after-style -webkit-border-before-style -webkit-border-end-style -webkit-border-start-style border-block-end-style border-block-start-style border-bottom-style border-inline-end-style border-inline-start-style border-left-style border-right-style border-top-style||||dashed dotted double groove hidden inset none outset ridge solid|
+-webkit-border-after-width -webkit-border-before-width -webkit-border-end-width -webkit-border-start-width -webkit-text-stroke-width border-block-end-width border-block-start-width border-bottom-width border-inline-end-width border-inline-start-width border-left-width border-right-width border-top-width outline-width||pz||medium thick thin|
+-webkit-border-bottom-left-radius -webkit-border-bottom-right-radius -webkit-border-radius -webkit-border-top-left-radius -webkit-border-top-right-radius border-bottom-left-radius border-bottom-right-radius border-end-end-radius border-end-start-radius border-radius border-start-end-radius border-start-start-radius border-top-left-radius border-top-right-radius padding padding-block padding-inline|+|cpz|||
+-webkit-border-horizontal-spacing -webkit-border-vertical-spacing||pz|||
+-webkit-border-image -webkit-mask-box-image border-image|+|chiuz|p|none repeat round space stretch|auto fill
+-webkit-box-align||||baseline center end start stretch|
+-webkit-box-decoration-break box-decoration-break||||clone slice|
+-webkit-box-direction||||normal reverse|
+-webkit-box-flex||Ihiuz|||
+-webkit-box-ordinal-group flex-line-count orphans widows||i|||
+-webkit-box-orient||||horizontal vertical|
+-webkit-box-pack||||center end justify start|
+-webkit-box-reflect|+||CPcpz|above left right|
+-webkit-box-shadow box-shadow|+||Pknpz|none|inset
+-webkit-box-sizing box-sizing||||border-box content-box|
+-webkit-clip-path clip-path|+|||border-box content-box fill-box margin-box none padding-box stroke-box view-box|
+-webkit-column-break-after -webkit-column-break-before||||always auto avoid|
+-webkit-column-break-inside page-break-inside||||auto avoid|
+-webkit-column-count column-count||i||auto|
+-webkit-column-gap column-gap grid-column-gap grid-row-gap row-gap||cpz||normal|
+-webkit-column-rule-color background-color border-block-color border-bottom-color border-color border-inline-color border-top-color color column-rule-color lighting-color row-rule-color rule-color text-decoration-color|+|kn|||
+-webkit-column-rule-style border-block-style border-inline-style border-style column-rule-style row-rule-style rule-style|+|||dashed dotted double groove hidden inset none outset ridge solid|
+-webkit-column-rule-width border-block-width border-inline-width border-width column-rule-width row-rule-width rule-width|+|pz||medium thick thin|
+-webkit-column-span column-span text-combine-upright view-transition-scope||||all none|
+-webkit-column-width column-height column-width||pz||auto|
+-webkit-columns columns|+|ipz||auto|
+-webkit-filter -webkit-mask-image -webkit-transform backdrop-filter background-image filter mask-image transform|+|||none|
+-webkit-flex flex|+|chipuz||auto content fit-content max-content min-content none stretch|
+-webkit-flex-basis flex-basis||cpz||auto content fit-content max-content min-content stretch|
+-webkit-flex-direction flex-direction||||column column-reverse row row-reverse|
+-webkit-flex-flow flex-flow|+|||balance column column-reverse nowrap row row-reverse wrap wrap-reverse|
+-webkit-flex-grow -webkit-flex-shrink flex-grow flex-shrink stroke-miterlimit||hiuz|||
+-webkit-flex-wrap flex-wrap|+|||balance nowrap wrap wrap-reverse|
+-webkit-font-feature-settings||||normal|
+-webkit-font-smoothing||||antialiased auto none subpixel-antialiased|
+-webkit-hyphenate-character -webkit-locale hyphenate-character||s||auto|
+-webkit-justify-content justify-content|+|||center end flex-end flex-start left normal right space-around space-between space-evenly start stretch|safe unsafe
+-webkit-line-break||||after-white-space auto loose normal strict|
+-webkit-line-clamp||i||none|
+-webkit-logical-height -webkit-logical-width -webkit-min-logical-height -webkit-min-logical-width block-size height inline-size min-block-size min-height min-inline-size min-width width||cpz||-webkit-fill-available -webkit-fit-content -webkit-max-content -webkit-min-content auto fit-content max-content min-content stretch|
+-webkit-margin-after -webkit-margin-before -webkit-margin-end -webkit-margin-start bottom inset-block-end inset-block-start inset-inline-end inset-inline-start left margin-block-end margin-block-start margin-bottom margin-inline-end margin-inline-start margin-left margin-right margin-top right text-underline-offset top||CPcpz||auto|
+-webkit-mask|+|CPcpz||add alpha border border-box bottom center content content-box exclude intersect left luminance match-source no-repeat none padding padding-box repeat repeat-x repeat-y right round space subtract text top|auto contain cover
+-webkit-mask-box-image-outset border-image-outset|+|hipuz|||
+-webkit-mask-box-image-repeat border-image-repeat|+|||repeat round space stretch|
+-webkit-mask-box-image-slice border-image-slice|+|chiuz|||fill
+-webkit-mask-box-image-source border-image-source d list-style-image marker marker-end marker-mid marker-start object-view-box||||none|
+-webkit-mask-box-image-width border-image-width|+|chipuz||auto|
+-webkit-mask-clip|+|||border border-box content content-box padding padding-box text|
+-webkit-mask-composite|+|||clear copy destination-atop destination-in destination-out destination-over plus-lighter source-atop source-in source-out source-over xor|
+-webkit-mask-position -webkit-perspective-origin -webkit-transform-origin background-position mask-position object-position perspective-origin transform-origin|+|CPcpz||bottom center left right top|
+-webkit-mask-position-x background-position-x|+|CPcpz||center left right|
+-webkit-mask-position-y background-position-y|+|CPcpz||bottom center top|
+-webkit-mask-repeat background-repeat mask-repeat|+|||no-repeat repeat repeat-x repeat-y round space|
+-webkit-max-logical-height -webkit-max-logical-width max-block-size max-height max-inline-size max-width||cpz||-webkit-fill-available -webkit-fit-content -webkit-max-content -webkit-min-content fit-content max-content min-content none stretch|
+-webkit-opacity -webkit-shape-image-threshold fill-opacity flood-opacity opacity shape-image-threshold stop-opacity stroke-opacity||CIchiuz|||
+-webkit-order order reading-order||Iiz|||
+-webkit-padding-after -webkit-padding-before -webkit-padding-end -webkit-padding-start -webkit-shape-margin padding-block-end padding-block-start padding-bottom padding-inline-end padding-inline-start padding-left padding-right padding-top shape-margin||cpz|||
+-webkit-perspective||hipuz||none|
+-webkit-perspective-origin-x -webkit-transform-origin-x||CPcpz||center left right|
+-webkit-perspective-origin-y -webkit-transform-origin-y||CPcpz||bottom center top|
+-webkit-print-color-adjust print-color-adjust||||economy exact|
+-webkit-rtl-ordering||||visual|
+-webkit-ruby-position||||after before|
+-webkit-shape-outside||||border-box content-box margin-box none padding-box|
+-webkit-text-combine||||horizontal none|
+-webkit-text-decorations-in-effect text-decoration-line|+|||blink grammar-error line-through none overline spelling-error underline|
+-webkit-text-emphasis text-emphasis|+|kns||circle dot double-circle filled none open sesame triangle|
+-webkit-text-emphasis-position text-emphasis-position|+|||over under|left right
+-webkit-text-emphasis-style text-emphasis-style|+|s||circle dot double-circle filled none open sesame triangle|
+-webkit-text-orientation||||sideways sideways-right upright|
+-webkit-text-security||||circle disc none square|
+-webkit-text-size-adjust text-size-adjust||c||auto none|
+-webkit-text-stroke|+|knpz||medium thick thin|
+-webkit-transform-origin-z outline-offset scroll-margin-block-end scroll-margin-block-start scroll-margin-bottom scroll-margin-inline-end scroll-margin-inline-start scroll-margin-left scroll-margin-right scroll-margin-top||Ppz|||
+-webkit-transform-style transform-style||||flat preserve-3d|
+-webkit-transition transition|+|Ttvw|n||
+-webkit-transition-duration transition-duration|+|t|||
+-webkit-transition-property color-scheme container container-name transition-property view-transition-class will-change|+|vw|n||
+-webkit-user-drag||||auto element none|
+-webkit-user-modify||||read-write read-write-plaintext-only|
+-webkit-user-select user-select||||all auto none text|
+-webkit-writing-mode||||horizontal-tb vertical-lr vertical-rl|
+accent-color||kn||auto|
+alignment-baseline||||alphabetic auto baseline central hanging ideographic mathematical middle|
+all|||||
+anchor-name scroll-timeline-name timeline-scope timeline-trigger-name view-timeline-name|+|v||none|
+anchor-scope trigger-scope|+|v||all none|
+animation-composition|+|||accumulate add replace|
+animation-range animation-range-end animation-range-start timeline-trigger-activation-range timeline-trigger-activation-range-end timeline-trigger-activation-range-start|+|CPcpz||contain cover entry entry-crossing exit exit-crossing normal scroll|
+animation-timeline timeline-trigger-source|+|v||auto none|
+animation-trigger|+||v|none|
+aspect-ratio|+|hiuz||auto|
+background|+|CPcknpz||border-area border-box bottom center content-box fixed left local no-repeat none padding-box repeat repeat-x repeat-y right round scroll space text top|auto contain cover
+background-attachment|+|||fixed local scroll|
+background-blend-mode|+|||color color-burn color-dodge darken difference exclusion hard-light hue lighten luminosity multiply normal overlay saturation screen soft-light|
+background-clip|+|||border-area border-box content-box padding-box text|
+background-origin|+|||border-box content-box padding-box|
+baseline-shift||CIPchipuz||baseline sub super|
+baseline-source||||auto first last|
+border-collapse||||collapse separate|
+border-shape|+|||none|border-box content-box fill-box half-border-box margin-box padding-box stroke-box view-box
+border-spacing|+|pz|||
+break-after break-before||||auto avoid avoid-column avoid-page column left page recto right verso|
+break-inside||||auto avoid avoid-column avoid-page|
+buffered-rendering||||auto static|
+caption-side||||bottom top|
+caret-animation||||auto manual|
+caret-color|+|kn||auto|
+caret-shape||||auto bar block underscore|
+clear||||both inline-end inline-start left none right|
+clip||||auto|
+clip-rule fill-rule||||evenodd nonzero|
+color-interpolation color-interpolation-filters||||auto linearrgb srgb|
+color-rendering||||auto optimizespeed|
+column-fill||||auto balance|
+column-rule-break row-rule-break rule-break||||intersection none normal|
+column-rule-inset column-rule-inset-cap column-rule-inset-junction row-rule-inset row-rule-inset-cap row-rule-inset-junction rule-inset rule-inset-cap rule-inset-junction|+|CPcpz||overlap-join|
+column-rule-inset-cap-end column-rule-inset-cap-start column-rule-inset-end column-rule-inset-junction-end column-rule-inset-junction-start column-rule-inset-start row-rule-inset-cap-end row-rule-inset-cap-start row-rule-inset-end row-rule-inset-junction-end row-rule-inset-junction-start row-rule-inset-start rule-inset-end rule-inset-start||CPcpz||overlap-join|
+column-rule-visibility-items row-rule-visibility-items rule-visibility-items||||all around between normal|
+column-wrap||||auto nowrap wrap|
+contain|+|||content inline-size layout none paint size strict style|
+contain-intrinsic-block-size contain-intrinsic-height contain-intrinsic-inline-size contain-intrinsic-size contain-intrinsic-width|+|pz||none|auto
+container-type|+|||anchored inline-size normal scroll-state size|
+content|+|s||close-quote no-close-quote no-open-quote none normal open-quote|
+content-visibility||||auto hidden visible|
+corner-block-end-shape corner-block-start-shape corner-bottom-shape corner-inline-end-shape corner-inline-start-shape corner-left-shape corner-right-shape corner-shape corner-top-shape|+|||bevel notch round scoop square squircle|
+corner-bottom-left-shape corner-bottom-right-shape corner-end-end-shape corner-end-start-shape corner-start-end-shape corner-start-start-shape corner-top-left-shape corner-top-right-shape||||bevel notch round scoop square squircle|
+counter-increment counter-reset counter-set|+|vw|Iinz||
+cursor|+||Iiz|-webkit-grab -webkit-grabbing alias all-scroll auto cell col-resize context-menu copy crosshair default e-resize ew-resize grab grabbing help move n-resize ne-resize nesw-resize no-drop none not-allowed ns-resize nw-resize nwse-resize pointer progress row-resize s-resize se-resize sw-resize text vertical-text w-resize wait zoom-in zoom-out|
+cx cy stroke-dashoffset x y||CIPchipuz|||
+direction||||ltr rtl|
+display|+|||-webkit-box -webkit-flex -webkit-inline-box -webkit-inline-flex block contents flex flow flow-root grid inline inline-block inline-flex inline-grid inline-table list-item math none ruby ruby-text table table-caption table-cell table-column table-column-group table-footer-group table-header-group table-row table-row-group|
+dominant-baseline||||alphabetic auto central hanging ideographic mathematical middle|
+dynamic-range-limit||||constrained no-limit standard|
+empty-cells||||hide show|
+field-sizing||||content fixed|
+fill stroke|+|kn||none|
+float||||inline-end inline-start left none right|
+font|+||chipsuvwz|caption icon menu message-box small-caption status-bar|
+font-feature-settings|+||Iisz|normal|off on
+font-kerning||||auto none normal|
+font-language-override||s||normal|
+font-optical-sizing font-synthesis-small-caps font-synthesis-style font-synthesis-weight overlay scroll-target-group||||auto none|
+font-palette||v||dark light normal|
+font-size||cpz||large larger math medium small smaller x-large x-small xx-large xx-small xxx-large|
+font-size-adjust|+|hiuz||from-font none|cap-height ch-width ex-height ic-height ic-width
+font-stretch||c||condensed expanded extra-condensed extra-expanded normal semi-condensed semi-expanded ultra-condensed ultra-expanded|
+font-style|+||d|italic normal oblique|
+font-synthesis|+|||none small-caps style weight|
+font-variant|+|||all-petite-caps all-small-caps common-ligatures contextual diagonal-fractions discretionary-ligatures emoji full-width historical-forms historical-ligatures jis04 jis78 jis83 jis90 lining-nums no-common-ligatures no-contextual no-discretionary-ligatures no-historical-ligatures none normal oldstyle-nums ordinal petite-caps proportional-nums proportional-width ruby simplified slashed-zero small-caps stacked-fractions sub super tabular-nums text titling-caps traditional unicase unicode|
+font-variant-alternates|+|||historical-forms normal|
+font-variant-caps||||all-petite-caps all-small-caps normal petite-caps small-caps titling-caps unicase|
+font-variant-east-asian|+|||full-width jis04 jis78 jis83 jis90 normal proportional-width ruby simplified traditional|
+font-variant-emoji||||emoji normal text unicode|
+font-variant-ligatures|+|||common-ligatures contextual discretionary-ligatures historical-ligatures no-common-ligatures no-contextual no-discretionary-ligatures no-historical-ligatures none normal|
+font-variant-numeric|+|||diagonal-fractions lining-nums normal oldstyle-nums ordinal proportional-nums slashed-zero stacked-fractions tabular-nums|
+font-variant-position||||normal sub super|
+font-variation-settings|+||Ihisuz|normal|
+font-weight||iu||bold bolder lighter normal|
+forced-color-adjust||||auto none preserve-parent-color|
+gap grid-gap|+|cpz||normal|
+grid|+|s|bcfpz|none|auto auto-flow dense max-content min-content subgrid
+grid-area grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start|+|Iivw|n||
+grid-auto-columns grid-auto-rows|+|cfpz||auto max-content min-content|
+grid-auto-flow|+|||column dense row|
+grid-template|+|s|bcfpz|none|auto max-content min-content subgrid
+grid-template-areas|+|s||none|
+grid-template-columns grid-template-rows|+|cfpz|b|auto max-content min-content none subgrid|
+hyphenate-limit-chars|+|i||auto|
+hyphens||||auto manual none|
+image-orientation||||from-image none|
+image-rendering||||auto crisp-edges pixelated|
+initial-letter|+|iu||normal|drop raise
+inset inset-block inset-inline margin margin-block margin-inline view-timeline-inset|+|CPcpz||auto|
+interactivity||||auto inert|
+interest-delay|+|t||normal|
+interest-delay-end interest-delay-start||t||normal|
+interpolate-size||||allow-keywords numeric-only|
+isolation||||auto isolate|
+justify-items|+|||baseline center end flex-end flex-start left legacy normal right self-end self-start start stretch|first last safe unsafe
+justify-self|+|||anchor-center auto baseline center end flex-end flex-start left normal right self-end self-start start stretch|first last safe unsafe
+letter-spacing word-spacing||CPcpz||normal|
+line-break||||anywhere auto loose normal strict|
+line-height||chipuz||normal|
+list-style-position||||inside outside|
+list-style-type||svw|||
+mask|+|CPcpz||add alpha border-box bottom center content-box exclude fill-box intersect left luminance match-source no-clip no-repeat none padding-box repeat repeat-x repeat-y right round space stroke-box subtract top view-box|auto contain cover
+mask-clip|+|||border-box content-box fill-box no-clip padding-box stroke-box view-box|
+mask-composite|+|||add exclude intersect subtract|
+mask-mode|+|||alpha luminance match-source|
+mask-origin|+|||border-box content-box fill-box padding-box stroke-box view-box|
+mask-type||||alpha luminance|
+math-depth||Iiz||auto-add|
+math-shift math-style||||compact normal|
+mix-blend-mode||||color color-burn color-dodge darken difference exclusion hard-light hue lighten luminosity multiply normal overlay plus-lighter saturation screen soft-light|
+object-fit||||contain cover fill none scale-down|
+offset|+|CPcpz|d|auto border-box bottom center content-box fill-box left none normal padding-box right stroke-box top view-box|reverse
+offset-anchor|+|CPcpz||auto bottom center left right top|
+offset-distance||CPcpz|||
+offset-path|+|||border-box content-box fill-box none padding-box stroke-box view-box|
+offset-position|+|CPcpz||auto bottom center left normal right top|
+offset-rotate|+|d||auto reverse|
+outline|+|knpz||-webkit-focus-ring-color auto dashed dotted double groove inset medium none outset ridge solid thick thin|
+outline-color|+|kn||-webkit-focus-ring-color|
+outline-style||||auto dashed dotted double groove inset none outset ridge solid|
+overflow|+|||auto clip hidden overlay scroll visible|
+overflow-anchor||||auto none visible|
+overflow-block overflow-inline overflow-x overflow-y||||auto clip hidden overlay scroll visible|
+overflow-clip-margin|+|Pp|z|border-box content-box padding-box|
+overflow-wrap word-wrap||||anywhere break-word normal|
+overscroll-behavior|+|||auto chain contain none|
+overscroll-behavior-block overscroll-behavior-inline overscroll-behavior-x overscroll-behavior-y||||auto chain contain none|
+page view-transition-group view-transition-name||vw|||
+page-break-after page-break-before||||always auto avoid left right|
+page-margin-safety||||add clamp none|
+page-orientation||||rotate-left rotate-right upright|
+paint-order|+|||fill markers normal stroke|
+perspective||pz||none|
+place-content|+|||baseline center end flex-end flex-start normal space-around space-between space-evenly start stretch|first left right safe unsafe
+place-items|+|||baseline center end flex-end flex-start normal self-end self-start start stretch|first last left legacy right safe unsafe
+place-self|+|||anchor-center auto baseline center end flex-end flex-start normal self-end self-start start stretch|first last left right safe unsafe
+pointer-events||||all auto bounding-box fill none stroke visible|
+position||||absolute fixed relative static sticky|
+position-anchor||v||auto none normal|
+position-area|+|||block-end block-start bottom center end inline-end inline-start left none right self-block-end self-block-start self-end self-inline-end self-inline-start self-start self-x-end self-x-start self-y-end self-y-start span-all span-block-end span-block-start span-bottom span-end span-inline-end span-inline-start span-left span-right span-self-block-end span-self-block-start span-self-end span-self-inline-end span-self-inline-start span-self-start span-self-x-end span-self-x-start span-self-y-end span-self-y-start span-start span-top span-x-end span-x-start span-y-end span-y-start start top x-end x-start y-end y-start|
+position-try|+|v||block-end block-start bottom center end flip-block flip-inline flip-start flip-x flip-y inline-end inline-start left none right self-block-end self-block-start self-end self-inline-end self-inline-start self-start self-x-end self-x-start self-y-end self-y-start span-all span-block-end span-block-start span-bottom span-end span-inline-end span-inline-start span-left span-right span-self-block-end span-self-block-start span-self-end span-self-inline-end span-self-inline-start span-self-start span-self-x-end span-self-x-start span-self-y-end span-self-y-start span-start span-top span-x-end span-x-start span-y-end span-y-start start top x-end x-start y-end y-start|most-block-size most-height most-inline-size most-width normal
+position-try-fallbacks|+|v||block-end block-start bottom center end flip-block flip-inline flip-start flip-x flip-y inline-end inline-start left none right self-block-end self-block-start self-end self-inline-end self-inline-start self-start self-x-end self-x-start self-y-end self-y-start span-all span-block-end span-block-start span-bottom span-end span-inline-end span-inline-start span-left span-right span-self-block-end span-self-block-start span-self-end span-self-inline-end span-self-inline-start span-self-start span-self-x-end span-self-x-start span-self-y-end span-self-y-start span-start span-top span-x-end span-x-start span-y-end span-y-start start top x-end x-start y-end y-start|
+position-try-order||||most-block-size most-height most-inline-size most-width normal|
+position-visibility|+|||always anchors-visible no-overflow|
+quotes|+||s|auto none|
+r stroke-width||chipuz|||
+reading-flow||||flex-flow flex-visual grid-columns grid-order grid-rows normal source-order|
+resize||||auto block both horizontal inline none vertical|
+rotate|+|d|Ihiuz|none|x y z
+ruby-align||||center space-around space-between start|
+ruby-overhang||||auto none spaces|
+ruby-position||||over under|
+rule-overlap||||column-over-row row-over-column|
+rx ry||chipuz||auto|
+scale|+|CIchiuz||none|
+scroll-behavior||||auto smooth|
+scroll-initial-target||||nearest none|
+scroll-margin scroll-margin-block scroll-margin-inline|+|Ppz|||
+scroll-marker-group|+|||after before none|links tabs
+scroll-padding scroll-padding-block scroll-padding-inline|+|cpz||auto|
+scroll-padding-block-end scroll-padding-block-start scroll-padding-bottom scroll-padding-inline-end scroll-padding-inline-start scroll-padding-left scroll-padding-right scroll-padding-top||cpz||auto|
+scroll-snap-align|+|||center end none start|
+scroll-snap-stop||||always normal|
+scroll-snap-type|+|||block both inline none x y|mandatory proximity
+scroll-timeline|+|v||none|block inline x y
+scroll-timeline-axis view-timeline-axis|+|||block inline x y|
+scrollbar-color|+||k|auto|black blue currentcolor green red transparent white yellow
+scrollbar-gutter|+|||auto stable|both-edges
+scrollbar-width||||auto none thin|
+shape-outside|+|||border-box content-box margin-box none padding-box|
+shape-rendering||||auto crispedges optimizespeed|
+size|+|pz||a3 a4 a5 auto b4 b5 jis-b4 jis-b5 landscape ledger legal letter portrait|
+speak||||digits literal-punctuation none normal spell-out|
+stroke-dasharray|+|chipuz||none|
+stroke-linecap||||round square|
+stroke-linejoin||||bevel round|
+tab-size||hipuz|||
+table-layout||||auto fixed|
+text-align||||-webkit-match-parent -webkit-right center end justify left right start|
+text-align-last||||auto center end justify left right start|
+text-anchor||||end middle start|
+text-autospace||||no-autospace normal|
+text-box|+|||auto none normal text trim-both trim-end trim-start|alphabetic cap ex
+text-box-edge|+|||auto text|alphabetic cap ex
+text-box-trim||||none trim-both trim-end trim-start|
+text-decoration|+|CPcknpz||auto blink dashed dotted double from-font grammar-error line-through none overline solid spelling-error underline wavy|
+text-decoration-skip-ink||||all auto none|
+text-decoration-style||||dashed dotted double solid wavy|
+text-decoration-thickness||CPcpz||auto from-font|
+text-fit|+||c|grow none shrink|consistent per-line per-line-all
+text-indent|+|CPcpz|||each-line hanging
+text-justify||||auto distribute inter-character inter-word none|
+text-orientation||||mixed sideways sideways-right upright|
+text-overflow||||clip ellipsis|
+text-rendering||||auto optimizelegibility optimizespeed|
+text-shadow|+||Pknpz|none|
+text-spacing-trim||||normal space-all space-first trim-start|
+text-transform||||capitalize lowercase math-auto none uppercase|
+text-underline-position|+|||auto from-font left right under|
+text-wrap|+|||auto balance nowrap pretty stable wrap|
+text-wrap-mode||||nowrap wrap|
+text-wrap-style||||auto balance pretty stable|
+timeline-trigger|+|CPcpvz||auto contain cover entry entry-crossing exit exit-crossing none normal scroll|
+timeline-trigger-active-range timeline-trigger-active-range-end timeline-trigger-active-range-start|+|CPcpz||auto contain cover entry entry-crossing exit exit-crossing normal scroll|
+touch-action|+|||auto manipulation none pan-x pan-y pinch-zoom|
+transform-box||||border-box content-box fill-box stroke-box view-box|
+transition-behavior|+|||allow-discrete normal|
+translate|+|CPcpz||none|
+unicode-bidi||||-webkit-isolate bidi-override embed isolate isolate-override normal plaintext|
+vector-effect||||non-scaling-stroke none|
+vertical-align||CPcpz||baseline bottom middle sub super text-bottom text-top top|
+view-timeline|+|v|CPcpz|none|auto block inline x y
+visibility||||collapse hidden visible|
+white-space|+|||break-spaces collapse normal nowrap pre pre-line pre-wrap preserve preserve-breaks wrap|
+white-space-collapse||||break-spaces collapse preserve preserve-breaks|
+window-drag||||move none|
+word-break||||auto-phrase break-all break-word keep-all normal|
+writing-mode||||horizontal-tb lr lr-tb rl rl-tb sideways-lr sideways-rl tb tb-rl vertical-lr vertical-rl|
+z-index||Iiz||auto|
+zoom||chiuz||normal|

@@ -2,11 +2,10 @@
 //! C ABI (`lfh_view_open_site`) and the JS bridge `LFH_JSBRIDGE` names (skipped without it): in a frame of an opaque
 //! origin (a sandbox without allow-same-origin, a data: URL's document, a sandboxed srcdoc), reading localStorage,
 //! sessionStorage or caches, reading or setting document.cookie, and indexedDB.open are SecurityErrors; a frame of the
-//! page's origin (allow-same-origin) has its storage and its cookies.
+//! page's origin (allow-same-origin) has its storage, its cookies and its caches.
 //!
-//! What LilyFrame does not have there, unlike Chromium, and says: CacheStorage (`caches` is undefined outside an opaque
-//! origin's page), and IndexedDB in any iframe's world (the host grants an iframe's world no `storage` capability:
-//! indexedDB.open is a SecurityError there, sandbox or not).
+//! What LilyFrame does not have there, unlike Chromium, and says: IndexedDB in any iframe's world (the host grants an
+//! iframe's world no `storage` capability: indexedDB.open is a SecurityError there, sandbox or not).
 
 #[path = "support/lfh.rs"]
 mod lfh;
@@ -68,7 +67,7 @@ const REFUSED: &str = "SecurityError | SecurityError | SecurityError | SecurityE
 fn a_sandboxed_iframe_refuses_storage_cookies_caches_and_indexeddb_and_allow_same_origin_keeps_them() {
     let frames = r#"<iframe name=sandboxed sandbox="allow-scripts" src="frame.html"></iframe>
 <iframe name=same sandbox="allow-scripts allow-same-origin" src="frame.html"></iframe>"#;
-    let want = format!("same: ok 0 | ok 0 | ok \"\" | ok set | ok undefined | SecurityError // sandboxed: {REFUSED}");
+    let want = format!("same: ok 0 | ok 0 | ok \"\" | ok set | ok object | SecurityError // sandboxed: {REFUSED}");
     let Some(title) = answers("frame-storage-sandbox", frames, 2, &want) else { return };
     assert_eq!(title, want);
 }

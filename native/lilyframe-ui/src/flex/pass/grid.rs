@@ -1084,8 +1084,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     ) -> Result<f64, PassError> {
         let style = self.style(node);
         if !row {
+            // (At the width it has when it fills its container, not the narrower one of its content: three columns around
+            // `container-type: inline-size` boxes, which are 0 wide by their content, were each one word wide and forty
+            // lines high there; stripe.com 7,000 px too long.)
+            let width = self.filled_width(node, &style, cb_width);
             let record = self.compute(
-                node, depth, cb_width, cb_height, None, None, cb_width, None, false, false,
+                node, depth, cb_width, cb_height, width, None, cb_width, None, false, false,
             )?;
             let extra = extra_of(&style, false, cb_width) + scroll_gutter_block(&style);
             return Ok((self.ws.records[record as usize].height - extra).max(0.0));

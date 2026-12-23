@@ -19,6 +19,8 @@ export class Draw {
     /// Where it comes in the list: the number of its program, and how far it is from the eye, squared.
     var program: Int = 0;
     var far: Float;
+    /// For the host: what it keeps with this draw from one frame to the next.
+    var kept: Any? = null;
 
     init(form: Form, shader: Shader, model: Any) {
         this.form = form;

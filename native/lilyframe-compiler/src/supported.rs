@@ -53,6 +53,11 @@ fn table() -> &'static (Vec<Row>, HashMap<&'static str, usize>) {
     })
 }
 
+/// Whether this engine does something with a property, its name in lower case.
+pub(crate) fn known(property: &str) -> bool {
+    table().1.contains_key(property)
+}
+
 /// Whether `property: value` is a declaration this engine supports, both in lower case.
 pub fn declaration(property: &str, value: &str) -> bool {
     let value = value.trim();
@@ -63,6 +68,9 @@ pub fn declaration(property: &str, value: &str) -> bool {
     let Some(row) = names.get(property).map(|&at| &rows[at]) else { return false };
     if value.is_empty() {
         return false;
+    }
+    if let Some(counted) = crate::compiler::siblings_counted(value) {
+        return declaration(property, &counted);
     }
     // (Kept until it is computed, whatever it holds.)
     if value.contains("var(") || validity::WIDE_KEYWORDS.contains(&value) {
@@ -119,9 +127,10 @@ impl Row {
                 b'(' => {
                     let name = &part[..part.find('(').unwrap_or(0)];
                     if COLOUR_FUNCTIONS.contains(&name) {
-                        of_kind(b"k") && colour(part)
+                        of_kind(b"k") && colour(part) && crate::accepted::arguments(part, name)
                     } else {
-                        self.functions.contains(&name) || MATH_FUNCTIONS.contains(&name) && of_kind(b"pPciuhtdf")
+                        self.functions.contains(&name) && crate::accepted::arguments(part, name)
+                            || MATH_FUNCTIONS.contains(&name) && of_kind(b"pPciuhtdf") && crate::accepted::sums(part, name)
                     }
                 }
                 b'a' => {
@@ -216,7 +225,7 @@ pub(crate) fn parts(value: &str) -> Option<Vec<&str>> {
 /// negative), an integer `i` (`I`), a number up to one `h` and past it `u`, zero `z`, an angle `d`, a fraction `f`, a
 /// resolution `x`, a colour by its digits `k`, a string `s`, a name of the page's own (`--name`) `v`, a grid's lines `b`;
 /// `(` for a function and `a` for a word, by their names. Zero for what is none.
-fn kind(part: &str) -> u8 {
+pub(crate) fn kind(part: &str) -> u8 {
     let b = part.as_bytes();
     match b[0] {
         b'"' | b'\'' => return b's',
@@ -324,6 +333,8 @@ mod tests {
             ("text-box-edge", "ideographic"),
             ("interpolate-size", "allow-keywords"),
             ("hanging-punctuation", "first"),
+            ("bottom", "calc(100% + )"),
+            ("bottom", "calc(100% +4px)"),
             ("margin-trim", "inline"),
             ("nothing-known", "inherit"),
             // Chromium knows these two by no prefix, whatever they hold.
