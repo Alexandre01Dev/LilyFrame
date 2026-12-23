@@ -48,6 +48,10 @@ fun draw(gl: Gl) {
     want("a draw past the buffer", call(gl, "getError"), "{\"ret\":1282}");
     want("an unknown op", call(gl, "nothing"), "{\"error\":\"no op nothing\"}");
     close(gl);
+    // The set is freed: nothing is asked of the library any more.
+    want("a call after close", call(gl, "getError"), "{\"error\":\"the context is closed\"}");
+    want("a read after close", str(readPixels(gl, 0, 0, 1, 1)), "[]");
+    close(gl);
 }
 
 // graphic.angle and this package are two libraries, each with ANGLE's loader in it, and one ANGLE: a context graphic.angle

@@ -1,5 +1,5 @@
 /// graphic.angle — ANGLE, loaded at run time, over native/graphic-angle's C ABI (its src/ffi.rs, the Cargo feature
-/// `ffi`; build-native.sh builds it into native/).
+/// `ffi`; build-native.sh builds it into the folder of the program that uses this package).
 ///
 /// ```froglet
 /// import graphic.angle.{open, renderer};
