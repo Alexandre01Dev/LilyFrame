@@ -46,9 +46,10 @@ The tests:
 
 | It can | Proof |
 |---|---|
-| Draw shapes, instances, pictures, targets and passes with a DEW shader, in a web build | packages `lilyframe.graphic/tests`: 27 checks |
-| Serve every canvas of a page with one WebGL context | same: 13 canvases |
+| Draw shapes, instances, pictures, targets and passes with a DEW shader, in a web build | packages `lilyframe.graphic/tests`: 31 checks |
+| Serve every canvas of a page with one WebGL context | same: 15 canvases |
 | Come back after the browser takes the context away | same: read before and after a loss |
+| Draw many things without setting again what is set already (`gl.together`) | same: the canvases `apart` and `together` |
 | Draw one picture, not sixty a second, for who asks for less motion | packages `lilyframe.graphic`: `for who asks for less motion, one picture that stays` |
 | Run its guide as it is written | packages `lilyframe.graphic` |
 | Run in a `.flet` page of our browser, through the host's checked calls | scene: the frog scene drawn by our browser from `page.flet`, no error in its console, its picture looked at; the browser's own `flet-webgl.test.cjs`: 47 lines, wrong calls among them |
@@ -63,7 +64,7 @@ The tests:
 
 | It can | Proof |
 |---|---|
-| Boxes, balls, planes, meshes, points, `.glb` models, groups, up to eight lights | packages `graphic.willow/tests`: 43 and 39 checks |
+| Boxes, balls, planes, meshes, points, `.glb` models, groups, up to eight lights | packages `graphic.willow/tests`: 45 and 39 checks |
 | Shadows of one sun, soft at the edge | packages `lilyframe.willow`: `its shadow on the floor` |
 | Turn the camera with the mouse and the wheel | packages `lilyframe.willow`: `a drag turns the camera` |
 | Turn it with a finger or the arrows, as far as the mouse does | packages `lilyframe.willow`: `a finger turns it as the mouse does`, `the arrows turn it, one way and back` |

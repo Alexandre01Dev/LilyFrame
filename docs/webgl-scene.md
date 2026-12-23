@@ -654,8 +654,8 @@ Checked on 23 December 2026, on one Mac (Apple M1 Pro, 16 GB, macOS 27.0). `<wor
 |---|---|---|
 | DEW: every example for every target, its text compared, its SPIR-V validated, each error message | in Froglet's repository, `Tools/FletSelfHost/tests/dew.sh <frog> <work>` | 302 of 302 |
 | The guides: each example built, started, its picture or its text read back | `BROWSER=<program> node scripts/check-packages.mjs <frog> <work>` | 39 of 39, those of the next three lines among them |
-| `graphic.willow`: the scene, its lights and shadows, its order, the `.glb` reader and its refusals | the same script, `graphic.willow/tests` | 43 and 39 checks, all good |
-| `lilyframe.graphic`: 13 canvases read back, before and after the context is lost | the same script, `lilyframe.graphic/tests` | 27 checks, all good |
+| `graphic.willow`: the scene, its lights and shadows, its order, the `.glb` reader and its refusals | the same script, `graphic.willow/tests` | 45 and 39 checks, all good |
+| `lilyframe.graphic`: 15 canvases read back, before and after the context is lost | the same script, `lilyframe.graphic/tests` | 31 checks, all good |
 | `lilyframe.willow`: matrices computed two ways; a pointer over a thing, and a click | the same script, `lilyframe.willow/tests/maths` and `/turning` | all good |
 | `engine.shader`: the engine's picture against WebGL2's, and a small game | `node packages/engine.shader/tests/check.mjs <frog> <engine> <work> opengl,metal,vulkan` | all good; 5 pixels of 589,824 differ, by one step of 255 |
 | `native/graphic-angle`: one ANGLE for the whole process | `cargo test` there | 8 of 8 |

@@ -217,7 +217,7 @@ const tests = {
       };</script>`,
     async use(read) {
       const said = await read(`return ${fs.readFileSync(path.join(packages, 'lilyframe.graphic/tests/read.js'), 'utf8').replace(/^\/\/.*$/gm, '').trim()};`);
-      check(`canvases: ${said.split('\n').pop()}`, !said.includes('FAIL') && said.includes('27 of 27'), said);
+      check(`canvases: ${said.split('\n').pop()}`, !said.includes('FAIL') && said.includes('31 of 31'), said);
     },
   },
   'lilyframe.willow/tests/maths': {
