@@ -2932,8 +2932,9 @@ fn a_table_s_last_baseline_is_its_last_row_s() {
             }
             None => 0,
         };
+        // (On a line, an inline-block: `flow-root`, inline.)
         let mut beside = sized(10.0, 10.0);
-        beside.layout.display = Display::Block;
+        beside.layout.display = if align.is_none() { Display::FlowRoot } else { Display::Block };
         beside.layout.inline = align.is_none();
         let beside = tables.add(parent, beside);
         let parent = holder.map_or(parent, |display| tables.part(parent, display));
