@@ -1659,6 +1659,8 @@ impl View {
                 if shown != target {
                     crate::motion::write(&mut self.page.nodes[n].style, &shown);
                 }
+                // (Sent with the transformation, which the restyle says changed.)
+                self.transitions.draw_depth(now, n, &mut self.page);
             } else if c.text || c.recoloured {
                 // A text leaf's colour and font move over its element's transitions (the document is told after).
                 let parent = self.page.nodes[n].parent;
@@ -3113,7 +3115,10 @@ impl View {
             let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
             let sources = (source.as_deref(), self.page.nodes[n].transform_source.as_deref());
             let shown = self.transitions.intercept(now, n, specs.as_deref(), values, &target, sources);
-            let fields = crate::motion::changed_fields(&target, &shown) & !crate::style::field::TEXT_RGBA;
+            let mut fields = crate::motion::changed_fields(&target, &shown) & !crate::style::field::TEXT_RGBA;
+            if self.transitions.draw_depth(now, n, &mut self.page) {
+                fields |= crate::style::field::POSITION;
+            }
             if fields == 0 {
                 continue;
             }
@@ -3527,8 +3532,10 @@ impl View {
             }
             let Some(matrix) = source.matrix().map(|m| m.to_ui()) else { continue };
             let there = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f, matrix.ew, matrix.fw, matrix.eh, matrix.fh];
-            if node.style.transform().iter().zip(&there).any(|(a, b)| (a - b).abs() > 1e-6) {
+            let factors = source.factors().map(Box::new);
+            if node.style.transform().iter().zip(&there).any(|(a, b)| (a - b).abs() > 1e-6) || node.factors != factors {
                 node.style.set_transform(&there);
+                node.factors = factors;
                 self.doc.restyle(&self.page, n, field::POSITION, 0);
                 changed = true;
             }

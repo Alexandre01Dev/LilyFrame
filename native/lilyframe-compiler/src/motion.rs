@@ -974,13 +974,19 @@ fn interval_progress(from: f64, to: f64, progress: f64, outside: bool) -> f64 {
 impl Keyframe {
     /// The values at `offset` between keyframes `a` and `b`, `e` of the way (eased) from `a` to `b`.
     fn between(a: &Keyframe, b: &Keyframe, offset: f64, e: f64) -> Keyframe {
+        // One that leaves its plane keeps its functions: its matrix does not say its depth.
+        let deep = match (&a.transform_source, &b.transform_source) {
+            (Some(from), Some(to)) if !from.is_flat() || !to.is_flat() => Some(Box::new(from.blend(to, e))),
+            _ => None,
+        };
         Keyframe {
             offset,
             rgba: mix(a.rgba, b.rgba, e),
             border_rgba: mix(a.border_rgba, b.border_rgba, e),
             text_rgba: mix(a.text_rgba, b.text_rgba, e),
-            transform: match (&a.transform_source, &b.transform_source) {
-                (Some(from), Some(to)) => from.interpolate(to, e).map(|m| m.to_ui()).unwrap_or_default(),
+            transform: match (&a.transform_source, &b.transform_source, &deep) {
+                (.., Some(deep)) => deep.matrix().map(|m| m.to_ui()).unwrap_or_default(),
+                (Some(from), Some(to), None) => from.interpolate(to, e).map(|m| m.to_ui()).unwrap_or_default(),
                 _ => interpolate_transform(&a.transform, &b.transform, e),
             },
             // (Clamped to 0 to 1 as Blink's style builder clamps opacity, when an easing overshoots.)
@@ -996,7 +1002,7 @@ impl Keyframe {
                 (Some(fa), Some(fb)) => Some(KeyframeFont::between(fa, fb, e)),
                 _ => None,
             },
-            transform_source: None,
+            transform_source: deep,
             visibility: mix_visibility(a.visibility, b.visibility, e),
             // (Lists that do not interpolate, a pair one inset and one not: the first before halfway.)
             shadows: match (&a.shadows, &b.shadows) {

@@ -121,6 +121,27 @@ fn a_side_without_a_transformation_of_its_own_is_a_plane_with_what_it_holds() {
     agree(places(&view, &list, 0x0080_00FF, "on"));
 }
 
+/// An animation at a quarter of its way at every frame of the test (a day long, begun six hours ago).
+#[test]
+fn an_animation_out_of_the_page_keeps_its_depth() {
+    let css = |a: &str| format!("#scene {{ perspective: 200px; width: 200px; height: 200px; margin: 50px }} #a {{ height: 200px; background: red; {a} }} \
+        @keyframes turn {{ from {{ transform: rotateY(0deg) }} to {{ transform: rotateY(160deg) }} }} \
+        @keyframes come {{ from {{ transform: none }} to {{ transform: translateZ(100px) }} }}");
+    for (tag, animated, still) in [("turn", "turn 86400s -21600s linear", "rotateY(40deg)"), ("come", "come 86400s -21600s linear", "translateZ(25px)")] {
+        let place = |tag: &str, a: &str| {
+            let mut view = open(tag, &css(a), "<div id=scene><div id=a></div></div>");
+            // (The first frame starts it.)
+            draw(&mut view);
+            let list = draw(&mut view);
+            let places = places(&view, &list, 0xFF00_00FF, "a");
+            agree(places);
+            places[0]
+        };
+        let (moving, at_rest) = (place(&format!("{tag}-moving"), &format!("animation: {animated}")), place(&format!("{tag}-still"), &format!("transform: {still}")));
+        assert!(moving.iter().zip(at_rest).all(|(a, b)| (a - b).abs() < 0.05), "{tag}: {moving:?} {at_rest:?}");
+    }
+}
+
 #[test]
 fn planes_move_with_the_page() {
     let css = "body { width: 900px; height: 900px } #scene { perspective: 300px; width: 200px; height: 200px; margin: 100px 0 0 150px } #a { height: 200px; background: red; transform: rotateX(30deg) }";
