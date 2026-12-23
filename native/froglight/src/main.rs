@@ -3818,6 +3818,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut moving_rest = moving_rest::MovingRest::new(Instant::now());
     // Whether its view was in no window at the last turn, and when a page out of sight last collected its scripts' heap.
     let mut was_unseen = false;
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let (mut ever_seen, mut told_unseen) = (false, false);
     let mut collected_unseen = Instant::now();
     let mut steps_done = 0usize;
@@ -4902,7 +4903,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
         }
         // Its scripts told so (`visibilitychange`), once it has been seen: a page being opened is not a hidden one.
-        ever_seen |= view_out.is_some() && !unseen;
+        #[cfg(target_os = "macos")]
+        {
+            ever_seen |= view_out.is_some() && !unseen;
+        }
         if ever_seen
             && unseen != told_unseen
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
@@ -6504,10 +6508,6 @@ impl FrameTimes {
     }
 }
 
-/// The window's picture captured into the BMP at `shot`, as the screen shows it: the frames of its views' page hosts
-/// drawn into it where they are. (Written beside it first and renamed when whole: whoever waits for the file never
-/// reads the window's page without its views.)
-#[cfg(target_os = "macos")]
 /// The window's page at rest on the strip its views leave (`uncovered` points of its height), its last list drawn once
 /// more into a target of that size (window_rest.rs). Not for a strip of more than a third of the window, whose
 /// drawable would then weigh nearly as much.
@@ -6541,6 +6541,10 @@ fn rest_window(e: &Engine, window: i32, rest: &mut window_rest::WindowRest, unco
     }
 }
 
+/// The window's picture captured into the BMP at `shot`, as the screen shows it: the frames of its views' page hosts
+/// drawn into it where they are. (Written beside it first and renamed when whole: whoever waits for the file never
+/// reads the window's page without its views.)
+#[cfg(target_os = "macos")]
 fn capture_window(e: &Engine, compositor: Option<&view_surface::Compositor>, shot: &str, fb_w: i32, fb_h: i32, win_w: i32) -> bool {
     let layers = compositor.map(|c| c.shown()).unwrap_or_default();
     if layers.is_empty() {

@@ -10,7 +10,7 @@
   'use strict';
   const { G, N, ID, wrap, isHtml, getA, fail, hostCall, hostCallBytes, hostRequest, hostFetch,
     netRoute, netRequest, netAbort, queueTask, fireEvent, Event, EventTarget, defineHandlers, addTimer, dropTimer, requestFrame, urlOf, blobOf,
-    newObjectURL, isConnected, indexed, childIds, parse, stringify } = d;
+    newObjectURL, isConnected, windowed, indexed, childIds, parse, stringify } = d;
   const EMPTY = 0, IDLE = 1, LOADING = 2, NO_SOURCE = 3;
   const PIECE = 1 << 20;
   const tell = (op, ...fields) => hostCall('media.' + op, fields.join('\t'));
@@ -168,7 +168,8 @@
       event(st, 'loadstart');
       if (children) { st.pointer = 0; nextSource(st, token); return; }
       st.pointer = -1;
-      const url = src.trim() === '' ? null : urlOf(st.id, src);
+      // (In a document without a window every address is refused, a blob's too, and nothing is asked: Chromium 152.)
+      const url = src.trim() === '' || !windowed(st.id) ? null : urlOf(st.id, src);
       if (!url) { refused(st, src.trim() === '' ? 'MEDIA_ELEMENT_ERROR: Empty src attribute' : 'MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check'); return; }
       st.currentSrc = url;
       resource(st, url);
@@ -181,7 +182,7 @@
     for (const id of list.slice(at)) {
       st.pointer = id;
       const src = getA(id, 'src'), type = getA(id, 'type'), query = getA(id, 'media');
-      const url = src === null || src.trim() === '' ? null : urlOf(id, src);
+      const url = src === null || src.trim() === '' || !windowed(id) ? null : urlOf(id, src);
       if (url && !(type !== null && type.trim() !== '' && can(type) === '') && (query === null || d.matches(query))) {
         st.currentSrc = url;
         st.network = LOADING;
@@ -765,6 +766,15 @@
     if (st.network === EMPTY) select(st);
     else if (st.network === NO_SOURCE && st.pointer > 0 && !st.error) nextSource(st);
   }
+  // It is another document's now. What it was loading was the other's: its load starts again, which in a document without
+  // a window (it went into a template's contents) is its end. One refused there stays so until its src is set or it is
+  // told to load(); one whose sources were tries them again (Chromium 152).
+  function adopted(id) {
+    const st = states.get(wrap(id));
+    if (!st) return;
+    if (st.network === IDLE || st.network === LOADING) load(st);
+    else if (st.network === NO_SOURCE && !st.error && st.pointer !== -1 && windowed(id)) select(st);
+  }
   function removed(id) {
     const st = states.get(wrap(id));
     if (st) microtask(() => { if (!isConnected(id)) { pause(st); hold(st); place(); } });
@@ -1112,7 +1122,7 @@
   // Whether one of them is heard.
   const audible = () => { for (const st of players.values()) if (!st.paused && !st.muted && st.volume > 0) return true; return false; };
   return {
-    element, poll, place, audible, inserted, removed, attribute, picture,
+    element, poll, place, audible, inserted, adopted, removed, attribute, picture,
     capabilities: make(MediaCapabilities),
     // URL.createObjectURL of a MediaSource; undefined for anything else.
     objectURL(o) {

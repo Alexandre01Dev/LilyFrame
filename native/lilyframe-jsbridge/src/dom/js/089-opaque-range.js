@@ -3,7 +3,7 @@
   // collapses it; setRangeText moves it as replaceData does), cut loose when its control leaves the document, is
   // adopted, or changes its input type. No geometry yet (no rectangles). ----
   // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
-  /* global disconnectedSteps:writable, adoptedSteps:writable, attributeSteps:writable */
+  /* global disconnectedSteps:writable, adoptedSteps:writable, adoptedHooked:writable, attributeSteps:writable */
 
   const OPAQUE_TYPES = new Set(['text', 'search', 'url', 'tel', 'password']);
   const opaqueState = new WeakMap(); // OpaqueRange -> { control, start, end, live }
@@ -133,6 +133,8 @@
     const previousDisconnected = disconnectedSteps;
     disconnectedSteps = (id) => { previousDisconnected(id); if (opaqueOf.has(id)) opaqueDisconnect(id); };
     const previousAdopted = adoptedSteps;
+    const previousAdoptedHooked = adoptedHooked;
+    adoptedHooked = () => previousAdoptedHooked() || opaqueOf.size > 0;
     adoptedSteps = (id, old, doc) => { previousAdopted(id, old, doc); if (old !== doc && opaqueOf.has(id)) opaqueDisconnect(id); };
     const previousAttribute = attributeSteps;
     attributeSteps = (e, local, ns, old, value) => {

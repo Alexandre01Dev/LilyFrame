@@ -729,6 +729,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }),
             _ => None,
         });
+        // Without one, in the height its tracks alone give it.
+        let height = match height {
+            None if style.contain & contain::BLOCK_SIZE != 0 => {
+                let rows = self.grid_without_items(node, depth, 1, Space::MaxContent, [Some(inner_width), None], (cb_width, cb_height))?;
+                Some(clamp_dimension(rows + inset_height, &style, false, cb_height, extra_height))
+            }
+            height => height,
+        };
         let inner_height = height.map(|height| (height - inset_height).max(0.0));
         let percent_height = inner_height.filter(|_| !indefinite_height);
         let mut gaps = self.grid_gaps(node, &style, Some(inner_width), percent_height);
@@ -1026,6 +1034,41 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
+    }
+
+    /// The content size of a size-contained grid along `axis`: its explicit tracks' and their gaps', as if it held no item
+    /// (CSS Containment 2 §3.1; Chromium's `ComputeIntrinsicBlockSizeIgnoringChildren`; Edge 159, WPT css-contain
+    /// `contain-size-grid-002` to `-006`).
+    fn grid_without_items(
+        &mut self,
+        node: u32,
+        depth: usize,
+        axis: usize,
+        space: Space,
+        inner: [Option<f64>; 2],
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+    ) -> Result<f64, PassError> {
+        let style = self.style(node);
+        let (extra_width, extra_height) = (extra_of(&style, true, cb_width), extra_of(&style, false, cb_width));
+        let gaps = self.grid_gaps(node, &style, inner[0], inner[1]);
+        let limits = self.grid_limits(&style, cb_width, cb_height, extra_width, extra_height);
+        let frame = self.grid_frame(node, (self.ws.children.len(), 0), inner, limits, gaps)?;
+        self.size_axis(&frame, axis, space, gaps, inner[axis], depth)?;
+        let size = self.axis_size(&frame, axis, gaps[axis]);
+        self.end_grid_frame(&frame);
+        Ok(size)
+    }
+
+    /// The content width of a size-contained grid that gives none of its own (`contain-intrinsic-width`).
+    pub(super) fn contained_grid_width(
+        &mut self,
+        node: u32,
+        depth: usize,
+        minimum: bool,
+        cbs: (Option<f64>, Option<f64>),
+    ) -> Result<f64, PassError> {
+        let space = if minimum { Space::MinContent } else { Space::MaxContent };
+        self.grid_without_items(node, depth, 0, space, [None, None], cbs)
     }
 
     /// A grid container's content width (`row`; its columns' under a min- or max-content constraint) or height.
@@ -3952,6 +3995,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 (height - style.border.vertical() - gutters.1).max(0.0),
             ],
         };
+        // (Anchor boxes found for an earlier layout of it are not this one's: `Pass::position_absolute`.)
+        let anchor_mark = self.anchor_mark();
+        self.end_anchor_scope(frame.node, result_base, anchor_mark);
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             let child_style = self.style(child);
@@ -3968,8 +4014,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 inline_x: None,
                 rooms: None,
             };
-            let (record, x, y, margins) =
-                self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;
+            let site = super::anchor::AnchorSite {
+                cb: frame.node,
+                result_base: result_base as u32,
+                count: child_count as u32,
+                child: index as u32,
+                origin: (style.border.left + area[0].0, style.border.top + area[1].0),
+            };
+            let (record, x, y, margins) = match self.placing_anchoring(child) {
+                Some(anchoring) => {
+                    self.anchored_box(child, depth, (area[0].1, area[1].1), &style, static_frame, site, anchoring)?
+                }
+                None => self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?,
+            };
             let laid_out = self.ws.records[record as usize];
             let placed = self.push_record(BoxRecord {
                 x: style.border.left + area[0].0 + x,
@@ -3978,6 +4035,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 ..laid_out
             })?;
             self.ws.results[result_base + index] = placed;
+            self.note_anchor_box(site, placed, (0.0, 0.0), true)?;
         }
         Ok(())
     }

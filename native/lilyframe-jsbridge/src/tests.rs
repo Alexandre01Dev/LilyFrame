@@ -652,6 +652,120 @@ const PAGE: &str = r##"{"href":"file:///site/page.html","name":"frame","viewport
    {"i":14,"t":"script","a":{},"r":"shared++; console.log('ready', document.readyState, shared, fromFile);"}
   ]}]}]}}"##;
 
+/// What a script of `src/tests/` answers on an ordinary page, held to what Chromium 152 answered.
+fn as_chromium(script: &str, chromium: &str) {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let said = w.eval(script);
+    let (said, chromium): (Vec<&str>, Vec<&str>) = (said.lines().collect(), chromium.lines().collect());
+    let differing: Vec<_> = chromium.iter().enumerate().filter(|(i, line)| said.get(*i) != Some(*line)).map(|(i, line)| format!("Chromium {line}\n    here {}", said.get(i).unwrap_or(&""))).collect();
+    assert!(differing.is_empty() && said.len() == chromium.len(), "{}", differing.join("\n"));
+}
+
+/// A template's contents belong to a document without a window; nodes are adopted as they come and go.
+#[test]
+fn security_a_templates_contents_have_a_document_of_their_own() {
+    as_chromium(include_str!("tests/template_document.js"), include_str!("tests/template_document.txt"));
+}
+
+/// A handler attribute (`onclick`) is a text until its element is in a document with a window.
+#[test]
+fn security_the_handler_attributes_of_inert_nodes_are_not_compiled() {
+    as_chromium(include_str!("tests/inert_handlers.js"), include_str!("tests/inert_handlers.txt"));
+}
+
+/// A template the page's own markup has: its contents, made from what the host gives, are as inert.
+#[test]
+fn security_the_contents_of_a_template_in_the_page_are_inert() {
+    let w = World::new();
+    w.call("__lily_load", r##"{"href":"file:///site/t.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+        {"i":3,"t":"template","a":{"id":"t"},"c":[{"i":4,"t":"p","a":{"id":"named","onclick":"globalThis.clicks = (globalThis.clicks ?? 0) + 1"},"c":[{"i":5,"x":"x"}]},{"i":6,"t":"x-made","a":{},"c":[]}]}
+    ]}]}]}}"##);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.made = [];
+         customElements.define('x-made', class extends HTMLElement { constructor() { super(); made.push('made'); } connectedCallback() { made.push('connected'); } });
+         globalThis.t = document.getElementById('t'); globalThis.p = t.content.firstChild; globalThis.copy = t.content.cloneNode(true).firstChild;
+         globalThis.facts = [t.content.ownerDocument !== document, typeof named, made.length];
+         p.click(); facts.push(typeof clicks);
+         document.body.append(copy); copy.click(); facts.push(clicks);
+         document.body.append(t.content); p.click(); facts.push(clicks, typeof p.onclick, made.join('+'), typeof named);",
+    );
+    // (Chromium 152's answers for the page `<template id=t>…` with the same script.)
+    assert_eq!(w.eval("facts.join(' ')"), "true undefined 0 undefined 1 1 object made+connected object");
+}
+
+/// What a page reaches in a template of an iframe's document is of the iframe's realm, whoever reads it first.
+#[test]
+fn a_frames_template_contents_are_of_the_frames_realm() {
+    as_chromium(include_str!("tests/frame_template.js"), include_str!("tests/frame_template.txt"));
+}
+
+/// And they keep that realm no longer than the iframe's document does.
+#[test]
+fn a_removed_iframe_whose_template_was_read_is_freed() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let (contexts, bytes) = realms_and_bytes(&w);
+    w.eval(
+        "globalThis.one = document.createElement('iframe'); document.body.appendChild(one); void one.contentWindow.Function;
+         one.contentDocument.body.innerHTML = '<template><p></p></template>';
+         { const t = one.contentDocument.body.firstChild; void [t.content.firstChild, t.content.ownerDocument.body]; }",
+    );
+    let (contexts_with, bytes_with) = realms_and_bytes(&w);
+    w.eval("one.remove(); one = null;");
+    let (contexts_after, bytes_after) = realms_and_bytes(&w);
+    // (V8 says how many realms it has. Its bytes do not: with the realm freed each time, its heap rested at 3.1 or 4.8 MB,
+    // as it kept or not a second copy of the bridge's own source, a mapped file of 1.5 MB. QuickJS counts no realm.)
+    if cfg!(feature = "v8") {
+        assert_eq!((contexts_with, contexts_after), (contexts + 1.0, contexts), "its realm made, then freed");
+    } else {
+        assert!(bytes_after < bytes + (bytes_with - bytes) / 2, "its realm freed: {bytes} bytes, {bytes_with} with it, {bytes_after} after");
+    }
+}
+
+/// A noscript's content is text where scripts run and elements where they do not: in what is parsed into a template or its
+/// contents and in a document without a window, but not in a template that the page's own markup has. Chromium 152 gives the
+/// same kinds (1 an element, 3 a text): where they differ, a sanitizer reads one tree and the page has another.
+#[test]
+fn security_a_noscripts_content_is_read_as_chromium_reads_it_in_each_document() {
+    as_chromium(
+        include_str!("tests/noscript_kinds.js"),
+        "template 1, element 3, template in markup 3, in contents 1, other document 1, outer 1, adjacent 1, around the template 3, range 1, unsafe 1, shadow in contents 1, moved out 3",
+    );
+}
+
+/// A measure, not a test: 1,000 rows of ten elements cloned from a template and appended, ROWS_ROUNDS times (30), with an
+/// img in each when ROWS_IMG is set. In a release build, `--ignored --nocapture`; the instructions of a round are those of
+/// the process (`/usr/bin/time -l`) with rounds less those with none, over the rounds.
+#[test]
+#[ignore = "a measure"]
+fn cost_of_rows_cloned_from_a_template() {
+    let w = World::with_memory(512 << 20);
+    unsafe { lfjs_set_budget(w.js, 60000) };
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let img = if std::env::var_os("ROWS_IMG").is_some() { "<img src='/x.png'>" } else { "<i>i</i>" };
+    w.eval(&format!(
+        "globalThis.t = document.createElement('template'); globalThis.list = document.createElement('div'); document.body.append(list);
+         t.innerHTML = `<div class=\"row\"><span class=\"a\">1</span><span class=\"b\"><a href=\"#\">label</a></span><span class=\"c\"><b>x</b><em>y</em></span><p>text {img} <u>z</u></p></div>`;
+         globalThis.round = () => {{ list.replaceChildren(); const start = performance.now(); for (let i = 0; i < 1000; i++) list.append(t.content.cloneNode(true)); return performance.now() - start; }}; 0"
+    ));
+    let rounds = std::env::var("ROWS_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(30);
+    let mut times = Vec::new();
+    for at in 0..rounds {
+        times.push(w.eval("round()").parse::<f64>().unwrap());
+        w.call("__lily_mutations", "");
+        w.call("__lily_pump", &format!("{}", 100 + at * 20));
+    }
+    times.sort_by(f64::total_cmp);
+    if let (Some(best), Some(middle)) = (times.first(), times.get(times.len() / 2)) {
+        println!("ROWS best {best:.3} median {middle:.3} ms, elements {}", w.eval("list.querySelectorAll('*').length"));
+    }
+}
+
 /// What the engine's version starts with, and what its envelopes' engine field does.
 #[cfg(not(any(feature = "bellard", feature = "v8")))]
 const ENGINE: (&str, &[u8]) = ("0.18", b"0.18.0");

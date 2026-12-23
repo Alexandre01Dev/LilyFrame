@@ -1478,7 +1478,7 @@ impl Compilation {
         let worded = (!matches!(c.white_space.as_str(), "nowrap" | "pre")).then(|| crate::dictionary::word_breaks(text)).flatten();
         let text = worded.as_deref().unwrap_or(text);
         // Arabic letters in their joined forms (the leaf is laid out and drawn a character at a time).
-        let shaped = crate::arabic::shape(text);
+        let shaped = if c.left_to_right_over { crate::arabic::shape_turned(text) } else { crate::arabic::shape(text) };
         self.arabic |= matches!(shaped, std::borrow::Cow::Owned(_));
         let text: &str = &shaped;
         // (In a ruby's lines, a newline kept is a space that stays, as a `<br>` is.)
