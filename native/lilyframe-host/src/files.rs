@@ -717,13 +717,12 @@ pub fn fetch_path(path: &str) -> String {
     if path.replace('\\', "/").starts_with("//") {
         return "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into();
     }
-    let path = Path::new(path);
-    if !fs::metadata(path).is_ok_and(|m| m.is_file()) {
+    if !lilyframe_compiler::held::is_file(path) {
         return "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into();
     }
-    match fs::read(path) {
+    match lilyframe_compiler::held::read(path) {
         Ok(bytes) => {
-            let kind = match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+            let kind = match Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
                 Some("json") => "application/json",
                 Some("js" | "mjs") => "text/javascript",
                 Some("css") => "text/css",

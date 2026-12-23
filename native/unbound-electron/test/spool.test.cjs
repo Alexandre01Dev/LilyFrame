@@ -12,6 +12,10 @@ const START = `
   const internal = require(${INTERNAL});
   const { protocol } = require('electron');
   const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const serve = (handler) => new Promise((resolve) => {
+    const server = require('node:http').createServer(handler);
+    server.listen(0, '127.0.0.1', () => { server.unref(); resolve('http://127.0.0.1:' + server.address().port); });
+  });
   const mode = (p) => (fs.statSync(p).mode & 0o777).toString(8);`;
 
 test("a page's files are its user's alone, in the page's folder, and go with it", { skip: process.platform === 'win32' && 'no modes' }, () => {
@@ -36,6 +40,55 @@ test("a page's files are its user's alone, in the page's folder, and go with it"
   assert.ok(out.apart, 'each page its own');
   assert.equal(out.answered, null, 'an answer that comes once its page is gone is not written');
   assert.deepEqual(out.left, [false, false, true, true]);
+});
+
+test("a private page's files, and an answer's that says no-store, lose their names once the page holds them", () => {
+  const out = probe(`${START}
+    const { session } = require('electron');
+    const types = { 'a.css': 'text/css', 'a.png': 'image/png', 'a.js': 'application/javascript; charset=utf-8', 'a.woff2': 'font/woff2', 'a.mp4': 'video/mp4', 'secret.png': 'image/png', '': 'text/html' };
+    const base = await serve((req, res) => {
+      const name = req.url.slice(1);
+      res.writeHead(200, { 'content-type': types[name], 'cache-control': name.startsWith('secret') ? 'no-store' : 'max-age=600' });
+      res.end(name || '<p>home</p>');
+    });
+    const asked = async (ses) => {
+      const document = internal.documentFolder();
+      const named = {};
+      for (const name of Object.keys(types).filter((n) => n)) {
+        const at = await internal.resolveToFile(base + '/' + name, { session: ses, resourceType: 'image', document });
+        named[name] = internal.isNameless(at);
+        internal.dropName(at);
+        if (fs.existsSync(at) === named[name]) named[name] = 'its name ' + (named[name] ? 'stays' : 'is gone');
+      }
+      return named;
+    };
+    const kept = session.fromPartition('persist:kept');
+    kept.setHttpCache({ folder: fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-cache-')) });
+    const answers = { kept: await asked(kept), memory: await asked(session.fromPartition('private')) };
+    // Two answers of one address: the second a file of its own (the page may read the first), gone when both are held.
+    const document = internal.documentFolder();
+    const ask = () => internal.resolveToFile(base + '/secret.png', { session: kept, resourceType: 'image', document });
+    const at = await ask();
+    const first = fs.openSync(at, 'r');
+    const ids = [fs.fstatSync(first).ino, (await ask(), fs.statSync(at).ino)];
+    const names = [fs.existsSync(at), (internal.dropName(at), fs.existsSync(at)), (internal.dropName(at), fs.existsSync(at))];
+    // Another file is not the page's to have removed.
+    const other = path.join(document, 'other');
+    fs.writeFileSync(other, 'x');
+    internal.dropName(other);
+    // A window's document: written again for another process that opens it, until its page is gone.
+    const page = await internal.loadPage(base + '/', { session: session.fromPartition('private') });
+    const document2 = [];
+    const is = () => document2.push(fs.existsSync(page.file) && fs.readFileSync(page.file, 'utf8'));
+    is(); internal.dropName(page.file); is(); internal.nameAgain(page.file); is(); internal.dropName(page.file); is();
+    internal.dropDocument(page.folder);
+    internal.nameAgain(page.file); is();
+    return { ...answers, names, page: document2, apart: ids[0] !== ids[1], first: fs.readFileSync(first, 'utf8'), other: fs.existsSync(other) };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.kept, { 'a.css': false, 'a.png': false, 'a.js': false, 'a.woff2': false, 'a.mp4': false, 'secret.png': true });
+  assert.deepEqual(out.memory, { 'a.css': true, 'a.png': true, 'a.js': true, 'a.woff2': false, 'a.mp4': false, 'secret.png': true });
+  assert.deepEqual(out.page, ['<p>home</p>', false, '<p>home</p>', false, false]);
+  assert.deepEqual([out.names, out.apart, out.first, out.other], [[true, true, false], true, 'secret.png', true]);
 });
 
 test('the spool of a process that crashed is removed, no other folder', { skip: process.platform === 'win32' && 'links need rights' }, () => {

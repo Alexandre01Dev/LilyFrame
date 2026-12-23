@@ -1159,6 +1159,7 @@ class BrowserWindow extends EventEmitter {
       return;
     }
     this._site = resolved;
+    lazy.protocol.nameAgain(resolved.file);
     this._link = null;
     this._closeSent = false;
     this._viewsOnly = !!resolved.blank;
@@ -1323,6 +1324,7 @@ class BrowserWindow extends EventEmitter {
       url: wc._url,
       // (A page of the app's scheme served from its spool: the folder, and the address it stands for.)
       schemeSite: (this._site && this._site.schemeSite) || null,
+      ...(this._site && lazy.protocol.isNameless(this._site.file) ? { hold: this._site.file } : {}),
       // (A page from the web: its other files, fetches and cookies are this process's to answer, as its network.)
       network: !!(this._site && this._site.network),
       // (webPreferences.webSecurity: false, which the app alone sets: its page reads other origins' answers without CORS.)
@@ -1565,7 +1567,7 @@ class BrowserWindow extends EventEmitter {
         ((!frame && this._early && this._early.take(String(msg.url), initiator)) ||
           resolvePage(String(msg.url), { webContents: wc, resourceType: resourceTypeOf(String(msg.url)), initiator, document: (frame && frame._document) || wc._documents[0], ...by })
         ).then(
-          (r) => answer(JSON.stringify(r ? { path: r.file } : { error: 'not found' })),
+          (r) => answer(JSON.stringify(r ? { path: r.file, ...(lazy.protocol.isNameless(r.file) ? { hold: true } : {}) } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),
         );
         break;
@@ -1674,7 +1676,7 @@ class BrowserWindow extends EventEmitter {
       base = new URL('.', loaded.url).href.replace(/\/$/, '');
     }
     emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, false, frame.processId, frame.routingId);
-    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status });
+    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
   }
   /**
    * The page of the web asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
@@ -1738,6 +1740,9 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'ready-to-show':
         emitNative(this, 'ready-to-show');
+        break;
+      case 'held':
+        lazy.protocol.dropName(String(msg.file));
         break;
       case 'frame-loaded': {
         // (An iframe the window loaded through this process has its document up: Electron's did-frame-finish-load.)
@@ -2456,6 +2461,7 @@ function viewWebContents({ webContents, webPreferences } = {}) {
 function viewPageCommand(host) {
   const view = host.webContents._view;
   const b = view ? view._bounds : host._bounds;
+  lazy.protocol.nameAgain(host._site.file);
   return { op: 'viewPage', id: host.id, site: host._site.site, page: host._site.page, width: b.width, height: b.height };
 }
 

@@ -252,6 +252,33 @@ let documents = 0;
  *  document names (its sheets, scripts, pictures, fonts) is in it too, apart (`filesOf`), and goes with it: read again
  *  as long as the page is there (a picture decoded again, a sheet cascaded again), and by no other page. */
 const kept = new Set();
+
+/** The files whose names go once their page holds them (lilyframe-host's cold::hold), and how many answers named each: a
+ *  private page's and those of an answer that says `no-store`. Not a font's nor a film's, which the page opens again by
+ *  their names: theirs go with the page. A window's document is kept in memory then (`unnamed`): another process may
+ *  open it (a view's page drawn by its window), its file written again (`nameAgain`). */
+const nameless = new Map();
+const unnamed = new Map();
+const staysOffDisk = (answer, context) =>
+  HELD.test(String(headerOf(answer.headers, 'content-type'))) && (answer.noStore || !((context.webContents || context).session || session.defaultSession)._restFiles);
+const HELD = /^\s*(?:text\/|image\/|application\/(?:x-)?(?:javascript|ecmascript|json)\b)/i;
+const isNameless = (file) => nameless.has(file);
+function dropName(file) {
+  const answers = nameless.get(file);
+  if (!answers) return;
+  if (answers > 1) nameless.set(file, answers - 1);
+  else {
+    nameless.delete(file);
+    if (unnamed.has(file)) unnamed.set(file, fs.readFileSync(file));
+    fs.rmSync(file, { force: true });
+  }
+}
+function nameAgain(file) {
+  const bytes = unnamed.get(file);
+  if (!bytes || nameless.has(file)) return;
+  fs.writeFileSync(file, bytes, { mode: 0o600, flag: 'wx' });
+  nameless.set(file, 1);
+}
 function documentFolder() {
   const folder = path.join(spoolFolder(), '.documents', String(++documents));
   kept.add(folder);
@@ -260,6 +287,7 @@ function documentFolder() {
 const filesOf = (folder) => folder && path.join(folder, '.files');
 function dropDocument(folder) {
   kept.delete(folder);
+  for (const names of [nameless, unnamed]) for (const file of names.keys()) if (folder && file.startsWith(folder + path.sep)) names.delete(file);
   if (folder && spoolRoot && path.dirname(folder) === path.join(spoolRoot, '.documents')) fs.rm(folder, { recursive: true, force: true }, () => {});
 }
 
@@ -314,7 +342,10 @@ function spool(url, bytes, options = {}) {
   const inside = path.relative(site.root, file);
   const write = (to) => {
     fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(to, bytes, { mode: 0o600 });
+    // (A page may hold the one before it: another file, not that one written over.)
+    if (options.nameless) fs.rmSync(to, { force: true });
+    fs.writeFileSync(to, bytes, { mode: 0o600, flag: options.nameless ? 'wx' : 'w' });
+    if (options.nameless) nameless.set(to, (nameless.get(to) || 0) + 1);
     return to;
   };
   if (inside && !inside.startsWith('..') && !path.isAbsolute(inside)) {
@@ -1104,7 +1135,7 @@ async function resolveToFile(url, context = null) {
   // (A page's subresource, by the type it is asked as: an address with a query is a file of its own (`spool`); a window's
   // page, an iframe's document, and a file asked for no request in particular, at their path's place.)
   const subresource = !!(context && context.resourceType && !['mainFrame', 'subFrame'].includes(context.resourceType));
-  return spool(answer.url || url, answer.bytes, { query: subresource, within: filesOf(page) });
+  return spool(answer.url || url, answer.bytes, { query: subresource, within: filesOf(page), nameless: page && staysOffDisk(answer, context) });
 }
 
 /**
@@ -1148,7 +1179,9 @@ async function loadPage(url, context = {}, options = {}) {
   const at = answer.url || url;
   if (answer.file) return { file: answer.file, url: at, status: 200, statusText: 'OK', headers: {} };
   const folder = options.folder || documentFolder();
-  const file = spool(at, answer.bytes, { within: folder });
+  const nameless = staysOffDisk(answer, context);
+  const file = spool(at, answer.bytes, { within: folder, nameless });
+  if (file && nameless && options.resourceType !== 'subFrame') unnamed.set(file, null);
   if (!file) return { failed: network.failure('FAILED') };
   return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {} };
 }
@@ -1186,6 +1219,9 @@ module.exports = {
   filesOf,
   dropDocument,
   dropLeftovers,
+  isNameless,
+  dropName,
+  nameAgain,
   spool,
   originOf(url) {
     return require('./network.cjs').originOf(url);

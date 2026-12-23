@@ -204,6 +204,10 @@ pub fn cache_name(woff: &[u8]) -> String {
 pub fn font_file(file: &str) -> Option<String> {
     type Seen = HashMap<String, (u64, Option<std::time::SystemTime>, Option<String>)>;
     static SEEN: OnceLock<Mutex<Seen>> = OnceLock::new();
+    // (One held: the engine opens a font by its path, which it no longer has.)
+    if let Some(held) = crate::held::held(file) {
+        return font_bytes(held.as_ref());
+    }
     let meta = std::fs::metadata(file).ok()?;
     let stamp = (meta.len(), meta.modified().ok());
     let seen = SEEN.get_or_init(Default::default);

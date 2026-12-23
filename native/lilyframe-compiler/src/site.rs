@@ -869,7 +869,7 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
 /// (its server sent the request on there). That page is the other site's, and its host loads it from its address as it does
 /// one written so (taken for a file of the page's, it was outside its site and the iframe stayed empty).
 pub fn frame_page(root: &str, directory: &str, href: &str) -> (Option<String>, Option<String>) {
-    let there = |path: &String| std::path::Path::new(&*os_path(path)).is_file();
+    let there = |path: &String| crate::held::is_file(path);
     let web = |a: &str| ["http:", "https:"].iter().any(|s| a.get(..s.len()).is_some_and(|start| start.eq_ignore_ascii_case(s)));
     let origin = |a: &str| a.split('/').take(3).collect::<Vec<_>>().join("/");
     match resolve_to(root, directory, href) {
@@ -964,7 +964,7 @@ pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String>
     // Opened in the platform's form: on macOS `\Users\…\codicon.ttf` names no file, `/Users/…/codicon.ttf` does (the
     // face's file is then that path, as the engine and the host open it).
     let file = os_path(&file);
-    if !std::path::Path::new(&*file).is_file() {
+    if !crate::held::is_file(&file) {
         return None;
     }
     crate::woff::font_file(&file)
@@ -1323,8 +1323,8 @@ pub fn read_image(address: &str) -> Option<Vec<u8>> {
     // 32 MB at most, and no more than that read (M3 of site-images' audit: the whole file was read before its length
     // was looked at; one larger than memory ended the process).
     use std::io::Read;
-    let file = std::fs::File::open(&*os_path(address)).ok()?;
-    if file.metadata().ok()?.len() > MAX_IMAGE_BYTES {
+    let file = crate::held::open(address).ok()?;
+    if file.length().ok()? > MAX_IMAGE_BYTES {
         return None;
     }
     let mut bytes = Vec::new();
@@ -1344,8 +1344,8 @@ pub fn read_image_head(address: &str, count: usize) -> Option<(Vec<u8>, u64)> {
         return Some((bytes, length));
     }
     use std::io::Read;
-    let file = std::fs::File::open(&*os_path(address)).ok()?;
-    let length = file.metadata().ok()?.len();
+    let file = crate::held::open(address).ok()?;
+    let length = file.length().ok()?;
     if length > MAX_IMAGE_BYTES {
         return None;
     }
@@ -1364,8 +1364,8 @@ pub fn read_image_part(address: &str, at: u64, count: usize) -> Option<Vec<u8>> 
         return Some(bytes[from..bytes.len().min(from.saturating_add(count))].to_vec());
     }
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(&*os_path(address)).ok()?;
-    if file.metadata().ok()?.len() > MAX_IMAGE_BYTES {
+    let mut file = crate::held::open(address).ok()?;
+    if file.length().ok()? > MAX_IMAGE_BYTES {
         return None;
     }
     file.seek(SeekFrom::Start(at)).ok()?;
@@ -1386,9 +1386,9 @@ pub fn image_size(address: &str) -> Option<(f64, f64)> {
     if is_data_url(address) {
         return image_size_read(address);
     }
-    let file = std::fs::metadata(&*os_path(address)).ok()?;
-    let Ok(modified) = file.modified() else { return image_size_read(address) };
-    let stamp = (file.len(), modified);
+    let (length, modified) = crate::held::stamp(address)?;
+    let Some(modified) = modified else { return image_size_read(address) };
+    let stamp = (length, modified);
     if let Some((_, size)) = SIZES.lock().unwrap_or_else(|e| e.into_inner()).get(address).filter(|(was, _)| *was == stamp) {
         return *size;
     }
@@ -2515,7 +2515,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
             crate::prepared::linked(d1.strip_prefix(&r1).unwrap_or(&d1), href, || Some(match resolve(&r1, &d1, href) {
-                Some(css) => match std::fs::read(&*os_path(&css)).map(|b| decode_text(&b)) {
+                Some(css) => match crate::held::read(&css).map(|b| decode_text(&b)) {
                     // (A sheet of another origin, named by its address and kept outside the site (a page from the web's
                     // CDN): its relative names are its own address's, made whole.)
                     Ok(text) if !lexically_within(&r1, &css) && sheet_address(&d1, href).is_some() => {

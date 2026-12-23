@@ -20,6 +20,23 @@ pub fn never_on_disk() {
     ON_DISK.store(false, Ordering::Relaxed);
 }
 
+/// Takes the page's file `path` in, for its name to be taken away: its bytes are read from there on (a mapping: `held`).
+/// Whether they are.
+pub fn hold(path: &str) -> bool {
+    let read = || {
+        let file = std::fs::File::open(&*lilyframe_compiler::site::os_path(path)).ok()?;
+        let is = file.metadata().ok().filter(|m| m.is_file())?;
+        #[cfg(unix)]
+        if let Some(map) = usize::try_from(is.len()).ok().filter(|&n| n > 0).and_then(|n| Map::over(&file, n)) {
+            lilyframe_compiler::held::hold(path, Arc::new(map), is.modified().ok()?);
+            return Some(());
+        }
+        lilyframe_compiler::held::hold(path, Arc::new(std::fs::read(&*lilyframe_compiler::site::os_path(path)).ok()?), is.modified().ok()?);
+        Some(())
+    };
+    read().is_some()
+}
+
 pub struct Cold {
     /// The same for the same bytes, on the heap and in the file.
     id: u64,
@@ -125,10 +142,16 @@ unsafe impl Send for Map {}
 unsafe impl Sync for Map {}
 
 #[cfg(unix)]
+impl AsRef<[u8]> for Map {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
+#[cfg(unix)]
 impl Map {
     fn of(parts: &[&[u8]], total: usize) -> Option<Map> {
         use std::io::Write;
-        use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -143,6 +166,12 @@ impl Map {
         if file.metadata().ok()?.len() != total as u64 {
             return None;
         }
+        Map::over(&file, total)
+    }
+
+    /// The `total` bytes of a file nothing writes any more.
+    fn over(file: &std::fs::File, total: usize) -> Option<Map> {
+        use std::os::fd::AsRawFd;
         // SAFETY: a new read-only mapping of the `total` bytes the file has.
         let address = unsafe { libc::mmap(std::ptr::null_mut(), total, libc::PROT_READ, libc::MAP_SHARED, file.as_raw_fd(), 0) };
         (address != libc::MAP_FAILED).then(|| Map { address: address.cast(), len: total })

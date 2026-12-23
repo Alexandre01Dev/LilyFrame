@@ -282,7 +282,11 @@ impl ComingFrame {
         }
         let mut state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
         let answer = match state.replies.remove(&self.id) {
-            Some(answer) => loaded_frame(&answer),
+            Some(answer) => {
+                drop(state);
+                file_of(&self.link, "file", &answer);
+                loaded_frame(&answer)
+            }
             None if state.closed => Err("the main process did not answer".into()),
             None => return None,
         };
@@ -543,6 +547,12 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                         }
                     }
                 }
+                // (Its document, of a private page or sent `no-store`: as `file_of`'s.)
+                if let Some(file) = json.get("hold").and_then(|h| h.str())
+                    && crate::cold::hold(file)
+                {
+                    write_frame(&mut *writer, EVENT, held_event(file).as_bytes()).map_err(|e| format!("electron: {e}"))?;
+                }
                 let schemes = |key: &str| -> Vec<String> {
                     json.get(key).map_or(&[][..], |a| a.array()).iter().filter_map(|s| s.str()).map(str::to_ascii_lowercase).collect()
                 };
@@ -769,7 +779,7 @@ pub fn scheme_file(url: &str) -> Option<String> {
         Some(id) => wait_reply(&link, id)?,
         None => wait_reply(&link, send_request(&link, &protocol_request(url), false)?)?,
     };
-    let file = file_of(&answer);
+    let file = file_of(&link, "path", &answer);
     remember_file(&link, url, file.clone());
     file
 }
@@ -821,9 +831,19 @@ fn protocol_request(url: &str) -> String {
     format!("{{\"t\":\"protocol\",\"url\":{}{}}}", crate::json::quote(url), frame_member())
 }
 
-/// The file the main process's answer to `protocol_request` names; None for none.
-fn file_of(answer: &str) -> Option<String> {
-    crate::json::parse(answer).and_then(|j| j.get("path").and_then(|p| p.str()).map(str::to_owned))
+/// The file the main process's answer names, by its member `key` (`path`: `protocol_request`'s); None for none. One it
+/// says to `hold` is held, and the main process told, which takes its name away.
+fn file_of(link: &Link, key: &str, answer: &str) -> Option<String> {
+    let answer = crate::json::parse(answer)?;
+    let file = answer.get(key)?.str()?;
+    if answer.get("hold").and_then(|h| h.boolean()) == Some(true) && crate::cold::hold(file) {
+        send_on(link, EVENT, held_event(file).as_bytes());
+    }
+    Some(file.to_owned())
+}
+
+fn held_event(file: &str) -> String {
+    format!("{{\"ev\":\"held\",\"file\":{}}}", crate::json::quote(file))
 }
 
 fn remember_file(link: &Link, url: &str, file: Option<String>) {
@@ -945,7 +965,7 @@ fn picture_of(link: &Link, url: &str) -> PictureAnswer {
     drop(state);
     ahead.remove(url);
     drop(ahead);
-    let file = file_of(&answer);
+    let file = file_of(link, "path", &answer);
     remember_file(link, url, file.clone());
     PictureAnswer::Known(file)
 }
@@ -974,14 +994,14 @@ fn settle_ahead(link: &Link, ahead: &mut HashMap<String, u64>) {
         let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
         ahead.retain(|url, id| match state.replies.remove(id) {
             Some(answer) => {
-                come.push((url.clone(), file_of(&answer)));
+                come.push((url.clone(), answer));
                 false
             }
             None => !state.closed,
         });
     }
-    for (url, file) in come {
-        remember_file(link, &url, file);
+    for (url, answer) in come {
+        remember_file(link, &url, file_of(link, "path", &answer));
     }
 }
 
@@ -2194,5 +2214,57 @@ mod tests {
             assert!(main.join().unwrap(), "asked once");
         });
         drop_page(9306);
+    }
+
+    /// A file the main process says to hold loses its name (the main process takes it away once told), and is read as
+    /// before at its path: a picture's size and bytes, a sheet; one that is not there is not
+    /// said to be held.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_held_is_read_without_its_name() {
+        use lilyframe_compiler::site;
+        use std::os::unix::net::UnixStream;
+        let folder = std::env::temp_dir().join(format!("lilyframe-host-held-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("p.gif"), b"GIF89a\x07\x00\x05\x00\x00\x00\x00").unwrap();
+        std::fs::write(folder.join("a.css"), b"p { color: red }").unwrap();
+        std::fs::write(folder.join("empty.css"), b"").unwrap();
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let of = folder.clone();
+        let main = std::thread::spawn(move || {
+            assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            main.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            let mut held = Vec::new();
+            while let Ok(Some((kind, body))) = read_frame(&mut main) {
+                if kind == EVENT {
+                    let event = crate::json::parse(std::str::from_utf8(&body).unwrap()).unwrap();
+                    assert_eq!(event.get("ev").and_then(|e| e.str()), Some("held"));
+                    let file = std::path::PathBuf::from(event.get("file").and_then(|f| f.str()).unwrap());
+                    std::fs::remove_file(&file).unwrap();
+                    held.push(file.file_name().unwrap().to_string_lossy().into_owned());
+                    continue;
+                }
+                let asked = crate::json::parse(std::str::from_utf8(&body[8..]).unwrap()).unwrap();
+                let name = asked.get("url").and_then(|u| u.str()).unwrap().rsplit('/').next().unwrap().to_owned();
+                let answer = format!("{{\"path\":{},\"hold\":true}}", crate::json::quote(&of.join(name).to_string_lossy()));
+                write_frame(&mut main, REPLY, &[&body[..8], answer.as_bytes()].concat()).unwrap();
+            }
+            held
+        });
+        connect_page_streams(9307, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let ask = |name: &str| with_page(9307, || scheme_file(&format!("https://page.test/{name}"))).unwrap();
+        let files = ["p.gif", "a.css", "empty.css", "none.gif"].map(ask);
+        let held = main.join().unwrap();
+        drop_page(9307);
+        assert_eq!(held, ["p.gif", "a.css", "empty.css"]);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "no name is left");
+        assert_eq!(site::image_size(&files[0]), Some((7.0, 5.0)));
+        assert_eq!(crate::images::file_image_size(std::path::Path::new(&files[0])).as_deref(), Some("[7,5]"));
+        assert_eq!(site::read_image(&files[0]).map(|b| b.len()), Some(13));
+        assert!(crate::files::fetch_path(&files[1]).contains("text/css"), "{}", crate::files::fetch_path(&files[1]));
+        assert_eq!(lilyframe_compiler::held::read(&files[2]).unwrap(), b"");
+        assert_eq!(site::image_size(&files[3]), None);
+        std::fs::remove_dir(&folder).unwrap();
     }
 }

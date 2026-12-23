@@ -30,6 +30,7 @@ pub mod filter;
 pub mod ffi;
 pub mod gradient;
 mod gradient_grammar;
+pub mod held;
 pub mod html;
 pub mod math_font;
 pub mod math_operators;

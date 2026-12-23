@@ -919,7 +919,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 if own.is_some() && !kept_at_its_origin(&address, &file) {
                     return None;
                 }
-                return std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(decode_script);
+                return lilyframe_compiler::held::read(&file).ok().map(decode_script);
             }
             let root = data.site_root.clone()?;
             let file = crate::files::within_site_granted(&root, src, &granted_fs)?;
@@ -1222,7 +1222,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
             if !address.starts_with("file:") && crate::electron::answers(&address) {
                 let file = lilyframe_compiler::site::scheme_file(&address);
-                let exists = file.is_some_and(|f| std::path::Path::new(&*lilyframe_compiler::site::os_path(&f)).is_file());
+                let exists = file.is_some_and(|f| lilyframe_compiler::held::is_file(&f));
                 return Some(if exists { "1".into() } else { "0".into() });
             }
             let root = data.site_root.as_deref()?;
@@ -1338,7 +1338,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                     && kept_at_its_origin(url, &file)
                 {
                     let path = lilyframe_compiler::site::os_path(&file);
-                    if std::path::Path::new(&*path).is_file() {
+                    if lilyframe_compiler::held::is_file(&path) {
                         return Some(crate::files::fetch_path(&path));
                     }
                 }

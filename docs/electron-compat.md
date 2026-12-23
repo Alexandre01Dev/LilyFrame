@@ -1119,8 +1119,14 @@ and is longer than one letter, since `C:` is a Windows drive.
 whole app that way: `fluxer-app://app/channels/@me` is an `index.html` written for each request (with a CSP nonce),
 its assets are streams, and an API proxy answers `POST`s. unbound-electron serves them as Electron does:
 - **The spool.** What a window loads as a file (its page, scripts, style sheets, fonts, images) is written to a
-  private folder that mirrors the scheme's addresses: `$TMPDIR/unbound-electron-schemes-XXXXXX/<scheme>/<host>/<path>`
-  (a page whose path ends in `/` is its `index.html`). The folder is removed when the main process exits. A page's
+  folder of its user's alone (0700, its files 0600) that mirrors the scheme's addresses:
+  `$TMPDIR/unbound-electron-schemes-<pid>-XXXXXX/<scheme>/<host>/<path>` (a page whose path ends in `/` is its
+  `index.html`). A page of the web has a mirror of its own, `.documents/<n>/…`, its other files in `.documents/<n>/.files/…`,
+  removed when the page is gone; the whole is removed when the main process exits, or by a later one when it crashed.
+  What a page of a session in memory loads, or an answer says `no-store`, loses its name as soon as the page's process
+  holds it (`lilyframe-compiler`'s `held.rs`: a mapping, read at the path the file had), but for a font and a film,
+  which are opened by their names again: those go with the page. A window's document so unnamed stays in the main
+  process's memory while its page is there, for another process that opens it (a view drawn by its window). A page's
   subresource (a script, style sheet, image, font… the host asks for) whose address has a query is written beside its
   path's file, `<name>~<16 hex of the query's hash><ext>` (`image~….`, `css/a~….css`): another resource, as a
   browser's cache keys it, so `/image?id=1` and `/image?id=2` are two pictures (before 0e442d26 they were one file, the

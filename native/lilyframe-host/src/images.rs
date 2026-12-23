@@ -311,8 +311,9 @@ fn svg_shown_size(text: &str) -> Option<(u32, u32)> {
 /// a canvas draws it by); "[w,h,1]" for an SVG, sized as `put_web_image` sizes one; None for no file, or no image.
 pub fn file_image_size(path: &std::path::Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let length = file.metadata().ok().filter(|m| m.is_file())?.len();
+    let path = path.to_str()?;
+    let (length, _) = lilyframe_compiler::held::stamp(path)?;
+    let mut file = lilyframe_compiler::held::open(path).ok()?;
     let mut head = Vec::new();
     (&mut file).take(crate::decode::HEAD_BYTES as u64).read_to_end(&mut head).ok()?;
     if crate::decode::format(&head).is_some() {
@@ -328,7 +329,7 @@ pub fn file_image_size(path: &std::path::Path) -> Option<String> {
     if length > lilyframe_compiler::site::MAX_IMAGE_BYTES {
         return None;
     }
-    let (w, h) = svg_shown_size(&lilyframe_compiler::site::decode_text(&std::fs::read(path).ok()?))?;
+    let (w, h) = svg_shown_size(&lilyframe_compiler::site::decode_text(&lilyframe_compiler::held::read(path).ok()?))?;
     Some(format!("[{w},{h},1]"))
 }
 
@@ -414,7 +415,7 @@ pub fn shape_rows(address: &str, threshold: f64, root: &str, frame: bool) -> Opt
     if !data && (frame || !lilyframe_compiler::site::within_root(root, address)) {
         return None;
     }
-    let stamp = if data { None } else { std::fs::metadata(&*lilyframe_compiler::site::os_path(address)).ok().and_then(|file| Some((file.len(), file.modified().ok()?))) };
+    let stamp = if data { None } else { lilyframe_compiler::held::stamp(address).and_then(|(length, modified)| Some((length, modified?))) };
     // (By its length and two hashes: a data: URL may be long, and is asked again at each style of its float.)
     let key = HASHES.with(|h| ([address.len() as u64, h[0].hash_one(address), h[1].hash_one(address)], threshold.to_bits()));
     if let Some((_, rows)) = SEEN.with(|seen| seen.borrow().get(&key).filter(|(was, _)| *was == stamp).cloned()) {
@@ -923,7 +924,7 @@ impl ImageStore {
             let full = lilyframe_compiler::site::full_path(address);
             (within_granted_image_roots(&full) || lilyframe_compiler::site::scheme_answer(&full)).then_some(full)
         })?;
-        let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok()?;
+        let bytes = lilyframe_compiler::held::read(&file).ok()?;
         (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
     }
 
@@ -971,7 +972,7 @@ impl ImageStore {
         let web = web_image_bytes(&found);
         // (A web image's bytes, a data: URL's text or a file's length and time say whether it is the same picture.)
         let data = found.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"));
-        let file = if web.is_some() || data { None } else { std::fs::metadata(&*lilyframe_compiler::site::os_path(&found)).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) };
+        let file = if web.is_some() || data { None } else { lilyframe_compiler::held::stamp(&found).and_then(|(length, modified)| Some((length, modified?))) };
         let kept = web.is_some() || data || file.is_some();
         let same = |d: &InnerPicture| {
             d.address == found
@@ -2218,6 +2219,16 @@ mod tests {
         assert_eq!(ask(&site, true), None);
         // Another picture in its place.
         std::fs::write(site.join("a.png"), b"no picture").unwrap();
+        assert_eq!(ask(&site, false), None);
+        // One held without its name, then another in its place.
+        std::fs::remove_file(site.join("a.png")).unwrap();
+        let hold = |bytes: &[u8], at: u64| {
+            let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
+            lilyframe_compiler::held::hold(&full(&site.join("a.png")), std::sync::Arc::new(bytes.to_vec()), modified);
+        };
+        hold(&bytes, 1);
+        assert!(ask(&site, false).is_some());
+        hold(b"no picture", 2);
         assert_eq!(ask(&site, false), None);
         let _ = std::fs::remove_dir_all(&folder);
     }

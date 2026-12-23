@@ -101,6 +101,8 @@ pub use lilyframe_compiler::fallback as font_fallback;
 pub use lilyframe_compiler::html::top_of;
 pub use lilyframe_compiler::site::late_fonts;
 pub use lilyframe_compiler::prepared;
+/// A page's files whose names are gone, read as the others are.
+pub use lilyframe_compiler::held as held_files;
 pub use lilyframe_compiler::cascade::kept;
 /// prefers-color-scheme for every page the process compiles or restyles (FrogLight's --color-scheme).
 pub use lilyframe_compiler::site::set_color_scheme;

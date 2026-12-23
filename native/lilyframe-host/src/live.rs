@@ -1639,7 +1639,7 @@ pub fn read_site_file(root: &str, file: &str) -> std::io::Result<Vec<u8>> {
     if !lilyframe_compiler::site::within_root(&root, file) {
         return Err(missing());
     }
-    std::fs::read(&*lilyframe_compiler::site::os_path(file)).map_err(|_| missing())
+    lilyframe_compiler::held::read(file).map_err(|_| missing())
 }
 
 /// Only accept the four sections emitted by Bundle::write_page. A page
