@@ -542,7 +542,13 @@
     else wrappers.set(id, object);
     return object;
   }
-  if (!shared.realms) shared.realms = new Map(); // document id -> that realm's wrapper maker
+  if (!shared.realms) {
+    const realms = shared.realms = new Map(); // document id -> that realm's wrapper maker
+    // The same asked with functions no page may have replaced, for a realm that starts (04-document.js). They are those of
+    // the realm that made the Map: with another realm's, QuickJS finds nothing (each of its contexts hashes its own way).
+    const get = Map.prototype.get, apply = Reflect.apply;
+    shared.makerOf = (doc) => apply(get, realms, [doc]);
+  }
   // (`inert`: the document of a template's contents that `id` is or is in, of one of this realm's.)
   const makeWrapper = (id, inert = 0) => {
     if (inert && !documents.has(inert)) inertDocumentMet(inert);
@@ -1175,7 +1181,7 @@
     if (old === doc) return;
     const brings = N.adopt(id, doc);
     rangesAdopted(old);
-    if (brings & (BRINGS_IMG | BRINGS_PICTURE)) picturesBrought(id, brings);
+    if (brings & (BRINGS_IMG | BRINGS_PICTURE)) picturesBrought(id, brings, old);
     if (brings & BRINGS_MEDIA) mediaBrought(id);
     // (Rows cloned from a template come here by the thousand: their nodes are gone through only when one may have
     // something of its own to see to.)
@@ -1186,7 +1192,7 @@
       const sr = shadowOf.get(d);
       if (sr) {
         const inside = N.adopt(sr, doc);
-        picturesBrought(sr, inside);
+        picturesBrought(sr, inside, old);
         if (inside & BRINGS_MEDIA) mediaBrought(sr);
       }
       adoptedSteps(d, old, doc);
@@ -1197,7 +1203,7 @@
     const copy = N.clone(id, deep ? 1 : 0, owner);
     if (k === 9) {
       const d = documents.get(id) || { kind: 'html', type: 'text/html', url: 'about:blank' };
-      documents.set(copy, { ...d, base: documentBaseURL(id) });
+      documents.set(copy, { ...d, base: undefined });
       N.setHtmlDocument(copy, d.kind !== 'xml');
       N.setQuirks(copy, N.quirks(id));
     }

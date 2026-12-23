@@ -257,6 +257,71 @@ lay out the ones they hold in rows (`MAX_BAND_LEVELS`): 40 levels cut at each on
 with a float first, 89 for 83. What stays 2^k is a box that holds columns and is asked for two sizes: with
 `min-height: min-content`, 4, 8, 16 and 32 layouts for one to four levels, then 16 a level (608 for 40 levels, 42
 without columns).
+## What an image a script adds costs
+
+**Method.** One test, `cost_of_rows_cloned_from_a_template` (`native/lilyframe-jsbridge/src/tests.rs`, ignored by the
+suites): 1,000 rows of 10 elements put in a page by a script, 20 rounds, the bridge alone, V8, release build. The figure is
+the instructions of one round (`/usr/bin/time -l`, the program's start taken off), the median of 3 to 5 runs. Apple M1 Pro,
+16 GB, macOS 27.0, rustc 1.98.1, 22 and 23 December 2026. Instructions are given rather than times because other programs
+were running (load average 17 to 102).
+
+**A correction that made rows dearer.** An image cloned out of a `<template>` was never asked for: Chromium asks for it and
+fires its `load` event. Since `702597b7` we do too.
+
+| 1,000 rows | before `702597b7` | after |
+|---|---|---|
+| cloned, no image | 391.1 M | 402.9 M (+3 %) |
+| cloned, an image each | 383.7 M | 663.8 M (**+73 %**) |
+| `innerHTML`, no image | 534.3 M | 538.7 M |
+| `innerHTML`, an image each | 762.3 M | 767.9 M |
+| `new Image()` | 350.5 M | 351.0 M |
+
+An earlier run of this measure gave 349.6 to 613.5 M for the cloned image (+75 %). In both the picture was missing.
+In a real window (FrogLight 0.3.10), 1,000 rows without an image take 14 ms before and after (best of the runs); with one
+each, 14 to 16 ms before and 22 to 25 ms after.
+
+**Where the instructions go**, for one image that is found, about 200,000 in all: the path its event follows 75,500; the
+`img` object made for the event 33,500; its address 31,200; its attributes and the choice of a source 13,900; the task
+12,600; the record and the end 9,000; the listeners 7,500; its state and number 7,100; the event object 5,600; finding and
+forgetting it 4,400.
+
+**Three cuts**, for every page: no `load` or `error` event is made when nobody can hear it; the document's `<base>` is looked
+for only when one came or went; an address is read without making a `URL` object. Four commits built the same way, medians of
+5 runs taken in turn; the runs of one figure are within 8 M of each other, 14 M for the link's `href`. The last column has
+the commits that followed too (a moved image asked for again, an iframe's origin).
+
+| 1,000 rows | `55eb1441` | two cuts, `1d201b12` | three, `fcee06cb` | all, `52683057` |
+|---|---|---|---|---|
+| cloned, an image each | 593.2 M | 474.2 M | 458.4 M | 461.8 M (-22 %) |
+| `innerHTML`, an image each | 697.9 M | 614.8 M | 599.3 M | 599.6 M (-14 %) |
+| `new Image()` | 343.2 M | 306.6 M | 297.6 M | 283.4 M (-17 %) |
+| a `<base href>`, an image each | 621.9 M | 478.4 M | 464.6 M | 468.2 M (-25 %) |
+| a `<base href>`, a link's `href` read after each | 467.7 M | 445.7 M | 449.1 M | 448.5 M (-4 %) |
+| an `onload` on each image | 666.6 M | 666.6 M | 656.2 M | 658.5 M (-1 %) |
+| a listener capturing `load` | 594.9 M | 596.2 M | 587.0 M | 587.7 M (-1 %) |
+| cloned, no image | 400.7 M | 402.1 M | 403.4 M | 403.4 M |
+
+The third cut takes 15,800 instructions off an image. It does nothing for the link's `href`: what it shows there is less than
+the runs differ by.
+
+The search for `<base>` grew with the page, which its cut ends. A `<base>` without `href`, an earlier run, the first two cuts
+only: 250 rows 220.5 to 142.1 M (-36 %), 1,000 rows 952.5 to 477.9 M (-50 %), 2,000 rows 2,579.3 to 905.8 M (-65 %).
+
+**What stays.** A row with an image costs 14 % more than one without; it cost 48 % more before the cuts. An `onload` on each
+image, or a listener that captures `load`, still pays for its events. These figures are the bridge's alone: no layout, no
+drawing.
+
+**What is checked.** Which events are heard, by whom and in which order (19 cases, `tests/load_listeners.js`), which `<base>`
+counts (12, `tests/base_element.js`), and what an image moved from a document to another asks for (13,
+`tests/moved_images.js`) are Chromium 152's own answers, kept beside the cases.
+
+**Where an image still differs from Chromium.** These moments are left out of the cases:
+
+- Read at once after its move to another document, an image that had loaded says 0 x 0 until it has loaded again.
+  Chromium keeps the old one until the next microtask.
+- `currentSrc` already names an image still on its way. Chromium's is empty until its size is known.
+- An image given its address inside a removed iframe, then put back in the page, fires `load`. Chromium loads it and
+  fires nothing.
 
 ## Safety
 
@@ -264,6 +329,9 @@ These have tests that must fail if the protection goes:
 
 - A value read from an attribute by CSS (`attr()`) never becomes part of an address.
 - A page of the web cannot make the browser ask an address of the local network, even through a redirect.
+- A page's origin is never read from what its markup says: an `about:srcdoc` or `about:blank` iframe has that of the page
+  that made it, a sandboxed one has none. A `<base>` naming another site does not make that site's pictures readable
+  through a canvas (`tests/frame_origin.js`, `tests/sandbox_origin.js`: 17 pages, Chromium 152's answers).
 - A page process has only the network rights of the page it is given, and leaves when its browser does.
 - `flet://` pages never run native code, never reach files, the environment or other programs.
 - A script cannot read the clipboard without the user's own paste.

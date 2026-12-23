@@ -342,7 +342,7 @@
     }
     const module = scriptKind(id) === 'module';
     if (N.getAttr(id, 'src') !== null) {
-      if (runScriptElement(id, module, true)) fireEvent(wrap(id), new Event('load'));
+      if (runScriptElement(id, module, true)) fireLoadOrError(id, 'load');
     } else runScriptElement(id, module);
   }
   function streamInto(context, parent, reference, options, safe) {
@@ -551,7 +551,7 @@
   // Document.parseHTML(html, options) and parseHTMLUnsafe: a new HTML document.
   for (const safe of [true, false]) {
     Document['parseHTML' + (safe ? '' : 'Unsafe')] = function (html, options) {
-      const doc = newDocument('html', 'text/html', documentURL(currentDocumentId()));
+      const doc = newDocument('html', 'text/html', documentURL(currentDocumentId()), true);
       N.parseDocument(doc, String(html), 1);
       for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
       if (safe || (options && options.sanitizer !== undefined)) {

@@ -45,8 +45,9 @@
       }
     }
   }
-  const pageOrigin = () => { try { return new URL(currentURL()).origin; } catch { return 'null'; } };
-  const pageSecure = () => { try { return new URL(currentURL()).protocol === 'https:'; } catch { return false; } };
+  // Whether what the page asks for in the clear is mixed content: its address is https:, or that of the page that made an
+  // about:blank or about:srcdoc one.
+  const pageSecure = () => /^https:/i.test(isAbout(currentURL()) ? addressOrigin() : currentURL());
   // Whether a request goes over the network (another origin, http or https, 'net' granted) rather than to the host.
   // `request`: its mode and credentials. A page from the web's goes there as CORS has it (src/net/cors.rs: checked
   // natively, on the answer) and without credentials only: the bridge's network carries none. One with its cookies, an
@@ -57,14 +58,14 @@
     if (!/^https?:/i.test(url)) return false;
     let origin;
     try { origin = new URL(url).origin; } catch { return false; }
-    return origin !== pageOrigin() && hasCapability('net');
+    return origin !== ownOrigin() && hasCapability('net');
   }
   // A cross-origin http(s) address the host did not serve, 'net' not granted: the error says why.
   function netRefusal(url) {
     if (!/^https?:/i.test(url) || hasCapability('net')) return null;
     let origin;
     try { origin = new URL(url).origin; } catch { return null; }
-    return origin === pageOrigin() ? null : capabilityError('net', `Failed to fetch ${origin}`).message;
+    return origin === ownOrigin() ? null : capabilityError('net', `Failed to fetch ${origin}`).message;
   }
   // The bridge's refusal ("NotAllowedError: …") as its name and message.
   function netErrorParts(e) {
@@ -273,7 +274,7 @@
       requireCapability('net', `new WebSocket('${where}')`);
       let id;
       try {
-        id = +hostCall('net.ws.open', JSON.stringify({ realm: netRealm(), url: u.href, protocols: list, secure: pageSecure(), origin: pageOrigin() }));
+        id = +hostCall('net.ws.open', JSON.stringify({ realm: netRealm(), url: u.href, protocols: list, secure: pageSecure(), origin: ownOrigin() }));
       } catch (e) {
         const [name, message] = netErrorParts(e);
         throw fail(name === 'NetworkError' ? 'SecurityError' : name, `Failed to construct 'WebSocket': ${message}`);
