@@ -166,6 +166,23 @@
     return refused;
   }
 
+  // A value whose end leaves a bracket or a string open has it closed, as the end of a text closes it: written in the style
+  // attribute as it is, it would take the declarations after it.
+  function endedValue(value) {
+    let open = '', quote = 0;
+    for (let i = 0; i < value.length; i++) {
+      const c = value.charCodeAt(i);
+      if (c === 92) i++;
+      else if (quote) { if (c === quote) quote = 0; }
+      else if (c === 34 || c === 39) quote = c;
+      else if (c === 40) open = ')' + open;
+      else if (c === 91) open = ']' + open;
+      else if (c === 123) open = '}' + open;
+      else if (open && (c === 41 || c === 93 || c === 125)) open = open.slice(1);
+    }
+    return quote || open ? value + (quote ? String.fromCharCode(quote) : '') + open : value;
+  }
+
   // Declarations of a style attribute: [[name, value, important]], tolerant to errors like CSS's parser.
   function parseDeclarations(text) {
     const out = [];
@@ -200,6 +217,7 @@
       }
       if (value === '' && !name.startsWith('--')) continue;
       if (!name.startsWith('--') && !CSS_KNOWN.has(name) && !/^-(webkit|moz|ms|o)-/.test(name)) continue;
+      value = endedValue(value);
       if (refusedValue(name, value)) continue;
       const k = out.findIndex((d) => d[0] === name);
       if (k >= 0) out.splice(k, 1);
@@ -247,8 +265,10 @@
       if (value === '') return void this.removeProperty(property);
       priority = String(priority);
       if (priority !== '' && priority.toLowerCase() !== 'important') return;
-      const norm = normalizeValue(name, value);
-      if (norm === null || refusedValue(name, norm)) return;
+      let norm = normalizeValue(name, value);
+      if (norm === null) return;
+      norm = endedValue(norm);
+      if (refusedValue(name, norm)) return;
       const imp = priority !== '';
       const decls = declarations(this);
       let k = -1;

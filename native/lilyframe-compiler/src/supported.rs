@@ -122,9 +122,9 @@ impl Row {
                 b'(' => {
                     let name = &part[..part.find('(').unwrap_or(0)];
                     if COLOUR_FUNCTIONS.contains(&name) {
-                        of_kind(b"k") && colour(part)
+                        of_kind(b"k") && colour(part) && crate::accepted::arguments(part, name)
                     } else {
-                        self.functions.contains(&name)
+                        self.functions.contains(&name) && crate::accepted::arguments(part, name)
                             || MATH_FUNCTIONS.contains(&name) && of_kind(b"pPciuhtdf") && crate::accepted::sums(part, name)
                     }
                 }
