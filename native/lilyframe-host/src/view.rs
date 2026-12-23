@@ -115,6 +115,10 @@ pub trait Host: Textures {
     fn snap(&self, v: f32) -> f32 {
         round(v)
     }
+    /// What is asked from now on is for a page drawn `zoom` times larger than the host's scale says (a view's page zoomed
+    /// apart from its window's, `view_pages`): its glyphs rasterized, and its places snapped, for the pixels it covers. 1
+    /// puts the scale back. Nothing by default: a host without a scale.
+    fn page_zoom(&mut self, _zoom: f32) {}
     /// Whether the engine draws this font's text corrected (FROG_TEXT_RENDERING=edge: one setting for every font of the
     /// process), at a size it is drawn at: turned text is then rasterized at twice its size, as Edge's weight.
     fn text_corrected(&mut self, _font_file: &str, _size: f32) -> bool {
@@ -4149,13 +4153,21 @@ impl View {
         }
     }
 
+    /// The device pixels a CSS pixel covers as the page's styles are to know them: the screen's, its zoom (an iframe's its
+    /// page's) times them, as its scripts have it (`device_pixel_ratio`).
+    fn styled_ratio(&self) -> f64 {
+        let ratio = lilyframe_compiler::device::get().pixel_ratio;
+        let zoom = self.doc.zoom();
+        if zoom == 1.0 { ratio } else { (ratio * zoom * 10_000.0).round() / 10_000.0 }
+    }
+
     /// A page compiled in the process follows the window's size (its media queries and viewport units restyled before
     /// it is laid out, as LilyFrameView does); a bundle's, the width ranges it was compiled for.
     fn fit_states(&mut self, width: f32, height: f32) {
         if self.options.states && self.page.is_live() {
-            // The window went to a screen of another density: as a browser's page then (its `resolution` queries, its
-            // srcsets).
-            let ratio = lilyframe_compiler::device::get().pixel_ratio;
+            // The window went to a screen of another density, or the page was zoomed: as a browser's page then (its
+            // `resolution` queries, as its scripts' own answer already; its srcsets).
+            let ratio = self.styled_ratio();
             if self.states_ratio != ratio {
                 self.states_ratio = ratio;
                 self.wake_all_asleep();
@@ -4205,7 +4217,7 @@ impl View {
     /// Apply media changes now and let those writes share the next layout.
     pub(crate) fn prepare_viewport(&mut self, width: f64, height: f64) {
         let (w, h) = (width as f32, height as f32);
-        let same_screen = self.states_ratio == lilyframe_compiler::device::get().pixel_ratio;
+        let same_screen = self.states_ratio == self.styled_ratio();
         if !(w > 0.0 && h > 0.0) || (self.bounds.w, self.bounds.h) == (w, h) && same_screen {
             return;
         }
@@ -8918,8 +8930,43 @@ mod anchor_tests {
             assert!(!other.doc.for_another_screen());
             assert_eq!(heights(&mut other), still);
         }
+        // Two pages of the thread, each of its own zoom, laid out one after the other.
+        view.set_zoom(1.5);
+        other.set_zoom(1.1);
+        let (at_150, at_110) = (heights(&mut view), heights(&mut other));
+        assert_ne!((&at_150, &at_110), (&still, &still));
+        for _ in 0..2 {
+            view.doc_afresh();
+            other.doc_afresh();
+            assert_eq!((heights(&mut other), heights(&mut view)), (at_110.clone(), at_150.clone()));
+        }
         view.set_zoom(1.0);
         assert_eq!(heights(&mut view), still);
+        assert_eq!(heights(&mut other), at_110);
+        assert_eq!(lilyframe_truetype::screen_scale(), 1.0, "the thread's as it was");
+    }
+
+    /// The zoom a call measures for is put back however it ends: an error returned, a panic, one in another.
+    #[test]
+    fn a_zoom_is_put_back_after_an_error_or_a_panic() {
+        let measure = || (lilyframe_truetype::screen_scale(), lilyframe_truetype::set_zoom(1.0), lilyframe_ui::text::set_zoom(1.0));
+        let outer = crate::Zoomed::new(1.25);
+        let failed = |zoom: f64| -> Result<(), ()> {
+            let _zoomed = crate::Zoomed::new(zoom);
+            assert_eq!(lilyframe_truetype::screen_scale(), zoom);
+            Err(())
+        };
+        assert_eq!(failed(1.5), Err(()));
+        assert_eq!(lilyframe_truetype::screen_scale(), 1.25);
+        let broken = std::panic::catch_unwind(|| {
+            let _zoomed = crate::Zoomed::new(2.0);
+            let _within = crate::Zoomed::new(0.5);
+            std::panic::resume_unwind(Box::new(lilyframe_truetype::screen_scale()));
+        });
+        assert_eq!(broken.unwrap_err().downcast_ref(), Some(&0.5f64));
+        assert_eq!(lilyframe_truetype::screen_scale(), 1.25);
+        drop(outer);
+        assert_eq!(measure(), (1.0, 1.0, 1.0));
     }
 
     /// The pointer finds what is painted under it in boxes on whole device pixels (`Style::settles`), one in another, scrolled

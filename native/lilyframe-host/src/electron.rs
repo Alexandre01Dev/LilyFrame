@@ -79,6 +79,8 @@ pub struct Init {
     pub standard_schemes: Vec<String>,
     /// The schemes registered as privileged and `secure`, lower-case: a page of one is a secure context.
     pub secure_schemes: Vec<String>,
+    /// The page's zoom (`webContents.getZoomFactor()`), when it is one.
+    pub zoom: Option<f32>,
     /// The page is from the web (`loadURL('https://…')`): the main process is its network, as Chromium's network service
     /// is a renderer's. Its other files, its fetches and its cookies are asked of it (`answers`, `cookie`), so that they go
     /// through the window's session: its webRequest listeners, its interception, its cookies.
@@ -434,6 +436,11 @@ pub fn preload() -> Option<String> {
     link().and_then(|l| l.init.preload.clone())
 }
 
+/// The zoom the main process gave this window's page (or the page `with_page` names) as it connected.
+pub fn zoom_factor() -> Option<f32> {
+    link().and_then(|l| l.init.zoom)
+}
+
 /// Whether the connection to the main process ended (the window's own, or the page's in `with_page`: true for a page
 /// whose link was dropped).
 pub fn closed() -> bool {
@@ -617,6 +624,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                     json.get(key).map_or(&[][..], |a| a.array()).iter().filter_map(|s| s.str()).map(str::to_ascii_lowercase).collect()
                 };
                 let (standard_schemes, secure_schemes) = (schemes("standardSchemes"), schemes("secureSchemes"));
+                let zoom = json.get("zoomFactor").and_then(|z| z.num()).map(|z| z as f32).filter(|z| z.is_finite() && *z > 0.0);
                 let network = json.get("network").and_then(|n| n.boolean()).unwrap_or(false);
                 if network {
                     // (A page from the web, its folder whatever the main process could keep it in: no native logic.)
@@ -632,7 +640,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 if let Some(dark) = json.get("colorScheme").and_then(|s| s.str()).and_then(color_scheme) {
                     crate::set_color_scheme(dark);
                 }
-                break Init { text, preload, url, standard_schemes, secure_schemes, network, no_web_security, user_agent, referrer, locale, root };
+                break Init { text, preload, url, standard_schemes, secure_schemes, zoom, network, no_web_security, user_agent, referrer, locale, root };
             }
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
             None => return Err("electron: the main process closed the connection before INIT".into()),

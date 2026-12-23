@@ -182,6 +182,12 @@ impl NodeFilter {
         NodeFilter { ops: merged }
     }
 
+    /// The same filter of a picture `s` times larger: its blurs, and how far its shadows fall.
+    pub fn scaled(&self, s: f32) -> NodeFilter {
+        let op = |op: &FilterOp| FilterOp { sigma: op.sigma * s, dx: op.dx * s, dy: op.dy * s, ..*op };
+        NodeFilter { ops: self.ops.iter().map(op).collect() }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
     }

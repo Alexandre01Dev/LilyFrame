@@ -6290,6 +6290,11 @@ fn device_pixel_ratio_and_resolution_media_queries_follow_the_host() {
     // A zoomed page: its ratio is the screen's times the zoom, not a whole number.
     w.call("__lily_viewport", "[400,300,2.2]");
     assert_eq!(w.eval("[devicePixelRatio, matchMedia('(resolution: 2.2dppx)').matches, matchMedia('(min-resolution: 2dppx)').matches].join()"), "2.2,true,true");
+    // Its inner size is whole: Edge 159's of a window 1276 by 808 pixels, zoomed.
+    for (ratio, width, height) in [(1.0, 1276, 808), (0.9, 1417, 897), (1.1, 1160, 735), (1.25, 1021, 646), (1.5, 851, 539), (2.0, 638, 404)] {
+        w.call("__lily_viewport", &format!("[{},{},{ratio}]", 1276.0 / ratio, 808.0 / ratio));
+        assert_eq!(w.eval("[innerWidth, innerHeight].join()"), format!("{width},{height}"), "at {ratio}");
+    }
 }
 
 /// An app's page gets the desktop around its window as Electron's `dialog`, `shell` and `Menu` give it (lilyframe-host's
