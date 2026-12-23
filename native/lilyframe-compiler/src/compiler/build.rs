@@ -3263,7 +3263,8 @@ impl Compilation {
                 let last = frame(self, 1.0, &[], &mut fields, &mut lengths);
                 frames.push(last);
             }
-            if fields == field::NONE {
+            let discrete = self.custom_keys(element, &rules, &timing.easing);
+            if fields == field::NONE && discrete.is_empty() {
                 continue;
             }
             finish_frames(&mut frames, fields);
@@ -3281,9 +3282,58 @@ impl Compilation {
                 iteration_start: 0.0,
                 end_delay: 0.0,
                 easing: Easing::linear(),
+                discrete,
             });
         }
         result
+    }
+
+    /// The unregistered custom properties a @keyframes rule gives, with their keys, those that nothing under the element
+    /// reads left out: such an animation would have its page drawn for nothing.
+    fn custom_keys(
+        &mut self,
+        element: ElementId,
+        rules: &[(String, Vec<crate::css_parser::Declaration>)],
+        easing: &crate::motion::Easing,
+    ) -> Vec<crate::motion::Discrete> {
+        let mut names: Vec<&str> = Vec::new();
+        for d in rules.iter().flat_map(|(_, declarations)| declarations) {
+            let name = d.property.as_str();
+            if name.starts_with("--") && !names.contains(&name) && !self.cascade.registered.contains_key(name) {
+                names.push(name);
+            }
+        }
+        names.retain(|name| self.reads_custom(element, name));
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let keyframes: Vec<crate::motion::ScriptKeyframe> = keyframes_by_offset(rules)
+            .into_iter()
+            .map(|(offset, declarations)| crate::motion::ScriptKeyframe {
+                offset,
+                easing: keyframe_easing(&declarations, easing.clone(), &mut HashSet::new()),
+                declarations: declarations.into_iter().map(|d| (d.property, d.value)).collect(),
+            })
+            .collect();
+        names
+            .into_iter()
+            .map(|name| {
+                let mut keys = discrete_keys(&keyframes, name);
+                // (The implicit first keyframe is eased as the animation is.)
+                if let Some(first) = keys.first_mut().filter(|k| k.2.is_none()) {
+                    first.1 = easing.clone();
+                }
+                crate::motion::Discrete { property: name.to_string(), keys }
+            })
+            .collect()
+    }
+
+    /// Whether a rule reads a custom property, or an attribute of the element or of one under it.
+    fn reads_custom(&mut self, element: ElementId, name: &str) -> bool {
+        self.cascade.reads_custom(name)
+            || self.dom.descendants_and_self(element).into_iter().any(|e| {
+                self.dom[e].attributes.iter().any(|(_, value)| value.contains(name) && super::apply::has_substitution(value))
+            })
     }
 
     /// What an element's first style transitions from (CSS Transitions 2 §3.2): for each of its transitions, the
@@ -3346,6 +3396,7 @@ impl Compilation {
                 iteration_start: 0.0,
                 end_delay: 0.0,
                 easing: Easing::linear(),
+                discrete: Vec::new(),
             });
         }
         (!out.is_empty()).then_some(out)
@@ -3661,6 +3712,7 @@ impl Compilation {
                 iteration_start: timing.iteration_start,
                 end_delay: timing.end_delay,
                 easing: timing.easing.clone(),
+                discrete: Vec::new(),
             });
         }
         Ok(effect)

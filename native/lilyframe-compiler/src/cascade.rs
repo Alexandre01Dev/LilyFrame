@@ -207,6 +207,17 @@ impl Trees {
     }
 }
 
+/// The custom properties a value reads with `var()`, added to `names`.
+fn names_read(value: &str, names: &mut HashSet<String>) {
+    let lower = value.to_ascii_lowercase();
+    for (at, open) in lower.match_indices("var(") {
+        let name = value[at + open.len()..].split([',', ')']).next().unwrap_or("").trim();
+        if name.starts_with("--") {
+            names.insert(name.to_string());
+        }
+    }
+}
+
 /// One selector of a rule. What it shares is reached through it as its own members: the rule's (`RuleShared`), and through
 /// that its block's (`BlockShared`).
 struct Entry {
@@ -709,6 +720,8 @@ pub struct Cascade {
     has_names: Option<(usize, usize, HashSet<(u8, selector::Name)>)>,
     /// Whether a rule styles a part of a scroll container (`has_scroll_parts`), for as many rules.
     scroll_parts: Option<(usize, bool)>,
+    /// The custom properties its rules and keyframes read (`reads_custom`), for as many of both.
+    custom_read: Option<((usize, usize), HashSet<String>)>,
     /// What a change of each reaches, found once asked.
     invalidation_cache: [HashMap<selector::Name, Rc<Invalidation>>; 4],
     /// The subjects' compounds of the rules naming each in their subject (`changes_own_rules`): by their types, and by
@@ -1678,6 +1691,7 @@ impl Cascade {
             invalidation_index: None,
             has_names: None,
             scroll_parts: None,
+            custom_read: None,
             invalidation_cache: Default::default(),
             subject_cache: Default::default(),
             positional: None,
@@ -2273,6 +2287,7 @@ impl Cascade {
         self.invalidation_index = None;
         self.has_names = None;
         self.scroll_parts = None;
+        self.custom_read = None;
         self.invalidation_cache = Default::default();
         self.subject_cache = Default::default();
         self.positional = None;
@@ -3077,6 +3092,21 @@ impl Cascade {
             }
         }
         false
+    }
+
+    /// Whether a rule or a keyframe reads a custom property with `var()`.
+    pub fn reads_custom(&mut self, name: &str) -> bool {
+        let of = (self.entries.len(), self.keyframes_journal.len());
+        if self.custom_read.as_ref().is_none_or(|(at, _)| *at != of) {
+            let mut names = HashSet::default();
+            let rules = self.entries.iter().flat_map(|e| e.declarations.iter().map(|d| d.value.as_str()));
+            let keyframes = self.keyframes.values().flatten().flat_map(|(_, ds)| ds.iter().map(|d| d.value.as_str()));
+            for value in rules.chain(keyframes) {
+                names_read(value, &mut names);
+            }
+            self.custom_read = Some((of, names));
+        }
+        self.custom_read.as_ref().is_some_and(|(_, names)| names.contains(name))
     }
 
     /// Whether a rule is for the parts of a scroll container (`::scroll-button()`, `::scroll-marker-group`,

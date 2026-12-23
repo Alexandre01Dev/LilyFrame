@@ -815,6 +815,9 @@ pub struct Animation {
     pub iteration_start: f64,
     pub end_delay: f64,
     pub easing: Easing,
+    /// The unregistered custom properties its keyframes give that something reads: their values do not interpolate (CSS
+    /// Properties and Values API 1 §2.3), they switch halfway through each interval (record ANIMATION_CUSTOM).
+    pub discrete: Vec<Discrete>,
 }
 
 /// Where an animation effect is in its time (Web Animations 1 §4.6.2).
@@ -848,6 +851,7 @@ pub fn same_animations(a: Option<&[Animation]>, b: Option<&[Animation]>) -> bool
                 && x.fill == y.fill
                 && x.paused == y.paused
                 && x.fields == y.fields
+                && x.discrete == y.discrete
         })
 }
 
@@ -1116,6 +1120,7 @@ impl ScriptTiming {
             iteration_start: self.iteration_start,
             end_delay: self.end_delay,
             easing: self.easing.clone(),
+            discrete: Vec::new(),
         }
     }
 }

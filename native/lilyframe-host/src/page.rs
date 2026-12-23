@@ -633,6 +633,27 @@ fn shadow(r: &mut Reader) -> Option<lilyframe_compiler::node::Shadow> {
     Some(lilyframe_compiler::node::Shadow { x, y, blur, spread, rgba: Some(rgba), inset })
 }
 
+/// ANIMATION_CUSTOM's body: each animation's custom properties and their keys (None: a record that does not read whole).
+fn animation_custom(r: &mut Reader) -> Option<Vec<Vec<lilyframe_compiler::motion::Discrete>>> {
+    let count = |r: &mut Reader, most: i32| r.i32().filter(|n| (0..=most).contains(n));
+    let mut all = Vec::new();
+    for _ in 0..count(r, 64)? {
+        let mut discrete = Vec::new();
+        for _ in 0..count(r, 1024)? {
+            let property = r.str()?;
+            let mut keys = Vec::new();
+            for _ in 0..count(r, 1024)? {
+                let (offset, easing) = (r.f64()?, easing(r)?);
+                let value = if r.u8()? != 0 { Some(r.str()?) } else { None };
+                keys.push((offset, easing, value));
+            }
+            discrete.push(lilyframe_compiler::motion::Discrete { property, keys });
+        }
+        all.push(discrete);
+    }
+    Some(all)
+}
+
 fn easing(r: &mut Reader) -> Option<lilyframe_compiler::motion::Easing> {
     use lilyframe_compiler::motion::{Easing, StepPosition};
     Some(match r.u8()? {
@@ -1162,6 +1183,16 @@ impl Node {
                     }
                 }
             }
+            prop::ANIMATION_CUSTOM => {
+                let all = animation_custom(&mut r)?;
+                if let Some(animations) = self.motion.as_mut().and_then(|m| m.animations.as_mut())
+                    && animations.len() == all.len()
+                {
+                    for (a, discrete) in animations.iter_mut().zip(all) {
+                        a.discrete = discrete;
+                    }
+                }
+            }
             prop::GROUP_OPACITY => self.group_opacity = Some(r.f64()?),
             prop::FILTER => {
                 // Its colour matrix, unless its steps were read (FILTER_STEPS comes after it and wins).
@@ -1425,6 +1456,7 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
             iteration_start: 0.0,
             end_delay: 0.0,
             easing: lilyframe_compiler::motion::Easing::linear(),
+            discrete: Vec::new(),
         });
     }
     r.at_end().then_some((animations, animated_opacity))
@@ -1497,7 +1529,7 @@ impl Node {
             }
             prop::IFRAME => self.iframe = from.iframe.clone(),
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
-            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS => {
+            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS | prop::ANIMATION_CUSTOM => {
                 self.motion = from.motion.clone()
             }
             prop::TRANSFORM_SOURCE => (self.transform_source, self.factors) = (from.transform_source.clone(), from.factors.clone()),
@@ -2693,6 +2725,7 @@ mod animation_record_tests {
             iteration_start: 0.0,
             end_delay: 0.0,
             easing: lilyframe_compiler::motion::Easing::linear(),
+            discrete: Vec::new(),
         }
     }
 

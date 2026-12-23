@@ -1587,13 +1587,15 @@ impl View {
         }
         // An element drawn with another visibility is compiled again: the animations' values of this moment written
         // over what that restyled (its own values, under them), not drawn for a frame without them.
-        if self.draw_visibility_wanted() {
+        let shown = self.draw_visibility_wanted();
+        if shown {
             self.animations.rewrite();
             moved.extend(self.animations.advance(now, &mut self.page));
         }
-        // An element given other declarations by a script animation (its discrete properties) is compiled again: the
-        // same, the animations' values written over what that restyled.
-        if self.draw_declarations_wanted() {
+        // An element given other declarations by an animation (its discrete properties) is compiled again: the same, the
+        // animations' values written over what that restyled.
+        let declared = self.draw_declarations_wanted();
+        if declared {
             self.animations.rewrite();
             moved.extend(self.animations.advance(now, &mut self.page));
         }
@@ -1601,7 +1603,7 @@ impl View {
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
             self.layers_changed();
         }
-        let any = !moved.is_empty();
+        let any = shown || declared || !moved.is_empty();
         for (n, fields, toggled) in moved {
             *self.motion_stale.entry(n).or_default() |= fields;
             // Becoming transformed or no longer: until it is sent, the core still has it as it was (what the paint order
@@ -1655,7 +1657,7 @@ impl View {
         restyled
     }
 
-    /// The elements a script animation gives other declarations (`Animations::declarations_wanted`, its discrete
+    /// The elements an animation gives other declarations (`Animations::declarations_wanted`, its discrete
     /// properties): restyled by their page's compilation (`Page::animate_declarations`), what that restyled told the
     /// document; whether one was. A change that gives the page another tree places its nodes again: the rest wait for
     /// the next frame, which asks for them again.
@@ -8599,6 +8601,41 @@ mod anchor_tests {
             (b.drawn_x, b.drawn_width)
         });
         assert_eq!(drawn, [(40.0, 50.0), (0.0, 150.0), (0.0, 100.0), (0.0, 50.0)]);
+    }
+
+    /// An unregistered custom property in keyframes switches halfway through each interval (Chromium 152, probed): for
+    /// what reads it on the element or only under it, the last of two animations of it winning. The page is restyled at
+    /// a switch, not in between; keyframes of one that nothing reads are no animation.
+    #[test]
+    fn an_animated_custom_property_switches_halfway_for_what_reads_it() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } div, p { margin: 0; height: 20px }\
+            @keyframes x { from { --x: 50px } to { --x: 150px } } @keyframes y { from { --x: 60px } to { --x: 160px } }\
+            @keyframes unread { from { --u: 1px } to { --u: 2px } }\
+            .r { width: var(--x, 33px) } #a, #b { animation: x 100s linear -20s paused } #c { animation: x 100s linear -60s paused }\
+            #d { animation: x 100s linear -20s paused, y 100s linear -60s paused } #e { animation: x 100s linear }\
+            #f { animation: unread 100s }</style></head><body><div id=a class=r></div><div id=b><p id=in class=r></p></div>\
+            <div id=c class=r></div><div id=d class=r></div><div id=e class=r></div><div id=f></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-animated-custom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.motion_virtual_clock = true;
+        view.lay_out_in_motion(400.0, 300.0).unwrap();
+        let node = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let widths = ["a", "in", "c", "d", "e"].map(|id| view.doc.read_box(node(view, id)).unwrap().0.width);
+        assert_eq!(widths, [50.0, 50.0, 150.0, 160.0, 50.0]);
+        assert!(view.page.nodes[node(view, "f")].motion.as_ref().is_none_or(|m| m.animations.is_none()));
+        // The running one: told to the page once in a hundred frames, at its half.
+        let e = node(view, "e");
+        let now = view.motion_now();
+        let mut told = Vec::new();
+        for second in 1..100 {
+            view.animations.advance(now + 1000.0 * second as f64, &mut view.page);
+            told.extend(view.animations.declarations_wanted.drain(..).map(|(n, list)| (second, n, list)));
+        }
+        assert_eq!(told, [(50, e, vec![("--x".to_string(), "150px".to_string())])]);
     }
 
     /// A line break in a line height of 0 adds none of its font's height to its line, as a text there: two lines of
