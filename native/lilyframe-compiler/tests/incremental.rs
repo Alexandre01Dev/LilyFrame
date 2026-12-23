@@ -129,6 +129,15 @@ fn an_editing_host_keeps_a_line_only_while_it_is_empty() {
     same("<div id=e contenteditable></div>", |dom| attributes(&[set(dom, "e", "class", Some("wide"))]));
 }
 
+#[test]
+fn a_line_break_takes_its_parents_line() {
+    let sheet = "<style>br { line-height: 3 } .tall { line-height: 40px } .gone br { display: none }</style>";
+    for class in ["tall", "gone"] {
+        same(&format!("{sheet}<div id=e>a<br>b</div>"), |dom| attributes(&[set(dom, "e", "class", Some(class))]));
+        same(&format!("{sheet}<div id=e class={class}>a<br>b</div>"), |dom| attributes(&[set(dom, "e", "class", None)]));
+    }
+}
+
 fn parents(list: &[ElementId]) -> DomChanges {
     DomChanges { parents: list.iter().copied().collect(), ..Default::default() }
 }

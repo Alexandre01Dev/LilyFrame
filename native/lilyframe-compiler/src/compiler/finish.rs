@@ -14,6 +14,23 @@ pub(super) fn unboxed_contents(tag: &str) -> bool {
     )
 }
 
+/// What is left of a line break's style: Blink makes a `<br>` a text (`HTMLBRElement::CreateLayoutObject`), which has no
+/// position, no float, no edges and no alignment of its own.
+pub(super) fn break_style(s: &mut UiStyle) {
+    let display = if matches!(s.display, UiDisplay::None | UiDisplay::Contents) { s.display } else { UiDisplay::Inline };
+    *s = UiStyle {
+        display,
+        position: UiPosition::Static,
+        clear: s.clear,
+        writing_mode: s.writing_mode,
+        text_direction: s.text_direction,
+        text_align: s.text_align,
+        white_space: s.white_space,
+        text_flags: s.text_flags,
+        ..UiStyle::initial()
+    };
+}
+
 impl Compilation {
     pub(crate) fn finish(&mut self, c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
         let mut style = finish(c, parent, is_root, tag, sink, best_effort);

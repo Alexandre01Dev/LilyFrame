@@ -419,6 +419,11 @@ impl Compilation {
         {
             *inline_size(&mut style) = UiLength::FitContent;
         }
+        // A `<br>` is a line break, no box, whatever the page gives it (a `content` too: Chromium 152).
+        let breaks = !hidden && !none && tag == "br";
+        if breaks {
+            super::finish::break_style(&mut style);
+        }
         self.quirky_margins(element, parent, &mut style);
         if self.fills_viewport(element, is_root, &c, &style) {
             style.margin_trim |= UiMarginTrim::Fills;
@@ -576,7 +581,7 @@ impl Compilation {
         node.top_layer = top_layer;
         {
             let e = &self.dom[element];
-            node.line_break = !inside && tag == "br" && !parent.ruby_inside;
+            node.line_break = breaks && !parent.ruby_inside;
             node.strut = if inside || shown || fallback.is_none() && is_replaced(&self.dom, element) {
                 None
             } else if matches!(style.display, UiDisplay::Block | UiDisplay::Flex | UiDisplay::Grid)
@@ -592,7 +597,9 @@ impl Compilation {
                 });
                 Some(TextStyle { emphasis: self.emphasis_of(&c), ..Self::strut_with_face(&c, face) }.into())
             } else {
-                Some(self.strut_of(&c).into())
+                // (A line break takes the line of the box it is in; in quirks mode its own, where the line holds no text.)
+                let own = !breaks || !self.options.standards_mode.unwrap_or(self.options.xhtml || !crate::html::is_quirks_mode(&self.dom));
+                Some(self.strut_of(if own { &c } else { parent }).into())
             };
             node.name = Some(shared_name(e.id().unwrap_or(&tag)));
             node.tag = Some(shared_name(&tag));
@@ -834,7 +841,7 @@ impl Compilation {
             children.push(self.text_leaf("\u{200B}", &opportunity));
         }
         // No line ends in a ruby's lines: a break there is a space that stays (Chromium 152).
-        if !inside && tag == "br" && parent.ruby_inside {
+        if breaks && parent.ruby_inside {
             children.push(self.text_leaf("\u{A0}", &c));
         }
         if let Some(Some(alt)) = &fallback {
