@@ -2390,7 +2390,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if !self.inline_level(child) {
                 if self.floating(child) {
                     let (at, cleared) = match broken {
-                        Some((line, clear)) => (self.under_break(line, clear), clear),
+                        Some((line, clear)) => (self.under_break(line, clear, trimmed), clear),
                         // The content before it on that line, however the line is aligned.
                         None => (
                             anchor.and_then(|(line, reach)| {
@@ -2419,6 +2419,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let next_start = |at: u32| line(at + 1).map_or(0.0, |[_, _, start]| start);
                     let high = |at: u32| line(at).map_or(0.0, |[_, height, _]| height);
                     let (y, x) = match (broken, anchor) {
+                        // (Under the last line less what is `trimmed` of it, as a float.)
+                        (Some((at, _)), _) if line(at + 1).is_none() => (bottom(at).map(|y| y - trimmed), 0.0),
                         (Some((at, _)), _) => (bottom(at), if block_level { 0.0 } else { next_start(at) }),
                         (None, Some((at, _))) if block_level => (bottom(at), 0.0),
                         (None, Some((at, reach))) => (line(at).map(|[top, ..]| top), reach),
@@ -2475,7 +2477,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     && let Some((line, clear)) = broken_in
                     && self.floating(inner.node)
                 {
-                    let under = self.under_break(line, clear);
+                    let under = self.under_break(line, clear, trimmed);
                     push(&mut self.ws.float_anchors, (super::float::NESTED_FLOAT | inner.node, under, clear))?;
                     broken_in = Some((line, crate::flex::Clear::None));
                     continue;
@@ -2572,8 +2574,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(lines)
     }
 
-    /// Where a float after the forced break that ends line `line` goes: the next line's top, bottom and start.
-    fn under_break(&self, line: u32, clear: crate::flex::Clear) -> Option<[f64; 3]> {
+    /// Where a float after the forced break that ends line `line` goes: the next line's top, bottom and start, or under the
+    /// last line less what is `trimmed` of it (WPT css-inline `text-box-trim/out-of-flow-002`).
+    fn under_break(&self, line: u32, clear: crate::flex::Clear, trimmed: f64) -> Option<[f64; 3]> {
         let ended = self.ws.run_lines.get(line as usize).map(|&[top, height, _]| top + height);
         match self.ws.run_lines.get(line as usize + 1) {
             // Where the next line would start, not where a float too wide for it (this one, laid out before) has sent it:
@@ -2581,7 +2584,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // the start of an empty line (Edge 158, WPT css-overflow `line-clamp/line-clamp-auto-015`, `-016`: a 300 wide
             // float after "Line 4\n" in 200 is at the fifth line's place, the line below it).
             Some(&[top, height, _]) if clear != crate::flex::Clear::None => Some([top, top + height, 0.0]),
-            _ => ended.map(|bottom| [bottom, bottom, 0.0]),
+            Some(_) => ended.map(|bottom| [bottom, bottom, 0.0]),
+            None => ended.map(|bottom| [bottom - trimmed, bottom - trimmed, 0.0]),
         }
     }
 

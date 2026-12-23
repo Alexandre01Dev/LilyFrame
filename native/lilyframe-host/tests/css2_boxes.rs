@@ -717,3 +717,27 @@ fn edges_before_a_break_stay_with_the_word_before_them() {
         ],
     );
 }
+
+/// A float after the last break of a block is under its last line as that one is trimmed.
+#[test]
+fn a_float_after_the_last_break_is_under_the_trimmed_line() {
+    check(
+        "under-trimmed",
+        "body{margin:0}section{display:flow-root;width:100px;font:20px/40px Arial;margin-bottom:9px}.t{text-box:trim-both cap alphabetic}f{float:left;width:20px;height:10px}u{position:absolute;width:5px;height:5px}k{display:block;height:3px}",
+        &[
+        ("<section><div id=a class=t>abc<br><f id=b></f></div><k id=c></k></section>", &[[0.0, 0.0, 100.0, 14.328], [0.0, 14.328, 20.0, 10.0], [0.0, 14.328, 100.0, 3.0]]),
+        ("<section><div id=a class=t>abc<br><f id=b></f><f id=c></f></div><k id=d></k></section>", &[[0.0, 0.0, 100.0, 14.328], [0.0, 14.328, 20.0, 10.0], [20.0, 14.328, 20.0, 10.0], [0.0, 14.328, 100.0, 3.0]]),
+        ("<section><div id=a class=t>abc<br>de<br><f id=b></f></div><k id=c></k></section>", &[[0.0, 0.0, 100.0, 54.328], [0.0, 54.328, 20.0, 10.0], [0.0, 54.328, 100.0, 3.0]]),
+        ("<section><div id=a class=t>abc<br><u id=b></u></div><k id=c></k></section>", &[[0.0, 0.0, 100.0, 14.328], [0.0, 14.329, 5.0, 5.0], [0.0, 14.329, 100.0, 3.0]]),
+        ("<section><div id=a class=t>abc<br><u id=b style='display:inline'></u></div><k id=c></k></section>", &[[0.0, 0.0, 100.0, 14.328], [0.0, 14.328, 5.0, 5.0], [0.0, 14.328, 100.0, 3.0]]),
+        ("<section><div id=a style='text-box:trim-end cap alphabetic'>abc<br><f id=b></f></div><k id=c></k></section>", &[[0.0, 0.0, 100.0, 27.0], [0.0, 27.0, 20.0, 10.0], [0.0, 27.0, 100.0, 3.0]]),
+        ("<section><div id=a style='text-box:trim-start cap alphabetic'>abc<br><f id=b></f></div><k id=c></k></section>", &[[0.0, 0.0, 100.0, 27.328], [0.0, 27.328, 20.0, 10.0], [0.0, 27.328, 100.0, 3.0]]),
+        ("<section><div id=a>abc<br><f id=b></f></div><k id=c></k></section>", &[[0.0, 0.0, 100.0, 40.0], [0.0, 40.0, 20.0, 10.0], [0.0, 40.0, 100.0, 3.0]]),
+        ("<section><div id=a class=t><f id=b></f>abc<br><f id=c></f></div><k id=d></k></section>", &[[0.0, 0.0, 100.0, 14.328], [0.0, -12.672, 20.0, 10.0], [0.0, 14.328, 20.0, 10.0], [0.0, 14.328, 100.0, 3.0]]),
+        ("<section><div id=a class=t>abc<br><s id=b><f id=c></f></s></div><k id=d></k></section>", &[[0.0, 0.0, 100.0, 14.328], [20.0, 14.328, 0.0, 0.0], [0.0, 14.328, 20.0, 10.0], [0.0, 14.328, 100.0, 3.0]]),
+        ("<section><div id=a class=t>abc<f id=b></f><br><f id=c></f></div><k id=d></k></section>", &[[0.0, 0.0, 100.0, 14.328], [0.0, -12.672, 20.0, 10.0], [0.0, 14.328, 20.0, 10.0], [0.0, 14.328, 100.0, 3.0]]),
+        ("<section><div id=a class=t>abc<br><f id=b></f>x</div><k id=c></k></section>", &[[0.0, 0.0, 100.0, 54.328], [0.0, 27.328, 20.0, 10.0], [0.0, 54.328, 100.0, 3.0]]),
+        ("<section><div id=a class=t style='line-height:10px'>abc<br><f id=b></f></div><k id=c></k></section>", &[[0.0, 0.0, 100.0, 14.328], [0.0, 14.328, 20.0, 10.0], [0.0, 14.328, 100.0, 3.0]]),
+        ],
+    );
+}
