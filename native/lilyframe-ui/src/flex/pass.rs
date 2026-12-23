@@ -899,6 +899,11 @@ pub(crate) struct Workspace {
     /// The containing blocks known in the run whose records are made, by entry: of its inline boxes a block splits, around
     /// the entry it is at (`known_box_bounds`).
     split_bounds: Vec<(usize, Option<((f64, f64), (f64, f64))>)>,
+    /// The blocks in a run's inline boxes its container has laid out among its floats: each one's node and the record of
+    /// the anonymous block it is in, in document order, for the run's next layout (`float::RunFlow`).
+    line_blocks: Vec<(u32, u32)>,
+    /// Those anonymous blocks, by how many are laid out one in another: variants, each used again.
+    line_wrappers: Vec<u32>,
     run_lines: Vec<[f64; 3]>,
     /// Each of those lines' baseline, from the run's top.
     run_baselines: Vec<f64>,
@@ -1026,6 +1031,7 @@ impl Workspace {
         self.records.clear();
         self.record_children.clear();
         self.variants.clear();
+        self.line_wrappers.clear();
         self.layout_entries.clear();
         self.intrinsic_entries.clear();
         self.collapses.clear();
@@ -1535,6 +1541,9 @@ impl Workspace {
             fallbacks: 0,
             annotated_run: false,
             cloned_run: false,
+            split_run: false,
+            run_flow: float::RunFlow::default(),
+            wrapping: (0, false),
             rooms_above: 0,
             basis: None,
             clamp: None,
@@ -1589,6 +1598,7 @@ impl Workspace {
         self.anchor_trying = 0;
         self.nested_floats.clear();
         self.split_bounds.clear();
+        self.line_blocks.clear();
         self.run_lines.clear();
         self.run_baselines.clear();
         self.run_places.clear();
@@ -1955,6 +1965,12 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     annotated_run: bool,
     /// Whether an inline box of the run last prepared has its edges on each of its lines.
     cloned_run: bool,
+    /// Whether an inline box of the run last prepared holds a block.
+    split_run: bool,
+    /// How the blocks in the inline boxes of the run being laid out are laid out.
+    run_flow: float::RunFlow,
+    /// How many of their anonymous blocks this layout is in, and whether one is being laid out again.
+    wrapping: (usize, bool),
     /// How many blocks found room for their first line's annotations in the margins above them, which a layout's key
     /// does not hold: neither they nor the blocks around them are kept, up to their formatting context.
     rooms_above: u32,
@@ -2990,9 +3006,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             present |= ROOT;
         }
         // A block laid out among floats of its parent's context, or one that places floats there, is laid out each
-        // time (`float.rs`).
-        let around = matches!(self.shared, Some((shared, space, _))
-            if shared == node && self.ws.exclusions.len() > space.base);
+        // time (`float.rs`). (One of a run's lines was measured before in a context of its own, as high as its floats.)
+        let around = match self.shared {
+            Some((shared, space, _)) if shared == node => {
+                self.ws.exclusions.len() > space.base || self.wrapping.0 > 0 && self.holds_floats(node, 0)
+            }
+            _ => false,
+        };
         // A box in a line clamp's formatting context ends where its lines run out, and is one line a run high after; any
         // other is laid out without the clamp.
         let clamp = self.clamp;
@@ -8238,6 +8258,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let outer_ends = std::mem::replace(&mut self.ends_trimmed, ends_run);
                 let outer_end = self.clamp_end;
                 self.clamp_end.followed |= followed(end);
+                let line_blocks = self.ws.line_blocks.len();
+                let outer_flow = std::mem::replace(&mut self.run_flow, float::RunFlow { base: line_blocks, around: None });
                 let mut lines = self.lay_out_run(
                     node,
                     depth,
@@ -8379,13 +8401,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     // `floats-137`: a word a first float pushes two lines down takes the floats after it there);
                     // a bounded number of times in one run, then by the last lines broken.
                     let mut refreshes = 0u32;
+                    // The blocks in its inline boxes are laid out among the floats before them, and what follows one goes
+                    // down or up with its end; lines of text are broken again after what changes them.
+                    let blocks = self.ws.float_anchors[anchors..].iter().filter(|anchor| float::line_block(anchor.0).is_some()).count();
+                    let texts = lines.count > blocks;
+                    let (mut moved, mut changed) = (0.0, false);
                     for at in anchors..anchors + count {
+                        let block = float::line_block(self.ws.float_anchors[at].0);
                         if at > anchors
                             && refreshes < float::ANCHOR_REFRESHES
                             && self.ws.float_anchors[at].1.is_some()
-                            && self.ws.float_anchors[at].1 != self.ws.float_anchors[at - 1].1
+                            && if block.is_some() { changed && texts } else { self.ws.float_anchors[at].1 != self.ws.float_anchors[at - 1].1 }
                         {
                             refreshes += 1;
+                            (moved, changed) = (0.0, false);
                             self.ws.float_anchors.truncate(anchors);
                             self.ws.run_statics.truncate(statics_mark);
                             self.lay_out_run(
@@ -8403,6 +8432,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             }
                         }
                         let (member, anchor, cleared) = self.ws.float_anchors[at];
+                        if let Some(block) = block {
+                            let Some([line, height, margin]) = anchor else { continue };
+                            let floats = self.ws.exclusions.len();
+                            let (record, taller) = self.lay_out_line_block(
+                                (node, block),
+                                depth,
+                                (inner_width, inner_height),
+                                content_left,
+                                (run_top + line + moved, height, margin),
+                            )?;
+                            push(&mut self.ws.line_blocks, (block, record))?;
+                            moved += taller;
+                            changed |= taller != 0.0 || self.ws.exclusions.len() > floats;
+                            continue;
+                        }
+                        changed = true;
+                        let anchor = anchor.map(|[top, bottom, used]| [top + moved, bottom + moved, used]);
                         // A float inside an inline box: placed the same way, its record kept for the run's boxes.
                         if member & float::NESTED_FLOAT != 0 {
                             let node = member & !float::NESTED_FLOAT;
@@ -8441,9 +8487,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     )?;
                     self.ws.float_anchors.truncate(anchors);
                     // With floats, a block at the run's end keeps its bottom margin in the run.
-                    self.ws.run_block_margins[1] = None;
+                    if count > blocks {
+                        self.ws.run_block_margins[1] = None;
+                    }
                 }
                 self.ws.nested_floats.truncate(nested);
+                self.ws.line_blocks.truncate(line_blocks);
+                self.run_flow = outer_flow;
                 for entry in &mut self.ws.run_statics[statics_mark..] {
                     entry.1 += run_top;
                 }

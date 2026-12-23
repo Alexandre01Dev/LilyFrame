@@ -53,6 +53,23 @@ pub(super) struct Exclusion {
     pub shape: u32,
 }
 
+/// Among them, a block in an inline box that is laid out among the container's floats: this bit or-ed with its node.
+pub(super) const LINE_BLOCK: u32 = 1 << 30;
+
+/// The node of the block a run's float anchor is, if it is one.
+pub(super) fn line_block(member: u32) -> Option<u32> {
+    (member & (NESTED_FLOAT | LINE_BLOCK) == LINE_BLOCK).then_some(member & !LINE_BLOCK)
+}
+
+/// How the blocks in the inline boxes of a run are laid out: on their own, their heights known before the lines are, or, where
+/// floats are beside or in them (`around`, `None` until the run's first layout says), in the flow of the run's container, each
+/// at its line's place. Where the run's start in `Workspace::line_blocks`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RunFlow {
+    pub base: usize,
+    pub around: Option<bool>,
+}
+
 /// [`Exclusion::shape`] of a float without one.
 pub(super) const NO_SHAPE: u32 = u32::MAX;
 
@@ -578,6 +595,93 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         // (No longer than Blink's lengths, which saturate: a page with a vast letter is laid out all the same.)
         Ok((placed, [below, (raised.max(0.0) * line).min(crate::flex::style::LAYOUT_UNIT_MAX)]))
+    }
+
+    /// Whether the blocks in the inline boxes of a run (its entries from `start`) are laid out among floats: some of the
+    /// context's reach below `top` (in the container), or the run or one of those blocks holds some.
+    #[inline(never)]
+    pub(super) fn flows_around(&mut self, start: usize, (base, first, end): (usize, usize, usize), top: f64) -> bool {
+        // (A clamp counts the lines of these blocks before they are where they go.)
+        if self.clamp.is_some() || self.source.capacity() >= LINE_BLOCK as usize {
+            return false;
+        }
+        let from = self.floats.y + top;
+        self.exclusions().iter().any(|exclusion| exclusion.bottom > from + EPSILON)
+            || (first..end).any(|index| self.floating(self.ws.children[base + index]))
+            || (start..self.ws.inline_entries.len()).any(|at| self.flows_floats(at))
+    }
+
+    /// The block `node` in an inline box of `container`, its line at `line` (in the container) and its top margin `margin`: laid
+    /// out in the context of the container's floats, in an anonymous block as wide as the line (Chromium's block-in-inline). The
+    /// record of that block, and how much taller than `height` its line is.
+    pub(super) fn lay_out_line_block(
+        &mut self,
+        (container, node): (u32, u32),
+        depth: usize,
+        (inner_width, inner_height): (f64, Option<f64>),
+        content_left: f64,
+        (line, height, mut margin): (f64, f64, f64),
+    ) -> Result<(u32, f64), PassError> {
+        let (space, floats, outer) = (self.floats, self.ws.exclusions.len(), self.wrapping);
+        let wrapper = self.line_wrapper(container, node, outer.0)?;
+        self.wrapping.0 += 1;
+        let trims = self.line_trims.map(|trimmed| trimmed == node);
+        // What is on a line spans no columns (as `prepare_run`).
+        let span = self.span_width.take();
+        let record = loop {
+            let y = space.y + line + margin;
+            self.shared = Some((wrapper, FloatSpace { base: space.base, x: space.x + content_left, y }, None));
+            if trims != [false; 2] {
+                let bit = |on: bool, bit: u8| if on { bit } else { 0 };
+                self.trims = (wrapper, bit(trims[0], crate::flex::text_box::START) | bit(trims[1], crate::flex::text_box::END));
+            }
+            let width = Some(inner_width);
+            let record = self.compute(wrapper, depth + 1, width, inner_height, width, None, width, None, true, false);
+            self.shared = None;
+            self.trims = (super::NONE, 0);
+            let record = record?;
+            let laid = self.ws.records[record as usize];
+            let top = self.collapsed_margins(&laid, Edges::default()).top;
+            // Clearance keeps its margin from the container's: once more from where it is then, but not at each level of blocks
+            // laid out again.
+            if (top - margin).abs() <= EPSILON || self.wrapping.1 {
+                break record;
+            }
+            self.drop_floats(floats);
+            self.wrapping.1 = true;
+            margin = top;
+        };
+        self.span_width = span;
+        self.wrapping = outer;
+        let laid = self.ws.records[record as usize];
+        let taller = laid.height + self.collapsed_margins(&laid, Edges::default()).vertical() - height;
+        Ok((record, if taller.abs() <= EPSILON { 0.0 } else { taller }))
+    }
+
+    /// The anonymous block that holds the block `node` on its line, `level` others around it: a variant of its inline box, which
+    /// the next such block uses again (its layout holds for one place among one set of floats).
+    fn line_wrapper(&mut self, container: u32, node: u32, level: usize) -> Result<u32, PassError> {
+        let around = self.style(container);
+        let style = Style {
+            display: Display::Block,
+            anonymous: true,
+            writing_mode: around.writing_mode,
+            text_direction: around.text_direction,
+            ..Style::DEFAULT
+        };
+        let source = self.source.parent(node).unwrap_or(node);
+        let wrapper = VariantRecord { source, heads: Heads::EMPTY, style, frame: self.frame, run: (node, 1) };
+        if let Some(&at) = self.ws.line_wrappers.get(level) {
+            self.ws.variants[at as usize] = wrapper;
+            return Ok(VARIANT | at);
+        }
+        let index = self.ws.variants.len();
+        if index >= (VARIANT - 2) as usize {
+            return Err(allocation_failed());
+        }
+        push(&mut self.ws.variants, wrapper)?;
+        push(&mut self.ws.line_wrappers, index as u32)?;
+        Ok(VARIANT | index as u32)
     }
 
     /// A float of a run at `run_top` (in the container), after content that ends at `anchor` (its line's top and
