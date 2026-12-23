@@ -620,6 +620,10 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
         fitted_strut(&self.styles[node.0 as usize], self.fonts, fit)
     }
 
+    fn unwrapped(&self, node: flex::NodeId) -> bool {
+        unwrapped(&self.styles[node.0 as usize])
+    }
+
     fn ellipsis(&self, node: flex::NodeId) -> f64 {
         ellipsis(&self.styles[node.0 as usize], self.fonts)
     }
@@ -657,6 +661,11 @@ fn ellipsis(style: &Style, fonts: &[Option<Arc<Font>>]) -> f64 {
     };
     let plain = text::TextStyle { letter_spacing: 0.0, word_spacing: 0.0, ..strut.style };
     crate::inline::ellipsis_of(font, &plain).1
+}
+
+/// Whether the lines of a box of this style do not wrap.
+fn unwrapped(style: &Style) -> bool {
+    style.strut.is_some_and(|strut| !strut.style.white_space.wraps())
 }
 
 /// A container's strut and line alignment.
@@ -4481,6 +4490,10 @@ impl UiDocument {
             fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {
                 let slot = *self.slots.get(node.0 as usize)? as usize;
                 fitted_strut(&self.document.styles[slot], &self.document.fonts, fit)
+            }
+
+            fn unwrapped(&self, node: flex::NodeId) -> bool {
+                self.slots.get(node.0 as usize).is_some_and(|&slot| unwrapped(&self.document.styles[slot as usize]))
             }
 
             fn ellipsis(&self, node: flex::NodeId) -> f64 {

@@ -1646,6 +1646,9 @@ fn may_break_after(character: char, next: char) -> bool {
 /// The soft hyphen: a line may break after it, a hyphen then drawn there.
 pub(crate) const SOFT_HYPHEN: char = '\u{AD}';
 
+/// What an atomic inline is to the text around it.
+pub(crate) const OBJECT: &str = "\u{FFFC}";
+
 /// Whether a line may break between two texts that touch, `before` then `after`: for what they are (`line_break`), as the
 /// style has it (`word-break: break-all`, `line-break: anywhere`), after a hyphen, and around the white space the first
 /// one's `break-spaces` keeps (`letters`).

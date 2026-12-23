@@ -293,6 +293,12 @@ pub(crate) trait Source {
     fn clones(&self) -> bool {
         false
     }
+
+    /// Whether the lines of `node`, an inline box or the run's container, do not wrap by its own style (`white-space:
+    /// nowrap`): what it holds may be boxes alone.
+    fn unwrapped(&self, _node: u32) -> bool {
+        false
+    }
     fn cloned(&self, _node: u32) -> bool {
         false
     }
@@ -2450,7 +2456,15 @@ impl<'s, S: Source> Cursor<'s, S> {
 
     /// Whether the inline box `parent` wraps its lines (`None`: the run's container).
     fn wraps_in(&self, parent: Option<u32>) -> bool {
+        self.wrap_in(parent).is_some()
+    }
+
+    /// How the inline box `parent` wraps its lines, when it does.
+    fn wrap_in(&self, parent: Option<u32>) -> Option<(text::TextWrap, bool)> {
         const LOOK: usize = 16;
+        if self.source.unwrapped(parent.unwrap_or(self.run.container)) {
+            return None;
+        }
         let mut sibling = match parent {
             Some(parent) => self.source.first_child(parent),
             None => Some(self.run.first),
@@ -2460,11 +2474,21 @@ impl<'s, S: Source> Cursor<'s, S> {
                 break;
             };
             if let Item::Text { style, .. } = self.source.item(at) {
-                return style.white_space.wraps();
+                return style.white_space.wraps().then(|| wrapping(style));
             }
             sibling = self.source.next_sibling(at);
         }
-        true
+        Some((text::TextWrap::default(), false))
+    }
+
+    /// After the end edge of `node`: what does not wrap in it may be broken after when what is around it wraps (Blink's
+    /// `LineBreaker::HandleCloseTag`; Chromium 152: `<nobr>a-</nobr><nobr>b</nobr>`).
+    #[inline(never)]
+    fn closed(&mut self, node: u32) {
+        let around = self.wrap_in(self.source.parent(node).filter(|&parent| parent != self.run.container));
+        if let Some((_, wrap)) = &mut self.last {
+            *wrap = around;
+        }
     }
 
     fn finish(&mut self, node: u32) {
@@ -2643,6 +2667,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                 let wrap = own.filter(|reading| reading.breaks).map(|reading| wrapping(reading.style));
                 self.last = (!text.is_empty()).then_some((text, wrap));
             }
+            Piece::Close { node, .. } if matches!(self.last, Some((_, None))) => self.closed(node),
             Piece::Opportunity { .. } | Piece::Open { .. } | Piece::Close { .. } => {}
             Piece::Atomic { node, width, height, baseline, place, breaks } if let Some((text, wrap)) = self.source.combined(node) => {
                 return Some(self.combined_piece(Piece::Atomic { node, width, height, baseline, place, breaks: false }, (node, breaks), text, wrap));
@@ -2660,8 +2685,7 @@ impl<'s, S: Source> Cursor<'s, S> {
     fn combined_piece(&mut self, piece: Piece<'s>, (node, breaks): (u32, bool), text: &'s str, wrap: (text::TextWrap, bool)) -> Piece<'s> {
         let before = self.last;
         if breaks
-            && let Some((last, own)) = before
-            && let (wrap, letters) = own.unwrap_or(wrap)
+            && let Some((last, Some((wrap, letters)))) = before
             && text::breaks_across(last, text, wrap, letters)
         {
             self.queued.rotate_right(1);
@@ -2808,10 +2832,9 @@ impl<'s, S: Source> Cursor<'s, S> {
                     // A text's first word touching the previous text's last one: a break between them where CJK text
                     // breaks, as between two words of one text (Edge 158 breaks `が<a>水平線</a>が` around 水平線), or
                     // where the style breaks between any two letters.
-                    // (Of a text that wraps and one that does not, the one that does says.)
+                    // (The one before says, or what it is in: `closed`.)
                     if first
-                        && let Some((last, wrap)) = self.last
-                        && let Some((wrap, letters)) = wrap.or(breaks.then_some(wrapping(style)))
+                        && let Some((last, Some((wrap, letters)))) = self.last
                         && text::breaks_across(last, word.text, wrap, letters)
                     {
                         queue(&mut self.queued, piece);
@@ -3601,6 +3624,9 @@ impl<'s, S: Source> Breaker<'s, S> {
         // Before the start edges that end the segment so far (they may go with what follows).
         let mut opened: Option<(Measure, Cursor<'s, S>)> = None;
         let (mut word, mut atomic) = (false, false);
+        // Its last content is an atomic inline; a line may break after that, or between its last word and one: they are in
+        // boxes that wrap, or end there in one that does, and then the characters say too (`Cursor::closed`).
+        let (mut boxed, mut loose) = (false, false);
         // Its words are empty ones: a line of no word.
         let mut hollow = true;
         // It has a list item's marker alone, which white space collapses after.
@@ -3626,12 +3652,21 @@ impl<'s, S: Source> Breaker<'s, S> {
                     ..
                 }) if !atomic => (width, Extent::NONE.with(ascent, descent, place), true, None),
                 Some(Piece::Close {
+                    node,
                     width,
                     ascent,
                     descent,
                     place,
                     ..
-                }) => (width, Extent::NONE.with(ascent, descent, place), false, None),
+                }) => {
+                    if word && !loose {
+                        loose = match cursor.last {
+                            Some((text, Some((wrap, letters)))) => text::breaks_across(text, text::OBJECT, wrap, letters),
+                            _ => boxed && cursor.wraps_around(node),
+                        };
+                    }
+                    (width, Extent::NONE.with(ascent, descent, place), false, None)
+                }
                 Some(Piece::Word {
                     node,
                     text,
@@ -3640,8 +3675,15 @@ impl<'s, S: Source> Breaker<'s, S> {
                     descent,
                     place,
                     // (Neither an empty line's word nor a zero-width space goes to the next line without what is before it.)
-                }) if !atomic || text.is_empty() || text.starts_with(text::ZERO_WIDTH_SPACE) => {
-                    word = true;
+                }) if !(atomic || boxed && loose && text::breaks_across(text::OBJECT, text, text::TextWrap::NORMAL, false))
+                    || text.is_empty()
+                    || text.starts_with(text::ZERO_WIDTH_SPACE) =>
+                {
+                    (word, boxed) = (true, false);
+                    loose = match cursor.last {
+                        Some((_, wrap)) => wrap.is_some(),
+                        None => cursor.wraps_around(node),
+                    };
                     marker &= text.is_empty();
                     hollow &= text.is_empty();
                     soft = text.ends_with(text::SOFT_HYPHEN).then_some(node);
@@ -3650,9 +3692,10 @@ impl<'s, S: Source> Breaker<'s, S> {
                     let extent = Extent::NONE.with(ascent, descent, place);
                     (width, extent, false, Some(node))
                 }
-                // An atomic inline whose parent does not wrap offers no break before or after it: it joins what is
-                // around it as a word does (Chromium 158 `inline/line_breaker.cc`, `HandleAtomicInline`: no break
-                // after it without `auto_wrap_`; Edge 158, WPT css-overflow `text-overflow-026`).
+                // An atomic inline whose parent does not wrap offers no break after it: it joins what is after it as a word
+                // does (Chromium 158 `inline/line_breaker.cc`, `HandleAtomicInline`: no break after it without
+                // `auto_wrap_`; Edge 158, WPT css-overflow `text-overflow-026`). What is before it says whether a line may
+                // break there: before the icon of `text<span style="white-space:nowrap"><img> 1</span>`, one does.
                 Some(Piece::Atomic {
                     node,
                     width,
@@ -3660,13 +3703,14 @@ impl<'s, S: Source> Breaker<'s, S> {
                     baseline,
                     place,
                     breaks,
-                }) if !atomic && (!breaks || !word) => {
+                }) if !atomic && (!loose || !word) => {
                     marker = !word && self.source.spaced(node);
                     if breaks {
                         atomic = true;
                     } else {
                         word = true;
                     }
+                    (boxed, loose) = (true, breaks);
                     hollow = false;
                     at.content = true;
                     let extent = Extent::NONE.with(baseline, height - baseline, place);
@@ -3683,6 +3727,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     kept,
                     tabs,
                 }) if word && !marker && (kept || continues(&cursor)) => {
+                    (boxed, loose) = (false, false);
                     let width = if tabs.is_empty() { width } else { self.tabs_width(node, tabs, start + at.width) };
                     (width, Extent::NONE, false, Some(node))
                 }

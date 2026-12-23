@@ -2700,7 +2700,7 @@ pub(super) fn text_transformed(text: &str, c: &Computed, before: impl FnOnce() -
 }
 
 /// The core's white-space of a computed one.
-fn ui_white_space(white_space: &str) -> UiWhiteSpace {
+pub(super) fn ui_white_space(white_space: &str) -> UiWhiteSpace {
     match white_space {
         "nowrap" => UiWhiteSpace::NoWrap,
         "pre" => UiWhiteSpace::Pre,

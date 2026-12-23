@@ -451,6 +451,10 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
         self.clones
     }
 
+    fn unwrapped(&self, node: u32) -> bool {
+        self.measurer.is_some_and(|measurer| measurer.unwrapped(NodeId(node)))
+    }
+
     fn cloned(&self, node: u32) -> bool {
         self.source.multicol(node).is_some_and(crate::flex::Multicol::clones)
     }

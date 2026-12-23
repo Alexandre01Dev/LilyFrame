@@ -2047,6 +2047,10 @@ impl inline::Source for PaintSource<'_> {
         self.clones
     }
 
+    fn unwrapped(&self, node: u32) -> bool {
+        super::unwrapped(&self.document.styles[node as usize])
+    }
+
     fn cloned(&self, node: u32) -> bool {
         self.document.styles[node as usize].multicol.as_ref().is_some_and(crate::flex::Multicol::clones)
     }

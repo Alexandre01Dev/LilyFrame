@@ -820,6 +820,70 @@ fn an_inline_box_has_the_first_line_s_font_there() {
     );
 }
 
+/// Between two texts, or a text and an atomic inline, the one before says whether a line may break; a `nowrap` box that ends in
+/// one that wraps lets it break there, where the characters do.
+#[test]
+fn what_ends_a_nowrap_box_may_be_broken_after() {
+    check(
+        "nowrap",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:80px;border-top:1px solid}n{white-space:nowrap}w{white-space:normal}.i{display:inline-block;width:30px;height:9px}f{float:left;width:9px;height:5px}u{position:absolute}",
+        &[
+        ("<section><n id=a>abc-</n><n id=b>defghijkl</n></section>", &[[0.0, 2.0, 31.125, 17.0], [0.0, 22.0, 58.703, 17.0]]),
+        ("<section><n id=a>abc-</n>defghijkl</section>", &[[0.0, 2.0, 31.125, 17.0]]),
+        ("<section>abc-<n id=a>defghijkl</n></section>", &[[0.0, 22.0, 58.703, 17.0]]),
+        ("<section><n id=a>abc</n><n id=b>defghijkl</n></section>", &[[0.0, 2.0, 25.797, 17.0], [25.797, 2.0, 58.703, 17.0]]),
+        ("<section><n id=a>abc </n><n id=b>defghijkl</n></section>", &[[0.0, 2.0, 30.25, 17.0], [30.25, 2.0, 58.703, 17.0]]),
+        ("<section><n id=a>abc<wbr id=b></n><n id=c>defghijkl</n></section>", &[[0.0, 2.0, 25.797, 17.0], [0.0, 22.0, 58.703, 17.0]]),
+        ("<section><n id=a>abc&shy;</n><n id=b>defghijkl</n></section>", &[[0.0, 2.0, 25.797, 17.0], [0.0, 22.0, 58.703, 17.0]]),
+        ("<section><n id=a>abc<i id=b class=i></i></n><n id=c>defghijkl</n></section>", &[[0.0, 2.0, 55.797, 17.0], [25.797, 7.0, 30.0, 9.0], [0.0, 22.0, 58.703, 17.0]]),
+        ("<section><n id=a>abc</n><n id=b><i id=c class=i></i>defghijkl</n></section>", &[[0.0, 2.0, 25.797, 17.0], [0.0, 22.0, 88.703, 17.0], [0.0, 27.0, 30.0, 9.0]]),
+        ("<section>abc<n id=a><i id=b class=i></i>defghijkl</n></section>", &[[0.0, 22.0, 88.703, 17.0], [0.0, 27.0, 30.0, 9.0]]),
+        ("<section><n id=a>abc<i id=b class=i></i></n>defghijkl</section>", &[[0.0, 2.0, 55.797, 17.0], [25.797, 7.0, 30.0, 9.0]]),
+        ("<section><n id=a><i id=b class=i></i></n><n id=c><i id=d class=i></i></n><n id=e><i id=f class=i></i></n></section>", &[[0.0, 2.0, 30.0, 17.0], [0.0, 7.0, 30.0, 9.0], [30.0, 2.0, 30.0, 17.0], [30.0, 7.0, 30.0, 9.0], [0.0, 22.0, 30.0, 17.0], [0.0, 27.0, 30.0, 9.0]]),
+        ("<section><n id=a>中</n><n id=b>文文文文文</n></section>", &[[0.0, 2.0, 16.328, 17.0], [0.0, 22.0, 81.609, 17.0]]),
+        ("<section><n id=a><n id=b>abc-</n><n id=c>defghijkl</n></n></section>", &[[0.0, 2.0, 89.828, 17.0], [0.0, 2.0, 31.125, 17.0], [31.125, 2.0, 58.703, 17.0]]),
+        ("<section><n id=a><b id=b>abc-</b></n><b id=c><n id=d>defghijkl</n></b></section>", &[[0.0, 2.0, 32.906, 17.0], [0.0, 2.0, 32.906, 17.0], [0.0, 22.0, 65.781, 17.0], [0.0, 22.0, 65.781, 17.0]]),
+        ("<section style='white-space:nowrap'><a id=a>首页首页</a><a id=b>新闻新闻</a></section>", &[[0.0, 2.0, 65.281, 17.0], [65.281, 2.0, 65.281, 17.0]]),
+        ("<section><n id=a><a id=b>首页首页</a><a id=c>新闻新闻</a></n></section>", &[[0.0, 2.0, 130.563, 17.0], [0.0, 2.0, 65.281, 17.0], [65.281, 2.0, 65.281, 17.0]]),
+        ("<section><n id=a><a id=b>首页首页</a></n><n id=c><a id=d>新闻新闻</a></n></section>", &[[0.0, 2.0, 65.281, 17.0], [0.0, 2.0, 65.281, 17.0], [0.0, 22.0, 65.281, 17.0], [0.0, 22.0, 65.281, 17.0]]),
+        ("<section style='white-space:nowrap'><i id=a class=i></i><i id=b class=i></i><i id=c class=i></i></section>", &[[0.0, 7.0, 30.0, 9.0], [30.0, 7.0, 30.0, 9.0], [60.0, 7.0, 30.0, 9.0]]),
+        ("<section style='white-space:nowrap'><b id=a><i id=b class=i></i></b><b id=c><i id=d class=i></i><i id=e class=i></i></b></section>", &[[0.0, 2.0, 30.0, 17.0], [0.0, 7.0, 30.0, 9.0], [30.0, 2.0, 60.0, 17.0], [30.0, 7.0, 30.0, 9.0], [60.0, 7.0, 30.0, 9.0]]),
+        ("<section><n id=a><i id=b class=i></i><i id=c class=i></i><i id=d class=i></i></n></section>", &[[0.0, 2.0, 90.0, 17.0], [0.0, 7.0, 30.0, 9.0], [30.0, 7.0, 30.0, 9.0], [60.0, 7.0, 30.0, 9.0]]),
+        ("<section style='white-space:nowrap'><w id=a><i id=b class=i></i></w><w id=c><i id=d class=i></i></w><i id=e class=i></i></section>", &[[0.0, 2.0, 30.0, 17.0], [0.0, 7.0, 30.0, 9.0], [30.0, 2.0, 30.0, 17.0], [30.0, 7.0, 30.0, 9.0], [0.0, 27.0, 30.0, 9.0]]),
+        ("<section style='white-space:nowrap'><div id=a style='white-space:normal'><n id=b><a id=c>首页首页</a></n><a id=d>新闻新闻</a></div></section>", &[[0.0, 1.0, 80.0, 40.0], [0.0, 2.0, 65.281, 17.0], [0.0, 2.0, 65.281, 17.0], [0.0, 22.0, 65.281, 17.0]]),
+        ("<section><n id=a><b id=b><i id=c class=i></i></b> <b id=d><i id=e class=i></i></b> <b id=f><i id=g class=i></i></b></n></section>", &[[0.0, 2.0, 98.906, 17.0], [0.0, 2.0, 30.0, 17.0], [0.0, 7.0, 30.0, 9.0], [34.453, 2.0, 30.0, 17.0], [34.453, 7.0, 30.0, 9.0], [68.906, 2.0, 30.0, 17.0], [68.906, 7.0, 30.0, 9.0]]),
+        ("<section>ab <n id=a><i id=b class=i></i></n><b id=c>.xyzuv</b></section>", &[[0.0, 22.0, 30.0, 17.0], [0.0, 27.0, 30.0, 9.0], [30.0, 22.0, 48.922, 17.0]]),
+        ("<section style='white-space:nowrap'>abc-<w id=a>defghijkl</w></section>", &[[31.125, 2.0, 58.703, 17.0]]),
+        ("<section style='white-space:nowrap'><w id=a>abc-</w>defghijkl</section>", &[[0.0, 2.0, 31.125, 17.0]]),
+        ("<section style='white-space:nowrap'>abcdefghi<w id=a><i id=b class=i></i></w>defgh</section>", &[[69.391, 2.0, 30.0, 17.0], [69.391, 7.0, 30.0, 9.0]]),
+        ("<section><n id=a>abc-<f id=b></f></n><n id=c>defghijkl</n></section>", &[[9.0, 2.0, 31.125, 17.0], [0.0, 1.0, 9.0, 5.0], [0.0, 22.0, 58.703, 17.0]]),
+        ("<section><n id=a>abc-</n><f id=b></f><n id=c>defghijkl</n></section>", &[[9.0, 2.0, 31.125, 17.0], [0.0, 1.0, 9.0, 5.0], [0.0, 22.0, 58.703, 17.0]]),
+        ("<section><n id=a>abc-<u id=b></u></n><n id=c>defghijkl</n></section>", &[[0.0, 2.0, 31.125, 17.0], [31.125, 1.0, 0.0, 0.0], [0.0, 22.0, 58.703, 17.0]]),
+        ("<section><n id=a>abc</n><n id=b><b id=c><i id=d class=i></i></b>defghijkl</n></section>", &[[0.0, 2.0, 25.797, 17.0], [0.0, 22.0, 88.703, 17.0], [0.0, 22.0, 30.0, 17.0], [0.0, 27.0, 30.0, 9.0]]),
+        ("<section>abc<n id=a style='padding:0 5px'><i id=b class=i></i>defghijkl</n></section>", &[[0.0, 22.0, 98.703, 17.0], [5.0, 27.0, 30.0, 9.0]]),
+        ("<section><n id=a style='padding:0 5px'>abc-</n><n id=b style='padding:0 5px'>defghijkl</n></section>", &[[0.0, 2.0, 41.125, 17.0], [0.0, 22.0, 68.703, 17.0]]),
+        ("<section>ab abc<n id=a><i id=b class=i></i></n></section>", &[[48.047, 2.0, 30.0, 17.0], [48.047, 7.0, 30.0, 9.0]]),
+        ("<section><q id=a style='white-space:nowrap'>abc</q><n id=b><i id=c class=i></i>defgh</n></section>", &[[0.0, 2.0, 36.453, 17.0], [36.453, 2.0, 70.047, 17.0], [36.453, 7.0, 30.0, 9.0]]),
+        ("<section style='width:60px'><n id=a>abcde</n><i id=b class=i></i>x</section>", &[[0.0, 2.0, 43.594, 17.0], [0.0, 27.0, 30.0, 9.0]]),
+        ("<section style='width:60px'><n id=a>abcd(</n><i id=b class=i></i>x</section>", &[[0.0, 2.0, 40.031, 17.0], [40.031, 7.0, 30.0, 9.0]]),
+        ("<section style='width:60px'><n id=a>abcd&quot;</n><i id=b class=i></i>x</section>", &[[0.0, 2.0, 40.375, 17.0], [40.375, 7.0, 30.0, 9.0]]),
+        ("<section style='width:60px'><n id=a>abcd/</n><i id=b class=i></i>x</section>", &[[0.0, 2.0, 39.141, 17.0], [0.0, 27.0, 30.0, 9.0]]),
+        ("<section style='width:60px'><n id=a>abcd&nbsp;</n><i id=b class=i></i>x</section>", &[[0.0, 2.0, 39.141, 17.0], [39.141, 7.0, 30.0, 9.0]]),
+        ("<section style='width:60px'><n id=a>abcd </n><i id=b class=i></i>x</section>", &[[0.0, 2.0, 39.141, 17.0], [39.141, 7.0, 30.0, 9.0]]),
+        ("<section style='width:60px'>ab <n id=a><i id=b class=i></i></n>.xyzuv</section>", &[[0.0, 22.0, 30.0, 17.0], [0.0, 27.0, 30.0, 9.0]]),
+        ("<section style='width:60px'>ab <n id=a><i id=b class=i></i></n>?xyzuv</section>", &[[0.0, 22.0, 30.0, 17.0], [0.0, 27.0, 30.0, 9.0]]),
+        ("<section style='width:60px'>ab <n id=a><i id=b class=i></i></n>-xyzuv</section>", &[[22.25, 2.0, 30.0, 17.0], [22.25, 7.0, 30.0, 9.0]]),
+        ("<section style='width:60px'>ab <n id=a><i id=b class=i></i></n>&nbsp;xyzuv</section>", &[[0.0, 22.0, 30.0, 17.0], [0.0, 27.0, 30.0, 9.0]]),
+        ("<section style='width:60px'>ab <n id=a><i id=b class=i></i></n>(xyzuv</section>", &[[22.25, 2.0, 30.0, 17.0], [22.25, 7.0, 30.0, 9.0]]),
+        ("<section style='width:60px'>ab <n id=a><i id=b class=i></i></n>—xyzuv</section>", &[[22.25, 2.0, 30.0, 17.0], [22.25, 7.0, 30.0, 9.0]]),
+        ("<section style='width:60px'>ab <n id=a><i id=b class=i></i></n>xxyzuv</section>", &[[22.25, 2.0, 30.0, 17.0], [22.25, 7.0, 30.0, 9.0]]),
+        ("<section style='width:60px'>ab <n id=a><i id=b class=i></i></n> xyzuv</section>", &[[22.25, 2.0, 30.0, 17.0], [22.25, 7.0, 30.0, 9.0]]),
+        ("<section style='width:min-content;float:left;clear:left'><n id=a>abc-</n><n id=b>defghijkl</n></section>", &[[0.0, 2.0, 31.125, 17.0], [0.0, 22.0, 58.703, 17.0]]),
+        ("<section style='width:min-content;float:left;clear:left'><n id=a>ab <i id=b class=i></i></n><n id=c>ab <i id=d class=i></i></n></section>", &[[0.0, 2.0, 52.25, 17.0], [22.25, 7.0, 30.0, 9.0], [0.0, 22.0, 52.25, 17.0], [22.25, 27.0, 30.0, 9.0]]),
+        ],
+    );
+}
+
 /// A float after the last break of a block is under its last line as that one is trimmed.
 #[test]
 fn a_float_after_the_last_break_is_under_the_trimmed_line() {

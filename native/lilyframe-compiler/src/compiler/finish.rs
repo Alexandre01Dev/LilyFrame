@@ -548,6 +548,8 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // text-indent (document ABI 38), inherited: the core indents the first line of a block container's content by it.
     // It goes with the strut fields; a box sent without a font sends none (the host's document).
     s.text_indent = super::build::text_indent_of(c).unwrap_or(UiLength::Auto);
+    // white-space, with the strut fields too: whether a line breaks between the boxes it holds (two pictures side by side).
+    s.white_space = super::build::ui_white_space(&c.white_space);
     // unicode-bidi (document ABI 41): what an inline box opens for the bidi algorithm, in text_flags bits 4 to 6 with
     // its strut fields. Of the other boxes, an override is around their lines, and with `plaintext` each paragraph has its
     // own direction, which moves its lines unless `text-align` names a side (`inline_box_only` clears it where the box

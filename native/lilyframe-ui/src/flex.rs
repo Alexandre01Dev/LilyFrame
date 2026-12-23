@@ -143,6 +143,11 @@ pub trait ContentMeasurer {
         None
     }
 
+    /// Whether a box's own style keeps its lines whole (`inline::Source::unwrapped`).
+    fn unwrapped(&self, _node: NodeId) -> bool {
+        false
+    }
+
     /// How wide the ellipsis of a block container's last clamped line is, in its own font.
     fn ellipsis(&self, _node: NodeId) -> f64 {
         0.0
