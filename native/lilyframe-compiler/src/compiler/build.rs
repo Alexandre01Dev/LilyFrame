@@ -1197,6 +1197,17 @@ impl Compilation {
             let inline = self.tree[node].style.display == UiDisplay::Inline;
             drop_blank_between_blocks(&self.tree, &mut children, inline);
         }
+        // An editing host with nothing in it is as high as a line of its text, where the caret goes (Blink's
+        // `LayoutBlockFlow::HasLineIfEmpty`; Chromium 152, WPT css-ui `caret-shape-block-empty-001`).
+        if matches!(self.tree[node].style.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::InlineBlock | UiDisplay::TableCell | UiDisplay::TableCaption)
+            && children.iter().all(|&n| last_box(&self.tree, n, true).is_none())
+            && !inside
+            && selector::editing_host(&self.dom, element)
+        {
+            let line = self.text_leaf("\u{200B}", &Computed { selectable: false, ..c.clone() });
+            self.tree[line].name = Some(shared_name("::empty-line"));
+            children.push(line);
+        }
         // Table parts out of place get the anonymous boxes CSS gives them (CSS 2.1 §17.2.1), hidden ones too: the core
         // takes no table cell outside a row, shown or not (fx-media-queries under 600 px: its thead hidden, its rows
         // blocks, their th still cells, and the core refused the page). The C# Build.
@@ -2740,30 +2751,31 @@ fn preserves_breaks(white_space: &str) -> bool {
     matches!(white_space, "pre" | "pre-wrap" | "pre-line" | "break-spaces")
 }
 
+/// What the box `n` leaves before what follows it: Some(true) a text, Some(false) another box, None no box in the flow.
+fn last_box(tree: &Tree, n: NodeId, breaks_kept: bool) -> Option<bool> {
+    let node = &tree[n];
+    if node.text.is_some() {
+        return Some(true);
+    }
+    if node.line_break {
+        return Some(breaks_kept);
+    }
+    let s = &node.style;
+    if s.display == UiDisplay::None || matches!(s.position, UiPosition::Absolute | UiPosition::Fixed) || s.floats() {
+        return None;
+    }
+    if s.display == UiDisplay::Contents {
+        return node.children.iter().rev().find_map(|&ch| last_box(tree, ch, breaks_kept));
+    }
+    Some(false)
+}
+
 /// A text of white space alone directly in a table, a row group or a row makes no box unless the box before it is a text
 /// (or a line break, where line breaks are kept), floats, absolutes and hidden boxes passed over: after a cell, a row, an
 /// element or at the start it goes, white-space: pre included. As Edge 158 does (CSS 2.1 §17.2.1 removes it beside table
 /// parts; Blink's Text::TextLayoutObjectIsNeeded, measured: `display: table-row; white-space: pre` with
 /// `<cell>a</cell> <!-- -->bc<!-- --> <cell>d</cell>` keeps the second space only, CSS2 table-anonymous-objects-201, -202).
 fn table_white_space(tree: &Tree, children: &mut Vec<NodeId>, breaks_kept: bool) {
-    // What the box `n` leaves before what follows it: Some(true) a text, Some(false) another box, None no box in the flow.
-    fn last_box(tree: &Tree, n: NodeId, breaks_kept: bool) -> Option<bool> {
-        let node = &tree[n];
-        if node.text.is_some() {
-            return Some(true);
-        }
-        if node.line_break {
-            return Some(breaks_kept);
-        }
-        let s = &node.style;
-        if s.display == UiDisplay::None || matches!(s.position, UiPosition::Absolute | UiPosition::Fixed) || s.floats() {
-            return None;
-        }
-        if s.display == UiDisplay::Contents {
-            return node.children.iter().rev().find_map(|&ch| last_box(tree, ch, breaks_kept));
-        }
-        Some(false)
-    }
     let mut after_text = false;
     children.retain(|&n| {
         if tree[n].text.as_deref().is_some_and(is_collapsible) && !after_text {

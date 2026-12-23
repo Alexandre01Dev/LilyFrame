@@ -110,6 +110,25 @@ fn fieldset_keeps_the_rendered_legend_when_its_content_or_style_changes() {
     });
 }
 
+#[test]
+fn an_editing_host_keeps_a_line_only_while_it_is_empty() {
+    // The first letter typed, then the last one taken out.
+    same("<div id=e contenteditable></div><p>after</p>", |dom| {
+        let e = id(dom, "e");
+        let letter = dom.create(Element { tag: "#text".into(), text: Some("a".into()), ..Default::default() });
+        dom.add(e, letter);
+        parents(&[e])
+    });
+    same("<div id=e contenteditable>a</div><p>after</p>", |dom| {
+        let e = id(dom, "e");
+        let letter = dom[e].children[0];
+        dom.detach(letter);
+        parents(&[e])
+    });
+    same("<div id=e contenteditable></div>", |dom| attributes(&[set(dom, "e", "contenteditable", Some("false"))]));
+    same("<div id=e contenteditable></div>", |dom| attributes(&[set(dom, "e", "class", Some("wide"))]));
+}
+
 fn parents(list: &[ElementId]) -> DomChanges {
     DomChanges { parents: list.iter().copied().collect(), ..Default::default() }
 }

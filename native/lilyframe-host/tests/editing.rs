@@ -287,6 +287,20 @@ fn the_caret_follows_a_text_that_changes_under_it() {
     assert!(after.len() == 1 && after[0].0 > before[0].0 + 5.0, "{before:?} {after:?}");
 }
 
+/// The line an empty editing host has (`::empty-line`) is where its caret stands, and no text of the page.
+#[test]
+fn the_caret_of_an_empty_host_is_in_its_line() {
+    let mut o = Open::new("empty", "<div id=e contenteditable style='caret-color:#ff0000'></div><p>after</p>");
+    let e = o.id("e");
+    let [x, top, height] = o.rect(&format!("[\"e\",{e},0,false]"));
+    let [after_x, after_top, after_height] = o.caret("after", 0);
+    assert_eq!((x, top + 20.0, height), (after_x, after_top, after_height));
+    o.record(format!("{{\"o\":\"dsel\",\"a\":[\"e\",{e},0],\"f\":[\"e\",{e},0],\"e\":{e}}}"));
+    assert_eq!(drawn(&o.draw(), 0xFF0000FF), [(10.0, top as f32, 1.0, height as f32)]);
+    // Nothing of that line's is a place in a text.
+    assert!(!o.at(12.0, 20.0, 0, "e").contains("\"t\""));
+}
+
 #[test]
 fn a_caret_scrolled_out_of_its_box_is_cut() {
     let mut o = Open::new("scrolled", "<div style='height:40px;overflow:auto'><div id=e contenteditable style='caret-color:#ff0000'><p>a</p><p>b</p><p>c</p><p>last</p></div></div>");

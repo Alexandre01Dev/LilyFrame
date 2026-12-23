@@ -1519,6 +1519,12 @@ fn is_hidden_input(dom: &Dom, e: ElementId) -> bool {
     dom[e].tag == "input" && dom[e].attr("type").is_some_and(|t| eq_ci(t.trim(), "hidden"))
 }
 
+/// Whether an element is the outermost of an editable part of the page (`contenteditable`).
+pub(crate) fn editing_host(dom: &Dom, element: ElementId) -> bool {
+    let said = |e: ElementId| dom[e].attr("contenteditable").map(|v| ["", "true", "plaintext-only"].iter().any(|on| eq_ci(v, on)));
+    said(element) == Some(true) && std::iter::successors(dom[element].parent, |&e| dom[e].parent).find_map(said) != Some(true)
+}
+
 /// An element that takes text: a text field, a text area, an editable element.
 fn takes_text(dom: &Dom, element: ElementId) -> bool {
     let e = &dom[element];
