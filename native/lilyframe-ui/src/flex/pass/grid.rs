@@ -2065,9 +2065,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return (f64::NAN, f64::NAN);
         };
         let last = i64::from(range.line) + i64::from(range.tracks) - 1;
+        // A subgrid's own subgrids share with its parent too, through it (Edge 159, probed two levels down; WPT css-grid
+        // `subgrid/subgrid-baseline-007`).
+        let (lines, line_count) = frame.subgrid_lines[1];
+        let (first_above, last_above) = match u32::try_from(row) {
+            Ok(row) if row < line_count => {
+                let line = self.ws.grid_subgrid_lines[lines as usize + row as usize];
+                (line.first, line.last)
+            }
+            _ => (f64::NAN, f64::NAN),
+        };
+        // (`f64::max` leaves a NaN out.)
         (
-            if range.line == row { range.major } else { f64::NAN },
-            if last == i64::from(row) { range.minor } else { f64::NAN },
+            if range.line == row { range.major } else { f64::NAN }.max(first_above),
+            if last == i64::from(row) { range.minor } else { f64::NAN }.max(last_above),
         )
     }
 

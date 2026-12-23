@@ -24641,3 +24641,37 @@ fn a_subgrid_keeps_its_parents_lines_under_its_padding() {
         assert_eq!((rects[2].2, rects[3].0 - rects[2].0, rects[3].2), (120.0, expected.0, expected.1), "{left} {right} {lines:?}");
     }
 }
+
+/// An item two subgrids down shares its row's baseline with the outer grid's items (Edge 159, probed; WPT css-grid
+/// `subgrid/subgrid-baseline-007`).
+#[test]
+fn baselines_are_shared_through_two_subgrids() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    for levels in 0..3 {
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut operations = vec![insert(None, root)];
+        operations.push(insert(Some(0), grid_container(&mut text, 100.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "50px 50px"), (grid_part::TEMPLATE_ROWS, "auto")])));
+        for level in 0..levels {
+            let mut inner = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "subgrid"), (grid_part::TEMPLATE_ROWS, "subgrid")]);
+            inner.layout.width = Length::Auto;
+            (inner.layout.grid.column_start, inner.layout.grid.column_end) = (line(1), line(2));
+            (inner.layout.grid.row_start, inner.layout.grid.row_end) = (line(1), line(2));
+            operations.push(insert(Some(1 + level), inner));
+        }
+        // Without lines, their baselines are their bottom edges: 10 and 30 down.
+        let mut low = grid_item(10.0, (line(1), line(2)), (line(1), line(2)));
+        low.layout.align_self = Align::Baseline;
+        operations.push(insert(Some(1 + levels), low));
+        let mut high = grid_item(30.0, (line(2), line(3)), (line(1), line(2)));
+        high.layout.align_self = Align::Baseline;
+        operations.push(insert(Some(1), high));
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[2 + levels].1, rects[3 + levels].1), (20.0, 0.0), "{levels} subgrids");
+    }
+}
