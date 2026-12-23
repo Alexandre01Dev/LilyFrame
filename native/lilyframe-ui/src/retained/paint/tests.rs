@@ -18655,6 +18655,48 @@ fn absolute_boxes_go_to_their_row_of_columns() {
     );
 }
 
+/// A relative box is broken where it would be without its offset, each fragment moved by it, as Blink applies relative
+/// offsets after fragmentation (WPT css-break `out-of-flow-in-multicolumn-042`; Chromium 152, probed): in two columns
+/// 50 wide and 100 high, one 200 high moved 50 down is in both, from 50 to 150; one moved 20 down and 10 right after a
+/// block 30 high, around blocks 40 and 60 high, is cut 30 into the second, the block after it at 30 there.
+#[test]
+fn relative_boxes_move_after_the_columns_break_them() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(100.0, 100.0);
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut moved = column_block(Some(200.0));
+    moved.layout.position = Position::Relative;
+    moved.layout.inset.top = Length::Points(50.0);
+    let (mut page, _) = document();
+    let operations = [insert(None, root.clone()), insert(Some(0), container.clone()), insert(Some(1), moved)];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[2], (0.0, 50.0, 100.0, 100.0));
+    let mut moved = column_block(None);
+    moved.layout.position = Position::Relative;
+    moved.layout.inset.top = Length::Points(20.0);
+    moved.layout.inset.left = Length::Points(10.0);
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), container),
+        insert(Some(1), column_block(Some(30.0))),
+        insert(Some(1), moved),
+        insert(Some(3), column_block(Some(40.0))),
+        insert(Some(3), column_block(Some(60.0))),
+        insert(Some(1), column_block(Some(20.0))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(
+        rects[3..],
+        [(10.0, 20.0, 100.0, 100.0), (10.0, 50.0, 50.0, 40.0), (10.0, 20.0, 100.0, 100.0), (50.0, 30.0, 50.0, 20.0)]
+    );
+}
+
 /// An absolute box whose containing block is the container or further up keeps the box it is in breakable: it goes
 /// with the column its static position is in, where its containing block lays it out once the columns are shared out,
 /// as Blink lays its static position out in the fragmentainer its parent's layout reached it in (Chromium 152, probed;

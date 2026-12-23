@@ -2151,11 +2151,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // Its parent placed it again (its copy, which nothing else refers to yet): placed from there.
         own_boxes[0].record = laid_box.record;
         self.place_pieces(&mut own_boxes, (&own_items, &mut own_runs), &own_placement, &own_tops, &[plan], placed, (&[], &mut []))?;
-        // From its parent's border box, where the boxes it is in were placed.
+        // From its parent's border box, where the boxes it is in were placed, less their relative offsets (it was
+        // broken where it would be without them, and moves with them: `relative_shift`).
         let (mut x, mut y, mut at) = (origin.0, origin.1, laid_box.parent);
         while at != NONE {
             let within = &self.ws.records[boxes[at as usize].record as usize];
-            (x, y, at) = (x + within.x, y + within.y, boxes[at as usize].parent);
+            let (dx, dy) = if boxes[at as usize].spanner { (0.0, 0.0) } else { boxes[at as usize].span_shift };
+            (x, y, at) = (x + within.x - dx, y + within.y - dy, boxes[at as usize].parent);
         }
         let own = &mut self.ws.records[laid_box.record as usize];
         (own.x, own.y) = (own.x - x, own.y - y);
@@ -2692,6 +2694,44 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
         }
         true
+    }
+
+    /// How far a relatively positioned box was moved in the single column (`Pass::place`, CSS 2 §9.4.3), when no
+    /// percentage is in its offset: the columns break it where it would be without it and move its fragments by it
+    /// (`span_shift`, `place_pieces`), as Blink applies relative offsets after fragmentation (WPT css-break
+    /// `out-of-flow-in-multicolumn-042`: a relative box 200 high moved 50 down is in two columns 100 high, not three).
+    /// Nothing for any other box, a table's part (its table places it) or an offset with a percentage (moved with the
+    /// single column, as before).
+    fn relative_shift(&self, node: u32) -> (f64, f64) {
+        if node & VARIANT != 0 {
+            return (0.0, 0.0);
+        }
+        let style = self.own_style(node);
+        if style.position != Position::Relative
+            || matches!(
+                style.display,
+                Display::Table
+                    | Display::TableRowGroup
+                    | Display::TableHeaderGroup
+                    | Display::TableFooterGroup
+                    | Display::TableRow
+                    | Display::TableCell
+                    | Display::TableCaption
+            )
+        {
+            return (0.0, 0.0);
+        }
+        // The one `Pass::place` uses: the start's, else the end's.
+        let used = |start: Length, end: Length| match (start, end) {
+            (Length::Points(start), _) => Some(start),
+            (Length::Auto, Length::Points(end)) => Some(-end),
+            (Length::Auto, Length::Auto) => Some(0.0),
+            _ => None,
+        };
+        match (used(style.inset.left, style.inset.right), used(style.inset.top, style.inset.bottom)) {
+            (Some(x), Some(y)) => (x, y),
+            _ => (0.0, 0.0),
+        }
     }
 
     /// Whether the pass node `node`, a variant, is a table cell: an anonymous one (CSS 2.1 §17.2.1) or one laid out with
@@ -3378,7 +3418,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let flags = pass.break_flags(laid.node);
             before.set(before.get() | (flags & BEFORE));
             let index = boxes.len();
-            let (x, y) = (x + laid.x, y + laid.y);
+            let shift = pass.relative_shift(laid.node);
+            let (x, y) = (x + laid.x - shift.0, y + laid.y - shift.1);
             let mut fragmentation = pass.fragmentation(&laid, absolutes.is_some(), (bound, empty));
             let depth = open.last().map_or(0, |own| own.depth);
             let (mut plan, mut order) = (NONE, NONE);
@@ -3432,7 +3473,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 height: laid.height,
                 spanner: false,
                 span_top: 0.0,
-                span_shift: (0.0, 0.0),
+                span_shift: shift,
                 inline: false,
                 holds_runs: false,
                 order,
@@ -4014,9 +4055,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let own = &spans[runs[index].0 as usize..runs[index].1 as usize];
             let several = own.len() > 1 || own.first().is_some_and(|&(_, start, end, _)| end > start);
             if parent == NONE {
-                // A child of the container: its placed copy.
+                // A child of the container: its placed copy (moved by its relative offset: `relative_shift`).
+                let (dx, dy) = if boxes[index].spanner { (0.0, 0.0) } else { boxes[index].span_shift };
                 let record = &mut self.ws.records[current as usize];
-                (record.x, record.y, record.width, record.height) = (rect.x, rect.y, rect.width, rect.height);
+                (record.x, record.y, record.width, record.height) = (rect.x + dx, rect.y + dy, rect.width, rect.height);
             }
             if boxes[index].lines != NONE {
                 // A block split between its lines (in one row: a spanner is never among its lines): its lines are
@@ -4045,9 +4087,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // a column, `COLUMN_X`.)
                     let (flags, width) =
                         if self.placeholder(&laid) { (laid.flags | COLUMN_X, boxes[index].width) } else { (laid.flags, own.width) };
+                    // (Moved by its relative offset, from where the columns put it: `relative_shift`.)
+                    let (dx, dy) = if boxes[child].spanner { (0.0, 0.0) } else { boxes[child].span_shift };
                     let copy = self.push_record(BoxRecord {
-                        x: own.x - rect.x,
-                        y: own.y - rect.y,
+                        x: own.x - rect.x + dx,
+                        y: own.y - rect.y + dy,
                         width,
                         height: own.height,
                         flags,
@@ -4400,7 +4444,8 @@ struct ColumnBox {
     /// A spanner (`column-span: all`): across the content box, `span_top` from its top (`Pass::share_columns`).
     spanner: bool,
     span_top: f64,
-    /// A relative spanner's offset, after its place (verification of 939d3e4, C3).
+    /// A relative spanner's offset, after its place (verification of 939d3e4, C3); a relative box's, which its
+    /// fragments move by once the columns broke it where it would be without it (`Pass::relative_shift`).
     span_shift: (f64, f64),
     /// A child of a run between blocks (`Pass::push_run`): on the run's lines, which the painter moves.
     inline: bool,
