@@ -516,16 +516,19 @@ fn fill_flows(
     let budget = 8 * items.len() + 64;
     #[cfg(test)]
     let budget = FILL_BUDGET.get().unwrap_or(budget);
-    let mut moved = Vec::new();
+    let (mut moved, mut column_tops) = (Vec::new(), Vec::new());
     if !flows.sets.is_empty() || items.iter().any(|item| item.flags & OWN_HEIGHT != 0) {
         moved.try_reserve(items.len()).map_err(|_| FlexError::AllocationFailed)?;
         moved.resize(items.len(), 0.0);
+        column_tops.try_reserve(items.len()).map_err(|_| FlexError::AllocationFailed)?;
+        column_tops.resize(items.len(), 0.0);
     }
     let mut filling = Filling {
         items,
         flows,
         height,
         moved,
+        column_tops,
         // A column shorter than 1/64 px cuts nothing: every cut moves the content on by at least that.
         cuts: height >= 1.0 / 64.0,
         placement,
@@ -575,8 +578,9 @@ struct Filling<'a, 'b> {
     shortage: Option<f64>,
     violating: bool,
     /// What each item placed so far moved by, with parallel sets or a box's own height (for `OWN_HEIGHT`; empty
-    /// without).
+    /// without), and the top of the column it starts in.
     moved: Vec<f64>,
+    column_tops: Vec<f64>,
     /// With resumes (`Flows::resumes`): the columns' tops so far, the last column an overflow reached past the one the
     /// fill went back to (whose tops are known) and whether only floats did, and the last column any piece reached.
     own_tops: Vec<Tops>,
@@ -790,10 +794,20 @@ impl Filling<'_, '_> {
             // A box's own height ends no further below its first piece than it is high: the room its content took
             // more is taken from it (`OWN_HEIGHT`).
             if item.flags & OWN_HEIGHT != 0
-                && let Some(&first) = (item.line as usize).checked_sub(base).and_then(|first| self.moved.get(first))
-                && (item.line as usize) - base < index
+                && let Some(first) = (item.line as usize).checked_sub(base).filter(|&first| first < index)
+                && let Some(&moved) = self.moved.get(first)
             {
-                at.shift = at.shift.min(first);
+                if parallel {
+                    // (A flow's columns are `height` apart: as high below its first piece as the box is.)
+                    at.shift = at.shift.min(moved);
+                } else {
+                    // Its columns start where their first pieces do: its end is as far below its first piece, the
+                    // columns it took counted whole, as it is high (Chromium 152, probed: wptfix/probe/hcut.html).
+                    let column = f64::from(self.placement[first].0);
+                    let from = items[first].top + moved - self.column_tops[first];
+                    let end = (from + item.top - items[first].top - (f64::from(at.column) - column) * height).max(0.0);
+                    at.shift -= (item.top + at.shift - at.top - end).max(0.0);
+                }
             }
             let top = item.top + at.shift;
             // A flow's first item below its set's top goes on in the columns its offset reaches (a grid item in a later
@@ -871,7 +885,7 @@ impl Filling<'_, '_> {
             // The item the column goes on with (an earlier line, when the break went back).
             let item = &items[index];
             let sliced = item.sliceable && self.cuts;
-            let first = at.column;
+            let (first, first_top) = (at.column, at.top);
             // What follows it in a flow moves by more than it does (its cuts' `clone` costs).
             let mut grown = 0.0;
             if sliced {
@@ -918,6 +932,7 @@ impl Filling<'_, '_> {
             }
             if let Some(moved) = self.moved.get_mut(index) {
                 *moved = at.shift;
+                self.column_tops[index] = first_top;
             }
             at.shift += grown;
             index += 1;
@@ -2046,9 +2061,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (limit, _) => limit,
         };
         let mut start = 0usize;
-        // What the fills move each piece by in the single column, with parallel flows (`fill_flows`).
+        // What the fills move each piece by in the single column, with parallel flows or a box's own height
+        // (`fill_flows`, `OWN_HEIGHT`).
         let mut shifts: Vec<f64> = Vec::new();
-        if !parallels.sets.is_empty() || !parallels.resumes.is_empty() {
+        if !parallels.sets.is_empty() || !parallels.resumes.is_empty() || items.iter().any(|item| item.flags & OWN_HEIGHT != 0) {
             shifts.try_reserve(items.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
             shifts.resize(items.len(), 0.0);
         }
