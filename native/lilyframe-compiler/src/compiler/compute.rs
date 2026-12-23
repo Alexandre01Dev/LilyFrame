@@ -47,6 +47,40 @@ const WEIGHT_NAMES: &[(&str, i32)] = &[
     ("w900", 900),
 ];
 
+/// A combining mark of the accents' block.
+fn is_accent(c: char) -> bool {
+    ('\u{300}'..='\u{36F}').contains(&c)
+}
+
+/// The runs of a text's fallback with each letter and the accents on it in one face: the letter's, or the text's own (None)
+/// when that has not all of them, as Chromium 152 shapes a cluster in one font (WPT css-counter-styles
+/// `counter-armenian-range`: an Armenian letter under a circumflex its font lacks). Letters that may be one character with
+/// their accent, Cyrillic ones the last, stay as they are.
+fn whole_clusters(parts: Vec<(String, Option<String>)>) -> Vec<(String, Option<String>)> {
+    let letters: Vec<(char, Option<&str>)> = parts.iter().flat_map(|(part, face)| part.chars().map(move |c| (c, face.as_deref()))).collect();
+    let mut whole: Vec<(String, Option<String>)> = Vec::new();
+    let mut from = 0;
+    while from < letters.len() {
+        let accents = letters[from + 1..].iter().take_while(|(c, _)| is_accent(*c)).count();
+        let (letter, face) = letters[from];
+        let torn = accents > 0
+            && letter >= '\u{530}'
+            && face.is_some_and(|face| {
+                let font = crate::site::face_font(face);
+                letters[from + 1..=from + accents].iter().any(|(c, _)| font.as_ref().is_none_or(|font| !font.has(*c as u32)))
+            });
+        for &(c, own) in &letters[from..=from + accents] {
+            let face = if letter < '\u{530}' { own } else { face.filter(|_| !torn) };
+            match whole.last_mut() {
+                Some(last) if last.1.as_deref() == face => last.0.push(c),
+                _ => whole.push((c.to_string(), face.map(str::to_string))),
+            }
+        }
+        from += accents + 1;
+    }
+    whole
+}
+
 /// Whether `face` is named as one of `family`'s: the family's own name, or with a weight's, italic or not.
 pub(super) fn is_weight_of(face: &str, family: &str) -> bool {
     let Some(rest) = face.strip_prefix(family) else { return false };
@@ -1851,6 +1885,9 @@ impl Compilation {
         }
         if at < units.len() {
             parts.push((String::from_utf16_lossy(&units[at..]), None));
+        }
+        if text.chars().any(is_accent) {
+            parts = whole_clusters(parts);
         }
         if parts.len() > 1 || parts[0].1.is_some() { Some(parts) } else { None }
     }
