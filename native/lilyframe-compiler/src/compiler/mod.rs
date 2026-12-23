@@ -16,7 +16,7 @@ mod density;
 pub mod emphasis;
 mod facts;
 mod finish;
-mod grid;
+pub(crate) mod grid;
 mod hints;
 mod joins;
 pub mod motion_path;

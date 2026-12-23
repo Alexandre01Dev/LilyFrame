@@ -316,7 +316,7 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if SIZE_PROPERTIES.contains(&property) && (value.starts_with("fit-content(") || value.starts_with("stretch(")) {
         return false;
     }
-    if (property == "grid-template-columns" || property == "grid-template-rows") && !auto_repeat_valid(value) {
+    if (property == "grid-template-columns" || property == "grid-template-rows") && !(auto_repeat_valid(value) && crate::compiler::grid::line_names_valid(value)) {
         return false;
     }
     if (property == "grid-template" || property == "grid") && value.split('/').any(|part| !auto_repeat_valid(part)) {
