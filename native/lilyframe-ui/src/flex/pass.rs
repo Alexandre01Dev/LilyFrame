@@ -3641,14 +3641,29 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let own = self.style(node);
             own.min_height == Length::Stretch || own.max_height == Length::Stretch
         };
-        if limited
-            && height.is_none()
-            && room_height.is_some()
-            && style.display != Display::Table
-            && self.measuring != node
-        {
+        let limited = limited && room_height.is_some() && style.display != Display::Table;
+        // The body of a quirks-mode document (`margin_trim::FILLS`) fills its room as a flex or grid container too; a
+        // block does so as it is laid out (`fill_room`). Its content makes a grid or a column taller than that, not a
+        // row; and a column's items stay where its content's height puts them (Edge 159, probed).
+        let filled = (style.margin_trim & margin_trim::FILLS != 0
+            && matches!(style.display, Display::Flex | Display::Grid)
+            && style.height.is_auto()
+            && !self.frame.is_vertical())
+            .then_some(cb_height.or(self.filled))
+            .flatten();
+        if (limited || filled.is_some()) && height.is_none() && self.measuring != node {
             let laid = self.ws.records[record as usize].height;
-            let limited = clamp_dimension(laid, &style, false, cb_height, extra_height);
+            let column = style.display == Display::Flex && !is_row(&style);
+            let least = if column || style.display == Display::Grid { laid } else { extra_height };
+            let kept = filled.is_some() && column;
+            let filled = filled.map_or(laid, |room| {
+                least.max(room - style.margin.resolve(self.edge_basis(node, cb_width)).vertical())
+            });
+            let limited = clamp_dimension(filled, &style, false, cb_height, extra_height);
+            if kept && limited >= laid {
+                self.ws.records[record as usize].height = limited;
+                return Ok(record);
+            }
             if limited != laid {
                 if roomed == node {
                     self.room = (node, room_width, room_height);

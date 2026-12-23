@@ -7304,6 +7304,31 @@ fn a_quirks_mode_html_element_and_body_fill_the_viewport() {
         insert(Some(2), child),
     ]);
     assert_eq!((rects[1].3, rects[2].3), (988.0, 20.0));
+    // A flex or grid body fills too, its margins apart from its child's, and within its maximum (Edge 159, probed; WPT
+    // css-flexbox `flexbox_quirks_body`): they were as tall as their content.
+    for display in [Display::Flex, Display::Grid] {
+        let body = block(display, None, 8.0, 8.0, true);
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), body), insert(Some(2), child)]);
+        assert_eq!((rects[1].3, rects[2].1, rects[2].3), (988.0, 11.0, 972.0), "{display:?}");
+        let mut bounded = body;
+        bounded.layout.max_height = Length::Points(100.0);
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), bounded), insert(Some(2), child)]);
+        assert_eq!((rects[1].3, rects[2].3), (988.0, 100.0), "{display:?}");
+        // Its content overflows a row, and makes a grid taller.
+        let tall = block(Display::Block, Some(1500.0), 0.0, 0.0, false);
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), body), insert(Some(2), tall)]);
+        let height = if display == Display::Flex { 972.0 } else { 1500.0 };
+        assert_eq!((rects[2].3, rects[3].3), (height, 1500.0), "{display:?}");
+    }
+    // A column's items do not grow in the room it fills, nor does it cut its content.
+    let mut column = block(Display::Flex, None, 8.0, 8.0, true);
+    column.layout.direction = FlexDirection::Column;
+    for (content, height) in [(20.0, 972.0), (1500.0, 1500.0)] {
+        let mut item = block(Display::Block, Some(content), 0.0, 0.0, false);
+        item.layout.grow = 1.0;
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), column), insert(Some(2), item)]);
+        assert_eq!((rects[2].3, rects[3].3), (height, content));
+    }
     // A shorter viewport: both laid out again, not taken from the cache.
     let (mut document, _) = document();
     let ids = apply(
