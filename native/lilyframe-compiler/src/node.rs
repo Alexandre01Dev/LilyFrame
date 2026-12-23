@@ -607,7 +607,7 @@ impl Cursor {
         let mut images = Vec::new();
         for part in &cased_parts[..cased_parts.len() - 1] {
             let part = part.trim();
-            if part.len() < 4 || !part[..4].eq_ignore_ascii_case("url(") {
+            if !part.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("url(")) {
                 return None;
             }
             let close = part.find(')').filter(|&c| c > 0)?;

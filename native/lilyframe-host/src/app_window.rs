@@ -69,7 +69,7 @@ impl ManifestIcon {
             Some(m) => m == "image/png",
             None => {
                 let path = self.src.split(['?', '#']).next().unwrap_or("");
-                path.len() > 4 && path[path.len() - 4..].eq_ignore_ascii_case(".png")
+                path.len() > 4 && path.as_bytes()[path.len() - 4..].eq_ignore_ascii_case(b".png")
             }
         };
         any && png
@@ -800,12 +800,13 @@ mod tests {
                 {"src":"logo.PNG?v=2"},
                 {"src":"","sizes":"16x16"},
                 {"sizes":"16x16"},
-                {"src":"plain.webp"}
+                {"src":"plain.webp"},
+                {"src":"éabc"}
             ]}"#,
         )
         .unwrap();
         let srcs: Vec<&str> = m.icons.iter().map(|i| i.src.as_str()).collect();
-        assert_eq!(srcs, ["code-192.png", "icons/all.png", "mask.png", "both.png", "logo.svg", "logo.PNG?v=2", "plain.webp"]);
+        assert_eq!(srcs, ["code-192.png", "icons/all.png", "mask.png", "both.png", "logo.svg", "logo.PNG?v=2", "plain.webp", "éabc"]);
         assert_eq!(m.icons[0].sizes, [(192, 192)]);
         assert_eq!(m.icons[0].mime.as_deref(), Some("image/png"));
         assert_eq!(m.icons[1].sizes, [(16, 16), (32, 32)], "016, +48, 0x0, 64x64x2, x64 and 128x are no sizes");

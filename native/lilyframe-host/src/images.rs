@@ -849,7 +849,7 @@ impl ImageStore {
     /// names (`live::read_site_file`). The host-live audit's R2: a bundle's address was read as written, an absolute path
     /// or `\\\\server\\share\\x.svg` included (any local SVG drawn, a connection opened to a server of its choosing).
     fn read_svg(&self, address: &str) -> Option<Vec<u8>> {
-        if address.trim_start().len() >= 5 && address.trim_start()[..5].eq_ignore_ascii_case("data:") {
+        if address.trim_start().get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
             return lilyframe_compiler::site::read_image(address.trim_start());
         }
         let file = crate::files::within_site(self.root.as_deref()?, address).or_else(|| {

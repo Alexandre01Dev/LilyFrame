@@ -979,7 +979,12 @@ fn local_face(name: &str) -> Option<String> {
 
 /// Whether an address is a data: URL.
 fn is_data(address: &str) -> bool {
-    address.trim_start().get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+    is_data_url(address.trim_start())
+}
+
+/// The same with nothing before it. (A name may be of any script: its fifth byte may be inside a character.)
+fn is_data_url(address: &str) -> bool {
+    address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
 }
 
 /// The font a data: URL holds, as a file (`woff::font_bytes`), decoded once an address (kept by its length and hash: an
@@ -1008,7 +1013,7 @@ fn data_font(address: &str) -> Option<String> {
 pub fn image_address(root: &str, directory: &str, src: &str) -> Option<String> {
     LAST_COMING.with(|l| l.set(false));
     let mut address = src.trim().to_string();
-    if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
+    if is_data_url(&address) {
         return Some(address);
     }
     if let Some(path) = file_url_path(&address) {
@@ -1300,7 +1305,7 @@ fn base64(text: &str) -> Option<Vec<u8>> {
 
 /// A data: URL's bytes (base64, or percent-encoded text), or a file's.
 pub fn read_image(address: &str) -> Option<Vec<u8>> {
-    if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
+    if is_data_url(address) {
         let comma = address.find(',')?;
         let header = &address[5..comma];
         let data = &address[comma + 1..];
@@ -1328,7 +1333,7 @@ pub const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 /// The first `count` bytes of an image and its whole length: enough to read its header without reading the file (a
 /// data: URL is its bytes already: all of them). None for a file that is not there or past `MAX_IMAGE_BYTES`.
 pub fn read_image_head(address: &str, count: usize) -> Option<(Vec<u8>, u64)> {
-    if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
+    if is_data_url(address) {
         let bytes = read_image(address)?;
         let length = bytes.len() as u64;
         return Some((bytes, length));
@@ -1348,7 +1353,7 @@ pub fn read_image_head(address: &str, count: usize) -> Option<(Vec<u8>, u64)> {
 /// not give.
 pub fn read_image_part(address: &str, at: u64, count: usize) -> Option<Vec<u8>> {
     let count = count.min(MAX_IMAGE_BYTES as usize);
-    if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
+    if is_data_url(address) {
         let bytes = read_image(address)?;
         let from = usize::try_from(at).ok().filter(|&f| f <= bytes.len())?;
         return Some(bytes[from..bytes.len().min(from.saturating_add(count))].to_vec());
@@ -1373,7 +1378,7 @@ pub fn read_image_part(address: &str, at: u64, count: usize) -> Option<Vec<u8>> 
 pub fn image_size(address: &str) -> Option<(f64, f64)> {
     type Stamp = (u64, std::time::SystemTime);
     static SIZES: Mutex<BTreeMap<String, (Stamp, Option<(f64, f64)>)>> = Mutex::new(BTreeMap::new());
-    if address.len() >= 5 && address.as_bytes()[..5].eq_ignore_ascii_case(b"data:") {
+    if is_data_url(address) {
         return image_size_read(address);
     }
     let file = std::fs::metadata(&*os_path(address)).ok()?;
@@ -1452,7 +1457,7 @@ pub enum Unsized {
 
 /// What the image at an address is when `image_size` does not tell its size.
 pub fn unsized_image(address: &str) -> Unsized {
-    let data = address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:");
+    let data = is_data_url(address);
     // (A drive's letter is no scheme.)
     if !data && address.find(':').is_some_and(|c| c > 1) && has_scheme(address) {
         return Unsized::Unread;
@@ -2923,6 +2928,23 @@ mod tests {
         std::fs::write(&file, b"small").unwrap();
         assert_eq!(read_image(&file.to_string_lossy()).as_deref(), Some(&b"small"[..]));
         assert!(read_image(&dir.join("none.png").to_string_lossy()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Pictures whose names are of any script, whose first characters end at any byte.
+    #[test]
+    fn a_picture_s_name_may_be_of_any_script() {
+        let dir = std::env::temp_dir().join(format!("lf-site-any-script-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = full_path(&dir.to_string_lossy());
+        // (The head of a GIF, 7 by 2.)
+        for name in ["é", "ééé.gif", "画像.gif", "a画像.gif", "ab画.gif", "abc画.gif", "abcd画.gif", "data画.gif", "😀.gif"] {
+            std::fs::write(dir.join(name), b"GIF89a\x07\x00\x02\x00\x00\x00\x00").unwrap();
+            let address = image_address(&root, &root, name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(image_size(&address), Some((7.0, 2.0)), "{name}");
+            assert!(matches!(unsized_image(name), Unsized::Broken), "{name}");
+            assert!(read_image(name).is_none() && read_image_head(name, 9).is_none() && read_image_part(name, 0, 9).is_none(), "{name}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

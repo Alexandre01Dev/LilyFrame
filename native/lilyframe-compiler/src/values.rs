@@ -1047,8 +1047,7 @@ impl MathParser<'_> {
         // CSS Values 4 §10.7.1's constants, whole words: e, pi, infinity, -infinity, NaN (case-insensitive).
         let rest = &self.text[self.i..];
         for (word, value) in [("-infinity", f64::NEG_INFINITY), ("infinity", f64::INFINITY), ("pi", std::f64::consts::PI), ("e", std::f64::consts::E), ("nan", f64::NAN)] {
-            if rest.len() >= word.len()
-                && rest[..word.len()].eq_ignore_ascii_case(word)
+            if rest.get(..word.len()).is_some_and(|start| start.eq_ignore_ascii_case(word))
                 && !rest[word.len()..].chars().next().is_some_and(|c| is_word_char(c) || c == '-' || c == '(')
             {
                 self.i += word.len();
@@ -1528,6 +1527,11 @@ mod tests {
         assert_eq!(resolve_math("calc(1px + 1deg)"), "calc(1px + 1deg)");
         assert_eq!(resolve_math("round(calc(1px + 10%))"), "round(calc(1px + 10%))");
         assert_eq!(resolve_math("calc(infinity * 1px)"), "calc(infinity * 1px)");
+        // A word of another script is no constant, wherever its characters end.
+        for word in ["é", "né", "ïnfinity", "infinit画", "-画", "画像"] {
+            let written = format!("calc(1px * {word})");
+            assert_eq!(resolve_math(&written), written);
+        }
         assert_eq!(resolve_math("mod(5px, 0px)"), "mod(5px, 0px)");
         // Only functions: words that end with a function's name are not one.
         assert_eq!(resolve_math("my-sqrt(4) xsin(1)"), "my-sqrt(4) xsin(1)");
