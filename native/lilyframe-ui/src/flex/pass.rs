@@ -2461,7 +2461,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut child = source.first_child(slot as u32);
         while let (false, Some(index)) = (reads, child) {
             let child_style = self.style(index);
-            reads = percent(child_style.height)
+            // (`stretch` fills it, as 100 % does.)
+            reads = reads_room(&child_style, false)
+                || percent(child_style.height)
                 || percent(child_style.min_height)
                 || percent(child_style.max_height)
                 || percent(child_style.basis)
@@ -11160,8 +11162,15 @@ fn transferred_limits(
     other_extra: f64,
     extra: f64,
 ) -> Limits {
+    // (A `stretch` height limit is of the containing block's height, less its margins, as `definite_height` has it; an
+    // absolute box's room is less its insets too, not known here.)
+    let filled = |length: Length| {
+        let height = row && length == Length::Stretch && !style.position.out_of_flow();
+        other_reference.filter(|_| height).map(|cb| (cb - style.margin.resolve(None).vertical()).max(other_extra))
+    };
     let convert = |length: Length| {
-        dimension(length, other_reference, other_extra, style)
+        filled(length)
+            .or_else(|| dimension(length, other_reference, other_extra, style))
             .map(|other| transfer(other, other_extra, extra, ratio, !row, style.ratio_box()))
     };
     let (minimum, maximum) = if row {

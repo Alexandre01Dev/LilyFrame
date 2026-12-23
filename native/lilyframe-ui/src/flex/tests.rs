@@ -7714,3 +7714,27 @@ fn a_keyword_minimum_height_wins_over_a_maximum() {
         assert_eq!((at.x, at.y), second, "{height}");
     }
 }
+
+/// A box of a preferred ratio that fills its container's height with `stretch`, as its height or as a limit of it, is as wide
+/// as that gives it in the width a row's stretched item takes from it, as with `height: 100%` (Edge 159, probed; WPT
+/// css-sizing `stretch/flex-item-height-002`): it was nothing wide.
+#[test]
+fn a_ratio_transfers_a_stretched_height_to_a_flex_items_width() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for sizes in [
+        Style { height: Length::Percent(100.0), ..block },
+        Style { height: Length::Stretch, ..block },
+        Style { min_height: Length::Stretch, ..block },
+        Style { height: p(200.0), max_height: Length::Stretch, ..block },
+    ] {
+        for float in [Float::Left, Float::None] {
+            let mut tree = FlexTree::new(Style { width: p(1000.0), ..block });
+            let row = tree.add(NodeId::ROOT, Style { height: p(60.0), ..Style::default() }).unwrap();
+            let item = tree.add(row, block).unwrap();
+            let filling = tree.add(item, Style { float, aspect_ratio: Some(2.0), ..sizes }).unwrap();
+            let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+            let (item, filling) = (bounds(&layout, item), bounds(&layout, filling));
+            assert_eq!((item.width, filling.width, filling.height), (120.0, 120.0, 60.0), "{:?} {:?} {:?} {float:?}", sizes.height, sizes.min_height, sizes.max_height);
+        }
+    }
+}
