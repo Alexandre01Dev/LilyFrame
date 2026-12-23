@@ -115,3 +115,18 @@ fn the_first_line_s_letters_are_the_text_s_own() {
     assert_eq!(copied.matches("one two").count(), 1, "{copied:?}");
     assert!(copied.contains("three") && copied.contains("four"), "{copied:?}");
 }
+
+/// A page opens and is drawn whatever the lines of an initial letter: no larger than the core's coordinates, its place too.
+#[test]
+fn an_initial_letter_of_vast_lines_is_drawn() {
+    let dir = std::env::temp_dir().join(format!("lf-vast-initial-letter-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (line, letter) in [("2000000px", "1000"), ("2000000px", "1000 255"), ("1e30px", "1000"), ("2000000px", "2 1000"), ("20px", "1000 1; margin-top: 33000000px")] {
+        let style = format!("body{{margin:0;font:16px Arial}}#p{{line-height:{line}}}#p::first-letter{{initial-letter:{letter}}}");
+        std::fs::write(dir.join("index.html"), format!("<!doctype html><style>{style}</style><p id=p>Hello</p><p>the rest of the page</p>")).unwrap();
+        let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap_or_else(|why| panic!("{line}, {letter}: {why}"));
+        let drawn = opened.view.frame(&mut LetterHost, &mut DrawList::new(), Rect::new(0.0, 0.0, 800.0, 600.0), 1.0);
+        assert!(drawn.is_ok(), "{line}, {letter}: {}", drawn.err().unwrap().0);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

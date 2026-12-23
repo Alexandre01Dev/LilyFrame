@@ -368,8 +368,9 @@ impl Compilation {
         }
         let mut substituted = false;
         if has_substitution(&value) {
-            // (A place among siblings is a number, not text to put there: where none is valid, the declaration is dropped.)
-            if siblings_counted(&lower_invariant(&value)).is_some_and(|counted| !is_valid(&property, &counted)) {
+            // (A place among siblings is a number, not text to put there: where none is valid, the declaration is dropped, as
+            // `@supports` says of it.)
+            if siblings_counted(&lower_invariant(&value)).is_some_and(|counted| !crate::supported::declaration(&d.property, &counted)) {
                 self.invalid(&property, &value);
                 return;
             }

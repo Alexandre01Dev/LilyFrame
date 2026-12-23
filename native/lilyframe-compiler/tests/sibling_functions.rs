@@ -48,3 +48,30 @@ fn a_place_is_valid_where_a_number_is() {
     assert!(!supports_declaration("width", "sibling-count()"));
     assert!(!supports_declaration("z-index", "sibling-index(1)"));
 }
+
+/// The cascade drops a value with a place in it where `@supports` says no, and there only: of a property that only paints too.
+#[test]
+fn a_place_is_kept_where_supports_says_so() {
+    for (property, value, kept) in [
+        ("animation-delay", "calc(sibling-index() * 50ms)", true),
+        ("transition-delay", "calc(sibling-index() * 50ms)", true),
+        ("transition", "opacity 1s calc(sibling-index() * 50ms)", true),
+        ("filter", "hue-rotate(calc(sibling-index() * 30deg))", true),
+        ("border-radius", "calc(sibling-index() * 2px)", true),
+        ("background-position", "calc(sibling-index() * 10px) 0px", true),
+        ("background-image", "linear-gradient(calc(sibling-index() * 10deg), red, blue)", true),
+        ("clip-path", "inset(calc(sibling-index() * 1px))", true),
+        ("text-shadow", "calc(sibling-index() * 1px) 1px red", true),
+        ("outline-offset", "calc(sibling-index() * 1px)", true),
+        ("padding-inline-start", "calc(sibling-index() * 1px)", true),
+        ("width", "calc(sibling-index() * 1px)", true),
+        ("filter", "sibling-index()", false),
+        ("border-radius", "sibling-count()", false),
+        ("padding-inline-start", "sibling-index()", false),
+        ("width", "sibling-index()", false),
+    ] {
+        let p = page(&format!("p {{ {property}: {value} }}"), "<p>a</p>");
+        assert_eq!(supports_declaration(property, value), kept, "{property}: {value}");
+        assert_eq!(!p.warnings.iter().any(|w| w.contains("sibling-")), kept, "{property}: {value}: {:?}", p.warnings);
+    }
+}

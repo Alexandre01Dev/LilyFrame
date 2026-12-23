@@ -1592,9 +1592,11 @@ fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
         // others only have a value to take from the parent's.
         let others = if kind == "inherit" { NOT_INHERITED } else { &[] };
         let mut names: Vec<String> = crate::compiler::INHERITED.iter().chain(ALSO_INHERITED).chain(others).map(|p| p.to_string()).collect();
+        let mut known: HashSet<String> = names.iter().cloned().collect();
         for g in &found {
             let p = g.value.declaration.property.to_ascii_lowercase();
-            if !names.contains(&p) {
+            if !known.contains(&p) {
+                known.insert(p.clone());
                 names.push(p);
             }
         }
@@ -5368,6 +5370,14 @@ mod tests {
 
     /// `all: initial` stands for each property the element declares and the inherited ones, in its place: what comes
     /// after it still wins.
+    /// What is noted as taken by name (`compiler::taken`) is what the engine knows: each property of `all: inherit` is.
+    #[test]
+    fn all_stands_for_known_properties() {
+        for name in super::NOT_INHERITED {
+            assert!(crate::supported::known(name), "{name}");
+        }
+    }
+
     #[test]
     fn all_initial_stands_for_each_property() {
         let v = last_values("div { display: flex; all: initial; width: 4px }", "<!doctype html><div>x</div>", None);

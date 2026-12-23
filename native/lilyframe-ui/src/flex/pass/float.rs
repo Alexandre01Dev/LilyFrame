@@ -482,7 +482,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if let Some(exclusion) = self.ws.exclusions.last_mut() {
             exclusion.letter = true;
         }
-        Ok((placed, below + raised.max(0.0) * line))
+        // (No longer than Blink's lengths, which saturate: a page with a vast letter is laid out all the same.)
+        Ok((placed, below + (raised.max(0.0) * line).min(crate::flex::style::LAYOUT_UNIT_MAX)))
     }
 
     /// A float of a run at `run_top` (in the container), after content that ends at `anchor` (its line's top and

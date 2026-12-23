@@ -53,6 +53,11 @@ fn table() -> &'static (Vec<Row>, HashMap<&'static str, usize>) {
     })
 }
 
+/// Whether this engine does something with a property, its name in lower case.
+pub(crate) fn known(property: &str) -> bool {
+    table().1.contains_key(property)
+}
+
 /// Whether `property: value` is a declaration this engine supports, both in lower case.
 pub fn declaration(property: &str, value: &str) -> bool {
     let value = value.trim();

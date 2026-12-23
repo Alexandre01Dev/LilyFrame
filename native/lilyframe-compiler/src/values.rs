@@ -448,7 +448,7 @@ pub fn gap(value: &str) -> Option<UiLength> {
 
 /// The longest length there is and the least, Blink's `kMaxValueForCssLength` and `kMinValueForCssLength`: any past them is
 /// that one. (The core refuses a page with a box past 1e9 px: one `left: -99999999999px` lost it all.)
-const LONGEST: f64 = (i32::MAX / 64 - 2) as f64;
+pub(crate) const LONGEST: f64 = (i32::MAX / 64 - 2) as f64;
 const LEAST: f64 = (i32::MIN / 64 + 2) as f64;
 
 pub fn length(value: &str, allow_auto: bool) -> Option<UiLength> {
