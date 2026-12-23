@@ -516,9 +516,12 @@ fn core_places(page: &Page, n: usize, named: &AnchorNames) -> bool {
     if page.nodes[n].parent != Some(block) {
         return true;
     }
-    let tries = spec.tries.iter().map(|tried| (&tried.rules, tried.target.as_deref()));
-    let options = std::iter::once((&spec.rules, spec.target.as_deref())).chain(tries);
-    let mut names = options.flat_map(|(rules, target)| rules.iter().map(move |rule| rule.name.as_deref().or(target)).chain(std::iter::once(target)));
+    let tries = spec.tries.iter().map(|tried| (&tried.rules, &tried.formulas, tried.target.as_deref()));
+    let options = std::iter::once((&spec.rules, &spec.formulas, spec.target.as_deref())).chain(tries);
+    let mut names = options.flat_map(|(rules, formulas, target)| {
+        let named = formulas.iter().flat_map(|formula| formula.names()).map(Some);
+        rules.iter().map(move |rule| rule.name.as_deref().or(target)).chain(named).chain(std::iter::once(target))
+    });
     !names.any(|name| name.and_then(|name| anchor_named(page, named, name, n)).is_some_and(|anchor| core_places_later(page, anchor, block)))
 }
 

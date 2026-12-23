@@ -495,16 +495,16 @@ static int check_document(void *module)
     }
     uint8_t unknown[22];
     anchor_rule(unknown, 8);
-    /* A try (an @position-try rule): its flips, default anchor and alignment, one length (left: 3px), no rule and no area; cut
+    /* A try (an @position-try rule): its flips, default anchor and alignment, one length (left: 3px), no rule, no area and no formula; cut
      * anywhere it refuses the record; at most LF_UI_MAX_ANCHOR_FALLBACKS of them. */
-    uint8_t tried[32 * (LF_UI_MAX_ANCHOR_FALLBACKS + 1u)];
+    uint8_t tried[33 * (LF_UI_MAX_ANCHOR_FALLBACKS + 1u)];
     memset(tried, 0, sizeof tried);
     for (uint32_t index = 0; index <= LF_UI_MAX_ANCHOR_FALLBACKS; index++) {
         const double left = 3.0;
-        tried[32 * index] = 5;
-        tried[32 * index + 8] = 1;
-        tried[32 * index + 10] = 1;
-        memcpy(tried + 32 * index + 11, &left, sizeof left);
+        tried[33 * index] = 5;
+        tried[33 * index + 8] = 1;
+        tried[33 * index + 10] = 1;
+        memcpy(tried + 33 * index + 11, &left, sizeof left);
     }
     /* A position-area: right of the anchor and below it, every inset automatic, both alignments normal; one of no column. */
     const uint8_t area[5] = {6, 4, 4, 15, 15};
@@ -514,8 +514,15 @@ static int check_document(void *module)
     const uint8_t unscrolled[17] = {7};
     const double down = 120.0;
     memcpy(scrolled + 9, &down, sizeof down);
+    /* A formula: left: calc(anchor(left) * 2), of the anchor named 7; one that leaves no value. */
+    uint8_t formula[26] = {8, 0, 2, 1, 7};
+    const double twice = 2.0;
+    formula[16] = 0;
+    formula[17] = 5;
+    memcpy(formula + 18, &twice, sizeof twice);
+    const uint8_t no_value[4] = {8, 0, 1, 3};
     int cut_tries_refused = set_anchors != NULL;
-    for (uint32_t length = 1; cut_tries_refused && length < 32; length++) {
+    for (uint32_t length = 1; cut_tries_refused && length < 33; length++) {
         /* In a buffer of its length, so that a read past it is one past the allocation. */
         uint8_t *cut = malloc(length);
         if (cut == NULL) {
@@ -537,10 +544,13 @@ static int check_document(void *module)
         || set_anchors(document, text_id, area, sizeof area) != LF_UI_OK
         || set_anchors(document, text_id, area, sizeof area - 1u) != LF_UI_MALFORMED_OPERATION
         || set_anchors(document, text_id, no_area, sizeof no_area) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, formula, sizeof formula) != LF_UI_OK
+        || set_anchors(document, text_id, formula, sizeof formula - 1u) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, no_value, sizeof no_value) != LF_UI_MALFORMED_OPERATION
         || set_anchors(document, text_id, scrolled, sizeof scrolled) != LF_UI_OK
         || set_anchors(document, text_id, scrolled, sizeof scrolled - 1u) != LF_UI_MALFORMED_OPERATION
         || set_anchors(document, text_id, unscrolled, sizeof unscrolled) != LF_UI_MALFORMED_OPERATION
-        || set_anchors(document, text_id, tried, 32u * LF_UI_MAX_ANCHOR_FALLBACKS) != LF_UI_OK
+        || set_anchors(document, text_id, tried, 33u * LF_UI_MAX_ANCHOR_FALLBACKS) != LF_UI_OK
         || set_anchors(document, text_id, tried, sizeof tried) != LF_UI_INVALID_COUNT
         || set_anchors(document, text_id, named, LF_UI_MAX_ANCHOR_RECORD + 1u) != LF_UI_INVALID_COUNT
         || set_anchors(document, stale, named, 6) != LF_UI_STALE_ID

@@ -317,7 +317,14 @@ pub fn is_valid(property: &str, value: &str) -> bool {
         return crate::anchor::declaration(property, value).is_some();
     }
     if value.contains("anchor") && calls_unresolved(value) {
-        return matches!(crate::anchor::declaration(property, value), Some(crate::anchor::Anchored::Rule(..)));
+        // (A shorthand of four sides: each as its own; `apply` splits it so.)
+        if matches!(property, "inset" | "margin") {
+            let sides = crate::values::words(value);
+            let own = |at: usize| if property == "margin" { ["margin-top", "margin-right", "margin-bottom", "margin-left"][at] } else { ["top", "right", "bottom", "left"][at] };
+            let side = |at: usize| sides.get(at).or_else(|| sides.get(at.wrapping_sub(2))).unwrap_or(&sides[0]);
+            return (1..=4).contains(&sides.len()) && (0..4).all(|at| is_valid(own(at), side(at)));
+        }
+        return matches!(crate::anchor::declaration(property, value), Some(crate::anchor::Anchored::Rule(..) | crate::anchor::Anchored::Formula(_) | crate::anchor::Anchored::Invalid));
     }
     // Edge 158 has neither fit-content() nor stretch() on a box's size: dropped, as it drops them.
     if SIZE_PROPERTIES.contains(&property) && (value.starts_with("fit-content(") || value.starts_with("stretch(")) {

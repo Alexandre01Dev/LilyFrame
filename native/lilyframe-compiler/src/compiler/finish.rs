@@ -610,8 +610,10 @@ pub(super) fn position_area(c: &Computed, parent: &Computed, s: &mut UiStyle) ->
     // (The containing block's flow is told from the parent's: the compiler does not know which box that block is.)
     let flow = |c: &Computed| crate::anchor::Flow::of(&c.writing_mode, &c.direction);
     let (around, own_flow) = (flow(parent), flow(c));
-    if !spec.rules.is_empty() {
-        std::rc::Rc::make_mut(&mut spec).rules.iter_mut().for_each(|rule| rule.resolve(around, own_flow));
+    if !spec.rules.is_empty() || !spec.formulas.is_empty() {
+        let spec = std::rc::Rc::make_mut(&mut spec);
+        spec.rules.iter_mut().for_each(|rule| rule.resolve(around, own_flow));
+        spec.formulas.iter_mut().for_each(|formula| formula.resolve(around, own_flow));
     }
     let applies = matches!(c.position.as_str(), "absolute" | "fixed") && spec.target.is_some();
     let Some(value) = spec.area.clone() else {
@@ -634,7 +636,7 @@ pub(super) fn position_area(c: &Computed, parent: &Computed, s: &mut UiStyle) ->
     for (axis, mask) in tracks.into_iter().enumerate() {
         // Rule properties: 0 left, 1 top, 2 right, 3 bottom.
         let (start, end) = (axis as u8, axis as u8 + 2);
-        if own.rules.iter().any(|rule| rule.property == start || rule.property == end) {
+        if own.anchors(&[start, end]) {
             continue;
         }
         zone.ways |= 4 << axis;
@@ -759,6 +761,10 @@ pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, parent: &
             (style.margin.top, of.margin.top),
             (style.margin.right, of.margin.right),
             (style.margin.bottom, of.margin.bottom),
+            (style.min_width, of.min_width),
+            (style.min_height, of.min_height),
+            (style.max_width, of.max_width),
+            (style.max_height, of.max_height),
         ];
         // (A size by its content, `min-content` and its like, is not told: the element's own stays.)
         let length = |l: UiLength| match l.unit {
@@ -785,7 +791,7 @@ pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, parent: &
         };
         let alignment = [if of.justify_self == style.justify_self { 0 } else { justify }, if of.align_self == style.align_self { 0 } else { align }];
         spec.fallbacks.push(TRY | flips);
-        spec.tries.push(AnchorTry { target: own.target, rules: own.rules, lengths, alignment, zone: own.zone });
+        spec.tries.push(AnchorTry { target: own.target, rules: own.rules, formulas: own.formulas, lengths, alignment, zone: own.zone });
     }
 }
 
@@ -805,7 +811,7 @@ fn anchor_center(c: &Computed, own: &mut crate::anchor::AnchorSpec) {
 }
 
 pub(super) fn layered_insets(s: &mut UiStyle, anchor: Option<&crate::anchor::AnchorSpec>) {
-    let anchored = |axis: [u8; 2]| anchor.is_some_and(|a| a.rules.iter().any(|r| axis.contains(&r.property)));
+    let anchored = |axis: [u8; 2]| anchor.is_some_and(|a| a.anchors(&axis));
     if s.inset.left == UiLength::Auto && s.inset.right == UiLength::Auto && !anchored([0, 2]) {
         s.inset.left = UiLength::Zero;
     }

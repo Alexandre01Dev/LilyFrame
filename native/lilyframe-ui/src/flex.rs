@@ -24,7 +24,7 @@ pub use style::{BaselineEdge, BaselineSource, InitialLetter, InlineBaseline, Siz
 pub use style::{ClipMarginEdge, ColumnWrap, Multicol, OverflowClipMargin, ScrollbarGutter, column_rule, multicol_flags};
 pub(crate) use style::LAYOUT_UNIT_MAX;
 pub use pass::anchor::{
-    AnchorRecordError, AnchorRule, AnchorTry, AnchorZone, Anchoring, FLIP_BLOCK, FLIP_INLINE, MAX_ANCHOR_FALLBACKS, MAX_ANCHOR_NAMES,
+    AnchorFormula, AnchorRecordError, AnchorRule, AnchorTerm, AnchorTry, AnchorZone, Anchoring, FLIP_BLOCK, FLIP_INLINE, MAX_ANCHOR_FALLBACKS, MAX_ANCHOR_NAMES,
     MAX_ANCHOR_RULES,
 };
 

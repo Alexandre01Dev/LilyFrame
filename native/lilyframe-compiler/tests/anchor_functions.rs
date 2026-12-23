@@ -21,9 +21,13 @@ fn top_of(css: &str) -> UiLength {
 fn an_anchored_inset_compiles_its_fallback_and_keeps_its_rule() {
     assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(bottom) }"), UiLength::Auto);
     assert_eq!(top_of("#a { position: absolute; top: 10px; top: ANCHOR(--a bottom, 4px) }"), UiLength::Points(4.0));
-    // Malformed, or where no layout reads an anchor: dropped, the declaration before stays.
-    assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(left) }"), UiLength::Points(10.0));
-    assert_eq!(top_of("#a { position: absolute; top: 10px; top: calc(anchor(bottom) * 2) }"), UiLength::Points(10.0));
+    // An edge of the other axis is valid and reads none, a product is a formula: `auto` in the style (Chromium 152).
+    assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(left) }"), UiLength::Auto);
+    assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(left, 7px) }"), UiLength::Auto);
+    assert_eq!(top_of("#a { position: absolute; top: 10px; top: calc(anchor(bottom) * 2) }"), UiLength::Auto);
+    // Malformed: dropped, the declaration before stays.
+    assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(bottom) 1px }"), UiLength::Points(10.0));
+    assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(bottom, auto) }"), UiLength::Points(10.0));
     assert_eq!(top_of("#a { position: absolute; top: 10px; top: calc(20px + 2px) }"), UiLength::Points(22.0));
     let p = compiled("#a { position: absolute; anchor-name: --x; position-anchor: --b; top: calc(anchor(bottom) + 4px); width: anchor-size(width); position-try-fallbacks: flip-block }");
     let a = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a");
@@ -134,7 +138,11 @@ fn supports_answers_as_anchor_positioning_is_kept() {
     for condition in ["(top: anchor(top))", "(width: anchor-size(width))", "(top: calc(anchor(top) + 4px))", "(anchor-name: --a)", "(position-anchor: --a)", "(position-try-fallbacks: flip-block)", "(position-area: top span-left)"] {
         assert!(supports(condition), "{condition}");
     }
-    for condition in ["(margin-top: anchor(top))", "(top: anchor(left))", "(anchor-name: a)"] {
+    // (Chromium 152's `CSS.supports` on each.)
+    for condition in ["(top: anchor(left))", "(top: min(anchor(top), 4px))", "(margin: anchor-size(width))", "(min-width: anchor-size(width))", "(left: anchor(left, 0))", "(left: anchor(left, 1em))", "(inset: anchor(top))"] {
+        assert!(supports(condition), "{condition}");
+    }
+    for condition in ["(margin-top: anchor(top))", "(width: anchor(left))", "(padding-left: anchor-size(width))", "(left: calc(anchor(left) + 1))", "(left: anchor(left, 1))", "(left: anchor(left, auto))", "(anchor-name: a)"] {
         assert!(!supports(condition), "{condition}");
     }
     // A keyword or a string that only names an anchor is no call to it.

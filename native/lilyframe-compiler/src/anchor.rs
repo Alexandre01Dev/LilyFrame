@@ -22,6 +22,85 @@ pub struct AnchorRule {
     pub offset: f64,
 }
 
+/// A step of a formula, in postfix order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnchorTerm {
+    /// Pixels and a percentage.
+    Length(f64, f64),
+    /// An anchor's edge or size, as a rule's; the `fallback` next terms are what stands when it is not found.
+    Anchor { size: bool, name: Option<String>, along: f64, fallback: u8 },
+    Add,
+    Subtract,
+    Multiply(f64),
+    Min,
+    Max,
+}
+
+/// A value that reads anchors in a way no rule says: several of them, `min()` and its like, a percentage, or a property that
+/// is no rule's (`min-width: anchor-size(width)`). Compiled as the property's initial value: the layout alone reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnchorFormula {
+    /// [`anchored_property`].
+    pub property: u8,
+    pub terms: Vec<AnchorTerm>,
+}
+
+/// Most terms in a formula (the core's `MAX_ANCHOR_TERMS`).
+const MAX_TERMS: usize = 48;
+
+impl AnchorFormula {
+    /// [`AnchorRule::resolve`].
+    pub fn resolve(&mut self, around: Flow, own: Flow) {
+        let axis = usize::from(self.property & 1);
+        for term in &mut self.terms {
+            if let AnchorTerm::Anchor { size, along, .. } = term {
+                *along = physical(*along, if *size { None } else { Some(axis) }, around, own);
+            }
+        }
+    }
+
+    /// The anchors it names.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.terms.iter().filter_map(|term| if let AnchorTerm::Anchor { name, .. } = term { name.as_deref() } else { None })
+    }
+
+    fn line(&self) -> String {
+        let terms = self.terms.iter().map(|term| match term {
+            AnchorTerm::Length(px, percent) => format!(" l {px} {percent}"),
+            AnchorTerm::Anchor { size, name, along, fallback } => format!(" {} {} {along} {fallback}", if *size { "s" } else { "e" }, name.as_deref().unwrap_or("-")),
+            AnchorTerm::Add => " +".into(),
+            AnchorTerm::Subtract => " -".into(),
+            AnchorTerm::Multiply(by) => format!(" * {by}"),
+            AnchorTerm::Min => " <".into(),
+            AnchorTerm::Max => " >".into(),
+        });
+        format!("m {}{}\n", self.property, terms.collect::<String>())
+    }
+
+    fn read<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<Self> {
+        let property = words.next()?.parse().ok().filter(|p| *p <= 13)?;
+        let mut terms = Vec::new();
+        while let Some(word) = words.next() {
+            let mut number = || words.next()?.parse::<f64>().ok().filter(|n| n.is_finite());
+            terms.push(match word {
+                "l" => AnchorTerm::Length(number()?, number()?),
+                "s" | "e" => {
+                    let name = Some(words.next()?).filter(|n| *n != "-").map(str::to_string);
+                    let along = words.next()?.parse().ok().filter(|n: &f64| n.is_finite())?;
+                    AnchorTerm::Anchor { size: word == "s", name, along, fallback: words.next()?.parse().ok()? }
+                }
+                "+" => AnchorTerm::Add,
+                "-" => AnchorTerm::Subtract,
+                "*" => AnchorTerm::Multiply(number()?),
+                "<" => AnchorTerm::Min,
+                ">" => AnchorTerm::Max,
+                _ => return None,
+            });
+        }
+        (1..=MAX_TERMS).contains(&terms.len()).then_some(Self { property, terms })
+    }
+}
+
 /// An element's anchor positioning.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AnchorSpec {
@@ -30,6 +109,8 @@ pub struct AnchorSpec {
     /// Its default anchor (`position-anchor`).
     pub target: Option<String>,
     pub rules: Vec<AnchorRule>,
+    /// The properties whose values no rule says, none of them a rule's too.
+    pub formulas: Vec<AnchorFormula>,
     /// `position-try-fallbacks`, each a flip: bit 0 flip-block, bit 1 flip-inline (bit 2 flip-start is not kept); with
     /// [`TRY`], of the next of `tries`.
     pub fallbacks: Vec<u8>,
@@ -72,8 +153,9 @@ pub const TRY: u8 = 0x80;
 pub struct AnchorTry {
     pub target: Option<String>,
     pub rules: Vec<AnchorRule>,
-    /// The insets, width and height (a rule's properties 0 to 5) and the margins (6 left, 7 top, 8 right, 9 bottom): None
-    /// for auto, else pixels and a percentage.
+    pub formulas: Vec<AnchorFormula>,
+    /// The insets, width and height (a rule's properties 0 to 5), the margins, the minimums and the maximums
+    /// ([`anchored_property`]): None for auto and none, else pixels and a percentage.
     pub lengths: Vec<(u8, Option<[f64; 2]>)>,
     /// `justify-self` and `align-self`: 1 start, 2 end, 3 center, 4 stretch, 5 normal; 0 as its style has it.
     pub alignment: [u8; 2],
@@ -86,15 +168,28 @@ impl AnchorSpec {
         self.names.is_empty() && !self.places()
     }
 
+    /// Whether one of `properties` reads an anchor.
+    pub fn anchors(&self, properties: &[u8]) -> bool {
+        self.rules.iter().any(|r| properties.contains(&r.property)) || self.formulas.iter().any(|m| properties.contains(&m.property))
+    }
+
+    /// Forgets what these properties read (a later declaration of theirs).
+    pub fn forget(&mut self, properties: &[u8]) {
+        self.rules.retain(|r| !properties.contains(&r.property));
+        self.formulas.retain(|m| !properties.contains(&m.property));
+    }
+
     /// Whether anchors place its box: by its own rules, by those of a fallback, or by a default anchor alone (the scrollable
     /// containing block).
     pub fn places(&self) -> bool {
-        !self.rules.is_empty() || !self.tries.is_empty() || self.target.is_some()
+        !self.rules.is_empty() || !self.formulas.is_empty() || !self.tries.is_empty() || self.target.is_some()
     }
 
     /// Its record's body: lines of text (`n <names>`, `t <name>`, `r <property> <name or -> <along> <offset>`,
     /// `a <columns> <rows> <automatic insets> <ways>`, `f <flips>`; each try after them, `y <name or -> <justify> <align>`, its lengths `l <property> auto` or `l
-    /// <property> <pixels> <percentage>`, its rules and its area).
+    /// <property> <pixels> <percentage>`, its rules, its formulas and its area). A formula: `m <property>` then its terms, `l
+    /// <pixels> <percentage>`, `e` (an edge) or `s` (a size) `<name or -> <along> <fallback terms>`, `+`, `-`, `* <number>`, `<`
+    /// (minimum), `>` (maximum).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut s = String::new();
         if !self.names.is_empty() {
@@ -106,6 +201,7 @@ impl AnchorSpec {
         for r in &self.rules {
             s += &format!("r {} {} {} {}\n", r.property, r.name.as_deref().unwrap_or("-"), r.along, r.offset);
         }
+        self.formulas.iter().for_each(|m| s += &m.line());
         if let Some(zone) = &self.zone {
             s += &zone.line();
         }
@@ -123,6 +219,7 @@ impl AnchorSpec {
             for r in &t.rules {
                 s += &format!("r {} {} {} {}\n", r.property, r.name.as_deref().unwrap_or("-"), r.along, r.offset);
             }
+            t.formulas.iter().for_each(|m| s += &m.line());
             if let Some(zone) = &t.zone {
                 s += &zone.line();
             }
@@ -149,6 +246,10 @@ impl AnchorSpec {
                     let rules = spec.tries.last_mut().map_or(&mut spec.rules, |t| &mut t.rules);
                     rules.push(AnchorRule { property, name: (name != "-").then(|| name.to_string()), along, offset });
                 }
+                "m" => {
+                    let formula = AnchorFormula::read(words)?;
+                    spec.tries.last_mut().map_or(&mut spec.formulas, |t| &mut t.formulas).push(formula);
+                }
                 "a" => {
                     let numbers: Vec<u8> = words.map(|w| w.parse().ok()).collect::<Option<_>>()?;
                     let &[x, y, autos, ways] = &numbers[..] else { return None };
@@ -167,7 +268,7 @@ impl AnchorSpec {
                     spec.tries.push(AnchorTry { target, alignment, ..AnchorTry::default() });
                 }
                 "l" => {
-                    let property: u8 = words.next()?.parse().ok().filter(|p| *p <= 9)?;
+                    let property: u8 = words.next()?.parse().ok().filter(|p| *p <= 13)?;
                     let length = match words.next()? {
                         "auto" => None,
                         px => Some([px.parse().ok()?, words.next()?.parse().ok()?]).filter(|l: &[f64; 2]| l.iter().all(|v| v.is_finite())),
@@ -187,7 +288,7 @@ pub fn names_one(property: &str) -> bool {
     matches!(property, "anchor-name" | "position-anchor" | "position-area" | "position-try-fallbacks" | "position-try")
 }
 
-/// The properties whose values may read an anchor, as the rule's property number.
+/// The properties whose values may read an anchor, by number; a rule's are the first six.
 pub fn anchored_property(property: &str) -> Option<u8> {
     Some(match property {
         "left" => 0,
@@ -196,6 +297,14 @@ pub fn anchored_property(property: &str) -> Option<u8> {
         "bottom" => 3,
         "width" => 4,
         "height" => 5,
+        "margin-left" => 6,
+        "margin-top" => 7,
+        "margin-right" => 8,
+        "margin-bottom" => 9,
+        "min-width" => 10,
+        "min-height" => 11,
+        "max-width" => 12,
+        "max-height" => 13,
         _ => return None,
     })
 }
@@ -210,6 +319,20 @@ pub enum Anchored {
     Area(Option<String>),
     /// A rule and the value compiled meanwhile (the function's fallback, else auto).
     Rule(AnchorRule, String),
+    Formula(AnchorFormula),
+    /// Valid, but it reads no anchor there is (`left: anchor(top)`): the property's initial value.
+    Invalid,
+}
+
+/// The initial value of a property of [`anchored_property`]'s.
+pub fn initial(property: &str) -> &'static str {
+    if property.starts_with("margin") {
+        "0"
+    } else if property.starts_with("max-") {
+        "none"
+    } else {
+        "auto"
+    }
 }
 
 fn dashed(word: &str) -> bool {
@@ -265,7 +388,12 @@ pub fn declaration(property: &str, value: &str) -> Option<Anchored> {
         }
         _ => {
             let p = anchored_property(property)?;
-            rule(p, value).map(|(r, fallback)| Anchored::Rule(r, fallback))
+            // (The whole value is read first: a rule is a formula of one anchor, a length added.)
+            let formula = formula(p, value)?;
+            match rule(p, value) {
+                Some((r, fallback)) if !fallback.contains("anchor") => Some(Anchored::Rule(r, fallback)),
+                _ => Some(formula),
+            }
         }
     }
 }
@@ -371,18 +499,271 @@ fn logical_along(word: &str, words: &[&str; 4]) -> Option<f64> {
 impl AnchorRule {
     /// The edge or the size a flow names made physical: `around` its containing block's, `own` the box's (`self-`).
     pub fn resolve(&mut self, around: Flow, own: Flow) {
-        if self.along < LOGICAL {
-            return;
-        }
-        let at = (self.along - LOGICAL) as u8;
-        let (flow, second) = (if at & 2 != 0 { own } else { around }, at & 1 != 0);
-        let far = if self.property < 4 { flow.reversed(usize::from(self.property & 1)) != second } else { flow.vertical != second };
-        self.along = f64::from(u8::from(far));
+        self.along = physical(self.along, (self.property < 4).then_some(usize::from(self.property & 1)), around, own);
     }
+}
+
+/// An `along` made physical: an edge's on an axis, or a size's (none).
+fn physical(along: f64, axis: Option<usize>, around: Flow, own: Flow) -> f64 {
+    if along < LOGICAL {
+        return along;
+    }
+    let at = (along - LOGICAL) as u8;
+    let (flow, second) = (if at & 2 != 0 { own } else { around }, at & 1 != 0);
+    f64::from(u8::from(axis.map_or(flow.vertical, |axis| flow.reversed(axis)) != second))
+}
+
+/// A whole value as a formula: `anchor()` in an inset, `anchor-size()` in any of the properties, in `calc()`, `min()`, `max()`
+/// and `clamp()` with lengths, percentages and numbers. None when it does not parse.
+fn formula(property: u8, value: &str) -> Option<Anchored> {
+    let mut parser = FormulaParser { property, rest: value.trim(), depth: 0 };
+    if !["calc(", "min(", "max(", "clamp(", "anchor(", "anchor-size("].iter().any(|f| parser.rest.starts_with(f)) {
+        return None;
+    }
+    let read = parser.factor()?;
+    if !parser.rest.trim().is_empty() {
+        return None;
+    }
+    match read {
+        Value::Terms(terms) if terms.len() <= MAX_TERMS => Some(Anchored::Formula(AnchorFormula { property, terms })),
+        Value::Invalid => Some(Anchored::Invalid),
+        _ => None,
+    }
+}
+
+/// What a part of a formula is: a number, the terms that leave a length, or a length that is none.
+enum Value {
+    Number(f64),
+    Terms(Vec<AnchorTerm>),
+    Invalid,
+}
+
+impl Value {
+    /// Two lengths then a step; two numbers added, subtracted or compared.
+    fn with(self, other: Value, step: AnchorTerm) -> Option<Value> {
+        Some(match (self, other) {
+            (Value::Number(a), Value::Number(b)) => Value::Number(match step {
+                AnchorTerm::Add => a + b,
+                AnchorTerm::Subtract => a - b,
+                AnchorTerm::Min => a.min(b),
+                _ => a.max(b),
+            }),
+            (Value::Number(_), _) | (_, Value::Number(_)) => return None,
+            (Value::Terms(mut terms), Value::Terms(more)) => {
+                terms.extend(more);
+                terms.push(step);
+                Value::Terms(terms)
+            }
+            _ => Value::Invalid,
+        })
+    }
+
+    fn times(self, by: f64) -> Value {
+        match self {
+            Value::Number(n) => Value::Number(n * by),
+            Value::Terms(mut terms) => {
+                terms.push(AnchorTerm::Multiply(by));
+                Value::Terms(terms)
+            }
+            Value::Invalid => Value::Invalid,
+        }
+    }
+}
+
+struct FormulaParser<'a> {
+    property: u8,
+    rest: &'a str,
+    /// How many functions it is in.
+    depth: usize,
+}
+
+impl<'a> FormulaParser<'a> {
+    fn eat(&mut self, word: char) -> bool {
+        let rest = self.rest.trim_start().strip_prefix(word);
+        self.rest = rest.unwrap_or(self.rest);
+        rest.is_some()
+    }
+
+    fn sum(&mut self) -> Option<Value> {
+        let mut value = self.product()?;
+        loop {
+            // (Spaces on both sides, CSS Values 4 §10.8.)
+            let next = self.rest.trim_start();
+            let step = match next.as_bytes() {
+                [b'+', b' ', ..] => AnchorTerm::Add,
+                [b'-', b' ', ..] => AnchorTerm::Subtract,
+                _ => return Some(value),
+            };
+            self.rest = &next[1..];
+            value = value.with(self.product()?, step)?;
+        }
+    }
+
+    fn product(&mut self) -> Option<Value> {
+        let mut value = self.factor()?;
+        loop {
+            if self.eat('*') {
+                value = match (value, self.factor()?) {
+                    (Value::Number(by), other) | (other, Value::Number(by)) => other.times(by),
+                    _ => return None,
+                };
+            } else if self.eat('/') {
+                let Value::Number(by) = self.factor()? else { return None };
+                if by == 0.0 {
+                    return None;
+                }
+                value = value.times(1.0 / by);
+            } else {
+                return Some(value);
+            }
+        }
+    }
+
+    fn factor(&mut self) -> Option<Value> {
+        self.rest = self.rest.trim_start();
+        let Some(open) = self.rest.find(|c: char| c == '(' || c == ',' || c == ')' || c.is_whitespace() || c == '*' || c == '/').filter(|at| self.rest[*at..].starts_with('(')) else {
+            return self.leaf();
+        };
+        let (name, whole) = (&self.rest[..open], self.rest);
+        self.depth += 1;
+        if self.depth > MAX_TERMS {
+            return None;
+        }
+        self.rest = &self.rest[open + 1..];
+        let value = match name {
+            "" | "calc" => self.sum()?,
+            "min" | "max" => {
+                let mut value = self.sum()?;
+                while self.eat(',') {
+                    value = value.with(self.sum()?, if name == "min" { AnchorTerm::Min } else { AnchorTerm::Max })?;
+                }
+                value
+            }
+            "clamp" => {
+                let least = self.sum()?;
+                let value = self.eat(',').then(|| self.sum())??;
+                let most = self.eat(',').then(|| self.sum())??;
+                least.with(value.with(most, AnchorTerm::Min)?, AnchorTerm::Max)?
+            }
+            "anchor" | "anchor-size" => self.anchor(name == "anchor-size")?,
+            // Another function, of lengths alone.
+            _ => {
+                let mut depth = 0;
+                let end = whole.char_indices().find_map(|(at, c)| {
+                    depth += i32::from(c == '(') - i32::from(c == ')');
+                    (c == ')' && depth == 0).then_some(at)
+                })?;
+                self.rest = &whole[end..];
+                let (px, percent) = crate::values::math_length(&whole[..=end])?;
+                Value::Terms(vec![AnchorTerm::Length(px, percent)])
+            }
+        };
+        self.depth -= 1;
+        // (The end of the style sheet closes what is open, CSS Syntax 3 §5.4.8.)
+        (self.eat(')') || self.rest.trim().is_empty()).then_some(value)
+    }
+
+    fn leaf(&mut self) -> Option<Value> {
+        let end = self.rest.find(|c: char| matches!(c, ',' | ')' | '*' | '/') || c.is_whitespace()).unwrap_or(self.rest.len());
+        let word = &self.rest[..end];
+        self.rest = &self.rest[end..];
+        if let Ok(number) = word.parse::<f64>() {
+            return number.is_finite().then_some(Value::Number(number));
+        }
+        let (px, percent) = match word.strip_suffix('%') {
+            Some(percent) => (0.0, percent.parse().ok()?),
+            None => match crate::values::px(word) {
+                Some(px) => (px, 0.0),
+                // (Of the element's font or of the window: `Compilation::apply` reads the value again with it in pixels.)
+                None => (relative(word)?, 0.0),
+            },
+        };
+        Some(Value::Terms(vec![AnchorTerm::Length(px, percent)]))
+    }
+
+    /// `anchor()` or `anchor-size()` after its parenthesis, to the one that closes it: its own terms, then its fallback's;
+    /// only the fallback's when it reads no edge of this property's axis.
+    fn anchor(&mut self, size: bool) -> Option<Value> {
+        if !size && self.property >= 4 {
+            return None;
+        }
+        let end = self.rest.find([',', ')']).unwrap_or(self.rest.len());
+        let main = &self.rest[..end];
+        self.rest = &self.rest[end..];
+        let read = anchor_arguments(self.property, size, main)?;
+        // (A fallback may be a length or a percentage without calc(), and a 0.)
+        let fallback = match self.eat(',').then(|| self.sum()) {
+            Some(value) => Some(match value? {
+                Value::Number(n) if n == 0.0 => Value::Terms(vec![AnchorTerm::Length(0.0, 0.0)]),
+                Value::Number(_) => return None,
+                value => value,
+            }),
+            None => None,
+        };
+        let Some((name, along)) = read else { return Some(fallback.unwrap_or(Value::Invalid)) };
+        let rest = match fallback {
+            Some(Value::Terms(terms)) if terms.len() < MAX_TERMS => terms,
+            Some(Value::Terms(_)) => return None,
+            _ => Vec::new(),
+        };
+        let mut terms = vec![AnchorTerm::Anchor { size, name, along, fallback: rest.len() as u8 }];
+        terms.extend(rest);
+        Some(Value::Terms(terms))
+    }
+}
+
+/// A length in a unit that is not of pixels: its number.
+fn relative(word: &str) -> Option<f64> {
+    let unit = word.find(|c: char| c.is_ascii_alphabetic())?;
+    let known = ["em", "rem", "ex", "rex", "ch", "rch", "cap", "rcap", "ic", "ric", "lh", "rlh", "cm", "mm", "q", "in", "pt", "pc"].contains(&&word[unit..])
+        || ["", "s", "l", "d"].iter().any(|size| word[unit..].strip_prefix(size).is_some_and(|rest| matches!(rest, "vw" | "vh" | "vi" | "vb" | "vmin" | "vmax")))
+        || matches!(&word[unit..], "cqw" | "cqh" | "cqi" | "cqb" | "cqmin" | "cqmax");
+    word[..unit].parse().ok().filter(|_| known)
+}
+
+/// The arguments of `anchor()` or `anchor-size()` before its fallback, in a property: the anchor it names and how far along
+/// it; `Some(None)` for an edge of the other axis. None when they are not such.
+fn anchor_arguments(property: u8, size: bool, main: &str) -> Option<Option<(Option<String>, f64)>> {
+    let (mut name, mut keyword) = (None, None);
+    for w in main.split_whitespace() {
+        if dashed(w) && name.is_none() {
+            name = Some(w.to_string());
+        } else if keyword.is_none() {
+            keyword = Some(w);
+        } else {
+            return None;
+        }
+    }
+    let vertical = property & 1 == 1;
+    let along = if size {
+        match keyword {
+            None => f64::from(u8::from(vertical)),
+            Some("width") => 0.0,
+            Some("height") => 1.0,
+            Some(logical) => logical_along(logical, &["inline", "block", "self-inline", "self-block"])?,
+        }
+    } else {
+        let start = property < 2;
+        match keyword? {
+            "left" | "right" if vertical => return Some(None),
+            "top" | "bottom" if !vertical => return Some(None),
+            "left" | "top" => 0.0,
+            "right" | "bottom" => 1.0,
+            edge @ ("start" | "end" | "self-start" | "self-end") => logical_along(edge, &["start", "end", "self-start", "self-end"])?,
+            "center" => 0.5,
+            "inside" => f64::from(u8::from(!start)),
+            "outside" => f64::from(u8::from(start)),
+            k => k.strip_suffix('%').and_then(|p| p.parse::<f64>().ok()).map(|p| p / 100.0)?,
+        }
+    };
+    Some(Some((name, along)))
 }
 
 /// `anchor()` or `anchor-size()` in a value, alone or in a calc() sum with lengths.
 fn rule(property: u8, value: &str) -> Option<(AnchorRule, String)> {
+    if property >= 6 {
+        return None;
+    }
     let size = property >= 4;
     let function = if size { "anchor-size(" } else { "anchor(" };
     let at = value.find(function)?;
@@ -409,39 +790,7 @@ fn rule(property: u8, value: &str) -> Option<(AnchorRule, String)> {
         Some((m, f)) => (m.trim(), Some(f.trim().to_string())),
         None => (args.trim(), None),
     };
-    let mut name = None;
-    let mut keyword = None;
-    for w in main.split_whitespace() {
-        if dashed(w) && name.is_none() {
-            name = Some(w.to_string());
-        } else if keyword.is_none() {
-            keyword = Some(w);
-        } else {
-            return None;
-        }
-    }
-    let vertical = property == 1 || property == 3 || property == 5;
-    let along = if size {
-        match keyword {
-            None => f64::from(u8::from(vertical)),
-            Some("width") => 0.0,
-            Some("height") => 1.0,
-            Some(logical) => logical_along(logical, &["inline", "block", "self-inline", "self-block"])?,
-        }
-    } else {
-        let start = property < 2;
-        match keyword? {
-            "left" if !vertical => 0.0,
-            "right" if !vertical => 1.0,
-            "top" if vertical => 0.0,
-            "bottom" if vertical => 1.0,
-            edge @ ("start" | "end" | "self-start" | "self-end") => logical_along(edge, &["start", "end", "self-start", "self-end"])?,
-            "center" => 0.5,
-            "inside" => f64::from(u8::from(!start)),
-            "outside" => f64::from(u8::from(start)),
-            k => k.strip_suffix('%').and_then(|p| p.parse::<f64>().ok()).map(|p| p / 100.0)?,
-        }
-    };
+    let (name, along) = anchor_arguments(property, size, main)??;
     // The rest of the value, the call taken out: lengths added to it (a sum in calc(), or nothing).
     let rest = format!("{}{}", &value[..at], &value[close + 1..]);
     let rest = rest.trim();
@@ -486,18 +835,41 @@ mod tests {
         assert_eq!((r.property, r.along), (4, 0.0));
         let Some(Anchored::Rule(r, _)) = declaration("bottom", "anchor(outside)") else { panic!() };
         assert_eq!(r.along, 0.0);
-        assert!(declaration("top", "anchor(left)").is_none());
+        assert!(matches!(declaration("top", "anchor(left)"), Some(Anchored::Invalid)));
         assert!(declaration("top", "anchor(bottom) + 4px").is_none());
         let Some(Anchored::Fallbacks(f)) = declaration("position-try-fallbacks", "flip-block, flip-block flip-inline") else { panic!() };
         assert_eq!(f, vec![(None, 1), (None, 3)]);
         let Some(Anchored::Fallbacks(f)) = declaration("position-try", "most-width --a flip-block, --b") else { panic!() };
         assert_eq!(f, vec![(Some("--a".into()), 1), (Some("--b".into()), 0)]);
         assert!(declaration("position-try-fallbacks", "--a --b").is_none());
-        let tried = AnchorTry { target: None, rules: vec![r.clone()], lengths: vec![(0, None), (6, Some([1.5, 20.0]))], alignment: [2, 0], zone: Some(AnchorZone { tracks: [7, 1], autos: 5, ways: 9 }) };
-        let mut spec = AnchorSpec { names: vec!["--a".into()], target: Some("--b".into()), rules: vec![r], fallbacks: vec![1, TRY | 2], tries: vec![tried], ..AnchorSpec::default() };
+        let Some(Anchored::Formula(formula)) = declaration("max-width", "max(anchor-size(--a, 10% - 1px), 4px)") else { panic!() };
+        let tried = AnchorTry { target: None, rules: vec![r.clone()], formulas: vec![formula.clone()], lengths: vec![(0, None), (6, Some([1.5, 20.0]))], alignment: [2, 0], zone: Some(AnchorZone { tracks: [7, 1], autos: 5, ways: 9 }) };
+        let mut spec = AnchorSpec { names: vec!["--a".into()], target: Some("--b".into()), rules: vec![r], formulas: vec![formula], fallbacks: vec![1, TRY | 2], tries: vec![tried], ..AnchorSpec::default() };
         assert_eq!(AnchorSpec::from_bytes(&spec.to_bytes()), Some(spec.clone()));
         spec.tries.clear();
         assert_eq!(AnchorSpec::from_bytes(&spec.to_bytes()), None);
+    }
+
+    /// What no rule says is a formula, in postfix order: `min()` and its like, a percentage, a fallback that reads an anchor.
+    #[test]
+    fn other_values_that_read_anchors_are_formulas() {
+        use AnchorTerm::*;
+        let terms = |property: &str, value: &str| match declaration(property, value) {
+            Some(Anchored::Formula(formula)) => formula.terms,
+            _ => panic!("{property}: {value}"),
+        };
+        let edge = |name: &str, along: f64, fallback: u8| Anchor { size: false, name: (!name.is_empty()).then(|| name.to_string()), along, fallback };
+        let width = Anchor { size: true, name: None, along: 0.0, fallback: 0 };
+        assert_eq!(terms("left", "min(anchor(right), anchor(--b left))"), [edge("", 1.0, 0), edge("--b", 0.0, 0), Min]);
+        assert_eq!(terms("left", "calc(anchor(left) * 2 + 10%)"), [edge("", 0.0, 0), Multiply(2.0), Length(0.0, 10.0), Add]);
+        assert_eq!(terms("top", "clamp(10px, anchor(bottom), 50px)"), [Length(10.0, 0.0), edge("", 1.0, 0), Length(50.0, 0.0), Min, Max]);
+        assert_eq!(terms("top", "anchor(--a top, calc((anchor(bottom) - 4px) / 2))"), [edge("--a", 0.0, 4), edge("", 1.0, 0), Length(4.0, 0.0), Subtract, Multiply(0.5)]);
+        assert_eq!([terms("left", "anchor-size(width)"), terms("min-width", "anchor-size()"), terms("margin-top", "anchor-size(width)")], [[width.clone()], [width.clone()], [width]]);
+        // An edge of the other axis is its fallback.
+        assert_eq!(terms("left", "anchor(top, 44px)"), [Length(44.0, 0.0)]);
+        for (property, value) in [("width", "anchor(left)"), ("margin-left", "anchor(left)"), ("left", "anchor(left) + 1px"), ("left", "calc(anchor(left) + 1)"), ("left", "calc(anchor(left) + 1px)x"), ("left", "calc(anchor(left) + 1zz)")] {
+            assert!(declaration(property, value).is_none(), "{property}: {value}");
+        }
     }
 
     /// `start` and its like are of the containing block's flow, `self-start` and its like of the box's.

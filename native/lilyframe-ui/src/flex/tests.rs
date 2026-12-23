@@ -3124,8 +3124,8 @@ fn an_anchored_box_takes_the_lengths_of_a_try() {
         let (mut tree, _) = anchor_root(100.0, 80.0);
         let positioned = tree.add(NodeId::ROOT, anchored_box(25.0)).unwrap();
         let mut anchoring = anchor_placed(&[(1, 1, 1.0, 0.0)], &[]);
-        for &tried in tried {
-            assert!(anchoring.add_try(tried));
+        for tried in tried {
+            assert!(anchoring.add_try(tried.clone()));
         }
         tree.set_anchoring(positioned, anchoring).unwrap();
         let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
@@ -3141,10 +3141,10 @@ fn an_anchored_box_takes_the_lengths_of_a_try() {
     };
     // left: 7px; top: 20%; width: 50%; margin-top: 3px.
     let placed = of(&[(0, Some((7.0, 0.0))), (1, Some((0.0, 20.0))), (4, Some((0.0, 50.0))), (7, Some((3.0, 0.0)))]);
-    assert_eq!(lay_out(&[placed]), (7.0, 23.0, 100.0, 25.0));
+    assert_eq!(lay_out(std::slice::from_ref(&placed)), (7.0, 23.0, 100.0, 25.0));
     // One that does not fit (left: 190px) is passed over; when none does, the box's own rules.
     let out = of(&[(0, Some((190.0, 0.0))), (1, Some((0.0, 0.0)))]);
-    assert_eq!(lay_out(&[out, placed]), (7.0, 23.0, 100.0, 25.0));
+    assert_eq!(lay_out(&[out.clone(), placed]), (7.0, 23.0, 100.0, 25.0));
     assert_eq!(lay_out(&[out]), (0.0, 90.0, 30.0, 25.0));
     // Its flips swap what it gives: top: 10px becomes bottom: 10px.
     let mut flipped = of(&[(1, Some((10.0, 0.0)))]);
@@ -3324,6 +3324,59 @@ fn anchored_boxes_with_fallbacks_inside_one_another_are_laid_out_a_bounded_numbe
         let layouts = layouts(depth);
         assert!(layouts <= 4 + 16 * (depth - 1), "{layouts} layouts at depth {depth}");
     }
+}
+
+/// Values no rule says (`AnchorFormula`): several anchors, `min()` and its like, a percentage, a fallback read when an anchor is
+/// not found, the property's initial value without one; margins, minimums and maximums. A flip turns an edge into the opposite
+/// one. As Chromium 152 places them (probed: two anchors at 20, 30 and 100, 60, both 40 × 10, in a block 200 square).
+#[test]
+fn a_formula_reads_anchors_where_no_rule_can() {
+    use AnchorTerm::{Add, Anchor, Length as Of, Max, Min, Multiply};
+    let lay_out = |style: Style, inner: (f64, f64), formulas: &[(u8, &[AnchorTerm])], fallbacks: &[u8], tried: Option<AnchorTry>| {
+        let (mut tree, _) = anchor_root(200.0, 30.0);
+        let inset = EdgeLengths { left: p(100.0), top: p(60.0), right: Length::Auto, bottom: Length::Auto };
+        let second = tree.add(NodeId::ROOT, block(Style { position: Position::Absolute, inset, width: p(40.0), height: p(10.0), ..Style::default() })).unwrap();
+        tree.set_anchoring(second, anchor_named(&[2])).unwrap();
+        let positioned = tree.add(NodeId::ROOT, style).unwrap();
+        let child = tree.add(positioned, block(Style { width: p(inner.0), height: p(inner.1), ..Style::default() })).unwrap();
+        let mut anchoring = anchor_placed(&[], fallbacks);
+        for &(property, terms) in formulas {
+            assert!(anchoring.add_formula(AnchorFormula { property, terms: terms.to_vec() }));
+        }
+        assert!(tried.is_none_or(|tried| anchoring.add_try(tried)));
+        assert_eq!(Anchoring::from_record(&anchoring.to_record()).as_ref(), Ok(&anchoring));
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, child).width, inner.0);
+        let rect = bounds(&layout, positioned);
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    let edge = |name: u32, along: f64, fallback: u8| Anchor { size: false, name, along, fallback };
+    let size = |name: u32, along: f64| Anchor { size: true, name, along, fallback: 0 };
+    let fixed = anchored_box(25.0);
+    // left: min(anchor(--a right), anchor(--b left)); top: calc(max(anchor(--a top), anchor(--b top)) * 2 + 5%).
+    let (left, top) = ([edge(1, 1.0, 0), edge(2, 0.0, 0), Min], [edge(1, 0.0, 0), edge(2, 0.0, 0), Max, Multiply(2.0), Of(0.0, 5.0), Add]);
+    assert_eq!(lay_out(fixed, (0.0, 0.0), &[(0, &left), (1, &top)], &[], None), (60.0, 130.0, 30.0, 25.0));
+    // An anchor that is not found: its fallback, 10%, or anchor(--b left); without one, auto, though the style has `top: 5px`.
+    assert_eq!(lay_out(fixed, (0.0, 0.0), &[(0, &[edge(9, 0.0, 1), Of(0.0, 10.0)])], &[], None).0, 20.0);
+    assert_eq!(lay_out(fixed, (0.0, 0.0), &[(0, &[edge(9, 0.0, 1), edge(2, 0.0, 0)])], &[], None).0, 100.0);
+    assert_eq!(lay_out(fixed, (0.0, 0.0), &[(1, &[edge(9, 0.0, 0), Of(3.0, 0.0), Add])], &[], None).1, 40.0);
+    // margin-left: anchor-size(--a width); margin-top: anchor-size(--none).
+    assert_eq!(lay_out(fixed, (0.0, 0.0), &[(6, &[size(1, 0.0)]), (7, &[size(9, 0.0)])], &[], None), (40.0, 5.0, 30.0, 25.0));
+    // Minimums and maximums, of a given size and of the content's.
+    assert_eq!(lay_out(fixed, (0.0, 0.0), &[(10, &[size(1, 0.0)]), (13, &[size(1, 1.0)])], &[], None), (0.0, 5.0, 40.0, 10.0));
+    let auto = Style { width: Length::Auto, height: Length::Auto, ..fixed };
+    assert_eq!(lay_out(auto, (90.0, 70.0), &[(12, &[size(1, 0.0)]), (13, &[size(9, 0.0)])], &[], None), (0.0, 5.0, 40.0, 70.0));
+    // bottom: calc(anchor(--a top) + 1px), 40 high in the 30 above: flipped, top: calc(anchor(--a bottom) + 1px).
+    let mut above = fixed;
+    (above.inset.top, above.height) = (Length::Auto, p(40.0));
+    assert_eq!(lay_out(above, (0.0, 0.0), &[(3, &[edge(1, 0.0, 0), Of(1.0, 0.0), Add])], &[FLIP_BLOCK], None).1, 41.0);
+    // A try's: min-height: 150px does not fit below 100, the try's anchor-size(--b width) does; its own minimum is not kept.
+    let mut tall = Style { min_height: p(150.0), ..auto };
+    tall.inset.top = p(100.0);
+    let mut tried = AnchorTry::default();
+    assert!(tried.add_formula(AnchorFormula { property: 11, terms: vec![size(2, 0.0)] }));
+    assert_eq!(lay_out(tall, (10.0, 0.0), &[], &[], Some(tried)), (0.0, 100.0, 10.0, 40.0));
 }
 
 /// A flex row in balanced columns whose pieces, broken side by side, end in an earlier column than the first starts

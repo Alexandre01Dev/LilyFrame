@@ -16959,6 +16959,26 @@ fn an_anchor_is_where_its_transformations_draw_it() {
     assert_eq!(place(0, root, about([2.0, 0.0, 0.0, 2.0], center)), [100.0, 50.0, 40.0, 20.0]);
 }
 
+/// A scroll container that holds no anchor scrolls without a layout: the next batch, of no operation, has none to make. One
+/// that holds an anchor lays its containing block out again.
+#[test]
+fn scrolling_lays_out_again_only_around_an_anchor() {
+    use crate::flex::{Anchoring, Overflow};
+    let (mut document, _) = document();
+    let mut scroller = static_block(100.0, 50.0);
+    scroller.layout.overflow = Overflow::Hidden;
+    let ids = apply(&mut document, &[insert(None, sized(400.0, 200.0)), insert(Some(0), scroller), insert(Some(1), static_block(80.0, 300.0))], "");
+    document.set_scroll(ids[1], 0.0, 20.0).unwrap();
+    assert!(document.anchor_dirty.is_empty());
+    let mut named = Anchoring::default();
+    assert!(named.add_name(1));
+    document.set_anchors(ids[2], &named.to_record()).unwrap();
+    apply(&mut document, &[], "");
+    assert!(document.anchor_dirty.is_empty());
+    document.set_scroll(ids[1], 0.0, 30.0).unwrap();
+    assert_eq!(document.anchor_dirty.len(), 1);
+}
+
 /// The records given between two batches are put in place by the next, all at once (`UiDocument::merge_anchors`: one
 /// put in a sorted list at a time moved those after it): given in any order, the last of a node's kept, an empty one
 /// taking its record away; past as many changes as slots, those given are put in place before the batch.

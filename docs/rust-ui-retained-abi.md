@@ -1474,7 +1474,8 @@ The layout reads the records where a containing block lays out its absolute boxe
 are the boxes laid out in that containing block (CSS Anchor Positioning 1 §2.4: an acceptable anchor is a descendant of
 the box's containing block), found by one walk the first time one of its absolute boxes reads them, sorted by name; of
 two by one name, the last in tree order. An inset is from the containing block's padding box (a grid area's in a grid),
-a size the anchor's border box's, taken as the `width` or `height` property would be; a rule whose anchor is not found
+a size the anchor's border box's, taken as the `width` or `height` property would be; what no rule says (several anchors, `min()`, a percentage, a margin, a
+minimum or a maximum size) is a formula (entry 8, terms in postfix order), which the host's own resolution does not read; a rule whose anchor is not found
 keeps the style's value (the declaration's fallback). With fallbacks, the box is laid out in its own rules, then in
 each flip of them, until its margin box stays in its inset-modified containing block; with none that fits, in its own.
 Absolute boxes placed earlier in the same containing block are anchors for the later ones (chains in one layout).
@@ -1493,6 +1494,8 @@ The layout cache: a changed record forgets the cached layouts of its node and of
 placed by its containing block, an ancestor of every anchor it may read, so a containing block answered from the cache is
 one below which nothing an anchor reads changed (`an_anchored_box_follows_its_anchor_through_the_layout_cache`).
 
+The compiler, which does not know the containing block, takes its flow from the parent for the logical keywords (`start`,
+`block-end`, `inline`): they are wrong where the containing block is further up and has another writing mode or direction.
 A record is in physical terms, whatever the writing modes, but for its alignments and its centers (rules 6 and 7), which are
 `justify-self`'s and `align-self`'s: the pass turns it into those of the containing block (`Anchoring::framed`). The page's own
 block goes the root element's way (`Pass::principal`). A document without records reads none: one

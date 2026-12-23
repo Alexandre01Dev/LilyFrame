@@ -34,8 +34,11 @@ const TAG_FALLBACK: u8 = 4;
 const TAG_TRY: u8 = 5;
 const TAG_ZONE: u8 = 6;
 const TAG_SCROLL: u8 = 7;
-/// The lengths a try gives: the insets, the sizes and the margins.
-const TRY_LENGTHS: usize = 10;
+const TAG_FORMULA: u8 = 8;
+/// The lengths a try or a formula gives: the insets, the sizes, the margins, the minimums and the maximums.
+const LENGTHS: usize = 14;
+/// Most terms in a formula.
+pub const MAX_ANCHOR_TERMS: usize = 48;
 
 /// A fallback's flips (`position-try-fallbacks`): `flip-block` swaps the block insets, `flip-inline` the inline ones.
 pub const FLIP_BLOCK: u8 = 1;
@@ -56,18 +59,110 @@ pub struct AnchorRule {
     pub offset: f64,
 }
 
+/// A step of a formula (`AnchorFormula`), in postfix order on a stack of pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AnchorTerm {
+    /// Pixels, and a percentage of the containing block along the property's axis (a margin's, of its width).
+    Length(f64, f64),
+    /// An edge of an anchor (`anchor()`) as the property's inset there, or a size of it (`anchor-size()`): `name` and `along` as
+    /// a rule's. The `fallback` next terms are its fallback, one value: passed over when the anchor is found, read when not;
+    /// with none, the whole formula is invalid.
+    Anchor { size: bool, name: u32, along: f64, fallback: u8 },
+    Add,
+    Subtract,
+    Multiply(f64),
+    Min,
+    Max,
+}
+
+/// The value of a property that reads anchors in a way no rule says (`max(anchor(--a right), anchor(--b right))`,
+/// `min-width: anchor-size(width)`). Invalid (an anchor not found, no fallback), the property has its initial value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnchorFormula {
+    /// Its place in `AnchorTry::lengths`.
+    pub property: u8,
+    pub terms: Vec<AnchorTerm>,
+}
+
+impl AnchorFormula {
+    fn valid(&self) -> bool {
+        // How many values the terms leave, each fallback one in its anchor's place.
+        fn left(terms: &[AnchorTerm]) -> Option<usize> {
+            let (mut at, mut values) = (0, 0usize);
+            while let Some(term) = terms.get(at) {
+                at += 1;
+                let limit = crate::flex::LAYOUT_UNIT_MAX;
+                match *term {
+                    AnchorTerm::Length(px, percent) if px.abs() <= limit && percent.abs() <= 1e6 => values += 1,
+                    AnchorTerm::Anchor { along, fallback, .. } if along.abs() <= 1000.0 => {
+                        let rest = usize::from(fallback);
+                        if rest > 0 && left(terms.get(at..at + rest)?)? != 1 {
+                            return None;
+                        }
+                        (at, values) = (at + rest, values + 1);
+                    }
+                    AnchorTerm::Multiply(by) if by.abs() <= limit && values >= 1 => {}
+                    AnchorTerm::Add | AnchorTerm::Subtract | AnchorTerm::Min | AnchorTerm::Max if values >= 2 => values -= 1,
+                    _ => return None,
+                }
+            }
+            Some(values)
+        }
+        usize::from(self.property) < LENGTHS && self.terms.len() <= MAX_ANCHOR_TERMS && left(&self.terms) == Some(1)
+    }
+
+    /// Its pixels, a percentage of `of`, each anchor's edge or size as `read` finds it (`size`, `name`, `along`).
+    fn pixels(&self, of: f64, read: impl Fn(bool, u32, f64) -> Option<f64>) -> Option<f64> {
+        let (mut stack, mut depth, mut at) = ([0.0; MAX_ANCHOR_TERMS], 0, 0);
+        while let Some(term) = self.terms.get(at) {
+            at += 1;
+            let value = match *term {
+                AnchorTerm::Length(px, percent) => px + percent / 100.0 * of,
+                AnchorTerm::Anchor { size, name, along, fallback } => match read(size, name, along) {
+                    Some(value) => {
+                        at += usize::from(fallback);
+                        value
+                    }
+                    None if fallback > 0 => continue,
+                    None => return None,
+                },
+                AnchorTerm::Multiply(by) => {
+                    stack[depth - 1] *= by;
+                    continue;
+                }
+                ref both => {
+                    depth -= 1;
+                    let (a, b) = (stack[depth - 1], stack[depth]);
+                    stack[depth - 1] = match both {
+                        AnchorTerm::Add => a + b,
+                        AnchorTerm::Subtract => a - b,
+                        AnchorTerm::Min => a.min(b),
+                        _ => a.max(b),
+                    };
+                    continue;
+                }
+            };
+            stack[depth] = value;
+            depth += 1;
+        }
+        Some(stack[0].clamp(-crate::flex::LAYOUT_UNIT_MAX, crate::flex::LAYOUT_UNIT_MAX))
+    }
+}
+
 /// An option of an @position-try rule (CSS Anchor Positioning 1 §5.3): its flips, its default anchor and its rules, in
 /// place of the box's; and what else it changes of the box's style.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AnchorTry {
     pub flips: u8,
     /// Its default anchor, 0 for none.
     pub target: u32,
     rules: [AnchorRule; MAX_ANCHOR_RULES],
     rule_count: u8,
-    /// Left, top, right, bottom, width, height, then the margins (left, top, right, bottom): None as the style has it,
+    formulas: Vec<AnchorFormula>,
+    /// Left, top, right, bottom, width, height, then the margins (left, top, right, bottom), the minimum width and height and
+    /// the maximum ones: None as the style has it,
     /// `Some(None)` for auto, else pixels and a percentage of the containing block.
-    pub lengths: [Option<Option<(f64, f64)>>; TRY_LENGTHS],
+    pub lengths: [Option<Option<(f64, f64)>>; LENGTHS],
     /// `justify-self` and `align-self`: 1 start, 2 end, 3 center, 4 stretch, 5 normal; 0 as the style has it.
     pub alignment: [u8; 2],
     /// Its `position-area`, all zero for none.
@@ -106,7 +201,12 @@ impl AnchorZone {
 impl AnchorTry {
     /// Adds a rule (`Anchoring::add_rule`).
     pub fn add_rule(&mut self, rule: AnchorRule) -> bool {
-        add_rule(&mut self.rules, &mut self.rule_count, rule)
+        !self.formulas.iter().any(|own| own.property == rule.property && rule.property < 6) && add_rule(&mut self.rules, &mut self.rule_count, rule)
+    }
+
+    /// Adds a formula (`Anchoring::add_formula`).
+    pub fn add_formula(&mut self, formula: AnchorFormula) -> bool {
+        add_formula(&self.rules[..self.rule_count as usize], &mut self.formulas, formula)
     }
 }
 
@@ -119,6 +219,7 @@ pub struct Anchoring {
     target: u32,
     rules: [AnchorRule; MAX_ANCHOR_RULES],
     rule_count: u8,
+    formulas: Option<std::sync::Arc<Vec<AnchorFormula>>>,
     fallbacks: [u8; MAX_ANCHOR_FALLBACKS],
     fallback_count: u8,
     /// Those of its fallbacks that are @position-try rules, in their order ([`TRY`] among a fallback's flips).
@@ -177,11 +278,26 @@ impl Framing {
         AnchorZone { tracks, autos, ways }
     }
 
+    fn formula(&self, formula: &mut AnchorFormula) {
+        let reversed = self.reversed[usize::from(formula.property & 1)];
+        for term in &mut formula.terms {
+            match term {
+                AnchorTerm::Anchor { size: true, along, .. } if self.vertical => *along = 1.0 - *along,
+                AnchorTerm::Anchor { size: false, along, .. } if reversed => *along = 1.0 - *along,
+                _ => {}
+            }
+        }
+        formula.property = self.length(usize::from(formula.property)) as u8;
+    }
+
     fn length(&self, slot: usize) -> usize {
         match slot {
             0..=3 => usize::from(self.inset[slot]),
             4 | 5 if self.vertical => 9 - slot,
             4 | 5 => slot,
+            // (The minimums, then the maximums, each across then down.)
+            10.. if self.vertical => slot ^ 1,
+            10.. => slot,
             margin => 6 + usize::from(self.inset[margin - 6]),
         }
     }
@@ -206,10 +322,12 @@ impl Anchoring {
         }
         let to = Framing::of(frame);
         framed.rules = framed.rules.map(|rule| to.rule(rule));
+        framed.formulas.as_mut().map(std::sync::Arc::make_mut).into_iter().flatten().for_each(|formula| to.formula(formula));
         framed.zone = to.zone(self.zone);
         framed.scroll = turned(self.scroll, frame);
         for tried in framed.tries.as_mut().map(std::sync::Arc::make_mut).into_iter().flatten() {
             tried.rules = tried.rules.map(|rule| to.rule(rule));
+            tried.formulas.iter_mut().for_each(|formula| to.formula(formula));
             tried.zone = to.zone(tried.zone);
             let lengths = tried.lengths;
             for (slot, length) in lengths.into_iter().enumerate() {
@@ -231,6 +349,10 @@ impl Anchoring {
         &self.rules[..self.rule_count as usize]
     }
 
+    pub fn formulas(&self) -> &[AnchorFormula] {
+        self.formulas.as_deref().map_or(&[], Vec::as_slice)
+    }
+
     pub fn fallbacks(&self) -> &[u8] {
         &self.fallbacks[..self.fallback_count as usize]
     }
@@ -238,7 +360,7 @@ impl Anchoring {
     /// Whether anchors place its box: it has a rule, a try that may, or a default anchor, which gives it another
     /// containing block in a scroll container (`Pass::scrollable_block`).
     pub fn places(&self) -> bool {
-        self.rule_count > 0 || self.target != 0 || self.tries.is_some()
+        self.rule_count > 0 || self.formulas.is_some() || self.target != 0 || self.tries.is_some()
     }
 
     /// Its option `at`, 0 its own rules, then its fallbacks: the flips, and the try when it is one.
@@ -304,7 +426,12 @@ impl Anchoring {
     /// Adds a rule; false past [`MAX_ANCHOR_RULES`], for a second rule of its property, or for a property past 7 or a
     /// fraction or offset out of range.
     pub fn add_rule(&mut self, rule: AnchorRule) -> bool {
-        add_rule(&mut self.rules, &mut self.rule_count, rule)
+        !self.formulas().iter().any(|own| own.property == rule.property && rule.property < 6) && add_rule(&mut self.rules, &mut self.rule_count, rule)
+    }
+
+    /// Adds a formula; false for a second value of its property, or for terms that do not leave one value.
+    pub fn add_formula(&mut self, formula: AnchorFormula) -> bool {
+        add_formula(&self.rules[..self.rule_count as usize], std::sync::Arc::make_mut(self.formulas.get_or_insert_default()), formula)
     }
 
     /// Adds a fallback's flips ([`FLIP_BLOCK`], [`FLIP_INLINE`]); false past [`MAX_ANCHOR_FALLBACKS`] or for another
@@ -327,7 +454,10 @@ impl Anchoring {
     /// `AnchorTry::lengths`, a byte; 0 for auto, or 1 and its pixels and percentage, `f64`), a count of rules then each
     /// as in 3 without the tag, then its area as in 6, all zero for none; 6, its `position-area` (once): the columns and the
     /// rows, the automatic insets and the ways (`AnchorZone`, a byte each); 7, how far the window is scrolled across and
-    /// down (once, `f64`, not both 0), for a fixed box. A field cut short, an unknown tag, a name 0, a value out of range, names or a default anchor given twice,
+    /// down (once, `f64`, not both 0), for a fixed box; 8, a formula (`AnchorFormula`): its property (a byte, 0 to 13), a count
+    /// of terms then each: 0 and its pixels and percentage (`f64`), 1 (an edge) or 2 (a size) and its anchor's name, its fraction
+    /// (`f64`) and how many of the next terms are its fallback (a byte), 3 add, 4 subtract, 5 and what it multiplies by (`f64`),
+    /// 6 minimum, 7 maximum. A try has, after its area, a count of formulas then each as in 8 without the tag. A field cut short, an unknown tag, a name 0, a value out of range, names or a default anchor given twice,
     /// or two rules of one property are `Malformed`; more names, rules or fallbacks than the bounds `TooMany`. An empty record is an empty anchoring.
     pub fn from_record(bytes: &[u8]) -> Result<Anchoring, AnchorRecordError> {
         use AnchorRecordError::{Malformed, TooMany};
@@ -348,6 +478,27 @@ impl Anchoring {
             }
             fn float(&mut self) -> Result<f64, AnchorRecordError> {
                 Ok(f64::from_le_bytes(self.take()?))
+            }
+            fn formula(&mut self) -> Result<AnchorFormula, AnchorRecordError> {
+                let property = self.byte()?;
+                let count = self.byte()?;
+                if usize::from(count) > MAX_ANCHOR_TERMS {
+                    return Err(TooMany);
+                }
+                let mut terms = Vec::with_capacity(count.into());
+                for _ in 0..count {
+                    terms.push(match self.byte()? {
+                        0 => AnchorTerm::Length(self.float()?, self.float()?),
+                        tag @ 1..=2 => AnchorTerm::Anchor { size: tag == 2, name: self.name()?, along: self.float()?, fallback: self.byte()? },
+                        3 => AnchorTerm::Add,
+                        4 => AnchorTerm::Subtract,
+                        5 => AnchorTerm::Multiply(self.float()?),
+                        6 => AnchorTerm::Min,
+                        7 => AnchorTerm::Max,
+                        _ => return Err(Malformed),
+                    });
+                }
+                Ok(AnchorFormula { property, terms })
             }
         }
         let mut reader = Reader { bytes };
@@ -419,6 +570,11 @@ impl Anchoring {
                     }
                     let [x, y, autos, ways] = reader.take::<4>()?;
                     tried.zone = AnchorZone { tracks: [x, y], autos, ways };
+                    for _ in 0..reader.byte()? {
+                        if !tried.add_formula(reader.formula()?) {
+                            return Err(Malformed);
+                        }
+                    }
                     if anchoring.fallback_count as usize >= MAX_ANCHOR_FALLBACKS {
                         return Err(TooMany);
                     }
@@ -435,6 +591,11 @@ impl Anchoring {
                 TAG_SCROLL => {
                     let scroll = [reader.float()?, reader.float()?];
                     if anchoring.scroll != [0.0; 2] || scroll == [0.0; 2] || !anchoring.set_scroll(scroll) {
+                        return Err(Malformed);
+                    }
+                }
+                TAG_FORMULA => {
+                    if !anchoring.add_formula(reader.formula()?) {
                         return Err(Malformed);
                     }
                 }
@@ -462,6 +623,36 @@ impl Anchoring {
             bytes.extend(rule.name.to_le_bytes());
             bytes.extend(rule.along.to_le_bytes());
             bytes.extend(rule.offset.to_le_bytes());
+        }
+        let formula = |bytes: &mut Vec<u8>, formula: &AnchorFormula| {
+            bytes.extend([formula.property, formula.terms.len() as u8]);
+            for term in &formula.terms {
+                match *term {
+                    AnchorTerm::Length(px, percent) => {
+                        bytes.push(0);
+                        bytes.extend(px.to_le_bytes());
+                        bytes.extend(percent.to_le_bytes());
+                    }
+                    AnchorTerm::Anchor { size, name, along, fallback } => {
+                        bytes.push(1 + u8::from(size));
+                        bytes.extend(name.to_le_bytes());
+                        bytes.extend(along.to_le_bytes());
+                        bytes.push(fallback);
+                    }
+                    AnchorTerm::Add => bytes.push(3),
+                    AnchorTerm::Subtract => bytes.push(4),
+                    AnchorTerm::Multiply(by) => {
+                        bytes.push(5);
+                        bytes.extend(by.to_le_bytes());
+                    }
+                    AnchorTerm::Min => bytes.push(6),
+                    AnchorTerm::Max => bytes.push(7),
+                }
+            }
+        };
+        for own in self.formulas() {
+            bytes.push(TAG_FORMULA);
+            formula(&mut bytes, own);
         }
         if self.zone != AnchorZone::default() {
             bytes.push(TAG_ZONE);
@@ -500,6 +691,8 @@ impl Anchoring {
                 bytes.extend(rule.offset.to_le_bytes());
             }
             bytes.extend(tried.zone.bytes());
+            bytes.push(tried.formulas.len() as u8);
+            tried.formulas.iter().for_each(|own| formula(&mut bytes, own));
         }
         bytes
     }
@@ -521,6 +714,16 @@ fn add_rule(rules: &mut [AnchorRule; MAX_ANCHOR_RULES], count: &mut u8, rule: An
     true
 }
 
+/// Adds a formula to a record's or a try's (`Anchoring::add_formula`).
+fn add_formula(rules: &[AnchorRule], formulas: &mut Vec<AnchorFormula>, formula: AnchorFormula) -> bool {
+    let taken = rules.iter().any(|rule| rule.property < 6 && rule.property == formula.property) || formulas.iter().any(|own| own.property == formula.property);
+    let added = !taken && formula.valid();
+    if added {
+        formulas.push(formula);
+    }
+    added
+}
+
 /// What an anchored box's option gives its insets (left, top, right, bottom) and sizes (width, height), in its
 /// containing block's padding box: `None` where its style stands (no rule, or a rule whose anchor is not found: its
 /// style holds the declaration's fallback), `Some(None)` for `auto` (a flipped automatic inset); the axes it flips;
@@ -531,6 +734,8 @@ pub(super) struct AnchorValues {
     pub values: [Option<Option<f64>>; 6],
     /// The margins (left, top, right, bottom) and the self-alignment a try gives, before the flips.
     pub margins: [Option<Option<f64>>; 4],
+    /// The minimum width and height, then the maximum ones: `Some(None)` for `auto`, for `none`.
+    pub limits: [Option<Option<f64>>; 4],
     pub alignment: [u8; 2],
     pub flips: u8,
     pub centered: u8,
@@ -543,10 +748,29 @@ pub(super) struct AnchorValues {
     pub in_area: bool,
 }
 
+/// The inset (0 left, 1 top, 2 right, 3 bottom), in a containing block `cb`, of a point along an anchor's box.
+fn inset_at(inset: u8, along: f64, [x, y, width, height]: [f64; 4], cb: (f64, f64)) -> f64 {
+    match inset {
+        0 => x + along * width,
+        1 => y + along * height,
+        2 => cb.0 - (x + along * width),
+        _ => cb.1 - (y + along * height),
+    }
+}
+
 /// Further than any box: the edge of a block on the side it scrolls to, where nothing moves a box back.
 const UNLIMITED: f64 = crate::flex::LAYOUT_UNIT_MAX * 4.0;
 
 impl AnchorValues {
+    /// By its place in `AnchorTry::lengths`.
+    fn slot(&mut self, slot: usize) -> &mut Option<Option<f64>> {
+        match slot {
+            0..=5 => &mut self.values[slot],
+            6..=9 => &mut self.margins[slot - 6],
+            _ => &mut self.limits[slot - 10],
+        }
+    }
+
     /// A box's style with the option's insets and sizes where it gives them (`left: 10px`, `width: 40px`); in an axis
     /// it flips, its margins swapped and its self-alignment's start and end too (CSS Anchor Positioning 1 §5.1.1: a
     /// flip swaps the inset, margin and self-alignment values of that axis).
@@ -579,6 +803,12 @@ impl AnchorValues {
                 Align::FlexEnd => Align::FlexStart,
                 other => other,
             };
+        }
+        let limits = [&mut style.min_width, &mut style.min_height, &mut style.max_width, &mut style.max_height];
+        for (slot, value) in limits.into_iter().zip(self.limits) {
+            if let Some(value) = value {
+                *slot = value.map_or(Length::Auto, |value| Length::Points(value.max(0.0)));
+            }
         }
         let slots = [
             &mut style.inset.left,
@@ -996,18 +1226,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (flips, tried) = anchoring.option(option);
         let mut values = AnchorValues { flips, ..AnchorValues::default() };
         let style = self.style(child);
-        let (mut rules, mut target) = (anchoring.rules(), anchoring.target());
+        let (mut rules, mut formulas, mut target) = (anchoring.rules(), anchoring.formulas(), anchoring.target());
+        // (Margins: of the width, whichever side.)
+        let reference = |slot: usize| if matches!(slot, 1 | 3 | 5 | 11 | 13) { cb.1 } else { cb.0 };
         if let Some(tried) = tried {
-            (rules, target) = (&tried.rules[..tried.rule_count as usize], (tried.target != 0).then_some(tried.target));
+            (rules, formulas, target) = (&tried.rules[..tried.rule_count as usize], &tried.formulas, (tried.target != 0).then_some(tried.target));
             values.alignment = tried.alignment;
             for (slot, length) in tried.lengths.iter().enumerate() {
-                // (Margins: of the width, whichever side.)
-                let of = if matches!(slot, 1 | 3 | 5) { cb.1 } else { cb.0 };
-                let length = length.map(|length| length.map(|(px, percent)| px + percent / 100.0 * of));
-                match slot.checked_sub(6) {
-                    Some(margin) => values.margins[margin] = length,
-                    None => values.values[slot] = length,
-                }
+                *values.slot(slot) = length.map(|length| length.map(|(px, percent)| px + percent / 100.0 * reference(slot)));
             }
         }
         // In a `position-area`, what the page wrote: the host's style and rules are for one that places the box itself.
@@ -1077,10 +1303,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             };
             let value = match property {
-                0 => x + along * width,
-                1 => y + along * height,
-                2 => cb.0 - (x + along * width),
-                3 => cb.1 - (y + along * height),
+                inset @ 0..=3 => inset_at(inset, along, [x, y, width, height], cb),
                 _ if along == 0.0 => width,
                 _ => height,
             } + rule.offset;
@@ -1088,6 +1311,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if property < 4 && along == 0.5 {
                 values.centered |= 1 << property;
             }
+        }
+        for formula in formulas {
+            let mut property = formula.property;
+            // (Its margins, `restyled` flips.)
+            let flipped = property < 4 && flips & if property & 1 == 0 { FLIP_INLINE } else { FLIP_BLOCK } != 0;
+            if flipped {
+                property = (property + 2) % 4;
+            }
+            let pixels = formula.pixels(reference(property.into()), |size, name, along| {
+                let rect = anchor(name)?;
+                Some(match size {
+                    true if along == 0.0 => rect[2],
+                    true => rect[3],
+                    false => inset_at(property, if flipped { 1.0 - along } else { along }, rect, cb),
+                })
+            });
+            // (Invalid, its property's initial value: no margin, else none.)
+            let initial = if (6..10).contains(&property) { Some(0.0) } else { None };
+            *values.slot(property.into()) = Some(pixels.or(initial));
         }
         if let Some(zone) = zone.filter(|_| in_area) {
             let insets = [style.inset.left, style.inset.top, style.inset.right, style.inset.bottom];
@@ -1364,9 +1606,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // Laid out as if nothing had scrolled, then moved with its default anchor, in the axes placed by it.
             let zone = anchoring.zone(option).filter(|_| found.is_some());
             let rules = anchoring.option(option).1.map_or(anchoring.rules(), |own| &own.rules[..own.rule_count as usize]);
+            let formulas = anchoring.option(option).1.map_or(anchoring.formulas(), |own| &own.formulas);
             let follows = |axis: u8| {
-                let by = |rule: &AnchorRule| (rule.property < 4 && rule.property & 1 == axis || rule.property == 6 + axis) && (rule.name == 0 || Some(rule.name) == target);
-                zone.is_some() || rules.iter().any(by)
+                let named = |name: u32| name == 0 || Some(name) == target;
+                let read = |formula: &AnchorFormula| {
+                    let edge = |term: &AnchorTerm| matches!(*term, AnchorTerm::Anchor { size: false, name, .. } if named(name));
+                    formula.property < 4 && formula.property & 1 == axis && formula.terms.iter().any(edge)
+                };
+                let by = |rule: &AnchorRule| (rule.property < 4 && rule.property & 1 == axis || rule.property == 6 + axis) && named(rule.name);
+                zone.is_some() || rules.iter().any(by) || formulas.iter().any(read)
             };
             let scroll = found.map_or([0.0; 2], |(_, scroll)| [if follows(0) { scroll[0] } else { 0.0 }, if follows(1) { scroll[1] } else { 0.0 }]);
             let mut from = (block.0 - scroll[0], block.1 - scroll[1]);
@@ -1488,6 +1736,33 @@ mod tests {
         for bytes in [scroll(0.0, 0.0), scroll(f64::NAN, 1.0), scroll(1.0, f64::INFINITY), scrolled[..16].to_vec(), scrolled.repeat(2)] {
             assert_eq!(refused(&bytes), AnchorRecordError::Malformed, "{bytes:?}");
         }
+        // A formula: read whole; refused with no term, a step short of values, more than one left, a fallback past its end, a
+        // property past 13, a second value of a property (a rule's too), a number out of range, or too many terms.
+        let edge = |fallback: u8| AnchorTerm::Anchor { size: false, name: 1, along: 0.0, fallback };
+        let record = |formulas: &[(u8, Vec<AnchorTerm>)]| Anchoring { formulas: Some(std::sync::Arc::new(formulas.iter().map(|(property, terms)| AnchorFormula { property: *property, terms: terms.clone() }).collect())), ..Anchoring::default() }.to_record();
+        let whole = record(&[(0, vec![edge(1), AnchorTerm::Length(1.0, 2.0), AnchorTerm::Multiply(3.0)]), (13, vec![edge(0), edge(0), AnchorTerm::Max])]);
+        assert!(Anchoring::from_record(&whole).is_ok_and(|read| read.to_record() == whole));
+        let first = record(&[(0, vec![edge(1), AnchorTerm::Length(1.0, 2.0), AnchorTerm::Multiply(3.0)])]).len();
+        for cut in (1..whole.len()).filter(|cut| *cut != first) {
+            assert_eq!(refused(&whole[..cut]), AnchorRecordError::Malformed, "{cut}");
+        }
+        let one = |terms: Vec<AnchorTerm>| record(&[(0, terms)]);
+        for bytes in [
+            one(vec![]),
+            one(vec![edge(0), AnchorTerm::Add]),
+            one(vec![AnchorTerm::Multiply(1.0)]),
+            one(vec![edge(0), edge(0)]),
+            one(vec![edge(1)]),
+            one(vec![edge(2), edge(0), edge(0)]),
+            one(vec![AnchorTerm::Length(f64::NAN, 0.0)]),
+            one(vec![AnchorTerm::Length(0.0, f64::INFINITY)]),
+            record(&[(14, vec![edge(0)])]),
+            record(&[(0, vec![edge(0)]), (0, vec![edge(0)])]),
+            [bytes[15..37].to_vec(), record(&[(1, vec![edge(0)])])].concat(),
+        ] {
+            assert_eq!(refused(&bytes), AnchorRecordError::Malformed, "{bytes:?}");
+        }
+        assert_eq!(refused(&one(vec![edge(0); MAX_ANCHOR_TERMS + 1])), AnchorRecordError::TooMany);
         // An area of no column, past the bits it has, cut short, or twice.
         assert!(Anchoring::from_record(&[6, 1, 7, 15, 15]).is_ok_and(|read| read.to_record() == [6, 1, 7, 15, 15]));
         for bytes in [&[6, 0, 1, 0, 0][..], &[6, 1, 8, 0, 0], &[6, 1, 1, 16, 0], &[6, 1, 1, 0, 16], &[6, 1, 1, 0], &[6, 1, 1, 0, 0, 6, 1, 1, 0, 0]] {
@@ -1534,7 +1809,7 @@ mod tests {
         tried.lengths[7] = Some(Some((3.0, 50.0)));
         assert!(tried.add_rule(AnchorRule { property: 1, name: 0, along: 1.0, offset: 4.0 }));
         let mut anchoring = Anchoring::default();
-        assert!(anchoring.add_fallback(FLIP_BLOCK) && anchoring.add_try(tried));
+        assert!(anchoring.add_fallback(FLIP_BLOCK) && anchoring.add_try(tried.clone()));
         assert!(anchoring.places());
         assert_eq!(anchoring.option(1), (FLIP_BLOCK, None));
         assert_eq!(anchoring.option(2), (FLIP_INLINE, Some(&tried)));
@@ -1551,11 +1826,11 @@ mod tests {
             &[5, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 1, 0, 0, 0, 0, 0, 0],
             &[5, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 0, 0, 0, 0, 0],
             // An area with columns and no row.
-            &[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
+            &[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
         ] {
             assert_eq!(Anchoring::from_record(bytes), Err(AnchorRecordError::Malformed), "{bytes:?}");
         }
-        let empty = [5u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let empty = [5u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         assert!(Anchoring::from_record(&empty.repeat(16)).is_ok());
         assert_eq!(Anchoring::from_record(&empty.repeat(17)), Err(AnchorRecordError::TooMany));
     }

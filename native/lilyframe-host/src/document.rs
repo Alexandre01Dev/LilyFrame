@@ -1676,6 +1676,12 @@ impl Document {
         }
         // (The core's coordinate range, `LAYOUT_UNIT_MAX`.)
         let pixels = |v: f64| v.clamp(-33_554_431.0, 33_554_431.0).to_le_bytes();
+        let mut numbers = HashMap::new();
+        for formula in spec.formulas.iter().chain(spec.tries.iter().flat_map(|tried| &tried.formulas)) {
+            for name in formula.names() {
+                numbers.insert(name, intern(name));
+            }
+        }
         // The rules it takes, the first of each property, each without its tag; and a default anchor's number.
         let mut rules_of = |rules: &[lilyframe_compiler::anchor::AnchorRule], target: Option<&str>| {
             let (mut seen, mut out) = (0u8, Vec::new());
@@ -1693,9 +1699,42 @@ impl Document {
             }
             (out, target.map_or(0, &mut intern))
         };
+        // (Each without its tag.)
+        let formula_of = |formula: &lilyframe_compiler::anchor::AnchorFormula, numbers: &HashMap<&str, u32>| {
+            use lilyframe_compiler::anchor::AnchorTerm;
+            let mut out = vec![formula.property, formula.terms.len() as u8];
+            for term in &formula.terms {
+                match term {
+                    AnchorTerm::Length(px, percent) => {
+                        out.push(0);
+                        out.extend(pixels(*px));
+                        out.extend(percent.clamp(-1e6, 1e6).to_le_bytes());
+                    }
+                    AnchorTerm::Anchor { size, name, along, fallback } => {
+                        out.push(1 + u8::from(*size));
+                        out.extend(name.as_ref().map_or(0, |name| numbers[name.as_str()]).to_le_bytes());
+                        out.extend(along.clamp(-1000.0, 1000.0).to_le_bytes());
+                        out.push(*fallback);
+                    }
+                    AnchorTerm::Add => out.push(3),
+                    AnchorTerm::Subtract => out.push(4),
+                    AnchorTerm::Multiply(by) => {
+                        out.push(5);
+                        out.extend(pixels(*by));
+                    }
+                    AnchorTerm::Min => out.push(6),
+                    AnchorTerm::Max => out.push(7),
+                }
+            }
+            out
+        };
         for rule in rules_of(&spec.rules, None).0 {
             bytes.push(3);
             bytes.extend(rule);
+        }
+        for formula in &spec.formulas {
+            bytes.push(8);
+            bytes.extend(formula_of(formula, &numbers));
         }
         let zone = |zone: lilyframe_compiler::anchor::AnchorZone| [zone.tracks[0], zone.tracks[1], zone.autos, zone.ways];
         if let Some(own) = spec.zone {
@@ -1727,6 +1766,8 @@ impl Document {
             bytes.push(rules.len() as u8);
             bytes.extend(rules.concat());
             bytes.extend(zone(tried.zone.unwrap_or_default()));
+            bytes.push(tried.formulas.len() as u8);
+            tried.formulas.iter().for_each(|formula| bytes.extend(formula_of(formula, &numbers)));
         }
         bytes
     }

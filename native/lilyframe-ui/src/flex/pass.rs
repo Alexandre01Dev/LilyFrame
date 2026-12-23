@@ -9151,6 +9151,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let style = self.style(child);
         let restyled = anchored.map(|values| values.restyled(&style));
         let style = restyled.as_ref().unwrap_or(&*style);
+        // (Minimums and maximums are read all through its layout: it is laid out as a variant that has them.)
+        let own = child;
+        let child = match anchored {
+            Some(values) if values.limits.iter().any(Option::is_some) => self.restyled_node(child, style)?,
+            _ => child,
+        };
         let mut margins = style.margin.resolve(Some(cb_width));
         let left = style.inset.left.resolve(Some(cb_width));
         let right = style.inset.right.resolve(Some(cb_width));
@@ -9367,7 +9373,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 |start| start + margins.top,
             ),
         };
+        let record = if child == own { record } else { self.push_record(BoxRecord { node: own, ..self.ws.records[record as usize] })? };
         Ok((record, x, y, margins))
+    }
+
+    /// The node with another style, in the terms of the pass's frame, for one layout.
+    fn restyled_node(&mut self, node: u32, style: &Style) -> Result<u32, PassError> {
+        let index = self.ws.variants.len();
+        if index >= (VARIANT - 2) as usize {
+            return Err(allocation_failed());
+        }
+        let variant = VariantRecord { source: self.source_of(node), heads: Heads::EMPTY, style: *style, frame: self.frame, run: NO_RUN };
+        push(&mut self.ws.variants, variant)?;
+        Ok(VARIANT | index as u32)
     }
 
     /// A containing block (`node`, laid out `width` × `height`) lays out the absolute boxes its static

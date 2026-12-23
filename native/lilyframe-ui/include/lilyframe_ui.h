@@ -2045,9 +2045,9 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
  *   5 a fallback that is an @position-try rule: its flips, its default anchor's name (0: none), its justify-self and
  *     its align-self (uint8 each: 1 start, 2 end, 3 center, 4 stretch, 5 normal, 0 as the style has it), a count
  *     (uint8) of lengths, each its property (uint8: 0 left, 1 top, 2 right, 3 bottom, 4 width, 5 height, 6 to 9 the
- *     left, top, right and bottom margins) then 0 for auto or 1, pixels and a percentage of the containing block
- *     (doubles), a count (uint8) of rules, each as in 3 without its tag, and its area as in 6 without its tag (all 0:
- *     none): they stand in place of the node's;
+ *     left, top, right and bottom margins, 10 and 11 the minimum width and height, 12 and 13 the maximum ones) then 0 for auto or 1, pixels and a percentage of the containing block
+ *     (doubles), a count (uint8) of rules, each as in 3 without its tag, its area as in 6 without its tag (all 0:
+ *     none), and a count (uint8) of formulas, each as in 8 without its tag: they stand in place of the node's;
  *   6 its position-area, the node's containing block once its default anchor is found: the columns, then the rows it spans
  *     (uint8 each: a mask of 1 left or top, 2 center, 4 right or bottom), the insets the page left auto (uint8: a bit by
  *     property, 0 to 3) whatever the style has, and its ways (uint8: bits 0 and 1, justify-self and align-self are
@@ -2056,6 +2056,12 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
  *   7 how far the window is scrolled, for a node fixed in it: across, then down (doubles, finite, not both 0): it
  *     is moved that much left and up with its default anchor, unless that is fixed. (Of the scroll containers in the page, the document knows:
  *     lf_ui_document_set_scroll.)
+ *   8 a formula, the value of a property that no rule says: its property (uint8, one of the lengths' of 5, none a rule gives),
+ *     a count (uint8, 1..LF_UI_MAX_ANCHOR_TERMS) of terms in postfix order that leave one value, each a tag then its fields:
+ *     0 a length, pixels and a percentage of the containing block (doubles); 1 an anchor's edge, 2 an anchor's size, its name and
+ *     its along as in 3, then how many of the next terms are its fallback (uint8): one value, read when the anchor is not
+ *     found; without one, the property has its initial value; 3 add; 4 subtract; 5 multiply by a number (double); 6 the
+ *     smaller; 7 the greater.
  * Names, the default anchor, the area and the window's scroll at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
  * fallbacks. The record is read whole before anything is kept: one cut short, with an unknown tag or a value out
  * of range is LF_UI_MALFORMED_OPERATION, one past the bounds (or longer than LF_UI_MAX_ANCHOR_RECORD bytes)
@@ -2066,6 +2072,7 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
 #define LF_UI_MAX_ANCHOR_NAMES 8u
 #define LF_UI_MAX_ANCHOR_RULES 8u
 #define LF_UI_MAX_ANCHOR_FALLBACKS 16u
+#define LF_UI_MAX_ANCHOR_TERMS 48u
 #define LF_UI_MAX_ANCHOR_RECORD 8192u
 #define LF_UI_ANCHOR_FLIP_BLOCK 1u
 #define LF_UI_ANCHOR_FLIP_INLINE 2u
