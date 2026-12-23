@@ -53,6 +53,15 @@ fn a_broken_image_with_both_sizes_and_no_alt_is_a_replaced_box_of_that_size() {
     assert_eq!(image(&p, "i").1, Some((250.0, 115.0)));
 }
 
+/// An img without an address nor a text shows no picture and nothing generated; a broken one does (Chromium 152).
+#[test]
+fn an_img_nothing_was_asked_for_has_no_generated_text() {
+    for (img, kids) in [("", ""), ("alt=''", ""), ("width=40 height=20", ""), ("width=40 height=20 src=''", "::before")] {
+        let p = page(&format!("<style>img::before {{ content: 'x' }}</style><img id=i {img}>"), true);
+        assert_eq!(image(&p, "i").4, kids, "{img}");
+    }
+}
+
 #[test]
 fn a_broken_image_with_one_size_represents_nothing_and_loses_it() {
     // Edge: 0 by 0, on a line of its own height (an empty atomic box).
@@ -113,6 +122,19 @@ fn a_missing_image_requests_an_icon_only_when_it_represents_content() {
     assert_eq!(icon.style.width, UiLength::Points(16.0));
     assert_eq!(icon.style.rgba, 0);
     assert!(icon.no_pointer);
+}
+
+#[test]
+fn only_a_broken_image_has_generated_content() {
+    let css = "<style>body { counter-reset: n } img::before, canvas::before { content: 'x'; display: block; counter-increment: n } p::before { content: counter(n) }</style>";
+    let body = r#"<img id="shown" src="x.png"><canvas id="canvas"></canvas><img id="late" src="" loading="lazy" width="9" height="9">
+        <img id="sized" src="" width="20" height="10"><img id="broken" src="" alt="Text"><p id="count"></p>"#;
+    let p = page(&format!("{css}{body}"), true);
+    let kids = |id: &str| p.tree[named(&p, id)].children.len();
+    assert_eq!(["shown", "canvas", "late", "sized", "broken"].map(kids), [0, 0, 0, 1, 3]);
+    // The boxes that are not there count nothing.
+    let count = p.tree.descendants_and_self(named(&p, "count")).into_iter().find_map(|n| p.tree[n].text.clone());
+    assert_eq!(count.as_deref(), Some("2"));
 }
 
 #[test]

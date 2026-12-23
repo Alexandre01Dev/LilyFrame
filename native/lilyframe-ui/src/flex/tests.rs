@@ -6708,6 +6708,23 @@ fn a_minimum_keeps_its_length_beside_an_unknown_percentage() {
     }
 }
 
+/// A size-contained block that a minimum height makes higher keeps its last child's bottom margin to itself; without a
+/// limit it goes on below the block (WPT css-contain `contain-size-min-height-margin-001`, Chromium's
+/// `block_layout_algorithm.cc`: the end margin strut is dropped where the height is not the intrinsic one).
+#[test]
+fn a_minimum_height_parts_a_contained_child_s_margin() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (min_height, next) in [(p(50.0), 57.0), (Length::Auto, 100.0)] {
+        let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+        let margin = |bottom| EdgeLengths { bottom: p(bottom), ..EdgeLengths::all(p(0.0)) };
+        let held = tree.add(NodeId::ROOT, Style { contain: contain::SIZE, min_height, margin: margin(7.0), ..block }).unwrap();
+        tree.add(held, Style { height: p(60.0), margin: margin(100.0), ..block }).unwrap();
+        let after = tree.add(NodeId::ROOT, Style { height: p(50.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        equal(next, layout.node(after).bounds.y);
+    }
+}
+
 /// A box whose height its ratio gives drops its last child's bottom margin, neither in it nor after it (Edge 159, WPT
 /// css-sizing `aspect-ratio/block-aspect-ratio-with-margin-collapsing-003` and `-004`); padding keeps it inside.
 #[test]
@@ -7142,4 +7159,55 @@ fn a_stable_gutter_keeps_a_scrollbars_room() {
             assert_eq!(bounds(&layout, fitted).width, 120.0 - expected.1, "{overflow:?} {gutter:?}");
         }
     }
+}
+
+// ───────────────────────── a grid's content height, at the width it has ─────────────────────────
+
+/// A 200 wide column around `wrap` around a grid of two `1fr` columns, whose first item holds five boxes of 20 on wrapping
+/// lines and gives no width of its own (`container-type: inline-size`): the heights of the column and of the grid.
+fn column_around_a_grid(grid: Style, wrap: Option<Style>) -> (f64, f64) {
+    let mut tree = FlexTree::new(Style { display: Display::Flex, direction: FlexDirection::Column, width: p(200.0), ..Style::default() });
+    let outer = wrap.map_or(NodeId::ROOT, |style| tree.add(NodeId::ROOT, style).unwrap());
+    let grid = tree.add(outer, Style { display: Display::Grid, ..grid }).unwrap();
+    tree.set_grid_text(grid, "minmax(0,1fr) minmax(0,1fr)").unwrap();
+    let lines = Style { display: Display::Flex, wrap: FlexWrap::Wrap, contain: contain::INLINE_SIZE, ..Style::default() };
+    let lines = tree.add(grid, lines).unwrap();
+    for _ in 0..5 {
+        tree.add(lines, leaf(20.0, 10.0, Style { shrink: 0.0, ..Style::default() })).unwrap();
+    }
+    tree.add(grid, leaf(5.0, 10.0, Style::default())).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    (bounds(&layout, NodeId::ROOT).height, bounds(&layout, grid).height)
+}
+
+/// The least height of a column's item is its content's at the width it is stretched to: a grid there was measured as wide
+/// as its content, narrower when that content says no width (stripe.com: 22,401 px high for Chromium's 15,150).
+#[test]
+fn a_grid_that_fills_its_container_is_measured_at_that_width() {
+    let block = || Style { display: Display::Block, ..Style::default() };
+    assert_eq!(column_around_a_grid(Style::default(), None), (10.0, 10.0));
+    assert_eq!(column_around_a_grid(Style::default(), Some(block())), (10.0, 10.0));
+    // Margins and a maximum are taken out of it: 80 wide columns, four boxes a line, then 50, two a line.
+    let margins = Style { margin: EdgeLengths { left: p(40.0), ..EdgeLengths::all(p(0.0)) }, ..Style::default() };
+    assert_eq!(column_around_a_grid(margins.clone(), None), (20.0, 20.0));
+    assert_eq!(column_around_a_grid(margins, Some(block())), (20.0, 20.0));
+    let narrow = Style { max_width: p(100.0), ..Style::default() };
+    assert_eq!(column_around_a_grid(narrow, Some(block())), (30.0, 30.0));
+    // One that fits its content does: two columns of 5, a box a line.
+    let start = Style { align_self: Align::FlexStart, ..Style::default() };
+    assert_eq!(column_around_a_grid(start, None), (50.0, 50.0));
+}
+
+/// One whose lines are across its container's fits its content (WPT css-grid
+/// `column-auto-placed-subgrid-inherited-tracks-001`, `grid-lanes` not read, as in Chromium 152): beside a 50 by 100 box, a
+/// vertical grid whose square is as high as the grid is nothing wide.
+#[test]
+fn a_grid_across_its_container_is_not_measured_at_its_room() {
+    let mut tree = FlexTree::new(Style { display: Display::Block, width: p(1000.0), height: p(1000.0), ..Style::default() });
+    let fitted = tree.add(NodeId::ROOT, Style { display: Display::Block, position: Position::Absolute, ..Style::default() }).unwrap();
+    tree.add(fitted, Style { display: Display::Block, width: p(50.0), height: p(100.0), ..Style::default() }).unwrap();
+    let grid = tree.add(fitted, Style { display: Display::Grid, writing_mode: WritingMode::VerticalRl, ..Style::default() }).unwrap();
+    tree.add(grid, Style { display: Display::Block, height: Length::Percent(100.0), aspect_ratio: Some(1.0), ..Style::default() }).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!((bounds(&layout, fitted).width, bounds(&layout, grid).width), (50.0, 0.0));
 }

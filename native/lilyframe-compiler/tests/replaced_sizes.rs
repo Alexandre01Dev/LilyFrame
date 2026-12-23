@@ -123,6 +123,26 @@ fn an_svg_image_may_say_one_side_alone() {
     }
 }
 
+/// The density an `image-set()` gives a picture is that of a file of pixels: an SVG has the size it says (Chromium 152, WPT
+/// css-images `image-set-resolution-svg`).
+#[test]
+fn a_density_makes_no_svg_smaller() {
+    let svg = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>";
+    for (address, expected) in [(svg, (40.0, 20.0)), ("photo.png", (100.0, 50.0))] {
+        let p = compile(
+            &format!("<!DOCTYPE html><style>#a {{ content: image-set(url(\"{address}\") 2x) }}</style><div id=\"a\"></div>"),
+            CompileOptions {
+                best_effort: true,
+                site: Some(("/site".into(), "/site".into())),
+                resolve_image: Some(Rc::new(|src: &str| Some(src.to_string()))),
+                image_size: Some(Rc::new(|src: &str| if src == "photo.png" { Some((200.0, 100.0)) } else { lilyframe_compiler::site::image_size(src) })),
+                ..CompileOptions::default()
+            },
+        );
+        assert_eq!(node(&p, "a").natural.as_deref().copied(), Some(expected), "{address}");
+    }
+}
+
 /// A view box alone gives a ratio and no size: the image is as wide as its container (Chromium 152: 500 by 250 in a
 /// block 500 px wide, nothing in a float or an inline block), unless a side is given.
 #[test]

@@ -31,6 +31,8 @@ pub struct Laid {
     pub boxes: Vec<Option<[f64; 4]>>,
     /// What the compiler approximated (best effort) for this page.
     pub unsupported: Vec<String>,
+    /// What is not painted where it is laid out (`painted.rs`), when it is asked for.
+    pub misplaced: Option<Vec<String>>,
 }
 
 /// The elements Edge's walk does not enter (ChromeLayout's runner): an svg's picture, a media element's fallback, a
@@ -136,13 +138,19 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     let node_of: HashMap<i32, i32> = bundle.dom.as_ref().map(|d| d.map.iter().copied().collect()).unwrap_or_default();
     let mut opened = lilyframe_host::open_bundle(bundle, None)?;
     let serial = opened.view.page_serial;
-    opened.view.lay_out_as_shown(VIEWPORT, VIEWPORT).map_err(|e| format!("the core refused the page: {}", e.0))?;
+    // (Its animations at their first frame, as the references have them: read once the page is loaded, edge-refs.mjs. On
+    // the clock of captures, which only frames advance.)
+    opened.view.motion_virtual_clock = true;
+    opened.view.lay_out_in_motion(VIEWPORT, VIEWPORT).map_err(|e| format!("the core refused the page: {}", e.0))?;
     // (What its query containers hold may have other boxes once they are laid out: the elements' nodes as they are then.)
     let moved: Option<HashMap<ElementId, usize>> =
         (opened.view.page_serial != serial).then(|| opened.view.page.live().map(|l| l.element_places().into_iter().collect())).flatten();
     opened.view.doc.refresh_scene().map_err(|e| format!("the core gave no scene: {}", e.0))?;
 
     lap("laid out");
+    if std::env::var_os("LILYFRAME_WPT_PAINTED").is_some() {
+        laid.misplaced = Some(crate::painted::misplaced(&mut opened.view.doc)?);
+    }
     let dom = live.dom();
     let Some(body) = dom.find(DOCUMENT, "body") else {
         return Err("the page has no body".into());
@@ -157,8 +165,7 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
             Some(places) => *places.get(&e)?,
             None => usize::try_from(*node_of.get(&live.js_id(e)?)?).ok()?,
         };
-        let (b, _) = opened.view.doc.read_box(node)?;
-        Some([b.drawn_x, b.drawn_y, b.drawn_width, b.drawn_height])
+        opened.view.box_shown(node)
     };
     let origin = box_of(body);
     for (i, &(e, parent)) in order.iter().enumerate() {
@@ -195,14 +202,15 @@ pub fn to_json(page: &str, result: &Result<Laid, String>, status_on_error: &str)
     match result {
         Err(reason) => format!("{{\"page\":{},\"status\":{},\"reason\":{}}}", quote(page), quote(status_on_error), quote(reason)),
         Ok(l) => format!(
-            "{{\"page\":{},\"status\":\"laid\",\"tags\":{},\"names\":{},\"parents\":[{}],\"displays\":{},\"boxes\":[{}],\"unsupported\":{}}}",
+            "{{\"page\":{},\"status\":\"laid\",\"tags\":{},\"names\":{},\"parents\":[{}],\"displays\":{},\"boxes\":[{}],\"unsupported\":{}{}}}",
             quote(page),
             strings(&l.tags),
             strings(&l.names),
             l.parents.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","),
             strings(&l.displays),
             l.boxes.iter().map(box_json).collect::<Vec<_>>().join(","),
-            strings(&l.unsupported)
+            strings(&l.unsupported),
+            l.misplaced.as_ref().map(|m| format!(",\"misplaced\":{}", strings(m))).unwrap_or_default()
         ),
     }
 }

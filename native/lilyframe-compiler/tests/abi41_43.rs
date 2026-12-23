@@ -86,13 +86,14 @@ fn calc_of_a_length_and_a_percentage_is_sent_as_one() {
 
 #[test]
 fn calc_stays_refused_where_the_core_takes_none() {
-    // text-indent, the vertical-align value and contain-intrinsic-size take no calc() of both (the core refuses them),
+    // text-indent and contain-intrinsic-size take no calc() of both (the core refuses them),
     // nor does a min() of two percentages that depends on what they are of reduce to one bounded sum: unsupported.
     let p = page("p { text-indent: calc(10px + 5%) } span { vertical-align: calc(2px + 10%) } #m { width: min(90%, 100% - 20px) }", "<p>x <span>y</span></p><div id=m>m</div>");
     assert_eq!(node(&p, "p").style.text_indent, UiLength::Auto);
     assert_eq!(node(&p, "m").style.width, UiLength::Auto);
     assert!(p.unsupported.iter().any(|u| u.starts_with("text-indent: calc(")), "{:?}", p.unsupported);
-    assert!(p.unsupported.iter().any(|u| u.starts_with("vertical-align: calc(")), "{:?}", p.unsupported);
+    // (vertical-align's is of the line, whose height is known here.)
+    assert!(!p.unsupported.iter().any(|u| u.starts_with("vertical-align")), "{:?}", p.unsupported);
     assert!(p.unsupported.iter().any(|u| u.starts_with("width: min(")), "{:?}", p.unsupported);
 }
 

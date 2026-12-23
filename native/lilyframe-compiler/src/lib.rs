@@ -56,6 +56,7 @@ pub mod ua;
 pub mod ui;
 pub mod unicode_classes;
 mod ui_gen;
+mod accepted;
 mod supported;
 pub mod validity;
 pub mod values;

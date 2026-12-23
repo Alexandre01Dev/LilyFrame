@@ -8,7 +8,7 @@ use std::collections::HashSet;
 impl Compilation {
     /// `value` with each of its `image-set()`s given up for the picture it has for the screen: of those of a type drawn
     /// here, the least dense at least as dense as the screen, else the densest (Blink's `CSSImageSetValue`); `none`
-    /// without one. A picture of another density than 1 is as many times smaller than its file (`size_at_density`).
+    /// without one. A picture of another density than 1 is as many times smaller than its file (`density_of`).
     pub(crate) fn pick_image_sets(&mut self, value: &str) -> String {
         let mut out = String::with_capacity(value.len());
         let mut rest = value;
@@ -63,6 +63,14 @@ impl Compilation {
         }
     }
 
+    /// How many times smaller than its file an `image-set()`'s picture is; an SVG has its own size at any density (CSS
+    /// Images 4 §2.3; Chromium 152, WPT css-images `image-set-resolution-svg`).
+    pub(crate) fn density_of(&self, address: &str) -> f64 {
+        let Some(&density) = self.densities.get(address) else { return 1.0 };
+        let file = self.options.site.as_ref().and(self.options.resolve_image.as_ref()).and_then(|r| r(address));
+        if file.is_some_and(|file| crate::site::svg_sides(&file).is_some()) { 1.0 } else { density }
+    }
+
     /// A background layer's size when its picture came of an `image-set()` for another density than 1 and takes its own
     /// (`auto`): its file's divided by it.
     pub(crate) fn size_at_density(&self, layer: &str, size: String) -> String {
@@ -70,7 +78,10 @@ impl Compilation {
             return size;
         }
         let Some(address) = url(layer, &mut HashSet::new()) else { return size };
-        let Some(&density) = self.densities.get(&address) else { return size };
+        let density = self.density_of(&address);
+        if density == 1.0 {
+            return size;
+        }
         match self.options.image_size.as_ref().and_then(|f| f(&address)) {
             Some((w, h)) if w > 0.0 && h > 0.0 => format!("{}px {}px", crate::values::format(w / density), crate::values::format(h / density)),
             _ => size,

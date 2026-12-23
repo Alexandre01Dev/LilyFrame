@@ -193,7 +193,7 @@ impl View {
     /// What moves `n` when the page scrolls (`shift`).
     pub(crate) fn part_of(&self, n: Option<usize>) -> Part {
         match n {
-            Some(n) if self.scrolls() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => self
+            Some(n) if self.holds_scroll() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => self
                 .sticky_of
                 .get(&n)
                 .and_then(|of| self.sticky_boxes.iter().position(|b| b.node == *of))

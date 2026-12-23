@@ -30,7 +30,7 @@ fn library() -> Option<PathBuf> {
     let frog = std::env::var_os("FROG_CLI")?;
     let out = std::env::temp_dir().join(format!("lfh-froglet-logic-{}", std::process::id()));
     let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
-    let lib = out.join(format!("logic.{ext}"));
+    let lib = out.join(format!("{}logic.{ext}", if cfg!(windows) { "" } else { "lib" }));
     static BUILT: Mutex<bool> = Mutex::new(false);
     let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
     if !*built {

@@ -92,6 +92,7 @@ frog build --target web main.flet -o site     # then serve the folder `site`
 | `gl.target(scale, depth)` | a picture to draw into, that follows the size of the canvas; `side: 1024` for a square |
 | `gl.draw(shape, shader, instances, blend, depth, cull)` | one draw |
 | `gl.pass(effect, picture)` | an `effect` of a `.dew` file, over the whole picture |
+| `gl.together(draws)` | many draws, cheaper: what is set already is not set again. No call of `gl.web` in it |
 | `gl.into(target)`, `gl.clear(...)`, `gl.readPixels(...)` | where the draws go, and what is there |
 | `gl.loop(step)`, `gl.still(step)` | a picture at each frame, or only when something changed |
 

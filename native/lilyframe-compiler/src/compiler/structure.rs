@@ -940,7 +940,7 @@ impl Compilation {
             }
             if !staying.contains(&c) || subtree {
                 out.extend(self.dom.descendants_and_self(c));
-            } else if itself || self.sibling_elements.contains(&c) {
+            } else if itself || turned(i, c) != 0 && self.sibling_readers.contains(&c) {
                 out.push(c);
             }
         }
@@ -1175,7 +1175,6 @@ impl Compilation {
         self.ask_images_ahead(&ordered);
         let _late = crate::site::LatePictures::during(true);
         let counters_read = self.counters_read;
-        self.sibling_places.clear();
         self.pass = Some(RestylePass { restyled, at_once: true, counting: counters_read, ..Default::default() });
         let math_held = self.start_math_pass(false);
         let arena = self.tree.nodes.len();
@@ -2008,11 +2007,11 @@ impl CompiledPage {
             all.extend(c.counters_end.keys());
             all.extend(&c.line_starts);
             all.extend(&c.rubies);
+            all.extend(&c.first_lined);
             all.extend(&c.beside_of);
             all.extend(c.coming.keys());
             all.extend(c.order_of.keys());
             all.extend(&c.viewport_elements);
-            all.extend(&c.sibling_elements);
             all.extend(c.built.keys());
             all.extend(c.math_built.keys());
             all.extend(c.math_metrics.keys());
@@ -2081,12 +2080,13 @@ impl Compilation {
             self.counters_end.remove(&e);
             self.line_starts.remove(&e);
             self.rubies.remove(&e);
+            self.first_lined.remove(&e);
             self.beside_of.remove(&e);
             self.coming.remove(&e);
             self.order_of.remove(&e);
             self.viewport_elements.remove(&e);
-            self.sibling_elements.remove(&e);
             self.container_units.remove(&e);
+            self.sibling_readers.remove(&e);
             self.measured.remove(&e);
             self.built.remove(&e);
             self.math_built.remove(&e);

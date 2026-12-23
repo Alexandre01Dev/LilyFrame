@@ -2272,6 +2272,26 @@
     if (e) {
       targetElement = e;
       N.setState(e, STATE_TARGET, true);
+      revealAncestors(e);
+    }
+  }
+  // What hides the element a fragment leads to is opened (HTML's ancestor revealing algorithm): what is hidden until found,
+  // itself or around it, told first by a beforematch, and the closed details it is in.
+  function revealAncestors(e) {
+    const untilFound = (n) => asciiLower(N.getAttr(n, 'hidden') || '') === 'until-found';
+    const closed = (n) => isHtml(n, 'details') && N.getAttr(n, 'open') === null;
+    const found = [];
+    for (let n = e, inner = 0; n; inner = n, n = flatParent(n)) {
+      if (untilFound(n)) found.push([n, untilFound]);
+      // (Its first summary is shown while it is closed.)
+      if (inner && closed(n) && N.elements(n, 1, 'summary').find((s) => N.parent(s) === n) !== inner) found.push([n, closed]);
+    }
+    for (const [n, hides] of found) {
+      if (!isConnected(n) || !hides(n)) return;
+      if (hides === closed) { setA(n, 'open', ''); continue; }
+      fireEvent(wrap(n), new Event('beforematch', { bubbles: true }));
+      if (!isConnected(n)) return;
+      removeA(n, 'hidden');
     }
   }
   class Location {

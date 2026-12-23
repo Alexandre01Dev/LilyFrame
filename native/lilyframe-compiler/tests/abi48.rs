@@ -325,22 +325,110 @@ fn initial_letter_goes_on_a_first_letter_that_does_not_float() {
          <p id=i>Iota</p><p id=j>Kappa</p><p id=k>Lambda</p><p id=l>Mu</p><p id=m>Nu</p>",
     );
     compiled(&p);
-    assert_eq!(letter(&p, "a"), (0, 192, 3));
-    // drop: the size's whole lines; raise: 1; an integer: itself.
-    assert_eq!(letter(&p, "b"), (0, 160, 2));
-    assert_eq!(letter(&p, "c"), (0, 192, 1));
-    assert_eq!(letter(&p, "d"), (0, 192, 2));
-    assert_eq!(letter(&p, "e"), (0, 160, 2));
-    assert_eq!(letter(&p, "f"), (0, 256, 1));
-    assert_eq!(letter(&p, "m"), (0, 640, 10));
+    // (Laid out as a float.)
+    assert_eq!(letter(&p, "a"), (UiFloat::Left.0, 192, 3));
+    // drop: the lines it is on (Chromium 152); raise: 1; an integer: itself.
+    assert_eq!(letter(&p, "b"), (UiFloat::Left.0, 160, 3));
+    assert_eq!(letter(&p, "c"), (UiFloat::Left.0, 192, 1));
+    assert_eq!(letter(&p, "d"), (UiFloat::Left.0, 192, 2));
+    assert_eq!(letter(&p, "e"), (UiFloat::Left.0, 160, 3));
+    assert_eq!(letter(&p, "f"), (UiFloat::Left.0, 256, 1));
+    assert_eq!(letter(&p, "m"), (UiFloat::Left.0, 640, 10));
     // A size under 1, a sink of 0 or not an integer: invalid; normal: none.
     for name in ["g", "h", "k", "l"] {
         assert_eq!(letter(&p, name), (0, 0, 0), "#{name}");
     }
-    // A floated letter does not take it (the core refuses both).
+    // A floated letter does not take it.
     assert_eq!(letter(&p, "i"), (UiFloat::Left.0, 0, 0));
     // On an element, nothing: an initial letter is a ::first-letter's.
     assert_eq!(node(&p, "j").style.float, UiFloat::None);
+}
+
+/// Whatever its lines, a letter is no larger than Chromium's largest font, and what places it is a number.
+#[test]
+fn an_initial_letter_has_a_largest_size() {
+    for lines in ["#p { line-height: 100000px }", "#p { line-height: 1e30px }", "#p { line-height: 1e30 }", "#p { font-size: 1e30px }", "#p { font-size: 1e300px; line-height: 1e300 }", "#p { font-size: 0 }"] {
+        for size in ["3", "1000 1", "1000 255"] {
+            let p = page(&format!("{lines} #p::first-letter {{ initial-letter: {size} }}"), "<p id=p>Hello</p>");
+            let at = p.tree.descendants_and_self(named(&p, "p")).into_iter().find(|&n| p.tree[n].name.as_deref() == Some("::first-letter")).unwrap();
+            let (style, text) = (&p.tree[at].style, &p.tree[p.tree[at].children[0]].text_style);
+            assert!(f64::from(text.font_size) <= 10_000.0, "{lines} {size}: {}", text.font_size);
+            let placed = [style.margin.top.value, style.width.value, style.text_indent.value, text.line_height as _];
+            assert!(placed.iter().all(|v| v.is_finite()), "{lines} {size}: {placed:?}");
+        }
+    }
+}
+
+/// The letter's capitals go from the cap height of its first line to the baseline of its last, its own font-size and
+/// line-height left aside (Chromium 152, WPT css-inline `initial-letter-drop-initial`: 80 px beside 20 px lines of 24, in a
+/// font whose capitals are 0.8 em).
+#[test]
+fn an_initial_letter_is_as_tall_as_its_lines() {
+    // (The leaves told their faces, which the letter is measured by.)
+    let faces = CompileOptions { font_faces: Some(["times new roman".to_string()].into_iter().collect()), ..options(800.0) };
+    let source = html(
+        "p { font: 20px/24px serif } p::first-letter { font-size: 100px; line-height: 50px } #a::first-letter { initial-letter: 3 }
+         #b::first-letter { initial-letter: 3 raise; margin-top: 5px } #c::first-letter { initial-letter: 2 3 }
+         #d { direction: rtl } #d::first-letter { initial-letter: 3 } #e { writing-mode: vertical-rl } #e::first-letter { initial-letter: 3 }
+         #f::first-letter { initial-letter: 2.5 2 } #g::first-letter, #i::first-letter { padding: 3px 5px 7px 9px; border: 2px solid; margin: 1px 6px 11px 16px }
+         #g::first-letter { initial-letter: 3 } #i::first-letter { initial-letter: 2 3 }",
+        "<p id=a>Alpha</p><p id=b>Beta</p><p id=c>Gamma</p><p id=d>Delta</p><p id=e>Eps</p><p id=f>Fi</p><p id=g>Gi</p><p id=i>Ii</p>",
+    );
+    let p = compile(&source, faces);
+    compiled(&p);
+    let letter = |name: &str| {
+        let at = p.tree.descendants_and_self(named(&p, name)).into_iter().find(|&n| p.tree[n].name.as_deref() == Some("::first-letter")).unwrap();
+        let text = &p.tree[p.tree[at].children[0]];
+        let style = &text.text_style;
+        (*p.tree[at].style, style.font_size, style.line_height, style.face.clone().unwrap_or_default())
+    };
+    let (a, size, line, face) = letter("a");
+    // The machine's own font, or those of no font.
+    use lilyframe_compiler::site;
+    let capitals = site::cap_height(&face).filter(|&c| c > 0.0).unwrap_or(0.8);
+    let content = |size: f64| site::content_area(&face, size).unwrap_or((size * 0.8, size * 0.2));
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-3, "{a} {b}");
+    let scale = lilyframe_truetype::screen_scale();
+    let (over, under) = content(20.0);
+    let baseline = ((24.0 - over - under) / 2.0 * scale).floor() / scale + over;
+    near(size * capitals, 2.0 * 24.0 + 20.0 * capitals);
+    near(line * size, content(size).0 + content(size).1);
+    // Its baseline that of the third line.
+    let top = 2.0 * 24.0 + baseline - content(size).0;
+    near(a.margin.top.value.into(), top);
+    assert_eq!(UiFloat(a.float.0 & 0xff), UiFloat::Left);
+    // Raised: its line two lines lower, itself where it was, but for its margin.
+    let (b, raised, ..) = letter("b");
+    assert_eq!(raised, size);
+    near(b.margin.top.value.into(), top + 5.0);
+    // Two lines tall and sunk by three: its box ends with the third.
+    let (c, smaller, ..) = letter("c");
+    near(smaller * capitals, 24.0 + 20.0 * capitals);
+    let sunk = 3.0 * 24.0 - content(smaller).0 - content(smaller).1;
+    near(c.margin.top.value.into(), sunk);
+    // Two lines and a half: its capitals start where the first line's do, not on the baseline of a third.
+    let (f, half, ..) = letter("f");
+    near(half * capitals, 1.5 * 24.0 + 20.0 * capitals);
+    near(f.margin.top.value.into(), 1.5 * 24.0 + baseline - content(half).0);
+    // Its padding and border are above its capitals, or in what ends with the last line.
+    near(letter("g").0.margin.top.value.into(), top + 1.0 - (3.0 + 2.0));
+    near(letter("i").0.margin.top.value.into(), sunk + 1.0 - (7.0 + 2.0) - (3.0 + 2.0));
+    assert_eq!(UiFloat(letter("d").0.float.0 & 0xff), UiFloat::Right);
+    let e = letter("e").0;
+    assert_eq!(e.margin.top, UiLength::Points(0.0));
+    near(e.margin.right.value.into(), top);
+    // As wide as its outlines, from its start at the least, whatever the font has beside them (Chromium 152: H in Arial
+    // 48.88 wide where its advance is 62.84); along its lines.
+    for (style, text, size, turned) in [(a, "A", size, false), (letter("d").0, "D", size, false), (e, "E", size, true), (f, "F", half, false)] {
+        let (width, across) = if turned { (style.height, style.width) } else { (style.width, style.height) };
+        assert_eq!(across, UiLength::Auto, "{text}");
+        let Some((left, right)) = site::ink(&face, text, size) else {
+            assert_eq!((width, style.text_indent), (UiLength::Auto, UiLength::Zero), "{text}");
+            continue;
+        };
+        near(style.text_indent.value.into(), -left.max(0.0));
+        assert!((0.0..1.0 / 64.0 + 1e-4).contains(&(f64::from(width.value) - (right - left.max(0.0)))), "{text} {left} {right} {width:?}");
+    }
 }
 
 #[test]

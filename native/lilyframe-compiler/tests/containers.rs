@@ -65,6 +65,25 @@ fn what_a_container_holds_is_styled_for_the_size_it_is_laid_out_at() {
     assert_eq!((height(&p, "far"), height(&p, "u")), (px(2.0), px(60.0)));
 }
 
+/// The nearest container of a pseudo-element may be the element it is of, for its rules as for its units.
+#[test]
+fn a_container_s_own_pseudo_elements_ask_it() {
+    let css = "#out { container-type: inline-size; width: 700px } #c { container-type: inline-size; width: 200px }
+        #c::before { content: ''; display: block; width: 5px; height: 10cqw } #q { width: 10cqw }
+        @container (min-width: 300px) { #c::before { width: 6px } #c { height: 9px } }";
+    let mut p = page(css, "<div id=out><div id=c><div id=q></div></div></div>");
+    let before = |p: &CompiledPage| {
+        let style = &p.tree[p.tree[node(p, "c")].children[0]].style;
+        (style.width, style.height)
+    };
+    let px = UiLength::Points;
+    assert_eq!((before(&p), height(&p, "c"), p.tree[node(&p, "q")].style.width), ((px(5.0), px(20.0)), px(9.0), px(20.0)));
+    laid_out(&mut p, 400.0, 9.0);
+    assert_eq!((before(&p), height(&p, "c")), ((px(6.0), px(40.0)), px(9.0)));
+    laid_out(&mut p, 250.0, 9.0);
+    assert_eq!(before(&p), (px(5.0), px(25.0)));
+}
+
 /// Many conditions asked of many containers, each of another size: past a bound they are not asked, and what the
 /// containers hold is styled again all the same.
 #[test]

@@ -181,7 +181,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             c.style.align_self = UiAlign::Auto;
             c.safe &= !(crate::computed::SAFE_SELF | crate::computed::UNSAFE_SELF);
             c.set_logical(LOGICAL_SELF, false);
-            c.set_side(ALIGN_SELF_SIDE, false);
+            c.self_sides &= !ALIGN_SELF_SIDE;
         }
     }
     // A copy taken first, as the C# does: what follows changes `c.style.float` alone for the blockification test. The

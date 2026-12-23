@@ -1923,7 +1923,8 @@ impl LiveSite {
         });
         let image_rows: lilyframe_compiler::compiler::ImageRowsFn = {
             let (resolve, root, framed) = (resolve_image.clone(), root.clone(), frame.is_some());
-            std::rc::Rc::new(move |src: &str, threshold| crate::images::shape_rows(&resolve(src)?, threshold, &root, framed))
+            let pictures = crate::images::ShapePictures::default();
+            std::rc::Rc::new(move |src: &str, threshold| pictures.rows(&resolve(src)?, threshold, &root, framed))
         };
         // Its stylesheets parsed once: each compilation after the scripts' changes starts from the last one's; its
         // compilation kept, for the scripts' changes to be compiled into its tree (`LiveStates::restructure`).
@@ -4355,8 +4356,8 @@ mod tests {
         assert_eq!(twins.change("a node put in once the page is shallow again", &[small(9204)]).0, "spliced");
     }
 
-    /// A page compiled again is still of its origin, told what it was told of the page around it, and the messages
-    /// waiting for its iframes go to them.
+    /// A page compiled again is still of its origin, asks the main process as the iframe it is and stays in its sandbox, is
+    /// told what it was told of the page around it, and the messages waiting for its iframes go to them.
     #[test]
     fn a_page_compiled_again_keeps_its_origin_and_its_iframes_messages() {
         let html = "<!doctype html><p>a<iframe srcdoc=b></iframe>";
@@ -4367,9 +4368,14 @@ mod tests {
         let elements: HashMap<usize, i32> = opened.dom.unwrap().map.iter().map(|&(e, n)| (n as usize, e)).collect();
         let iframe = view.page.nodes.iter().position(|n| n.iframe.is_some()).unwrap();
         (view.parent_origin, view.frame_withheld) = (Some("https://around.test".into()), true);
+        let frame = crate::electron::WebFrame { id: 7, url: "https://page.test/a".into(), root: String::new() };
+        let asker = crate::electron::Asker { frame: Some(frame), apart: true };
+        let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true };
+        (view.asker, view.sandboxed) = (asker.clone(), sandboxed);
         assert!(view.post_to_frame(iframe, "https://page.test", "hello".into()));
         recompile_into(&mut live, view, &elements).unwrap();
         assert_eq!((view.origin.as_str(), view.parent_origin.as_deref(), view.frame_withheld), ("https://page.test", Some("https://around.test"), true));
+        assert_eq!((&view.asker, view.sandboxed), (&asker, sandboxed));
         let iframe = view.page.nodes.iter().position(|n| n.iframe.is_some()).unwrap();
         assert_eq!(view.frame_posts[&iframe].len(), 1);
     }

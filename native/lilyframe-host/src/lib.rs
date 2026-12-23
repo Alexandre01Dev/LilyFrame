@@ -79,6 +79,7 @@ pub mod rounded;
 pub mod scripts;
 pub mod scroll;
 pub mod scrollbar;
+mod snap;
 pub mod selection;
 pub mod session;
 pub mod view_link;

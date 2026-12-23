@@ -370,6 +370,11 @@ impl Style {
         self.u32_at(784) & 3 != 0
     }
 
+    /// Whether the node is for its block's first line only (`LF_UI_CONTAIN_FIRST_LINE`): no box of its own.
+    pub fn first_line(&self) -> bool {
+        self.display() == DISPLAY_NONE && self.u32_at(784) & crate::core::CONTAIN_FIRST_LINE != 0
+    }
+
     /// Whether the absolute boxes in it have it as their containing block: it is positioned or transformed (CSS Transforms
     /// 1 §2; not an inline box, which is not), and has a box.
     pub fn contains_absolute(&self) -> bool {
@@ -465,6 +470,13 @@ impl Style {
     /// Its writing mode (`LF_UI_WRITING_MODE_*`, 0 where its lines are horizontal).
     pub fn writing_mode(&self) -> u32 {
         self.u32_at(core::mem::offset_of!(lilyframe_compiler::ui::UiStyle, writing_mode))
+    }
+    /// Its writing mode's axes: whether its lines run down or up the page, whether they start at the end of that axis (the
+    /// right, or the bottom), and whether its blocks do (they start at the right).
+    pub fn axes(&self) -> (bool, bool, bool) {
+        use lilyframe_compiler::ui::UiWritingMode;
+        let (vertical, reversed) = self.line_axis();
+        (vertical, reversed, [UiWritingMode::VerticalRl, UiWritingMode::SidewaysRl].contains(&UiWritingMode(self.writing_mode())))
     }
     /// Where its lines run (CSS Writing Modes 4 §2.1): whether down or up the page, and whether they start at the end of
     /// that axis (the right, or the bottom).

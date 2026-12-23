@@ -137,7 +137,12 @@ class CookieStore extends EventEmitter {
         const now = Date.now() / 1000;
         for (const c of Array.isArray(saved) ? saved : []) {
           if (c && typeof c.name === 'string' && typeof c.domain === 'string' && c.expirationDate > now) {
-            this._cookies.push({ ...c, session: false, creation: this._nextCreation++ });
+            // (Written as Electron tells a Domain cookie's domain, after a dot. Kept with it, the cookie went to no address
+            // after a restart, and had a dot more after each: of two that are then one, the last is its site's.)
+            const cookie = { ...c, domain: c.hostOnly ? c.domain : c.domain.replace(/^\.+/, ''), session: false, creation: this._nextCreation++ };
+            const older = this._cookies.findIndex((o) => o.name === cookie.name && o.domain === cookie.domain && o.path === cookie.path);
+            if (older >= 0) this._cookies.splice(older, 1);
+            this._cookies.push(cookie);
           }
         }
       } catch {}

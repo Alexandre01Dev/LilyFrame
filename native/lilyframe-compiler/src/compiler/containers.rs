@@ -118,9 +118,13 @@ impl Compilation {
         if moved.is_empty() {
             return 0;
         }
-        let (dom, by_units) = (&self.dom, &self.container_units);
+        let (dom, by_units, own) = (&self.dom, &self.container_units, self.cascade.asks_own_container());
         let contained = |&&element: &&ElementId| {
             let by_units = by_units.contains(&element);
+            // (Its pseudo-elements ask it itself.)
+            if moved.get(&element).is_some_and(|&flips| flips && own || by_units) {
+                return true;
+            }
             let mut at = dom[element].parent;
             while let Some(e) = at {
                 if moved.get(&e).is_some_and(|&flips| flips || by_units) {
