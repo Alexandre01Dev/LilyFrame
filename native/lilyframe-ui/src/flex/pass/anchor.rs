@@ -245,6 +245,42 @@ pub(super) struct AnchorValues {
     pub values: [Option<Option<f64>>; 6],
 }
 
+impl AnchorValues {
+    /// A box's style with the option's insets and sizes where it gives them (`left: 10px`, `width: 40px`).
+    pub(super) fn restyled(&self, style: &Style) -> Style {
+        let mut style = style.clone();
+        let slots = [
+            &mut style.inset.left,
+            &mut style.inset.top,
+            &mut style.inset.right,
+            &mut style.inset.bottom,
+            &mut style.width,
+            &mut style.height,
+        ];
+        for (slot, value) in slots.into_iter().zip(self.values) {
+            if let Some(value) = value {
+                *slot = value.map_or(Length::Auto, Length::Points);
+            }
+        }
+        style
+    }
+
+    /// The border box an anchored width (`row`) or height gives a box of `style` (its `restyled` one) in a containing
+    /// block `cb` (CSS Anchor Positioning 1 §5.1: `anchor-size()` is the size property's value), within its minimum
+    /// and maximum.
+    pub(super) fn size(&self, style: &Style, row: bool, (cb_width, cb_height): (f64, f64)) -> Option<f64> {
+        let size = self.values[if row { 4 } else { 5 }].flatten()?.max(0.0);
+        let padding = style.padding.resolve(Some(cb_width));
+        let (reference, extra) = if row {
+            (cb_width, style.border.horizontal() + padding.horizontal())
+        } else {
+            (cb_height, style.border.vertical() + padding.vertical())
+        };
+        let size = dimension(Length::Points(size), Some(reference), extra, style)?;
+        Some(clamp_dimension(size, style, row, Some(reference), extra))
+    }
+}
+
 /// A box an anchor name names among those laid out in a containing block (`Pass::anchor_scope`): its border box from
 /// the containing block's border box, and its place in tree order (`AnchorScope`).
 #[derive(Clone, Copy, Debug)]

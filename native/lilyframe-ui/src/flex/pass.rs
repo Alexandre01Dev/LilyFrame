@@ -8982,8 +8982,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.absolute_box_in(child, depth, (cb_width, cb_height), parent_style, frame, None)
     }
 
-    /// `absolute_box`, its insets and sizes those its anchors give where they give them (`anchor::AnchorValues`): an
-    /// anchored size as its `width` or `height` would be.
+    /// `absolute_box`, its insets and sizes those its anchors give where they give them (`anchor::AnchorValues`), as if
+    /// its style gave them.
     fn absolute_box_in(
         &mut self,
         child: u32,
@@ -8994,28 +8994,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         anchored: Option<&anchor::AnchorValues>,
     ) -> Result<(u32, f64, f64, Edges), PassError> {
         let style = self.style(child);
-        let style = &*style;
+        let restyled = anchored.map(|values| values.restyled(&style));
+        let style = restyled.as_ref().unwrap_or(&*style);
         let mut margins = style.margin.resolve(Some(cb_width));
-        let given = |property: usize| anchored.and_then(|values| values.values[property]);
-        let inset = |property: usize, length: Length, reference: f64| given(property).unwrap_or_else(|| length.resolve(Some(reference)));
-        let left = inset(0, style.inset.left, cb_width);
-        let right = inset(2, style.inset.right, cb_width);
-        let top = inset(1, style.inset.top, cb_height);
-        let bottom = inset(3, style.inset.bottom, cb_height);
-        // An anchored size, a border box (CSS Anchor Positioning 1 §5.1: `anchor-size()` is the size property's value).
-        let sized = |property: usize, row: bool| {
-            let size = given(property).flatten()?.max(0.0);
-            let (reference, extra) = if row {
-                (cb_width, style.border.horizontal() + style.padding.resolve(Some(cb_width)).horizontal())
-            } else {
-                (cb_height, style.border.vertical() + style.padding.resolve(Some(cb_width)).vertical())
-            };
-            let size = dimension(Length::Points(size), Some(reference), extra, style)?;
-            Some(clamp_dimension(size, style, row, Some(reference), extra))
-        };
-        let (anchored_width, anchored_height) = (sized(4, true), sized(5, false));
-        let width_auto = style.width.is_auto() && anchored_width.is_none();
-        let height_auto = style.height.is_auto() && anchored_height.is_none();
+        let left = style.inset.left.resolve(Some(cb_width));
+        let right = style.inset.right.resolve(Some(cb_width));
+        let top = style.inset.top.resolve(Some(cb_height));
+        let bottom = style.inset.bottom.resolve(Some(cb_height));
         // Insets that leave the inset-modified containing block a negative size: the weaker one, the end's (its
         // default bias is the start, whatever the alignment), gives way until that size is zero (CSS Position 3
         // §4.1; Chromium 158 `ComputeInsetModifiedContainingBlock` with `ResizeIMCBInOneAxis`, layout/absolute_utils.cc;
@@ -9027,8 +9012,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let right = clamp(cb_width, left, right);
         let bottom = clamp(cb_height, top, bottom);
-        let mut forced_width = anchored_width;
-        let mut forced_height = anchored_height;
+        // (The layout below reads its own style: an anchored size is given it.)
+        let mut forced_width = anchored.and_then(|values| values.size(style, true, (cb_width, cb_height)));
+        let mut forced_height = anchored.and_then(|values| values.size(style, false, (cb_width, cb_height)));
         // A replaced box is sized as an inline one, not stretched between its insets (CSS 2.1 §10.3.8, §10.6.5, as
         // Edge 158): its automatic margins, else its right and bottom insets, give way.
         // So is a table (its width is its own, fit-content: auto margins center it between zero insets, as Edge 158).
@@ -9043,27 +9029,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // keeps its 30 of content).
         let (inline_alignment, block_alignment) = abspos_alignments(style);
         if let (true, true, AbsAlign::Fill | AbsAlign::Stretch, Some(left), Some(right)) =
-            (inline_stretches, width_auto, inline_alignment.0, left, right)
+            (inline_stretches, style.width.is_auto(), inline_alignment.0, left, right)
         {
             forced_width = Some((cb_width - left - right - margins.horizontal()).max(0.0));
         }
         if let (true, true, AbsAlign::Fill | AbsAlign::Stretch, Some(top), Some(bottom)) =
-            (block_stretches, height_auto, block_alignment.0, top, bottom)
+            (block_stretches, style.height.is_auto(), block_alignment.0, top, bottom)
         {
             forced_height = Some((cb_height - top - bottom - margins.vertical()).max(0.0));
         }
         // A `stretch` height with both block insets automatic fills from the static position to the containing block's
         // far edge (as Edge 158, WPT css-sizing `stretch/stretch-block-size-001`: in a block, 5 less than with zero
         // insets when the static position is 5 below the padding box's top).
-        if let (true, Length::Stretch, None, None, Some(block_y), None) =
-            (stretches, style.height, top, bottom, frame.block_y, anchored_height)
+        if let (true, Length::Stretch, None, None, Some(block_y)) =
+            (stretches, style.height, top, bottom, frame.block_y)
         {
             forced_height = Some((cb_height - block_y - margins.vertical()).max(0.0));
         }
         // So does a `stretch` width with both inline insets automatic, from the static position's inline offset (Edge
         // 158, WPT css-sizing `stretch/stretch-inline-size-001`: 50 where zero insets make 55, 5 of padding before
         // it).
-        if let (true, Length::Stretch, None, None, None) = (stretches, style.width, left, right, anchored_width) {
+        if let (true, Length::Stretch, None, None) = (stretches, style.width, left, right) {
             forced_width = Some((static_axis_room(parent_style, style, frame, true, cb_width) - margins.horizontal()).max(0.0));
         }
         // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height. With one
@@ -9072,20 +9058,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // `stretch` goes before all that (Chromium 152: both written, the ratio gives nothing).
         let orthogonal = !style.replaced && self.orthogonal(child);
         if style.aspect_ratio.is_some() {
+            let anchored_height = anchored.is_some_and(|values| values.values[5].is_some());
             let written = |alignment: (AbsAlign, AbsOverflow)| alignment.0 == AbsAlign::Stretch;
             let (wide, high) = (written(inline_alignment), written(block_alignment));
             // (The size across the box's own lines is the ratio's: the width of a vertical box.)
             if forced_width.is_some() && forced_height.is_some() && !(wide && high) {
-                if high || !wide && orthogonal && height_auto {
+                if high || !wide && orthogonal && style.height.is_auto() {
                     forced_width = None;
-                } else if (wide || width_auto) && anchored_height.is_none() {
+                } else if (wide || style.width.is_auto()) && !anchored_height {
                     forced_height = None;
                 }
             }
-            if width_auto && !height_auto && !wide {
+            if style.width.is_auto() && !style.height.is_auto() && !wide {
                 forced_width = None;
             }
-            if height_auto && !width_auto && !high {
+            if style.height.is_auto() && !style.width.is_auto() && !high {
                 forced_height = None;
             }
         }
@@ -9102,10 +9089,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         });
         if !style.replaced
             && !orthogonal
-            && width_auto
+            && style.width.is_auto()
             && forced_width.is_none()
             && !(style.aspect_ratio.is_some()
-                && (forced_height.is_some() || !height_auto))
+                && (forced_height.is_some() || !style.height.is_auto()))
         {
             let room = match (left, right) {
                 (None, None) => static_axis_room(parent_style, style, frame, true, cb_width),
