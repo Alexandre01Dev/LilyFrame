@@ -34,6 +34,53 @@ impl Host for LetterHost {
     }
 }
 
+/// An animation of an element's colour, or of its font, reaches what stands for its texts on the first line, but where
+/// `::first-line` gives them another.
+#[test]
+fn an_animation_reaches_the_first_line() {
+    let dir = std::env::temp_dir().join(format!("lf-first-line-animated-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("index.html"),
+        "<!doctype html><style>@keyframes c{from{color:#000}to{color:#ff0000}}@keyframes f{from{font-size:20px}to{font-size:80px}}\
+         p{margin:0;font:16px/20px Arial;color:#00ff00}#a,#b,i{animation:c 1s linear}#c,#d{animation:f 1s linear}\
+         #a::first-line,#d::first-line,#e::first-line{font-size:32px}#b::first-line,#c::first-line{color:#0000ff}</style>\
+         <p id=a>one<br>two</p><p id=b>one<br>two</p><p id=c>one<br>two</p><p id=d>one<br>two</p><p id=e><i>one</i><br>two</p>",
+    )
+    .unwrap();
+    let mut view = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap().view;
+    std::fs::remove_dir_all(&dir).ok();
+    view.motion_virtual_clock = true;
+    // Each paragraph's first text as it is, and as it is on the first line: its colour, its font's size.
+    let looks = |view: &lilyframe_host::view::View| -> Vec<[(u32, f64); 2]> {
+        let nodes = &view.page.nodes;
+        let at = |n: usize| (nodes[n].text_style.rgba, nodes[n].text_style.font_size);
+        let ones = (0..nodes.len()).filter(|&n| nodes[n].text.as_deref() == Some("one"));
+        let (there, own): (Vec<usize>, Vec<usize>) = ones.partition(|&n| nodes[n].style.first_line());
+        assert_eq!((own.len(), there.len()), (5, 5));
+        own.into_iter().zip(there).map(|(a, b)| [at(a), at(b)]).collect()
+    };
+    let rest = looks(&view);
+    assert_eq!(rest[0], [(0x00ff00ff, 16.0), (0x00ff00ff, 32.0)]);
+    let mut last = 0;
+    for frame in 0..20 {
+        let mut list = DrawList::new();
+        view.frame(&mut LetterHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+        let [a, b, c, d, e] = looks(&view)[..] else { panic!() };
+        // Of the colour of the moment, red more and more, in the size of the line.
+        assert!(a[0].0 != rest[0][0].0 && a[0].0 >= last, "frame {frame}: {a:x?}");
+        assert_eq!((a[1].0, a[1].1), (a[0].0, 32.0), "frame {frame}");
+        assert_eq!(e[1], a[1], "frame {frame}: in an inline box");
+        assert_eq!((b[0].0, b[1]), (a[0].0, (0x0000ffff, 16.0)), "frame {frame}");
+        // Of the size of the moment, in the colour of the line.
+        assert!(c[0].1 != 16.0, "frame {frame}");
+        assert_eq!(c[1], (0x0000ffff, c[0].1), "frame {frame}");
+        assert_eq!((d[0].1, d[1]), (c[0].1, (0x00ff00ff, 32.0)), "frame {frame}");
+        last = a[0].0;
+    }
+    assert!(last > 0x40000000, "{last:x}");
+}
+
 /// Two lines, the first twice as large: both are lines of the one text, the second from the character after the first's,
 /// and what is copied is the text once.
 #[test]
