@@ -1013,30 +1013,40 @@ class BrowserWindow extends EventEmitter {
     if (/^https?:/i.test(url)) return this._navigateRemote(url, options || {}, { ...how, cache: reload ? how.cache || 'validate' : how.cache });
     this._leave();
     const wc = this.webContents;
-    const resolved = await resolvePage(url, { webContents: wc, resourceType: 'mainFrame' });
+    const navigation = this._navigation;
+    let resolved = await resolvePage(url, { webContents: wc, resourceType: 'mainFrame' }, how.site);
+    // (Another navigation meanwhile, or the window gone: a page's own is dropped, the app's loadURL goes on as before.)
+    if (how.byPage && (navigation !== this._navigation || this._destroyed)) throw Object.assign(new Error(`ERR_ABORTED (-3) loading '${url}'`), { code: 'ERR_ABORTED', errno: -3, url });
+    let failed = null;
     if (!resolved) {
       const e = new Error(`ERR_UNKNOWN_URL_SCHEME (-302) loading '${url}'`);
       e.code = 'ERR_UNKNOWN_URL_SCHEME';
       e.errno = -302;
       e.url = url;
       emitNative(wc, 'did-fail-load', cancelable(), -302, 'ERR_UNKNOWN_URL_SCHEME', url, true, 1, 1);
-      throw e;
+      // (Where a page of the app's scheme sent itself: an empty page, as for one of the web. It is read no further.)
+      if (!how.byPage || navigation !== this._navigation || this._destroyed) throw e;
+      failed = e;
+      resolved = { site: path.join(__dirname, 'blank'), page: 'index.html', empty: true };
     }
     wc._url = url;
+    this._ownSite = resolved.empty ? null : resolved.site;
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
     wc._loading = true;
     emitNative(wc, 'did-start-loading');
     emitNative(wc, 'did-start-navigation', { url, isSameDocument: false, isMainFrame: true, frame: wc.mainFrame, initiator: undefined }, url, false, true);
     if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
-    const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
+    const done = failed ? null : new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
     if (this._child || this._hostWindow) {
       // Another page: this window's FrogLight starts again (its link closes, the window stays); a view's page drawn
       // in a window is opened again there.
       this._respawning = true;
       this._kill();
     }
+    if (failed) this._navigating = null;
     await this._spawn(resolved);
+    if (failed) throw failed;
     return done;
   }
   /**
@@ -1138,6 +1148,7 @@ class BrowserWindow extends EventEmitter {
     resolved.noStore = !mayKeep(loaded.headers);
     if (!posted && !resolved.noStore) resolved.kept = wc.session._compiled.args(loaded.url, how.cache === 'bypass');
     wc._url = loaded.url;
+    this._ownSite = null;
     // (What a reload asks again: the navigation's initiator and referrer, as Chromium's NavigationEntry keeps them.)
     wc._entry = { initiator: how.initiator, referrer: httpReferrer || '' };
     // (Its `document.referrer`, and what its answer lets its own requests say of it.)
@@ -1852,7 +1863,7 @@ class BrowserWindow extends EventEmitter {
     reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, referrer: loaded.referrer || '', disk: { root, folder: loaded.folder, keeps, site: lazy.protocol.cacheSite(wc._url, loaded.url), ...(keeps && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
   }
   /**
-   * The page of the web asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
+   * The page asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
    * will-frame-navigate and will-navigate, which the app may prevent, then the window loads the address. The page waits
    * for `answer`, whether it goes: it is read no further then, and one the app keeps must be read to its end. (Kept, and
    * its window sent elsewhere by the listener itself, a browser's way: it goes.)
@@ -1864,7 +1875,7 @@ class BrowserWindow extends EventEmitter {
       // validated (local_frame.cc, LocalFrame::Reload: ResourceRequestForReload, kClientRedirect, kValidateCache).)
       answer(wc._url ? 'goes' : 'stays');
       if (!wc._url) return;
-      this._navigate(wc._url, true, { httpReferrer: wc._url }, { initiator: wc._url, cache: 'validate', byPage: true }).catch((err) => {
+      this._navigate(wc._url, true, { httpReferrer: wc._url }, { initiator: wc._url, cache: 'validate', byPage: true, site: this._ownSite }).catch((err) => {
         if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
       });
       return;
@@ -1876,6 +1887,12 @@ class BrowserWindow extends EventEmitter {
       answer('stays');
       return;
     }
+    const own = !/^https?:/i.test(wc._url);
+    const may = !own && /^https?:/i.test(url) ? 'goes' : own ? this._mayGo(url) : '';
+    if (!own && may !== 'goes') {
+      answer('stays');
+      return;
+    }
     const frame = wc.mainFrame;
     const before = this._navigation;
     const details = { url, isSameDocument: false, isMainFrame: true, frame, initiator: frame };
@@ -1884,11 +1901,39 @@ class BrowserWindow extends EventEmitter {
     const e = Object.assign(cancelable(), details);
     emitNative(wc, 'will-navigate', e, url, false, true, frame.processId, frame.routingId);
     const prevented = frameEvent.defaultPrevented || e.defaultPrevented;
-    answer(prevented && this._navigation === before ? 'stays' : 'goes');
+    answer((prevented || may !== 'goes') && this._navigation === before ? 'stays' : 'goes');
     if (prevented) return;
-    this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url, referrerPolicy: wc._referrerPolicy, byPage: true }).catch((err) => {
+    if (may !== 'goes') {
+      if (may === 'missing') emitNative(wc, 'did-fail-load', cancelable(), -6, 'ERR_FILE_NOT_FOUND', url, true, frame.processId, frame.routingId);
+      return;
+    }
+    this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url, referrerPolicy: wc._referrerPolicy, byPage: true, site: own ? this._ownSite : null }).catch((err) => {
       if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
     });
+  }
+  /**
+   * Whether the app's own page shown may send its window to `url`, another page of the app: a file's page to a file of
+   * the folder it was served from (the links on the way resolved), either to a scheme the app answers. Never a page of the
+   * app's scheme to a file, as in Chromium. 'goes', 'missing' (the file is not there: the page stays), or ''.
+   */
+  _mayGo(url) {
+    const wc = this.webContents;
+    const scheme = (address) => address.split(':', 1)[0].toLowerCase();
+    if (scheme(url) !== 'file') return !/^https?:/i.test(url) && wc.session.protocol.isProtocolRegistered(scheme(url)) ? 'goes' : '';
+    if (scheme(wc._url) !== 'file' || !this._ownSite) return '';
+    let file;
+    try {
+      file = fileURLToPath(url);
+    } catch {
+      return '';
+    }
+    if (!isInside(file, this._ownSite)) return '';
+    try {
+      const at = fs.realpathSync(file);
+      return isInside(at, fs.realpathSync(this._ownSite)) && fs.statSync(at).isFile() ? 'goes' : '';
+    } catch {
+      return 'missing';
+    }
   }
   _windowEvent(msg) {
     const wc = this.webContents;
@@ -2781,8 +2826,9 @@ function resourceTypeOf(url) {
 /**
  * The windows' page for `url`: the folder FrogLight serves (`site`) and the page in it, or null. `context` is the
  * requester ({ webContents, resourceType }), for the session's webRequest listeners (lib/electron/protocol.cjs).
+ * `folder`: the one a file's page that goes to this one was served from, which serves this one too.
  */
-async function resolvePage(url, context = null) {
+async function resolvePage(url, context = null, folder = null) {
   let parsed;
   try {
     parsed = new URL(url);
@@ -2812,7 +2858,7 @@ async function resolvePage(url, context = null) {
   // The folder served: UNBOUND_ELECTRON_SITE, else the app's folder when the page is in it (an Electron page reads the
   // app's other files by URL), else the page's own folder.
   const appPath = lazy.app.getAppPath();
-  let site = process.env.UNBOUND_ELECTRON_SITE ? path.resolve(process.env.UNBOUND_ELECTRON_SITE) : null;
+  let site = folder || (process.env.UNBOUND_ELECTRON_SITE ? path.resolve(process.env.UNBOUND_ELECTRON_SITE) : null);
   if (!site || !isInside(file, site)) site = isInside(file, appPath) ? appPath : path.dirname(file);
   const page = path.relative(site, file).split(path.sep).join('/') + query + hash;
   return { site, page, file, keep };

@@ -438,6 +438,21 @@ Not as Chromium (the four left): `selectionchange` on the document comes once mo
 `mousedown`, and once less for a press on a field's `label`; a press in an iframe whose page has no script, and what is
 typed there, are not told to the page around it.
 
+### A local page that goes to another
+
+`local-pages.test.cjs`, an Electron app whose window shows a file, then a page of the app's own scheme. By `location`, a
+link or a reload the window goes to the other page, with the same preload, the same session and storage, and the same
+folder served. Before (0.3.10, both engines), the first of them closed the window.
+
+The page may go to a file of the folder its first page was served from, links on the way resolved, and to a scheme the
+app answers. A page of the app's scheme never reaches a file, and a page of the web neither a file nor the app's scheme.
+The app hears of each address in `will-navigate` first, but for those of a page of the web, and what is refused leaves
+the page as it was, read to its end.
+
+Not as Electron: a file out of that folder is not opened, a folder is not listed, and a file that is not there leaves the
+page in place (`did-fail-load` with `ERR_FILE_NOT_FOUND`) where Chromium shows its error page. `did-navigate` is still sent
+for pages of the web alone.
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first

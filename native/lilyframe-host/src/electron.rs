@@ -840,11 +840,11 @@ pub fn storage_set(change: &str) -> bool {
     send_from_page(&format!("{{\"t\":\"storage-set\",\"change\":{change}{}}}", frame_member()))
 }
 
-/// A page from the web asked to go elsewhere (`{url, replace}` or `{url, reload}`, the bridge's): the main process's to
+/// The window's page asked to go elsewhere (`{url, replace}` or `{url, reload}`, the bridge's): the main process's to
 /// do, as Electron's will-navigate and loadURL, the window started again on the new page. Whether the page goes: the app's
 /// listeners were asked, and may keep it. None when the main process did not answer.
 pub fn navigate(request_json: &str) -> Option<bool> {
-    let answer = network_page().then(|| request(&format!("{{\"t\":\"navigate\",\"request\":{request_json}}}")))??;
+    let answer = request(&format!("{{\"t\":\"navigate\",\"request\":{request_json}}}"))?;
     Some(answer == "goes")
 }
 

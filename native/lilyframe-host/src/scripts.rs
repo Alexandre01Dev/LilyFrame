@@ -1427,14 +1427,29 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 }
                 return Some("1".into());
             }
-            // (A page from the web in an Electron app's window going to another page of the web, or reloading: the main
-            // process's to load, as Electron's will-navigate and loadURL; the window is started again on it.)
-            if page && !data.frame && crate::electron::network_page() && (matches!(scheme.as_str(), "http" | "https") || request.get("reload").is_some()) {
-                let goes = crate::electron::navigate(arg);
-                if goes.is_none() {
-                    eprintln!("navigate: {url}: the main process did not answer");
+            // (A page in an Electron app's window going to another: the main process's to load, as Electron's will-navigate
+            // and loadURL; the window is started again on it. One from the web to the web alone; one of the app's own to a
+            // file or to a scheme, which it judges (`_mayGo`) once the app has heard of it. Alone, the window left with its
+            // page: the main process closed it.)
+            if page && !data.frame && crate::electron::active() {
+                let web = matches!(scheme.as_str(), "http" | "https");
+                let known = request.get("reload").is_some()
+                    || if crate::electron::network_page() {
+                        web
+                    } else {
+                        !web && !matches!(scheme.as_str(), "mailto" | "about" | "blob" | "data" | "javascript")
+                    };
+                if known {
+                    let goes = crate::electron::navigate(arg);
+                    if goes.is_none() {
+                        eprintln!("navigate: {url}: the main process did not answer");
+                    }
+                    return Some(if goes == Some(true) { "goes" } else { "1" }.into());
                 }
-                return Some(if goes == Some(true) { "goes" } else { "1" }.into());
+                if !web && scheme != "mailto" {
+                    eprintln!("navigate: {url}: not a page of this one's");
+                    return Some("1".into());
+                }
             }
             if matches!(scheme.as_str(), "http" | "https" | "mailto") {
                 if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || data.take_activation()) {
