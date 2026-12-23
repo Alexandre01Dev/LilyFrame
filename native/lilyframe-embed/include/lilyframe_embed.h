@@ -1,35 +1,39 @@
 /*
- * lilyframe_embed.h: a LilyFrame page inside any application (embed ABI 1).
+ * lilyframe_embed.h: a LilyFrame page inside any application or engine (embed ABI 1).
  *
- * The library lays a page out, runs it and draws it. The application gets a finished picture (pixels in memory, or a
- * surface the graphics card shares where the system has one), shows it as a texture, and passes on the mouse, the keys,
- * the text and the size. Nothing here opens a window.
+ * The library lays a page out, runs it and draws it. The application gets a finished picture (pixels in its own memory,
+ * its own texture filled, or a surface the graphics card shares), shows it where it likes, and passes on the mouse, the
+ * keys, the text and the size. Nothing is assumed of what is around: no window, no event loop, no graphics interface, no
+ * allocator (neither side ever frees the other's memory) and, unless it is asked for, no thread that runs the page (its
+ * pictures are decoded, and its own workers run, on threads of the library's).
  *
  *     lfe_view view;
  *     lfe_view_options options = { sizeof options };
  *     options.width = 800; options.height = 600; options.scale = 2;
  *     lfe_view_create(LFE_ABI_VERSION, &options, &view);
  *     lfe_view_load_folder(view, "/path/to/site", "index.html");
- *     each turn of the application's own loop:
- *         while (lfe_view_poll(view, &event, text, sizeof text) == LFE_OK) ...
- *         if (lfe_view_copy_pixels(view, &frame, pixels, sizeof pixels) == LFE_OK) ... give frame.dirty to the texture
+ *     at each frame of the engine:
+ *         lfe_view_update(view, NULL);                                        the page's turn, on this thread, now
+ *         while (lfe_view_poll(view, &event, text, sizeof text) == LFE_OK) ... what the page says
+ *         if (lfe_view_copy_pixels(view, &frame, pixels, sizeof pixels) == LFE_OK) ... frame.dirty changed
  *     lfe_view_destroy(view);
  *
- * Threads. Every page runs on one thread of the library's own, with the stack it needs. Every function may be called
- * from any thread, returns at once (lfe_view_wait aside) and never runs the application's code, `wake` aside. A game's
- * frame never waits for a page's: the last whole picture is given.
+ * Who runs the page. By default the application does: a page lives only inside lfe_view_update (and lfe_view_wait),
+ * always called from the same thread; the engine decides when, and how often. With LFE_VIEW_THREADED a thread of the
+ * library's own runs it, at its own pace, and a game's frame never waits for a page's: the last whole picture is given.
+ * Every other function may be called from any thread, in both cases, and returns at once.
  *
- * Views are numbers, never given twice: a view destroyed, or a number made up, is LFE_INVALID_VIEW and nothing else.
+ * Views are numbers, never given twice: a view destroyed, or a number made up, is LFE_INVALID_VIEW and nothing worse.
  *
- * Coordinates are in CSS pixels from the page's top left corner (points on a Mac); pictures and their rectangles are in
- * the picture's own pixels: a page of 800 by 600 at scale 2 is a picture of 1600 by 1200.
+ * Coordinates are CSS pixels from the page's top left corner (points on a Mac); pictures and their rectangles are in the
+ * picture's own pixels: a page of 800 by 600 at scale 2 is a picture of 1600 by 1200.
  *
- * Statuses: LFE_OK is 0. lfe_last_error gives a sentence for the last call of this thread that failed.
- * Structures start with their size, set by the caller: a later version adds fields at their end and reads what is there.
+ * Statuses: LFE_OK is 0. lfe_last_error gives a sentence for this thread's last call that failed.
+ * Structures start with their size, set by the caller: a later version adds fields at their end, never elsewhere.
  * Texts are UTF-8. No panic crosses this interface.
  *
  * A page is not trusted. It reads its own folder and nothing else of the disk; the network, the clipboard and the rest
- * are closed until the application grants them (lfe_view_options.grants).
+ * are closed until the application opens them (lfe_view_options.grants).
  */
 #ifndef LILYFRAME_EMBED_H
 #define LILYFRAME_EMBED_H
@@ -58,44 +62,48 @@ extern "C" {
 #define LFE_INVALID_VIEW 5u       /* no view has this number (never made, or destroyed) */
 #define LFE_UNSUPPORTED 6u        /* this machine or this build does not have it (lfe_machine_info says what it has) */
 #define LFE_LOAD_FAILED 7u        /* the page could not be read or compiled */
-#define LFE_PANIC 8u              /* a fault inside the library, stopped here: the view is dead, the others go on */
-#define LFE_TOO_MANY 9u           /* too many views, or too much input waiting */
+#define LFE_PANIC 8u              /* a fault inside the library, stopped here: that view is dead, the others go on */
+#define LFE_TOO_MANY 9u           /* too many views, pictures held, or too much input waiting */
 #define LFE_ABI_MISMATCH 10u      /* the library is of another ABI than the header */
 #define LFE_ALREADY_SET 11u       /* lfe_init: called before, or a view exists already */
+#define LFE_WRONG_THREAD 12u      /* the page runs on the thread of its first lfe_view_update, and this is another */
+#define LFE_BUSY 13u              /* the page is running already: called from inside its own update */
 
 /* ---- The library ---- */
 
-/* lfe_library_options.flags */
-#define LFE_NO_GPU 1u             /* never load the graphics engine: pictures are drawn by the processor */
-
 typedef struct lfe_library_options {
     uint32_t size;                /* offset 0: sizeof(lfe_library_options) */
-    uint32_t flags;               /* offset 4: LFE_NO_GPU */
+    uint32_t flags;               /* offset 4: 0 */
     const char *scripts_library;  /* offset 8: the JavaScript library (liblilyframe_jsbridge), an absolute path; NULL: looked
                                      for beside this library, then in $LILYFRAME_JSBRIDGE */
-    const char *engine_library;   /* offset 16: the graphics engine (Engine.dylib, Engine.dll), an absolute path; NULL:
-                                     beside this library, then in $LILYFRAME_ENGINE */
-    const char *data_folder;      /* offset 24: where pages granted LFE_GRANT_STORAGE keep it, absolute; NULL: in memory */
-    const void *reserved[4];      /* offset 32: NULL */
+    const char *data_folder;      /* offset 16: where pages granted LFE_GRANT_STORAGE keep it, absolute, a folder for each
+                                     site; NULL: in memory */
+    const void *reserved[5];      /* offset 24: NULL */
 } lfe_library_options;            /* size 64 on 64-bit */
 
-/* lfe_machine.surfaces and lfe_frame.surface_kind: one bit a kind. */
-#define LFE_SURFACE_NONE 0u
-#define LFE_SURFACE_IOSURFACE 1u      /* macOS, iOS: an IOSurfaceRef (Metal, OpenGL and Core Animation read it) */
-#define LFE_SURFACE_D3D11_HANDLE 2u   /* Windows: a shared handle of a D3D11 texture */
-#define LFE_SURFACE_DMABUF 4u         /* Linux: a dma-buf file descriptor */
+/* How a picture can be had, besides a copy in memory, which always works: one bit a kind (lfe_machine.surfaces). */
+#define LFE_SURFACE_PIXELS 0u
+#define LFE_SURFACE_IOSURFACE 1u       /* macOS: an IOSurfaceRef, BGRA: Metal, OpenGL, Vulkan (MoltenVK) and Core Animation
+                                          read it */
+#define LFE_SURFACE_METAL_TEXTURE 2u   /* macOS: an id<MTLTexture> of the engine's own device, over that surface */
+
+/* Textures of the engine's that the library fills (lfe_view_fill): one bit a kind (lfe_machine.targets). */
+#define LFE_TARGET_OPENGL 1u
+#define LFE_TARGET_METAL 2u
+#define LFE_TARGET_D3D11 4u
 
 /* What this library can do on this machine. */
 typedef struct lfe_machine {
     uint32_t size;                /* offset 0 */
     uint32_t abi;                 /* offset 4: LFE_ABI_VERSION of the library */
-    uint32_t surfaces;            /* offset 8: the kinds of shared surfaces it gives, LFE_SURFACE_* bits */
-    uint32_t scripts;             /* offset 12: 1 when pages can run their scripts */
-    uint32_t gpu;                 /* offset 16: 1 when the graphics engine draws, 0 when the processor does */
+    uint32_t surfaces;            /* offset 8: LFE_SURFACE_* bits */
+    uint32_t targets;             /* offset 12: LFE_TARGET_* bits */
+    uint32_t scripts;             /* offset 16: 1 when pages can run their scripts */
     uint32_t max_side;            /* offset 20: the longest side of a picture, in its pixels */
-    uint32_t max_views;           /* offset 24 */
+    uint64_t max_pixels;          /* offset 24: the most pixels of a picture */
+    uint32_t max_views;           /* offset 32 */
     uint32_t reserved0;
-} lfe_machine;                    /* size 32 */
+} lfe_machine;                    /* size 40 */
 
 /* The ABI the library was built with: compare it with LFE_ABI_VERSION. */
 LFE_API uint32_t lfe_abi_version(void);
@@ -115,31 +123,26 @@ LFE_API uint32_t lfe_machine_info(lfe_machine *out);
 typedef uint64_t lfe_view;        /* 0 is no view */
 
 /* lfe_view_options.flags */
-#define LFE_VIEW_TRANSPARENT 1u   /* what the page does not paint stays transparent (else white, or the scheme's dark) */
+#define LFE_VIEW_TRANSPARENT 1u   /* what the page does not paint stays transparent (else white) */
 #define LFE_VIEW_NO_SCRIPTS 2u    /* the page's scripts do not run */
-#define LFE_VIEW_TOUCH 4u         /* the pointer is a finger (pointer: coarse) */
+#define LFE_VIEW_THREADED 4u      /* a thread of the library's runs the page: no lfe_view_update */
 
 /* lfe_view_options.format */
 #define LFE_FORMAT_BGRA 0u        /* bytes B, G, R, A */
 #define LFE_FORMAT_RGBA 1u        /* bytes R, G, B, A */
 /* Both are premultiplied by alpha, 8 bits a channel, sRGB, the top row first. */
 
-/* lfe_view_options.renderer */
-#define LFE_RENDERER_AUTO 0u
-#define LFE_RENDERER_CPU 1u
-#define LFE_RENDERER_GPU 2u       /* LFE_UNSUPPORTED where there is none */
-
 /* lfe_view_options.grants: what the page may reach beyond its folder. Nothing by default. */
 #define LFE_GRANT_NETWORK 1u          /* the web: pictures, fonts, styles, fetch, sockets */
 #define LFE_GRANT_CLIPBOARD_WRITE 2u  /* a script writes the clipboard during the user's gesture (LFE_EVENT_CLIPBOARD) */
-#define LFE_GRANT_STORAGE 4u          /* localStorage and the like kept in lfe_library_options.data_folder */
+#define LFE_GRANT_STORAGE 4u          /* IndexedDB kept in lfe_library_options.data_folder (else gone with the page) */
 
 /* lfe_view_options.color_scheme */
 #define LFE_SCHEME_LIGHT 0u
 #define LFE_SCHEME_DARK 1u
 
-/* Something is there to take (an event, a picture): called from the library's thread, at most once until the
- * application polls. Only tell the application's own loop here; calling the library back is allowed. */
+/* Something is there: an event or a picture to take, or (a page the application runs) a reason to update it. Called from
+ * any thread, at most once until the application polls or updates. Only tell the application's own loop here. */
 typedef void (*lfe_wake)(void *context, lfe_view view);
 
 typedef struct lfe_view_options {
@@ -148,10 +151,11 @@ typedef struct lfe_view_options {
     uint32_t width, height;       /* offset 8: CSS pixels, at least 1 */
     float scale;                  /* offset 16: the picture's pixels per CSS pixel, 0.25 to 8; 0: 1 */
     uint32_t format;              /* offset 20: LFE_FORMAT_* */
-    uint32_t renderer;            /* offset 24: LFE_RENDERER_* */
-    uint32_t grants;              /* offset 28: LFE_GRANT_* */
-    uint32_t color_scheme;        /* offset 32: LFE_SCHEME_* */
-    uint32_t max_fps;             /* offset 36: pictures a second at most while the page moves; 0: 60 */
+    uint32_t grants;              /* offset 24: LFE_GRANT_* */
+    uint32_t color_scheme;        /* offset 28: LFE_SCHEME_* */
+    uint32_t max_fps;             /* offset 32: LFE_VIEW_THREADED: pictures a second at most while the page moves; 0: 60 */
+    uint32_t draw_threads;        /* offset 36: how many threads may draw a picture together, the page's own included; 0: one,
+                                     up to four with LFE_VIEW_THREADED */
     lfe_wake wake;                /* offset 40: may be NULL: the application polls */
     void *context;                /* offset 48: given to wake */
     const void *reserved[4];      /* offset 56: NULL */
@@ -159,18 +163,27 @@ typedef struct lfe_view_options {
 
 /* A view without a page. abi: LFE_ABI_VERSION. */
 LFE_API uint32_t lfe_view_create(uint32_t abi, const lfe_view_options *options, lfe_view *out);
-/* The view, its page and its pictures end. A picture still held (lfe_view_acquire) stays readable until its release.
- * When it returns, wake is not running and will not be called again (called from wake itself: once wake returns). */
+/* The view, its page and its pictures end; a picture held (lfe_view_acquire) stays readable until its release. When it
+ * returns, wake is not running and will not be called again. A page the application runs is destroyed from the thread
+ * that runs it (LFE_WRONG_THREAD otherwise: nothing is destroyed). */
 LFE_API uint32_t lfe_view_destroy(lfe_view view);
 
-/* A page to show, in place of the one there. They return once the arguments are checked; the page is then read and
- * compiled on the library's thread: LFE_EVENT_LOADED or LFE_EVENT_LOAD_FAILED tells how it went. */
+/* A page to show, in place of the one there. They return once the arguments are checked; the page is read and compiled at
+ * its next turn: LFE_EVENT_LOADED or LFE_EVENT_LOAD_FAILED tells how it went. */
 /* folder: the site, absolute: the page reads that folder and nothing above it. page: "index.html", "docs/a.html?x=1#y". */
 LFE_API uint32_t lfe_view_load_folder(lfe_view view, const char *folder, const char *page);
 /* An HTML file, absolute: its own folder is the site. */
 LFE_API uint32_t lfe_view_load_file(lfe_view view, const char *path);
 /* A page given as text. It has no folder: only what the text holds (data: addresses, inline styles and scripts). */
 LFE_API uint32_t lfe_view_load_html(lfe_view view, const char *html, uint32_t length);
+
+/* The page's turn, on this thread: what was asked since the last one (a load, input, a size), its scripts, its timers, its
+ * animations, and a picture drawn when something of it changed. *wake (may be NULL): in how many seconds it wants its next
+ * turn: 0 at once (something moves), below 0 when nothing but input or `wake` will change it. Calling it more often costs
+ * next to nothing; less often, the page is slower.
+ * The thread needs 1 MiB of stack left at least, 8 MiB for heavy pages. LFE_NOTHING: the picture is the same.
+ * LFE_UNSUPPORTED for a LFE_VIEW_THREADED view. */
+LFE_API uint32_t lfe_view_update(lfe_view view, double *wake);
 
 LFE_API uint32_t lfe_view_resize(lfe_view view, uint32_t width, uint32_t height, float scale);
 /* The keyboard is the page's (1) or not (0): its caret blinks, its focus styles show. */
@@ -189,30 +202,63 @@ typedef struct lfe_rect {
 
 typedef struct lfe_frame {
     uint32_t size;                /* offset 0: sizeof(lfe_frame), set by the caller */
-    uint32_t surface_kind;        /* offset 4: lfe_view_acquire: the kind wanted, LFE_SURFACE_NONE for pixels */
-    uint64_t since;               /* offset 8: set by the caller: the number of the picture it has already, 0 for none */
-    uint64_t number;              /* offset 16: written from here on: this picture's number, larger for a later one */
-    uint32_t width, height;       /* offset 24: its pixels */
-    uint32_t stride;              /* offset 32: bytes from a row to the next */
-    uint32_t format;              /* offset 36: LFE_FORMAT_* */
-    float scale;                  /* offset 40: its pixels per CSS pixel */
-    uint32_t dirty_count;         /* offset 44: 1 to LFE_MAX_DIRTY */
-    lfe_rect dirty[LFE_MAX_DIRTY]; /* offset 48: what changed since `since`; the whole picture when its size changed */
-    const uint8_t *pixels;        /* offset 176: lfe_view_acquire, pixels: height rows of stride bytes; else NULL */
-    void *surface;                /* offset 184: lfe_view_acquire, a surface: what its kind says; else NULL */
-    uint64_t token;               /* offset 192: lfe_view_release's */
-} lfe_frame;                      /* size 200 on 64-bit */
+    uint32_t kind;                /* offset 4: lfe_view_acquire: the LFE_SURFACE_* wanted, set by the caller */
+    uint64_t since;               /* offset 8: the number of the picture the caller has already, set by it; 0: none */
+    void *device;                 /* offset 16: LFE_SURFACE_METAL_TEXTURE: the engine's id<MTLDevice>, set by the caller */
+    uint64_t number;              /* offset 24: written from here on: this picture's number, larger for a later one */
+    uint32_t width, height;       /* offset 32: its pixels */
+    uint32_t stride;              /* offset 40: bytes from a row to the next */
+    uint32_t format;              /* offset 44: LFE_FORMAT_* (surfaces are always BGRA) */
+    float scale;                  /* offset 48: its pixels per CSS pixel */
+    uint32_t dirty_count;         /* offset 52: 1 to LFE_MAX_DIRTY */
+    lfe_rect dirty[LFE_MAX_DIRTY]; /* offset 56: what changed since `since`; the whole picture when its size changed */
+    const uint8_t *pixels;        /* offset 184: lfe_view_acquire, LFE_SURFACE_PIXELS: height rows of stride bytes; else NULL */
+    void *surface;                /* offset 192: lfe_view_acquire, another kind: what it says; else NULL */
+    uint64_t token;               /* offset 200: lfe_view_release's; 0 when there is nothing to give back */
+} lfe_frame;                      /* size 208 on 64-bit */
 
-/* The newest picture, copied into the caller's memory. frame->since names the picture that `pixels` holds: only what
- * changed since is written. frame->stride is given by the caller (0: width * 4).
- * LFE_NOTHING: none newer, nothing written. LFE_BUFFER_TOO_SMALL: frame->width, height and stride say what is needed
- * (pixels NULL and capacity 0 ask for it). */
+/* The newest picture, copied into the caller's memory (a mapped upload buffer of D3D12 or Vulkan is such memory).
+ * frame->since names the picture that `pixels` holds: only what changed since is written. frame->stride is given by the
+ * caller (0: width * 4). LFE_NOTHING: none newer, nothing written. LFE_BUFFER_TOO_SMALL: frame->width, height and stride
+ * say what is needed (pixels NULL and capacity 0 ask for it). */
 LFE_API uint32_t lfe_view_copy_pixels(lfe_view view, lfe_frame *frame, uint8_t *pixels, uint64_t capacity);
-/* The newest picture without a copy: its pixels, or a shared surface of the kind asked for. It does not change until
- * lfe_view_release(token), whatever the page does; hold one or two at a time. LFE_NOTHING: none newer than `since`. */
+
+/* The newest picture without a copy, of the kind asked for. LFE_NOTHING: none newer than `since`.
+ * Who waits for what: nobody. The picture is whole when it is given, and it does not change until lfe_view_release(token),
+ * whatever the page does. The engine gives it back once its graphics card has finished reading it (a completed command
+ * buffer), not when the draw is recorded. Hold one or two at a time: past four, LFE_TOO_MANY.
+ * A METAL_TEXTURE is retained until its release; an engine that keeps it longer retains it. */
 LFE_API uint32_t lfe_view_acquire(lfe_view view, lfe_frame *frame);
-/* Gives a picture back, also after its view's end. LFE_INVALID_ARGUMENT for a token given back already. */
+/* Gives a picture back, from any thread, also after its view's end. LFE_INVALID_ARGUMENT for a token given back already. */
 LFE_API uint32_t lfe_view_release(uint64_t token);
+
+/* A function of the current OpenGL context by its name (glfwGetProcAddress, SDL_GL_GetProcAddress, eglGetProcAddress). */
+typedef void *(*lfe_gl_function)(const char *name);
+
+/* A texture the engine made, of the picture's size (lfe_view_copy_pixels tells it), 8 bits a channel, one level. */
+typedef struct lfe_target {
+    uint32_t size;                /* offset 0: sizeof(lfe_target) */
+    uint32_t kind;                /* offset 4: LFE_TARGET_* */
+    uint32_t width, height;       /* offset 8: the texture's; LFE_BUFFER_TOO_SMALL when they are not the picture's */
+    uint64_t texture;             /* offset 16: OPENGL: its name (GL_TEXTURE_2D, GL_RGBA8); METAL: id<MTLTexture>, BGRA8Unorm
+                                     or RGBA8Unorm as the view's format; D3D11: ID3D11Texture2D*, usage DEFAULT, likewise */
+    void *context;                /* offset 24: D3D11: the immediate ID3D11DeviceContext*; else NULL */
+    lfe_gl_function gl;           /* offset 32: OPENGL: finds the functions; NULL: the system's OpenGL (macOS) */
+    const void *reserved[3];      /* offset 40: NULL */
+} lfe_target;                     /* size 64 on 64-bit */
+
+/* Writes into the engine's texture what changed since frame->since, on this thread, with the engine's own context.
+ * Who waits for what:
+ *   OPENGL  the context is current on this thread. The writes are commands of that context: what is drawn after sees them.
+ *           The bindings and pixel store settings it touches are put back.
+ *   D3D11   the same, on the immediate context given (from the thread that owns it).
+ *   METAL   the texture is written at once by the processor (replaceRegion): the engine makes sure that no command buffer
+ *           still reads it: one texture for each frame in flight, or lfe_view_acquire, which needs none of that. */
+LFE_API uint32_t lfe_view_fill(lfe_view view, const lfe_target *target, lfe_frame *frame);
+
+/* Whether the last picture has something at a point: *alpha is its opacity there, 0 to 255 (0 outside). For a page over a
+ * scene: the pointer is the page's where it is not 0. */
+LFE_API uint32_t lfe_view_alpha_at(lfe_view view, float x, float y, uint32_t *alpha);
 
 /* ---- What the page says ---- */
 
@@ -220,15 +266,15 @@ LFE_API uint32_t lfe_view_release(uint64_t token);
 #define LFE_EVENT_LOADED 2u       /* the page is there; text: its title */
 #define LFE_EVENT_LOAD_FAILED 3u  /* text: why */
 #define LFE_EVENT_TITLE 4u        /* text: the title */
-#define LFE_EVENT_CURSOR 5u       /* value: LFE_CURSOR_*; text: its CSS keyword ("pointer") */
+#define LFE_EVENT_CURSOR 5u       /* text: the pointer's look, as CSS names it ("default", "pointer", "text"...) */
 #define LFE_EVENT_MESSAGE 6u      /* text: the JSON the page posted (lilyframe.postMessage) */
 #define LFE_EVENT_NAVIGATE 7u     /* text: the address in its site the page goes to: loaded by the view itself */
 #define LFE_EVENT_OPEN 8u         /* text: a web or mail address the user asked to open: the application decides */
 #define LFE_EVENT_CLIPBOARD 9u    /* text: what the user copied or cut: for the system's clipboard */
-#define LFE_EVENT_CARET 10u       /* x, y, width, height: the caret of the field being typed in, CSS pixels; value 0: no
-                                     field has the keyboard (hide the screen keyboard, place no input method) */
+#define LFE_EVENT_CARET 10u       /* value 1: a field is being typed in; x, y, width, height: its caret, CSS pixels (where an
+                                     input method shows its window); value 0: none (hide the screen keyboard) */
 #define LFE_EVENT_CONSOLE 11u     /* text: a line of the page's console; value: 0 log, 1 warning, 2 error */
-#define LFE_EVENT_DEAD 12u        /* a fault ended the page; text: which. Load another, or destroy the view */
+#define LFE_EVENT_DEAD 12u        /* a fault ended the page; text: which. Destroy the view */
 
 typedef struct lfe_event {
     uint32_t size;                /* offset 0: sizeof(lfe_event), set by the caller */
@@ -242,10 +288,10 @@ typedef struct lfe_event {
  * LFE_BUFFER_TOO_SMALL: text_length says what is needed (plus one for the NUL) and the event stays. */
 LFE_API uint32_t lfe_view_poll(lfe_view view, lfe_event *event, char *text, uint32_t capacity);
 
-/* lfe_view_wait */
 #define LFE_WAIT_LOADED 1u        /* the page asked for last is there and drawn once; LFE_LOAD_FAILED when it is not */
 #define LFE_WAIT_IDLE 2u          /* the same, all input is answered and nothing more is about to change the picture */
-/* Waits, for scripts, captures and tests; not for an application's loop. Not from wake (LFE_INVALID_ARGUMENT). */
+/* Waits, for scripts, captures and tests; not for an engine's loop. A page the application runs is updated here, on this
+ * thread. Not from wake (LFE_BUSY). */
 LFE_API uint32_t lfe_view_wait(lfe_view view, uint32_t what, uint32_t milliseconds);
 
 /* ---- Input ---- */
@@ -275,34 +321,26 @@ LFE_API uint32_t lfe_view_wheel(lfe_view view, float x, float y, float dx, float
 #define LFE_KEY_UP 0u
 #define LFE_KEY_DOWN 1u
 #define LFE_KEY_REPEAT 2u
-/* key: LFE_KEY_* below, or lfe_key_from_name. text: what the key types with these modifiers (NULL for none): it is typed
- * in the field unless the page takes the key. An application whose system gives the text apart calls lfe_view_text. */
+/* key: from lfe_key_from_name (GLFW's numbers). text: what the key types with these modifiers (NULL: nothing): typed in the
+ * field unless the page takes the key. A system that gives the text apart from the key: lfe_view_text. */
 LFE_API uint32_t lfe_view_key(lfe_view view, uint32_t action, uint32_t key, uint32_t mods, const char *text);
 /* Text typed, pasted or dictated, without a key. */
 LFE_API uint32_t lfe_view_text(lfe_view view, const char *text, uint32_t length);
 /* An input method's text being composed, shown underlined at the caret: start and end, its selection, in bytes of it.
  * length 0 takes it away. The final text comes by lfe_view_text, which replaces it. */
 LFE_API uint32_t lfe_view_compose(lfe_view view, const char *text, uint32_t length, uint32_t start, uint32_t end);
-/* The text the next paste takes. The library never reads the system's clipboard: the application calls this when the
- * user asks to paste, before it passes the paste key on. */
+/* The text the next paste takes. The library never reads the system's clipboard: the application calls this when the user
+ * asks to paste, before it passes the paste key on. */
 LFE_API uint32_t lfe_view_clipboard(lfe_view view, const char *text, uint32_t length);
-/* What a menu's Copy, Cut, Paste, Select all, Undo and Redo do. */
-#define LFE_COMMAND_COPY 1u
-#define LFE_COMMAND_CUT 2u
-#define LFE_COMMAND_PASTE 3u
-#define LFE_COMMAND_SELECT_ALL 4u
-#define LFE_COMMAND_UNDO 5u
-#define LFE_COMMAND_REDO 6u
-LFE_API uint32_t lfe_view_command(lfe_view view, uint32_t command);
 
-/* A key's number by its name on the web (KeyboardEvent.code: "KeyA", "Digit1", "Enter", "ArrowLeft", "F5"), or the
+/* A key's number by its name on the web (KeyboardEvent.code: "KeyA", "Digit1", "Enter", "ArrowLeft", "F5"), or by the
  * character on it ("a", "/"); 0 for none. */
 LFE_API uint32_t lfe_key_from_name(const char *name);
 
 /* ---- Messages ---- */
 
-/* JSON for the page: its `lilyframe.onmessage` and the listeners of `lilyframe.addEventListener("message", ...)` get the
- * value. Given in order, once the page's scripts have started. LFE_UNSUPPORTED for a view without scripts. */
+/* JSON for the page: its lilyframe.onmessage gets the value. Given in order, once the page's scripts have started.
+ * LFE_UNSUPPORTED for a view without scripts. */
 LFE_API uint32_t lfe_view_post(lfe_view view, const char *json, uint32_t length);
 
 #ifdef __cplusplus
