@@ -121,7 +121,8 @@ impl Row {
                     if COLOUR_FUNCTIONS.contains(&name) {
                         of_kind(b"k") && colour(part)
                     } else {
-                        self.functions.contains(&name) || MATH_FUNCTIONS.contains(&name) && of_kind(b"pPciuhtdf")
+                        self.functions.contains(&name)
+                            || MATH_FUNCTIONS.contains(&name) && of_kind(b"pPciuhtdf") && crate::accepted::sums(part, name)
                     }
                 }
                 b'a' => {
@@ -216,7 +217,7 @@ pub(crate) fn parts(value: &str) -> Option<Vec<&str>> {
 /// negative), an integer `i` (`I`), a number up to one `h` and past it `u`, zero `z`, an angle `d`, a fraction `f`, a
 /// resolution `x`, a colour by its digits `k`, a string `s`, a name of the page's own (`--name`) `v`, a grid's lines `b`;
 /// `(` for a function and `a` for a word, by their names. Zero for what is none.
-fn kind(part: &str) -> u8 {
+pub(crate) fn kind(part: &str) -> u8 {
     let b = part.as_bytes();
     match b[0] {
         b'"' | b'\'' => return b's',
@@ -324,6 +325,8 @@ mod tests {
             ("text-box-edge", "ideographic"),
             ("interpolate-size", "allow-keywords"),
             ("hanging-punctuation", "first"),
+            ("bottom", "calc(100% + )"),
+            ("bottom", "calc(100% +4px)"),
             ("margin-trim", "inline"),
             ("nothing-known", "inherit"),
             // Chromium knows these two by no prefix, whatever they hold.

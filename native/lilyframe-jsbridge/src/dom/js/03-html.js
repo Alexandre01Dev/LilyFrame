@@ -145,6 +145,27 @@
   const camel = (p) => p.replace(/^-webkit-/, 'webkit-').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const dashed = (p) => (p.startsWith('--') ? p : p.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()).replace(/^webkit-/, '-webkit-'));
 
+  // Whether a browser throws a value away (css.refused: the host's compiler, from Chromium's own answers): the element
+  // keeps what it had, `style.left = 'NaNpx'` changes nothing. The numbers of an animated value change at each frame, not
+  // its shape: an answer is kept by the shape, a number standing for all of its kind (0, whole, to one, past one). A host
+  // that does not answer: the value is kept, as before.
+  const VALUES_REFUSED = new Map();
+  const NUMBERS = /(?<![\w#.\\]|[\w\\]-)(?:\d+\.?\d*|\.\d+)/g;
+  const numberShape = (n) => { const v = Number(n); return v === 0 ? '0' : !n.includes('.') ? '1' : v <= 1 ? '.5' : '1.5'; };
+  function refusedValue(name, value) {
+    if (value.length > 256 || (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45)) return false;
+    // (A page in quirks mode writes lengths without a unit, and colours without their #.)
+    if (N.quirks(mainDocument) === 1 && /(?:^|\s)[-+.]?[\da-f][\da-f.]*(?:$|\s)/i.test(value)) return false;
+    const key = name + '\n' + value.replace(NUMBERS, numberShape);
+    let refused = VALUES_REFUSED.get(key);
+    if (refused === undefined) {
+      refused = hostCall('css.refused', key) === 'true';
+      if (VALUES_REFUSED.size >= 4096) VALUES_REFUSED.clear();
+      VALUES_REFUSED.set(key, refused);
+    }
+    return refused;
+  }
+
   // Declarations of a style attribute: [[name, value, important]], tolerant to errors like CSS's parser.
   function parseDeclarations(text) {
     const out = [];
@@ -179,6 +200,7 @@
       }
       if (value === '' && !name.startsWith('--')) continue;
       if (!name.startsWith('--') && !CSS_KNOWN.has(name) && !/^-(webkit|moz|ms|o)-/.test(name)) continue;
+      if (refusedValue(name, value)) continue;
       const k = out.findIndex((d) => d[0] === name);
       if (k >= 0) out.splice(k, 1);
       out.push([name, value, important]);
@@ -226,7 +248,7 @@
       priority = String(priority);
       if (priority !== '' && priority.toLowerCase() !== 'important') return;
       const norm = normalizeValue(name, value);
-      if (norm === null) return;
+      if (norm === null || refusedValue(name, norm)) return;
       const imp = priority !== '';
       const decls = declarations(this);
       let k = -1;
