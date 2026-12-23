@@ -865,6 +865,16 @@
     if (!excludeFragment && u.fragment !== null) out += '#' + u.fragment;
     return out;
   }
+  // `text` as an absolute address, read against the document's base URL, null when it is none: what `new URL(text, base)`
+  // gives as its href, without that object, and the base parsed again only once it changed (14,900 instructions less an
+  // image).
+  let lastBase = { text: null, record: null };
+  function addressIn(doc, text) {
+    const base = documentBaseURL(doc);
+    if (lastBase.text !== base) lastBase = { text: base, record: parseURL(base, null) };
+    const record = lastBase.record && parseURL(text, lastBase.record);
+    return record ? serializeURL(record) : null;
+  }
   const urlRecords = new WeakMap();
   const blobURLs = new Map();
   class URL {

@@ -42,7 +42,7 @@
           get() {
             const v = getA(this[ID], attr);
             if (v === null) return '';
-            try { return new URL(v, documentBaseURL(N.owner(this[ID]))).href; } catch { return v; }
+            return addressIn(N.owner(this[ID]), v) ?? v;
           },
           set(v) { setA(this[ID], attr, String(v)); },
         }; break;
@@ -1941,8 +1941,7 @@
     // still loads and fires, its listeners kept with its wrapper.)
     const pin = liveWrapper(id);
     const raw = chosen.trim();
-    let href = '';
-    if (raw !== '') try { href = new URL(raw, documentBaseURL(doc)).href; } catch { href = ''; }
+    const href = raw === '' ? '' : addressIn(doc, raw) ?? '';
     const state = { url: href, raw, density, rec: undefined, failed: false, waiters: [] };
     imageStates.set(id, state);
     // A blob's bytes as the request starts (the URL may be revoked before its task runs: the image still loads).
@@ -2038,8 +2037,8 @@
     if (N.kind(e) !== 1 || N.ns(e) !== 2 || localNameOf(e) !== 'image' || N.owner(e) !== N.main()) return;
     const raw = svgImageURL(e);
     if (raw === '' || svgImagesAsked.has(raw) || /^(?:data|blob):/i.test(raw)) return;
-    let href;
-    try { href = new URL(raw, documentBaseURL(N.main())).href; } catch { return; }
+    const href = addressIn(N.main(), raw);
+    if (href === null) return;
     svgImagesAsked.add(raw);
     const done = (rec) => queueTask(() => {
       if (!rec) return;
