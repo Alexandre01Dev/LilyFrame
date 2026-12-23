@@ -136,7 +136,10 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     let node_of: HashMap<i32, i32> = bundle.dom.as_ref().map(|d| d.map.iter().copied().collect()).unwrap_or_default();
     let mut opened = lilyframe_host::open_bundle(bundle, None)?;
     let serial = opened.view.page_serial;
-    opened.view.lay_out_as_shown(VIEWPORT, VIEWPORT).map_err(|e| format!("the core refused the page: {}", e.0))?;
+    // (Its animations at their first frame, as the references have them: read once the page is loaded, edge-refs.mjs. On
+    // the clock of captures, which only frames advance.)
+    opened.view.motion_virtual_clock = true;
+    opened.view.lay_out_in_motion(VIEWPORT, VIEWPORT).map_err(|e| format!("the core refused the page: {}", e.0))?;
     // (What its query containers hold may have other boxes once they are laid out: the elements' nodes as they are then.)
     let moved: Option<HashMap<ElementId, usize>> =
         (opened.view.page_serial != serial).then(|| opened.view.page.live().map(|l| l.element_places().into_iter().collect())).flatten();

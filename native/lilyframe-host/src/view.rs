@@ -1537,9 +1537,19 @@ impl View {
         }
     }
 
+    /// The page laid out with its animations and transitions at this moment, as the next frame shows it, without drawing
+    /// it: its first frame's when none was drawn.
+    pub fn lay_out_in_motion(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
+        self.lay_out_as_shown(viewport_w, viewport_h)?;
+        if self.advance_motion() {
+            self.lay_out_as_shown(viewport_w, viewport_h)?;
+        }
+        Ok(())
+    }
+
     /// The page's animations started with its first frame, then the animated nodes and those transitions move given their
-    /// values of this moment, sent to the core (the C# host's frame).
-    fn advance_motion(&mut self) {
+    /// values of this moment, sent to the core (the C# host's frame). Whether one was given another.
+    fn advance_motion(&mut self) -> bool {
         let now = self.motion_now();
         // A page compiled again carries on its previous page's (`adopted`, after its states).
         if !self.animations_started {
@@ -1591,6 +1601,7 @@ impl View {
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
             self.layers_changed();
         }
+        let any = !moved.is_empty();
         for (n, fields, toggled) in moved {
             *self.motion_stale.entry(n).or_default() |= fields;
             // Becoming transformed or no longer: until it is sent, the core still has it as it was (what the paint order
@@ -1609,13 +1620,14 @@ impl View {
             }
         }
         if self.motion_stale.is_empty() {
-            return;
+            return any;
         }
         // Sent now what is in or near the window; the rest waits until it comes near it (nothing of it is seen meanwhile).
         let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
         for (n, fields) in near {
             self.send_motion(n, fields);
         }
+        any
     }
 
     /// The elements whose visibility a transition or an animation has otherwise than they are drawn
@@ -8562,6 +8574,31 @@ mod anchor_tests {
         let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
         let (tb, _) = view.doc.read_box(t).unwrap();
         assert_eq!((tb.x, tb.y), (140.0, 50.0));
+    }
+
+    /// A page laid out in motion (`lay_out_in_motion`, what the WPT runner reads) has the boxes of its first frame:
+    /// its animations at their start, one past its delay where it is by then, paused or not.
+    #[test]
+    fn a_page_laid_out_in_motion_is_at_its_animations_first_frame() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } div { width: 50px; height: 20px }\
+            @keyframes move { from { transform: translateX(40px) } to { transform: none } }\
+            @keyframes grow { from { width: 100px } to { width: 200px } }\
+            #a { animation: move 100s } #b { animation: grow 100s linear -50s } #c { animation: grow 100s paused }\
+            #d { animation: grow 100s 5s }</style></head><body><div id=a></div><div id=b></div><div id=c></div><div id=d></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-in-motion-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.motion_virtual_clock = true;
+        view.lay_out_in_motion(400.0, 300.0).unwrap();
+        let drawn = ["a", "b", "c", "d"].map(|id| {
+            let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            let (b, _) = view.doc.read_box(n).unwrap();
+            (b.drawn_x, b.drawn_width)
+        });
+        assert_eq!(drawn, [(40.0, 50.0), (0.0, 150.0), (0.0, 100.0), (0.0, 50.0)]);
     }
 
     /// A line break in a line height of 0 adds none of its font's height to its line, as a text there: two lines of
