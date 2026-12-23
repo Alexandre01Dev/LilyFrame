@@ -362,6 +362,8 @@ pub struct ViewPage {
     title: Option<String>,
     /// The size it was compiled for, until the window lays it out.
     size: (f64, f64),
+    /// Where its main process last put a pointer in it (`webContents.sendInputEvent`), in its own points.
+    given_at: (f64, f64),
 }
 
 impl ViewPage {
@@ -924,7 +926,7 @@ impl ViewPages {
         if let Some(code) = preload {
             session = session.with_preload("unbound-electron-preload.js", code);
         }
-        self.pages.push(ViewPage { id, view, session, images, place, linked, loaded: false, title: None, size });
+        self.pages.push(ViewPage { id, view, session, images, place, linked, loaded: false, title: None, size, given_at: (0.0, 0.0) });
         self.settle = 3;
         Ok(())
     }
@@ -1026,6 +1028,7 @@ impl ViewPages {
     pub fn before_frame(&mut self, host: &mut dyn Host) {
         let mut gone = Vec::new();
         let mut focus = Vec::new();
+        let mut given = Vec::new();
         for page in &mut self.pages {
             let id = page.id;
             if page.linked && crate::electron::with_page(id, crate::electron::closed) {
@@ -1038,6 +1041,7 @@ impl ViewPages {
                 match cmd.as_ref().and_then(|c| c.get("op")).and_then(Json::str).unwrap_or("") {
                     "focus" => focus.push(id),
                     "destroy" => gone.push(id),
+                    "input" => given.extend(cmd.as_ref().and_then(|c| c.get("input")).and_then(Json::str).and_then(Input::parse).map(|i| (id, i.0))),
                     "setZoomLevel" | "setZoomFactor" if !self.zoom_said => {
                         self.zoom_said = true;
                         eprintln!("electron: a view's page is not zoomed (setZoomLevel on a WebContentsView's contents)");
@@ -1081,6 +1085,60 @@ impl ViewPages {
         for id in focus {
             self.focus(Some(id));
         }
+        for (id, input) in given {
+            self.input(host, id, input);
+        }
+    }
+
+    /// An input its main process made up for a page drawn here (`webContents.sendInputEvent`), in the page's own points:
+    /// that page's, whatever is over it and wherever the user's own pointer is.
+    fn input(&mut self, host: &mut dyn Host, id: u64, input: Input) {
+        if matches!(input, Input::Button { action: 1, .. }) {
+            self.focus(Some(id));
+        }
+        let Some(page) = self.pages.iter_mut().find(|q| q.id == id) else { return };
+        if let Input::Move { x, y } | Input::Pinch { x, y, .. } = input {
+            page.given_at = (x, y);
+        }
+        // (A page here takes its pointer in the window's points.)
+        let at = (page.place.bounds.x + page.given_at.0 as f32, page.place.bounds.y + page.given_at.1 as f32);
+        let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
+        as_page(linked, id, || match input {
+            Input::Move { .. } => {
+                session.pointer(view, host, Pointer { kind: PointerKind::Move, x: at.0, y: at.1, button: 0, notches: 0.0, shift: false }, 0);
+            }
+            Input::Button { button, action, mods } => {
+                let kind = if action == keys::RELEASE { PointerKind::Up } else { PointerKind::Down };
+                session.pointer(view, host, Pointer { kind, x: at.0, y: at.1, button: button.clamp(0, 31) as u32, notches: 0.0, shift: mods & 1 != 0 }, mods);
+            }
+            Input::Scroll { dx, dy, mods } => {
+                session.wheel(view, host, at, (dx, dy), mods);
+            }
+            Input::Precise { dx, dy, phase, momentum, mods } => {
+                session.precise_scroll(view, host, at, (dx, dy), phase, momentum, mods);
+            }
+            Input::Pinch { magnification, phase, mods, .. } => {
+                session.pinch(view, at, 1.0 + magnification, pinch_bits(phase), mods, false);
+            }
+            Input::Key { key, action, mods, typed } => {
+                // (Named by its character: the place that types it on the user's keyboard.)
+                let key = crate::keyboard::place(key, mods);
+                let taken = session.key(view, host, key, action, mods, typed.and_then(char::from_u32));
+                if let Some(c) = typed.filter(|_| !taken && action != keys::RELEASE) {
+                    session.text(view, host, c);
+                }
+            }
+            Input::Char { codepoint } => {
+                session.text(view, host, codepoint);
+            }
+            Input::Compose(c) => {
+                session.compose(view, host, &c);
+            }
+            Input::Leave => {
+                session.leave(view, at);
+            }
+        });
+        self.settle = 3;
     }
 
     /// Draws the visible pages over what `list` has (the window's page), each at its view's bounds within its clip, on
@@ -1303,17 +1361,11 @@ impl ViewPages {
     /// when that is a view's. A page host's page is magnified as a window's page is (where its window's options allow
     /// it); one drawn here only hears it (its scripts may zoom what they like), as it is not zoomed.
     pub fn pinch(&mut self, at: (f32, f32), magnification: f64, phase: i32, mods: i32) -> bool {
-        use crate::input::pinch_phase::{BEGAN, CHANGED, ENDED};
         let hit = self.hit(at.0, at.1);
         let Some(id) = self.latch.pinch(hit, phase) else { return false };
         if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
-            let bits = match phase {
-                1 | 2 => BEGAN,
-                5 | 6 => ENDED,
-                _ => CHANGED,
-            };
             let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-            as_page(linked, id, || session.pinch(view, at, 1.0 + magnification, bits, mods, false));
+            as_page(linked, id, || session.pinch(view, at, 1.0 + magnification, pinch_bits(phase), mods, false));
             self.settle = 3;
             return true;
         }
@@ -1426,6 +1478,16 @@ impl ViewPages {
         let page = self.pages.iter_mut().find(|q| q.id == id)?;
         let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
         as_page(linked, id, || session.call_function(view, name, arg))
+    }
+}
+
+/// A pinch's phase, from the engine's.
+fn pinch_bits(phase: i32) -> u8 {
+    use crate::input::pinch_phase::{BEGAN, CHANGED, ENDED};
+    match phase {
+        1 | 2 => BEGAN,
+        5 | 6 => ENDED,
+        _ => CHANGED,
     }
 }
 
@@ -1626,6 +1688,45 @@ mod tests {
         let beside = [1920.0, 1080.0, 1512.0, 0.0, 1920.0, 1040.0];
         pages.set_screen(beside);
         assert!(pages.pages().iter().all(|p| p.view.screen == Some(beside)), "the window on another screen");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `webContents.sendInputEvent` of a view whose page is drawn in the window: that page hears it, at its own point,
+    /// though another view covers it. It heard nothing.
+    #[test]
+    fn an_input_made_up_for_a_page_is_its_own() {
+        let dir = std::env::temp_dir().join(format!("lilyframe-host-view-page-input-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><body style=margin:0><div style=height:3000px>").unwrap();
+        let site = dir.to_string_lossy().into_owned();
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        for id in [1, 2] {
+            pages.open_page(&mut host, id, &site, "index.html", (200.0, 100.0), None, false).unwrap();
+        }
+        pages.layout(&[placed(1, 50.0, 200.0), placed(2, 50.0, 200.0)]);
+        let mut frames = |pages: &mut ViewPages| {
+            for _ in 0..30 {
+                pages.before_frame(&mut NoHost);
+                pages.frame(&mut NoHost, &mut DrawList::new(), 1.0);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        frames(&mut pages);
+        assert_eq!(pages.hit(60.0, 10.0), Some(2), "the one over the other");
+        pages.input(&mut host, 1, Input::Move { x: 10.0, y: 10.0 });
+        pages.input(&mut host, 1, Input::Scroll { dx: 0.0, dy: -2.0, mods: 0 });
+        frames(&mut pages);
+        let scrolled = |pages: &ViewPages, id| pages.page(id).unwrap().view.scroll_y();
+        assert!(scrolled(&pages, 1) > 50.0, "{}", scrolled(&pages, 1));
+        assert_eq!(scrolled(&pages, 2), 0.0);
+        assert_eq!((pages.focused(), pages.held, pages.buttons), (None, None, 0));
+        pages.input(&mut host, 1, Input::Button { button: 0, action: 1, mods: 0 });
+        assert_eq!(pages.focused(), Some(1), "pressed: it has the keys");
+        assert_eq!((pages.held, pages.buttons), (None, 0), "the user's own pointer holds nothing");
+        // A page that is not here, a button that is none: nothing.
+        pages.input(&mut host, 9, Input::Leave);
+        pages.input(&mut host, 1, Input::Button { button: -5, action: 0, mods: 0 });
         std::fs::remove_dir_all(&dir).ok();
     }
 
