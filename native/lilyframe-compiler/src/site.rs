@@ -82,6 +82,11 @@ fn has_scheme(s: &str) -> bool {
 
 /// `Uri.UnescapeDataString`: `%XX` sequences decoded as UTF-8; what does not decode is kept.
 pub fn unescape(s: &str) -> String {
+    String::from_utf8(unescaped(s)).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// The bytes a percent-encoded text says.
+fn unescaped(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -94,7 +99,7 @@ pub fn unescape(s: &str) -> String {
             i += 1;
         }
     }
-    String::from_utf8(out.clone()).unwrap_or_else(|_| String::from_utf8_lossy(&out).into_owned())
+    out
 }
 
 // ---- Confinement: the one rule every reader of the site's files and of the folders a host grants follows (the
@@ -1312,7 +1317,7 @@ pub fn read_image(address: &str) -> Option<Vec<u8>> {
         return if header.to_ascii_lowercase().ends_with(";base64") {
             base64(&unescape(data).replace([' ', '\n', '\r'], ""))
         } else {
-            Some(unescape(data).into_bytes())
+            Some(unescaped(data))
         };
     }
     // 32 MB at most, and no more than that read (M3 of site-images' audit: the whole file was read before its length
@@ -2929,6 +2934,15 @@ mod tests {
         assert_eq!(read_image(&file.to_string_lossy()).as_deref(), Some(&b"small"[..]));
         assert!(read_image(&dir.join("none.png").to_string_lossy()).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A picture's bytes percent-encoded, which are no text (the GIFs of one pixel pages wrote so).
+    #[test]
+    fn a_data_url_may_percent_encode_any_byte() {
+        let gif = "data:image/gif,GIF89a%C8%00%02%00%80%FF%00%ff";
+        assert_eq!(read_image(gif).as_deref(), Some(&b"GIF89a\xc8\x00\x02\x00\x80\xff\x00\xff"[..]));
+        assert_eq!(image_size(gif), Some((200.0, 2.0)));
+        assert_eq!((unescape("a%20%C3%A9%zz%4"), unescape("%FF")), ("a é%zz%4".to_string(), "\u{fffd}".to_string()));
     }
 
     /// Pictures whose names are of any script, whose first characters end at any byte.
