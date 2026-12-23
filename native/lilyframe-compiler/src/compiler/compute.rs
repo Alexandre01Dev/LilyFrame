@@ -1344,6 +1344,7 @@ impl Compilation {
                 "overflow-wrap" => value == "break-word" || value == "anywhere",
                 // Where words may be hyphenated (`text_leaf_split`).
                 "hyphens" => value == "none" || value == "auto",
+                "hyphenate-limit-chars" => true,
                 "word-break" => value == "break-all" || value == "keep-all" || value == "break-word",
                 // How a block container's lines are chosen (text_flags bits 19 and 20).
                 "text-wrap-style" => matches!(value.as_str(), "balance" | "pretty" | "auto" | "stable"),

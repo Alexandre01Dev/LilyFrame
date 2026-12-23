@@ -112,7 +112,7 @@
     'font-variant-alternates font-variant-caps font-variant-east-asian font-variant-ligatures font-variant-numeric ' +
     'font-variation-settings font-weight forced-color-adjust gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows ' +
     'grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start grid-template grid-template-areas ' +
-    'grid-template-columns grid-template-rows height hyphenate-character hyphens image-orientation image-rendering inline-size inset ' +
+    'grid-template-columns grid-template-rows height hyphenate-character hyphenate-limit-chars hyphens image-orientation image-rendering inline-size inset ' +
     'inset-block inset-block-end inset-block-start inset-inline inset-inline-end inset-inline-start isolation justify-content ' +
     'justify-items justify-self left letter-spacing lighting-color line-break line-clamp line-height list-style list-style-image ' +
     'list-style-position list-style-type margin margin-block margin-block-end margin-block-start margin-bottom margin-inline ' +
@@ -264,7 +264,7 @@
   // What a browser keeps of a value set by script: numbers alone are only for unitless properties.
   const UNITLESS = new Set(['opacity', 'z-index', 'flex', 'flex-grow', 'flex-shrink', 'order', 'line-height', 'font-weight', 'zoom',
     'orphans', 'widows', 'column-count', 'fill-opacity', 'stroke-opacity', 'stop-opacity', 'flood-opacity', 'stroke-miterlimit',
-    'animation-iteration-count', 'tab-size', 'scale', 'line-clamp', '-webkit-line-clamp', 'grid-row', 'grid-column', 'grid-row-start',
+    'animation-iteration-count', 'tab-size', 'hyphenate-limit-chars', 'scale', 'line-clamp', '-webkit-line-clamp', 'grid-row', 'grid-column', 'grid-row-start',
     'grid-row-end', 'grid-column-start', 'grid-column-end', 'grid-area', 'math-depth', 'shape-image-threshold', 'aspect-ratio']);
   // (Bound now: a page replacing String.prototype.isWellFormed later changes nothing here.)
   const wellFormed = typeof String.prototype.isWellFormed === 'function'

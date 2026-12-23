@@ -1685,6 +1685,7 @@ impl Compilation {
             }
             // Inherited: where words are hyphenated (`build`), manual (at the soft hyphens) not recorded.
             "hyphens" => text(c, property, value, &["manual"]),
+            "hyphenate-limit-chars" if crate::hyphenate::limits(value).is_some() => text(c, property, value, &["auto"]),
             // Inherited: how a ruby's annotations stand by their bases (`ruby.rs`), the initial values not recorded.
             "ruby-align" if matches!(value, "start" | "center" | "space-between" | "space-around") => text(c, property, value, &["space-around"]),
             "ruby-position" if matches!(value, "over" | "under") => text(c, property, value, &["over"]),

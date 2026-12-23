@@ -1466,7 +1466,10 @@ impl Compilation {
         let hyphenated: Option<String> = match c.text_other.get("hyphens").map(String::as_str) {
             _ if phrases => text.contains('\u{AD}').then(|| text.replace('\u{AD}', "")),
             Some("none") if text.contains('\u{AD}') => Some(text.replace('\u{AD}', "")),
-            Some("auto") => c.lang.as_deref().and_then(|language| crate::hyphenate::soft_hyphens(text, language)),
+            Some("auto") => c.lang.as_deref().and_then(|language| {
+                let limits = crate::hyphenate::limits(c.text_other.get("hyphenate-limit-chars").map_or("auto", String::as_str))?;
+                crate::hyphenate::soft_hyphens(text, language, limits)
+            }),
             _ => None,
         };
         let text = hyphenated.as_deref().unwrap_or(text);

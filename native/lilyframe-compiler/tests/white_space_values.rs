@@ -70,6 +70,24 @@ fn hyphens_writes_or_drops_the_soft_hyphens() {
         assert_eq!(text("hyphens: auto", "a highway"), "a high\u{AD}way");
         assert_eq!(text("hyphens: auto", "Highway"), "Highway");
         assert_eq!(text("hyphens: auto", "h&shy;ighway"), "h\u{AD}ighway");
+        // Within `hyphenate-limit-chars`: of the word, before and after a hyphen (WPT css-text
+        // `hyphens/hyphenate-limit-chars-001`).
+        for (limits, hyphenated) in [
+            ("auto", "ex\u{AD}am\u{AD}ple"),
+            ("8", "example"),
+            ("auto 2 2", "ex\u{AD}am\u{AD}ple"),
+            ("auto 3 2", "exam\u{AD}ple"),
+            ("auto 4 2", "exam\u{AD}ple"),
+            ("auto 5 2", "example"),
+            ("auto 2 3", "ex\u{AD}am\u{AD}ple"),
+            ("auto 2 4", "ex\u{AD}ample"),
+            ("auto 3", "exam\u{AD}ple"),
+            ("auto 3 4", "example"),
+            ("0", "ex\u{AD}am\u{AD}ple"),
+            ("auto auto auto auto", "ex\u{AD}am\u{AD}ple"),
+        ] {
+            assert_eq!(text(&format!("hyphens: auto; hyphenate-limit-chars: {limits}"), "example"), hyphenated, "{limits}");
+        }
     }
 }
 

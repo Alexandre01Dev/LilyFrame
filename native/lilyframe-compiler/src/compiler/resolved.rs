@@ -105,6 +105,7 @@ const PARTS: &[(&str, &str, usize, &str)] = &[
 /// The same, inherited: the nearest ancestor's that declares one. (`fill` and `stroke` are presentation attributes too.)
 const INHERITED_AS_DECLARED: &[(&[&str], &str)] = &[
     (&["hyphens"], "manual"),
+    (&["hyphenate-limit-chars"], "auto"),
     (&["text-box-edge"], "auto"),
     (&["font-feature-settings"], "normal"),
     (&["-webkit-font-smoothing"], "auto"),
