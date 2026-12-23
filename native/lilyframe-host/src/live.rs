@@ -4380,6 +4380,35 @@ mod tests {
         assert_eq!(view.frame_posts[&iframe].len(), 1);
     }
 
+    /// What else a page compiled again keeps for being the page it is: the grants and the presses it had from the user, the
+    /// cap on MathML's glyphs it shares with its iframes (those it gets later had another each), what it was told of the
+    /// pages around it, where it is in them, and the iframes gone in this call of a script, not freed inside it.
+    #[test]
+    fn a_page_compiled_again_keeps_its_grants_its_caps_and_its_place() {
+        let html = "<!doctype html><p>a<iframe srcdoc=b></iframe>";
+        let url = "https://page.test/a".into();
+        let mut live = LiveSite::from_html(desktop_options(400.0, 300.0), String::new(), String::new(), url, html, None, 400.0, 300.0);
+        let mut opened = crate::open_bundle(live.compile().unwrap(), None).unwrap();
+        let view = &mut opened.view;
+        let elements: HashMap<usize, i32> = opened.dom.unwrap().map.iter().map(|&(e, n)| (n as usize, e)).collect();
+        let budget = lilyframe_compiler::compiler::MathBudget::new();
+        (view.math_budget, view.math_budget_key) = (budget.clone(), 7);
+        view.froglet_worlds = Some(std::rc::Rc::new(|_, _| None));
+        view.media_wanted.insert("https://film.test/a.mp4".into());
+        (view.ancestors, view.referrer) = (vec!["https://around.test".into()], "https://around.test/".into());
+        let seen = crate::draw::Rect { x: 1.0, y: 2.0, w: 30.0, h: 40.0 };
+        let place = crate::view::FramePlace { origin: (5.0, 6.0), visible: None, top: seen };
+        (view.frame_place, view.top_view) = (Some(place), Some((seen, false)));
+        let iframe = view.page.nodes.iter().find_map(|n| n.iframe.as_deref().cloned()).unwrap();
+        view.retired_frames.push(crate::frames::Frame::new(iframe, view.sandboxed));
+        recompile_into(&mut live, view, &elements).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&view.math_budget, &budget) && view.math_budget_key == 7);
+        assert!(view.froglet_worlds.is_some() && view.media_wanted.contains("https://film.test/a.mp4"));
+        assert_eq!((view.ancestors.as_slice(), view.referrer.as_str()), (&["https://around.test".to_owned()][..], "https://around.test/"));
+        assert_eq!((view.frame_place, view.top_view), (Some(place), Some((seen, false))));
+        assert_eq!(view.retired_frames.len(), 1);
+    }
+
     #[test]
     fn a_files_address_has_three_slashes_on_every_system() {
         assert_eq!(file_href(r"C:\site\workbench.html"), "file:///C:/site/workbench.html");

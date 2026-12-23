@@ -905,7 +905,11 @@ main process is the page's network, as Chromium's network service is a renderer'
   fetches and cookies are asked as that frame's: its own address is their initiator, and it gets its own origin's
   cookies. It stays that frame when its page is compiled again, and in the sandbox it was in: until 2026-12-23 the page
   compiled again asked as the window's own page, its cookies included (`test/frame-again.test.cjs`, and in the host
-  `a_page_compiled_again_keeps_its_origin_and_its_iframes_messages`).
+  `a_page_compiled_again_keeps_its_origin_and_its_iframes_messages`). `View::replace_page` names each field of the view it
+  replaces, so that one added later does not compile until it is said whether it goes on; what else it had left out: the
+  cap on MathML's glyphs a page shares with its iframes, the user's grant for their Froglet logic, the films pressed to
+  play, where an iframe is in the pages around it until its next turn, and the iframes gone in the same call of a script,
+  whose worlds V8 ended the process for (`a_page_compiled_again_keeps_its_grants_its_caps_and_its_place`).
   The jar stays one per profile, scoped by host and path (RFC 6265, as Chromium), never by port. A subframe
   has no preload, as in Electron without `nodeIntegrationInSubFrames`, and `executeJavaScript` in it is refused.
   The page navigating, or the iframe going, detaches it.

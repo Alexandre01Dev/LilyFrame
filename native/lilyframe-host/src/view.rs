@@ -584,7 +584,7 @@ pub struct View {
     /// may be brought in (`bring_in_pictures`).
     pictures_seen: u64,
     /// Audios and videos of the web pressed to play (`play_wanted`), and whether one asked for is still to come.
-    media_wanted: std::collections::HashSet<String>,
+    pub(crate) media_wanted: std::collections::HashSet<String>,
     media_coming: bool,
     pictures_next: std::time::Instant,
     /// Since when the first of the page's late fonts to have come waits for the others (`brings_fonts`), and whether the
@@ -1122,54 +1122,87 @@ impl View {
             fonts.faces.entry(face.clone()).or_insert_with(|| file.clone());
         }
         let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
-        let (bounds, scroll, pointer, serial) = (self.bounds, self.scroll_y, self.states_at, self.page_serial);
-        let (cursor, cursor_point) = (self.cursor, self.cursor_point);
-        let (site, worlds, nested) = (self.frame_site.take(), self.worlds.take(), self.nested);
-        let (app_window, title, screen) = (self.app_window.take(), self.document_title.take(), self.screen);
-        let icons = self.document_icons.take();
-        // (The zoom too: a page compiled again, its media queries answered anew, is shown at the zoom it had, a phone's
-        // desktop-scaled fit or a Ctrl + kept, as Chromium keeps a tab's zoom over a reload.)
-        let zoom = self.zoom;
         let options = self.options.clone();
-        let mut old = std::mem::replace(self, View::new(page, doc, options));
-        (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
-        // (Whose page it is, and what its iframes are to it and it to them: a page compiled again, its window sized or its
-        // style sheets come, was of no origin, its messages said "null", those for its address were dropped, and a sandboxed
-        // iframe was told its place.)
-        (self.origin, self.parent_origin, self.frame_withheld) = (std::mem::take(&mut old.origin), old.parent_origin.take(), old.frame_withheld);
-        (self.siblings, self.frame_list, self.frame_serials) = (old.siblings.take(), old.frame_list.clone(), std::mem::take(&mut old.frame_serials));
-        (self.outer, self.far) = (std::mem::take(&mut old.outer), std::mem::take(&mut old.far));
-        (self.ancestors, self.referrer) = (std::mem::take(&mut old.ancestors), std::mem::take(&mut old.referrer));
-        self.frames_ahead = std::mem::take(&mut old.frames_ahead);
-        (self.frame_posts, self.frame_messages) = (std::mem::take(&mut old.frame_posts), std::mem::take(&mut old.frame_messages));
-        (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
-        self.document_icons = icons;
-        // (And who it asks the main process as, with the sandbox it is in: an iframe's page compiled again asked as the
-        // window's own page, so another site's iframe read the window's site with its user's cookies, and a sandboxed
-        // srcdoc the page it is kept apart from.)
-        (self.asker, self.sandboxed) = (std::mem::take(&mut old.asker), old.sandboxed);
+        let old = std::mem::replace(self, View::new(page, doc, options));
+        // Every field by its name and no `..`: a new one does not compile here before someone has said whether it goes on.
+        // One that is a right, an origin, a limit or the page's place does. Two left out without a word, who it asks as and
+        // its sandbox, had an iframe's page compiled again ask as the window's own.
+        #[rustfmt::skip]
+        let View {
+            // Who the page is, and what it may: its origin, who it asks as, its sandbox, what the user granted it, the caps it shares.
+            origin, asker, sandboxed, froglet_worlds, math_budget, math_budget_key, media_wanted,
+            // Its place among the pages around it and its iframes, what each is told of the others, their messages.
+            parent_origin, ancestors, referrer, frame_withheld, frame_place, top_view, siblings, outer, far, frame_list,
+            frame_serials, frames_ahead, frame_posts, frame_messages, frame_site, worlds, nested, retired_frames,
+            // Its window: size, zoom, scroll, pointer, title.
+            bounds, screen, zoom, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
+            // Its clock, and what goes on on its elements' new nodes.
+            frames, motion_epoch, motion_virtual_clock, motion_clock, transitions, mut animations, mut shadow_textures,
+            mut canvases, mut media, videos, retired_videos, page_serial,
+            // Its nodes, for what `adopt` matches.
+            page: mut replaced,
+            // Made anew (`View::new`): what is laid out and drawn of the page, and what the user was in the middle of.
+            inspect_id: _, doc: _, options: _, fields: _, motion: _, bar: _, hbar: _, drag_start_x: _, drag_start_scroll_x: _,
+            arrow_pressed_x: _, arrow_repeated_x: _, selection: _, glyph_buf: _, quad_buf: _, canvas_at: _, dormant_key: _,
+            dormant_scrolls: _, pictures_seen: _, media_coming: _, pictures_next: _, fonts_since: _, late_texts_shown: _,
+            pending_element_places: _, content_height: _, scroll_x: _, content_width: _, axis_lock: _, fixed: _, clipped: _,
+            outlined: _, hovered: _, pressed: _, dom_release: _, clicks: _, states_active: _, states_hover: _, states_key: _,
+            scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
+            states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
+            refocus: _, selecting: _, held: _, presses: _, down_at: _, down_point: _, drag_point: _, drag_start_y: _,
+            drag_start_scroll: _, arrow_pressed: _, arrow_repeated: _, date_node: _, date_part: _, date_pressed_part: _,
+            date_text_rgba: _, date_typing: _, form_inputs: _, field_inputs: _, slider_held: _, dom_slides: _, dates_touched: _,
+            date_picker: _, editing: _, caret_shown: _, reveal_caret: _, edit_caret: _, edit_host: _, press_edits: _,
+            selection_told: _, field_scroll: _, field_scroll_y: _, script_box_scrolls: _, scroll_latch: _, window_scrolled: _,
+            scrolled_down: _, hold: _, box_bars: _, scrollports: _, clip_commands: _, planes: _, turned: _, dark_bars: _,
+            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
+            box_drag: _, keys_scroll_from: _, precise_phase: _, stretch: _, stretch_raw: _, bounce: _, momentum_absorbed: _,
+            last_precise: _, native_gutter: _, pinch: _, window_pointer: _, rest_look: _, field_selecting: _, field_presses: _,
+            field_down_at: _, field_down_point: _, swallow_text: _, ctrl: _, cursor_key: _, cursor_generation: _,
+            frames_listed: _, screen_bounds: _, pixel_ratio: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
+            subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
+            sticky_for: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, pointer_frame: _,
+            hover_frame: _, pointer_left_for_frame: _, page_pressed: _, pointer_mods: _, own_fonts: _, fonts_changed: _,
+            animations_started: _, svg_motion_epoch: _, motion_stale: _, motion_core_transformed: _, frame_step: _,
+            text_corrected: _, shown_rasters: _, twin_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
+            images_decoding: _, previous: _, adoption: _, window_border: _,
+        } = old;
+        (self.origin, self.asker, self.sandboxed) = (origin, asker, sandboxed);
+        self.froglet_worlds = froglet_worlds;
+        (self.math_budget, self.math_budget_key) = (math_budget, math_budget_key);
+        self.media_wanted = media_wanted;
+        (self.parent_origin, self.ancestors, self.referrer) = (parent_origin, ancestors, referrer);
+        (self.frame_withheld, self.frame_place, self.top_view) = (frame_withheld, frame_place, top_view);
+        (self.siblings, self.outer, self.far) = (siblings, outer, far);
+        (self.frame_list, self.frame_serials, self.frames_ahead) = (frame_list, frame_serials, frames_ahead);
+        (self.frame_posts, self.frame_messages) = (frame_posts, frame_messages);
+        // (Those gone before this in the same call of a script: their worlds freed here, inside it, V8 ended the process.)
+        self.retired_frames = retired_frames;
+        (self.frame_site, self.worlds, self.nested) = (frame_site, worlds, nested);
+        (self.app_window, self.screen) = (app_window, screen);
+        (self.document_title, self.document_icons) = (document_title, document_icons);
         // The shadows' textures and script canvases' bitmaps go on with the page compiled again (`Scripts::recompile`
         // remaps `canvas_at` to the new page's nodes right after).
-        std::mem::swap(&mut self.shadow_textures, &mut old.shadow_textures);
-        std::mem::swap(&mut self.canvases, &mut old.canvases);
-        std::mem::swap(&mut self.media, &mut old.media);
+        std::mem::swap(&mut self.shadow_textures, &mut shadow_textures);
+        std::mem::swap(&mut self.canvases, &mut canvases);
+        std::mem::swap(&mut self.media, &mut media);
         self.media.at.clear();
-        self.retired_videos.extend(std::mem::take(&mut old.videos).into_values().chain(std::mem::take(&mut old.retired_videos)));
+        self.retired_videos.extend(videos.into_values().chain(retired_videos));
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
-        (self.frames, self.motion_epoch, self.motion_virtual_clock, self.motion_clock) =
-            (old.frames, old.motion_epoch, old.motion_virtual_clock, old.motion_clock);
+        (self.frames, self.motion_epoch) = (frames, motion_epoch);
+        (self.motion_virtual_clock, self.motion_clock) = (motion_virtual_clock, motion_clock);
         // (The scripts' animations go on in this page's runner at once: their scripts find their elements again.)
-        let mut animations = std::mem::take(&mut old.animations);
         self.animations.carry_scripts(&mut animations);
-        self.previous = Some(Box::new(Previous { nodes: std::mem::take(&mut old.page.nodes), transitions: std::mem::take(&mut old.transitions), animations }));
-        drop(old);
+        self.previous = Some(Box::new(Previous { nodes: std::mem::take(&mut replaced.nodes), transitions, animations }));
         self.bounds = bounds;
-        self.scroll_y = scroll;
-        self.page_serial = serial + 1;
+        self.scroll_y = scroll_y;
+        self.page_serial = page_serial + 1;
+        // (The zoom too: a page compiled again, its media queries answered anew, is shown at the zoom it had, a phone's
+        // desktop-scaled fit or a Ctrl + kept, as Chromium keeps a tab's zoom over a reload.)
         self.set_zoom(zoom);
         // The pointer is where it was: what it is over is looked for again in the new page, its cursor too (at the first
         // frame, `update_cursor`: a stylesheet a script added shows its cursor without another move, as in Chromium).
-        self.states_at = pointer;
+        self.states_at = states_at;
         (self.cursor, self.cursor_point) = (cursor, cursor_point);
         Ok(())
     }
