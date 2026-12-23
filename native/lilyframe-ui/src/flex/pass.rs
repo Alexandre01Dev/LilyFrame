@@ -1667,7 +1667,7 @@ fn flex_reversed_axes(style: &Style) -> (bool, bool) {
     if style.display != Display::Flex {
         return (false, false);
     }
-    let wrap_reverse = style.wrap == FlexWrap::WrapReverse;
+    let wrap_reverse = style.wrap.is_reverse();
     match style.direction {
         FlexDirection::Row => (false, wrap_reverse),
         FlexDirection::RowReverse => (true, wrap_reverse),
@@ -5942,7 +5942,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             other => other,
         };
         let reverse = is_reverse(&style);
-        let cross_reverse = style.wrap == FlexWrap::WrapReverse;
+        let cross_reverse = style.wrap.is_reverse();
         let inner_width = width.map(|width| (width - inset_width).max(0.0));
         let inner_height = height.map(|height| (height - inset_height).max(0.0));
         // The children's percentages refer to the inner height, unless it is indefinite for them (§9.8).
@@ -6622,7 +6622,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let item = self.ws.items[item_index];
             let size = item.hypothetical() + sum(item.margins, row);
             // Balancing counts an item at nothing at least: negative margins do not let it share a line (as Edge 158).
-            let size = if wrap == FlexWrap::Balance {
+            let size = if wrap.balances() {
                 size.max(0.0)
             } else {
                 size
@@ -6659,7 +6659,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             occupied += size;
         }
         let count = self.ws.lines.len() - line_base;
-        if wrap == FlexWrap::Balance && count != 0 {
+        if wrap.balances() && count != 0 {
             self.rebalance_lines(line_base, count, least, available, gap, row)?;
         }
         Ok((line_base, self.ws.lines.len() - line_base))
@@ -9623,7 +9623,7 @@ impl FlexLine {
 /// The lines `flex-line-count` asks of a `flex-wrap: balance` container at least (`ComputedStyle::
 /// ResolvedFlexLineCount` in Chromium 158: the count means nothing under another `flex-wrap`).
 fn least_line_count(style: &Style) -> usize {
-    if style.wrap == FlexWrap::Balance {
+    if style.wrap.balances() {
         usize::from(style.flex_line_count).max(1)
     } else {
         1
@@ -10123,7 +10123,7 @@ fn safe_static_start(
     if !safely_aligned(parent, child) {
         return None;
     }
-    let reverse = !grid && parent.wrap == FlexWrap::WrapReverse;
+    let reverse = !grid && parent.wrap.is_reverse();
     let (start, room) = match alignment(parent, child) {
         Align::Center => center(),
         Align::LastBaseline => (0.0, frame_start + frame_size),
@@ -10204,7 +10204,7 @@ fn static_position(
             _ => 0.0,
         };
         let baseline = matches!(alignment, Align::Baseline | Align::LastBaseline);
-        (start, parent.wrap == FlexWrap::WrapReverse && !baseline)
+        (start, parent.wrap.is_reverse() && !baseline)
     };
     start += start_edge(margins, horizontal, reverse);
     if reverse {

@@ -348,6 +348,11 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if let Some(valid) = alignment_valid(property, value) {
         return valid;
     }
+    match property {
+        "flex-wrap" => return crate::values::flex_wrap(value).is_some(),
+        "flex-flow" => return crate::values::flex_flow(value).is_some(),
+        _ => {}
+    }
     let tokens: Vec<&str> = value.split(' ').filter(|t| !t.is_empty()).collect();
     if property == "text-align-last" && tokens.len() != 1 {
         return false;

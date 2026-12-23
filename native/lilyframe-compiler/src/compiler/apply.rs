@@ -1089,36 +1089,11 @@ impl Compilation {
                 c.style.box_sizing = if value == "border-box" { UiBoxSizing::BorderBox } else { UiBoxSizing::ContentBox };
                 value == "border-box" || value == "content-box"
             }
-            "flex-direction" => set!(
-                c.style.direction,
-                match value {
-                    "row" => Some(UiFlexDirection::Row),
-                    "row-reverse" => Some(UiFlexDirection::RowReverse),
-                    "column" => Some(UiFlexDirection::Column),
-                    "column-reverse" => Some(UiFlexDirection::ColumnReverse),
-                    _ => None,
-                }
-            ),
-            "flex-wrap" => set!(
-                c.style.wrap,
-                match value {
-                    "nowrap" => Some(UiFlexWrap::NoWrap),
-                    "wrap" => Some(UiFlexWrap::Wrap),
-                    "wrap-reverse" => Some(UiFlexWrap::WrapReverse),
-                    // Lines of balanced lengths (document ABI 33).
-                    "balance" => Some(UiFlexWrap::Balance),
-                    _ => None,
-                }
-            ),
+            "flex-direction" => set!(c.style.direction, crate::values::flex_direction(value)),
+            "flex-wrap" => set!(c.style.wrap, crate::values::flex_wrap(value)),
             "flex-flow" => {
-                c.style.direction = UiFlexDirection::Row;
-                c.style.wrap = UiFlexWrap::NoWrap;
-                for part in &parts {
-                    let p = if part.contains("wrap") || *part == "balance" { "flex-wrap" } else { "flex-direction" };
-                    if !self.apply_one(c, parent, p, part) {
-                        return false;
-                    }
-                }
+                let Some(flow) = crate::values::flex_flow(value) else { return false };
+                (c.style.direction, c.style.wrap) = flow;
                 true
             }
             "justify-content" => {

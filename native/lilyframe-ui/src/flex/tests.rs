@@ -6164,3 +6164,16 @@ fn a_compressible_field_keeps_the_length_beside_its_percentage() {
         assert_eq!(bounds(&layout, item).width, expected, "{width:?}");
     }
 }
+
+/// `flex-wrap: wrap-reverse balance`: the lines of `balance`, the first at the bottom (Edge 159, WPT css-flexbox
+/// `balance/balance-003`: four 25 px items 10 apart in 100 are two lines of two).
+#[test]
+fn balanced_lines_stack_in_reverse() {
+    let places = |wrap: FlexWrap| {
+        let root = Style { wrap, row_gap: p(10.0), column_gap: p(10.0), width: p(100.0), height: Length::Auto, ..Style::default() };
+        let (layout, ids) = flex(root, &[leaf(25.0, 25.0, Style::default()); 4]);
+        ids.iter().map(|&id| (bounds(&layout, id).x, bounds(&layout, id).y)).collect::<Vec<_>>()
+    };
+    assert_eq!(places(FlexWrap::Balance), [(0.0, 0.0), (35.0, 0.0), (0.0, 35.0), (35.0, 35.0)]);
+    assert_eq!(places(FlexWrap::BalanceReverse), [(0.0, 35.0), (35.0, 35.0), (0.0, 0.0), (35.0, 0.0)]);
+}

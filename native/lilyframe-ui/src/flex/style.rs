@@ -693,6 +693,20 @@ pub enum FlexWrap {
     /// `flex-wrap: balance` (CSS Flexbox 2): as many lines as `wrap` makes, the items shared among them so that what
     /// they leave is as even as it can be.
     Balance,
+    /// `flex-wrap: wrap-reverse balance`: those lines stacked against the cross direction.
+    BalanceReverse,
+}
+
+impl FlexWrap {
+    /// Whether the lines stack against the cross direction.
+    pub fn is_reverse(self) -> bool {
+        matches!(self, FlexWrap::WrapReverse | FlexWrap::BalanceReverse)
+    }
+
+    /// Whether the items are shared among the lines so that they are even.
+    pub fn balances(self) -> bool {
+        matches!(self, FlexWrap::Balance | FlexWrap::BalanceReverse)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

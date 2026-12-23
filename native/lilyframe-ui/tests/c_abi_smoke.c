@@ -35,6 +35,7 @@ _Static_assert(offsetof(lf_ui_style, text_indent) == 904 && offsetof(lf_ui_style
 _Static_assert(offsetof(lf_ui_style, contain) == 784 && offsetof(lf_ui_style, contain_intrinsic_width) == 792 && offsetof(lf_ui_style, contain_intrinsic_height) == 808 && LF_UI_CONTAIN_SIZE == 3u, "size containment (document ABI 29)");
 _Static_assert(offsetof(lf_ui_style, line_clamp) == 788, "line clamp (document ABI 32)");
 _Static_assert(LF_UI_WRAP_BALANCE == 3u, "balanced flex lines (document ABI 33)");
+_Static_assert(LF_UI_WRAP_BALANCE_REVERSE == 4u, "balanced flex lines in reverse (document ABI 52)");
 _Static_assert(LF_UI_CONTENT_REPLACED == 4u, "replaced elements (document ABI 35)");
 _Static_assert(LF_UI_JUSTIFY_SELF_LAST_BASELINE == 7u, "justified baselines (document ABI 36)");
 _Static_assert(LF_UI_DISPLAY_CONTENTS == 19u, "display: contents (document ABI 22)");
