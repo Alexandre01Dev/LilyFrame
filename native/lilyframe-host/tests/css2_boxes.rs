@@ -1015,3 +1015,18 @@ fn a_float_fits_beside_what_is_before_it_right_to_left() {
         ],
     );
 }
+
+/// Math functions: calc()'s first name, progress(), an infinite length and what is not a number.
+#[test]
+fn a_length_may_be_infinite_or_no_number() {
+    check(
+        "math",
+        "body{margin:0;font:16px/20px Arial;--n:0}section{display:flow-root;width:300px;border-top:1px solid}i{display:block;height:5px;width:20px}",
+        &[
+        ("<section><i id=a style='width:-webkit-calc(50px + 10px)'></i><i id=b style='width:-webkit-calc(100% - 20px)'></i><i id=c style='width:calc(10px + -webkit-calc(2 * 5px))'></i><i id=d style='margin-left:-webkit-calc(50% - 10px)'></i><i id=e style='width:-moz-calc(10px + 1px)'></i></section>", &[[0.0, 1.0, 60.0, 5.0], [0.0, 6.0, 280.0, 5.0], [0.0, 11.0, 20.0, 5.0], [140.0, 16.0, 20.0, 5.0], [0.0, 21.0, 20.0, 5.0]]),
+        ("<section><i id=a style='width:calc(progress(5, 0, 10) * 100px)'></i><i id=b style='width:calc(progress(1em, 0px, 32px) * 100px)'></i><i id=c style='width:calc(progress(5px, 0, 10) * 100px)'></i><i id=d style='width:calc(progress(30deg, 0deg, 90deg) * 90px)'></i><i id=e style='width:calc(10px + 90px * progress(100vw, 500px, 1500px))'></i></section>", &[[0.0, 1.0, 50.0, 5.0], [0.0, 6.0, 50.0, 5.0], [0.0, 11.0, 20.0, 5.0], [0.0, 16.0, 30.0, 5.0], [0.0, 21.0, 55.0, 5.0]]),
+        ("<section><i id=a style='max-width:calc(infinity * 1px)'></i><i id=b style='padding-left:calc(-infinity * 1px)'></i><i id=c style='margin-left:min(infinity * 1px, 30px)'></i><i id=d style='width:min(100% / var(--n), 60px)'></i><i id=e style='width:calc(NaN * 1px)'></i><i id=f style='width:clamp(10px, infinity * 1px, 40px)'></i><i id=g style='width:calc(100% - infinity * 1px)'></i><i id=h style='width:min(100%, infinity * 1px)'></i><i id=i style='height:min(infinity * 1px, 12px)'></i></section>", &[[0.0, 1.0, 20.0, 5.0], [0.0, 6.0, 20.0, 5.0], [30.0, 11.0, 20.0, 5.0], [0.0, 16.0, 60.0, 5.0], [0.0, 21.0, 0.0, 5.0], [0.0, 26.0, 40.0, 5.0], [0.0, 31.0, 0.0, 5.0], [0.0, 36.0, 300.0, 5.0], [0.0, 41.0, 20.0, 12.0]]),
+        ("<section><div id=a style='display:grid;gap:calc(NaN * 1px);grid-template-columns:min(infinity*1px,40px) 1fr'><i id=b></i><i id=c></i></div></section>", &[[0.0, 1.0, 300.0, 5.0], [0.0, 1.0, 20.0, 5.0], [40.0, 1.0, 20.0, 5.0]]),
+        ],
+    );
+}

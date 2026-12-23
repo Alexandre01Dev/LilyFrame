@@ -27,7 +27,7 @@ impl super::super::Compilation {
         svg: ElementId,
         root_page: &str,
     ) -> Option<String> {
-        let lists = animation_lists(cascaded)?;
+        let lists = animation_lists(cascaded, custom)?;
         let mut out: Vec<String> = Vec::new();
         for (i, name) in lists.names.iter().enumerate() {
             if name == "none" {
@@ -127,11 +127,16 @@ impl super::super::Compilation {
     }
 }
 
-/// The animation lists the cascade leaves on an element (`apply`'s `animation` and its longhands); None without any.
-fn animation_lists(cascaded: &[Cascaded]) -> Option<AnimationLists> {
+/// The animation lists the cascade leaves on an element (`apply`'s `animation` and its longhands), their custom
+/// properties and math resolved; None without any.
+fn animation_lists(cascaded: &[Cascaded], custom: PageValues) -> Option<AnimationLists> {
     let mut lists: Option<AnimationLists> = None;
     for d in cascaded {
-        let (property, value) = (d.declaration.property.as_str(), d.declaration.value.trim());
+        let property = d.declaration.property.as_str();
+        if !property.starts_with("animation") {
+            continue;
+        }
+        let value = &*crate::values::resolve_math(&resolved(d.declaration.value.trim(), custom));
         match property {
             "animation" if value.eq_ignore_ascii_case("none") => lists = None,
             "animation" => {
