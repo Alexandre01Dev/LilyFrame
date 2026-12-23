@@ -809,6 +809,11 @@ pub struct View {
     pub(crate) origin: String,
     /// An iframe's page's: the origin of the page around it (its `parent.postMessage`'s target is checked against it).
     pub(crate) parent_origin: Option<String>,
+    /// Who it asks the main process as (an Electron app's window; the window's page by default), said for every turn of its
+    /// scripts and every frame it is drawn in (`electron::asked_by`).
+    pub(crate) asker: crate::electron::Asker,
+    /// The sandbox it is in, an iframe's page's: its iframe's own and those around, which hold for the pages within it too.
+    pub(crate) sandboxed: crate::frames::Sandboxed,
     /// `bounds` on screen, where the draw list puts them as this frame starts (through the transformations around this
     /// view, not its elements' own): what its iframes' places are measured in.
     pub(crate) screen_bounds: Rect,
@@ -1521,6 +1526,8 @@ impl View {
             siblings: None,
             origin: "null".to_owned(),
             parent_origin: None,
+            asker: Default::default(),
+            sandboxed: Default::default(),
             screen_bounds: Rect::default(),
             pixel_ratio: 1.0,
             frames: 0,

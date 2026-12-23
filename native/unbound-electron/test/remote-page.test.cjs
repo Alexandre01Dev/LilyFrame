@@ -24,6 +24,7 @@ const INTERNAL = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'protocol.cjs
 const COOKIES = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'cookies.cjs'));
 const NETWORK = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'network.cjs'));
 const WINDOWS = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'windows.cjs'));
+const LOOPBACKS = JSON.stringify(path.join(__dirname, 'fixtures', 'loopbacks.cjs'));
 
 /**
  * `body` run in a main process of its own (no window is loaded, so no FrogLight starts), with `serve(handler)`. Its
@@ -328,7 +329,9 @@ test("a page's fetch of another origin is CORS's: refused without Access-Control
     });
     const page = 'http://localhost:1/app';
     const ses = session.defaultSession;
-    await ses.cookies.set({ url: api + '/', name: 'c', value: '1' });
+    await ses.cookies.set({ url: api + '/', name: 'c', value: '1', sameSite: 'no_restriction', secure: true });
+    // (One that says no SameSite is Lax: it does not go with another site's fetch, credentials or not.)
+    await ses.cookies.set({ url: api + '/', name: 'lax', value: '1' });
     const wc = { id: 4, session: ses, mainFrame: {}, getUserAgent: () => 'UA', _prefs: {} };
     const ctx = { webContents: wc, resourceType: 'xhr', initiator: page, fromPage: true };
     const closed = await internal.respond(api + '/closed', { context: ctx });
@@ -497,14 +500,12 @@ test("an iframe of a page from the web is a subframe as Electron has it: its eve
     const { BrowserWindow, session, webFrameMain, webContents } = require('electron');
     const page = await serve((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<p>page</p>'); });
     // (The frame's site another host, localhost: cookies are a host's whatever its port, RFC 6265 §8.5 and Chromium's
-    // cookie store, so a server on another port of 127.0.0.1 would share the page's.)
-    const other = await new Promise((resolve) => {
-      const server = http.createServer((req, res) => {
-        if (req.url === '/start') { res.writeHead(302, { location: '/frame' }); res.end(); return; }
-        res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'frameSide=2; Path=/' });
-        res.end('<p>frame</p>');
-      });
-      server.listen(0, '::', () => { server.unref(); resolve('http://localhost:' + server.address().port); });
+    // cookie store, so a server on another port of 127.0.0.1 would share the page's. Another site too: only its cookies
+    // that say SameSite=None are set and read in the page, as in Chromium.)
+    const other = 'http://localhost:' + await require(${LOOPBACKS}).onLoopbacks((req, res) => {
+      if (req.url === '/start') { res.writeHead(302, { location: '/frame' }); res.end(); return; }
+      res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': ['frameSide=2; SameSite=None; Secure; Path=/', 'frameLax=2; Path=/'] });
+      res.end('<p>frame</p>');
     });
     const strip = (u) => String(u).split(page).join('PAGE').split(other).join('OTHER');
     const win = new BrowserWindow({ show: false });
@@ -573,22 +574,19 @@ test("a sandboxed iframe of a page from the web (an opaque origin) reads and set
     const page = await serve((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<p>page</p>'); });
     // (The frame's site: its document, and /data, which says the Cookie and Origin it was asked with, allowing the
     // origin null as a server that serves sandboxed frames does.)
-    const other = await new Promise((resolve) => {
-      const server = http.createServer((req, res) => {
-        if (req.url === '/data') {
-          res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': req.headers.origin || '*' });
-          res.end(JSON.stringify({ cookie: req.headers.cookie || '', origin: req.headers.origin || '' }));
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'text/html' });
-        res.end('<p>frame</p>');
-      });
-      server.listen(0, '::', () => { server.unref(); resolve('http://localhost:' + server.address().port); });
+    const other = 'http://localhost:' + await require(${LOOPBACKS}).onLoopbacks((req, res) => {
+      if (req.url === '/data') {
+        res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': req.headers.origin || '*' });
+        res.end(JSON.stringify({ cookie: req.headers.cookie || '', origin: req.headers.origin || '' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<p>frame</p>');
     });
     const win = new BrowserWindow({ show: false });
     const wc = win.webContents;
     wc._url = page + '/index.html';
-    await session.defaultSession.cookies.set({ url: other + '/', name: 'session', value: 'secret' });
+    await session.defaultSession.cookies.set({ url: other + '/', name: 'session', value: 'secret', sameSite: 'no_restriction', secure: true });
     const ask = (msg) => new Promise((resolve) => win._request(msg, (a) => resolve(a)));
     const seen = async (frame) => {
       const a = JSON.parse(await ask({ t: 'protocol-fetch', frame, request: { url: other + '/data', method: 'GET', headers: {}, credentials: 'same-origin', mode: 'cors' } }));
@@ -600,7 +598,7 @@ test("a sandboxed iframe of a page from the web (an opaque origin) reads and set
       const out = {
         origin: frame.origin === other ? 'OTHER' : frame.origin,
         get: JSON.parse(await ask({ t: 'cookie-get', url: loaded.url, frame: loaded.frame })),
-        set: await ask({ t: 'cookie-set', url: loaded.url, cookie: 'forged=1; Path=/', frame: loaded.frame }),
+        set: await ask({ t: 'cookie-set', url: loaded.url, cookie: 'forged=1; SameSite=None; Secure; Path=/', frame: loaded.frame }),
         fetch: await seen(loaded.frame),
       };
       win._windowEvent({ ev: 'frame-gone', frame: loaded.frame });

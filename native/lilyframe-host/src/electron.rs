@@ -199,26 +199,55 @@ pub struct WebFrame {
     pub root: String,
 }
 
+/// Who a page asks the main process as: the iframe it is the document of (`frame`; None: the window's page, its main
+/// frame), and whether its origin is opaque although that frame's is not (`apart`). Such a page has no frame of its own
+/// there: a sandboxed srcdoc's, a data: URL's, a srcdoc within one. It asks as the frame around it, which is where it
+/// is, but from no origin: before, what a site put in a sandboxed srcdoc to keep it apart (another's mail, an
+/// advertisement) read that site with its user's cookies, as the page around it does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asker {
+    pub frame: Option<WebFrame>,
+    pub apart: bool,
+}
+
 thread_local! {
     /// The iframe the calls of this thread are for (`in_frame`); None for the page's own (its main frame).
     static FRAME: std::cell::RefCell<Option<WebFrame>> = const { std::cell::RefCell::new(None) };
+    /// Whether they are for a page of an opaque origin within it (`Asker::apart`).
+    static APART: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `f` with this thread's calls for the iframe `frame` of the page (None: as they were, the main frame's outside
-/// any), as each of a page's frames asks its network as itself in Chromium (a request's initiator, its
-/// `details.frame`); a frame of no address of its own (a srcdoc's) asks as the frame around it. Nested calls restore
-/// the frame before them.
-pub fn in_frame<R>(frame: Option<&WebFrame>, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<WebFrame>);
+/// Runs `f` with this thread's calls for the page `asker` says, whatever they were for. Nested calls restore the one
+/// before them.
+pub fn asked_by<R>(asker: &Asker, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<WebFrame>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             let before = self.0.take();
             FRAME.with(|c| *c.borrow_mut() = before);
+            APART.with(|c| c.set(self.1));
         }
     }
-    let Some(frame) = frame else { return f() };
-    let _restore = Restore(FRAME.with(|c| c.replace(Some(frame.clone()))));
+    let _restore = Restore(FRAME.with(|c| c.replace(asker.frame.clone())), APART.with(|c| c.replace(asker.apart)));
     f()
+}
+
+/// Runs `f` with this thread's calls for the iframe `frame` of the page (None: as they were, the main frame's outside
+/// any), as each of a page's frames asks its network as itself in Chromium (a request's initiator, its
+/// `details.frame`). A page's own calls are made by `asked_by`: this is for a document that has no view yet.
+pub fn in_frame<R>(frame: Option<&WebFrame>, f: impl FnOnce() -> R) -> R {
+    let Some(frame) = frame else { return f() };
+    asked_by(&Asker { frame: Some(frame.clone()), apart: false }, f)
+}
+
+/// Runs `f` with this thread's calls for the same page, but from no origin: a data: URL's worker's, whatever its page's.
+pub fn from_no_origin<R>(f: impl FnOnce() -> R) -> R {
+    asked_by(&Asker { frame: current_frame(), apart: true }, f)
+}
+
+/// Whether this thread's calls are from no origin (`Asker::apart`).
+pub fn apart() -> bool {
+    APART.with(Cell::get)
 }
 
 /// The iframe this thread's calls are for (`in_frame`), None for the page's main frame.
@@ -226,9 +255,19 @@ pub fn current_frame() -> Option<WebFrame> {
     FRAME.with(|c| c.borrow().clone())
 }
 
-/// `,"frame":<id>` for a request made for an iframe (`in_frame`), empty for the main frame's.
+/// `,"frame":<id>` for a request made for an iframe (`in_frame`), empty for the main frame's; `,"opaque":true` after it for
+/// a page of an opaque origin there (`Asker::apart`).
 fn frame_member() -> String {
-    current_frame().map(|f| format!(",\"frame\":{}", f.id)).unwrap_or_default()
+    let frame = current_frame().map(|f| format!(",\"frame\":{}", f.id)).unwrap_or_default();
+    if apart() { frame + ",\"opaque\":true" } else { frame }
+}
+
+/// What the main process's answer for `name` is kept under (`Link`'s `files`, `ahead`, `asking`): the name alone for the
+/// window's page, with who asks after it for a page in an iframe. The same address is not the same answer for each: CORS
+/// lets one read what it keeps from another, whose script took the text of a module the page around it had asked for.
+fn kept_as(name: &str) -> std::borrow::Cow<'_, str> {
+    let who = frame_member();
+    if who.is_empty() { name.into() } else { format!("{name}\n{who}").into() }
 }
 
 /// An iframe's document as the main process loaded it (`ask_frame`).
@@ -261,7 +300,7 @@ pub fn ask_frame(url: &str, name: &str, opaque: bool) -> Result<ComingFrame, Str
     }
     let parent = current_frame().map_or(0, |f| f.id);
     let link = link().ok_or("no main process")?;
-    let id = send_request(&link, &frame_load_request(url, name, parent, opaque), false).ok_or("the main process is gone")?;
+    let id = send_request(&link, &frame_load_request(url, name, parent, opaque, apart()), false).ok_or("the main process is gone")?;
     Ok(ComingFrame { link, id, taken: false })
 }
 
@@ -328,12 +367,14 @@ fn frame_gone_event(id: u64) -> String {
 }
 
 /// What `ask_frame` asks of the main process.
-fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool) -> String {
+/// `apart`: the page it is in is of an opaque origin its frame does not say (`Asker::apart`), so another site's to it.
+fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool, apart: bool) -> String {
     format!(
-        "{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}{}}}",
+        "{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}{}{}}}",
         crate::json::quote(url),
         crate::json::quote(name),
-        if opaque { ",\"opaque\":true" } else { "" }
+        if opaque { ",\"opaque\":true" } else { "" },
+        if apart { ",\"apart\":true" } else { "" }
     )
 }
 
@@ -646,7 +687,7 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
         out.push_str(&format!(",\"standardSchemes\":[{}]", list.join(",")));
     }
     let scheme = href.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
-    if scheme.is_some_and(|s| own_scheme(href) && init.secure_schemes.contains(&s)) {
+    if scheme.as_ref().is_some_and(|s| own_scheme(href) && init.secure_schemes.contains(s)) {
         out.push_str(",\"secureContext\":true");
     }
     // (A page from the web: its navigations and its document.cookie are the main process's, as its network.)
@@ -655,6 +696,9 @@ fn page_schemes_of(init: &Init, href: &str) -> String {
         if init.no_web_security {
             out.push_str(",\"noWebSecurity\":true");
         }
+    } else if init.network && scheme.is_some_and(|s| matches!(s.as_str(), "about" | "data")) {
+        // (A srcdoc's or a data: URL's document in it: what it names is asked of the main process too, in the same words.)
+        out.push_str(",\"ofNetwork\":true");
     }
     // (Its webContents' user agent, navigator's: a Chromium renderer takes its frame's at commit, an iframe's included.)
     if let Some(agent) = &init.user_agent {
@@ -673,9 +717,22 @@ pub fn network_page() -> bool {
     link().is_some_and(|l| l.init.network)
 }
 
+/// Before the address of a file asked as a module (`scheme_file`, and what is asked ahead): the main process asks it as
+/// Chromium does, another origin's CORS's to let through, without its cookies; with them after `MODULE_COOKIES`, for a
+/// script whose element says crossorigin="use-credentials".
+pub const MODULE: &str = "module\n";
+pub const MODULE_COOKIES: &str = "module+\n";
+
+/// The mark a module's name has (`MODULE`, `MODULE_COOKIES`; None: not a module's), and the name without it.
+pub fn module_of(name: &str) -> (Option<&'static str>, &str) {
+    let marked = [MODULE, MODULE_COOKIES].into_iter().find_map(|mark| Some((Some(mark), name.strip_prefix(mark)?)));
+    marked.unwrap_or((None, name))
+}
+
 /// Whether the main process answers `url` for this window: an address of the app's own scheme, and, for a page from
 /// the web, an address of the web.
 pub fn answers(url: &str) -> bool {
+    let (_, url) = module_of(url);
     link().is_some_and(|l| own_scheme(url) || (l.init.network && web_address(url)))
 }
 
@@ -776,25 +833,27 @@ pub fn scheme_file(url: &str) -> Option<String> {
     // (Its query and fragment are the handler's to read; the cache keeps the address as asked. Each page's own: a
     // view's page may be of another session, its handlers other.)
     let link = link()?;
-    let _asking = match link.ask(url) {
+    let kept = kept_as(url);
+    let _asking = match link.ask(&kept) {
         Ok(asking) => asking,
         Err(known) => return known,
     };
     // (Asked ahead: its answer, come or under way. Else asked now.)
-    let ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).remove(url);
+    let ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).remove(&*kept);
     let answer = match ahead {
         Some(id) => wait_reply(&link, id)?,
         None => wait_reply(&link, send_request(&link, &protocol_request(url), false)?)?,
     };
     let file = file_for(&link, url, &answer);
-    remember_file(&link, url, file.clone());
+    remember_file(&link, &kept, file.clone());
     file
 }
 
-/// The addresses this thread's page read the files of so far (`scheme_file`), and those files.
+/// The addresses this thread's page read the files of so far (`scheme_file`), and those files (not its iframes',
+/// `kept_as`, nor its modules).
 pub fn files_read() -> Vec<(String, Option<String>)> {
     let Some(link) = link() else { return Vec::new() };
-    let mut files: Vec<_> = link.files.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(url, file)| (url.clone(), file.clone())).collect();
+    let mut files: Vec<_> = link.files.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(url, _)| !url.contains('\n')).map(|(url, file)| (url.clone(), file.clone())).collect();
     files.sort_unstable();
     files
 }
@@ -835,7 +894,13 @@ impl Link {
 
 /// The request for the file an address of the app's own scheme is (`scheme_file`), as the page's (or its frame's).
 fn protocol_request(url: &str) -> String {
-    format!("{{\"t\":\"protocol\",\"url\":{}{}}}", crate::json::quote(url), frame_member())
+    let (mark, url) = module_of(url);
+    let module = match mark {
+        None => "",
+        Some(MODULE_COOKIES) => ",\"module\":\"include\"",
+        Some(_) => ",\"module\":\"same-origin\"",
+    };
+    format!("{{\"t\":\"protocol\",\"url\":{}{}{module}}}", crate::json::quote(url), frame_member())
 }
 
 /// What a page may leave on the disk as the main process says it, INIT's or an iframe's answer's `disk`: `{root, folder,
@@ -859,7 +924,7 @@ fn page_on_disk(disk: Option<&crate::json::Json>, web: bool) -> String {
 fn file_for(link: &Link, url: &str, answer: &str) -> Option<String> {
     let file = file_of(link, "path", answer)?;
     let may = crate::json::parse(answer).and_then(|a| a.get("keep").and_then(|k| k.boolean())).unwrap_or(false);
-    keep::answered(url, &file, may);
+    keep::answered(module_of(url).1, &file, may);
     Some(file)
 }
 
@@ -874,7 +939,7 @@ pub fn scripts_site() -> Option<keep::Site> {
 /// Whether what the script of this name holds may be kept there: `name` is the address it was asked by, or what an inline
 /// one is called. As the answer to it said; when nothing was said, for a page of this disk or of an app's scheme alone.
 pub fn keeps_script(name: &str) -> bool {
-    let name = name.trim();
+    let name = module_of(name.trim()).1;
     let said = match network_address(name) {
         // (Named by the page's own address, an inline module is no answer's.)
         Some(_) if name.contains("#inline-module-") => None,
@@ -899,7 +964,9 @@ fn held_event(file: &str) -> String {
     format!("{{\"ev\":\"held\",\"file\":{}}}", crate::json::quote(file))
 }
 
-fn remember_file(link: &Link, url: &str, file: Option<String>) {
+/// The answer for what is kept as `kept` (`kept_as`), kept.
+fn remember_file(link: &Link, kept: &str, file: Option<String>) {
+    let url = kept.split("\n,").next().unwrap_or(kept);
     if crate::images::trace_images() && !not_a_picture(url) {
         let frame = current_frame().map_or_else(|| "the page".to_owned(), |f| format!("frame {}", f.id));
         match &file {
@@ -911,7 +978,7 @@ fn remember_file(link: &Link, url: &str, file: Option<String>) {
     if cache.len() >= 65536 {
         cache.clear();
     }
-    cache.insert(url.to_owned(), file);
+    cache.insert(kept.to_owned(), file);
 }
 
 /// Whether an address names a script, a style sheet, a font or data (by its path's extension): what the image trace
@@ -938,15 +1005,19 @@ pub fn scheme_file_ahead(url: &str) {
     if !answers(url) {
         return;
     }
+    // (A page of an application's own scheme asks for a module by its address alone.)
+    let url = if network_page() { url } else { module_of(url).1 };
     let Some(link) = link() else { return };
+    let kept = kept_as(url);
+    let kept = kept.as_ref();
     // (Kept until it is asked: another thread, its own request sent between, would take that one from `ahead`, and this
     // one would find none and ask again.)
     let asking = link.asking.lock().unwrap_or_else(|e| e.into_inner());
-    if asking.contains_key(url) || link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(url) {
+    if asking.contains_key(kept) || link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(kept) {
         return;
     }
     let mut ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner());
-    if ahead.contains_key(url) {
+    if ahead.contains_key(kept) {
         return;
     }
     if ahead.len() >= AHEAD_MOST {
@@ -956,7 +1027,7 @@ pub fn scheme_file_ahead(url: &str) {
         }
     }
     if let Some(id) = send_request(&link, &protocol_request(url), false) {
-        ahead.insert(url.to_owned(), id);
+        ahead.insert(kept.to_owned(), id);
     }
 }
 
@@ -989,21 +1060,23 @@ pub fn picture_file(url: &str) -> PictureAnswer {
 
 /// `picture_file` of an address the main process answers, on `link`.
 fn picture_of(link: &Link, url: &str) -> PictureAnswer {
+    let kept = kept_as(url);
+    let kept = kept.as_ref();
     // (Kept to the end, as in `scheme_file_ahead`: an answer taken is known before another thread looks for it.)
     let mut asking = link.asking.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(known) = link.files.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
+    if let Some(known) = link.files.lock().unwrap_or_else(|e| e.into_inner()).get(kept) {
         return PictureAnswer::Known(known.clone());
     }
-    if let Some(awaited) = asking.get_mut(url) {
+    if let Some(awaited) = asking.get_mut(kept) {
         *awaited = true;
         return PictureAnswer::Coming;
     }
     let mut ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner());
-    let id = match ahead.get(url) {
+    let id = match ahead.get(kept) {
         Some(&id) => id,
         None => {
             let Some(id) = send_request(link, &protocol_request(url), false) else { return PictureAnswer::Known(None) };
-            ahead.insert(url.to_owned(), id);
+            ahead.insert(kept.to_owned(), id);
             id
         }
     };
@@ -1016,10 +1089,10 @@ fn picture_of(link: &Link, url: &str) -> PictureAnswer {
         return PictureAnswer::Coming;
     };
     drop(state);
-    ahead.remove(url);
+    ahead.remove(kept);
     drop(ahead);
     let file = file_for(link, url, &answer);
-    remember_file(link, url, file.clone());
+    remember_file(link, kept, file.clone());
     PictureAnswer::Known(file)
 }
 
@@ -1027,14 +1100,16 @@ fn picture_of(link: &Link, url: &str) -> PictureAnswer {
 /// (`scheme_file_ahead`), or will not any more.
 pub fn picture_come(url: &str) -> bool {
     let Some(link) = link() else { return true };
+    let kept = kept_as(url);
+    let kept = kept.as_ref();
     let asking = link.asking.lock().unwrap_or_else(|e| e.into_inner());
-    if asking.contains_key(url) {
+    if asking.contains_key(kept) {
         return false;
     }
-    if link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(url) {
+    if link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(kept) {
         return true;
     }
-    let Some(id) = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).get(url).copied() else { return true };
+    let Some(id) = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).get(kept).copied() else { return true };
     let state = link.state.lock().unwrap_or_else(|e| e.into_inner());
     state.closed || state.replies.contains_key(&id)
 }
@@ -1541,12 +1616,40 @@ mod tests {
     #[test]
     fn a_frame_load_says_when_the_frames_origin_is_opaque() {
         assert_eq!(
-            frame_load_request("https://other.example/f?a=\"b\"", "challenge", 7, true),
+            frame_load_request("https://other.example/f?a=\"b\"", "challenge", 7, true, false),
             r#"{"t":"frame-load","url":"https://other.example/f?a=\"b\"","name":"challenge","parent":7,"opaque":true}"#
         );
-        assert_eq!(frame_load_request("https://other.example/", "", 0, false), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0}"#);
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, false), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0}"#);
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, true), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0,"apart":true}"#);
         assert!(crate::frames::is_opaque(Some(true)) && crate::frames::is_opaque(None), "a record that does not say: opaque");
         assert!(!crate::frames::is_opaque(Some(false)));
+    }
+
+    /// Each page asks as itself, whatever page's turn it is asked in: a sandboxed srcdoc's within another site's iframe as
+    /// that iframe, from no origin; what the main process answered it is kept for it alone.
+    #[test]
+    fn a_page_asks_as_itself_and_its_answers_are_its_own() {
+        let frame = |id| Some(WebFrame { id, url: "https://other.example/".into() });
+        let told = || (frame_member(), kept_as("https://a.example/x.js").into_owned());
+        let plain = (String::new(), "https://a.example/x.js".to_owned());
+        assert_eq!(told(), plain);
+        asked_by(&Asker { frame: frame(7), apart: true }, || {
+            assert_eq!(told(), (r#","frame":7,"opaque":true"#.into(), "https://a.example/x.js\n,\"frame\":7,\"opaque\":true".into()));
+            asked_by(&Asker::default(), || assert_eq!(told(), plain, "the window's page, in the turn of a page in it"));
+            in_frame(frame(9).as_ref(), || assert_eq!(frame_member(), r#","frame":9"#, "a frame of its own says its origin itself"));
+            in_frame(None, || assert_eq!(frame_member(), r#","frame":7,"opaque":true"#));
+        });
+        // (A data: URL's worker, whatever its page's origin; a worker of another kind as its page.)
+        use crate::scripts::{REALM_WORKER, REALM_WORKER_APART, with_calling_realm};
+        with_calling_realm(REALM_WORKER_APART, || assert_eq!(told(), (r#","opaque":true"#.into(), "https://a.example/x.js\n,\"opaque\":true".into())));
+        in_frame(frame(9).as_ref(), || {
+            with_calling_realm(REALM_WORKER_APART, || assert_eq!(frame_member(), r#","frame":9,"opaque":true"#));
+            with_calling_realm(REALM_WORKER, || assert_eq!(frame_member(), r#","frame":9"#));
+        });
+        assert_eq!(told(), plain);
+        assert_eq!(protocol_request("https://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js"}"#);
+        assert_eq!(protocol_request("module\nhttps://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js","module":"same-origin"}"#);
+        assert_eq!(protocol_request("module+\nhttps://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js","module":"include"}"#);
     }
 
     #[test]

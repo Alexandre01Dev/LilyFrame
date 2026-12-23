@@ -79,6 +79,8 @@ struct Request {
     reply: Option<Arc<Reply>>,
     /// The worker that asks: a request of a worker stopped while it waited is never served (`serve`).
     from: Option<Arc<Link>>,
+    /// The worker it comes from, this one or one below it, is of an opaque origin (`Link::apart`).
+    apart: bool,
 }
 
 #[derive(Default)]
@@ -217,6 +219,10 @@ pub struct Link {
     closing: AtomicBool,
     /// The page lowered to an untrustworthy address: so is the worker (`__lily_insecure`).
     lowered: AtomicBool,
+    /// Its origin is opaque whatever its page's: its script is a data: URL's, or the worker that made it is one such (HTML's
+    /// "set up a worker environment settings object"). Its host is told so (`lfjs_calling_realm`): before, a text a page
+    /// ran in one read the page's site with its user's cookies.
+    apart: AtomicBool,
     woken: Mutex<bool>,
     wake: Condvar,
     /// Its engine's world while it runs (for `lilyjs_interrupt`), 0 before and after.
@@ -235,6 +241,7 @@ impl Link {
             stop: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             lowered: AtomicBool::new(false),
+            apart: AtomicBool::new(false),
             woken: Mutex::new(false),
             wake: Condvar::new(),
             engine: Mutex::new(0),
@@ -272,6 +279,10 @@ impl Link {
             // thread-safe.
             unsafe { crate::lilyjs_interrupt(*engine as *mut Lfjs) };
         }
+    }
+
+    fn apart(&self) -> bool {
+        self.apart.load(Ordering::SeqCst)
     }
 
     fn stopped(&self) -> bool {
@@ -384,6 +395,8 @@ fn spawn(world: &World, realm: i32, options: &str) -> Result<String, String> {
     let family = world.memory.borrow().clone();
     let link = Arc::new(Link::new(workers.requests.clone()));
     *link.source.lock().unwrap_or_else(|e| e.into_inner()) = source;
+    let of_data = parsed.as_ref().and_then(|o| o.get("href").and_then(|h| h.str())).is_some_and(|h| h.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")));
+    link.apart.store(of_data || world.link.borrow().as_ref().is_some_and(|l| l.apart()), Ordering::SeqCst);
     let id = fresh_worker_id(&workers.children.borrow());
     let thread_link = link.clone();
     let thread_hub = hub.clone();
@@ -559,12 +572,14 @@ unsafe extern "C" fn worker_host(user: *mut c_void, js: *mut Lfjs, op: *const c_
         Arc::increment_strong_count(user as *const Link);
         Arc::from_raw(user as *const Link)
     });
+    // (One of a worker of its own, on its way up: that one's.)
+    let apart = link.apart() || World::of(js).is_some_and(|w| w.serving_apart.get());
     if op == "console" {
-        link.parent.push(Request { op, arg, reply: None, from }, &stopped);
+        link.parent.push(Request { op, arg, reply: None, from, apart }, &stopped);
         return 0;
     }
     let reply = Arc::new(Reply::default());
-    if !link.parent.push(Request { op, arg, reply: Some(reply.clone()), from }, &stopped) {
+    if !link.parent.push(Request { op, arg, reply: Some(reply.clone()), from, apart }, &stopped) {
         return 0;
     }
     let mut answer = reply.answer.lock().unwrap_or_else(|e| e.into_inner());
@@ -605,7 +620,7 @@ pub fn serve(world: &World, js: *mut Lfjs) {
         // console included: once terminate() returns, nothing of it reaches the host (Blink runs nothing of a worker
         // whose shutdown is asked, WorkerThread::PrepareForShutdownOnWorkerThread). Its lines asked before arrived
         // after it under V8 (the microtask-realms-suite's F2 test, one run in three).
-        let answer = if r.from.as_ref().is_some_and(|l| l.stopped()) { (0, None) } else { serve_one(world, js, &r.op, &r.arg) };
+        let answer = if r.from.as_ref().is_some_and(|l| l.stopped()) { (0, None) } else { serve_one(world, js, &r.op, &r.arg, r.apart) };
         if let Some(reply) = r.reply {
             *reply.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
             reply.ready.notify_all();
@@ -622,7 +637,7 @@ pub fn serve(world: &World, js: *mut Lfjs) {
     }
 }
 
-fn serve_one(world: &World, js: *mut Lfjs, op: &str, arg: &[u8]) -> (c_int, Option<String>) {
+fn serve_one(world: &World, js: *mut Lfjs, op: &str, arg: &[u8], apart: bool) -> (c_int, Option<String>) {
     // (Checked again here, as a worker's, whatever its own bridge did.)
     match crate::trust::check(world, crate::trust::REALM_WORKER, op, arg) {
         Err(refused) => return (1, Some(refused)),
@@ -631,10 +646,11 @@ fn serve_one(world: &World, js: *mut Lfjs, op: &str, arg: &[u8]) -> (c_int, Opti
     }
     // (What the world was serving before is put back after: a host that enters the world again while it serves a
     // worker, and serves another request there, must not leave the page's realm named for the rest of the first.)
-    let before = world.serving.replace(Some((-1, crate::trust::REALM_WORKER)));
+    let before = (world.serving.replace(Some((-1, crate::trust::REALM_WORKER))), world.serving_apart.replace(apart));
     let outer = world.served.borrow_mut().take();
     let status = world.call_host(js, op, arg);
-    world.serving.set(before);
+    world.serving.set(before.0);
+    world.serving_apart.set(before.1);
     let text = std::mem::replace(&mut *world.served.borrow_mut(), outer);
     (status, text)
 }
@@ -669,7 +685,7 @@ pub fn release(world: &World) {
 #[cfg(test)]
 pub(crate) fn serve_forged(world: &World, js: *mut Lfjs, op: &str, arg: &str) -> (c_int, String) {
     let reply = Arc::new(Reply::default());
-    world.slot::<Workers>().requests.push(Request { op: op.to_string(), arg: arg.as_bytes().to_vec(), reply: Some(reply.clone()), from: None }, &|| false);
+    world.slot::<Workers>().requests.push(Request { op: op.to_string(), arg: arg.as_bytes().to_vec(), reply: Some(reply.clone()), from: None, apart: false }, &|| false);
     serve(world, js);
     let (status, text) = reply.answer.lock().unwrap().take().expect("the request served");
     (status, text.unwrap_or_default())
@@ -719,7 +735,7 @@ mod tests {
         let requests = Arc::new(Requests::default());
         let link = Arc::new(Link::new(requests.clone()));
         let pushed = Arc::new(AtomicUsize::new(0));
-        let line = |n: usize| Request { op: "console".into(), arg: vec![b'x'; n], reply: None, from: None };
+        let line = |n: usize| Request { op: "console".into(), arg: vec![b'x'; n], reply: None, from: None, apart: false };
         let (their_link, their_count) = (link.clone(), pushed.clone());
         let flood = std::thread::spawn(move || {
             let stopped = || their_link.stopped();
@@ -765,7 +781,7 @@ mod tests {
         let stopping = stop.clone();
         let many = std::thread::spawn(move || {
             let mut n = 0;
-            while theirs.push(Request { op: "console".into(), arg: vec![b'x'; 8], reply: None, from: None }, &|| stopping.load(Ordering::SeqCst)) {
+            while theirs.push(Request { op: "console".into(), arg: vec![b'x'; 8], reply: None, from: None, apart: false }, &|| stopping.load(Ordering::SeqCst)) {
                 n += 1;
             }
             n
@@ -798,7 +814,7 @@ mod tests {
         })));
         let total = SERVED_AT_MOST * 2 + 3;
         for _ in 0..total {
-            assert!(requests.push(Request { op: "console".into(), arg: b"[\"log\",\"x\"]".to_vec(), reply: None, from: None }, &|| false));
+            assert!(requests.push(Request { op: "console".into(), arg: b"[\"log\",\"x\"]".to_vec(), reply: None, from: None, apart: false }, &|| false));
         }
         assert_eq!(woken.load(Ordering::SeqCst), total, "woken for each request");
         let before = asked;
@@ -845,7 +861,7 @@ mod tests {
         let world = unsafe { &*(crate::lilyjs_user(js) as *const World) };
         let requests = world.slot::<Workers>().requests.clone();
         for _ in 0..3 {
-            assert!(requests.push(Request { op: "console".into(), arg: b"[\"log\",\"x\"]".to_vec(), reply: None, from: None }, &|| false));
+            assert!(requests.push(Request { op: "console".into(), arg: b"[\"log\",\"x\"]".to_vec(), reply: None, from: None, apart: false }, &|| false));
         }
         // SAFETY: a live world of this thread.
         unsafe { crate::lfjs_run_jobs(js) };
