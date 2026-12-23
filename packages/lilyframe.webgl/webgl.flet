@@ -19,8 +19,9 @@
 /// `_` for null, `@f32` (or `@u8`, `@u16`, `@i32`...) for the list given to `callWith` as that typed array, `#u8:<n>`
 /// for an array of n the op fills (its numbers come back in the answer's "out").
 
-import graphic.angle.{open};
+import graphic.angle.{open, owner};
 
+extern "lilyframe_webgl" fun lfw_use_angle(owner: Pointer): Int32
 extern "lilyframe_webgl" fun lfw_pages_new(): Pointer
 extern "lilyframe_webgl" fun lfw_pages_free(pages: Pointer)
 extern "lilyframe_webgl" fun lfw_call(pages: Pointer, request: String, length: Int, data: List<Float>): String? free "lfw_string_free"
@@ -34,6 +35,9 @@ export fun openContext(width: Int, height: Int, version: Int): Gl? {
     match (open()) {
         Ok(_) => {},
         Err(_) => { return null; }
+    }
+    if (lfw_use_angle(owner()) == 0) {
+        return null;
     }
     Pointer pages = lfw_pages_new();
     String created = ask(pages, "0 create ${width} ${height} ${version} 1 0 0 0 0 0", []);

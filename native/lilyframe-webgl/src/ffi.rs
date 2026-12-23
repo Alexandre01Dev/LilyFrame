@@ -19,7 +19,7 @@
 //! no size that is not checked, and its contexts' memory counts against the set's budget.
 
 use crate::{Arg, Pages, Ret, front};
-use std::ffi::{CString, c_char};
+use std::ffi::{CString, c_char, c_void};
 use std::fmt::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -30,6 +30,17 @@ const MAX_ARRAY: usize = 256 << 20;
 
 fn owned(s: &str) -> *mut c_char {
     CString::new(s.replace('\0', " ")).map(CString::into_raw).unwrap_or(std::ptr::null_mut())
+}
+
+/// The ANGLE of another library of this process is the one used here too (`owner`: packages/graphic.angle's `ga_owner`),
+/// asked before the first context: 1, or 0 when it cannot be (NULL, another version, contexts made already).
+///
+/// # Safety
+/// `owner` is NULL or what `ga_owner` gave.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfw_use_angle(owner: *const c_void) -> i32 {
+    // SAFETY: as the caller says (a library loaded by the program is never unloaded).
+    unsafe { crate::graphic::adopt(owner) as i32 }
 }
 
 /// A new set of contexts (a page's), freed with `lfw_pages_free`; NULL only for a panic.

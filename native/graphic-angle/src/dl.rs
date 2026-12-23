@@ -59,7 +59,7 @@ macro_rules! table {
     ($t:ident, $prefix:literal, $usual:literal, $($name:ident : fn($($a:ty),*) $(-> $r:ty)?;)*) => {
         pub struct $t { $(pub $name: unsafe extern "C" fn($($a),*) $(-> $r)?,)* }
         impl $t {
-            pub(crate) fn load(lib: &crate::dl::Lib) -> Result<$t, &'static str> {
+            pub(crate) fn load(lib: &super::dl::Lib) -> Result<$t, &'static str> {
                 Ok($t { $($name: {
                     let mut p = lib.sym(concat!($prefix, stringify!($name), "\0").as_bytes());
                     if p.is_null() {

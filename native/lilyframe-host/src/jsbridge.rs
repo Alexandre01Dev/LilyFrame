@@ -331,6 +331,16 @@ fn open(path: &Path) -> Result<Api, String> {
     if abi != LFJS_ABI_VERSION {
         return Err(format!("{}: JS bridge ABI {abi}, not {LFJS_ABI_VERSION}", path.display()));
     }
+    // One ANGLE for the pages in JavaScript and the pages in Froglet (std.webgl), which each have WebGL's code: the
+    // host's. (An older bridge keeps one of its own.)
+    #[cfg(feature = "webgl")]
+    if let Some(use_angle) = sym(b"lfjs_use_angle\0") {
+        // SAFETY: the export's signature is the bridge's; the table is this program's, never unloaded.
+        let taken = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_void) -> i32>(use_angle)(lilyframe_webgl::graphic::owner()) };
+        if taken == 0 {
+            eprintln!("scripts: {} keeps an ANGLE of its own", path.display());
+        }
+    }
     if let (Some(start), Some(stop)) = (sym(b"lfjs_node_start\0"), sym(b"lfjs_node_stop\0")) {
         // SAFETY: the exports' signatures are the bridge's (its src/lib.rs).
         let _ = NODE.set(unsafe { (std::mem::transmute::<*mut c_void, NodeStartFn>(start), std::mem::transmute::<*mut c_void, NodeStopFn>(stop)) });

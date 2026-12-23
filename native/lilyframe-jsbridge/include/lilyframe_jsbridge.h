@@ -131,6 +131,13 @@ int lfjs_pending(lfjs *js);
  */
 void lfjs_ask_turn(lfjs *js);
 /*
+ * For a host that draws with ANGLE itself (native/graphic-angle: its owner() table): the bridge's WebGL then uses the
+ * host's display, turn and current context instead of a second ANGLE in the process. Called once after the library is
+ * loaded, before any page asks for a WebGL context. 1 when taken; 0 when not (NULL, another version of the table, a
+ * context made already, a bridge without WebGL). Optional.
+ */
+int lfjs_use_angle(const void *owner);
+/*
  * A page and its iframes' pages, each in a world of its own, pass MessagePorts to each other in their messages (the
  * host carries the text of `frame.post` and `frame.up`) when their worlds share one table of ports, as a page and its
  * workers do: lfjs_port_hub gives the id of the page world's table (0 for no world), and lfjs_new_in_port_hub makes an

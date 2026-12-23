@@ -8,7 +8,7 @@
 //! used. Strings are returned NUL-terminated, owned by the caller, freed with `ga_string_free`.
 
 use crate::{Context, Display, Options};
-use std::ffi::{CString, c_char};
+use std::ffi::{CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
@@ -40,6 +40,13 @@ pub unsafe extern "C" fn ga_open(path: *const u8, length: usize) -> i32 {
         Err(_) => 2,
     }))
     .unwrap_or(3)
+}
+
+/// The process's ANGLE as another library is handed it (packages/lilyframe.webgl's `lfw_use_angle`): one display, one
+/// turn and one idea of the current context for both.
+#[unsafe(no_mangle)]
+pub extern "C" fn ga_owner() -> *const c_void {
+    crate::owner()
 }
 
 /// What the display is ("ANGLE <EGL version> from <library>"), or why there is none; NULL only for a panic.

@@ -913,6 +913,24 @@ pub unsafe extern "C" fn lfjs_ask_turn(js: *mut Lfjs) {
     }
 }
 
+/// The host draws with ANGLE too (std.webgl of a page written in Froglet): its ANGLE is this bridge's from now on
+/// (`owner`: graphic_angle::owner's table), asked before the first WebGL context. 1, or 0 when it cannot be, or
+/// without the feature `webgl`.
+///
+/// # Safety
+/// `owner` is NULL or that table, of a library that is never unloaded.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_use_angle(owner: *const c_void) -> c_int {
+    #[cfg(feature = "webgl")]
+    // SAFETY: as the caller says.
+    return unsafe { lilyframe_webgl::graphic::adopt(owner) } as c_int;
+    #[cfg(not(feature = "webgl"))]
+    {
+        let _ = owner;
+        0
+    }
+}
+
 /// # Safety
 /// `js` is a live world; `length` is null or writable.
 #[unsafe(no_mangle)]

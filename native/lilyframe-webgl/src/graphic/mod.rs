@@ -44,6 +44,31 @@ pub fn release_turn() {
     angle::release_turn();
 }
 
+/// What another library of this process that draws with ANGLE is handed, so that there is one ANGLE for both
+/// (graphic_angle::owner); null where there is none.
+pub fn owner() -> *const std::ffi::c_void {
+    #[cfg(any(unix, windows))]
+    return graphic_angle::owner();
+    #[cfg(not(any(unix, windows)))]
+    std::ptr::null()
+}
+
+/// Goes by the ANGLE another library of this process holds (its `owner()`), from before the first context; false when
+/// it cannot (graphic_angle::adopt).
+///
+/// # Safety
+/// `owner` is NULL or what `owner()`, or graphic-angle's, gave in a library that is never unloaded.
+pub unsafe fn adopt(owner: *const std::ffi::c_void) -> bool {
+    #[cfg(any(unix, windows))]
+    // SAFETY: as the caller says.
+    return unsafe { graphic_angle::adopt(owner) };
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = owner;
+        false
+    }
+}
+
 /// Makes an executor for a context of WebGL `version` (1 or 2) over a drawing buffer like `Surface`, or None (no
 /// context: getContext gives null, restoreContext fails).
 pub type Maker = fn(u8, &Surface) -> Option<Box<dyn Executor>>;

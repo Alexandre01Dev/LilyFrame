@@ -1,3 +1,4 @@
+import graphic.angle.{renderer};
 import lilyframe.webgl.{Gl, openContext, call, callWith, readPixels, close};
 
 fun want(what: String, got: String, expected: String) {
@@ -46,5 +47,25 @@ fun draw(gl: Gl) {
     call(gl, "drawArrays 4 0 99 -1");
     want("a draw past the buffer", call(gl, "getError"), "{\"ret\":1282}");
     want("an unknown op", call(gl, "nothing"), "{\"error\":\"no op nothing\"}");
+    close(gl);
+}
+
+// graphic.angle and this package are two libraries, each with ANGLE's loader in it, and one ANGLE: a context graphic.angle
+// makes and lets go between two calls leaves this package's context the one its calls go to.
+fun testSharesGraphicAnglesOnlyAngle() {
+    Gl? gl = openContext(2, 2, 2);
+    if (gl == null) {
+        print("no ANGLE on this machine: nothing drawn");
+        return;
+    }
+    call(gl, "clearColor 0 0 1 1");
+    call(gl, "clear 0x4000");
+    if (!renderer(3).contains("ANGLE")) {
+        panic("renderer(3): got '${renderer(3)}'");
+    }
+    call(gl, "clearColor 1 0 0 1");
+    call(gl, "clear 0x4000");
+    want("the second clear", str(readPixels(gl, 0, 0, 1, 1)), str([255, 0, 0, 255]));
+    want("getError", call(gl, "getError"), "{\"ret\":0}");
     close(gl);
 }
