@@ -4946,11 +4946,26 @@ impl<'s, S: Source> Breaker<'s, S> {
                 Some(below)
                     if line.width - line.hanging > width + FIT_EPSILON
                         && below > *top
-                        && Cursor::new(self.source, self.run, self.em).wraps_in(None) =>
+                        && Cursor::new(self.source, self.run, self.em).wraps_in(None)
+                        && !Self::only_edges(from) =>
                 {
                     *top = below
                 }
                 _ => return Some((line, left, width)),
+            }
+        }
+    }
+
+    /// Whether nothing but inline boxes' edges is left of the run: they overflow beside floats where a word goes down
+    /// (Chromium 152, probed: after two floats of half the line, `<s style="padding-left: 30px"></s>` is beside them).
+    #[cold]
+    fn only_edges(from: &Cursor<'s, S>) -> bool {
+        let mut cursor = from.clone();
+        loop {
+            match cursor.next() {
+                None => return true,
+                Some(Piece::Open { .. } | Piece::Close { .. } | Piece::Opportunity { .. } | Piece::Space { kept: false, .. }) => {}
+                Some(_) => return false,
             }
         }
     }
