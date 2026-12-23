@@ -148,31 +148,45 @@ Lines of text off by a pixel or more, in 50 blocks of ten fonts at five fraction
 |---|---|---|---|---|---|---|
 | Lines rounded to the screen alone (`1c6ecd77`) | 44 | 0 | 45 | 40 | 42 | 49 |
 | to the screen and the zoom (`16723dd9`) | 12 | 0 | 5 | 8 | 4 | 0 |
-| borders too | 11 | 0 | 5 | 6 | 0 | 0 |
+| borders too (`20eec149`) | 11 | 0 | 5 | 6 | 0 | 0 |
+| lengths in 64ths of a zoomed pixel | 5 | 0 | 5 | 5 | 0 | 0 |
 
-Drawn pixels that differ by more than 48 in 255 on a channel, in the test pages of the fidelity tool:
+The five left are on the same rows as Edge's, which smooths them in gray (`will-change: transform`). Every box of the 50
+is where Edge has it.
 
-| Page | 110 %: before, lines, borders and fields | 125 % | 150 % |
+Drawn pixels that differ by more than 48 in 255 on a channel, in the test pages of the fidelity tool: before all of it, with
+the lines, with the borders and the fields, with the 64ths and what scripts add:
+
+| Page | 110 % | 125 % | 150 % |
 |---|---|---|---|
-| components | 55.6, 50.2, 50.2 % | 53.9, 42.1, 42.1 % | 42.5, 38.9, 38.9 % |
-| layout | 3.4, 2.7, 0.4 % | 7.5, 6.3, 1.0 % | 19.3, 18.5, 0.4 % |
-| legacy | 19.9, **23.1**, 23.0 % | 36.1, 31.2, 27.0 % | 44.2, 18.8, 16.4 % |
-| tables | 27.6, 21.5, 1.0 % | 30.3, 27.5, 18.0 % | 37.5, 32.7, 0.7 % |
-| forms | 48.8, 23.8, 19.5 % | 40.9, **45.5**, 9.3 % | 39.6, 28.4, 10.5 % |
+| components | 55.6, 50.2, 50.2, 0.0 % | 53.9, 42.1, 42.1, 0.2 % | 42.5, 38.9, 38.9, 0.0 % |
+| layout | 3.4, 2.7, 0.4, 0.2 % | 7.5, 6.3, 1.0, 0.3 % | 19.3, 18.5, 0.4, 0.3 % |
+| legacy | 19.9, **23.1**, 23.0, 3.8 % | 36.1, 31.2, 27.0, 24.0 % | 44.2, 18.8, 16.4, 5.7 % |
+| tables | 27.6, 21.5, 1.0, 0.2 % | 30.3, 27.5, 18.0, 0.4 % | 37.5, 32.7, 0.7, 0.6 % |
+| forms | 48.8, 23.8, 19.5, 8.8 % | 40.9, **45.5**, 9.3, 8.5 % | 39.6, 28.4, 10.5, 10.3 % |
 
 - **forms at 125 %** was worse with the lines alone because of its borders and its fields' widths.
-- **legacy at 110 %** is not: its boxes are up to 0.22 px taller than Edge's, borders the same. Edge keeps its lengths in
-  64ths of a zoomed pixel, we in 64ths of a CSS one.
+- **legacy at 110 %** was worse because of its lengths: in 64ths of a CSS pixel, its boxes were up to 0.22 px too tall.
+- **legacy at 125 %** still has a line of text a row off where its boxes are Edge's to 0.03 px: not explained yet.
 - **Lines** (a border, an outline and its offset, a rule between columns) are whole pixels of the screen, rounded down and
   never under one, on a screen of 125 or 150 % as at that zoom (`tests/line_widths.rs`). An underline's thickness is not.
 
 Left to do:
 
-- lengths in 64ths of a zoomed pixel;
-- a text area's width (153 px where Edge has 168, at 100 % too), a drop-down list's height (up to 2 px at 90 %);
+- a text area's width and a drop-down list's height: measured in Edge, not written (see below);
+- `border-spacing` of a fraction: whole CSS pixels here, as Chromium 158; Edge 159 keeps the fraction;
 - `visualViewport`'s size, rounded where Edge's is not, and `outerWidth`, the page's where Edge has the window's;
 - list markers, ruby and emphasis marks are now rounded at the zoom as the rest, but were not measured one by one;
 - a real screen of 125 or 150 %: only its rule was measured, in Edge. FrogLight was not run on one.
+
+Edge's rules for the two controls (ten fonts and sizes, six zooms, two screens), in the screen's pixels, `s` of them a CSS
+pixel and the font at its size times `s`:
+
+- **a text area** is `ceil(A x cols)` wide and its scrollbar's room, `A` a field's average width (the `x`'s, or its rounded
+  value when greater); the room is 15 pixels at any zoom, 19 and 23 on a screen of 125 and 150 %, none with
+  `overflow: hidden`;
+- **a drop-down list**'s content is the font's rounded ascent and descent, without its line gap, and twice `floor(s)` more
+  (nothing at 90 %, 2 at 100 to 150 %, 4 at 200 %); without its appearance, no more than the ascent and descent.
 
 ## Equal to itself
 
