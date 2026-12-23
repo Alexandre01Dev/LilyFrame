@@ -812,6 +812,8 @@ impl Compilation {
             };
         let lined = !bare && self.styles_first_line(element, self.tree[node].style.display);
         self.first_lines.depth += usize::from(lined);
+        // (Its marker, placed once what it holds is built, shows the counters as they are before that.)
+        let marker_counters = (list_item && !self.counters.is_empty() && self.marker_counts(element)).then(|| self.counters.clone());
         let before = if bare { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
         let after = if bare { None } else { self.generated(element, "after", &c, &mut own, &mut paint) };
         let after_counters = self.pending_after.take();
@@ -937,7 +939,7 @@ impl Compilation {
                 children.push(self.text_leaf(&t, &c));
             }
         }
-        Ok(Box::new(Open { element, c, children_ids, children, inside, hidden, runs, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, lined, node, ordinal, own, throwaway_own }))
+        Ok(Box::new(Open { element, c, children_ids, children, inside, hidden, runs, flows, in_table, preserves, tag, after, after_counters, marker_counters, element_at, list_item, lined, node, ordinal, own, throwaway_own }))
     }
 
     /// A drop-down list's box: its chosen option's text on one line; its options are elements without a box.
@@ -1254,7 +1256,7 @@ impl Compilation {
     /// The element's own work once its children are built (see `build`).
     #[inline(never)]
     fn build_close(&mut self, open: Box<Open>, elements: &mut Vec<CompiledElement>) -> NodeId {
-        let Open { element, c, children_ids, mut children, inside, hidden, runs: _, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, lined, node, ordinal, mut own, throwaway_own: _ } = *open;
+        let Open { element, c, children_ids, mut children, inside, hidden, runs: _, flows, in_table, preserves, tag, after, after_counters, marker_counters, element_at, list_item, lined, node, ordinal, mut own, throwaway_own: _ } = *open;
         if lined {
             self.first_lined.insert(element);
         } else if !self.first_lined.is_empty() {
@@ -1328,7 +1330,11 @@ impl Compilation {
             self.unsupported.extend(reasons);
         }
         if list_item {
+            let after = marker_counters.map(|own| std::mem::replace(&mut self.counters, own));
             self.list_item_marker(element, node, &c, ordinal, &mut children, &mut elements[element_at]);
+            if let Some(after) = after {
+                self.counters = after;
+            }
         }
         self.tree.add(node, &children);
         node
@@ -2665,6 +2671,8 @@ pub(super) struct Open {
     pub tag: String,
     pub after: Option<NodeId>,
     pub after_counters: Option<(NodeId, Computed, Option<String>)>,
+    /// The counters its `::marker`'s content reads.
+    pub marker_counters: Option<Vec<super::pseudo::Counter>>,
     pub element_at: usize,
     pub list_item: bool,
     /// Whether its first line has a style (`first_line.rs`).

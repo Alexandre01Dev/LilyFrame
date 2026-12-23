@@ -147,6 +147,21 @@ fn an_input_button_has_its_line_height_while_the_page_draws_it() {
 }
 
 #[test]
+fn a_marker_counts_what_comes_before_its_item_only() {
+    let markup = "<style>li::marker { content: counters(list-item, '.') ' ' counter(n) } i { counter-increment: n }</style><ol id=o><li>x <i id=i>a</i><ol id=n><li id=l>x</li></ol></li><li>y</li></ol>";
+    same(markup, |dom| attributes(&[set(dom, "i", "class", Some("hide"))]));
+    for list in ["o", "n"] {
+        same(markup, |dom| {
+            let list = id(dom, list);
+            let added = element(dom, "li", &[], Some("z"));
+            dom.add(list, added);
+            parents(&[list])
+        });
+    }
+    same(markup, |dom| attributes(&[set(dom, "l", "class", Some("line"))]));
+}
+
+#[test]
 fn an_editing_host_keeps_a_line_only_while_it_is_empty() {
     // The first letter typed, then the last one taken out.
     same("<div id=e contenteditable></div><p>after</p>", |dom| {

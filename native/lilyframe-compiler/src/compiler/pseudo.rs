@@ -1082,6 +1082,16 @@ impl Compilation {
         self.tree.add_node(node)
     }
 
+    /// Whether an item's `::marker` rules give it a content with a counter in it, or one a variable may bring.
+    pub(crate) fn marker_counts(&self, element: ElementId) -> bool {
+        self.pseudo_of.get(&element).is_some_and(|all| {
+            all.iter().any(|d| {
+                let d = (d.0 == "marker").then_some(&d.1.declaration).filter(|d| d.property == "content");
+                d.is_some_and(|d| super::apply::has_substitution(&d.value) || d.value.to_ascii_lowercase().contains("counter"))
+            })
+        })
+    }
+
     /// An item's `::marker` rules applied over `p`: its content's text and images (`content`; None for normal), or None
     /// when it has none (`content: none`, or a content not readable).
     /// With it, whether no rule says which figures it has.
