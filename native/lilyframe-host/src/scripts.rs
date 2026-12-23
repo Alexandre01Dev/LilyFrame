@@ -201,7 +201,7 @@ impl Dom {
     }
 }
 
-struct HostData {
+pub(crate) struct HostData {
     /// Optional browser-owned navigation channel. No OS opener or network grant.
     browser: Option<std::path::PathBuf>,
     sources: HashMap<String, String>,
@@ -366,7 +366,7 @@ fn clipboard_key(k: &KeyInput) -> (bool, bool) {
 
 thread_local! {
     // While a world is called: what its host operations answer from (the page's view and the scripts' data).
-    static HOST: RefCell<Option<(Rc<RefCell<HostData>>, *mut View, *mut Scripts)>> = const { RefCell::new(None) };
+    static HOST: RefCell<Option<UnderWay>> = const { RefCell::new(None) };
     // The realm of the world whose script asks (`with_calling_realm`): the page's unless its host says otherwise.
     static CALLER: Cell<i32> = const { Cell::new(REALM_PAGE) };
 }
@@ -403,6 +403,18 @@ pub fn with_calling_realm<T>(realm: i32, f: impl FnOnce() -> T) -> T {
 pub fn host_op_in(realm: i32, op: &str, arg: &str) -> Option<String> {
     with_calling_realm(realm, || host_op(op, arg))
 }
+
+/// The call into a world under way on this thread, for `back_to_call`: a page's turn a panic stopped (failed.rs) left its
+/// own there, and its view is let go.
+pub(crate) fn call_under_way() -> Option<UnderWay> {
+    HOST.with(|h| h.borrow().clone())
+}
+
+pub(crate) fn back_to_call(call: Option<UnderWay>) {
+    HOST.with(|h| *h.borrow_mut() = call);
+}
+
+pub(crate) type UnderWay = (Rc<RefCell<HostData>>, *mut View, *mut Scripts);
 
 /// Whether a call of `Scripts` into a world is in progress on this thread (host operations have a page to answer from).
 pub fn in_call() -> bool {
@@ -3817,6 +3829,7 @@ impl Scripts {
     }
 
     fn apply(&mut self, view: &mut View, records: &[Record]) {
+        let _stage = crate::failed::stage("recompile");
         if !records.is_empty() {
             crate::held::before_change(view);
         }
