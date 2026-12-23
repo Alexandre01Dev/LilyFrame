@@ -552,8 +552,15 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     if s.contain.has(UiContain::Size) && !atomic && (!size_containable(&s) || c.ruby == super::ruby::TEXT) {
         s.contain.0 &= !UiContain::Size.0;
     }
+    // Nor a preferred ratio to a table's inner boxes (CSS Sizing 4 §5.1; Edge 159, WPT css-sizing
+    // `aspect-ratio/table-element-001`), whose computed value stays.
+    let ratio = s.aspect_ratio;
+    if (UiDisplay::TableRowGroup.0..=UiDisplay::TableCell.0).contains(&s.display.0) || matches!(s.display, UiDisplay::TableColumn | UiDisplay::TableColumnGroup) {
+        s.aspect_ratio = 0.0;
+    }
     let declared = c.style.inset;
     c.style = s.into();
+    c.style.aspect_ratio = ratio;
     // (A static box's insets move nothing, and are its computed values all the same: `inherit` copies them.)
     if s.position == UiPosition::Static && declared != s.inset {
         c.style.inset = declared;
