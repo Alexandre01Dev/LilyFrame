@@ -5843,6 +5843,45 @@ fn a_negative_inset_modified_containing_block_gives_way_at_the_end() {
     assert_eq!(lay_out(25.0, p(10.0), 0.0, false, false, false), (25.0, 25.0, 10.0, 10.0));
 }
 
+/// `stretch`, written, on an absolute box that does not fill its insets is `start`, the box moved back inside its
+/// containing block when it overflows them, where `normal` stays at its start insets (Chromium 152, probed; WPT
+/// css-align `abspos/table-justify-self-stretch`): in a 40 square with `inset: 5px`, a 50 by 60 box is at 0, 0 with
+/// `place-self: stretch`, at 5, 5 with `normal`; a 10 square with `stretch` is at 5, 5.
+#[test]
+fn a_written_stretch_that_cannot_fill_is_start() {
+    let lay_out = |size: (f64, f64), stretch: bool| {
+        let mut tree = FlexTree::new(block(Style {
+            position: Position::Relative,
+            width: p(40.0),
+            height: p(40.0),
+            ..Style::default()
+        }));
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    position: Position::Absolute,
+                    inset: EdgeLengths::all(p(5.0)),
+                    width: p(size.0),
+                    height: p(size.1),
+                    justify_self: JustifyAlign {
+                        value: if stretch { Justify::Stretch } else { Justify::Normal },
+                        safe: false,
+                    },
+                    align_self: if stretch { Align::Stretch } else { Align::Normal },
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, absolute);
+        (rect.x, rect.y)
+    };
+    assert_eq!(lay_out((50.0, 60.0), true), (0.0, 0.0));
+    assert_eq!(lay_out((50.0, 60.0), false), (5.0, 5.0));
+    assert_eq!(lay_out((10.0, 10.0), true), (5.0, 5.0));
+}
+
 /// An absolute box without inline insets fits its content in its containing block from its static position toward
 /// the side its alignment grows it, as Chromium 152 lays it out (probed; WPT css-align
 /// `abspos/justify-self-static-position-auto-width`): in a block 400 wide, a wrapping row of five 50 wide items whose
