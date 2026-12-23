@@ -1350,6 +1350,8 @@ struct StagedTree<'a> {
     annotated: bool,
     /// The nodes' anchor records, by slot (`UiDocument::set_anchors`).
     anchors: &'a [AnchorEntry],
+    /// What the host says of the boxes seen in depth (`space`).
+    depths: &'a strings::SlotStrings,
 }
 
 /// A node's anchor record (CSS Anchor Positioning 1, `UiDocument::set_anchors`), kept between batches by its slot.
@@ -1648,6 +1650,11 @@ impl LayoutSource for StagedTree<'_> {
 
     fn anchoring(&self, node: u32) -> Option<&flex::Anchoring> {
         anchoring_of(self.anchors, self.slots, node)
+    }
+
+    fn drawing(&self, node: u32, width: f64, height: f64) -> Option<flex::pass::anchor::Drawing> {
+        self.slots[node as usize].node.as_ref()?;
+        space::drawing(&self.styles[node as usize], &self.depths[node as usize], self.parent(node).is_none(), width, height)
     }
 }
 
@@ -2495,6 +2502,8 @@ impl UiDocument {
                         || (transformed(&old) != transformed(&style)
                             && style.layout.position == flex::Position::Static
                             && self.slots[slot as usize].node.is_some_and(|node| node.absolute_inside))
+                        // An anchor is where its transformation and those around it draw it (`flex::pass::anchor`).
+                        || (old.transform != style.transform && self.holds_anchor(slot))
                     {
                         self.invalidate_ancestry(slot)?;
                     }
@@ -2788,6 +2797,9 @@ impl UiDocument {
         }
         self.touch(slot)?;
         self.depths.set(slot, source).map_err(|_| RetainedError::AllocationFailed)?;
+        if self.holds_anchor(slot) {
+            self.invalidate_ancestry(slot)?;
+        }
         self.moves_out(slot)
     }
 
@@ -2958,6 +2970,23 @@ impl UiDocument {
         Ok(!self.anchor_dirty.is_empty())
     }
 
+    /// Whether `slot` or a node in it is an anchor by some name: up from each anchor of the document, none for a
+    /// document without any.
+    fn holds_anchor(&self, slot: u32) -> bool {
+        self.anchors.iter().filter(|entry| !entry.anchoring.names().is_empty()).any(|entry| {
+            let mut at = Some(entry.slot);
+            // Bounded even on a corrupted arena, as `invalidate_ancestry`.
+            for _ in 0..=self.slots.len() {
+                match at {
+                    Some(index) if index == slot => return true,
+                    Some(index) => at = self.slots[index as usize].node.as_ref().and_then(|node| node.parent),
+                    None => return false,
+                }
+            }
+            false
+        })
+    }
+
     /// A slot's anchor record, when it holds a live node and has one (`set_anchors`; the verifier's oracle).
     #[cfg(test)]
     pub(crate) fn anchoring(&self, slot: u32) -> Option<&flex::Anchoring> {
@@ -3093,6 +3122,7 @@ impl UiDocument {
             writing_modes: self.writing_modes,
             annotated: self.annotated(),
             anchors: &self.anchors,
+            depths: &self.depths,
         };
         let mut measuring = Measuring {
             slots: &self.slots,
@@ -4277,6 +4307,11 @@ impl UiDocument {
             }
             if let (Some(anchoring), Some(tree)) = (self.anchoring(slot), tree.as_mut()) {
                 tree.set_anchoring(id, anchoring.clone()).unwrap();
+            }
+            if let Some(rect) = self.slots[slot as usize].node.and_then(|node| node.rect)
+                && let Some(drawing) = space::drawing(&self.styles[slot as usize], &self.depths[slot as usize], self.boxes().parent(slot).is_none(), rect.width, rect.height)
+            {
+                tree.as_mut().unwrap().set_drawing(id, drawing).unwrap();
             }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {

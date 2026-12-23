@@ -16837,6 +16837,65 @@ fn an_anchored_box_follows_its_anchor_through_the_layout_cache() {
     assert_eq!(document.set_anchors(ids[2], &record), Err(AnchorError::StaleId));
 }
 
+/// An anchor is the rectangle around its corners as the transformations on it and around it draw it, below its containing
+/// block (`flex::pass::anchor::add_anchor_boxes`; the numbers are Chromium 152's, probed), and the box it places follows
+/// when one of them changes, though no other box moves then. The containing block's own does not count.
+#[test]
+fn an_anchor_is_where_its_transformations_draw_it() {
+    use crate::flex::{AnchorRule, Anchoring, Position};
+    use crate::retained::Transform;
+    let (mut document, _) = document();
+    let mut root = sized(400.0, 200.0);
+    root.layout.display = Display::Block;
+    root.layout.position = Position::Relative;
+    let around = static_block(400.0, 20.0);
+    let mut anchor = static_block(40.0, 20.0);
+    anchor.layout.margin.left = Length::Points(100.0);
+    let mut positioned = static_block(30.0, 30.0);
+    positioned.layout.position = Position::Absolute;
+    let operations =
+        [insert(None, root), insert(Some(0), static_block(400.0, 50.0)), insert(Some(0), around), insert(Some(2), anchor), insert(Some(0), positioned)];
+    let ids = apply(&mut document, &operations, "");
+    let mut named = Anchoring::default();
+    assert!(named.add_name(1));
+    let mut placed = Anchoring::default();
+    // `left: anchor(left); top: anchor(top); width: anchor-size(width); height: anchor-size(height)`.
+    for (property, along) in [(0, 0.0), (1, 0.0), (4, 0.0), (5, 1.0)] {
+        assert!(placed.add_rule(AnchorRule { property, name: 1, along, offset: 0.0 }));
+    }
+    document.set_anchors(ids[3], &named.to_record()).unwrap();
+    document.set_anchors(ids[4], &placed.to_record()).unwrap();
+    apply(&mut document, &[], "");
+    // `transform: matrix(a, b, c, d, 0, 0)` about a point of the box, in fractions of its size.
+    let about = |[a, b, c, d]: [f64; 4], (ox, oy): (f64, f64)| {
+        let (ew, eh, fw, fh) = (ox - a * ox, -c * oy, -b * ox, oy - d * oy);
+        Some(Transform { a, b, c, d, ew, eh, fw, fh, ..Transform::IDENTITY })
+    };
+    let mut place = |slot: usize, mut style: Style, transform: Option<Transform>| {
+        style.transform = transform;
+        apply(&mut document, &[patch(ids[slot], fields::POSITION, style)], "");
+        let (x, y, width, height) = rects_of(&document, &ids[4..])[0];
+        // (Laid out in 64ths of a pixel.)
+        [x, y, width, height].map(|value| (value * 10.0).round() / 10.0)
+    };
+    let center = (0.5, 0.5);
+    let turned = std::f64::consts::FRAC_1_SQRT_2;
+    let turn = [turned, turned, -turned, turned];
+    assert_eq!(place(3, anchor, None), [100.0, 50.0, 40.0, 20.0]);
+    assert_eq!(place(3, anchor, about([2.0, 0.0, 0.0, 2.0], center)), [80.0, 40.0, 80.0, 40.0]);
+    assert_eq!(place(3, anchor, about(turn, center)), [98.8, 38.8, 42.4, 42.4]);
+    assert_eq!(place(3, anchor, about([0.0; 4], center)), [120.0, 60.0, 0.0, 0.0]);
+    assert_eq!(place(3, anchor, None), [100.0, 50.0, 40.0, 20.0]);
+    // One around the anchor, then both: a quarter turn, about the outer box's center (200, 60) and the anchor's.
+    assert_eq!(place(2, around, about([2.0, 0.0, 0.0, 2.0], (0.0, 0.0))), [200.0, 50.0, 80.0, 40.0]);
+    place(2, around, about(turn, center));
+    assert_eq!(place(3, anchor, about(turn, center)), [133.4, -16.6, 20.0, 40.0]);
+    place(2, around, None);
+    place(3, anchor, None);
+    // The containing block's own: nothing moves in it.
+    assert_eq!(place(0, root, about([2.0, 0.0, 0.0, 2.0], center)), [100.0, 50.0, 40.0, 20.0]);
+}
+
 /// The records given between two batches are put in place by the next, all at once (`UiDocument::merge_anchors`: one
 /// put in a sorted list at a time moved those after it): given in any order, the last of a node's kept, an empty one
 /// taking its record away; past as many changes as slots, those given are put in place before the batch.

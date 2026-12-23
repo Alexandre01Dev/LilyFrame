@@ -440,6 +440,53 @@ impl AnchorValues {
     }
 }
 
+/// A map of points (x, y, z, 1), row by row.
+type Matrix = [[f64; 4]; 4];
+
+/// Where a box's transformation draws its points and those of what is in it, about its border box's corner
+/// (`LayoutSource::drawing`): read to find where anchors are, it changes no other box's place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Drawing {
+    /// Its own points.
+    pub own: Matrix,
+    /// Those of the boxes in it: its own map, but the depth it does not keep, seen by its `perspective`.
+    pub content: Matrix,
+}
+
+/// `inner` then `outer`.
+fn through(outer: &Matrix, inner: &Matrix) -> Matrix {
+    std::array::from_fn(|row| std::array::from_fn(|column| (0..4).map(|k| outer[row][k] * inner[k][column]).sum()))
+}
+
+/// `map` about the point (`x`, `y`) instead of the origin.
+fn about(map: &Matrix, x: f64, y: f64) -> Matrix {
+    let mut map = *map;
+    for row in &mut map {
+        row[3] -= row[0] * x + row[1] * y;
+    }
+    let far = map[3];
+    for column in 0..4 {
+        map[0][column] += x * far[column];
+        map[1][column] += y * far[column];
+    }
+    map
+}
+
+/// The rectangle around a box's corners through a map (divided by their distance whatever its sign, as Chromium's).
+fn drawn(map: &Matrix, [x, y, width, height]: [f64; 4]) -> [f64; 4] {
+    let corners = [(x, y), (x + width, y), (x, y + height), (x + width, y + height)].map(|(x, y)| {
+        let at = |row: usize| map[row][0] * x + map[row][1] * y + map[row][3];
+        let far = if at(3) == 0.0 { 1.0 } else { at(3) };
+        (at(0) / far, at(1) / far)
+    });
+    let around = |along: fn(&(f64, f64)) -> f64| {
+        let least = corners.iter().map(along).fold(f64::INFINITY, f64::min);
+        (least, corners.iter().map(along).fold(f64::NEG_INFINITY, f64::max) - least)
+    };
+    let ((left, width), (top, height)) = (around(|corner| corner.0), around(|corner| corner.1));
+    [left, top, width, height]
+}
+
 /// A box an anchor name names among those laid out in a containing block (`Pass::anchor_scope`): its border box from
 /// the containing block's border box, and its place in tree order (`AnchorScope`).
 #[derive(Clone, Copy, Debug)]
@@ -555,15 +602,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Adds to the scope `at` the anchor boxes of the box `record` (in its containing block's child `child`; its
     /// parent's border box at `origin` of the containing block's) and of the boxes laid out in it, in tree order; not
     /// the absolute boxes it leaves to the containing block (`PENDING`, placed later). Each record once: no longer
-    /// than the records.
+    /// than the records. A box is where the transformations on it and around it, below the containing block, draw it:
+    /// the rectangle around its corners through all of them (Chromium 152, probed: two turns of 45° give the box of one
+    /// of 90°, not the box of a box; the containing block's own transformation draws the anchored box too, and does not
+    /// count).
     fn add_anchor_boxes(&mut self, at: usize, child: u32, record: u32, origin: (f64, f64)) -> Result<(), PassError> {
         // (A failed push fails the pass: the walk's stack, taken, is not given back then.)
         let mut stack = std::mem::take(&mut self.ws.anchor_walk);
         stack.clear();
-        push(&mut stack, (record, origin.0, origin.1))?;
+        self.ws.anchor_maps.clear();
+        push(&mut stack, (record, origin.0, origin.1, None))?;
         let mut budget = self.ws.records.len();
         let mut found = self.ws.anchor_scopes[at].found;
-        while let Some((record, x, y)) = stack.pop() {
+        while let Some((record, x, y, around)) = stack.pop() {
             if budget == 0 {
                 break;
             }
@@ -573,16 +624,41 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             }
             let (x, y) = (x + laid.x, y + laid.y);
-            if let Some(anchoring) = self.source.anchoring(self.source_of(laid.node)) {
+            let rect = [x, y, laid.width, laid.height];
+            let source = self.source_of(laid.node);
+            let before = around.map(|at: u32| self.ws.anchor_maps[at as usize]);
+            let own = self.source.drawing(source, laid.width, laid.height);
+            let (map, content) = match (before, own) {
+                (None, None) => (None, None),
+                // (It keeps no depth: what is in it is flat on it.)
+                (Some(before), None) => (Some(before), Some(before.map(|[x, y, _, w]| [x, y, 0.0, w]))),
+                (before, Some(own)) => {
+                    let [own, content] = [own.own, own.content].map(|map| {
+                        let map = about(&map, x, y);
+                        before.map_or(map, |before| through(&before, &map))
+                    });
+                    (Some(own), Some(content))
+                }
+            };
+            // (Kept once for its children: again only where it changes.)
+            let inside = match content {
+                Some(content) if laid.child_count > 0 && content != before.unwrap_or_default() => {
+                    push(&mut self.ws.anchor_maps, content)?;
+                    Some(self.ws.anchor_maps.len() as u32 - 1)
+                }
+                _ => around,
+            };
+            if let Some(anchoring) = self.source.anchoring(source) {
+                let rect = map.map_or(rect, |map| drawn(&map, rect));
                 for &name in anchoring.names() {
                     let order = (u64::from(child) << 32) | u64::from(found);
                     found = found.saturating_add(1);
-                    push(&mut self.ws.anchor_boxes, AnchorBox { name, order, rect: [x, y, laid.width, laid.height] })?;
+                    push(&mut self.ws.anchor_boxes, AnchorBox { name, order, rect })?;
                 }
             }
             // (Last first: they come off the stack in order.)
             for index in (0..laid.child_count).rev() {
-                push(&mut stack, (self.ws.record_children[(laid.children + index) as usize], x, y))?;
+                push(&mut stack, (self.ws.record_children[(laid.children + index) as usize], x, y, inside))?;
             }
         }
         self.ws.anchor_scopes[at].found = found;

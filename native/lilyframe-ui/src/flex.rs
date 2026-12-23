@@ -208,6 +208,8 @@ struct TreeNode {
     unbreakable: bool,
     /// Its anchor record (`FlexTree::set_anchoring`).
     anchoring: Option<Anchoring>,
+    /// Where its transformation draws it, at the size it is laid out at (`FlexTree::set_drawing`).
+    drawing: Option<Box<pass::anchor::Drawing>>,
 }
 
 /// The input tree: styles, children in document order, and which leaves have measured content.
@@ -238,6 +240,7 @@ impl FlexTree {
                 multicol: None,
                 unbreakable: false,
                 anchoring: None,
+                drawing: None,
             }],
             anchors: false,
         }
@@ -296,6 +299,12 @@ impl FlexTree {
             .ok_or(FlexError::InvalidTree)?;
         node.anchoring = Some(anchoring);
         self.anchors = true;
+        Ok(())
+    }
+
+    /// Give a node the drawing of its transformation at the size it is laid out at, for the anchors in it.
+    pub(crate) fn set_drawing(&mut self, node: NodeId, drawing: pass::anchor::Drawing) -> Result<(), FlexError> {
+        self.nodes.get_mut(node.index()).ok_or(FlexError::InvalidTree)?.drawing = Some(Box::new(drawing));
         Ok(())
     }
 
@@ -392,6 +401,7 @@ impl FlexTree {
             multicol: None,
             unbreakable: false,
             anchoring: None,
+            drawing: None,
         });
         if let Some(&last) = self.nodes[parent_index].children.last() {
             self.nodes[last].next_sibling = Some(id);
@@ -503,6 +513,10 @@ impl pass::LayoutSource for FlexTree {
 
     fn anchoring(&self, node: u32) -> Option<&Anchoring> {
         self.nodes[node as usize].anchoring.as_ref()
+    }
+
+    fn drawing(&self, node: u32, _width: f64, _height: f64) -> Option<pass::anchor::Drawing> {
+        self.nodes[node as usize].drawing.as_deref().copied()
     }
 
     fn writing_modes(&self) -> bool {

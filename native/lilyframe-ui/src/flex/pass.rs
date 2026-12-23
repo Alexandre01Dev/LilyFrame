@@ -137,6 +137,11 @@ pub(crate) trait LayoutSource {
     fn anchoring(&self, _node: u32) -> Option<&crate::flex::Anchoring> {
         None
     }
+    /// Where a node's transformation draws it and what is in it, its border box `width` by `height` (`anchor.rs` alone
+    /// reads it: it changes no other box's place).
+    fn drawing(&self, _node: u32, _width: f64, _height: f64) -> Option<anchor::Drawing> {
+        None
+    }
     /// Whether a node's writing mode is not its parent's (the root's: not `horizontal-tb`): it is the root of a
     /// formatting context in its own (`frame.rs`).
     fn writing_root(&self, node: u32) -> bool {
@@ -818,7 +823,9 @@ pub(crate) struct Workspace {
     anchor_boxes: Vec<anchor::AnchorBox>,
     anchor_scopes: Vec<anchor::AnchorScope>,
     anchor_placed: Vec<anchor::PlacedAbsolute>,
-    anchor_walk: Vec<(u32, f64, f64)>,
+    anchor_walk: Vec<(u32, f64, f64, Option<u32>)>,
+    /// The maps of the transformed boxes the walk is in (`Drawing::content`), by the index its boxes have.
+    anchor_maps: Vec<[[f64; 4]; 4]>,
     /// How many anchored boxes are being laid out in their options, one inside another (`anchor::MAX_TRIED_NESTING`).
     anchor_trying: usize,
     /// The layouts of anchored boxes (`anchor::anchored_box`), counted for the tests of their cost.
@@ -1127,6 +1134,7 @@ impl Workspace {
         self.anchor_scopes = Vec::new();
         self.anchor_placed = Vec::new();
         self.anchor_walk = Vec::new();
+        self.anchor_maps = Vec::new();
         self.unfrozen = Vec::new();
         // (Made again whole by the next layout: no node is computed in its pass yet.)
         self.computed_stamp = Vec::new();
