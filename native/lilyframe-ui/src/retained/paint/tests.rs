@@ -18680,6 +18680,23 @@ fn absolute_boxes_take_part_in_balancing() {
             assert_eq!(rects[1..], [(0.0, 0.0, 200.0, 200.0), block, second, low, pushed]);
         }
     }
+    // Not in columns nested in another container's, 100 high (`Pass::absolute_flows`; WPT css-break
+    // `out-of-flow-in-multicolumn-020`): there a relative block 200 high, holding one 350 high 50 down, is broken in
+    // two columns 100 high.
+    let mut outer = static_block(100.0, 100.0);
+    outer.layout.column_gap = Length::Points(0.0);
+    outer.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut holder = column_block(Some(200.0));
+    holder.layout.position = Position::Relative;
+    let mut absolute = static_block(25.0, 350.0);
+    absolute.layout.position = Position::Absolute;
+    absolute.layout.inset.top = Length::Points(50.0);
+    let (mut page, _) = document();
+    let operations =
+        [insert(None, root), insert(Some(0), outer), insert(Some(1), balanced(50.0, 2)), insert(Some(2), holder), insert(Some(3), absolute)];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[2..4], [(0.0, 0.0, 50.0, 100.0), (0.0, 0.0, 25.0, 100.0)], "{rects:?}");
 }
 
 /// With spanners, an absolute box broken on its own goes to the row of columns it is in and takes part in balancing it

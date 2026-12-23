@@ -2220,8 +2220,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// The absolute boxes broken on their own in a row of balanced columns (`Pass::share_absolutes`), as its balancing
-    /// reads them (`AbsoluteFlow`); not the ones they lay out (placed once they are).
+    /// reads them (`AbsoluteFlow`); not the ones they lay out (placed once they are). None in a container whose layout
+    /// is in another one's columns: Blink 158 bounds its columns by the room left in the outer column, which is not
+    /// known here, and balancing over its absolute boxes would make them taller than that room; they are balanced over
+    /// its in-flow content (WPT css-break `out-of-flow-in-multicolumn-020`: in columns 100 high, nested ones holding
+    /// 200 of content are 100 high, absolute boxes 350 high going on in further columns).
     fn absolute_flows(&self, boxes: &[ColumnBox], absolutes: &[(u32, u32)], content_top: f64, bound: Option<f64>) -> Result<Vec<AbsoluteFlow>, FlexError> {
+        if self.columns_depth > 1 {
+            return Ok(Vec::new());
+        }
         let mut flows: Vec<AbsoluteFlow> = Vec::new();
         flows.try_reserve(absolutes.len()).map_err(|_| FlexError::AllocationFailed)?;
         let mut inner: Vec<(u32, u32)> = Vec::new();
