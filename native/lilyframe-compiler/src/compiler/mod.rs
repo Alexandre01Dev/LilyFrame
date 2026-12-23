@@ -644,6 +644,12 @@ pub struct Compilation {
     pub(crate) counters: Vec<pseudo::Counter>,
     pub(crate) elements_by_id: Option<HashMap<String, ElementId>>,
     pub(crate) uses_viewport: bool,
+    /// Whether the element being computed reads its place among its siblings, `sibling-index()` or `sibling-count()`; the
+    /// elements that do, restyled when their parent's children change (`reach_of_children`); and the places read in the
+    /// pass, each with how many there are, those of a parent's children found at once.
+    pub(crate) uses_siblings: bool,
+    pub(crate) sibling_elements: HashSet<ElementId>,
+    pub(crate) sibling_places: HashMap<ElementId, (u32, u32)>,
     /// The element being computed (`compute`): where a container query unit looks for its container.
     pub(crate) current_element: Option<ElementId>,
     /// Whether what is being computed read an attribute (`attr()`): not another element's then.
@@ -864,6 +870,9 @@ impl Compilation {
             counters: Vec::new(),
             elements_by_id: None,
             uses_viewport: false,
+            uses_siblings: false,
+            sibling_elements: HashSet::new(),
+            sibling_places: HashMap::new(),
             natural: None,
             file_size: None,
             built: Default::default(),

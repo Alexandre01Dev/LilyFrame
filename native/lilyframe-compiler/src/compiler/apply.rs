@@ -813,9 +813,58 @@ impl Compilation {
         self.resolve_units_lh(value, font_size, rem_size, c, c)
     }
 
+    /// `sibling-index()` and `sibling-count()` as the numbers they are for the element being computed (CSS Values 5 §9):
+    /// its place among its parent's element children, from 1, and how many they are; for a pseudo-element, its element's.
+    fn sibling_numbers(&mut self, value: &str) -> String {
+        let Some(element) = self.current_element else { return value.to_string() };
+        let mut out = String::with_capacity(value.len());
+        let mut rest = value;
+        while let Some(at) = rest.find("sibling-") {
+            let (before, from) = rest.split_at(at);
+            out.push_str(before);
+            // (Not in the middle of a name, nor at the start of a string, whose text it would be.)
+            let named = before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '#' | '.' | '"' | '\''));
+            let found = ["sibling-index()", "sibling-count()"].iter().position(|f| from.starts_with(f)).filter(|_| !named);
+            let Some(count) = found else {
+                out.push_str("sibling-");
+                rest = &from["sibling-".len()..];
+                continue;
+            };
+            let place = self.sibling_place(element);
+            out.push_str(&(if count == 1 { place.1 } else { place.0 }).to_string());
+            rest = &from["sibling-index()".len()..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// An element's place among its parent's element children, and how many they are. All of a parent's are found when the
+    /// first is asked for: a list of n items that each read theirs is walked once, not n times.
+    fn sibling_place(&mut self, element: crate::html::ElementId) -> (u32, u32) {
+        self.uses_siblings = true;
+        if self.options.states {
+            self.sibling_elements.insert(element);
+        }
+        if let Some(&place) = self.sibling_places.get(&element) {
+            return place;
+        }
+        let Some(parent) = self.dom[element].parent else { return (1, 1) };
+        let children: Vec<_> = self.dom[parent].children.iter().copied().filter(|&c| !self.dom[c].is_text()).collect();
+        let count = children.len() as u32;
+        self.sibling_places.extend(children.into_iter().zip(1..).map(|(c, index)| (c, (index, count))));
+        self.sibling_places.get(&element).copied().unwrap_or((1, 1))
+    }
+
     /// [`Self::resolve_units`], `lh` the line height of `lined` (in font-size and line-height, the parent's: CSS
     /// Values 4 §6.1.1).
     fn resolve_units_lh(&mut self, value: &str, font_size: f64, rem_size: f64, c: &Computed, lined: &Computed) -> String {
+        let placed;
+        let value = if value.contains("sibling-") {
+            placed = self.sibling_numbers(value);
+            &placed
+        } else {
+            value
+        };
         let zoom = c.zoom as f64;
         let scaled;
         let value = if zoom == 1.0 || self.units_resolved {

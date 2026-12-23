@@ -608,6 +608,7 @@ impl Compilation {
         self.pass = Some(RestylePass { restyled, units_restyled, ..Default::default() });
         self.start_math_pass(!self.restructures);
         super::apply::start_substitutions();
+        self.sibling_places.clear();
         // The nodes built for the pass go after the page's, and are dropped once it is patched.
         let arena = self.tree.nodes.len();
         let mut count = 0;
@@ -761,6 +762,7 @@ impl Compilation {
         self.own_fonts.remove(&e);
         self.hidden_elements.remove(&e);
         self.viewport_elements.remove(&e);
+        self.sibling_elements.remove(&e);
         self.visibility_held.remove(&e);
         self.state_rules.remove(&e);
         self.conditions_of.remove(&e);

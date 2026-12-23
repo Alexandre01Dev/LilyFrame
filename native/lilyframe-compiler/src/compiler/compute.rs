@@ -1866,6 +1866,7 @@ impl Compilation {
         let lang = self.dom[element].attr("lang").or_else(|| self.dom[element].attr("xml:lang"))
             .map(|lang| lang.trim().into()).or_else(|| parent.lang.clone());
         self.uses_viewport = false;
+        self.uses_siblings = false;
         self.reads_attributes = false;
         self.current_element = Some(element);
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
@@ -2018,7 +2019,7 @@ impl Compilation {
             self.viewport_elements.insert(element);
         }
         let keep = key.filter(|_| {
-            self.matched.is_some() && own_sink.is_empty() && own_not_drawn.is_empty() && self.warnings.len() == warnings_before && !self.uses_viewport && !self.reads_attributes
+            self.matched.is_some() && own_sink.is_empty() && own_not_drawn.is_empty() && self.warnings.len() == warnings_before && !self.uses_siblings && !self.uses_viewport && !self.reads_attributes
         });
         outer_sink.extend(own_sink);
         outer_not_drawn.extend(own_not_drawn);
