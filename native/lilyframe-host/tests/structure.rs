@@ -353,6 +353,11 @@ fn deep_page(css: &str) -> String {
 /// opacity: 0 must leave the page shown no more (no test made a script's change refused).
 #[test]
 fn past_the_cores_depth_a_hidden_element_hides_what_flattening_put_beside_and_a_script_is_refused() {
+    // (On a thread of its own: a test's 2 MiB do not hold the core's depth on Windows, unoptimised; the window has 64.)
+    std::thread::Builder::new().stack_size(16 << 20).spawn(past_the_cores_depth).unwrap().join().unwrap();
+}
+
+fn past_the_cores_depth() {
     if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
         return;
     }
@@ -419,7 +424,8 @@ fn a_script_nesting_thousands_deep_is_capped_and_never_overflows() {
     }
     assert_eq!(json::MAX_DEPTH, 512);
     std::thread::Builder::new()
-        .stack_size(1 << 20)
+        // (Unoptimised, a level takes more of it: this test runs on Windows alone, where 1 MiB no longer held the 512.)
+        .stack_size(if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 })
         .spawn(|| {
             let dir = std::env::temp_dir().join(format!("lilyframe-host-deep-script-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();

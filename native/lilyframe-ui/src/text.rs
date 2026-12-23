@@ -63,7 +63,7 @@ pub fn set_screen_scale(scale: f64) {
 }
 
 /// The screen's pixels a CSS pixel covers, the page zoomed as it is: Chromium lays a page out in them.
-pub(crate) fn screen() -> f64 {
+pub fn screen() -> f64 {
     f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed)) * ZOOM.get()
 }
 

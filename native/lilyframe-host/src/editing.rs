@@ -426,23 +426,26 @@ impl View {
         let (dx, dy) = (self.bounds.x, self.bounds.y + self.shift(Some(node)));
         let (x, y, w, h) = (b.x as f32 + dx, b.y as f32 + dy, b.width as f32, b.height as f32);
         let line = ((look.line_height * look.font_size) as f32).max(ascent + descent);
+        // (The room above it a whole pixel of the screen, as above a text: half of what is left was half a pixel lower.)
+        let screen = lilyframe_ui::text::screen() as f32;
+        let above = |height: f32| ((height - ascent - descent) / 2.0 * screen).floor() / screen;
         Some(match spot {
             Spot::Inside(_) => {
                 let (left, top) = (x + (b.border[0] + b.padding[0]) as f32, y + (b.border[1] + b.padding[1]) as f32);
-                let top = top + (line - ascent - descent) / 2.0;
+                let top = top + above(line);
                 (left, top, top + ascent + descent)
             }
             Spot::Edge(n, after) => {
                 let x = if after { x + w } else { x };
                 if self.page.nodes[n].line_break || h <= line {
-                    let top = y + (h - ascent - descent) / 2.0;
+                    let top = y + above(h);
                     (x, top, top + ascent + descent)
                 } else {
                     (x, y, y + h)
                 }
             }
             Spot::Text(_) => {
-                let top = y + (h - ascent - descent) / 2.0;
+                let top = y + above(h);
                 (x, top, top + ascent + descent)
             }
         })

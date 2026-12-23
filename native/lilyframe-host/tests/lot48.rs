@@ -61,9 +61,9 @@ fn the_core_takes_the_lot_and_the_view_reads_each_axis() {
     let body = &view.page.nodes[node(&view, "body")].style;
     assert_eq!((body.overflow(), body.overflow_y()), (OVERFLOW_VISIBLE, OVERFLOW_VISIBLE));
     assert!(!body.clips());
-    // A letter with an initial-letter does not float.
+    // A letter with an initial-letter is laid out as a float (since 217366f3: this test runs with Windows' fonts alone).
     let letter = view.page.nodes.iter().find(|n| n.name.as_deref() == Some("::first-letter")).expect("the letter");
-    assert_eq!(letter.style.float(), 0);
+    assert_eq!(letter.style.float(), 1);
 }
 
 #[test]

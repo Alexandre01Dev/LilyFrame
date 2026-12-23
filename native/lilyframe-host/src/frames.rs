@@ -561,6 +561,8 @@ impl View {
         let masks_left = list.mask_budget;
         let masks_lent = masks_left / 2;
         list.mask_budget = masks_lent;
+        let small_left = list.small_mask_budget;
+        list.small_mask_budget = small_left / 2;
         // And what it may measure of dashed corners.
         let corners_left = list.corner_budget;
         list.corner_budget = corners_left / 2;
@@ -571,6 +573,7 @@ impl View {
         let drawn = crate::electron::asked_by(&asker, || view.frame(host, list, content, scale));
         list.dash_budget = left - (lent - list.dash_budget.min(lent));
         list.mask_budget = masks_left - (masks_lent - list.mask_budget.min(masks_lent));
+        list.small_mask_budget = small_left - (small_left / 2 - list.small_mask_budget.min(small_left / 2));
         list.corner_budget = corners_left - (corners_left / 2 - list.corner_budget.min(corners_left / 2));
         list.pop_clip();
         match drawn {
