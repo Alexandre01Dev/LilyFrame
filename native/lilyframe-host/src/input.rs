@@ -455,6 +455,10 @@ impl View {
                 if let Some(p) = pressed {
                     let rgba = self.background(p, p == over.unwrap_or(usize::MAX));
                     self.doc.set_background(p, rgba);
+                    // A label gives its control the focus (where a page's DOM does not do it).
+                    if Some(p) == over && !dom_release && let Some(control) = self.labelled(p) {
+                        self.doc.focus(&self.page, Some(control), false);
+                    }
                     // Preserve native press cleanup, but never flip a DOM checkbox a second time.
                     if Some(p) == over && !(dom_release && self.toggle_of(p).is_some()) {
                         if let Some(player) = self.audio_player(p) {
@@ -653,18 +657,25 @@ impl View {
         if node.is_toggle() {
             return Some(n);
         }
-        if node.tag.as_deref() != Some("label") {
+        self.labelled(n).filter(|&control| self.page.nodes[control].is_toggle())
+    }
+
+    /// The control of the label `n`: its `for`'s, else the first in it (HTML's « labeled control »).
+    fn labelled(&self, n: usize) -> Option<usize> {
+        let nodes = &self.page.nodes;
+        if nodes[n].tag.as_deref() != Some("label") {
             return None;
         }
-        if let Some(id) = node.form.as_ref().and_then(|f| f.label_for.as_deref()) {
-            return self.page.nodes.iter().position(|o| o.name.as_deref() == Some(id) && o.is_toggle());
+        let labelable = |node: &crate::page::Node| node.is_toggle() || node.field.is_some() || node.control == Control::Button;
+        if let Some(id) = nodes[n].form.as_ref().and_then(|f| f.label_for.as_deref()) {
+            return nodes.iter().position(|o| o.name.as_deref() == Some(id) && labelable(o));
         }
         let mut stack = vec![n];
         while let Some(m) = stack.pop() {
-            if self.page.nodes[m].is_toggle() {
+            if labelable(&nodes[m]) {
                 return Some(m);
             }
-            stack.extend(self.page.nodes[m].children.iter().rev().copied());
+            stack.extend(nodes[m].children.iter().rev().copied());
         }
         None
     }

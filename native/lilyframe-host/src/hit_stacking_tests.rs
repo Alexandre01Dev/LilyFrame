@@ -124,6 +124,33 @@ fn a_centred_dialog_hears_the_pointer_where_it_is_drawn() {
     }
 }
 
+/// A click on a label gives its control the focus, and checks a box (Chromium 152); one of nothing takes it away.
+#[test]
+fn a_label_gives_its_control_the_focus() {
+    use crate::{Pointer, PointerKind};
+    let mut opened = open(
+        "labels",
+        "<style>label { display: block; height: 20px } input { display: block; margin: 0; height: 20px }</style>\
+         <label for=field>Name</label><label>Mail <b><input id=mail></b></label><label><input type=checkbox id=box> Yes</label><label for=none>Nothing</label><input id=field>",
+    );
+    let view = &mut opened.view;
+    let node = |view: &View, name: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(name)).unwrap();
+    let (field, mail, checkbox) = (node(view, "field"), node(view, "mail"), node(view, "box"));
+    let labels: Vec<usize> = (0..view.page.nodes.len()).filter(|&n| view.page.nodes[n].tag.as_deref() == Some("label")).collect();
+    let click = |view: &mut View, label: usize| {
+        let at = view.doc.box_of(labels[label]).unwrap();
+        for kind in [PointerKind::Move, PointerKind::Down, PointerKind::Up] {
+            view.pointer(&mut FakeHost, Pointer { kind, x: at.x as f32 + 2.0, y: at.y as f32 + 3.0, button: 0, notches: 0.0, shift: false });
+            view.frame(&mut FakeHost, &mut DrawList::new(), Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+        }
+        (view.doc.focused().0, view.page.nodes[checkbox].checked)
+    };
+    assert_eq!(click(view, 0), (Some(field), false));
+    assert_eq!(click(view, 1), (Some(mail), false));
+    assert_eq!(click(view, 3), (None, false));
+    assert!(click(view, 2).1);
+}
+
 /// A clip takes a box from the pointer, unlike an opacity of 0 (Chromium 152's `elementFromPoint`): one cut to nothing, all
 /// it holds too, whatever its own look (google.com's « skip to the content » link over the button of its side panel);
 /// one cut to a shape, outside the shape.

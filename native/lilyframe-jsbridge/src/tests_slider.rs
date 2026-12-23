@@ -2,8 +2,8 @@
 //! keys: tests_slider.txt is its record, `== <its lines>|<attributes>|<what is around it>`, then
 //! `<steps> :: <events, each with the slider's value then or its target> => <value> <s: it has the focus>`. Its lines: 1 when
 //! its values go down (2 on lines turned to the left, `sideways-lr`), then 1 when they start at the right or the bottom.
-//! (Left out of the record: contextmenu, which this DOM gives when the button goes up, as on Windows, and what a removed
-//! slider tells, which is any focused element's.)
+//! (Left out of the record: contextmenu, which this DOM gives when the button goes up, as on Windows; what a removed
+//! slider tells, which is any focused element's; dblclick and keypress, which its driver did not ask for.)
 
 use super::*;
 
@@ -34,8 +34,8 @@ fn page(lines: &str, attributes: &str, around: &str) -> World {
     w.call("__lily_run", "");
     w.eval(
         r#"var log = [], refuse = null, s = document.getElementById('s'), wrong = [];
-           for (const type of ['pointerdown', 'mousedown', 'pointermove', 'mousemove', 'pointerup', 'mouseup', 'click', 'dblclick', 'auxclick', 'focus', 'blur', 'focusin', 'focusout',
-             'beforeinput', 'input', 'change', 'keydown', 'keypress', 'keyup', 'select', 'gotpointercapture', 'lostpointercapture', 'pointercancel']) addEventListener(type, (e) => {
+           for (const type of ['pointerdown', 'mousedown', 'pointermove', 'mousemove', 'pointerup', 'mouseup', 'click', 'auxclick', 'focus', 'blur', 'focusin', 'focusout',
+             'beforeinput', 'input', 'change', 'keydown', 'keyup', 'select', 'gotpointercapture', 'lostpointercapture', 'pointercancel']) addEventListener(type, (e) => {
              if (refuse === type) e.preventDefault();
              if ((type === 'input' && !(e.constructor === Event && e.bubbles && e.composed && !e.cancelable)) || (type === 'change' && !(e.constructor === Event && e.bubbles && !e.composed))) wrong.push(type);
              log.push(type + (e.target === s ? '=' + s.value : ':' + (e.target.id || e.target.tagName)));

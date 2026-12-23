@@ -1247,6 +1247,8 @@
           const target = idOf(event.target);
           if (target && (target === control || N.contains(control, target))) return;
           if (target && interactiveInside(target, id)) return;
+          // (The focus first: Blink's HTMLLabelElement::DefaultEventHandler.)
+          if (isFocusable(control)) focusElement(control, null, 'press');
           wrap(control).click();
         },
       };
