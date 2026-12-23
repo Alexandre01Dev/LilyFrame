@@ -1143,7 +1143,7 @@ impl Compilation {
         }
         let old = self.node_of.of(element);
         self.said = super::Said::Before(old);
-        let fresh = self.build(element, parent, is_root, hidden, &mut Vec::new());
+        let fresh = self.build_alone(element, parent, is_root, hidden);
         self.reconcile(old, fresh, st);
     }
 
@@ -1318,6 +1318,7 @@ impl Compilation {
                 return;
             };
             self.beside.clear();
+            self.restyle_beside_summary(top);
             top = around;
             kind = self.kind_in(self.node_of.of(top), self.node_of.of(top));
             self.pass.as_mut().unwrap().restyled.insert(top);
@@ -1732,7 +1733,8 @@ impl Compilation {
     }
 
     /// Between two elements that correspond: old elements taken out, fresh ones adopted, the rest paired by place when
-    /// alike (a text with a text, a box with a box of the same name).
+    /// alike (a text with a text, a box with a box of the same name), past a few that are gone (a <details>'s own summary
+    /// once it holds one: the box of what else it holds is the same).
     fn match_between(&mut self, old: &[NodeId], fresh: &[NodeId], out: &mut Vec<NodeId>, st: &mut Reconcile) {
         let rest: Vec<NodeId> = old.iter().copied().filter(|&o| self.key_of_old(o).is_none()).collect();
         for &o in old {
@@ -1740,11 +1742,14 @@ impl Compilation {
                 st.removed.push(o);
             }
         }
+        const PASSED: usize = 8;
         let mut k = 0;
         for &f in fresh {
-            if self.key_of_fresh(f).is_none() && k < rest.len() && self.alike_boxes(rest[k], f) {
-                let o = rest[k];
-                k += 1;
+            let next = if self.key_of_fresh(f).is_none() { rest[k..].iter().take(PASSED).position(|&o| self.alike_boxes(o, f)) } else { None };
+            if let Some(passed) = next {
+                st.removed.extend_from_slice(&rest[k..k + passed]);
+                let o = rest[k + passed];
+                k += passed + 1;
                 self.reconcile(o, f, st);
                 out.push(o);
             } else {

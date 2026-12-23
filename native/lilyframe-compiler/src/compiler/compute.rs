@@ -2074,8 +2074,12 @@ impl Compilation {
         let visibility = (self.holds_visibility && self.pass.is_some()) || !self.visibility_held.is_empty() || !self.visibility_set.is_empty();
         // (Nor for one of the top layer, whose position its declarations alone do not say.)
         let layered = self.dom[element].top_layer != 0;
+        // (Of what a <details> holds, only its summary is an item: `Compilation::details_content`.)
+        let around = if parent.display == "contents" { parent.parent_display.as_ref().unwrap_or(&parent.display) } else { &parent.display };
+        let flows = matches!(around.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid") && self.in_details_content(element);
         let key = (self.matched.is_some() && !is_root_element && self.dom[element].tag != "html" && !self.animated.contains_key(&element) && !layered)
-            .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &lang, [self.root_font_size.to_bits(), (self.viewport_width - self.viewport_bars.0).to_bits(), (self.viewport_height - self.viewport_bars.1).to_bits()]));
+            // (That it flows there is in the sign of the width.)
+            .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &lang, [self.root_font_size.to_bits(), (self.viewport_width - self.viewport_bars.0).to_bits() ^ u64::from(flows) << 63, (self.viewport_height - self.viewport_bars.1).to_bits()]));
         // Even an element without declarations may compute registered custom
         // properties against its font. Keep the exact parent check in that case.
         let allow_resize = self.cascade.registered.is_empty() && !self.cascade.has_container_queries();
@@ -2100,8 +2104,7 @@ impl Compilation {
         }
         let mut c = Computed::inherit(parent);
         c.lang = lang;
-        // (Of what a <details> holds, only its summary is an item: `Compilation::details_content`.)
-        if c.parent_display.as_deref().is_some_and(|display| matches!(display, "flex" | "inline-flex" | "grid" | "inline-grid")) && self.in_details_content(element) {
+        if flows {
             c.parent_display = Some("block".into());
         }
         // (What only this element's declarations say is not drawn or not compiled, kept apart: a computation that says
@@ -3232,6 +3235,8 @@ pub(crate) struct MatchedCache {
     pub(super) facts: crate::fast::HashMap<usize, (Rc<Declaration>, Rc<super::facts::Facts>)>,
     /// What each shorthand `expand` splits is split in, by its address (`Compilation::expand_shared`).
     pub(super) split: crate::fast::HashMap<usize, (Rc<Declaration>, Rc<[Rc<Declaration>]>)>,
+    /// The first <summary> of each <details> asked for (`Compilation::in_details_content`).
+    pub(super) summaries: crate::fast::HashMap<ElementId, Option<ElementId>>,
     pub(crate) hits: u32,
     pub(crate) misses: u32,
 }
