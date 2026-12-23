@@ -25074,6 +25074,34 @@ fn page_of_lines(
     (document, ids)
 }
 
+/// A line clamp that ends in a block of an inline box puts its ellipsis there, none on the text before the block, and the text
+/// after the block stays below it (WPT css-overflow `line-clamp/webkit-line-clamp-038`: both were over the first lines).
+#[test]
+fn a_clamp_that_ends_in_a_block_of_a_line_leaves_the_texts_around_it() {
+    let (document, ids) = page_of_lines((Length::Points(60.0), Length::Auto), crate::flex::WritingMode::HorizontalTb, false, |operations, font, text| {
+        if let Mutation::Insert { style, .. } = &mut operations[1] {
+            (style.layout.display, style.layout.line_clamp) = (Display::FlowRoot, 2);
+        }
+        let mut span = inline_level(Style::default());
+        span.strut = Some(crate::retained::Strut { font, style: SET });
+        let mut block = Style::default();
+        block.layout.display = Display::Block;
+        block.strut = span.strut;
+        let words = |text: &mut String, words: &str| inline_level(text_leaf(Style::default(), font, text, words));
+        operations.push(insert(Some(1), span));
+        operations.push(insert(Some(2), words(text, "ab")));
+        operations.push(insert(Some(2), block));
+        operations.push(insert(Some(4), words(text, "cdcdc efefe ghghg")));
+        operations.push(insert(Some(2), words(text, "cd")));
+    });
+    let around = [ids[3], ids[6]];
+    let rects = rects_of(&document, &around);
+    assert!(rects[1].1 > rects[0].1, "{rects:?}");
+    assert_eq!(texts_out_of_place(&document, &around), Vec::<String>::new());
+    let texts = document.display_list().commands.into_iter().filter(|command| matches!(command, PaintCommand::Text { node, .. } if around.contains(node)));
+    assert_eq!(texts.count(), 2);
+}
+
 /// What a line holds is painted where it is laid out in every writing mode and direction: the edges of an inline box on the
 /// sides they are on (a span's `padding-left` was taken for its start in a right-to-left block and in a vertical one, and its
 /// text painted beside its box), an inline-block as long as it is high along a vertical line, texts of two sizes about the

@@ -4704,7 +4704,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                     walk(target);
                 }
             };
-            if limit == lines.count + 1 {
+            // (A block's line has no text of this run: the ellipsis is in the block.)
+            if limit == lines.count + 1 && line.block.is_none() {
                 let mut visible = EllipsizedLine {
                     source: self.source,
                     sink,
