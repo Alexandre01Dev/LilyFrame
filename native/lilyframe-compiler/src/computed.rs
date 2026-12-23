@@ -307,8 +307,16 @@ pub mod context {
     pub const CONTENT_HIDDEN: u32 = 1 << 15;
     /// will-change naming a property that has a box's 3D contents flattened (CSS Transforms 2 §4.1's grouping ones).
     pub const WILL_CHANGE_GROUP: u32 = 1 << 16;
-    pub const WILL_CHANGE_ALL: u32 =
-        WILL_CHANGE | WILL_CHANGE_Z_INDEX | WILL_CHANGE_TRANSFORM | WILL_CHANGE_FILTER | WILL_CHANGE_CONTAIN | WILL_CHANGE_POSITION | WILL_CHANGE_GROUP;
+    /// will-change naming a transformation that has the box painted from a whole device pixel (`finish::held_by`).
+    pub const WILL_CHANGE_SETTLES: u32 = 1 << 17;
+    pub const WILL_CHANGE_ALL: u32 = WILL_CHANGE
+        | WILL_CHANGE_Z_INDEX
+        | WILL_CHANGE_TRANSFORM
+        | WILL_CHANGE_FILTER
+        | WILL_CHANGE_CONTAIN
+        | WILL_CHANGE_POSITION
+        | WILL_CHANGE_GROUP
+        | WILL_CHANGE_SETTLES;
 }
 
 /// The computed values few elements have, apart (`Computed::rare`): 1.1 KB that each of a page's thousands of styles held

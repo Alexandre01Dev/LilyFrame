@@ -1801,6 +1801,24 @@ pub unsafe extern "C" fn lf_ui_document_set_paint_window(
     OK
 }
 
+/// The device pixels a point covers from now on (1 in a new document): `UiDocument::set_paint_scale`. One that is not
+/// finite or not above 0 is `LF_UI_INVALID_ARGUMENT` and changes nothing. Added in version 52, no member changes.
+///
+/// # Safety
+/// `document` is a live handle from `lf_ui_document_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_set_paint_scale(document: *mut UiDocumentHandle, scale: f64) -> u32 {
+    if checked_range(document, 1).is_none() || !(scale.is_finite() && scale > 0.0) {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked; the caller guarantees exclusive use for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    handle.document.set_paint_scale(scale);
+    OK
+}
+
 /// Whether the next batches leave their layout to the first after them that does not (`held` 1, then 0):
 /// `UiDocument::hold_layout`. A change made of several batches is laid out once, by the last one or, `held` back to 0,
 /// by an empty one; until then the new nodes have no box, and the boxes and the paint are not to be read.

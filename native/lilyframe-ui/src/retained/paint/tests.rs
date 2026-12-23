@@ -23557,6 +23557,9 @@ mod absolute_clips;
 /// A band of the page painted: what cannot show in it, or in the clips it is in, left out.
 mod bands;
 
+/// Boxes painted from a whole device pixel.
+mod settled;
+
 /// Text in a vertical writing mode.
 mod vertical_text;
 

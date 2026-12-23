@@ -1141,7 +1141,10 @@ pub mod contain {
     /// baseline and the base, and past it; `bottom`, from its baseline to its box's edge that faces the base. Its
     /// `basis`: how far its base's texts reach on the other side (`auto`: as its strut's em).
     pub const RUBY_COLUMN: u8 = 1 << 5;
-    pub const ALL: u8 = (1 << 6) - 1;
+    /// The box is painted from a whole device pixel, with all that is in it (`UiDocument::settled`): paint containment,
+    /// content-visibility, `will-change` naming a transformation. Its layout keeps its fraction.
+    pub const SETTLES: u8 = 1 << 6;
+    pub const ALL: u8 = (1 << 7) - 1;
 }
 
 /// [`Style::text_box`] bits.

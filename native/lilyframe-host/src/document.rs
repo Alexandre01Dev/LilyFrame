@@ -488,6 +488,8 @@ pub struct Document {
     scrolled_since_read: bool,
     /// The band of the page the core paints (`set_paint_window`); None: all of it.
     paint_window: Option<(f64, f64)>,
+    /// The device pixels a CSS pixel covers, as the core was told (`set_paint_scale`).
+    paint_scale: f64,
     /// The scroll containers moved since the page's scripts last heard (`take_scrolled`): their scroll events.
     pub(crate) scrolled: Vec<usize>,
     /// The scroll containers away from their origin, by the core's identifier, and how far (the core's offsets as set,
@@ -628,6 +630,7 @@ impl Document {
             inserts_ms: 0.0,
             scrolled_since_read: false,
             paint_window: None,
+            paint_scale: 1.0,
             scrolled: Vec::new(),
             offsets: Vec::new(),
             offsets_serial: 0,
@@ -674,6 +677,7 @@ impl Document {
         fresh.naturals = std::mem::take(&mut self.naturals);
         fresh.natural_keys = std::mem::take(&mut self.natural_keys);
         fresh.restore = Some((offsets, self.paint_window));
+        fresh.set_paint_scale(self.paint_scale);
         *self = fresh;
         Ok(())
     }
@@ -1987,6 +1991,23 @@ impl Document {
     /// The band of the page the core paints, top and bottom in the page's space; None: all of it.
     pub fn paint_window(&self) -> Option<(f64, f64)> {
         self.paint_window
+    }
+
+    /// The device pixels a CSS pixel covers: where the core paints, and hits, the boxes that settle on a whole one
+    /// (`Style::settles`). Another one has the list read again.
+    pub fn set_paint_scale(&mut self, scale: f64) {
+        if self.paint_scale == scale {
+            return;
+        }
+        // SAFETY: the document handle is live for the document's life.
+        if unsafe { core::lf_ui_document_set_paint_scale(self.doc, scale) } == core::OK {
+            self.paint_scale = scale;
+            self.scrolled_since_read = true;
+        }
+    }
+
+    pub fn paint_scale(&self) -> f64 {
+        self.paint_scale
     }
 
     /// Has the core paint only the in-flow boxes with content in the band from `top` to `bottom` of the page (a long

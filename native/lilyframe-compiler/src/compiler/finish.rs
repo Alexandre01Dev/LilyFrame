@@ -729,7 +729,8 @@ fn containable(s: &UiStyle) -> bool {
 /// box but the root element's; a perspective, `transform-style: preserve-3d`, or `will-change` naming a transformation,
 /// where a transformation applies; layout and paint containment, and content-visibility, where they apply;
 /// `will-change: position`, of the absolute ones alone, as `offset-path` before it moves the box. And, for layout
-/// containment, no baseline.
+/// containment, no baseline; for paint containment, content-visibility and `will-change` naming a transformation (but
+/// `translate`), that it is painted from a whole device pixel (`LF_UI_CONTAIN_SETTLES`).
 pub(super) fn held_by(c: &Computed, s: &UiStyle, root: bool) -> UiContain {
     use crate::computed::context::*;
     if matches!(s.display, UiDisplay::None | UiDisplay::Contents) {
@@ -745,6 +746,12 @@ pub(super) fn held_by(c: &Computed, s: &UiStyle, root: bool) -> UiContain {
         && !matches!(s.display, UiDisplay::Inline | UiDisplay::TableColumn | UiDisplay::TableColumnGroup)
     {
         held |= both;
+        if reasons & WILL_CHANGE_SETTLES != 0 {
+            held |= UiContain::Settles;
+        }
+    }
+    if (c.paint_contained || reasons & CONTENT_VISIBILITY != 0) && containable(s) {
+        held |= UiContain::Settles;
     }
     if reasons & (CONTAIN_LAYOUT | CONTENT_VISIBILITY | WILL_CHANGE_CONTAIN) != 0 && containable(s) {
         held |= both;

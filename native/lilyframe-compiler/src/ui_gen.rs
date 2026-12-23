@@ -289,6 +289,7 @@ impl UiContain {
     pub const HoldsFixed: Self = Self(8);
     pub const NoBaseline: Self = Self(16);
     pub const RubyColumn: Self = Self(32);
+    pub const Settles: Self = Self(64);
     pub const Compressible: Self = Self(256);
     pub const Anonymous: Self = Self(512);
 }

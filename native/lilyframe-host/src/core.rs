@@ -25,7 +25,10 @@ use crate::style::Style;
 /// sends their initial values until the compilers write them.
 /// 52: a float's `shape-outside`, a string of the batch's text (`shape_offset`, `shape_length`), and what a node is to
 /// depth, another (`depth_offset`, `depth_length`; `lf_ui_op` 1184 bytes).
+/// Added to it: the `contain` word's `LF_UI_CONTAIN_SETTLES` (`CONTAIN_SETTLES`), a box painted from a whole device pixel.
 pub const DOCUMENT_ABI: u32 = 52;
+/// `LF_UI_CONTAIN_SETTLES`: the box, and what is in it, is painted from a whole device pixel (`View::settled`).
+pub const CONTAIN_SETTLES: u32 = 1 << 6;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
 /// `LF_UI_EXTRA_MULTICOL` (document ABI 44): an insert or a patch sets the node's columns.
@@ -689,6 +692,7 @@ unsafe extern "C" {
         out: *mut PaintInfo,
     ) -> u32;
     pub fn lf_ui_document_set_paint_window(document: *mut Document, enabled: u32, top: f64, bottom: f64) -> u32;
+    pub fn lf_ui_document_set_paint_scale(document: *mut Document, scale: f64) -> u32;
     pub fn lf_ui_document_hold_layout(document: *mut Document, held: u32) -> u32;
     pub fn lf_ui_document_want_scene(document: *mut Document, wanted: u32) -> u32;
     /// A node's anchor record (document ABI 52; `Document::sync_anchors` makes it).

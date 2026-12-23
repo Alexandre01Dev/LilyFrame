@@ -714,8 +714,8 @@ pub struct View {
     /// The boxes the last frame drew as planes seen in depth.
     planes: crate::planes::Planes,
     /// The transformed boxes (`moved_boxes`), found once for the document's revision, its boxes' scrolling, the scene
-    /// and the number of nodes they were found at.
-    turned: std::cell::RefCell<((u64, u64, u64, usize), std::rc::Rc<TurnedBoxes>)>,
+    /// the number of nodes and the scale they were found at.
+    turned: std::cell::RefCell<((u64, u64, u64, usize, u64), std::rc::Rc<TurnedBoxes>)>,
     /// The window's bars' look over a dark background (`ScrollbarStyle::on_dark`), vertical and sideways: made at its
     /// first use, again once the look changes (`bar_style`).
     dark_bars: Option<(ScrollbarStyle, ScrollbarStyle)>,
@@ -979,10 +979,22 @@ struct Turned {
     back: Option<[f64; 6]>,
 }
 
-/// The page's transformed boxes in tree order, and the runs of the scene's items in the outermost ones.
+/// A box of the page painted from a whole device pixel (`Style::settles`): its node, the last node of its subtree, the
+/// nearest such box it is in (its place among them), and how much further than where it is laid out it is painted.
+#[derive(Debug, Clone, Copy)]
+struct Settled {
+    node: usize,
+    end: usize,
+    around: Option<usize>,
+    by: (f64, f64),
+}
+
+/// The page's transformed boxes in tree order, those on whole device pixels, and the runs of the scene's items in the
+/// outermost ones.
 #[derive(Debug, Default)]
 struct TurnedBoxes {
     boxes: Vec<Turned>,
+    settled: Vec<Settled>,
     runs: Vec<std::ops::Range<usize>>,
 }
 
@@ -1005,6 +1017,19 @@ impl Moved {
             at = t.around;
         }
         None
+    }
+
+    /// How much further than where it is laid out `n` is painted, for the boxes on whole device pixels it is or is in.
+    fn settled(&self, n: usize) -> (f64, f64) {
+        let boxes = &self.turned.settled;
+        let mut at = boxes.partition_point(|s| s.node <= n).checked_sub(1);
+        while let Some(s) = at.map(|i| &boxes[i]) {
+            if n <= s.end {
+                return s.by;
+            }
+            at = s.around;
+        }
+        (0.0, 0.0)
     }
 
     /// Whether the scene's item `i` is drawn where it is laid out, without a look at whose box it is.
@@ -2749,7 +2774,7 @@ impl View {
     /// What draws the page's boxes elsewhere than where they are laid out, now.
     pub(crate) fn moved_boxes(&self) -> Moved {
         let scrolled = self.scrolled_boxes();
-        let key = (self.doc.revision(), self.doc.scroll_serial(), self.doc.scene_serial(), self.page.nodes.len());
+        let key = (self.doc.revision(), self.doc.scroll_serial(), self.doc.scene_serial(), self.page.nodes.len(), self.doc.paint_scale().to_bits());
         let mut kept = self.turned.borrow_mut();
         if kept.0 != key {
             *kept = (key, std::rc::Rc::new(self.turned_boxes(&scrolled)));
@@ -2759,7 +2784,27 @@ impl View {
 
     fn turned_boxes(&self, scrolled: &[Scrolled]) -> TurnedBoxes {
         let mut out = TurnedBoxes::default();
+        // (The scene is in tree order, as the page's nodes are.)
+        let run = |n: usize, end: usize| {
+            let start = self.doc.scene_position(n)?;
+            let inside = |item: &core::SceneItem| self.doc.node_of(item.id).is_some_and(|m| n <= m && m <= end);
+            Some(start..start + self.doc.scene[start..].iter().take_while(|item| inside(item)).count())
+        };
+        // The last node of the outermost box a run was made for.
+        let mut covered = None;
         for (n, node) in self.page.nodes.iter().enumerate() {
+            if node.style.settles() {
+                let (end, by) = (self.page.subtree_end(n), self.settled(n));
+                let mut around = out.settled.len().checked_sub(1);
+                while let Some(i) = around.filter(|&i| out.settled[i].end < n) {
+                    around = out.settled[i].around;
+                }
+                out.settled.push(Settled { node: n, end, around, by });
+                if by != (0.0, 0.0) && covered.is_none_or(|c| c < n) {
+                    out.runs.extend(run(n, end));
+                    covered = Some(end);
+                }
+            }
             // (An inline box is not: CSS Transforms 1 §2.)
             if !node.style.transformed() || node.style.display() == crate::style::DISPLAY_INLINE {
                 continue;
@@ -2775,6 +2820,9 @@ impl View {
             let back = || {
                 let [ua, ub, uc, ud, ue, uf] = outer.map_or(Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), |o| o.back)?;
                 let (dx, dy) = self.scrolled_by(n, outer.map(|o| o.node), scrolled);
+                // (What settles it is around its own map, but for what settles the box it is in.)
+                let (own, within) = (self.settled(n), outer.map_or((0.0, 0.0), |o| self.settled(o.node)));
+                let (dx, dy) = (dx - (own.0 - within.0), dy - (own.1 - within.1));
                 let [a, b2, c, d, e, f, ew, fw, eh, fh] = node.style.transform();
                 let area = a * d - b2 * c;
                 if area == 0.0 || !area.is_finite() {
@@ -2786,15 +2834,33 @@ impl View {
             };
             let (back, end) = (back(), self.page.subtree_end(n));
             out.boxes.push(Turned { node: n, end, around, back });
-            // (The scene is in tree order, as the page's nodes are.)
-            if around.is_none()
-                && let Some(start) = self.doc.scene_position(n)
-            {
-                let inside = |item: &core::SceneItem| self.doc.node_of(item.id).is_some_and(|m| n <= m && m <= end);
-                out.runs.push(start..start + self.doc.scene[start..].iter().take_while(|item| inside(item)).count());
+            if covered.is_none_or(|c| c < n) {
+                out.runs.extend(run(n, end));
+                covered = Some(end);
             }
         }
         out
+    }
+
+    /// How much further than where it is laid out a node's box is painted, for those on a whole device pixel that it is or
+    /// is in (`Style::settles`): the core's `UiDocument::settled`, from the outermost one in.
+    fn settled(&self, n: usize) -> (f64, f64) {
+        let nodes = &self.page.nodes;
+        let Some(at) = std::iter::successors(Some(n), |&p| nodes[p].parent).find(|&p| nodes[p].style.settles()) else {
+            return (0.0, 0.0);
+        };
+        let by = nodes[at].parent.map_or((0.0, 0.0), |p| self.settled(p));
+        let Some(b) = self.doc.box_of(at) else { return by };
+        let scale = self.doc.paint_scale();
+        let whole = |v: f64| f64::from(((v as f32) * scale as f32 + 0.5).floor()) / scale;
+        (whole(b.x + by.0) - b.x, whole(b.y + by.1) - b.y)
+    }
+
+    /// A node's box as `Document::box_of` gives it, but where it is painted when it is in one on a whole device pixel.
+    pub(crate) fn settled_box(&self, n: usize) -> Option<core::SceneItem> {
+        let b = self.doc.box_of(n)?;
+        let (x, y) = self.settled(n);
+        Some(core::SceneItem { x: b.x + x, y: b.y + y, ..b })
     }
 
     /// Where a point of the page (of the window, for what is fixed in it) is among the boxes as they are laid out, for
@@ -2810,7 +2876,12 @@ impl View {
             Some(None) => return (f64::INFINITY, f64::INFINITY),
         };
         let (dx, dy) = self.scrolled_by(n, turned.map(|t| t.node), &moved.scrolled);
-        (x + dx, y + dy)
+        let (x, y) = (x + dx, y + dy);
+        if moved.turned.settled.is_empty() {
+            return (x, y);
+        }
+        let (own, within) = (moved.settled(n), turned.map_or((0.0, 0.0), |t| moved.settled(t.node)));
+        (x - (own.0 - within.0), y - (own.1 - within.1))
     }
 
     /// How far up and left of where it is laid out a node is drawn: the offsets of the boxes that scroll it, up to
@@ -4173,6 +4244,7 @@ impl View {
         list.round_clips = host.round_clips();
         list.pixel_scale = if pixel_scale.is_finite() && pixel_scale > 0.0 { pixel_scale } else { 1.0 };
         self.pixel_ratio = list.pixel_scale;
+        self.doc.set_paint_scale(f64::from(self.pixel_ratio));
         // Magnified by a pinch: the part shown kept within a window that may have been resized since.
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;
@@ -4472,7 +4544,7 @@ impl View {
                     let node = &self.page.nodes[faded];
                     let (alpha, filter, blend) = (node.group_opacity.unwrap_or(1.0) as f32, node.filter.clone(), node.blend);
                     let (shape, backdrop, border_shape) = (node.clip_path.clone(), node.backdrop.clone(), node.border_shape.clone());
-                    let laid = self.doc.box_of(faded).map(|b| {
+                    let laid = self.settled_box(faded).map(|b| {
                         Rect::new(bounds.x + b.x as f32, bounds.y + b.y as f32 + self.shift(Some(faded)), b.width as f32, b.height as f32)
                     });
                     if traces_layers() {
@@ -4777,7 +4849,7 @@ impl View {
                 if node.field.is_none()
                     && node.control == Control::None
                     && node.outline.is_none()
-                    && let Some(b) = self.doc.box_of(f)
+                    && let Some(b) = self.settled_box(f)
                 {
                     const GAP: f32 = 2.0;
                     const WIDTH: f32 = 2.0;
@@ -5084,7 +5156,8 @@ impl View {
     /// transformations), as `box_of`'s are given: `(x, y, width, height)` from the view's origin, before its shift.
     fn drawn_offset(&mut self, n: usize) -> Option<(f32, f32, f32, f32)> {
         let (b, _) = self.doc.read_box(n)?;
-        Some((b.drawn_x as f32, b.drawn_y as f32, b.drawn_width as f32, b.drawn_height as f32))
+        let (x, y) = self.settled(n);
+        Some(((b.drawn_x + x) as f32, (b.drawn_y + y) as f32, b.drawn_width as f32, b.drawn_height as f32))
     }
 
     /// A box's backdrop-filter (`DrawList::add_backdrop`): what is under `under`, its border box as laid out, through the
@@ -7447,7 +7520,7 @@ impl View {
         }
         for i in 0..self.outlined.as_ref().map_or(0, Vec::len) {
             let n = self.outlined.as_ref().unwrap()[i];
-            let Some(b) = self.doc.box_of(n) else { continue };
+            let Some(b) = self.settled_box(n) else { continue };
             let border_box = Rect::new(self.bounds.x + b.x as f32, self.bounds.y + b.y as f32 + self.shift(Some(n)), b.width as f32, b.height as f32);
             self.mark_held(list, Some(n));
             self.paint_outline(list, n, border_box, scale, None);
@@ -7781,7 +7854,7 @@ impl View {
         let (content, padding) = (self.field_inner(n, true)?, self.field_inner(n, false)?);
         let clip = Rect::new(content.x, padding.y, content.w, padding.h);
         // Where the run is drawn against where the leaf was laid out: none, and the clip stays where it is.
-        let Some(laid) = self.doc.box_of(leaf) else { return Some(clip) };
+        let Some(laid) = self.settled_box(leaf) else { return Some(clip) };
         let (dx, dy) = (run.rect.x - laid.x as f32, run.rect.y - laid.y as f32);
         if dx.abs() <= 0.5 && dy.abs() <= 0.5 {
             return Some(clip);
@@ -7798,7 +7871,7 @@ impl View {
 
     /// A field's padding box (or only inside its border) in the window.
     pub(crate) fn field_inner(&self, n: usize, padding: bool) -> Option<Rect> {
-        let b = self.doc.box_of(n)?;
+        let b = self.settled_box(n)?;
         let s = &self.page.nodes[n].style;
         let border = s.border();
         let p = s.padding();
@@ -7831,7 +7904,7 @@ impl View {
         let leaf = field.spec.leaf?;
         let lines: Vec<crate::selection::Line> = self.selection.lines_of(leaf).into_iter().cloned().collect();
         if lines.is_empty() {
-            let b = self.doc.box_of(leaf)?;
+            let b = self.settled_box(leaf)?;
             let top = self.bounds.y + b.y as f32 + self.shift(Some(leaf)) + self.field_offset_y(Some(leaf));
             return Some((self.bounds.x + b.x as f32, top, top + b.height as f32));
         }
@@ -8025,7 +8098,7 @@ impl View {
             self.field_scroll_y.insert(n, scroll.clamp(0.0, max));
             return;
         }
-        let (Some(b), Some(caret)) = (self.doc.box_of(n), self.caret_place(n)) else { return };
+        let (Some(b), Some(caret)) = (self.settled_box(n), self.caret_place(n)) else { return };
         let s = &self.page.nodes[n].style;
         let (border, padding) = (s.border(), s.padding());
         let left = self.bounds.x + (b.x + border[0] + padding[0].points()) as f32;
@@ -8797,6 +8870,50 @@ mod anchor_tests {
         let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
         let (laid, _) = view.doc.read_box(t).unwrap();
         assert_eq!((laid.x, laid.y), (140.0, 70.0));
+    }
+
+    /// The pointer finds what is painted under it in boxes on whole device pixels (`Style::settles`), one in another, scrolled
+    /// or transformed: the view's own hit test (the hover's) as the core's (a click's), and each box's first and last rows
+    /// where its fill is. Their boxes keep their fractions.
+    #[test]
+    fn a_box_on_whole_device_pixels_is_found_where_it_is_painted() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } div { background: #fff }\
+            .p { position: absolute; width: 60px; padding-top: 3.3px } .s { contain: paint; margin-top: 3.45px; padding: 2.3px 0 }\
+            .r { height: 10.3px; margin-top: 4.2px }</style></head><body>\
+            <div class=p style='left: 0; top: 10.2px'><div class=s><div class=r id=a></div></div></div>\
+            <div class=p style='left: 100px; top: 10.6px'><div class=s><div class=s><div class=r id=b></div></div></div></div>\
+            <div class=p style='left: 200px; top: 10.45px; transform: translate(3.3px, 5.4px)'><div class=s><div class=r id=c></div></div></div>\
+            <div class=p style='left: 300px; top: 9.3px; will-change: transform; transform: scale(2); transform-origin: 0 0'><div class=s><div class=r id=d></div></div></div>\
+            <div class=p style='left: 0; top: 100.7px; height: 60px; overflow: hidden scroll' id=scroller><div class=s><div class=r id=e></div><div style='height: 200px'></div></div></div>\
+            </body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-settled-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 600.0, 300.0, None).unwrap().view;
+        std::fs::remove_dir_all(&dir).ok();
+        view.lay_out_as_shown(600.0, 300.0).unwrap();
+        view.doc.refresh_scene().unwrap();
+        (view.fixed, view.clipped) = (Some(Default::default()), Some(view.clipped_nodes()));
+        let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let laid = view.doc.box_of(named(&view, "a")).unwrap().y;
+        for (scale, scrolled) in [(1.0, 0.0), (2.0, 0.0), (1.25, 7.0)] {
+            view.doc.set_paint_scale(scale);
+            view.doc.scroll(named(&view, "scroller"), 0.0, scrolled);
+            view.doc.refresh_paint().unwrap();
+            for id in ["a", "b", "c", "d", "e"] {
+                let n = named(&view, id);
+                let fill = view.doc.paint.iter().find(|c| c.kind == super::core::PAINT_FILL && view.doc.node_of(c.node) == Some(n)).unwrap().rect;
+                let x = fill.x + 5.0;
+                let (first, last) = (fill.y, fill.y + fill.height);
+                for (y, on) in [(first + 0.01, true), (first - 0.01, false), (last - 0.01, true), (last + 0.01, false)] {
+                    let found = view.hit_test_page(x, y, &|_| true);
+                    assert_eq!(found == Some(n), on, "#{id} at {y} of {first} to {last}, scale {scale}");
+                    assert_eq!(found, view.doc.hit_test(f64::from(x), f64::from(y)), "#{id} at {y}, the core's, scale {scale}");
+                }
+            }
+            assert_eq!(view.doc.box_of(named(&view, "a")).unwrap().y, laid);
+        }
+        assert_ne!(laid.fract(), 0.0);
     }
 
     /// A fixed box centered on its anchor (`anchor-center`, rule properties 6 and 7) is the view's: placed as Chromium 152

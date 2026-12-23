@@ -286,6 +286,9 @@ pub(super) struct Map {
     pub(super) sy: f64,
     pub(super) tx: f64,
     pub(super) ty: f64,
+    /// Of `tx` and `ty`, what came of settling the boxes on the way on whole device pixels (`UiDocument::settled`), in
+    /// their own space: what the next one's place is counted with.
+    pub(super) settled: (f64, f64),
 }
 
 impl Map {
@@ -294,6 +297,7 @@ impl Map {
         sy: 1.0,
         tx: 0.0,
         ty: 0.0,
+        settled: (0.0, 0.0),
     };
 
     /// What is inside a box scrolled by `(x, y)`: drawn that much up and left (in the box's own space).
@@ -312,6 +316,7 @@ impl Map {
             sy: self.sy * sy,
             tx: self.sx * tx + self.tx,
             ty: self.sy * ty + self.ty,
+            settled: self.settled,
         }
     }
 
@@ -671,6 +676,42 @@ impl UiDocument {
     /// 60,000 rows painted every one of them, its glyphs and their commands kept and walked at each frame.
     pub fn set_paint_window(&self, window: Option<(f64, f64)>) {
         self.paint_window.set(window.filter(|(top, bottom)| top <= bottom));
+    }
+
+    /// The device pixels a point covers (1 at first), for the boxes painted from a whole one (`settled`).
+    pub fn set_paint_scale(&self, scale: f64) {
+        if scale.is_finite() && scale > 0.0 {
+            self.paint_scale.set(scale);
+        }
+    }
+
+    /// How much further than where it is laid out `slot` is painted, with all that is in it: `by`, what those it is in
+    /// were moved by, and for a box that settles (`contain::SETTLES`) what takes its corner so moved to the nearest device
+    /// pixel, a half down the page, as `draw::snap` rounds a box's edges in the host. Chromium does so where it paints a
+    /// box apart (its paint offset's translation): the fraction of the box's place is dropped for its contents, whose own
+    /// fractions then round from a whole pixel. Measured in Edge 159, at scales 1 and 2 (paint/tests/settled.rs): paint
+    /// containment, content-visibility, and `will-change` naming transform, rotate, scale, perspective or transform-style,
+    /// one in another each rounding again; not `translate`, a transformation, a scroll, a layer or a fixed box.
+    pub(super) fn settled(&self, slot: u32, by: (f64, f64)) -> (f64, f64) {
+        if self.settling == 0 || !super::settles(&self.styles[slot as usize]) {
+            return by;
+        }
+        let Some(rect) = self.slots[slot as usize].node.and_then(|node| node.rect) else {
+            return by;
+        };
+        let scale = self.paint_scale.get();
+        let whole = |v: f64| f64::from(((v as f32) * scale as f32 + 0.5).floor()) / scale;
+        (whole(rect.x + by.0) - rect.x, whole(rect.y + by.1) - rect.y)
+    }
+
+    /// `map`, what is around `slot`, moved by what settles it (`settled`).
+    fn settled_map(&self, slot: u32, map: Map) -> Map {
+        if self.settling == 0 {
+            return map;
+        }
+        let settled = self.settled(slot, map.settled);
+        let (x, y) = (settled.0 - map.settled.0, settled.1 - map.settled.1);
+        Map { settled, ..map.scrolled(-x, -y) }
     }
 
     /// Each slot's extent (`Extent`), found again when the scene or the document changed since.
@@ -1077,7 +1118,7 @@ impl UiDocument {
         let geometry = self.geometry(slot, containing);
         // The box and everything inside it are drawn through its transformation (document ABI 37), about its border
         // box as laid out.
-        let caller = out.shift;
+        let caller = if placed { out.shift } else { self.settled_map(slot, out.shift) };
         let mut outer = if placed { Map::IDENTITY } else { self.transformed(slot, caller, geometry.as_ref().map(|g| g.border_box)) };
         let mut pushed = placed;
         // Rotated, skewed or flipped: the whole map so far pushed as a matrix, the box and what is inside it drawn as
@@ -1100,7 +1141,7 @@ impl UiDocument {
                     m.sy * f + m.ty,
                 ],
             });
-            outer = Map::IDENTITY;
+            outer = Map { settled: caller.settled, ..Map::IDENTITY };
             pushed = true;
         }
         let mut frame = Frame {
@@ -3810,7 +3851,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
         let outer =
             self.document
-                .transformed(slot, self.frames[above].inner, Some(geometry.border_box));
+                .transformed(slot, self.document.settled_map(slot, self.frames[above].inner), Some(geometry.border_box));
         let (own_x, own_y) = self.document.scroll_of(slot);
         let band = self.frames[above].band;
         self.frames[depth + 1] = Frame {

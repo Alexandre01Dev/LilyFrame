@@ -370,6 +370,11 @@ impl Style {
         self.u32_at(784) & 3 != 0
     }
 
+    /// Whether it is painted from a whole device pixel, with all that is in it (`LF_UI_CONTAIN_SETTLES`).
+    pub fn settles(&self) -> bool {
+        self.u32_at(784) & crate::core::CONTAIN_SETTLES != 0
+    }
+
     /// Whether the absolute boxes in it have it as their containing block: it is positioned or transformed (CSS Transforms
     /// 1 §2; not an inline box, which is not), and has a box.
     pub fn contains_absolute(&self) -> bool {

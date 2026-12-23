@@ -1534,6 +1534,11 @@ fn multicol_container(style: &Style) -> bool {
     style.multicol.is_some_and(|multicol| multicol.is_container())
 }
 
+/// A box painted from a whole device pixel (`flex::contain::SETTLES`).
+pub(crate) fn settles(style: &Style) -> bool {
+    style.layout.contain & flex::contain::SETTLES != 0
+}
+
 /// A ruby column on a line (`flex::contain::RUBY_COLUMN`).
 fn ruby_column(style: &Style) -> bool {
     style.layout.contain & flex::contain::RUBY_COLUMN != 0
@@ -1673,6 +1678,11 @@ pub struct UiDocument {
     /// The band of the page painted, top and bottom in the page's space (`set_paint_window`): the in-flow boxes all
     /// of whose in-flow content is outside it are not painted. None: everything is.
     pub(crate) paint_window: std::cell::Cell<Option<(f64, f64)>>,
+    /// The device pixels a point covers (`set_paint_scale`).
+    pub(crate) paint_scale: std::cell::Cell<f64>,
+    /// Committed styles of boxes painted from a whole device pixel (`flex::contain::SETTLES`; removed nodes' included):
+    /// none, and neither the painter nor hit-testing looks for them.
+    pub(crate) settling: usize,
     /// How far down and up each slot's subtree reaches, for the scene and document revisions it was found at.
     pub(crate) extents: std::cell::RefCell<paint::Extents>,
     /// How far the boxes asked about scroll (`scroll`), by slot, for one scene and document revision: a host asks at
@@ -1831,6 +1841,8 @@ impl UiDocument {
             outlined: 0,
             paint_layers: std::cell::RefCell::new(Vec::new()),
             paint_window: std::cell::Cell::new(None),
+            paint_scale: std::cell::Cell::new(1.0),
+            settling: 0,
             extents: std::cell::RefCell::default(),
             scroll_rooms: std::cell::RefCell::new((u64::MAX, u64::MAX, Vec::new())),
             run_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -3548,6 +3560,8 @@ impl UiDocument {
                 self.multicols = (self.multicols + usize::from(new)).saturating_sub(usize::from(old));
                 let (old, new) = (ruby_column(self.committed_style(slot)), ruby_column(&self.styles[slot as usize]));
                 self.ruby_columns = (self.ruby_columns + usize::from(new)).saturating_sub(usize::from(old));
+                let (old, new) = (settles(self.committed_style(slot)), settles(&self.styles[slot as usize]));
+                self.settling = (self.settling + usize::from(new)).saturating_sub(usize::from(old));
             }
         }
     }
@@ -3564,6 +3578,7 @@ impl UiDocument {
                 self.multicols =
                     (self.multicols + usize::from(multicol_container(&default))).saturating_sub(usize::from(multicol_container(&old)));
                 self.ruby_columns = self.ruby_columns.saturating_sub(usize::from(ruby_column(&old)));
+                self.settling = self.settling.saturating_sub(usize::from(settles(&old)));
             }
         }
     }
@@ -3596,6 +3611,7 @@ impl UiDocument {
                 self.outlined += self.styles.iter_from(committed_len).filter(|style| style.outline).count();
                 self.multicols += self.styles.iter_from(committed_len).filter(|style| multicol_container(style)).count();
                 self.ruby_columns += self.styles.iter_from(committed_len).filter(|style| ruby_column(style)).count();
+                self.settling += self.styles.iter_from(committed_len).filter(|style| settles(style)).count();
                 self.recount_restyled(committed_len);
                 self.release_removed_styles();
                 self.texts.commit();
@@ -4155,6 +4171,7 @@ impl UiDocument {
         assert_eq!(self.outlined, self.styles.iter().filter(|style| style.outline).count());
         assert_eq!(self.multicols, self.styles.iter().filter(|style| multicol_container(style)).count());
         assert_eq!(self.ruby_columns, self.styles.iter().filter(|style| ruby_column(style)).count());
+        assert_eq!(self.settling, self.styles.iter().filter(|style| settles(style)).count());
         assert!(self.slot_journal.is_empty() && self.style_journal.is_empty());
         self.texts.verify(self.slots.len());
         self.labels.verify(self.slots.len());

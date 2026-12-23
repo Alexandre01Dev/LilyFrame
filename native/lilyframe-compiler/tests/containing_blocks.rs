@@ -4,6 +4,7 @@ use lilyframe_compiler::ui::*;
 const ABSOLUTES: u32 = 4;
 const BOTH: u32 = 4 | 8;
 const NO_BASELINE: u32 = 16;
+const SETTLES: u32 = 64;
 
 /// What `#a`, its style this, says it holds, and its display.
 fn held(tag: &str, style: &str) -> (u32, UiDisplay) {
@@ -16,7 +17,54 @@ fn of(body: &str) -> (u32, UiDisplay) {
         CompileOptions { viewport_width: 1000.0, viewport_height: 800.0, best_effort: true, ..CompileOptions::default() },
     );
     let node = page.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect(body);
-    (node.style.contain.0 & !3, node.style.display)
+    (node.style.contain.0 & !(3 | SETTLES), node.style.display)
+}
+
+/// The boxes painted from a whole device pixel, with what is in them, as Edge 159 paints them (measured in its captures:
+/// lilyframe-ui's paint/tests/settled.rs): not an inline box, nor a table's row where containment does not apply.
+#[test]
+fn paint_containment_and_transformations_to_come_settle_a_box() {
+    let settles = |tag: &str, style: &str| {
+        let page = compile(
+            &format!("<!DOCTYPE html><html><body><p>x<{tag} id=\"a\" style=\"{style}\">x</{tag}></body></html>"),
+            CompileOptions { viewport_width: 1000.0, viewport_height: 800.0, best_effort: true, ..CompileOptions::default() },
+        );
+        page.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect(style).style.contain.0 & SETTLES != 0
+    };
+    for (style, block) in [
+        ("contain: paint", true),
+        ("contain: content", true),
+        ("contain: strict", true),
+        ("content-visibility: auto", true),
+        ("display: inline-block; contain: paint", true),
+        ("will-change: transform", true),
+        ("will-change: opacity, rotate", true),
+        ("will-change: scale", true),
+        ("will-change: perspective", true),
+        ("will-change: transform-style", true),
+        ("", false),
+        ("contain: layout", false),
+        ("contain: size", false),
+        ("container-type: size", false),
+        ("will-change: translate", false),
+        ("will-change: offset-path", false),
+        ("will-change: opacity", false),
+        ("will-change: filter", false),
+        ("will-change: contain", false),
+        ("will-change: position", false),
+        ("will-change: scroll-position", false),
+        ("transform: translateZ(0)", false),
+        ("position: fixed", false),
+        ("position: sticky; top: 0", false),
+        ("overflow: auto", false),
+        ("opacity: .9; filter: blur(1px); isolation: isolate", false),
+        ("display: table-row; contain: paint", false),
+    ] {
+        assert_eq!(settles("div", style), block, "{style}");
+        if !style.starts_with("display") && !style.starts_with("position") {
+            assert!(!settles("span", style), "inline: {style}");
+        }
+    }
 }
 
 /// The boxes that are the containing block of their absolute and fixed descendants, as Chromium 152 has them (probed

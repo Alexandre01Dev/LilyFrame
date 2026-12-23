@@ -1873,15 +1873,16 @@ fn the_compressible_flag_round_trips_through_the_abi() {
         (2, contain::BLOCK_SIZE, false),
         // Document ABI 52: the containing blocks a style makes, and layout containment's lack of a baseline.
         (4, contain::HOLDS_ABSOLUTES, false),
-        (0x3C, contain::ALL & !contain::SIZE, false),
+        (0x7C, contain::ALL & !contain::SIZE, false),
         (0x20, contain::RUBY_COLUMN, false),
+        (0x40, contain::SETTLES, false),
     ] {
         let raw = RawStyle { contain: word, ..base };
         let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
         assert_eq!((style.layout.contain, style.layout.compressible), (bits, compressible), "{word:#x}");
         assert_eq!(raw_style(&style).contain, word);
     }
-    for word in [0x40, 0x80, 0x400, CONTAIN_COMPRESSIBLE | 0x40, 1 << 31, u32::MAX] {
+    for word in [0x80, 0x400, CONTAIN_COMPRESSIBLE | 0x80, 1 << 31, u32::MAX] {
         let raw = RawStyle { contain: word, ..base };
         assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none(), "{word:#x}");
     }

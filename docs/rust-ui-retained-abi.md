@@ -1451,6 +1451,16 @@ leaves its plane is laid out, drawn and asked as before.
 `baseline_flags` takes `LF_UI_BASELINE_SOURCE_FIRST` (8) or `LF_UI_BASELINE_SOURCE_LAST` (16): the line of an
 inline-level box its baseline is read from, whatever its overflow; neither, its display's own.
 
+## Document ABI 52: boxes painted from a whole device pixel (no member changes)
+
+`LF_UI_CONTAIN_SETTLES` (bit 6 of the style's `contain` word) marks a box that Chromium paints apart: paint containment
+(`contain: paint`, `content`, `strict`), `content-visibility` other than `visible`, `will-change` naming `transform`, `rotate`,
+`scale`, `perspective` or `transform-style` (not `translate`, nor `offset-path`). Its border box's corner is rounded to a
+device pixel, a half down and right, and the box with all that is in it is painted, clipped and hit from there; one in
+another rounds again, from where the first put it. The layout and the boxes read (`lf_ui_box`, `drawn_*` too) keep their
+fractions, as `getBoundingClientRect` does. `lf_ui_document_set_paint_scale(document, scale)` says how many device pixels a
+point covers (1 in a new document); the next paint and hit tests follow it. A document without such a box looks for none.
+
 ## Document ABI 52: anchor positioning in layout (no member changes)
 
 `lf_ui_document_set_anchors(document, node, record, length)` (C# `RustUiDocument.SetAnchors`) gives a node its anchor

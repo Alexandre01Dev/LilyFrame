@@ -817,6 +817,10 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * between its baseline and the base, and past it; bottom, from its baseline to its box's edge that faces the base. Its
  * basis: how far its base's texts reach on the other side (auto: as its strut's em). */
 #define LF_UI_CONTAIN_RUBY_COLUMN (1u << 5)
+/* A box painted from a whole device pixel (document ABI 52, added to it): its border box's corner is rounded there
+ * (lf_ui_document_set_paint_scale) and all that is in it is painted from the rounded one, as Chromium paints a box of
+ * paint containment, of content-visibility, or whose will-change names a transformation. Its layout does not change. */
+#define LF_UI_CONTAIN_SETTLES (1u << 6)
 /* Not CSS contain (document ABI 49): a compressible form control's percentage width (see above). */
 #define LF_UI_CONTAIN_COMPRESSIBLE (1u << 8)
 /* Nor this one (document ABI 51, added to it): an anonymous block a compiler puts around a box's content; percentage
@@ -2009,6 +2013,11 @@ uint32_t lf_ui_document_read_paint(lf_ui_document *document, lf_ui_paint_command
  * vertically bounds it. A band not finite, or upside down, paints everything. */
 uint32_t lf_ui_document_set_paint_window(lf_ui_document *document, uint32_t enabled, double top,
                                          double bottom);
+
+/* The device pixels a point covers (1 in a new document): where the boxes of LF_UI_CONTAIN_SETTLES are painted from, and
+ * hit, by the next lf_ui_document_read_paint and hit tests. INVALID_ARGUMENT, the scale unchanged, for one that is not
+ * finite or not above 0. Added in version 52, no member changes. */
+uint32_t lf_ui_document_set_paint_scale(lf_ui_document *document, double scale);
 
 /* Leaves the layout of the next batches to the first after them that does not (held 1, then 0): a change
  * made of several batches is laid out once, by the last one or, held back to 0, by an empty one. Until
