@@ -8,8 +8,11 @@ fn boxes(name: &str, style: &str, content: &str) -> Vec<[f64; 4]> {
     let picture = "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'><rect width='32' height='32' fill='#084'/></svg>";
     std::fs::write(dir.join("sq.svg"), picture).unwrap();
     std::fs::write(dir.join("index.html"), format!("<!doctype html><style>{style}</style>{content}")).unwrap();
-    let view: View = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 1000.0, 1000.0, None).unwrap().view;
+    let mut view: View = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 1000.0, 1000.0, None).unwrap().view;
     std::fs::remove_dir_all(&dir).ok();
+    // (Nothing has a box before the first layout.)
+    view.resize_viewport(1000.0, 1000.0);
+    view.reflow();
     let nodes = &view.page.nodes;
     let named = (0..nodes.len()).filter(|&node| nodes[node].name.as_deref().is_some_and(|name| name.len() == 1));
     named.filter_map(|node| view.doc.box_of(node).map(|at| [at.x, at.y, at.width, at.height])).collect()
@@ -1231,6 +1234,42 @@ fn revert_goes_past_the_presentational_attributes() {
             ("<section><table id=a border=5 style='border-width:revert'><td id=b>ab</table></section>", &[[0.0, 0.0, 25.797, 28.0], [3.0, 3.0, 19.797, 22.0]]),
             ("<section><iframe id=a width=44 height=33 style='width:revert;height:revert'></iframe></section>", &[[0.0, 0.0, 304.0, 154.0]]),
             ("<section><iframe id=a width=44 height=33 class=al></iframe></section>", &[[0.0, 0.0, 304.0, 154.0]]),
+        ],
+    );
+}
+
+/// On a first line that is fitted, an inline box is as high as its fitted font, that of the `::first-line` where it has one.
+#[test]
+fn an_inline_box_is_fitted_on_the_first_line() {
+    let found = |style: &str, content: &str| boxes("fitted-first", &format!("body{{margin:0;font:16px/20px Arial}}section{{display:flow-root;width:200px;text-fit:grow per-line-all;border-top:1px solid}}section::first-line{{color:gray}}b{{font-weight:normal}}{style}"), content);
+    // (Chromium 152 fits to a 64th of a pixel of the text's size, this to the line's width: a third of a pixel over a font six
+    // times as large.)
+    let near = |found: Vec<[f64; 4]>, told: &[[f64; 4]]| {
+        let same = found.len() == told.len() && found.iter().flatten().zip(told.iter().flatten()).all(|(found, told)| (found - told).abs() < 0.4);
+        assert!(same, "found {found:?}, told {told:?}");
+    };
+    near(found("", "<section>ab<b id=a>cd</b></section>"), &[[102.563, -38.0, 97.422, 97.953]]);
+    near(
+        found("", "<section>ab<b id=a style='border:1px solid'>c<u id=b>d</u></b></section>"),
+        &[[101.531, -39.0, 98.453, 98.984], [148.172, -38.0, 50.813, 96.984]],
+    );
+    near(
+        found("section::first-line{font-size:8px}", "<section style='line-height:normal'>ab<b id=a>cd</b></section>"),
+        &[[102.609, 87.641, 97.375, 103.672]],
+    );
+}
+
+/// A combined text (`text-combine-upright`) is a letter of its line: no break beside it but where one is between letters.
+#[test]
+fn a_combined_text_is_a_letter_among_the_others() {
+    check(
+        "combined",
+        "body{margin:0;font:16px/20px Arial}section{writing-mode:vertical-rl;height:48px;border-top:1px solid}s{text-decoration:none;text-combine-upright:all}u{text-decoration:none}",
+        &[
+            ("<section>XXXXX<s id=a>12</s>XXXXX</section>", &[[2.0, 54.359, 17.0, 16.0]]),
+            ("<section>XXXXX<s id=a>1 2</s><u id=b>XXXXX</u></section>", &[[2.0, 54.359, 17.0, 16.0], [2.0, 70.359, 17.0, 53.359]]),
+            ("<section>ab <s id=a>12</s><u id=b>cd</u></section>", &[[2.0, 1.0, 17.0, 16.0], [2.0, 17.0, 17.0, 16.906]]),
+            ("<section><s id=a>12</s><u id=b>abcdefg</u></section>", &[[2.0, 1.0, 17.0, 16.0], [2.0, 17.0, 17.0, 56.938]]),
         ],
     );
 }

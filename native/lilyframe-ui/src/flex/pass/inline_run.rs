@@ -747,6 +747,26 @@ impl RunSink<'_> {
         if self.fit == 1.0 { (0.0, 0.0) } else { self.fitted_reach(node) }
     }
 
+    /// The same of the inline box `node`, the entry `index`: with the font it has on the first line, which may be smaller than
+    /// its own, and fitted there too.
+    fn box_reach(&self, index: u32, node: u32) -> (f64, f64) {
+        if !self.first {
+            return self.reach(node);
+        }
+        let (over, under) = first_line_reach(self.entries, index as usize);
+        match dressing(self.entries, index as usize) {
+            _ if self.fit == 1.0 => (over, under),
+            Some(first) if first.size != self.entries[index as usize].size => {
+                let more = |area: f64| (area * self.fit).round() - area;
+                (over + more(first.area.0), under + more(first.area.1))
+            }
+            _ => {
+                let fitted = self.reach(node);
+                (over + fitted.0, under + fitted.1)
+            }
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn fitted_reach(&self, node: u32) -> (f64, f64) {
@@ -928,8 +948,7 @@ impl RunSink<'_> {
     fn in_open_boxes(&mut self, entry: InlineEntry, baseline: f64) {
         let mut parent = entry.parent;
         while let Some(&box_entry) = self.entries.get(parent as usize) {
-            // (With the font it has there, which may be smaller than its own.)
-            let (over, under) = if self.first { first_line_reach(self.entries, parent as usize) } else { self.reach(box_entry.node) };
+            let (over, under) = self.box_reach(parent, box_entry.node);
             if let Some(extent) = self.extents.get_mut(parent as usize)
                 && extent.placed
                 && !box_entry.split
@@ -950,7 +969,7 @@ impl RunSink<'_> {
         let mut parent = entry.parent;
         while let Some(&box_entry) = self.entries.get(parent as usize) {
             if box_entry.split
-                && let (over, under) = if self.first { first_line_reach(self.entries, parent as usize) } else { self.reach(box_entry.node) }
+                && let (over, under) = self.box_reach(parent, box_entry.node)
                 && let Some(extent) = self.extents.get_mut(parent as usize)
             {
                 if !extent.placed {

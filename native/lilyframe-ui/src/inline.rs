@@ -3710,14 +3710,15 @@ impl<'s, S: Source> Breaker<'s, S> {
                     baseline,
                     place,
                     breaks,
-                }) if !atomic && (!loose || !word) => {
+                }) if !atomic && (!loose || !word || !breaks && self.source.combined(node).is_some()) => {
                     marker = !word && self.source.spaced(node);
                     if breaks {
                         atomic = true;
                     } else {
                         word = true;
                     }
-                    (boxed, loose) = (true, breaks);
+                    // (A combined text is a letter among the others: its cursor gave the breaks around it.)
+                    (boxed, loose) = (breaks || self.source.combined(node).is_none(), breaks);
                     hollow = false;
                     at.content = true;
                     let extent = Extent::NONE.with(baseline, height - baseline, place);

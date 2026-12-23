@@ -8,14 +8,19 @@ fn boxes(name: &str, content: &str, named: impl Fn(&str) -> bool) -> Vec<[f64; 4
     let style = "body{margin:0;font:16px/20px Arial}body>div{display:flow-root}li{margin-left:40px}ul{margin:0;padding:0}\
                  .s{font:10px/10px Arial;margin:0}.t{font:10px/40px Arial;margin:0}#g::marker{font:30px/40px Arial}";
     std::fs::write(dir.join("index.html"), format!("<!doctype html><style>{style}</style><div>{content}</div>")).unwrap();
-    let view: View = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 1000.0, 600.0, None).unwrap().view;
+    let mut view: View = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 1000.0, 600.0, None).unwrap().view;
     std::fs::remove_dir_all(&dir).ok();
+    // (Nothing has a box before the first layout.)
+    view.resize_viewport(1000.0, 600.0);
+    view.reflow();
     let nodes = &view.page.nodes;
     let found = (0..nodes.len()).filter(|&node| nodes[node].name.as_deref().is_some_and(&named)).filter_map(|node| {
         let at = view.doc.box_of(node)?;
         Some([at.x, at.y, at.width, at.height].map(|side| (side * 1000.0).round() / 1000.0))
     });
-    found.collect()
+    let found: Vec<_> = found.collect();
+    assert!(!found.is_empty(), "{name}: no box");
+    found
 }
 
 /// The first box with a baseline goes down where the marker's line reaches higher over it, the item with it (Chromium 152,

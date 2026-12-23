@@ -8,15 +8,20 @@ fn boxes(name: &str, content: &str) -> Vec<(String, [f64; 4])> {
     let style = "body{margin:0;font:16px/20px Arial}#c{display:flow-root;width:200px}.f{float:left;width:60px;height:50px}\
                  .g{float:left;width:30px;height:20px}.r{float:right}p{margin:0}.b{display:flow-root}";
     std::fs::write(dir.join("index.html"), format!("<!doctype html><style>{style}</style><div id=c>{content}</div>")).unwrap();
-    let view: View = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 600.0, None).unwrap().view;
+    let mut view: View = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 600.0, None).unwrap().view;
     std::fs::remove_dir_all(&dir).ok();
+    // (Nothing has a box before the first layout.)
+    view.resize_viewport(400.0, 600.0);
+    view.reflow();
     let nodes = &view.page.nodes;
     let found = (0..nodes.len()).filter_map(|node| {
         let id = nodes[node].name.as_deref().filter(|name| name.len() == 1)?.to_string();
         let at = view.doc.box_of(node)?;
         Some((id, [at.x, at.y, at.width, at.height].map(|side| (side * 64.0).round() / 64.0)))
     });
-    found.collect()
+    let found: Vec<_> = found.collect();
+    assert!(!found.is_empty(), "{name}: no box");
+    found
 }
 
 /// `<i float>` beside `<span><p>text</p></span>`: the text goes round the float, the block's own floats beside the others,

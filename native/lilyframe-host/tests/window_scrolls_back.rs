@@ -51,8 +51,9 @@ fn node(view: &View, id: &str) -> usize {
     view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"))
 }
 
-fn place(view: &View, id: &str) -> (f64, f64) {
-    let b = view.box_shown(node(view, id)).unwrap();
+fn place(view: &mut View, id: &str) -> (f64, f64) {
+    let node = node(view, id);
+    let b = view.box_shown(node).unwrap();
     (b[0], b[1])
 }
 
