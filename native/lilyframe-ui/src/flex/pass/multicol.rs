@@ -2109,8 +2109,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 self.share_absolutes(node, &boxes, &absolutes[from..to], (&placement, &tops), rows[row], &placed)?;
             }
         }
-        let height = match sequential {
-            Some(_) if !spanned => definite.unwrap_or(0.0).max(0.0),
+        // (In an automatic height, as high as its row: `share_row`.)
+        let height = match (sequential, definite) {
+            (Some(_), Some(definite)) if !spanned => definite.max(0.0),
             _ => row_top + plan.height,
         };
         // Its own runs' lines are broken again in its first column (`ColumnLines`, which its record completes).

@@ -18016,6 +18016,35 @@ fn column_fill_auto_fills_a_container_s_blocks_in_turn() {
     assert_eq!(second, (0..6).map(|line| (104.0, 20.0 * f64::from(line))).collect::<Vec<_>>());
 }
 
+/// `column-fill: auto` in an automatic height with blocks broken by forced breaks: the container is as high as its
+/// tallest column, not of no height (Chromium 152; WPT css-multicol `multicol-fill-auto-004`): in five columns 12 wide
+/// and 10 apart, a block of blocks 10, 10, 10, 10 and 100 high, each after the first `break-before: column`, is one a
+/// column, the container 100 high.
+#[test]
+fn column_fill_auto_in_an_automatic_height_is_as_high_as_its_tallest_column() {
+    use crate::flex::{Multicol, multicol_flags};
+    let (mut page, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = column_block(None);
+    container.layout.width = Length::Points(100.0);
+    container.layout.column_gap = Length::Points(10.0);
+    container.multicol = Some(Multicol { count: 5, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), column_block(None))];
+    for (index, height) in [10.0, 10.0, 10.0, 10.0, 100.0].into_iter().enumerate() {
+        let mut block = column_block(Some(height));
+        if index > 0 {
+            block.multicol = Some(Multicol { flags: multicol_flags::BREAK_BEFORE, ..Multicol::default() });
+        }
+        operations.push(insert(Some(2), block));
+    }
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 100.0, 100.0), "{rects:?}");
+    let leaves: Vec<(f64, f64)> = rects[3..].iter().map(|rect| (rect.0, rect.1)).collect();
+    assert_eq!(leaves, [(0.0, 0.0), (22.0, 0.0), (44.0, 0.0), (66.0, 0.0), (88.0, 0.0)]);
+}
+
 /// A container of lines after an empty decorated block in the same parent: the block is painted once, over its own
 /// box, and the container's lines in their columns (their identity is taken past an entry no record counts, so that it
 /// is never the empty block's: the audit of step 2c, C2, for lines).
