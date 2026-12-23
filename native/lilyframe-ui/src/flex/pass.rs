@@ -2534,13 +2534,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// Whether the height of `node`, a block container, is its layout's and not a sum of its children's: it holds floats,
-    /// or blocks whose margins can meet (two list items `margin: 12px 0` are 12 apart, not 24), or its lines are clamped.
+    /// or blocks whose margins can meet (two list items `margin: 12px 0` are 12 apart, not 24), or a block whose ratio
+    /// takes its height from the width it is given, or its lines are clamped.
     fn sums_wrong(&mut self, node: u32, depth: usize) -> bool {
         self.style(node).line_clamp > 0 || self.holds_floats(node, depth) || self.margins_in(node, depth) > 1
     }
 
     /// How many boxes with a margin above or below there are in the block formatting context that `node`, a block
-    /// container, would be the root of, at most 2: one box's meet no other's, but through itself where it is empty (2).
+    /// container, would be the root of, at most 2: one box's meet no other's, but through itself where it is empty (2). A
+    /// block as wide as it is given, with a preferred ratio, counts as 2: a sum does not know its width.
     fn margins_in(&mut self, node: u32, depth: usize) -> u8 {
         let slot = self.source_of(node) as usize;
         if self.ws.sources[slot].margins > 0 {
@@ -2555,6 +2557,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let none = |length: Length| length.is_auto() || length == Length::ZERO;
                 let own = !none(style.margin.top) || !none(style.margin.bottom);
                 let (block, avoids) = (style.display.is_block(), self.avoids_floats(index));
+                if style.aspect_ratio.is_some()
+                    && matches!(style.width, Length::Auto | Length::Stretch)
+                    && !self.source.is_replaced(self.source_of(index))
+                {
+                    count = 2;
+                    break;
+                }
                 if own {
                     count += if source.first_child(self.source_of(index)).is_none() && !self.is_measured(index) { 2 } else { 1 };
                 }
