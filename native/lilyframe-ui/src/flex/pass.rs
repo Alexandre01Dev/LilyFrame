@@ -4398,18 +4398,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// The border-box width an `auto` width takes in the room its container has (`cb_width`), for a box that fills it: in a
-    /// block's flow, or an item its column stretches. None for any other, which fits its content in that room.
+    /// block's flow, or an item its column stretches. None for any other, which fits its content in that room (one whose lines
+    /// are across its container's too).
     fn filled_width(&self, node: u32, style: &Style, cb_width: Option<f64>) -> Option<f64> {
         let limits = [style.min_width, style.max_width];
         if !style.width.is_auto() || style.aspect_ratio.is_some() || style.position.out_of_flow() || limits.iter().any(|limit| limit.of_content()) {
             return None;
         }
         let room = cb_width?;
+        let parent = self.source.parent(self.source_of(node))?;
+        if !self.uniform && self.frame_of(parent).is_vertical() != self.frame_of(node).is_vertical() {
+            return None;
+        }
         let margins = style.margin.resolve(self.edge_basis(node, cb_width));
         let width = if self.auto_fills(node, style) {
             (room - margins.horizontal()).max(0.0)
         } else {
-            let parent = self.style(self.source.parent(self.source_of(node))?);
+            let parent = self.style(parent);
             if parent.display != Display::Flex || is_row(&parent) {
                 return None;
             }
