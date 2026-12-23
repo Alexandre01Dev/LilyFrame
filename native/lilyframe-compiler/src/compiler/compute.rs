@@ -1745,7 +1745,6 @@ impl Compilation {
         {
             return None;
         }
-        let fallback = self.options.font_fallback.as_ref()?;
         // (A text whose characters were each found in the face already is not asked about again: an accent or a curly
         // quote sent every other text of a French page to CoreText, 4 % of the page's compilation.)
         let printable = |ch: char| (' '..='~').contains(&ch);
@@ -1756,6 +1755,10 @@ impl Compilation {
             return None;
         }
         let (rest, first, monospace) = self.font_group(c);
+        if let Some(parts) = self.listed_runs(text, face, &rest, c) {
+            return Some(parts);
+        }
+        let fallback = self.options.font_fallback.as_ref()?;
         let request = crate::fallback::FallbackRequest {
             // (A space its face lacks is set with the face's own space glyph, `TrueType::missing_space`: asked as one.)
             text: text.replace(['\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200A}', '\u{202F}', '\u{205F}'], " "),
@@ -1795,6 +1798,42 @@ impl Compilation {
             parts.push((String::from_utf16_lossy(&units[at..]), None));
         }
         if parts.len() > 1 || parts[0].1.is_some() { Some(parts) } else { None }
+    }
+
+    /// The runs of a text whose face lacks characters that a font of the page's own has, one of the families listed after
+    /// it (`rest`): the platform's fallback knows none of these. None when no such font draws any of them.
+    fn listed_runs(&self, text: &str, face: &str, rest: &[String], c: &Computed) -> Option<Vec<(String, Option<String>)>> {
+        if !crate::site::has_site_faces() {
+            return None;
+        }
+        let listed: Vec<ListedFont> = rest.iter().filter_map(|family| ListedFont::of(self.fallback_face(family, c)?)).collect();
+        if !listed.iter().any(|font| font.of_page) {
+            return None;
+        }
+        let own = crate::site::face_font(face)?;
+        let mut parts: Vec<(String, Option<String>)> = Vec::new();
+        let (mut at, mut found) = (0, false);
+        while let Some(first) = text[at..].chars().next() {
+            let cluster = &text[at..at + cluster_length(&text[at..])];
+            at += cluster.len();
+            let own_draws = first.is_whitespace() || first.is_control() || shown(cluster).all(|ch| own.has(ch));
+            // (What a font of the platform listed before draws is left to the platform's fallback, which knows that one.)
+            let drawn_in = if own_draws { None } else { listed.iter().find_map(|font| Some((font.of_page, font.face_for(cluster)?))) };
+            let drawn_in = drawn_in.filter(|(of_page, _)| *of_page).map(|(_, name)| name);
+            found |= drawn_in.is_some();
+            match parts.last_mut() {
+                Some(last) if last.1.as_deref() == drawn_in => last.0.push_str(cluster),
+                _ => parts.push((cluster.to_string(), drawn_in.map(str::to_string))),
+            }
+        }
+        if !found {
+            return None;
+        }
+        let asked = |part: (String, Option<String>)| match part.1 {
+            Some(_) => vec![part],
+            None => self.engine_runs(&part.0, face, c).unwrap_or_else(|| vec![part]),
+        };
+        Some(parts.into_iter().flat_map(asked).collect())
     }
 
     /// The face a fallback family draws in: its face for the text's weight and style (`weighted_face`), else its
@@ -2181,6 +2220,55 @@ impl Compilation {
             hidden: false,
         })
     }
+}
+
+/// A face of a text's font group after its own (`Compilation::listed_runs`): its font, or its unicode-range subsets.
+struct ListedFont {
+    face: String,
+    /// From an @font-face rule.
+    of_page: bool,
+    font: Option<std::sync::Arc<crate::truetype::TrueType>>,
+    subsets: Option<std::sync::Arc<Vec<crate::site::FaceSegment>>>,
+}
+
+impl ListedFont {
+    /// None for a face without a font.
+    fn of(face: String) -> Option<ListedFont> {
+        let subsets = crate::site::face_segments(&face);
+        let font = if subsets.is_some() { None } else { Some(crate::site::face_font(&face)?) };
+        Some(ListedFont { of_page: subsets.is_some() || crate::site::site_face_file(&face).is_some(), face, font, subsets })
+    }
+
+    /// The face that draws the whole of a cluster.
+    fn face_for(&self, cluster: &str) -> Option<&str> {
+        let draws = |font: &crate::truetype::TrueType| shown(cluster).all(|ch| font.has(ch));
+        if let Some(font) = &self.font {
+            return draws(font).then_some(self.face.as_str());
+        }
+        let holds = |s: &crate::site::FaceSegment| shown(cluster).all(|ch| crate::cascade::range_covers(&s.ranges, ch));
+        self.subsets.iter().flat_map(|all| all.iter()).find(|s| holds(s) && s.font().is_some_and(|font| draws(font))).map(|s| s.face.as_str())
+    }
+}
+
+/// The characters of a cluster a font has to have.
+fn shown(cluster: &str) -> impl Iterator<Item = u32> + '_ {
+    cluster.chars().map(|ch| ch as u32).filter(|&ch| !crate::truetype::default_ignorable(ch))
+}
+
+/// How many bytes the first character of a text takes with the marks, the joiners and the variation selectors on it: one
+/// font draws them all.
+fn cluster_length(text: &str) -> usize {
+    const JOINER: char = '\u{200D}';
+    let mut before = JOINER;
+    for (at, ch) in text.char_indices() {
+        let joined = crate::unicode_classes::is_combining_mark(ch)
+            || matches!(ch, JOINER | '\u{200C}' | '\u{FE00}'..='\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0100}'..='\u{E01EF}');
+        if before != JOINER && !joined {
+            return at;
+        }
+        before = ch;
+    }
+    text.len()
 }
 
 /// Whether the fallback judges a character by itself, whatever is beside it: a Latin letter or sign, a quote, a dash, a

@@ -109,8 +109,9 @@ const OTHER_PROPERTIES: &[&str] = &[
     "contain-intrinsic-block-size",
     // MathML Core §4: math-depth, math-style, math-shift (MathML boxes, document ABI 42).
     "math-depth", "math-style", "math-shift",
-    // Whether a missing bold, italic or small capital is made (its values: `is_valid`).
-    "font-synthesis",
+    // Whether a missing bold, italic or small capital is made; a variable font's axes; the size its glyphs are brought
+    // to (their values: `is_valid`).
+    "font-synthesis", "font-variation-settings", "font-size-adjust",
     // CSS Anchor Positioning 1 (RECORD prop ANCHOR, resolved by the host).
     "anchor-name", "position-anchor", "position-try-fallbacks", "position-try",
 ];

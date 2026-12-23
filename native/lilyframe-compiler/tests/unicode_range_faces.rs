@@ -53,6 +53,43 @@ fn a_family_without_the_space_is_not_the_first_font() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// What a page's font lacks is drawn in the next of its list that has it, one of the page's own as well as one of the
+/// platform (WPT css-fonts `font-size-adjust-012`): in its subset, or in the size `font-size-adjust` gives it.
+#[test]
+fn a_page_s_second_font_draws_what_its_first_lacks() {
+    let fonts = std::path::Path::new("/System/Library/Fonts/Supplemental");
+    let folder = std::env::temp_dir().join(format!("lilyframe-listed-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/inter-opsz-latin.woff2"), folder.join("latin.woff2")).unwrap();
+    for (from, to) in [("Times New Roman.ttf", "times.ttf"), ("Courier New.ttf", "courier.ttf")] {
+        if std::fs::copy(fonts.join(from), folder.join(to)).is_err() {
+            eprintln!("no {from} on this machine: not tested");
+            return;
+        }
+    }
+    let html = "<!DOCTYPE html><style>@font-face { font-family: Latin; src: url(latin.woff2) } @font-face { font-family: Wide; src: url(times.ttf) }\n\
+        @font-face { font-family: Cut; src: url(times.ttf); unicode-range: U+20-7F } @font-face { font-family: Cut; src: url(courier.ttf); unicode-range: U+400-42F }\n\
+        p { font-family: Latin, Wide; font-optical-sizing: none } #b { font-family: Latin, Cut, Wide } #c { font-family: Latin, Arial, Wide } #e { font-size-adjust: calc(0.3 * 3) }</style>\n\
+        <p id=a>a \u{416}\u{301}\u{436} b</p><p id=b>a\u{416}\u{436}</p><p id=c>a\u{416}</p><p id=d>ab</p><p id=e>a\u{416}</p>";
+    std::fs::write(folder.join("index.html"), html).unwrap();
+    let page = compile_site(&folder.to_string_lossy(), "index.html", desktop_options(800.0, 600.0)).unwrap();
+    let runs = |id: &str| -> Vec<(String, String)> {
+        let node = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).expect(id);
+        let texts = page.tree.descendants_and_self(node).into_iter().filter(|&n| page.tree[n].text.is_some());
+        texts.map(|n| (page.tree[n].text.clone().unwrap(), page.tree[n].text_style.face.clone().unwrap_or_default())).collect()
+    };
+    let of = |all: &[(&str, &str)]| all.iter().map(|&(t, f)| (t.to_string(), f.to_string())).collect::<Vec<_>>();
+    assert_eq!(runs("a"), of(&[("a ", "latin"), ("\u{416}\u{301}\u{436}", "wide"), (" b", "latin")]));
+    let b = runs("b");
+    assert_eq!((b.len(), b[0].1.as_str(), b[2].1.as_str()), (3, "latin", "wide"), "{b:?}");
+    assert!(is_subset_face(&b[1].1) || b[1].1 == "cut", "{b:?}");
+    assert!(runs("c").iter().all(|(_, face)| face != "wide"), "a font of the platform listed before it: {:?}", runs("c"));
+    assert_eq!(runs("d"), of(&[("ab", "latin")]));
+    let e = runs("e");
+    assert!(e.len() == 2 && e[0].1 != "latin" && e[1].1 != "wide" && e[1].1.starts_with("wide"), "{e:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// A font of this machine with no Latin `a` and a character Arial lacks, and that character: what a subset without
 /// Latin stands for. None on a machine without one (the test then passes, saying so).
 fn font_without_latin(arial: &TrueType) -> Option<(String, char)> {

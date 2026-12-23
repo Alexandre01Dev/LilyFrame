@@ -1866,6 +1866,11 @@ pub fn site_faces() -> Vec<String> {
     site_face_table().lock().unwrap().keys().cloned().collect()
 }
 
+/// Whether a site has faces of its own.
+pub fn has_site_faces() -> bool {
+    !site_face_table().lock().unwrap().is_empty()
+}
+
 /// The file of a site's own face.
 pub fn site_face_file(face: &str) -> Option<String> {
     site_face_entry(face)?.get().cloned()
@@ -1916,7 +1921,7 @@ fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
 }
 
 /// A face's font, with the line metrics of the font it stands in for (`fallback::stand_in_lines`).
-fn face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
+pub(crate) fn face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
     let file = face_file(face)?;
     let Some((ascent, descent, gap, em)) = crate::fallback::stand_in_lines(face) else { return loaded_font(&file) };
     static STAND_INS: OnceLock<Mutex<HashMap<String, Option<std::sync::Arc<TrueType>>>>> = OnceLock::new();
