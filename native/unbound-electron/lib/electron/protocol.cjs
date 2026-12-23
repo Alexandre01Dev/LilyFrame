@@ -210,12 +210,35 @@ async function callbackAnswer(kind, a) {
 }
 
 let spoolRoot = null;
+const SPOOL = 'unbound-electron-schemes-';
 
-/** The process's spool folder (made when first needed, gone when the process ends). */
+/** Removes from `folder` the spools of processes that ended without removing theirs: a folder (not a link) of this user,
+ *  of that name, whose process is there no more. */
+async function dropLeftovers(folder) {
+  for (const name of await fs.promises.readdir(folder)) {
+    const [, pid] = /^unbound-electron-schemes-([1-9]\d*)-[A-Za-z0-9]{6}$/.exec(name) || [];
+    if (!pid || isRunning(Number(pid))) continue;
+    const at = path.join(folder, name);
+    const is = await fs.promises.lstat(at).catch(() => null);
+    if (is && is.isDirectory() && (!process.getuid || is.uid === process.getuid())) await fs.promises.rm(at, { recursive: true, force: true }).catch(() => {});
+  }
+}
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code !== 'ESRCH';
+  }
+}
+
+/** The process's spool folder (made when first needed, gone when the process ends), its user's alone; named after the
+ *  process, for the next one to know it when this one crashed. */
 function spoolFolder() {
   if (spoolRoot) return spoolRoot;
-  spoolRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-electron-schemes-'));
+  spoolRoot = fs.mkdtempSync(path.join(os.tmpdir(), `${SPOOL}${process.pid}-`));
   const root = spoolRoot;
+  setTimeout(() => dropLeftovers(os.tmpdir()).catch(() => {}), 5000).unref();
   process.once('exit', () => {
     try {
       fs.rmSync(root, { recursive: true, force: true });
@@ -225,9 +248,18 @@ function spoolFolder() {
 }
 
 let documents = 0;
-/** A document of the web's own folder in the spool (`spoolSite`'s `within`), and its end, once no page reads it. */
-const documentFolder = () => path.join(spoolFolder(), '.documents', String(++documents));
+/** A document of the web's own folder in the spool (`spoolSite`'s `within`), and its end, once no page reads it. What the
+ *  document names (its sheets, scripts, pictures, fonts) is in it too, apart (`filesOf`), and goes with it: read again
+ *  as long as the page is there (a picture decoded again, a sheet cascaded again), and by no other page. */
+const kept = new Set();
+function documentFolder() {
+  const folder = path.join(spoolFolder(), '.documents', String(++documents));
+  kept.add(folder);
+  return folder;
+}
+const filesOf = (folder) => folder && path.join(folder, '.files');
 function dropDocument(folder) {
+  kept.delete(folder);
   if (folder && spoolRoot && path.dirname(folder) === path.join(spoolRoot, '.documents')) fs.rm(folder, { recursive: true, force: true }, () => {});
 }
 
@@ -281,8 +313,8 @@ function spool(url, bytes, options = {}) {
   const file = path.join(site.root, ...names);
   const inside = path.relative(site.root, file);
   const write = (to) => {
-    fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.writeFileSync(to, bytes);
+    fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(to, bytes, { mode: 0o600 });
     return to;
   };
   if (inside && !inside.startsWith('..') && !path.isAbsolute(inside)) {
@@ -1053,7 +1085,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
 }
 
 /** The file `url` (of a custom scheme) is for a window (`context` as respond's), as its handler says: its path (a
- * spooled one for bytes), or null. */
+ * spooled one for bytes, with the files of the context's `document`, a folder, or in the mirror every page shares), or
+ * null. */
 async function resolveToFile(url, context = null) {
   let answer;
   try {
@@ -1065,17 +1098,20 @@ async function resolveToFile(url, context = null) {
   if (!answer || answer.blocked || answer.failed) return null;
   if (answer.file) return answer.file;
   if (answer.status < 200 || answer.status > 299) return null;
+  // (Its page gone meanwhile: written, it would stay.)
+  const page = context && context.document;
+  if (page && !kept.has(page)) return null;
   // (A page's subresource, by the type it is asked as: an address with a query is a file of its own (`spool`); a window's
   // page, an iframe's document, and a file asked for no request in particular, at their path's place.)
   const subresource = !!(context && context.resourceType && !['mainFrame', 'subFrame'].includes(context.resourceType));
-  return spool(answer.url || url, answer.bytes, { query: subresource });
+  return spool(answer.url || url, answer.bytes, { query: subresource, within: filesOf(page) });
 }
 
 /**
  * A window's page from the web (`loadURL('https://…')`): requested as a browser navigates (through the window's
  * session: its webRequest listeners, its interception of the scheme, its cookies), its redirects followed, its body
- * written where a mirror of its own has its address. { file, folder (that mirror's, `dropDocument` once the page is
- * gone; none for a file of the disk), url (the address it ended at), status, statusText }, or
+ * written where a mirror of its own has its address. { file, folder (that mirror's, `options.folder` or a new one:
+ * `dropDocument` once the page is gone; none for a file of the disk), url (the address it ended at), status, statusText }, or
  * { failed: { errno, code } } (Chromium's: `ERR_NAME_NOT_RESOLVED`, -105). An answer of any status is the page, as
  * Chromium shows a server's 404 page. `options`: { method, headers, body, referrer, onRedirect(url, status),
  * resourceType ('mainFrame', or 'subFrame' for an iframe's document, whose WebFrameMain is the context's `frame`),
@@ -1111,7 +1147,7 @@ async function loadPage(url, context = {}, options = {}) {
   if (answer.failed) return { failed: answer.failed };
   const at = answer.url || url;
   if (answer.file) return { file: answer.file, url: at, status: 200, statusText: 'OK', headers: {} };
-  const folder = documentFolder();
+  const folder = options.folder || documentFolder();
   const file = spool(at, answer.bytes, { within: folder });
   if (!file) return { failed: network.failure('FAILED') };
   return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {} };
@@ -1146,7 +1182,10 @@ module.exports = {
   respond,
   resolveToFile,
   loadPage,
+  documentFolder,
+  filesOf,
   dropDocument,
+  dropLeftovers,
   spool,
   originOf(url) {
     return require('./network.cjs').originOf(url);

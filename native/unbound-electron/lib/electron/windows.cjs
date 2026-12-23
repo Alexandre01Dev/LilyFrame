@@ -998,12 +998,14 @@ class BrowserWindow extends EventEmitter {
     // (A navigation that posts validates the cache too (navigation_request.cc, CalculateCacheLoadFlags).)
     const cache = how.cache || (posted ? 'validate' : null);
     // (What the page names is asked for as it comes, its window to take each answer: early.cjs.)
-    this._early = new Early((address, _kind, page) => resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page, coming: page }));
+    const folder = lazy.protocol.documentFolder();
+    this._early = new Early((address, _kind, page) => resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page, coming: page, document: folder }));
     const loaded = await lazy.protocol.loadPage(
       url,
       { webContents: wc, ...(how.initiator ? { initiator: how.initiator } : {}) },
       {
         heard: this._early,
+        folder,
         method: posted ? 'POST' : 'GET',
         body: posted,
         headers,
@@ -1023,7 +1025,7 @@ class BrowserWindow extends EventEmitter {
     if (this._leaving === leaving) this._leaving = null;
     const aborted = navigation !== this._navigation || this._destroyed;
     if (aborted || loaded.failed) {
-      lazy.protocol.dropDocument(loaded.folder);
+      lazy.protocol.dropDocument(folder);
       const { errno, code } = aborted ? { errno: -3, code: 'ERR_ABORTED' } : loaded.failed;
       const e = new Error(`${code} (${errno}) loading '${url}'`);
       e.code = code;
@@ -1039,7 +1041,7 @@ class BrowserWindow extends EventEmitter {
     }
     if (how.take && how.take({ url: loaded.url, status: loaded.status, headers: loaded.headers, file: loaded.file })) {
       this._endAhead(ahead);
-      lazy.protocol.dropDocument(loaded.folder);
+      lazy.protocol.dropDocument(folder);
       return;
     }
     const resolved = remoteSite(loaded);
@@ -1059,7 +1061,7 @@ class BrowserWindow extends EventEmitter {
       this._respawning = true;
       this._kill();
     }
-    wc._keepDocument(loaded.folder);
+    wc._keepDocument(folder);
     await this._spawn(resolved);
     return done;
   }
@@ -1561,7 +1563,7 @@ class BrowserWindow extends EventEmitter {
       case 'protocol':
         // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type.)
         ((!frame && this._early && this._early.take(String(msg.url), initiator)) ||
-          resolvePage(String(msg.url), { webContents: wc, resourceType: resourceTypeOf(String(msg.url)), initiator, ...by })
+          resolvePage(String(msg.url), { webContents: wc, resourceType: resourceTypeOf(String(msg.url)), initiator, document: (frame && frame._document) || wc._documents[0], ...by })
         ).then(
           (r) => answer(JSON.stringify(r ? { path: r.file } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),
@@ -1663,10 +1665,10 @@ class BrowserWindow extends EventEmitter {
     // (The folder that stands for its origin in the spool, as a page from the web's: its relative addresses its own.)
     const mirror = lazy.protocol.spoolSite(loaded.url, loaded.folder);
     let root, base, files;
-    if (loaded.folder) wc._documents.push(loaded.folder);
+    if (loaded.folder) wc._documents.push((frame._document = loaded.folder));
     if (mirror && isInside(loaded.file, mirror.root)) {
       ({ root, base } = mirror);
-      files = lazy.protocol.spoolSite(loaded.url).root;
+      files = lazy.protocol.spoolSite(loaded.url, lazy.protocol.filesOf(loaded.folder)).root;
     } else {
       root = path.dirname(loaded.file);
       base = new URL('.', loaded.url).href.replace(/\/$/, '');
@@ -2562,8 +2564,8 @@ function remoteSite(loaded) {
   } catch {}
   if (mirror && isInside(loaded.file, mirror.root)) {
     const page = path.relative(mirror.root, loaded.file).split(path.sep).join('/') + rest;
-    // (`files`: where its scripts, sheets and images are kept, the mirror every page shares: the same site.)
-    return { site: mirror.root, page, file: loaded.file, schemeSite: { root: mirror.root, base: mirror.base, files: lazy.protocol.spoolSite(loaded.url).root }, network: true };
+    // (`files`: where its scripts, sheets and images are kept, beside it: the same site.)
+    return { site: mirror.root, page, file: loaded.file, schemeSite: { root: mirror.root, base: mirror.base, files: lazy.protocol.spoolSite(loaded.url, lazy.protocol.filesOf(loaded.folder)).root }, network: true };
   }
   // (A body the mirror could not hold at its place: its own folder, its relative addresses still asked by address.)
   return { site: path.dirname(loaded.file), page: path.basename(loaded.file) + rest, file: loaded.file, network: true };
