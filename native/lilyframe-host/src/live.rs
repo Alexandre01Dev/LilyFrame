@@ -681,7 +681,7 @@ impl LiveStates {
             return Ok(None);
         }
         let started = std::time::Instant::now();
-        let count = changes.attributes.len();
+        let count = changes.attributes.len() + changes.struts.len();
         let r = self.page.restructure(&changes)?;
         let out = if self.patches_in_place(&r) { self.patched_in_place(&r) } else { self.retree(r.remap.as_deref(), &r.patched).map(DomRestructured::Tree) };
         if crate::trace::live() {

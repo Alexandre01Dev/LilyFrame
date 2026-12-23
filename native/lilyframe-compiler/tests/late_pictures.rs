@@ -121,7 +121,7 @@ fn addresses() -> Vec<String> {
 
 fn bring_in(page: &mut CompiledPage) -> usize {
     let changes = page.pictures_come(&|a| COME.lock().unwrap().as_ref().unwrap().0.contains(a));
-    let count = changes.attributes.len();
+    let count = changes.attributes.len() + changes.struts.len();
     if count > 0 {
         page.restructure(&changes).expect("in place");
     }
@@ -367,6 +367,80 @@ fn a_text_before_an_element_has_its_font_once_it_comes() {
         }
     }
     assert!(stayed.is_empty(), "in place differs from compiled whole: {stayed:#?}");
+}
+
+/// Containers of each kind around texts in fonts to come: what is not a box with nothing but elements in it is built
+/// again whole (an anonymous box, a marker, a pseudo-element, a line, a length in the font's own unit).
+const BOXES: &str = "<!doctype html><html><head><style>
+    @font-face { font-family: Late; src: url(late.ttf) }
+    @font-face { font-family: Late; font-weight: 700; src: url(bold.ttf) }
+    @font-face { font-family: Swapped; src: url(swapped.ttf); font-display: swap }
+    @font-face { font-family: Gone; src: url(missing.ttf) }
+    body { font-family: Late, Swapped, serif; line-height: normal }
+    .flex { display: flex } .grid { display: grid; grid-template-columns: 1fr 1fr } .bold { font-weight: 700 }
+    .other { font-family: Swapped, Late, monospace } .gone { font-family: Gone, Late } .none { font-family: serif }
+    .ch { width: 20ch; height: 3ex } .adjust { font-size-adjust: .4 } .before::before { content: 'b' } .empty::before { content: '' }
+    .first::first-line { color: red } .cell { display: table-cell } .item { display: list-item; margin-left: 30px }
+    .contents { display: contents } .inline { display: inline-block } .marks { text-emphasis: dot } .up { writing-mode: vertical-rl }
+    .columns { columns: 2 } .hide { display: none } .weight { font-weight: 550 } .pre { white-space: pre }
+    </style></head><body>
+    <div class=flex><div id=in-flex><p>one <b>two</b></p></div><section class=bold><p>three</p></section></div>
+    <div class='grid other'><div><p>four</p></div><div class=gone><div><p>five</p></div></div></div>
+    <div class=none><div><p>six</p></div></div><div class=ch><p>seven</p></div><div class=adjust><p>eight</p></div>
+    <div class=before><p>nine</p></div><div class=empty><p>ten</p></div><div class=first><p>eleven</p></div>
+    <div><div class=cell><p>twelve</p></div><span>thirteen</span></div><div class=item><p>fourteen</p></div>
+    <div class=contents><p>fifteen</p></div><div class=inline><p>sixteen</p></div><div class=marks><p>seventeen</p></div>
+    <div class=up><p>eighteen</p></div><div class=columns><p>nineteen</p><p>twenty</p></div><div class=hide><p>none</p></div>
+    <div class=weight><p>twenty-one</p></div><fieldset><legend>l</legend><p>twenty-two</p></fieldset><div></div>
+    <table><tr><td><p>cell</p></td></tr></table><details open><summary>s</summary><p>held</p></details>
+    <div class=flex> <div> <p>spaced</p> </div> <section class=bold> <p>out</p> </section> </div> <div> <span>in</span> <span>line</span> </div>
+    <div class='grid pre'> <div> <p>kept</p> </div> </div> <ul> <li> <p>marked</p> </li> </ul> <div class='ch other'> <div> <p>font's own</p> </div> </div>
+    <ruby><rb>base</rb><rt>text</rt></ruby><button><div><p>pressed</p></div></button><img src=plain.gif>
+    </body></html>";
+
+/// A container's font comes: its strut alone is made again, and the page is the one compiled with what has come.
+#[test]
+fn a_box_without_text_has_its_strut_made_again_alone() {
+    use lilyframe_compiler::site::{fonts_came, late_fonts};
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let font = |name: &str| std::path::PathBuf::from(format!("/System/Library/Fonts/Supplemental/{name}.ttf"));
+    if ["Arial", "Georgia", "Georgia Bold"].iter().any(|name| !font(name).exists()) {
+        return;
+    }
+    let (folder, options) = site("boxes");
+    for (from, to) in [("Georgia", "late.ttf"), ("Georgia Bold", "bold.ttf"), ("Arial", "swapped.ttf")] {
+        std::fs::copy(font(from), folder.0.join("answers").join(to)).unwrap();
+    }
+    let whole = || compile_dom(html::parse_with(BOXES, false, true), options.clone());
+    let come = |a: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(a);
+    let fonts = ["late.ttf", "bold.ttf", "swapped.ttf", "missing.ttf"];
+    for first in 0..fonts.len() {
+        COME.lock().unwrap().as_mut().unwrap().0.clear();
+        let mut page = whole();
+        let strut = |page: &CompiledPage| page.tree[page.element_nodes().unwrap().of(id(&page.dom, "in-flex"))].strut.as_ref().unwrap().face.clone().unwrap();
+        assert!(!strut(&page).contains("late"));
+        let mut alone = 0;
+        for n in 0..fonts.len() {
+            let name = fonts[(first + n) % fonts.len()];
+            answer(&format!("https://app.test/{name}"));
+            fonts_came(&come);
+            let changes = page.pictures_come(&come);
+            alone += changes.struts.len();
+            assert!(changes.struts.iter().all(|e| !changes.attributes.contains(e)));
+            page.restructure(&changes).expect("in place");
+            assert_eq!(bring_in(&mut page), 0, "{name} brought in twice");
+            let fresh = whole();
+            if records(&page) != records(&fresh) {
+                let x = lilyframe_compiler::record::node_section(&page.tree, page.root.unwrap());
+                let y = lilyframe_compiler::record::node_section(&fresh.tree, fresh.root.unwrap());
+                panic!("{name}, {n} before it: {:?}", lilyframe_compiler::record::describe_differences(&x, &y, 6));
+            }
+        }
+        assert!(alone >= 8 && strut(&page).contains("late"), "{alone} alone");
+        answer("https://app.test/plain.gif");
+        bring_in(&mut page);
+        assert!(!page.awaits_pictures() && late_fonts().is_none());
+    }
 }
 
 /// A page's fonts to come are not waited for either: its texts are laid out in the next of their list, those of a font

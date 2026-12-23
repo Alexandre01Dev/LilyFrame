@@ -31,11 +31,13 @@ pub struct DomChanges {
     /// For elements of `parents`: whether `:empty` matched it before the batch (None: not known, noted after a change).
     /// One empty as before matches what it matched (`Compilation::restructure`), whatever `:empty` rule there is.
     pub empty_before: HashMap<ElementId, Option<bool>>,
+    /// Elements whose strut alone is to be made again, a font of it come (`CompiledPage::pictures_come`).
+    pub struts: Vec<ElementId>,
 }
 
 impl DomChanges {
     pub fn is_empty(&self) -> bool {
-        self.parents.is_empty() && self.attributes.is_empty() && !self.sheets
+        self.parents.is_empty() && self.attributes.is_empty() && !self.sheets && self.struts.is_empty()
     }
 
     /// Notes an attribute's value before it changes (the first one in the batch is kept).
@@ -301,6 +303,25 @@ impl Compilation {
             }
         }
         (reach, hosts)
+    }
+
+    /// The face of these elements' struts, a font of it come (`coming_struts`), but for those built again meanwhile.
+    fn struts_again(&mut self, elements: &[ElementId], r: &mut Restructured) {
+        let _late = crate::site::LatePictures::during(true);
+        for &e in elements {
+            let (Some(node), Some(c)) = (self.node_of.get(&e), self.computed.get(&e).cloned()) else { continue };
+            let Some((_, text)) = self.coming_struts.remove(&e) else { continue };
+            let (face, late) = crate::site::coming_in(|| if text { self.leaf_face(&c) } else { self.box_face(&c) });
+            if !late.is_empty() {
+                self.coming_struts.insert(e, (late, text));
+            }
+            if let Some(strut) = self.tree[node].strut.as_ref().filter(|strut| strut.face != face) {
+                let strut = crate::node::TextStyle { face, ..(**strut).clone() };
+                self.tree[node].strut = Some(strut.into());
+                r.patched.insert(node);
+                r.count += 1;
+            }
+        }
     }
 
     /// Compiles the DOM's changes into the tree (the DOM changed already). Err (why) when it cannot: the page must then
@@ -1846,6 +1867,9 @@ impl CompiledPage {
         // the elements set in it.)
         let checking = crate::site::checking();
         let mut out = c.restructure(changes);
+        if let Ok(r) = out.as_mut() {
+            c.struts_again(&changes.struts, r);
+        }
         drop(checking);
         drop(measured);
         c.note_has_asked(&pass);
@@ -1885,7 +1909,7 @@ impl CompiledPage {
 
     /// Whether elements were built without a picture of theirs, which is to come (`pictures_come`).
     pub fn awaits_pictures(&self) -> bool {
-        self.compilation.as_ref().is_some_and(|c| !c.coming.is_empty())
+        self.compilation.as_ref().is_some_and(|c| !c.coming.is_empty() || !c.coming_struts.is_empty())
     }
 
     /// What `restructure` is to build again now that pictures the page was built without have come: the elements that
@@ -1893,11 +1917,25 @@ impl CompiledPage {
     pub fn pictures_come(&mut self, come: &dyn Fn(&str) -> bool) -> DomChanges {
         let mut changes = DomChanges::default();
         let Some(c) = self.compilation.as_deref_mut() else { return changes };
-        let Compilation { coming, node_of, .. } = c;
+        let Compilation { coming, coming_struts, node_of, element_of, computed, .. } = c;
         coming.retain(|e, _| node_of.contains_key(e));
+        coming_struts.retain(|e, _| node_of.contains_key(e));
         let mut known: HashMap<&str, bool> = HashMap::new();
-        for (&e, addresses) in coming.iter() {
-            if addresses.iter().any(|a| *known.entry(a.as_str()).or_insert_with(|| come(a))) {
+        let whole = coming.iter().map(|(e, addresses)| (e, addresses, false));
+        let struts = coming_struts.iter().map(|(e, (addresses, _))| (e, addresses, true));
+        for (&e, addresses, strut) in whole.chain(struts) {
+            if !addresses.iter().any(|a| *known.entry(a.as_str()).or_insert_with(|| come(a))) || changes.attributes.contains(&e) {
+                continue;
+            }
+            // (A box of its own that is no element's may have its strut too: built again with it, as is one whose values
+            // are not kept, and one that waits for something else as well, a text of its own in the same font.)
+            let alone = strut
+                && !coming.contains_key(&e)
+                && computed.contains_key(&e)
+                && self.tree[node_of.of(e)].children.iter().all(|n| element_of.contains_key(n));
+            if alone {
+                changes.struts.push(e);
+            } else {
                 changes.attributes.insert(e);
                 changes.note_previous(e, PICTURE, None);
             }
@@ -2025,6 +2063,7 @@ impl CompiledPage {
             all.extend(&c.beside_of);
             all.extend(c.holders.keys());
             all.extend(c.coming.keys());
+            all.extend(c.coming_struts.keys());
             all.extend(c.order_of.keys());
             all.extend(&c.viewport_elements);
             all.extend(c.built.keys());
@@ -2099,6 +2138,7 @@ impl Compilation {
             self.beside_of.remove(&e);
             self.holders.remove(&e);
             self.coming.remove(&e);
+            self.coming_struts.remove(&e);
             self.order_of.remove(&e);
             self.viewport_elements.remove(&e);
             self.container_units.remove(&e);

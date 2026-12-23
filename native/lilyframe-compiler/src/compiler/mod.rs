@@ -617,6 +617,10 @@ pub struct Compilation {
     /// The elements built without a picture of theirs, asked and to come, with its address (their ::before's and ::after's,
     /// a background, a mask: each its own): built again once it has come (`CompiledPage::pictures_come`).
     pub(crate) coming: HashMap<ElementId, Vec<String>>,
+    /// The boxes that wait for a font in their strut, by its addresses, and whether it is the face their text would have
+    /// (`leaf_face`; else `box_face`): one that waits for nothing else is as it was once it comes, but for that
+    /// (`struts_again`).
+    pub(crate) coming_struts: HashMap<ElementId, (Vec<String>, bool)>,
     /// The addresses of the style sheets scripts added that are to come (`CompiledPage::sheet_come`).
     pub(crate) coming_sheets: Vec<String>,
     /// The counters last noted, and as they were (`pseudo::CountersNoted::after` compares with them).
@@ -868,6 +872,7 @@ impl Compilation {
             beside: HashMap::new(),
             beside_of: Default::default(),
             coming: HashMap::new(),
+            coming_struts: HashMap::new(),
             coming_sheets: Vec::new(),
             last_note: Rc::new(pseudo::CountersNoted::empty()),
             last_counters: Vec::new(),

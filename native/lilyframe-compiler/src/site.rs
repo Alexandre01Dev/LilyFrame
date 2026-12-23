@@ -696,6 +696,14 @@ pub(crate) fn take_coming() -> Vec<String> {
     COMING.with(|c| c.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
 }
 
+/// What `ask` gives, and the addresses it alone noted, told apart from those noted before.
+pub(crate) fn coming_in<T>(ask: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let before = take_coming();
+    let out = ask();
+    let asked = COMING.with(|c| c.borrow_mut().as_mut().map(|list| std::mem::replace(list, before)).unwrap_or_default());
+    (out, asked)
+}
+
 /// Whether the last picture this thread asked for (`image_address`) is to come: none for now, not a broken one.
 pub fn picture_coming() -> bool {
     LAST_COMING.with(std::cell::Cell::get)
