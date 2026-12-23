@@ -1254,7 +1254,7 @@ pub(super) fn outer_kind(n: &Node) -> u32 {
 fn inherits_same(a: &Computed, b: &Computed) -> bool {
     // The colour and the style of the line drawn under, over or through the text of what is in the element.
     let decoration = |c: &Computed| {
-        if c.underline_own || c.overline_own || c.line_through_own {
+        if c.own_lines() != [false; 3] {
             (c.decoration_color.unwrap_or(c.color), c.decoration_style.clone())
         } else {
             (c.decoration_inherited_rgba, c.decoration_inherited_style.clone())
@@ -1308,9 +1308,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.selectable == b.selectable
         && a.selection_background == b.selection_background
         && a.selection_text == b.selection_text
-        && (a.underline_inherited || a.underline_own) == (b.underline_inherited || b.underline_own)
-        && (a.overline_inherited || a.overline_own) == (b.overline_inherited || b.overline_own)
-        && (a.line_through_inherited || a.line_through_own) == (b.line_through_inherited || b.line_through_own)
+        && a.text_lines() == b.text_lines()
         && a.text_shadows == b.text_shadows
         && a.group_opacity() == b.group_opacity()
         && a.caret_color == b.caret_color

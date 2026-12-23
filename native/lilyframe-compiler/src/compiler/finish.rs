@@ -328,6 +328,19 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             }
         }
     };
+    // The lines the boxes around it draw on their text stop at a box out of the flow, one that floats, and one that is an
+    // atom of its line (CSS Text Decoration 3 §2; Edge 159, an item of a flex container that floats included). At a
+    // ruby's annotation too.
+    if floats
+        || tag == "rt"
+        || c.position == "absolute"
+        || c.position == "fixed"
+        || matches!(s.display, UiDisplay::InlineBlock | UiDisplay::InlineFlex | UiDisplay::InlineGrid | UiDisplay::InlineTable)
+    {
+        (c.underline_inherited, c.overline_inherited, c.line_through_inherited) = (false, false, false);
+        c.decoration_inherited_rgba = 0;
+        c.decoration_inherited_style = None;
+    }
     let left_to_right_over = match c.unicode_bidi {
         UiTextFlags::UnicodeBidiBidiOverride | UiTextFlags::UnicodeBidiIsolateOverride => c.direction == "ltr",
         UiTextFlags::None => parent.left_to_right_over && matches!(display, "inline" | "contents"),

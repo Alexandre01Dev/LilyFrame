@@ -1568,22 +1568,23 @@ impl Compilation {
         // A size of 0 is sent as it is (document ABI 40): no advance but the letter and word spacing, lines of no
         // height when normal or a number. Its font is the face's 1 px one (the host's document keys it so).
         let (lines, decoration_style) = decoration_of(c);
+        let [underline, overline, line_through] = c.text_lines();
         let ts = TextStyle {
             font_size: size,
             rgba: color,
             line_height,
             letter_spacing: c.letter_spacing() + tracking,
             face,
-            underline: c.underline_own || c.underline_inherited,
-            overline: c.overline_own || c.overline_inherited,
-            line_through: c.line_through_own || c.line_through_inherited,
+            underline,
+            overline,
+            line_through,
             unsmoothed: unsmoothed(c),
             unligated: unligated(c) || self.unligated_by_rule(c),
             decoration_rgba: if lines == color { 0 } else { lines },
             shadow: text_shadow_of(c),
             decoration_style,
-            underline_offset: if c.underline_own || c.underline_inherited { underline_offset_of(c) } else { None },
-            decoration_thickness: if c.underline_own || c.underline_inherited || c.overline_own || c.overline_inherited || c.line_through_own || c.line_through_inherited { decoration_thickness_of(c) } else { None },
+            underline_offset: if underline { underline_offset_of(c) } else { None },
+            decoration_thickness: if underline || overline || line_through { decoration_thickness_of(c) } else { None },
             emphasis: self.emphasis_of(c),
         };
         let make = |part: &str, part_face: Option<String>, small: bool| -> Node {
@@ -2688,9 +2689,8 @@ fn ui_white_space(white_space: &str) -> UiWhiteSpace {
 /// A text's decoration lines: their colour (its element's own lines', else those its ancestors give it; 0 when there
 /// are none) and their style the same way (solid when none is named: 0; 1 double, 2 dotted, 3 dashed, 4 wavy).
 fn decoration_of(c: &Computed) -> (u32, u8) {
-    let own_lines = c.underline_own || c.overline_own || c.line_through_own;
-    let any_lines = own_lines || c.underline_inherited || c.overline_inherited || c.line_through_inherited;
-    if !any_lines {
+    let own_lines = c.own_lines() != [false; 3];
+    if c.text_lines() == [false; 3] {
         return (0, 0);
     }
     let lines = fade(if own_lines { c.decoration_color.unwrap_or(c.color) } else { c.decoration_inherited_rgba }, if c.shows_contents() { c.group_opacity() } else { 0.0 });
