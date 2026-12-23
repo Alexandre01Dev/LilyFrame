@@ -1919,6 +1919,11 @@ impl Document {
         self.offsets_serial
     }
 
+    /// Counts the readings of the scene (`refresh_scene`): the document's revision at the last one.
+    pub fn scene_serial(&self) -> u64 {
+        self.scene_revision
+    }
+
     /// When a scroll container's offset last changed.
     pub fn scrolled_when(&self) -> Option<std::time::Instant> {
         self.offsets_when

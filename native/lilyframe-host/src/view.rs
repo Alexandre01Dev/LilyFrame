@@ -607,6 +607,9 @@ pub struct View {
     clip_commands: Vec<usize>,
     /// The boxes the last frame drew as planes seen in depth.
     planes: crate::planes::Planes,
+    /// The transformed boxes (`moved_boxes`), found once for the document's revision, its boxes' scrolling, the scene
+    /// and the number of nodes they were found at.
+    turned: std::cell::RefCell<((u64, u64, u64, usize), std::rc::Rc<TurnedBoxes>)>,
     /// The window's bars' look over a dark background (`ScrollbarStyle::on_dark`), vertical and sideways: made at its
     /// first use, again once the look changes (`bar_style`).
     dark_bars: Option<(ScrollbarStyle, ScrollbarStyle)>,
@@ -836,6 +839,57 @@ struct Scrolled {
     end: usize,
     x: f64,
     y: f64,
+}
+
+/// A box of the page drawn through a transformation: its node, the last node of its subtree, the nearest such box it is in
+/// (its place among them), and the map from where a point is drawn to where what is there is laid out, `x' = a x + c y + e`,
+/// `y' = b x + d y + f`; none for a box flattened to a line, where nothing is found.
+#[derive(Debug, Clone, Copy)]
+struct Turned {
+    node: usize,
+    end: usize,
+    around: Option<usize>,
+    back: Option<[f64; 6]>,
+}
+
+/// The page's transformed boxes in tree order, and the runs of the scene's items in the outermost ones.
+#[derive(Debug, Default)]
+struct TurnedBoxes {
+    boxes: Vec<Turned>,
+    runs: Vec<std::ops::Range<usize>>,
+}
+
+/// What draws the page's boxes elsewhere than where they are laid out, which is all the scene knows: the boxes that
+/// scroll and the transformed ones.
+pub(crate) struct Moved {
+    scrolled: Vec<Scrolled>,
+    turned: std::rc::Rc<TurnedBoxes>,
+}
+
+impl Moved {
+    /// The nearest transformed box `n` is or is in.
+    fn around(&self, n: usize) -> Option<&Turned> {
+        let boxes = &self.turned.boxes;
+        let mut at = boxes.partition_point(|t| t.node <= n).checked_sub(1);
+        while let Some(t) = at.map(|i| &boxes[i]) {
+            if n <= t.end {
+                return Some(t);
+            }
+            at = t.around;
+        }
+        None
+    }
+
+    /// Whether the scene's item `i` is drawn where it is laid out, without a look at whose box it is.
+    fn leaves(&self, i: usize) -> bool {
+        let runs = &self.turned.runs;
+        self.scrolled.is_empty() && runs[..runs.partition_point(|r| r.start <= i)].last().is_none_or(|r| r.end <= i)
+    }
+}
+
+/// Whether a point is in a box.
+fn holds(b: &core::SceneItem, (x, y): (f64, f64)) -> bool {
+    x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height
 }
 
 /// One level of a node's place in the paint order (`View::paint_level`): its phase (0 positioned with a negative
@@ -1302,6 +1356,7 @@ impl View {
             scrollports: HashMap::new(),
             clip_commands: Vec::new(),
             planes: crate::planes::Planes::default(),
+            turned: Default::default(),
             dark_bars: None,
             box_looks: Vec::new(),
             page_bar: false,
@@ -1735,7 +1790,7 @@ impl View {
     fn out_of_a_shape(&self, n: usize, x: f32, y: f32) -> bool {
         let up = |at: &usize| self.page.nodes[*at].parent;
         std::iter::successors(Some(n), up).any(|n| self.page.nodes[n].clip_path.is_some())
-            && self.clipped_at(n, f64::from(x + self.scroll_x), f64::from(y + self.scroll_y), &self.scrolled_boxes())
+            && self.clipped_at(n, f64::from(x + self.scroll_x), f64::from(y + self.scroll_y), &self.moved_boxes())
     }
 
     /// The node the scene has at a point of the window (not in a box fixed in it) when a z-index paints it over `n`, what
@@ -1870,15 +1925,14 @@ impl View {
         let fixed = self.fixed.as_ref();
         let (wx, wy) = (x as f64, y as f64);
         let (px, py) = ((x + self.scroll_x) as f64, (y + self.scroll_y) as f64);
-        let scrolled = self.scrolled_boxes();
+        let moved = self.moved_boxes();
         for item in self.doc.scene.iter().rev() {
             let Some(m) = self.doc.node_of(item.id) else { continue };
             let (x, y) = if fixed.is_some_and(|f| f.contains(&m)) { (wx, wy) } else { (px, py) };
-            let (dx, dy) = self.scrolled_by(m, &scrolled);
-            if x + dx < item.x || y + dy < item.y || x + dx >= item.x + item.width || y + dy >= item.y + item.height {
+            if !holds(item, self.laid_at(m, (x, y), &moved)) {
                 continue;
             }
-            if m == root || self.page.nodes[m].no_pointer || !over(layer_of(m)) || self.clipped_at(m, x, y, &scrolled) {
+            if m == root || self.page.nodes[m].no_pointer || !over(layer_of(m)) || self.clipped_at(m, x, y, &moved) {
                 continue;
             }
             return Some(m);
@@ -2457,51 +2511,50 @@ impl View {
     }
 
     /// The topmost node at a point of the whole page, from the scene's boxes, inside every ancestor that clips; what is in
-    /// a box that scrolls where it is drawn (`scrolled_by`).
+    /// a box that scrolls or is transformed where it is drawn (`laid_at`).
     pub(crate) fn hit_test_page(&self, x: f32, y: f32, include: &dyn Fn(usize) -> bool) -> Option<usize> {
         let (x, y) = (x as f64, y as f64);
-        let scrolled = self.scrolled_boxes();
+        let moved = self.moved_boxes();
         if !self.planes.is_empty() {
-            return self.hit_test_planes(x, y, &scrolled, include);
+            return self.hit_test_planes(x, y, &moved, include);
         }
-        let found = self.doc.scene.iter().rev().filter_map(|item| {
-            if scrolled.is_empty() && (x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height) {
+        let found = self.boxes_at(x, y, &moved).filter(|&n| n != self.page.root() && include(n) && !self.page.nodes[n].no_pointer);
+        self.topmost(found, |n| !self.clipped_at(n, x, y, &moved))
+    }
+
+    /// The nodes whose boxes hold a point where they are drawn, the last in tree order first.
+    fn boxes_at<'a>(&'a self, x: f64, y: f64, moved: &'a Moved) -> impl Iterator<Item = usize> + 'a {
+        self.doc.scene.iter().enumerate().rev().filter_map(move |(i, item)| {
+            // (Most boxes are elsewhere: one that nothing moves is asked first, whosever it is.)
+            let still = moved.leaves(i);
+            if still && !holds(item, (x, y)) {
                 return None;
             }
             let n = self.doc.node_of(item.id)?;
-            if !scrolled.is_empty() {
-                let (dx, dy) = self.scrolled_by(n, &scrolled);
-                let (x, y) = (x + dx, y + dy);
-                if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
-                    return None;
-                }
-            }
-            (n != self.page.root() && include(n) && !self.page.nodes[n].no_pointer).then_some(n)
-        });
-        self.topmost(found, |n| !self.clipped_at(n, x, y, &scrolled))
+            (still || holds(item, self.laid_at(n, (x, y), moved))).then_some(n)
+        })
     }
 
     /// `hit_test_page` on a page with boxes seen in depth. Of those in one 3D rendering context the core knows the one at
     /// the point, by their depth; those of another are there when the bounds they are drawn in hold it.
-    fn hit_test_planes(&self, x: f64, y: f64, scrolled: &[Scrolled], include: &dyn Fn(usize) -> bool) -> Option<usize> {
+    fn hit_test_planes(&self, x: f64, y: f64, moved: &Moved, include: &dyn Fn(usize) -> bool) -> Option<usize> {
         let nearest = self.doc.hit_test(x, y).filter(|&n| self.planes.around(n).is_some());
         let context = nearest.and_then(|n| self.planes.around(n));
-        let holds = |x: f64, y: f64, [left, top, width, height]: [f64; 4]| x >= left && y >= top && x < left + width && y < top + height;
         let found = self.doc.scene.iter().rev().filter_map(|item| {
             let n = self.doc.node_of(item.id)?;
             let there = match self.planes.around(n) {
                 Some(plane) if Some(plane) == context => false,
-                Some(_) => self.doc.read_box(n).is_some_and(|(b, _)| holds(x, y, [b.drawn_x, b.drawn_y, b.drawn_width, b.drawn_height])),
-                None => {
-                    let (dx, dy) = if scrolled.is_empty() { (0.0, 0.0) } else { self.scrolled_by(n, scrolled) };
-                    holds(x + dx, y + dy, [item.x, item.y, item.width, item.height])
-                }
+                Some(_) => self.doc.read_box(n).is_some_and(|(b, _)| {
+                    let (dx, dy) = (x - b.drawn_x, y - b.drawn_y);
+                    dx >= 0.0 && dy >= 0.0 && dx < b.drawn_width && dy < b.drawn_height
+                }),
+                None => holds(item, self.laid_at(n, (x, y), moved)),
             };
             (there && !self.hidden_side(n)).then_some(n)
         });
         let found = nearest.into_iter().chain(found).filter(|&n| n != self.page.root() && include(n) && !self.page.nodes[n].no_pointer);
         // (What clips in a plane clips there: the core's.)
-        self.topmost(found, |n| Some(n) == nearest || !self.clipped_at(self.planes.around(n).unwrap_or(n), x, y, scrolled))
+        self.topmost(found, |n| Some(n) == nearest || !self.clipped_at(self.planes.around(n).unwrap_or(n), x, y, moved))
     }
 
     /// Whether `n` is in a box seen from behind that shows nothing so (`backface-visibility: hidden`), as last drawn.
@@ -2526,22 +2579,91 @@ impl View {
         out
     }
 
-    /// How far up and left of where it is laid out a node is drawn: the offsets of the boxes that scroll it, up to the
-    /// nearest box fixed in the window it is or is in, which none moves. The core draws and hit-tests a box's content so
+    /// What draws the page's boxes elsewhere than where they are laid out, now.
+    pub(crate) fn moved_boxes(&self) -> Moved {
+        let scrolled = self.scrolled_boxes();
+        let key = (self.doc.revision(), self.doc.scroll_serial(), self.doc.scene_serial(), self.page.nodes.len());
+        let mut kept = self.turned.borrow_mut();
+        if kept.0 != key {
+            *kept = (key, std::rc::Rc::new(self.turned_boxes(&scrolled)));
+        }
+        Moved { scrolled, turned: kept.1.clone() }
+    }
+
+    fn turned_boxes(&self, scrolled: &[Scrolled]) -> TurnedBoxes {
+        let mut out = TurnedBoxes::default();
+        for (n, node) in self.page.nodes.iter().enumerate() {
+            // (An inline box is not: CSS Transforms 1 §2.)
+            if !node.style.transformed() || node.style.display() == crate::style::DISPLAY_INLINE {
+                continue;
+            }
+            let Some(b) = self.doc.box_of(n) else { continue };
+            let mut around = out.boxes.len().checked_sub(1);
+            while let Some(i) = around.filter(|&i| out.boxes[i].end < n) {
+                around = out.boxes[i].around;
+            }
+            let outer = around.map(|i| out.boxes[i]);
+            // Back through what it is in, down and right by what scrolls it there, then back through its own map (the
+            // core's `Transform`, from its corner).
+            let back = || {
+                let [ua, ub, uc, ud, ue, uf] = outer.map_or(Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), |o| o.back)?;
+                let (dx, dy) = self.scrolled_by(n, outer.map(|o| o.node), scrolled);
+                let [a, b2, c, d, e, f, ew, fw, eh, fh] = node.style.transform();
+                let area = a * d - b2 * c;
+                if area == 0.0 || !area.is_finite() {
+                    return None;
+                }
+                let [a, b2, c, d] = [d / area, -b2 / area, -c / area, a / area];
+                let (x, y) = (ue + dx - b.x - e - ew * b.width - eh * b.height, uf + dy - b.y - f - fw * b.width - fh * b.height);
+                Some([a * ua + c * ub, b2 * ua + d * ub, a * uc + c * ud, b2 * uc + d * ud, b.x + a * x + c * y, b.y + b2 * x + d * y])
+            };
+            let (back, end) = (back(), self.page.subtree_end(n));
+            out.boxes.push(Turned { node: n, end, around, back });
+            // (The scene is in tree order, as the page's nodes are.)
+            if around.is_none()
+                && let Some(start) = self.doc.scene_position(n)
+            {
+                let inside = |item: &core::SceneItem| self.doc.node_of(item.id).is_some_and(|m| n <= m && m <= end);
+                out.runs.push(start..start + self.doc.scene[start..].iter().take_while(|item| inside(item)).count());
+            }
+        }
+        out
+    }
+
+    /// Where a point of the page (of the window, for what is fixed in it) is among the boxes as they are laid out, for
+    /// `n`: back through its transformation and its ancestors', and where what scrolls it has it. The pointer's own hit
+    /// tests went by the scene's boxes alone, which have no transformation: in a dialog centred by `translate(-50%, -50%)`,
+    /// the hover, `:active`, the focus and the caret of a field were for what is laid out at the point, not for what is
+    /// drawn there (a click, which the page's scripts get from the core, went to the right one).
+    pub(crate) fn laid_at(&self, n: usize, (x, y): (f64, f64), moved: &Moved) -> (f64, f64) {
+        let turned = moved.around(n);
+        let (x, y) = match turned.map(|t| t.back) {
+            None => (x, y),
+            Some(Some([a, b, c, d, e, f])) => (a * x + c * y + e, b * x + d * y + f),
+            Some(None) => return (f64::INFINITY, f64::INFINITY),
+        };
+        let (dx, dy) = self.scrolled_by(n, turned.map(|t| t.node), &moved.scrolled);
+        (x + dx, y + dy)
+    }
+
+    /// How far up and left of where it is laid out a node is drawn: the offsets of the boxes that scroll it, up to
+    /// `within`, the transformed box it is in (that one's too), or the nearest box fixed in the window it is or is in,
+    /// which none moves. The core draws and hit-tests a box's content so
     /// (`UiDocument::scrolled_by`, document ABI 18); the scene, read from it, keeps every box where it is laid out. The
     /// pointer's own hit tests (the hover, `:active`, the cursor, the focus, the wheel's box) went by the scene's boxes
     /// alone: in a box scrolled down, the pointer found the node laid out under it, drawn higher by the box's offset
     /// (scalpel v3's list of running trees, its pane scrolled: the hover lit another row than the one under the
     /// pointer, a click, which the page's scripts get from the core, went to the right one).
-    fn scrolled_by(&self, n: usize, scrolled: &[Scrolled]) -> (f64, f64) {
+    fn scrolled_by(&self, n: usize, within: Option<usize>, scrolled: &[Scrolled]) -> (f64, f64) {
         if !scrolled.iter().any(|s| s.node < n && n <= s.end) {
             return (0.0, 0.0);
         }
         let (mut x, mut y) = (0.0, 0.0);
         let mut at = n;
         let mut out = self.is_absolute(n);
-        while !self.page.nodes[at].fixed {
-            let Some(p) = self.page.nodes[at].parent else { break };
+        while Some(at) != within {
+            // (A box fixed in a transformed one is placed by that one.)
+            let Some(p) = (if self.page.nodes[at].fixed { within } else { self.page.nodes[at].parent }) else { break };
             if out && !self.contains_absolute(p) {
                 at = p;
                 continue;
@@ -2667,8 +2789,8 @@ impl View {
     }
 
     /// Whether an ancestor of `n` that clips leaves the point out: those around a box fixed in the window do not hold it.
-    fn clipped_at(&self, n: usize, x: f64, y: f64, scrolled: &[Scrolled]) -> bool {
-        self.clipped_below(n, self.window_box(n), x, y, scrolled)
+    fn clipped_at(&self, n: usize, x: f64, y: f64, moved: &Moved) -> bool {
+        self.clipped_below(n, self.window_box(n), x, y, moved)
     }
 
     /// The nearest box fixed in the window that `n` is or is in, drawn from the root.
@@ -2687,14 +2809,14 @@ impl View {
     }
 
     /// Whether an ancestor of `n` that clips leaves the point out, up to `stop` (that one included) when given; each
-    /// where it is drawn (the boxes scrolling it, `scrolled_by`).
-    fn clipped_below(&self, n: usize, stop: Option<usize>, x: f64, y: f64, scrolled: &[Scrolled]) -> bool {
+    /// where it is drawn (`laid_at`).
+    fn clipped_below(&self, n: usize, stop: Option<usize>, x: f64, y: f64, moved: &Moved) -> bool {
         // (Outside the clip-path of a box, its own or one it is in: nothing of it is there.)
         let cut = |n: usize| {
             self.page.nodes[n].clip_path.as_deref().is_some_and(|shape| {
                 self.doc.box_of(n).is_some_and(|b| {
-                    let (dx, dy) = self.scrolled_by(n, scrolled);
-                    !shape.holds(b.width, b.height, x + dx - b.x, y + dy - b.y)
+                    let (x, y) = self.laid_at(n, (x, y), moved);
+                    !shape.holds(b.width, b.height, x - b.x, y - b.y)
                 })
             })
         };
@@ -2721,12 +2843,9 @@ impl View {
             out = self.is_absolute(p);
             if (node.style.clips() || node.field.is_some())
                 && let Some(b) = self.doc.box_of(p)
+                && !holds(&b, self.laid_at(p, (x, y), moved))
             {
-                let (dx, dy) = self.scrolled_by(p, scrolled);
-                let (x, y) = (x + dx, y + dy);
-                if x < b.x || y < b.y || x >= b.x + b.width || y >= b.y + b.height {
-                    return true;
-                }
+                return true;
             }
             if Some(p) == stop {
                 break;
@@ -2742,24 +2861,10 @@ impl View {
     fn fixed_at(&self, x: f32, y: f32) -> Option<usize> {
         let fixed = self.fixed.as_ref().filter(|f| !f.is_empty())?;
         let (x, y) = (x as f64, y as f64);
-        let scrolled = self.scrolled_boxes();
-        let found = self.doc.scene.iter().rev().filter_map(|item| {
-            if scrolled.is_empty() && (x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height) {
-                return None;
-            }
-            let n = self.doc.node_of(item.id)?;
-            // (A box that scrolls inside the fixed one moves what is in it.)
-            if !scrolled.is_empty() {
-                let (dx, dy) = self.scrolled_by(n, &scrolled);
-                let (x, y) = (x + dx, y + dy);
-                if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
-                    return None;
-                }
-            }
-            (fixed.contains(&n) && !self.page.nodes[n].no_pointer).then_some(n)
-        });
+        let moved = self.moved_boxes();
+        let found = self.boxes_at(x, y, &moved).filter(|n| fixed.contains(n) && !self.page.nodes[*n].no_pointer);
         // The topmost of them as painted (`topmost`), the scene being in tree order.
-        self.topmost(found, |n| self.window_box(n).is_some() && !self.clipped_at(n, x, y, &scrolled))
+        self.topmost(found, |n| self.window_box(n).is_some() && !self.clipped_at(n, x, y, &moved))
     }
 
     /// Whether a transformed box holds the fixed box `n` (its containing block then: not drawn from the root). No clip
