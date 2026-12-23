@@ -509,6 +509,11 @@ static int check_document(void *module)
     /* A position-area: right of the anchor and below it, every inset automatic, both alignments normal; one of no column. */
     const uint8_t area[5] = {6, 4, 4, 15, 15};
     const uint8_t no_area[5] = {6, 0, 4, 15, 15};
+    /* The window scrolled by 120 down, for a fixed box; not scrolled at all, which is no entry. */
+    uint8_t scrolled[17] = {7};
+    const uint8_t unscrolled[17] = {7};
+    const double down = 120.0;
+    memcpy(scrolled + 9, &down, sizeof down);
     int cut_tries_refused = set_anchors != NULL;
     for (uint32_t length = 1; cut_tries_refused && length < 32; length++) {
         /* In a buffer of its length, so that a read past it is one past the allocation. */
@@ -532,6 +537,9 @@ static int check_document(void *module)
         || set_anchors(document, text_id, area, sizeof area) != LF_UI_OK
         || set_anchors(document, text_id, area, sizeof area - 1u) != LF_UI_MALFORMED_OPERATION
         || set_anchors(document, text_id, no_area, sizeof no_area) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, scrolled, sizeof scrolled) != LF_UI_OK
+        || set_anchors(document, text_id, scrolled, sizeof scrolled - 1u) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, unscrolled, sizeof unscrolled) != LF_UI_MALFORMED_OPERATION
         || set_anchors(document, text_id, tried, 32u * LF_UI_MAX_ANCHOR_FALLBACKS) != LF_UI_OK
         || set_anchors(document, text_id, tried, sizeof tried) != LF_UI_INVALID_COUNT
         || set_anchors(document, text_id, named, LF_UI_MAX_ANCHOR_RECORD + 1u) != LF_UI_INVALID_COUNT

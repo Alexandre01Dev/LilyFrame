@@ -2988,6 +2988,36 @@ fn a_position_area_is_the_box_s_containing_block() {
     assert_eq!(lay_out(inside, [4, 4], 4 | NORMAL, &lost), [3.0, 0.0, 200.0, 20.0]);
 }
 
+/// A fixed box follows its anchor by the window's scroll (`Anchoring::set_scroll`), but one that is fixed too; and no
+/// margin of an axis centered on an anchor is automatic (Chromium 152, probed).
+#[test]
+fn a_fixed_box_is_placed_in_the_scrolled_window() {
+    let lay_out = |fixed: bool, scroll: [f64; 2], centered: bool| {
+        let (mut tree, _) = anchor_root(300.0, 80.0);
+        let inset = EdgeLengths { left: p(50.0), top: p(100.0), right: Length::Auto, bottom: Length::Auto };
+        let other = Style { position: Position::Fixed, inset, width: p(40.0), height: p(10.0), ..Style::default() };
+        let other = tree.add(NodeId::ROOT, block(other)).unwrap();
+        tree.set_anchoring(other, anchor_named(&[2])).unwrap();
+        let mut style = Style { position: Position::Fixed, ..anchored_box(20.0) };
+        if centered {
+            style.margin = EdgeLengths::all(Length::Auto);
+        }
+        let positioned = tree.add(NodeId::ROOT, style).unwrap();
+        let name = if fixed { 2 } else { 1 };
+        let across = if centered { (6, 0.5) } else { (0, 0.0) };
+        let mut anchoring = anchor_placed(&[(across.0, name, across.1, 0.0), (1, name, 1.0, 0.0)], &[]);
+        assert!(anchoring.set_scroll(scroll));
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, positioned);
+        (rect.x, rect.y)
+    };
+    assert_eq!(lay_out(false, [0.0; 2], false), (20.0, 90.0));
+    assert_eq!(lay_out(false, [5.0, 60.0], false), (15.0, 30.0));
+    assert_eq!(lay_out(true, [5.0, 60.0], false), (50.0, 110.0));
+    assert_eq!(lay_out(false, [0.0; 2], true), (25.0, 90.0));
+}
+
 /// An @position-try rule among the options (CSS Anchor Positioning 1 §5.3): what it gives stands in place of the box's own
 /// insets, sizes, margins, alignment and rules, a percentage of the containing block; the flips after it. The box, below
 /// an anchor at 80 to 90 in a block 200 × 100, overflows by its own rules.

@@ -142,6 +142,10 @@ pub(crate) trait LayoutSource {
     fn drawing(&self, _node: u32, _width: f64, _height: f64) -> Option<anchor::Drawing> {
         None
     }
+    /// How far a scroll container has scrolled what is in it, for the anchors in it alone too.
+    fn scrolled(&self, _node: u32) -> (f64, f64) {
+        (0.0, 0.0)
+    }
     /// Whether a node's writing mode is not its parent's (the root's: not `horizontal-tb`): it is the root of a
     /// formatting context in its own (`frame.rs`).
     fn writing_root(&self, node: u32) -> bool {
@@ -823,7 +827,7 @@ pub(crate) struct Workspace {
     anchor_boxes: Vec<anchor::AnchorBox>,
     anchor_scopes: Vec<anchor::AnchorScope>,
     anchor_placed: Vec<anchor::PlacedAbsolute>,
-    anchor_walk: Vec<(u32, f64, f64, Option<u32>)>,
+    anchor_walk: Vec<(u32, f64, f64, Option<u32>, bool)>,
     /// The maps of the transformed boxes the walk is in (`Drawing::content`), by the index its boxes have.
     anchor_maps: Vec<[[f64; 4]; 4]>,
     /// How many anchored boxes are being laid out in their options, one inside another (`anchor::MAX_TRIED_NESTING`).

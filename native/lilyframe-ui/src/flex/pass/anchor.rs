@@ -33,6 +33,7 @@ const TAG_RULE: u8 = 3;
 const TAG_FALLBACK: u8 = 4;
 const TAG_TRY: u8 = 5;
 const TAG_ZONE: u8 = 6;
+const TAG_SCROLL: u8 = 7;
 /// The lengths a try gives: the insets, the sizes and the margins.
 const TRY_LENGTHS: usize = 10;
 
@@ -124,6 +125,8 @@ pub struct Anchoring {
     tries: Option<std::sync::Arc<Vec<AnchorTry>>>,
     /// Its `position-area`, all zero for none.
     zone: AnchorZone,
+    /// How far the window is scrolled, for a fixed box: its anchors that are not fixed are up and left by that.
+    scroll: [f64; 2],
 }
 
 /// Among a fallback's flips, never in a record: the next of the record's tries.
@@ -205,6 +208,15 @@ impl Anchoring {
         zone.valid()
     }
 
+    /// How far the window is scrolled, for a fixed box anchored to boxes that are not; false when out of range.
+    pub fn set_scroll(&mut self, scroll: [f64; 2]) -> bool {
+        let valid = scroll.iter().all(|by| by.is_finite() && by.abs() <= crate::flex::LAYOUT_UNIT_MAX);
+        if valid {
+            self.scroll = scroll;
+        }
+        valid
+    }
+
     /// The `position-area` of its option `at`, if it has one.
     fn zone(&self, at: usize) -> Option<AnchorZone> {
         Some(self.option(at).1.map_or(self.zone, |tried| tried.zone)).filter(AnchorZone::valid)
@@ -235,7 +247,8 @@ impl Anchoring {
     /// `align-self` (`AnchorTry::alignment`, a byte each), a count of lengths then each (its place in
     /// `AnchorTry::lengths`, a byte; 0 for auto, or 1 and its pixels and percentage, `f64`), a count of rules then each
     /// as in 3 without the tag, then its area as in 6, all zero for none; 6, its `position-area` (once): the columns and the
-    /// rows, the automatic insets and the ways (`AnchorZone`, a byte each). A field cut short, an unknown tag, a name 0, a value out of range, names or a default anchor given twice,
+    /// rows, the automatic insets and the ways (`AnchorZone`, a byte each); 7, how far the window is scrolled across and
+    /// down (once, `f64`, not both 0), for a fixed box. A field cut short, an unknown tag, a name 0, a value out of range, names or a default anchor given twice,
     /// or two rules of one property are `Malformed`; more names, rules or fallbacks than the bounds `TooMany`. An empty record is an empty anchoring.
     pub fn from_record(bytes: &[u8]) -> Result<Anchoring, AnchorRecordError> {
         use AnchorRecordError::{Malformed, TooMany};
@@ -340,6 +353,12 @@ impl Anchoring {
                         return Err(Malformed);
                     }
                 }
+                TAG_SCROLL => {
+                    let scroll = [reader.float()?, reader.float()?];
+                    if anchoring.scroll != [0.0; 2] || scroll == [0.0; 2] || !anchoring.set_scroll(scroll) {
+                        return Err(Malformed);
+                    }
+                }
                 _ => return Err(Malformed),
             }
         }
@@ -368,6 +387,10 @@ impl Anchoring {
         if self.zone != AnchorZone::default() {
             bytes.push(TAG_ZONE);
             bytes.extend(self.zone.bytes());
+        }
+        if self.scroll != [0.0; 2] {
+            bytes.push(TAG_SCROLL);
+            self.scroll.iter().for_each(|by| bytes.extend(by.to_le_bytes()));
         }
         for at in 1..=self.fallback_count as usize {
             let (flips, tried) = self.option(at);
@@ -558,6 +581,8 @@ pub(crate) struct AnchorBox {
     name: u32,
     order: u64,
     rect: [f64; 4],
+    /// It is fixed, or in a fixed box: the window's scroll does not move it.
+    fixed: bool,
 }
 
 /// The anchor boxes of a containing block laying out its absolute boxes, from `start` in `Workspace::anchor_boxes`:
@@ -669,16 +694,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// than the records. A box is where the transformations on it and around it, below the containing block, draw it:
     /// the rectangle around its corners through all of them (Chromium 152, probed: two turns of 45° give the box of one
     /// of 90°, not the box of a box; the containing block's own transformation draws the anchored box too, and does not
-    /// count).
+    /// count). And where the scroll containers around it, below that block, have scrolled it (`UiDocument::set_scroll`).
     fn add_anchor_boxes(&mut self, at: usize, child: u32, record: u32, origin: (f64, f64)) -> Result<(), PassError> {
         // (A failed push fails the pass: the walk's stack, taken, is not given back then.)
         let mut stack = std::mem::take(&mut self.ws.anchor_walk);
         stack.clear();
         self.ws.anchor_maps.clear();
-        push(&mut stack, (record, origin.0, origin.1, None))?;
+        push(&mut stack, (record, origin.0, origin.1, None, false))?;
         let mut budget = self.ws.records.len();
         let mut found = self.ws.anchor_scopes[at].found;
-        while let Some((record, x, y, around)) = stack.pop() {
+        while let Some((record, x, y, around, fixed)) = stack.pop() {
             if budget == 0 {
                 break;
             }
@@ -690,6 +715,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let (x, y) = (x + laid.x, y + laid.y);
             let rect = [x, y, laid.width, laid.height];
             let source = self.source_of(laid.node);
+            // (In a transformed box, it is fixed in that one.)
+            let fixed = fixed || around.is_none() && self.source.style(source).position == Position::Fixed;
             let before = around.map(|at: u32| self.ws.anchor_maps[at as usize]);
             let own = self.source.drawing(source, laid.width, laid.height);
             let (map, content) = match (before, own) {
@@ -717,12 +744,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 for &name in anchoring.names() {
                     let order = (u64::from(child) << 32) | u64::from(found);
                     found = found.saturating_add(1);
-                    push(&mut self.ws.anchor_boxes, AnchorBox { name, order, rect })?;
+                    push(&mut self.ws.anchor_boxes, AnchorBox { name, order, rect, fixed })?;
                 }
             }
+            let (dx, dy) = self.source.scrolled(source);
+            let holds = (dx, dy) != (0.0, 0.0) && (self.source.contains_positioned(source) || self.source.style(source).position != Position::Static);
             // (Last first: they come off the stack in order.)
             for index in (0..laid.child_count).rev() {
-                push(&mut stack, (self.ws.record_children[(laid.children + index) as usize], x, y, inside))?;
+                let child = self.ws.record_children[(laid.children + index) as usize];
+                // (An absolute box whose containing block is around the scroll container stays.)
+                let moved = (dx, dy) != (0.0, 0.0) && (holds || !self.source.style(self.source_of(self.ws.records[child as usize].node)).position.out_of_flow());
+                let (x, y) = if moved { (x - dx, y - dy) } else { (x, y) };
+                push(&mut stack, (child, x, y, inside, fixed))?;
             }
         }
         self.ws.anchor_scopes[at].found = found;
@@ -774,8 +807,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// The border box of the anchor named `name` among the boxes from `start`, sorted up to `sorted` (`anchor_scope`):
     /// the last in tree order (CSS Anchor Positioning 1 §2.4, as Chromium), in the containing block's (`origin` its
-    /// origin).
-    fn anchor_rect(&self, (start, sorted): (usize, usize), name: u32, origin: (f64, f64)) -> Option<[f64; 4]> {
+    /// origin), the window scrolled by `scroll` (`Anchoring::scroll`).
+    fn anchor_rect(&self, (start, sorted): (usize, usize), name: u32, origin: (f64, f64), scroll: [f64; 2]) -> Option<[f64; 4]> {
         let boxes = &self.ws.anchor_boxes[start..sorted];
         let end = boxes.partition_point(|anchor| anchor.name <= name);
         let found = boxes[..end].last().filter(|anchor| anchor.name == name);
@@ -783,7 +816,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let later = self.ws.anchor_boxes[sorted..].iter().filter(|anchor| anchor.name == name);
         let found = later.fold(found, |found, anchor| if found.is_some_and(|found| found.order > anchor.order) { found } else { Some(anchor) })?;
         let [x, y, width, height] = found.rect;
-        Some([x - origin.0, y - origin.1, width, height])
+        let scroll = if found.fixed { [0.0; 2] } else { scroll };
+        Some([x - origin.0 - scroll[0], y - origin.1 - scroll[1], width, height])
     }
 
     /// What an option of `anchoring` (its fallback's `flips`, none for its own rules) gives its box's insets and sizes
@@ -839,7 +873,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         let anchor = |name: u32| {
             let name = if name != 0 { Some(name) } else { target };
-            name.and_then(|name| self.anchor_rect(start, name, origin))
+            name.and_then(|name| self.anchor_rect(start, name, origin, anchoring.scroll))
         };
         for rule in rules {
             let (mut property, mut along) = (rule.property, rule.along);
@@ -889,13 +923,6 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         if let Some(zone) = zone.filter(|_| in_area) {
             let insets = [style.inset.left, style.inset.top, style.inset.right, style.inset.bottom];
-            let margins = [style.margin.left, style.margin.top, style.margin.right, style.margin.bottom];
-            for slot in 0..4 {
-                // (An automatic margin is none in it.)
-                if values.margins[slot].map_or(margins[slot].is_auto(), |margin| margin.is_none()) {
-                    values.margins[slot] = Some(Some(0.0));
-                }
-            }
             for axis in 0..2 {
                 let auto = [axis, axis + 2].map(|slot| values.values[slot].map_or(insets[slot].is_auto(), |inset| inset.is_none()));
                 // An automatic inset is 0 in it, but beside one that is not when the box is aligned `normal`: it is at that one.
@@ -909,6 +936,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         values.centers[axis] = anchor(0).map(|[x, y, width, height]| if axis == 0 { x + width / 2.0 } else { y + height / 2.0 });
                     }
                 }
+            }
+        }
+        // (An automatic margin is none in a `position-area`, nor in an axis centered on an anchor.)
+        let margins = [style.margin.left, style.margin.top, style.margin.right, style.margin.bottom];
+        for slot in 0..4 {
+            let none = zone.is_some() && in_area || values.centers[slot & 1].is_some();
+            if none && values.margins[slot].map_or(margins[slot].is_auto(), |margin| margin.is_none()) {
+                values.margins[slot] = Some(Some(0.0));
             }
         }
         values
@@ -1089,8 +1124,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 tried |= 1 << flips;
             }
             let target = anchoring.option(option).1.map_or(anchoring.target(), |own| (own.target != 0).then_some(own.target));
-            let found = target.and_then(|name| self.anchor_rect(start, name, site.origin));
-            let (mut from, mut cb) = if found.is_some() {
+            let found = target.and_then(|name| self.anchor_rect(start, name, site.origin, anchoring.scroll));
+            // (A fixed box's block is the window as it is, whatever scrolls in it.)
+            let (mut from, mut cb) = if found.is_some() && self.style(child).position != Position::Fixed {
                 *scrollable.get_or_insert_with(|| self.scrollable_block(site, port))
             } else {
                 ((0.0, 0.0), port)
@@ -1179,7 +1215,14 @@ mod tests {
         let refused = |bytes: &[u8]| Anchoring::from_record(bytes).unwrap_err();
         // An unknown tag, a name 0, names or a default anchor twice, a property past 7, two rules of one property, a
         // fraction not finite, another flip.
-        assert_eq!(refused(&[7, 0]), AnchorRecordError::Malformed);
+        assert_eq!(refused(&[8, 0]), AnchorRecordError::Malformed);
+        // The window's scroll: read whole, once, finite and not 0 both ways.
+        let scroll = |x: f64, y: f64| [&[7u8][..], &x.to_le_bytes(), &y.to_le_bytes()].concat();
+        let scrolled = scroll(0.0, 120.0);
+        assert!(Anchoring::from_record(&scrolled).is_ok_and(|read| read.to_record() == scrolled));
+        for bytes in [scroll(0.0, 0.0), scroll(f64::NAN, 1.0), scroll(1.0, f64::INFINITY), scrolled[..16].to_vec(), scrolled.repeat(2)] {
+            assert_eq!(refused(&bytes), AnchorRecordError::Malformed, "{bytes:?}");
+        }
         // An area of no column, past the bits it has, cut short, or twice.
         assert!(Anchoring::from_record(&[6, 1, 7, 15, 15]).is_ok_and(|read| read.to_record() == [6, 1, 7, 15, 15]));
         for bytes in [&[6, 0, 1, 0, 0][..], &[6, 1, 8, 0, 0], &[6, 1, 1, 16, 0], &[6, 1, 1, 0, 16], &[6, 1, 1, 0], &[6, 1, 1, 0, 0, 6, 1, 1, 0, 0]] {

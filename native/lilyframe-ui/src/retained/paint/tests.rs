@@ -16837,6 +16837,66 @@ fn an_anchored_box_follows_its_anchor_through_the_layout_cache() {
     assert_eq!(document.set_anchors(ids[2], &record), Err(AnchorError::StaleId));
 }
 
+/// An anchor in a scroll container is where that scrolled it (Chromium 152, probed): the box it places follows at the next
+/// batch, though none of its operations moves a box. An absolute anchor in the scroll container, but whose containing
+/// block is around it, stays, and so does the box it places.
+#[test]
+fn a_box_follows_its_anchor_as_a_scroll_container_scrolls_it() {
+    use crate::flex::{AnchorRule, Anchoring, Overflow, Position};
+    let (mut document, _) = document();
+    let mut root = sized(400.0, 300.0);
+    root.layout.display = Display::Block;
+    root.layout.position = Position::Relative;
+    let mut scroller = static_block(200.0, 100.0);
+    scroller.layout.overflow = Overflow::Hidden;
+    let mut anchor = static_block(50.0, 20.0);
+    anchor.layout.margin.left = Length::Points(30.0);
+    let mut out = static_block(10.0, 10.0);
+    out.layout.position = Position::Absolute;
+    (out.layout.inset.left, out.layout.inset.top) = (Length::Points(300.0), Length::Points(200.0));
+    let mut positioned = static_block(10.0, 10.0);
+    positioned.layout.position = Position::Absolute;
+    let operations = [
+        insert(None, root),
+        insert(Some(0), scroller),
+        insert(Some(1), static_block(200.0, 60.0)),
+        insert(Some(1), anchor),
+        insert(Some(1), static_block(200.0, 500.0)),
+        insert(Some(1), out),
+        insert(Some(0), positioned),
+        // (Out of a block too, as its anchor is: those are placed after the ones right in the containing block.)
+        insert(Some(0), static_block(200.0, 0.0)),
+        insert(Some(7), positioned),
+    ];
+    let ids = apply(&mut document, &operations, "");
+    let named = |name: u32| {
+        let mut anchoring = Anchoring::default();
+        assert!(anchoring.add_name(name));
+        anchoring.to_record()
+    };
+    let below = |name: u32| {
+        let mut anchoring = Anchoring::default();
+        assert!(anchoring.add_rule(AnchorRule { property: 0, name, along: 0.0, offset: 0.0 }));
+        assert!(anchoring.add_rule(AnchorRule { property: 1, name, along: 1.0, offset: 0.0 }));
+        anchoring.to_record()
+    };
+    for (at, record) in [(3, named(1)), (5, named(2)), (6, below(1)), (8, below(2))] {
+        document.set_anchors(ids[at], &record).unwrap();
+    }
+    apply(&mut document, &[], "");
+    let places = |document: &UiDocument| {
+        let rects = rects_of(document, &[ids[6], ids[8]]);
+        [(rects[0].0, rects[0].1), (rects[1].0, rects[1].1)]
+    };
+    assert_eq!(places(&document), [(30.0, 80.0), (300.0, 210.0)]);
+    document.set_scroll(ids[1], 0.0, 40.0).unwrap().unwrap();
+    apply(&mut document, &[], "");
+    assert_eq!(places(&document), [(30.0, 40.0), (300.0, 210.0)]);
+    document.set_scroll(ids[1], 0.0, 0.0).unwrap().unwrap();
+    apply(&mut document, &[], "");
+    assert_eq!(places(&document), [(30.0, 80.0), (300.0, 210.0)]);
+}
+
 /// An anchor is the rectangle around its corners as the transformations on it and around it draw it, below its containing
 /// block (`flex::pass::anchor::add_anchor_boxes`; the numbers are Chromium 152's, probed), and the box it places follows
 /// when one of them changes, though no other box moves then. The containing block's own does not count.

@@ -1482,6 +1482,9 @@ A box whose default anchor is found in a scroll container's padding box, or in t
 its containing block (`Pass::scrollable_block`). With a `position-area` (entry 6), its containing block is that area: its
 percentages, margins and insets are of it, `normal` aligns it toward its anchor, and a box larger than its area is moved
 back inside the block the area is in.
+An anchor is where the scroll containers around it, below the containing block, have scrolled it: `set_scroll` on one that
+holds an anchor forgets the cached layouts as a changed record does, and the next `apply` places the boxes. The window's own
+scroll is the host's: a fixed box's record holds it (entry 7), and is sent again when it changes.
 
 The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
 `stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is

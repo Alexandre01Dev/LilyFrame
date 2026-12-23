@@ -510,10 +510,10 @@ pub struct Document {
     /// paints.
     restore: Option<(Vec<(usize, f64, f64)>, Option<(f64, f64)>)>,
     /// The anchor records the core holds (`sync_anchors`), by node; the numbers anchor names are sent as; and what they
-    /// were made for (the view's subtrees' version, `frames_sent`).
+    /// were made for (the view's subtrees' version, `frames_sent`, the window's scroll when one is a fixed box's).
     anchor_records: HashMap<NodeId, Vec<u8>>,
     anchor_names: HashMap<String, u32>,
-    anchors_for: Option<(u64, bool)>,
+    anchors_for: Option<(u64, bool, Option<[f64; 2]>)>,
     /// A style the core was given had a writing mode or a direction of its own: from then on the core leaves anchored
     /// boxes to their styles (`flex::pass::anchor`, as it reads styles in frames for good), and the view resolves
     /// them (`View::resolve_anchors`).
@@ -1611,23 +1611,24 @@ impl Document {
         self.frames_sent
     }
 
-    /// Whether the anchor records were made for this version of the view's subtrees and this `frames_sent`.
-    pub(crate) fn anchors_current(&self, version: u64) -> bool {
-        self.anchors_for == Some((version, self.frames_sent))
+    /// Whether the anchor records were made for this version of the view's subtrees and this `frames_sent`, the window
+    /// scrolled so.
+    pub(crate) fn anchors_current(&self, version: u64, scroll: [f64; 2]) -> bool {
+        self.anchors_for.is_some_and(|(at, frames, scrolled)| (at, frames) == (version, self.frames_sent) && scrolled.is_none_or(|by| by == scroll))
     }
 
     /// Gives the core the anchor records of `nodes` (each a page node with an anchor spec, and whether the core places
     /// it: its rules and fallbacks sent, else only its names), made for `version` of the view's subtrees; those it held
-    /// for other nodes are taken away. What changed is sent, and laid out by the next `layout`. Returns whether a
+    /// for other nodes are taken away. `window`: those fixed in the window, in order, and how far it is scrolled. What changed is sent, and laid out by the next `layout`. Returns whether a
     /// record changed.
-    pub(crate) fn sync_anchors(&mut self, page: &Page, nodes: &[(usize, bool)], version: u64) -> bool {
-        self.anchors_for = Some((version, self.frames_sent));
-        let (mut records, used) = self.anchor_records_of(page, nodes);
+    pub(crate) fn sync_anchors(&mut self, page: &Page, nodes: &[(usize, bool)], window: (&[usize], [f64; 2]), version: u64) -> bool {
+        self.anchors_for = Some((version, self.frames_sent, (!window.0.is_empty()).then_some(window.1)));
+        let (mut records, used) = self.anchor_records_of(page, nodes, window);
         // The names no record uses forgotten once they are many (a script naming its anchors anew each frame): all
         // numbered again, every record made again with them (those whose bytes stay the same mean the same).
         if self.anchor_names.len() > 2 * used + 64 {
             self.anchor_names.clear();
-            records = self.anchor_records_of(page, nodes).0;
+            records = self.anchor_records_of(page, nodes, window).0;
         }
         let held = std::mem::take(&mut self.anchor_records);
         let mut changed = false;
@@ -1649,12 +1650,16 @@ impl Document {
     }
 
     /// The records of `nodes` (`sync_anchors`) by their core identifiers, and how many names they use.
-    fn anchor_records_of(&mut self, page: &Page, nodes: &[(usize, bool)]) -> (HashMap<NodeId, Vec<u8>>, usize) {
+    fn anchor_records_of(&mut self, page: &Page, nodes: &[(usize, bool)], (fixed, scroll): (&[usize], [f64; 2])) -> (HashMap<NodeId, Vec<u8>>, usize) {
         let mut records = HashMap::with_capacity(nodes.len());
         let mut used = std::collections::HashSet::new();
         for &(n, places) in nodes {
             let (Some(spec), Some(&id)) = (page.nodes[n].anchor.as_deref(), self.ids.get(n)) else { continue };
-            let record = self.anchor_record(spec, places, &mut used);
+            let mut record = self.anchor_record(spec, places, &mut used);
+            if scroll != [0.0; 2] && fixed.binary_search(&n).is_ok() {
+                record.push(7);
+                scroll.iter().for_each(|by| record.extend(by.to_le_bytes()));
+            }
             if !record.is_empty() && id != NodeId::default() {
                 records.insert(id, record);
             }
@@ -2061,6 +2066,8 @@ impl Document {
             self.scrolled.push(n);
         }
         self.set_offset(id, state.x, state.y);
+        // (The core lays out again what is anchored in it, and nothing when nothing is.)
+        self.layout_owed |= !self.anchor_records.is_empty();
         Some(state)
     }
 
@@ -2504,7 +2511,7 @@ mod recolour_tests {
             let name = format!("--n{frame}");
             view.page.nodes[b].anchor.as_mut().unwrap().names = vec![name.clone()];
             view.page.nodes[t].anchor.as_mut().unwrap().target = Some(name);
-            view.doc.sync_anchors(&view.page, &[(b, true), (t, true)], u64::MAX - frame);
+            view.doc.sync_anchors(&view.page, &[(b, true), (t, true)], (&[], [0.0; 2]), u64::MAX - frame);
             most = most.max(view.doc.anchor_names.len());
         }
         assert_eq!(most, 2 + 64);

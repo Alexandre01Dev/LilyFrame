@@ -42,10 +42,10 @@ pub enum ScrollError {
 /// A node scrolled from its origin.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ScrollOffset {
-    slot: u32,
-    generation: u32,
-    x: f64,
-    y: f64,
+    pub(super) slot: u32,
+    pub(super) generation: u32,
+    pub(super) x: f64,
+    pub(super) y: f64,
 }
 
 /// An absolute box (a `display: contents` node has none).
@@ -122,6 +122,11 @@ impl UiDocument {
             .scrolls
             .iter()
             .position(|entry| entry.slot == node.slot);
+        // The boxes anchored to one it scrolls follow, at the next batch (`stage_anchors`).
+        if self.scroll_of(node.slot) != (x, y) && self.holds_anchor(node.slot) && !self.anchor_dirty.contains(&node.slot) {
+            self.anchor_dirty.try_reserve(1).map_err(|_| ScrollError::AllocationFailed)?;
+            self.anchor_dirty.push(node.slot);
+        }
         match (index, x == 0.0 && y == 0.0) {
             (Some(index), true) => {
                 self.scrolls.swap_remove(index);

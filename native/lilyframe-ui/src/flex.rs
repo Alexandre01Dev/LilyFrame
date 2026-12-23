@@ -210,6 +210,8 @@ struct TreeNode {
     anchoring: Option<Anchoring>,
     /// Where its transformation draws it, at the size it is laid out at (`FlexTree::set_drawing`).
     drawing: Option<Box<pass::anchor::Drawing>>,
+    /// How far it has scrolled what is in it (`FlexTree::set_scrolled`).
+    scrolled: (f64, f64),
 }
 
 /// The input tree: styles, children in document order, and which leaves have measured content.
@@ -241,6 +243,7 @@ impl FlexTree {
                 unbreakable: false,
                 anchoring: None,
                 drawing: None,
+                scrolled: (0.0, 0.0),
             }],
             anchors: false,
         }
@@ -305,6 +308,12 @@ impl FlexTree {
     /// Give a node the drawing of its transformation at the size it is laid out at, for the anchors in it.
     pub(crate) fn set_drawing(&mut self, node: NodeId, drawing: pass::anchor::Drawing) -> Result<(), FlexError> {
         self.nodes.get_mut(node.index()).ok_or(FlexError::InvalidTree)?.drawing = Some(Box::new(drawing));
+        Ok(())
+    }
+
+    /// Scroll what is in a node, for the anchors in it.
+    pub(crate) fn set_scrolled(&mut self, node: NodeId, by: (f64, f64)) -> Result<(), FlexError> {
+        self.nodes.get_mut(node.index()).ok_or(FlexError::InvalidTree)?.scrolled = by;
         Ok(())
     }
 
@@ -402,6 +411,7 @@ impl FlexTree {
             unbreakable: false,
             anchoring: None,
             drawing: None,
+            scrolled: (0.0, 0.0),
         });
         if let Some(&last) = self.nodes[parent_index].children.last() {
             self.nodes[last].next_sibling = Some(id);
@@ -517,6 +527,10 @@ impl pass::LayoutSource for FlexTree {
 
     fn drawing(&self, node: u32, _width: f64, _height: f64) -> Option<pass::anchor::Drawing> {
         self.nodes[node as usize].drawing.as_deref().copied()
+    }
+
+    fn scrolled(&self, node: u32) -> (f64, f64) {
+        self.nodes[node as usize].scrolled
     }
 
     fn writing_modes(&self) -> bool {

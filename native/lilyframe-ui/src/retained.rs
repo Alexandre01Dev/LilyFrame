@@ -1352,6 +1352,7 @@ struct StagedTree<'a> {
     anchors: &'a [AnchorEntry],
     /// What the host says of the boxes seen in depth (`space`).
     depths: &'a strings::SlotStrings,
+    scrolls: &'a [scroll::ScrollOffset],
 }
 
 /// A node's anchor record (CSS Anchor Positioning 1, `UiDocument::set_anchors`), kept between batches by its slot.
@@ -1655,6 +1656,11 @@ impl LayoutSource for StagedTree<'_> {
     fn drawing(&self, node: u32, width: f64, height: f64) -> Option<flex::pass::anchor::Drawing> {
         self.slots[node as usize].node.as_ref()?;
         space::drawing(&self.styles[node as usize], &self.depths[node as usize], self.parent(node).is_none(), width, height)
+    }
+
+    fn scrolled(&self, node: u32) -> (f64, f64) {
+        let live = |entry: &&scroll::ScrollOffset| entry.slot == node && self.slots[node as usize].node.is_some() && entry.generation == self.slots[node as usize].generation;
+        self.scrolls.iter().find(live).map_or((0.0, 0.0), |entry| (entry.x, entry.y))
     }
 }
 
@@ -3123,6 +3129,7 @@ impl UiDocument {
             annotated: self.annotated(),
             anchors: &self.anchors,
             depths: &self.depths,
+            scrolls: &self.scrolls,
         };
         let mut measuring = Measuring {
             slots: &self.slots,
@@ -4312,6 +4319,11 @@ impl UiDocument {
                 && let Some(drawing) = space::drawing(&self.styles[slot as usize], &self.depths[slot as usize], self.boxes().parent(slot).is_none(), rect.width, rect.height)
             {
                 tree.as_mut().unwrap().set_drawing(id, drawing).unwrap();
+            }
+            if let (Some(tree), scrolled) = (tree.as_mut(), self.scroll_of(slot))
+                && scrolled != (0.0, 0.0)
+            {
+                tree.set_scrolled(id, scrolled).unwrap();
             }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {
