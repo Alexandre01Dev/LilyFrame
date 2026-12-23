@@ -25703,6 +25703,59 @@ fn a_right_to_left_highlight_covers_each_of_its_lines() {
     }
 }
 
+/// `box-decoration-break: clone` on an inline box: its margin, border and padding are on each of its lines, and each part has
+/// its own background and both its ends. "ab cd ef" with 5 on the left and 3 on the right in 48: "ab cd" is 36, 44 with both.
+/// Those of its start take room on each line, those of its end go past it where a line breaks (Chromium 152, probed: its
+/// `LineBreaker` breaks where the text does not fit).
+#[test]
+fn a_box_with_cloned_edges_has_them_on_each_of_its_lines() {
+    use crate::flex::{Multicol, WritingMode, multicol_flags};
+    let lines = |margin: f64, clone: bool, rtl: bool| {
+        let size = (Length::Points(48.0), Length::Auto);
+        let (document, ids) = page_of_lines(size, WritingMode::HorizontalTb, rtl, |operations, font, text| {
+            let mut span = inline_level(Style::default());
+            span.strut = Some(crate::retained::Strut { font, style: SET });
+            span.rgba = 0xffff_00ff;
+            (span.layout.padding.left, span.layout.padding.right) = (Length::Points(5.0), Length::Points(3.0));
+            (span.layout.margin.left, span.layout.margin.right) = (Length::Points(margin), Length::Points(margin));
+            span.multicol = clone.then_some(Multicol { flags: multicol_flags::DECORATION_CLONE, ..Multicol::default() });
+            operations.push(insert(Some(1), span));
+            operations.push(insert(Some(2), inline_level(text_leaf(Style::default(), font, text, "ab cd ef"))));
+        });
+        assert_eq!(texts_out_of_place(&document, &ids), Vec::<String>::new(), "{margin} {clone} {rtl}");
+        let fills = document.display_list().commands.into_iter().filter_map(|command| match command {
+            PaintCommand::Fill { node, rect, .. } if node == ids[2] => Some((rect.x, rect.width)),
+            _ => None,
+        });
+        fills.collect::<Vec<_>>()
+    };
+    assert_eq!(lines(0.0, false, false), [(0.0, 41.0), (0.0, 19.0)]);
+    assert_eq!(lines(0.0, true, false), [(0.0, 44.0), (0.0, 24.0)]);
+    assert_eq!(lines(0.0, true, true), [(4.0, 44.0), (24.0, 24.0)]);
+    assert_eq!(lines(2.0, true, false), [(2.0, 44.0), (2.0, 24.0)]);
+    assert_eq!(lines(6.5, true, false), [(6.5, 44.0), (6.5, 24.0)]);
+    assert_eq!(lines(7.5, true, false), [(7.5, 24.0), (7.5, 24.0), (7.5, 24.0)]);
+}
+
+/// The same box alone in a block as wide as its widest word: its edges are around each of its words.
+#[test]
+fn cloned_edges_count_in_a_min_content_width() {
+    use crate::flex::{Multicol, WritingMode, multicol_flags};
+    for (clone, width) in [(false, 21.0), (true, 24.0)] {
+        let size = (Length::MinContent, Length::Auto);
+        let (document, ids) = page_of_lines(size, WritingMode::HorizontalTb, false, |operations, font, text| {
+            let mut span = inline_level(Style::default());
+            span.strut = Some(crate::retained::Strut { font, style: SET });
+            (span.layout.padding.left, span.layout.padding.right) = (Length::Points(5.0), Length::Points(3.0));
+            span.multicol = clone.then_some(Multicol { flags: multicol_flags::DECORATION_CLONE, ..Multicol::default() });
+            operations.push(insert(Some(1), span));
+            operations.push(insert(Some(2), inline_level(text_leaf(Style::default(), font, text, "ab cd ef"))));
+        });
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), (width, 54.0), "clone {clone}");
+    }
+}
+
 /// A word broken at its soft hyphen has its hyphen in a right-to-left block too, on the side it goes on from.
 #[test]
 fn a_soft_hyphen_is_drawn_on_a_right_to_left_line() {

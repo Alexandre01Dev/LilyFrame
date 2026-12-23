@@ -433,6 +433,11 @@ impl Multicol {
         self.count > 0 || self.width > 0.0 || self.height > 0.0
     }
 
+    /// Its edges are on each of its fragments (`box-decoration-break: clone`).
+    pub fn clones(&self) -> bool {
+        self.flags & multicol_flags::DECORATION_CLONE != 0
+    }
+
     /// Its columns are filled one after the other (`column-fill: auto`), not balanced.
     pub fn fills_sequentially(&self) -> bool {
         self.flags & multicol_flags::FILL_AUTO != 0

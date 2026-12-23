@@ -350,6 +350,8 @@ struct RunSource<'a, S: LayoutSource> {
     first: Option<(Option<LineMetrics>, Em)>,
     /// It holds annotations (`Pass::annotated_run`).
     annotated: bool,
+    /// An inline box of it has its edges on each of its lines (`Pass::cloned_run`).
+    clones: bool,
     /// The container's lines take nothing of its font where they hold none of its text.
     hollow: bool,
     /// The container sets its text right to left whatever its characters.
@@ -425,6 +427,14 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
 
     fn annotated(&self) -> bool {
         self.annotated
+    }
+
+    fn clones(&self) -> bool {
+        self.clones
+    }
+
+    fn cloned(&self, node: u32) -> bool {
+        self.source.multicol(node).is_some_and(crate::flex::Multicol::clones)
     }
 
     fn columned(&self) -> bool {
@@ -1042,6 +1052,16 @@ impl inline::Sink for RunSink<'_> {
             extent.left = extent.left.min(x);
         }
     }
+
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        let Some(entry) = self.boxed(node) else {
+            return;
+        };
+        self.edge(node, if end { x + entry.inset.right } else { x + entry.margins.left }, baseline);
+        if width != 0.0 {
+            self.solid(self.slot.get(node as usize).copied().unwrap_or(NONE));
+        }
+    }
 }
 
 /// How a run's atomic inlines are sized.
@@ -1423,7 +1443,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 parent = self.ws.inline_entries[parent as usize].parent;
             }
         }
-        let mut annotated = false;
+        let (mut annotated, mut clones) = (false, false);
         // The next of the blocks that share the clamp's lines.
         let mut shared = self.clamp_run;
         for index in start..len {
@@ -1435,6 +1455,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let style = self.style(entry.node);
                 let padding = style.padding.resolve(inner_width);
                 let border = style.border;
+                clones |= self.source.multicol(self.source_of(entry.node)).is_some_and(crate::flex::Multicol::clones);
                 let strut = self
                     .measurer
                     .as_deref()
@@ -1614,7 +1635,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             first: first_child,
             end: after,
         };
-        self.annotated_run = annotated || self.annotated;
+        (self.annotated_run, self.cloned_run) = (annotated || self.annotated, clones);
         Ok((start, run))
     }
 
@@ -1669,6 +1690,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             slot: &ws.inline_slot,
             mode,
             annotated: self.annotated_run,
+            clones: self.cloned_run,
             hollow: strut.is_some_and(|strut| strut.hollow),
             overrides: rtl && strut.is_some_and(|strut| strut.bidi.overrides()),
             rtl,
@@ -1906,6 +1928,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 mode,
                 // (Their widths need nothing of it.)
                 annotated: false,
+                clones: self.cloned_run,
                 hollow: false,
                 rtl: self.style(container).text_direction == crate::flex::Direction::Rtl,
                 overrides: self.style(container).text_direction == crate::flex::Direction::Rtl

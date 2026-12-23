@@ -1439,6 +1439,7 @@ impl Workspace {
             icb: (available.width, available.height),
             fallbacks: 0,
             annotated_run: false,
+            cloned_run: false,
             rooms_above: 0,
             basis: None,
             clamp: None,
@@ -1839,6 +1840,8 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     fallbacks: u32,
     /// The run just prepared holds annotations, ruby columns' or emphasis marks (`inline_run`).
     annotated_run: bool,
+    /// Whether an inline box of the run last prepared has its edges on each of its lines.
+    cloned_run: bool,
     /// How many blocks found room for their first line's annotations in the margins above them, which a layout's key
     /// does not hold: neither they nor the blocks around them are kept, up to their formatting context.
     rooms_above: u32,

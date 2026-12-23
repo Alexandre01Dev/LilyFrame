@@ -283,6 +283,14 @@ pub(crate) trait Source {
     fn spaced(&self, _node: u32) -> bool {
         false
     }
+    /// Whether an inline box of the run has its edges on each of its lines (`box-decoration-break: clone`), and whether
+    /// that one does.
+    fn clones(&self) -> bool {
+        false
+    }
+    fn cloned(&self, _node: u32) -> bool {
+        false
+    }
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
@@ -579,6 +587,9 @@ pub(crate) trait Sink {
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, _width: f64) {
         self.close(node, x, baseline);
     }
+    /// The start edge, or the `end` one, of an inline box that has its edges on each of its lines, where it goes on from the
+    /// line before or on to the next one.
+    fn again(&mut self, _node: u32, _x: f64, _baseline: f64, _width: f64, _end: bool) {}
     /// It puts the pieces of a line in another order: each starts where the one before it ends.
     fn reorders(&self) -> bool {
         false
@@ -594,6 +605,7 @@ enum Held {
     Atomic { node: u32, x: f64, top: f64, width: f64 },
     Open { node: u32, x: f64, baseline: f64, width: f64 },
     Close { node: u32, x: f64, baseline: f64, width: f64 },
+    Again { node: u32, x: f64, baseline: f64, width: f64, end: bool },
     Place { node: u32, x: f64, right_to_left: bool },
     Break { node: u32, x: f64, baseline: f64, flat: bool },
 }
@@ -861,16 +873,16 @@ impl BidiSink<'_> {
             }
         }
         // The inline boxes on the line, each start edge with its end edge.
-        let edges = held.iter().filter(|piece| matches!(piece, Held::Open { .. } | Held::Close { .. })).count();
+        let edges = held.iter().filter(|piece| matches!(piece, Held::Open { .. } | Held::Close { .. } | Held::Again { .. })).count();
         let mut boxes: Vec<BoxOnLine> = with_room(edges)?;
         let mut open: Vec<(u32, usize)> = with_room(edges)?;
         for (index, piece) in held.iter().enumerate() {
             match *piece {
-                Held::Open { node, .. } => {
+                Held::Open { node, .. } | Held::Again { node, end: false, .. } => {
                     open.push((node, boxes.len()));
                     boxes.push(BoxOnLine { open: Some(index), close: None });
                 }
-                Held::Close { node, .. } => match open.last() {
+                Held::Close { node, .. } | Held::Again { node, .. } => match open.last() {
                     Some(&(opened, at)) if opened == node => {
                         open.pop();
                         boxes[at].close = Some(index);
@@ -901,7 +913,8 @@ impl BidiSink<'_> {
                 Held::Word { x, width, .. }
                 | Held::Atomic { x, width, .. }
                 | Held::Open { x, width, .. }
-                | Held::Close { x, width, .. } => (x, width),
+                | Held::Close { x, width, .. }
+                | Held::Again { x, width, .. } => (x, width),
                 Held::Place { x, .. } => (x, 0.0),
                 Held::Break { .. } => continue,
             };
@@ -1190,11 +1203,16 @@ impl BidiSink<'_> {
             while next_opening < opening.len() && first[opening[next_opening]] == place {
                 let index = opening[next_opening];
                 next_opening += 1;
-                if let Some(open) = boxes[index].open
-                    && let Held::Open { node, baseline, width, .. } = held[open]
-                {
-                    self.inner.open_sized(node, cursor, baseline, width);
-                    cursor += width;
+                match boxes[index].open.map(|open| &held[open]) {
+                    Some(&Held::Open { node, baseline, width, .. }) => {
+                        self.inner.open_sized(node, cursor, baseline, width);
+                        cursor += width;
+                    }
+                    Some(&Held::Again { node, baseline, width, end, .. }) => {
+                        self.inner.again(node, cursor, baseline, width, end);
+                        cursor += width;
+                    }
+                    _ => {}
                 }
             }
             match units[unit].piece.map(|piece| &held[piece]) {
@@ -1217,11 +1235,16 @@ impl BidiSink<'_> {
             while next_closing < closing.len() && last[closing[next_closing]] == place {
                 let index = closing[next_closing];
                 next_closing += 1;
-                if let Some(close) = boxes[index].close
-                    && let Held::Close { node, baseline, width, .. } = held[close]
-                {
-                    self.inner.close_sized(node, cursor, baseline, width);
-                    cursor += width;
+                match boxes[index].close.map(|close| &held[close]) {
+                    Some(&Held::Close { node, baseline, width, .. }) => {
+                        self.inner.close_sized(node, cursor, baseline, width);
+                        cursor += width;
+                    }
+                    Some(&Held::Again { node, baseline, width, end, .. }) => {
+                        self.inner.again(node, cursor, baseline, width, end);
+                        cursor += width;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1277,6 +1300,7 @@ impl Held {
             | Held::Atomic { x, .. }
             | Held::Open { x, .. }
             | Held::Close { x, .. }
+            | Held::Again { x, .. }
             | Held::Place { x, .. } => Some(x),
             Held::Break { .. } => None,
         }
@@ -1291,6 +1315,7 @@ fn give_to(inner: &mut dyn Sink, piece: &Held) {
             Held::Atomic { node, x, top, width } => inner.atomic_sized(node, x, top, width),
             Held::Open { node, x, baseline, width } => inner.open_sized(node, x, baseline, width),
             Held::Close { node, x, baseline, width } => inner.close_sized(node, x, baseline, width),
+            Held::Again { node, x, baseline, width, end } => inner.again(node, x, baseline, width, end),
             Held::Break { node, x, baseline, flat } => inner.line_break(node, x, baseline, flat),
             Held::Place { node, x, right_to_left } => inner.place(node, x, Some(right_to_left)),
         }
@@ -1340,6 +1365,10 @@ impl Sink for BidiSink<'_> {
 
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
         self.hold(Held::Close { node, x, baseline, width });
+    }
+
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.hold(Held::Again { node, x, baseline, width, end });
     }
 
     fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
@@ -1572,6 +1601,10 @@ impl Sink for ColumnLine<'_> {
         }
     }
 
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.sink.again(node, x, baseline, width, end);
+    }
+
     fn place(&mut self, node: u32, x: f64, right_to_left: Option<bool>) {
         self.sink.place(node, x, right_to_left);
     }
@@ -1673,6 +1706,10 @@ impl Sink for StretchedLine<'_> {
 
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
         self.sink.close_sized(node, x + self.moved, baseline, width);
+    }
+
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.sink.again(node, x + self.moved, baseline, width, end);
     }
 
     fn place(&mut self, node: u32, x: f64, right_to_left: Option<bool>) {
@@ -1797,6 +1834,13 @@ impl Sink for EllipsizedLine<'_> {
 
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
         self.sink.close_sized(node, x, baseline, width);
+        if !self.trimmed && width > 0.0 {
+            self.end = x + width;
+        }
+    }
+
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.sink.again(node, x, baseline, width, end);
         if !self.trimmed && width > 0.0 {
             self.end = x + width;
         }
@@ -3080,6 +3124,13 @@ struct Measure {
     snap: Snap,
 }
 
+/// An inline box that has its edges on each of its lines, where it goes on over the end of one: its edges' widths.
+struct Cloned {
+    node: u32,
+    start: f64,
+    end: f64,
+}
+
 /// Two adjoining margins collapsed (CSS 2.1 §8.3.1): the largest positive one and the most negative one, added.
 fn collapse(a: f64, b: f64) -> f64 {
     a.max(b).max(0.0) + a.min(b).min(0.0)
@@ -3177,6 +3228,59 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut start = from.clone();
         start.cut = Some(cut?);
         Some(start)
+    }
+
+    /// The boxes with edges on each of their lines that are open at `at`, the innermost first (Blink's
+    /// `cloned_box_decorations_initial_size_` and `cloned_box_decorations_end_size_`). `starts`: at the start of a line,
+    /// which is not one of a block in an inline box.
+    #[cold]
+    #[inline(never)]
+    fn cloned_at(&self, at: &Cursor<'s, S>, starts: bool) -> Vec<Cloned> {
+        // In a text that goes on, without its next word, which may be long.
+        if at.queued[0].is_none()
+            && let Some(reading) = at.reading.as_ref().filter(|reading| reading.words.goes_on())
+        {
+            return self.cloned_around(at, self.source.parent(reading.node));
+        }
+        let mut next = at.clone();
+        let inside = loop {
+            break match next.next() {
+                None => return Vec::new(),
+                Some(Piece::Opportunity { .. }) => continue,
+                Some(Piece::Block { .. }) if starts => return Vec::new(),
+                Some(Piece::Close { node, mark: false, .. }) => Some(node),
+                Some(
+                    Piece::Word { node, .. }
+                    | Piece::Atomic { node, .. }
+                    | Piece::Space { node, .. }
+                    | Piece::Block { node, .. }
+                    | Piece::Open { node, .. }
+                    | Piece::Close { node, .. }
+                    | Piece::Break { node: Some(node), .. },
+                ) => self.source.parent(node),
+                // (A kept newline.)
+                Some(Piece::Break { node: None, .. }) => next.reading.as_ref().and_then(|reading| self.source.parent(reading.node)),
+            };
+        };
+        self.cloned_around(at, inside)
+    }
+
+    /// The boxes with edges on each of their lines from `inside` out to the run's container.
+    fn cloned_around(&self, line: &Cursor<'s, S>, inside: Option<u32>) -> Vec<Cloned> {
+        const DEPTH: usize = 256;
+        let mut found = Vec::new();
+        let mut at = inside;
+        for _ in 0..DEPTH {
+            let Some(node) = at.filter(|&node| node != self.run.container) else { break };
+            if self.source.cloned(node)
+                && let Item::Inline { start, end, .. } = line.item(node)
+                && found.try_reserve(1).is_ok()
+            {
+                found.push(Cloned { node, start, end });
+            }
+            at = self.source.parent(node);
+        }
+        found
     }
 
     /// The width of kept white space with a tab in it, `x` from its line's start.
@@ -3356,6 +3460,18 @@ impl<'s, S: Source> Breaker<'s, S> {
         let start = cursor.clone();
         let mut place = place;
         let mut width = 0.0;
+        // The start edges of the boxes open there that have theirs on each line come first where they go on from the line
+        // before.
+        let cloning = self.source.clones();
+        if cloning {
+            for cloned in self.cloned_at(&start, true).iter().rev() {
+                if let Some((sink, offset, _, line)) = place.as_mut() {
+                    let baseline = line.baseline_of(start.context_of(cloned.node).place);
+                    sink.again(cloned.node, *offset + width, baseline, cloned.start, false);
+                }
+                width += cloned.start;
+            }
+        }
         let mut extent = if self.source.hollow(self.run.container) { Extent::NONE } else { Extent::of(self.strut_at(from)) };
         let mut spaces = 0;
         // The white space waiting for what follows it, and the text it is in (the first one's: the others collapse).
@@ -3764,9 +3880,22 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
         // The last text item on the line ends with it. Kept spaces at its end take what they fill of it.
         width += snap.gap();
+        // The end edges of the boxes that go on to the next line and have theirs on this one too, past its end if need be: no
+        // line breaks before for want of room for them (Chromium 152, probed; WPT css-overflow `block-ellipsis-048`).
+        let mut edges = 0.0;
+        if cloning && block_margins.is_none() {
+            for cloned in self.cloned_at(&cursor, false) {
+                if let Some((sink, offset, share, line)) = place.as_mut() {
+                    let x = *offset + width + edges + *share * spaces as f64;
+                    sink.again(cloned.node, x, line.baseline_of(cursor.context_of(cloned.node).place), cloned.end, true);
+                }
+                edges += cloned.end;
+            }
+        }
         if ending > 0.0 {
             width -= if hangs && line_width.is_finite() { ending } else { ending.min((width - line_width).max(0.0)) };
         }
+        width += edges;
         // Measuring a line that holds something aligned to its top or bottom: the subtrees that reach past their root.
         let aligned = if place.is_none()
             && (extent.below_top != f64::NEG_INFINITY || extent.above_bottom != f64::NEG_INFINITY)
@@ -4767,6 +4896,10 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut spaced = false;
         // Kept spaces that offer no break (`white-space: pre`) before what comes next.
         let mut lead = 0.0;
+        // What the boxes that have their edges on each line add to a piece alone on one, which goes from there to there.
+        let cloning = self.source.clones();
+        let ends = |at: &Cursor<'s, S>| if cloning { self.cloned_at(at, false).iter().map(|cloned| cloned.end).sum() } else { 0.0f64 };
+        let starts = |at: &Cursor<'s, S>| if cloning { self.cloned_at(at, true).iter().map(|cloned| cloned.start).sum() } else { 0.0f64 };
         // The first piece starts the first line, `text-indent` in.
         let mut indent = self.indent;
         loop {
@@ -4786,7 +4919,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     if let (true, Some(last)) = (spaced, last) {
                         let (closes, edges, _, after) = self.closes(&from);
                         if closes > 0 {
-                            widest = widest.max(last + edges);
+                            widest = widest.max(last + edges + ends(&after));
                             ended = Some(last + edges);
                             if from.first {
                                 self.tally(&from, after.given, &mut tally);
@@ -4810,7 +4943,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                     if let Some(node) = segment.soft {
                         width += self.hyphen_at(node, &segment.after, width, width);
                     }
-                    widest = widest.max(width);
+                    width += starts(&from);
+                    widest = widest.max(width + ends(&segment.after));
                     last = if segment.pieces == 0 {
                         ended
                     } else {

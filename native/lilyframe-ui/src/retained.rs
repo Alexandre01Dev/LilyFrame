@@ -1558,6 +1558,11 @@ fn ruby_column(style: &Style) -> bool {
     style.layout.contain & flex::contain::RUBY_COLUMN != 0
 }
 
+/// A box with its edges on each of its fragments.
+fn cloned_box(style: &Style) -> bool {
+    style.multicol.is_some_and(|multicol| multicol.clones())
+}
+
 fn transformed(style: &Style) -> bool {
     style.transform.is_some() && !(style.layout.inline && style.layout.display == flex::Display::Block)
 }
@@ -1709,6 +1714,9 @@ pub struct UiDocument {
     /// Committed styles of ruby columns (`flex::contain::RUBY_COLUMN`; removed nodes' included): none, and the painter
     /// asks no line about them.
     pub(crate) ruby_columns: usize,
+    /// Committed styles of boxes with their edges on each of their fragments (`Multicol::clones`; removed nodes' included):
+    /// none, and the painter asks no line about them.
+    pub(crate) cloned_boxes: usize,
     /// The arena: one copy, which a batch edits in place (`slot_journal` keeps what it changed).
     slots: Vec<Slot>,
     /// Each slot's style, beside the arena so that moving or re-placing a node copies a small node, not
@@ -1856,6 +1864,7 @@ impl UiDocument {
             hit_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,
             ruby_columns: 0,
+            cloned_boxes: 0,
             slots: Vec::new(),
             styles: StyleTable::default(),
             free: Vec::new(),
@@ -3567,6 +3576,8 @@ impl UiDocument {
                 self.multicols = (self.multicols + usize::from(new)).saturating_sub(usize::from(old));
                 let (old, new) = (ruby_column(self.committed_style(slot)), ruby_column(&self.styles[slot as usize]));
                 self.ruby_columns = (self.ruby_columns + usize::from(new)).saturating_sub(usize::from(old));
+                let (old, new) = (cloned_box(self.committed_style(slot)), cloned_box(&self.styles[slot as usize]));
+                self.cloned_boxes = (self.cloned_boxes + usize::from(new)).saturating_sub(usize::from(old));
             }
         }
     }
@@ -3583,6 +3594,7 @@ impl UiDocument {
                 self.multicols =
                     (self.multicols + usize::from(multicol_container(&default))).saturating_sub(usize::from(multicol_container(&old)));
                 self.ruby_columns = self.ruby_columns.saturating_sub(usize::from(ruby_column(&old)));
+                self.cloned_boxes = self.cloned_boxes.saturating_sub(usize::from(cloned_box(&old)));
             }
         }
     }
@@ -3615,6 +3627,7 @@ impl UiDocument {
                 self.outlined += self.styles.iter_from(committed_len).filter(|style| style.outline).count();
                 self.multicols += self.styles.iter_from(committed_len).filter(|style| multicol_container(style)).count();
                 self.ruby_columns += self.styles.iter_from(committed_len).filter(|style| ruby_column(style)).count();
+                self.cloned_boxes += self.styles.iter_from(committed_len).filter(|style| cloned_box(style)).count();
                 self.recount_restyled(committed_len);
                 self.release_removed_styles();
                 self.texts.commit();
@@ -4174,6 +4187,7 @@ impl UiDocument {
         assert_eq!(self.outlined, self.styles.iter().filter(|style| style.outline).count());
         assert_eq!(self.multicols, self.styles.iter().filter(|style| multicol_container(style)).count());
         assert_eq!(self.ruby_columns, self.styles.iter().filter(|style| ruby_column(style)).count());
+        assert_eq!(self.cloned_boxes, self.styles.iter().filter(|style| cloned_box(style)).count());
         assert!(self.slot_journal.is_empty() && self.style_journal.is_empty());
         self.texts.verify(self.slots.len());
         self.labels.verify(self.slots.len());
