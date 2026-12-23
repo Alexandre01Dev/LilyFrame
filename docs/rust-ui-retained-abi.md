@@ -1363,7 +1363,7 @@ Kept whole for now, though Edge splits them:
 - a box with an outline or a transformation (drawn once, not in each fragment). Columns lay out again when such a box
   gains or loses one, while the document has multi-column containers;
 - `break-inside: avoid` (Blink breaks inside when nothing better fits), scroll containers, flex, grid, table and MathML
-  boxes, replaced or measured content, nested multi-column containers.
+  boxes, replaced or measured content, nested multi-column containers but those of step 2d.
 
 Not yet either: `orphans` and `widows` other than 2, a split line's or fragment's hit-testing (text in a later column
 hits its block, the union), the empty space a box with a definite height keeps after its content (never cut: it goes
@@ -1372,6 +1372,30 @@ for other reasons than its style (one with both inline and block children, or a 
 content box all the same, inside that block), a block's empty fragments before or after a spanner (Edge counts them in
 the block's rectangle), floats and absolute boxes inside the columns (left where
 the strip puts them), a container whose content is inline-level (one column), vertical writing modes.
+
+**Step 2d: nested multi-column containers** (no change to the ABI; `flex/pass/multicol.rs`, `Band`). As Chromium 152
+(probed on 2026-12-23, WPT css-multicol `multicol-nested-*`), a multi-column container in the flow of another's columns,
+of a definite height and filled in turn, that the end of an outer column cuts goes on in rows of its own columns in
+the next outer columns: in outer columns 100 high, one 50 down has a first row 50 high, then one 100 high in the next
+outer column, its last row what is left (filled in turn), balanced, or what its own definite height leaves; what
+follows it goes after its last row. One whose first piece does not fit the room left goes to the next outer column
+whole (the outer columns break before it, its first row a column high but for its block-start border and padding); one
+of a definite height within the room is one row that high. The outer container lays its content out twice: the first
+time the nested one is cut where it reaches a column's end, which gives its first row's room; the second time it is
+laid out in those rows, which the outer columns move each as a piece. Inside another container's first layout, a
+nested one leaves its second to that container's second: a container k levels down is laid out k + 1 times, not 2^k.
+
+Two bounds keep that from growing with depth. Each layout of a container that nests others is a pass of its own for
+the boxes in it that hold columns: the layout cache keeps theirs for that layout only, once for each key
+(`LayoutEntry::band`, `Pass::band_stamp`), and everything else as before. And only containers under fewer than three
+others (`MAX_BAND_LEVELS`) lay out those nested in them in rows: under each of them, a box holding columns that is
+asked for two sizes (`min-height: min-content`, a flex row's measure) is laid out twice as often, so 2^k grows up to
+the third level and no further (16 times at most). A fourth level, under three, still goes on in rows in the third's
+columns, but what it holds is laid out once, in its own columns as if alone, and broken between the fourth's columns
+as a block's children are (WPT's css-multicol and css-break pages nest four levels at most). Not yet: nested
+containers in flex or grid items, floats and inline blocks, which Chromium lays out in rows too (WPT css-break
+`flexbox/single-line-column-flex-fragmentation-012`); the rules of rows of columns (drawn over their union); a second
+container cut in the same outer column; `column-height`.
 
 The display list gives `LF_UI_PAINT_COLUMN_RULE` (10, C# `UiPaintKind.ColumnRule`) after the container's background
 and border (where Blink paints gap decorations, `paint/box_fragment_painter.cc`), with what scrolls inside it: one in

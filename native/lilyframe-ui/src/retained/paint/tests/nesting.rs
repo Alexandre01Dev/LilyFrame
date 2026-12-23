@@ -1,6 +1,6 @@
 //! How often boxes are laid out where every level of a page asks for more than one layout of what is in it.
 use super::*;
-use crate::flex::{Float, FlexDirection, InitialLetter, contain, text_box};
+use crate::flex::{Float, FlexDirection, InitialLetter, Multicol, contain, multicol_flags, text_box};
 use crate::retained::Strut;
 
 /// What a level of the nest has, a bit each.
@@ -26,7 +26,8 @@ const LINES: Level = 1 << 17;
 const MIN_HEIGHT: Level = 1 << 18;
 const RUBY: Level = 1 << 19;
 const SHORT: Level = 1 << 20;
-const NAMES: [(Level, &str); 21] = [
+const COLUMNS: Level = 1 << 21;
+const NAMES: [(Level, &str); 22] = [
     (SPAN, "in an inline box"),
     (MARGINS, "margins"),
     (CLAMP, "one clamp around them all"),
@@ -48,6 +49,7 @@ const NAMES: [(Level, &str); 21] = [
     (MIN_HEIGHT, "min-height: min-content"),
     (RUBY, "a ruby annotation over its first line"),
     (SHORT, "a clamp of one line around them all"),
+    (COLUMNS, "two columns 40 high filled in turn"),
 ];
 
 fn name(level: Level) -> String {
@@ -139,6 +141,15 @@ fn laid_out(depth: usize, level: Level) -> (usize, usize) {
         if level & INLINE_BLOCK != 0 {
             layout.display = Display::FlowRoot;
             layout.inline = true;
+        }
+        // (Cut where a line or a margin above the next level pushes it past their end: laid out again in rows that go
+        // on in the columns around, `multicol::Band`.)
+        if level & COLUMNS != 0 {
+            layout.column_gap = Length::Points(0.0);
+            if layout.height == Length::Auto {
+                layout.height = Length::Points(40.0);
+            }
+            own.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
         }
         at = add(at, own);
         if level & FIRST_LINE != 0 {

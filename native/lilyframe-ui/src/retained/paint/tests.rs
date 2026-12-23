@@ -19669,6 +19669,225 @@ fn absolute_boxes_take_part_in_balancing() {
     assert_eq!(rects[2..4], [(0.0, 0.0, 50.0, 100.0); 2], "{rects:?}");
 }
 
+/// Two columns 100 wide in all, no gap, filled in turn (`column-fill: auto`), `height` high when given.
+fn nest_columns(width: f64, height: Option<f64>, fill_auto: bool) -> Style {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut container = column_block(height);
+    container.layout.width = if width > 0.0 { Length::Points(width) } else { Length::Auto };
+    container.layout.column_gap = Length::Points(0.0);
+    let flags = if fill_auto { multicol_flags::FILL_AUTO } else { 0 };
+    container.multicol = Some(Multicol { count: 2, flags, ..Multicol::default() });
+    container
+}
+
+/// Columns nested in another container's go on in rows in its next columns, as Chromium 152 lays them out (probed
+/// 2026-12-23, WPT css-multicol `multicol-nested-*`): in two columns 100 high filled in turn, after a block 50 high,
+/// two columns of their own have a first row 50 high, then one as high as the outer columns in the next, the last
+/// filled in turn as high as its content in one column, balanced, or what a definite height leaves; what follows goes
+/// after their last row. Rects from the outer container's origin: the inner container's (the union of its rows), its
+/// children's, then the block after it.
+#[test]
+fn nested_columns_go_on_in_rows_in_the_outer_columns() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let lay_out = |inner: Style, children: &[f64], after: Option<f64>| {
+        let (mut page, _) = document();
+        let mut operations = vec![
+            insert(None, root.clone()),
+            insert(Some(0), nest_columns(100.0, Some(100.0), true)),
+            insert(Some(1), column_block(Some(50.0))),
+            insert(Some(1), inner),
+        ];
+        operations.extend(children.iter().map(|&height| insert(Some(3), column_block(Some(height)))));
+        if let Some(after) = after {
+            operations.push(insert(Some(1), column_block(Some(after))));
+        }
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[3..].to_vec()
+    };
+    let (full, first_row) = ((0.0, 0.0, 100.0, 100.0), (0.0, 50.0, 50.0, 50.0));
+    // Filled in turn, 130 of content: two columns 50 high, then 30 in the next outer column (`i2`); what follows is
+    // under it (`i10`). In one column it fits: as high as its content (`i1`).
+    assert_eq!(lay_out(nest_columns(0.0, None, true), &[130.0], Some(10.0)), [full, (0.0, 0.0, 75.0, 100.0), (50.0, 30.0, 50.0, 10.0)]);
+    assert_eq!(lay_out(nest_columns(0.0, None, true), &[30.0], None), [(0.0, 50.0, 50.0, 30.0), (0.0, 50.0, 25.0, 30.0)]);
+    // Balanced: the first row full, the 30 left balanced 15 high (`i3`); 60 fits the first row, 30 high (`i5`).
+    assert_eq!(lay_out(nest_columns(0.0, None, false), &[130.0], None), [full, full]);
+    assert_eq!(lay_out(nest_columns(0.0, None, false), &[60.0], None), [(0.0, 50.0, 50.0, 30.0), (0.0, 50.0, 50.0, 30.0)]);
+    // 120 high: 50 in the first row, the 70 left in the second, its content 30 down it (`i4`).
+    assert_eq!(lay_out(nest_columns(0.0, Some(120.0), true), &[130.0], None), [full, (0.0, 0.0, 75.0, 100.0)]);
+    // Five blocks 40 high filled in turn: the last row one full column, the block after it in a column past the outer
+    // two (`i8`).
+    let blocks = [40.0; 5];
+    assert_eq!(
+        lay_out(nest_columns(0.0, None, true), &blocks, Some(10.0)),
+        [
+            full,
+            (0.0, 50.0, 25.0, 40.0),
+            first_row,
+            (25.0, 0.0, 50.0, 100.0),
+            (50.0, 20.0, 25.0, 40.0),
+            (50.0, 60.0, 25.0, 40.0),
+            (100.0, 0.0, 50.0, 10.0)
+        ]
+    );
+    // Balanced: the last row's 100 in two columns 50 high (`i9`).
+    assert_eq!(
+        lay_out(nest_columns(0.0, None, false), &blocks, Some(10.0)),
+        [
+            full,
+            (0.0, 50.0, 25.0, 40.0),
+            first_row,
+            (25.0, 0.0, 50.0, 100.0),
+            (50.0, 0.0, 50.0, 50.0),
+            (75.0, 10.0, 25.0, 40.0),
+            (50.0, 50.0, 50.0, 10.0)
+        ]
+    );
+    // A block kept whole that overflows a column of its first row starts the next row (WPT css-multicol
+    // `multicol-nested-013`): one 100 high with `break-inside: avoid` after one 50 high, the first row's second column
+    // left empty.
+    let mut avoid = column_block(Some(100.0));
+    avoid.multicol = Some(crate::flex::Multicol { flags: crate::flex::multicol_flags::AVOID_BREAK_INSIDE, ..Default::default() });
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root.clone()),
+        insert(Some(0), nest_columns(100.0, Some(100.0), true)),
+        insert(Some(1), column_block(Some(50.0))),
+        insert(Some(1), nest_columns(0.0, None, true)),
+        insert(Some(3), column_block(Some(50.0))),
+        insert(Some(3), avoid),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rects_of(&page, &ids)[3..], [full, (0.0, 50.0, 25.0, 50.0), (50.0, 0.0, 25.0, 100.0)]);
+    // At the outer columns' top, its first row as high as they are (`i6`).
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root.clone()),
+        insert(Some(0), nest_columns(100.0, Some(100.0), true)),
+        insert(Some(1), nest_columns(0.0, None, true)),
+        insert(Some(2), column_block(Some(300.0))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rects_of(&page, &ids)[2..], [full, (0.0, 0.0, 75.0, 100.0)]);
+    // In a block with a border and padding 15 high in all, its first row is what is left below them: 35 (`i7`).
+    let mut wrapper = column_block(None);
+    wrapper.layout.padding.top = Length::Points(10.0);
+    wrapper.layout.border.top = 5.0;
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), nest_columns(100.0, Some(100.0), true)),
+        insert(Some(1), column_block(Some(50.0))),
+        insert(Some(1), wrapper),
+        insert(Some(3), nest_columns(0.0, None, true)),
+        insert(Some(4), column_block(Some(130.0))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rects_of(&page, &ids)[3..], [full, full, (0.0, 0.0, 75.0, 100.0)]);
+}
+
+/// Columns nested in another container's whose first piece does not fit the room left in the outer column go whole to
+/// the next one, as Chromium 152 breaks before them (probed 2026-12-23: wptfix/probe/nest/n3.html, n4.html, n5.html;
+/// WPT css-multicol `multicol-nested-008`, `-012`, `-022`): in two columns 100 high filled in turn, after a block 70
+/// high, a block 50 high with `break-inside: avoid` in two columns of their own, without and with a block-start border
+/// 10 high; columns 100 high of their own after a block 100 high in outer columns 160 high; and columns in a column
+/// flex item after a block 99 high, their first child kept whole. Rects from the outer container's origin: the inner
+/// container's and its children's (the flex container's first).
+#[test]
+fn nested_columns_whose_first_piece_does_not_fit_go_to_the_next_column() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let avoid = |height: f64| {
+        let mut avoid = column_block(Some(height));
+        avoid.multicol = Some(Multicol { flags: multicol_flags::AVOID_BREAK_INSIDE, ..Multicol::default() });
+        avoid
+    };
+    for border in [0.0, 10.0] {
+        let mut inner = nest_columns(0.0, None, true);
+        inner.layout.border.top = border;
+        let (mut page, _) = document();
+        let operations = [
+            insert(None, root.clone()),
+            insert(Some(0), nest_columns(100.0, Some(100.0), true)),
+            insert(Some(1), column_block(Some(70.0))),
+            insert(Some(1), inner),
+            insert(Some(3), avoid(50.0)),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        assert_eq!(rects_of(&page, &ids)[3..], [(50.0, 0.0, 50.0, 50.0 + border), (50.0, border, 25.0, 50.0)], "border {border}");
+    }
+    // 100 high after a block 100 high, in outer columns 160 high, its block 100 high kept whole: in the second outer
+    // column, its columns as high as it is, the block after that one in its second (n5.html; WPT css-multicol
+    // `multicol-nested-008`).
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root.clone()),
+        insert(Some(0), nest_columns(100.0, Some(160.0), true)),
+        insert(Some(1), column_block(Some(100.0))),
+        insert(Some(1), nest_columns(0.0, Some(100.0), true)),
+        insert(Some(3), avoid(100.0)),
+        insert(Some(3), column_block(Some(17.0))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rects_of(&page, &ids)[3..], [(50.0, 0.0, 50.0, 100.0), (50.0, 0.0, 25.0, 100.0), (75.0, 0.0, 25.0, 17.0)]);
+    let mut flex = column_block(None);
+    flex.layout.display = Display::Flex;
+    flex.layout.direction = FlexDirection::Column;
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), nest_columns(100.0, Some(100.0), true)),
+        insert(Some(1), column_block(Some(99.0))),
+        insert(Some(1), flex),
+        // (50 wide: the column's width, as stretched.)
+        insert(Some(3), nest_columns(50.0, None, false)),
+        insert(Some(4), avoid(20.0)),
+        insert(Some(4), column_block(Some(180.0))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[3..], [(50.0, 0.0, 50.0, 100.0), (50.0, 0.0, 50.0, 100.0), (50.0, 0.0, 25.0, 20.0), (50.0, 0.0, 50.0, 100.0)], "{rects:?}");
+}
+
+/// Each level of columns nested in columns is laid out once more than the one around it, not twice as often, and no
+/// more past `MAX_BAND_LEVELS` of them: ten containers 100 high, each 50 below the top of the one around it, are laid
+/// out at most (k + 1) times at depth k, `MAX_BAND_LEVELS` + 1 at most (twice by the one around it,
+/// `Pass::compute_core`), each time as many times as a container alone is (74 for 2 alone, 2026-12-23; doubling at
+/// each level would be 2 048).
+#[test]
+fn nested_columns_are_laid_out_again_once_a_level() {
+    use crate::flex::pass::multicol::{COLUMN_LAYOUTS, MAX_BAND_LEVELS};
+    let levels = 10usize;
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let (mut page, _) = document();
+    COLUMN_LAYOUTS.set(0);
+    let alone = [insert(None, root.clone()), insert(Some(0), nest_columns(100.0, Some(100.0), true)), insert(Some(1), column_block(Some(300.0)))];
+    apply(&mut page, &alone, "");
+    let single = COLUMN_LAYOUTS.get();
+    let mut operations = vec![insert(None, root)];
+    for level in 0..levels {
+        let parent = operations.len() - 1;
+        if level > 0 {
+            operations.push(insert(Some(parent), column_block(Some(50.0))));
+        }
+        operations.push(insert(Some(parent), nest_columns(if level == 0 { 100.0 } else { 0.0 }, Some(100.0), true)));
+    }
+    let last = operations.len() - 1;
+    operations.push(insert(Some(last), column_block(Some(300.0))));
+    let (mut page, _) = document();
+    COLUMN_LAYOUTS.set(0);
+    let ids = apply(&mut page, &operations, "");
+    let layouts = COLUMN_LAYOUTS.get();
+    // (Depth k from 1.)
+    let most: usize = (1..=levels).map(|depth| (depth + 1).min(MAX_BAND_LEVELS as usize + 1)).sum();
+    assert!(layouts <= single * most, "{layouts} layouts of {levels} levels, {single} alone");
+    // The second level's rows: its first one 50 high after the block above it, the next what its height leaves.
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[3], (0.0, 0.0, 100.0, 100.0), "{rects:?}");
+}
+
 /// A child not rendered (`display: none`: a `script` after a body's blocks) does not keep its parent whole in columns
 /// (WPT css-align `blocks/align-content-block-002`): four blocks 50 high and a hidden one in a block, in two balanced
 /// columns, are two in each, the block the union of its fragments.

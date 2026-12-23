@@ -565,6 +565,8 @@ struct SourceSlots {
     floats: u8,
     /// `margins_in`, once known, as above: one more than what it says.
     margins: u8,
+    /// `holds_columns`, once known, as `floats`.
+    columns: u8,
 }
 
 impl SourceSlots {
@@ -577,6 +579,7 @@ impl SourceSlots {
         percent_height: 0,
         floats: 0,
         margins: 0,
+        columns: 0,
     };
 }
 
@@ -656,6 +659,9 @@ struct LayoutEntry {
     /// The stamp of the fallback room (`Workspace::room_stamp`) an orthogonal box below took its inline size from,
     /// which the key does not hold; 0 when none did.
     room: u32,
+    /// The layout of a container nesting multi-column ones it was made in, for a box holding one (`Pass::band_stamp`);
+    /// 0 for any other.
+    band: u32,
 }
 
 /// What a layout with [`HELD`] in its key was given besides: the lines the clamp of its formatting context had left,
@@ -825,6 +831,9 @@ pub(crate) struct Workspace {
     /// `share_columns` to its `position_absolute`: the index in `statics`, and the column's left from the content box's,
     /// what the single column's static block position moves by, the column's width (`multicol::OwnStatic`).
     static_columns: Vec<(usize, [f64; 3])>,
+    /// The multi-column containers nested in another's columns that go on in them in rows, while the outer one is laid
+    /// out (`multicol::Band`).
+    bands: Vec<multicol::Band>,
     /// The anchor boxes of the containing blocks laying out anchored absolute boxes (`anchor::AnchorScope`), the
     /// absolute boxes placed before theirs were found, and the walk that finds them (`anchor.rs`).
     anchor_boxes: Vec<anchor::AnchorBox>,
@@ -908,6 +917,8 @@ pub(crate) struct Workspace {
     /// each time the room changes: a cached layout that read another room is not taken up (`LayoutEntry::room`).
     room: [u64; 2],
     room_stamp: u32,
+    /// The last stamp given to a layout of a container nesting multi-column ones (`Pass::band_stamp`).
+    band_stamps: u32,
     /// How many nodes the tree laid out next holds alive (`set_live_nodes`; 0: not said): an era whose opening layout
     /// had many times more boxes ends, its pools trimmed to the tree as it is (`prepare`).
     live_nodes: usize,
@@ -1145,6 +1156,7 @@ impl Workspace {
         self.statics = Vec::new();
         self.static_xs = Vec::new();
         self.static_columns = Vec::new();
+        self.bands = Vec::new();
         self.anchor_boxes = Vec::new();
         self.anchor_scopes = Vec::new();
         self.anchor_placed = Vec::new();
@@ -1447,6 +1459,10 @@ impl Workspace {
             cells: 0,
             columns_depth: 0,
             columns_mode: WritingMode::HorizontalTb,
+            band_tentative: 0,
+            band_deferred: false,
+            band_stamp: 0,
+            banding: None,
             span_width: None,
             fragmentainer: None,
             resume: None,
@@ -1479,6 +1495,7 @@ impl Workspace {
         self.run_statics.clear();
         self.static_xs.clear();
         self.static_columns.clear();
+        self.bands.clear();
         self.anchor_boxes.clear();
         self.anchor_scopes.clear();
         self.anchor_placed.clear();
@@ -1864,6 +1881,18 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The writing mode of the innermost of them, whose block direction they break boxes in (`horizontal-tb`
     /// outside any): a box in another one stays whole (`multicol::splits_by_style`).
     columns_mode: WritingMode,
+    /// How many multi-column containers around the box being laid out are in their first layout of two, which the
+    /// containers nested in them do not lay out again (`multicol::Band`: each level of nesting is laid out once more
+    /// than the one around it, not twice as often); and whether one of those nested ones would have.
+    band_tentative: u32,
+    band_deferred: bool,
+    /// The stamp of the layout of the innermost container around that nests multi-column ones, new for each of its
+    /// layouts (0 outside any): the boxes in it that hold one are laid out for that layout, once for each key, as its
+    /// nested ones may go on in rows in it the second time and not the first (`multicol::Band`, `LayoutEntry::band`).
+    band_stamp: u32,
+    /// The multi-column container whose columns are collecting their pieces, and whether the containers nested in
+    /// them are yet to be cut where they reach a column's end (`multicol::Band`).
+    banding: Option<(u32, bool)>,
     /// The width a spanner (`column-span: all`) among the children of the box being laid out takes: its multi-column
     /// container's content box's, while every box from there down lets spanners through
     /// (`multicol::carries_spanners`); `None` elsewhere.
@@ -2429,6 +2458,51 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         holds
     }
 
+    /// Whether `node` is a multi-column container or holds one in the flow that columns around it split, through its
+    /// in-flow block-level children: one those columns may lay out again in rows that go on in them (`multicol::Band`).
+    fn holds_columns(&mut self, node: u32, depth: usize) -> bool {
+        let slot = self.source_of(node);
+        match self.ws.sources[slot as usize].columns {
+            1 => return false,
+            2 => return true,
+            _ => {}
+        }
+        let mut holds = self.multicol_of(slot).is_some();
+        let source = self.source;
+        let mut child = source.first_child(slot);
+        while let (false, Some(index)) = (holds, child) {
+            holds = depth < MAX_FLEX_DEPTH && self.flows_columns(index, depth + 1);
+            child = source.next_sibling(index);
+        }
+        self.ws.sources[slot as usize].columns = if holds { 2 } else { 1 };
+        holds
+    }
+
+    /// Whether a child is a block in its parent's flow that holds a multi-column container (`holds_columns`).
+    fn flows_columns(&mut self, child: u32, depth: usize) -> bool {
+        self.in_flow(child)
+            && !self.floating(child)
+            && !self.inline_level(child)
+            && self.own_style(child).display.is_block()
+            && self.holds_columns(child, depth)
+    }
+
+    /// Whether `node` is a multi-column container that holds another in the flow its columns split.
+    fn nests_columns(&mut self, node: u32) -> bool {
+        if self.source.multicol(self.source_of(node)).is_none() || self.multicol_of(node).is_none() {
+            return false;
+        }
+        let source = self.source;
+        let mut child = source.first_child(self.source_of(node));
+        while let Some(index) = child {
+            if self.flows_columns(index, 1) {
+                return true;
+            }
+            child = source.next_sibling(index);
+        }
+        false
+    }
+
     /// Whether the height of `node`, a block container, is its layout's and not a sum of its children's: it holds floats,
     /// or blocks whose margins can meet (two list items `margin: 12px 0` are 12 apart, not 24), or its lines are clamped.
     fn sums_wrong(&mut self, node: u32, depth: usize) -> bool {
@@ -2709,12 +2783,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// The entry of the layout of `node` with that key, `held` what it was given besides (`HeldLayout`).
-    fn lookup_layout(&mut self, node: u32, key: [u64; 7], present: u16, held: (Option<u32>, u8, bool)) -> Option<u32> {
+    fn lookup_layout(&mut self, node: u32, key: [u64; 7], present: u16, held: (Option<u32>, u8, bool), band: u32) -> Option<u32> {
         let mut entry = self.heads(node).layout;
         while entry != NONE {
             let candidate = &self.ws.layout_entries[entry as usize];
             if candidate.present == present
                 && candidate.key == key
+                && candidate.band == band
                 && (candidate.room == 0 || candidate.room == self.ws.room_stamp)
                 && (present & HELD == 0 || self.ws.held_layout(entry).is_some_and(|of| of.given == held))
             {
@@ -2826,7 +2901,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             || (self.filled.is_some()
                 && cb_height.is_none()
                 && self.style(node).margin_trim & margin_trim::FILLS != 0);
-        if !around && let Some(cached) = self.lookup_layout(node, bits, present, held) {
+        // A box that holds a multi-column container, in a container that nests them: its layouts are those of the
+        // container's layout under way (`band_stamp`).
+        let band = if self.band_stamp != 0 && self.holds_columns(node, 0) { self.band_stamp } else { 0 };
+        if !around && let Some(cached) = self.lookup_layout(node, bits, present, held, band) {
             if present & HELD != 0 {
                 self.take_held(node, cached);
             }
@@ -2885,6 +2963,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             record,
             next,
             room,
+            band,
         })?;
         self.heads_mut(node).layout = index as u32;
         if present & HELD != 0 {
@@ -3404,6 +3483,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if handed.is_some() {
             self.shared = handed;
         }
+        // A multi-column container that holds another in its flow: its first layout is tentative for those nested in
+        // it (`multicol::Band`), its second, when there is one, is not. (Not under `MAX_BAND_LEVELS` others: the ones
+        // there stay as in one column, laid out as many times as those levels, however deep.)
+        let nests = self.columns_depth < multicol::MAX_BAND_LEVELS && self.nests_columns(node);
+        let mut banded = false;
         let record = loop {
             let (gutter_width, gutter_height) = gutters;
             if node == self.root {
@@ -3425,7 +3509,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     self.ws.room_stamp = self.ws.room_stamp.wrapping_add(1).max(1);
                 }
             }
-            let record = self.lay_out_box(
+            let tentative = nests && !banded;
+            self.band_tentative += u32::from(tentative);
+            // (What the containers nested in it ask for, apart from what those around it were asked.)
+            let deferred = nests && std::mem::replace(&mut self.band_deferred, false);
+            let stamp = self.band_stamp;
+            if nests {
+                self.ws.band_stamps = self.ws.band_stamps.wrapping_add(1).max(1);
+                self.band_stamp = self.ws.band_stamps;
+            }
+            let laid = self.lay_out_box(
                 node,
                 depth,
                 &style,
@@ -3447,7 +3540,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 limit_width,
                 limit_height,
                 collapse,
-            )?;
+            );
+            self.band_stamp = stamp;
+            self.band_tentative -= u32::from(tentative);
+            let wanted = nests && std::mem::replace(&mut self.band_deferred, deferred);
+            let record = laid?;
+            // Columns that cut a multi-column container nested in them, or hold one that would have laid its own
+            // content out again in this first layout, lay their content out again, once: the nested ones in rows that
+            // go on in them (`multicol::Band`). Inside another container's first layout, that one does.
+            if !banded && (wanted || (!self.ws.bands.is_empty() && self.ws.bands.iter().any(|band| band.outer == node))) {
+                if self.band_tentative > 0 {
+                    self.band_deferred = true;
+                    self.ws.bands.retain(|band| band.outer != node);
+                } else {
+                    banded = true;
+                    continue;
+                }
+            }
             // Size containment: an automatic block size is the contained content's, known before what overflows it asks for
             // scrollbars (Edge 159, probed: `overflow: auto` around 100 x 100 in a contained inline-block is 0 x 0 inside,
             // with none; WPT css-contain `contain-size-block-003`).
@@ -3476,6 +3585,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             gutters = next;
         };
+        // (Its rows are its own layout's: those of the containers nested in it go with it.)
+        if banded {
+            self.ws.bands.retain(|band| band.outer != node);
+        }
         // A flex or grid scroll container's baselines do not leave its border box either, nor those of one that its
         // containment made shorter (Chromium 152, WPT css-contain `contain-size-scrollbars-002`).
         if style.overflow_y().scrollable() && (style.contain & contain::BLOCK_SIZE != 0 || matches!(style.display, Display::Flex | Display::Grid)) {
@@ -11223,6 +11336,7 @@ impl Workspace {
                     + vec(&self.children)
                     + vec(&self.results)
                     + vec(&self.statics)
+                    + vec(&self.bands)
                     + vec(&self.unfrozen)
                     + vec(&self.computed_stamp)
                     + vec(&self.computed),

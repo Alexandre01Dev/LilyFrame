@@ -195,6 +195,15 @@ It does not find what it does not nest: a review, by reading alone, found such a
 (`ba4e134e` to `55eb1441`, never in an installed version). They are in the test now, which hangs without the mend and takes
 13 s with it.
 
+Columns nested in columns are in it too, two columns 40 high filled in turn at each level: an outer container lays out
+again the nested ones its column ends cut, in rows. Before the mend, every box in columns that held columns passed the
+layout cache by: 20 levels with a float first were laid out 311,337 times, 10 with a flex row 3,071, 10 with a grid
+39,368. Now each layout of a container that nests columns keeps its own cache for those boxes, and only three levels
+lay out the ones they hold in rows (`MAX_BAND_LEVELS`): 40 levels cut at each one by a margin, 156 layouts for 43 boxes;
+with a float first, 89 for 83. What stays 2^k is a box that holds columns and is asked for two sizes: with
+`min-height: min-content`, 4, 8, 16 and 32 layouts for one to four levels, then 16 a level (608 for 40 levels, 42
+without columns).
+
 ## Safety
 
 These have tests that must fail if the protection goes:
