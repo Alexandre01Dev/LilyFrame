@@ -158,7 +158,7 @@ pub(crate) struct BoxRecord {
     pub baseline: f64,
     /// The last baseline, from the top of the border box, as Chromium's: a text leaf's last line's, a block
     /// container's last line box's or last in-flow child's that has one, a flex container's last line's endmost
-    /// item's, a table's first row's. An inline-block's is the baseline of its last line box in the normal flow
+    /// item's, a table's last row's. An inline-block's is the baseline of its last line box in the normal flow
     /// (CSS 2.1 §10.8.1): its own lines', a block child's last baseline, a flex or table child's first, a scroll
     /// container child's bottom margin edge. An index into the workspace's pool of last baselines (NaN for none),
     /// or [`NONE`] when it is the first baseline: the record stays 128 bytes.
