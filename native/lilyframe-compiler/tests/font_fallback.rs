@@ -99,6 +99,23 @@ fn page_with_unknown(asked: &Rc<RefCell<Vec<FallbackRequest>>>) -> CompiledPage 
     page("<!DOCTYPE html><html><body><p style=\"font-family: Arial\">x ✦</p></body></html>", asked, |_| vec![run(2, None), run(1, Some("Webdings"))])
 }
 
+/// In quotes a generic family's name is a font's own: a list goes on past it, to its next family or the standard font
+/// (Chromium 152, WPT css-fonts `quoted-generic-ignored`).
+#[test]
+fn a_generic_family_in_quotes_is_none() {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    for (list, face) in [
+        ("sans-serif, Georgia", "arial"),
+        ("'sans-serif', Georgia", "georgia"),
+        ("'Sans-Serif', 'monospace', serif, Georgia", "times new roman"),
+        ("'sans-serif'", "times new roman"),
+        ("'arial'", "arial"),
+    ] {
+        let page = page(&format!("<!DOCTYPE html><p style=\"font-family: {list}\">a</p>"), &asked, |_| Vec::new());
+        assert_eq!(texts(&page), [("a".to_string(), face.to_string())], "{list}");
+    }
+}
+
 #[test]
 fn generic_families_and_the_standard_font_follow_the_elements_language() {
     let asked = Rc::new(RefCell::new(Vec::new()));

@@ -1662,8 +1662,8 @@ impl Compilation {
         let Some(installed) = self.options.installed_families.as_ref().filter(|_| self.spaceless.get()) else { return out };
         let script = crate::fallback::script_of(c.lang.as_deref());
         for listed in c.font_family.split(',') {
-            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
-            if self.generic_family(&name, script).is_some() {
+            let Some((name, generic)) = self.listed_family(listed, script) else { continue };
+            if generic.is_some() {
                 break;
             }
             match installed.contains(&name).then(|| self.family_draws(&name, c)).flatten() {
@@ -1673,6 +1673,20 @@ impl Compilation {
             }
         }
         out
+    }
+
+    /// A family of a list, its name in lower case, and its font where it is a generic one; None for no name. (In quotes a name
+    /// is a font's own, whatever it says: Chromium 152 passes `"sans-serif"` over; a host that does not list its fonts has
+    /// the generic one.)
+    fn listed_family(&self, listed: &str, script: &str) -> Option<(String, Option<&'static str>)> {
+        let listed = listed.trim();
+        let name = super::lower_invariant(listed.trim_matches(['"', '\'']));
+        let quoted = listed.starts_with(['"', '\'']) && self.options.installed_families.is_some();
+        if name.is_empty() || quoted && matches!(name.as_str(), "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "math") {
+            return None;
+        }
+        let generic = self.generic_family(&name, script);
+        Some((name, generic))
     }
 
     /// A generic family's font for a script (`fallback::generic`); on a page compiled for macOS (`Platform::platforms`
@@ -1690,11 +1704,7 @@ impl Compilation {
     fn family_of(&self, c: &Computed) -> String {
         let script = crate::fallback::script_of(c.lang.as_deref());
         for listed in c.font_family.split(',') {
-            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
-            if name.is_empty() {
-                continue;
-            }
-            let generic = self.generic_family(&name, script);
+            let Some((name, generic)) = self.listed_family(listed, script) else { continue };
             let Some(installed) = &self.options.installed_families else {
                 return match generic {
                     Some(g) => g.to_string(),
@@ -1732,12 +1742,9 @@ impl Compilation {
         let mut first: Option<String> = None;
         let (mut past, mut monospace) = (false, false);
         for listed in c.font_family.split(',') {
-            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
-            if name.is_empty() {
-                continue;
-            }
+            let Some((name, generic)) = self.listed_family(listed, script) else { continue };
             monospace |= name == "monospace";
-            let resolved = self.generic_family(&name, script).map_or(name, str::to_string);
+            let resolved = generic.map_or(name, str::to_string);
             if first.is_none() {
                 first = Some(resolved.clone());
             }
