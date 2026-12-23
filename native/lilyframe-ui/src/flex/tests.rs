@@ -6129,3 +6129,25 @@ fn a_contained_box_keeps_its_ratio_height() {
         assert_eq!(bounds(&layout, boxed).height, expected, "{contain}");
     }
 }
+
+/// The automatic minimum of a vertical item in a row is its lines' block size, not its longest word's length (Edge 159,
+/// WPT css-flexbox `intrinsic-width-orthogonal-writing-mode`), and a vertical table's own width is none of its own
+/// (`table-as-item-specified-width-vertical`).
+#[test]
+fn an_item_across_its_rows_lines_is_no_less_than_its_block_size() {
+    struct Line;
+    impl ContentMeasurer for Line {
+        fn measure(&mut self, _: NodeId, _: MeasureRequest) -> Size {
+            Size { width: 64.0, height: 20.0 }
+        }
+    }
+    let mode = crate::flex::WritingMode::VerticalLr;
+    for (display, width, basis, expected) in [(Display::Block, Length::Auto, Length::Auto, 20.0), (Display::Table, p(500.0), p(100.0), 100.0)] {
+        let mut tree = FlexTree::new(Style { align_items: Align::FlexStart, ..container(300.0, 200.0) });
+        let style = Style { display, width, basis, shrink: 0.0, writing_mode: mode, ..Style::default() };
+        // A line of its own, 64 long and 20 across; an empty table.
+        let item = if display == Display::Block { tree.add_measured(NodeId::ROOT, style) } else { tree.add(NodeId::ROOT, style) }.unwrap();
+        let layout = compute_layout(&tree, Constraints { width: Some(300.0), height: Some(200.0) }, Some(&mut Line)).unwrap();
+        assert_eq!(bounds(&layout, item).width, expected, "{display:?}");
+    }
+}

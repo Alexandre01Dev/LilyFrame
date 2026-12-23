@@ -4756,6 +4756,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cb_height: Option<f64>,
         known_height: Option<f64>,
     ) -> Result<f64, PassError> {
+        // A box in another writing mode is measured in its own (`intrinsic`): along its container's lines, one across them
+        // has its block size (Edge 159, WPT css-flexbox `intrinsic-width-orthogonal-writing-mode`: the automatic minimum
+        // of a vertical item in a row is its lines' 20, not its longest word). Not a table, whose own block size would
+        // count there, and is no part of its minimum (`table_item_floor`; `table-as-item-specified-width-vertical`).
+        if !self.uniform && self.frame_of(node) != self.frame && self.own_style(node).display != Display::Table {
+            return self.intrinsic_content_across(node, depth, row, minimum, (cb_width, cb_height), known_height);
+        }
         let content =
             self.intrinsic_content_of(node, depth, row, minimum, cb_width, cb_height, known_height)?;
         let Some(multicol) = self.multicol_of(node).filter(|_| row) else { return Ok(content) };
@@ -4765,6 +4772,33 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Ok(content);
         }
         Ok(multicol::intrinsic_width(&multicol, &style, content, minimum))
+    }
+
+    /// [`Self::intrinsic_content`] of a box whose frame is not the pass's, in the box's.
+    #[inline(never)]
+    fn intrinsic_content_across(
+        &mut self,
+        node: u32,
+        depth: usize,
+        row: bool,
+        minimum: bool,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        known_height: Option<f64>,
+    ) -> Result<f64, PassError> {
+        let (outer, saved) = (self.frame, self.basis);
+        let inner = self.frame_of(node);
+        let swap = inner.is_vertical() != outer.is_vertical();
+        self.frame = inner;
+        let result = if swap {
+            self.basis = Some((node, cb_width));
+            let room = if row { cb_height.or_else(|| self.fallback_room(node, inner)) } else { cb_height };
+            self.intrinsic_content(node, depth, !row, minimum, room, cb_width, None)
+        } else {
+            self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height, known_height)
+        };
+        self.frame = outer;
+        self.basis = saved;
+        result
     }
 
     /// [`Self::intrinsic_content`] of the box's content as one column.
