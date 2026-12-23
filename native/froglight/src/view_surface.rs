@@ -80,6 +80,10 @@ unsafe extern "C" {
     fn IOSurfaceGetWidth(surface: IOSurfaceRef) -> usize;
     fn IOSurfaceGetHeight(surface: IOSurfaceRef) -> usize;
     fn IOSurfaceGetBytesPerRow(surface: IOSurfaceRef) -> usize;
+    fn IOSurfaceGetBytesPerElement(surface: IOSurfaceRef) -> usize;
+    fn IOSurfaceGetPixelFormat(surface: IOSurfaceRef) -> u32;
+    fn IOSurfaceGetPlaneCount(surface: IOSurfaceRef) -> usize;
+    fn IOSurfaceGetAllocSize(surface: IOSurfaceRef) -> usize;
     fn IOSurfaceGetBaseAddress(surface: IOSurfaceRef) -> *mut c_void;
     fn IOSurfaceLock(surface: IOSurfaceRef, options: u32, seed: *mut u32) -> i32;
     fn IOSurfaceUnlock(surface: IOSurfaceRef, options: u32, seed: *mut u32) -> i32;
@@ -90,20 +94,26 @@ const LOCK_READ_ONLY: u32 = 1;
 /// kCFNumberSInt32Type.
 const CF_SINT32: isize = 3;
 
+/// The pixels of every surface here.
+const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
+
 /// An IOSurface of ours (released when dropped): 32-bit BGRA, premultiplied, as Core Animation shows it.
 pub struct Surface(IOSurfaceRef);
 
 impl Surface {
     /// A new surface `w` by `h` pixels.
     pub fn new(w: i32, h: i32) -> Option<Surface> {
-        let (w, h, bytes, format) = (w.max(1), h.max(1), 4i32, i32::from_be_bytes(*b"BGRA"));
+        Surface::of(w.max(1), h.max(1), 4, BGRA)
+    }
+
+    fn of(w: i32, h: i32, bytes: i32, format: u32) -> Option<Surface> {
         // SAFETY: CoreFoundation objects made and released here; IOSurfaceCreate copies the properties.
         unsafe {
             let dict = CFDictionaryCreateMutable(std::ptr::null(), 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
             if dict.is_null() {
                 return None;
             }
-            for (key, value) in [(kIOSurfaceWidth, w), (kIOSurfaceHeight, h), (kIOSurfaceBytesPerElement, bytes), (kIOSurfacePixelFormat, format)] {
+            for (key, value) in [(kIOSurfaceWidth, w), (kIOSurfaceHeight, h), (kIOSurfaceBytesPerElement, bytes), (kIOSurfacePixelFormat, format as i32)] {
                 let n = CFNumberCreate(std::ptr::null(), CF_SINT32, (&value as *const i32).cast());
                 CFDictionarySetValue(dict, key, n);
                 CFRelease(n);
@@ -114,11 +124,21 @@ impl Surface {
         }
     }
 
-    /// The surface a mach port names (the port's right stays the caller's).
+    /// The surface a mach port names (the port's right stays the caller's). Another process made it, and its pixels are read
+    /// here: taken only when they are as in ours, all of its rows in its memory and each as long as its pixels.
     fn from_port(port: MachPort) -> Option<Surface> {
         // SAFETY: a port right of this task; the lookup retains what it answers.
         let s = unsafe { IOSurfaceLookupFromMachPort(port) };
-        (!s.is_null()).then_some(Surface(s))
+        if s.is_null() {
+            return None;
+        }
+        let io = Surface(s);
+        // SAFETY: a live surface.
+        let (pixels, planes, row, all) = unsafe {
+            ((IOSurfaceGetPixelFormat(s), IOSurfaceGetBytesPerElement(s)), IOSurfaceGetPlaneCount(s), IOSurfaceGetBytesPerRow(s), IOSurfaceGetAllocSize(s))
+        };
+        let (w, h) = (usize::try_from(io.width()).ok()?, usize::try_from(io.height()).ok()?);
+        (pixels == (BGRA, 4) && planes == 0 && row >= w.checked_mul(4)? && all >= row.checked_mul(h)?).then_some(io)
     }
 
     pub fn width(&self) -> i32 {
@@ -1547,6 +1567,10 @@ mod tests {
         assert_eq!((got[0].pid, got[0].view, got[0].surface), (std::process::id() as i32, 0x1_0000_0007, 3));
         assert_eq!((got[0].io.width(), got[0].io.height()), (64, 32));
         assert_eq!(got[0].io.read(|p, _| p[..4].to_vec()).unwrap(), vec![1, 2, 3, 4], "the same memory");
+        // (One of a byte a pixel, whose rows are shorter than what is read of a frame's: not taken.)
+        assert!(sender.send(7, 4, &Surface::of(64, 32, 1, u32::from_be_bytes(*b"L008")).unwrap()));
+        assert!(sender.send(7, 5, &Surface::new(8, 8).unwrap()));
+        assert_eq!(rendezvous.drain().iter().map(|a| a.surface).collect::<Vec<_>>(), vec![5]);
         println!("view surface: a surface's port across in {:.3} ms", took.as_secs_f64() * 1000.0);
         assert!(rendezvous.drain().is_empty(), "taken once");
         assert!(SurfaceSender::look_up("org.lilyframe.views.nobody").is_err());
