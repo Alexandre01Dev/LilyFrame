@@ -1146,7 +1146,10 @@ pub mod contain {
     /// around its runs) is on that line in place of the one before it; a break gives the one before it its font there;
     /// a node with neither content nor children, first in its box, gives it its edges and its font there.
     pub const FIRST_LINE: u8 = 1 << 6;
-    pub const ALL: u8 = (1 << 7) - 1;
+    /// No containment: a list item's marker, an atomic inline that the white space after it collapses with, as with a space
+    /// or a line's start.
+    pub const SPACED: u8 = 1 << 7;
+    pub const ALL: u8 = u8::MAX;
 }
 
 /// [`Style::text_box`] bits.

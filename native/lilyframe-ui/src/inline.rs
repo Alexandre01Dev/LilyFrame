@@ -275,6 +275,10 @@ pub(crate) trait Source {
     fn edged(&self, _node: u32, _end: bool) -> bool {
         true
     }
+    /// Whether the white space after an atomic inline collapses with it (`contain::SPACED`).
+    fn spaced(&self, _node: u32) -> bool {
+        false
+    }
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
@@ -3162,6 +3166,8 @@ impl<'s, S: Source> Breaker<'s, S> {
         let (mut word, mut atomic) = (false, false);
         // Its words are empty ones: a line of no word.
         let mut hollow = true;
+        // It has a list item's marker alone, which white space collapses after.
+        let mut marker = false;
         // The text its last word is of, when that ends with a soft hyphen.
         let mut soft: Option<u32> = None;
         let mut gap = 0.0;
@@ -3197,6 +3203,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     // (Neither an empty line's word nor a zero-width space goes to the next line without what is before it.)
                 }) if !atomic || text.is_empty() || text.starts_with(text::ZERO_WIDTH_SPACE) => {
                     word = true;
+                    marker &= text.is_empty();
                     hollow &= text.is_empty();
                     soft = text.ends_with(text::SOFT_HYPHEN).then_some(node);
                     gap = cursor.gap;
@@ -3208,13 +3215,14 @@ impl<'s, S: Source> Breaker<'s, S> {
                 // around it as a word does (Chromium 158 `inline/line_breaker.cc`, `HandleAtomicInline`: no break
                 // after it without `auto_wrap_`; Edge 158, WPT css-overflow `text-overflow-026`).
                 Some(Piece::Atomic {
+                    node,
                     width,
                     height,
                     baseline,
                     place,
                     breaks,
-                    ..
                 }) if !atomic && (!breaks || !word) => {
+                    marker = !word && self.source.spaced(node);
                     if breaks {
                         atomic = true;
                     } else {
@@ -3235,7 +3243,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     breaks: false,
                     kept,
                     tabs,
-                }) if word && (kept || continues(&cursor)) => {
+                }) if word && !marker && (kept || continues(&cursor)) => {
                     let width = if tabs.is_empty() { width } else { self.tabs_width(node, tabs, start + at.width) };
                     (width, Extent::NONE, false, Some(node))
                 }
@@ -3275,7 +3283,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             after,
             pieces: measure.pieces,
             content: measure.content,
-            inked: word || atomic,
+            inked: (word || atomic) && !marker,
             hollow: hollow && word && measure.width == 0.0,
             snap: measure.snap,
             soft,

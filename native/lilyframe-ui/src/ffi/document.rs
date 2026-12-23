@@ -3649,7 +3649,7 @@ fn paint_flags(raw: u32) -> Option<(bool, bool)> {
         .then_some((raw & PAINT_FLAG_OUTLINE != 0, raw & PAINT_FLAG_STACKING_CONTEXT != 0))
 }
 
-/// `LF_UI_CONTAIN_*` bits: any of the two, and of the four of document ABI 52.
+/// `LF_UI_CONTAIN_*` bits: any of the two, and of the six of document ABI 52.
 fn contain_bits(raw: u32) -> Option<u8> {
     let raw = raw & !(CONTAIN_COMPRESSIBLE | CONTAIN_ANONYMOUS);
     (raw & !u32::from(crate::flex::contain::ALL) == 0).then_some(raw as u8)

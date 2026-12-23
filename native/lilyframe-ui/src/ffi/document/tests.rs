@@ -1877,13 +1877,15 @@ fn the_compressible_flag_round_trips_through_the_abi() {
         (0x20, contain::RUBY_COLUMN, false),
         // And a node of a first line only.
         (0x40, contain::FIRST_LINE, false),
+        // And a list item's marker.
+        (0x80, contain::SPACED, false),
     ] {
         let raw = RawStyle { contain: word, ..base };
         let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
         assert_eq!((style.layout.contain, style.layout.compressible), (bits, compressible), "{word:#x}");
         assert_eq!(raw_style(&style).contain, word);
     }
-    for word in [0x40, 0x80, 0x400, CONTAIN_COMPRESSIBLE | 0x40, 1 << 31, u32::MAX] {
+    for word in [0x400, CONTAIN_COMPRESSIBLE | 0x400, 1 << 31, u32::MAX] {
         let raw = RawStyle { contain: word, ..base };
         assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none(), "{word:#x}");
     }

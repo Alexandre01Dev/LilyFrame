@@ -824,6 +824,9 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * it, a text (or the box around its runs) or a break, as CSS ::first-line changes them; with no content and first in its
  * box, what the box itself is on that line (its font, its colours, an inline box's edges). */
 #define LF_UI_CONTAIN_FIRST_LINE (1u << 6)
+/* Document ABI 52, no containment: an atomic inline that is a list item's marker; the white space after it collapses as
+ * at the line's start. */
+#define LF_UI_CONTAIN_SPACED (1u << 7)
 /* Not CSS contain (document ABI 49): a compressible form control's percentage width (see above). */
 #define LF_UI_CONTAIN_COMPRESSIBLE (1u << 8)
 /* Nor this one (document ABI 51, added to it): an anonymous block a compiler puts around a box's content; percentage

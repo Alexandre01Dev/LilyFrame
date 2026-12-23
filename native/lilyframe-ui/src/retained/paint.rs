@@ -1984,6 +1984,10 @@ impl inline::Source for PaintSource<'_> {
         self.vertical_align(self.document.stand_in(node).or_else(|| self.document.dressing(node)).unwrap_or(node))
     }
 
+    fn spaced(&self, node: u32) -> bool {
+        self.document.styles[node as usize].layout.contain & crate::flex::contain::SPACED != 0
+    }
+
     fn embedding(&self, node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
         let style = self.document.styles.get(node as usize)?;
         let bidi = style.strut?.style.bidi;

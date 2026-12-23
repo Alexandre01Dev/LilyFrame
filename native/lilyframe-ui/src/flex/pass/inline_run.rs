@@ -402,6 +402,10 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
         }
     }
 
+    fn spaced(&self, node: u32) -> bool {
+        self.source.style(node).contain & crate::flex::contain::SPACED != 0
+    }
+
     fn embedding(&self, node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
         let &index = self.slot.get(node as usize).filter(|&&index| index != NONE)?;
         self.entries.get(index as usize)?.embedding

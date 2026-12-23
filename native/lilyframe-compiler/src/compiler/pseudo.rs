@@ -742,7 +742,12 @@ impl Compilation {
         let face = self.face_of(&p);
         let size = p.font_size;
         let line = self.line_height_of(&face, &p);
-        let boxed = |this: &mut Self, node: NodeId, spaced: bool| Some(Marker { node: this.marker_line(node, c, &p, inside), spaced, line });
+        let boxed = |this: &mut Self, node: NodeId, spaced: bool| {
+            if spaced {
+                this.tree[node].style.contain |= UiContain::Spaced;
+            }
+            Some(Marker { node: this.marker_line(node, c, &p, inside), spaced, line })
+        };
         // An image (list-style-image, 1cd87641), at its natural size on the baseline, 7 px before the content edge outside,
         // 7 px before the text inside (Edge 158); its type's marker while its size is not known.
         if content.is_none()
@@ -800,6 +805,7 @@ impl Compilation {
         let node = if flows { self.inside_marker(&text, &images, &p, sink) } else { self.text_marker(&text, &images, &p, &face, inside, rtl) };
         if !flows {
             self.turn_marker(node, &p, false);
+            self.tree[node].style.contain |= UiContain::Spaced;
         }
         Some(Marker { node, spaced: !flows, line })
     }

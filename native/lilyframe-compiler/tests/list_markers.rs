@@ -3,7 +3,7 @@
 //! their compiled boxes (Times New Roman 16px: ascent 14, the disc 5 by 5 at 16 px before the content edge).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::NodeId;
-use lilyframe_compiler::ui::{UiDisplay, UiEdges, UiLength, UiPosition, UiTextFlags, UiWhiteSpace};
+use lilyframe_compiler::ui::{UiContain, UiDisplay, UiEdges, UiLength, UiPosition, UiTextFlags, UiWhiteSpace};
 use std::rc::Rc;
 
 fn page(body: &str) -> CompiledPage {
@@ -298,6 +298,20 @@ fn a_summary_has_its_triangle_on_the_baseline() {
     }
     // It counts for no item of a list.
     assert_eq!((marker_text(&p, "one"), marker_text(&p, "two")), ("1. ".into(), "2. ".into()));
+}
+
+/// White space after an outside marker, or a symbol inside, collapses in the core as at the line's start, in the inline boxes
+/// that begin the line too; an inside number ends with its own space.
+#[test]
+fn white_space_after_a_marker_is_told_to_the_core() {
+    let told = |css: &str| {
+        let html = format!("<!DOCTYPE html><style>li {{ {css} }}</style><ol><li>\n <a>\n x</a></li></ol>");
+        let p = compile(&html, CompileOptions { viewport_width: 400.0, viewport_height: 300.0, best_effort: true, ..CompileOptions::default() });
+        let marker = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("::marker")).expect("a marker");
+        marker.style.contain.has(UiContain::Spaced)
+    };
+    assert!(told("") && told("list-style-type: disc") && told("list-style: square inside") && told("list-style-type: '- '"));
+    assert!(!told("list-style-position: inside"));
 }
 
 /// A marker's text has a value the text is not drawn with yet, or one it is: the marker is there all the same, and its line.

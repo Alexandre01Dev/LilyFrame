@@ -22895,6 +22895,50 @@ fn an_empty_editing_host_is_a_line_high() {
     }
 }
 
+/// White space after a list item's marker (`contain::SPACED`) collapses as at the line's start, in an inline box too (WPT
+/// CSS2 `c16-descendant-001`), whether the line wraps or not; after another atomic inline of no advance it stays.
+#[test]
+fn white_space_collapses_after_a_marker() {
+    use crate::text::WhiteSpace;
+    for (contain, start) in [(flex::contain::SPACED, 0.0), (0, 4.0)] {
+        for wrap in [WhiteSpace::Normal, WhiteSpace::NoWrap] {
+            for boxed in [" ab", " "] {
+                let (mut document, font) = document();
+                let mut text = String::new();
+                let mut block = sized(200.0, 0.0);
+                block.layout.display = Display::Block;
+                block.layout.height = Length::Auto;
+                let mut marker = inline_level(sized(5.0, 5.0));
+                marker.layout.display = Display::FlowRoot;
+                marker.layout.margin = EdgeLengths { left: Length::Points(-5.0), ..padding(Length::Points(0.0)) };
+                marker.layout.contain = contain;
+                let mut leaf = |content: &str| {
+                    let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, content));
+                    leaf.text.as_mut().unwrap().style.white_space = wrap;
+                    leaf
+                };
+                let operations = [
+                    insert(None, block),
+                    insert(Some(0), marker),
+                    insert(Some(0), inline_level(Style::default())),
+                    insert(Some(2), leaf(boxed)),
+                    insert(Some(0), leaf(" ef")),
+                ];
+                let ids = apply(&mut document, &operations, &text);
+                let mut lines = Vec::new();
+                for command in &document.display_list().commands {
+                    if let PaintCommand::Text { node, line, .. } = *command {
+                        lines.push((node, line.x, line.width));
+                    }
+                }
+                // (4 px of space, and 16 of a word: " ef" has its own after a word alone.)
+                let last = if boxed == " " { (ids[4], start, 16.0) } else { (ids[4], start + 16.0, 20.0) };
+                assert_eq!(lines.last(), Some(&last), "{contain} {wrap:?} {boxed:?}: {lines:?}");
+            }
+        }
+    }
+}
+
 /// A paragraph whose first line has a style (`contain::FIRST_LINE`): its text there from the leaf after it, in its font
 /// and colour; the text's own box around both lines; an inline box's edges and content area as they are on each line; the
 /// line's own background behind them, as wide as what it holds.
