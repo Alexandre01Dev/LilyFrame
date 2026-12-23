@@ -1460,6 +1460,12 @@ pub fn font_features(numeric: &str, settings: &str) -> std::collections::BTreeMa
     out
 }
 
+/// `font-variant-numeric`'s features as `font-feature-settings` writes them.
+pub fn numeric_settings(numeric: &str) -> String {
+    let tags: Vec<String> = font_features(numeric, "").into_iter().map(|(tag, on)| format!("\"{}\" {on}", String::from_utf8_lossy(&tag))).collect();
+    tags.join(", ")
+}
+
 /// The glyphs a font's GSUB puts for others one for one under `features` (single and alternate substitutions, in its
 /// default script's lookups, in their order): what a change of the letters' own shapes is made of (`cv11`, `ss01`,
 /// `tnum`, `zero`). Ligatures and substitutions that depend on what is beside are not.

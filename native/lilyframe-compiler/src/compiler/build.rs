@@ -1542,7 +1542,7 @@ impl Compilation {
             overline: c.overline_own || c.overline_inherited,
             line_through: c.line_through_own || c.line_through_inherited,
             unsmoothed: unsmoothed(c),
-            unligated: unligated(c),
+            unligated: unligated(c) || self.unligated_by_rule(c),
             decoration_rgba: if lines == color { 0 } else { lines },
             shadow: text_shadow_of(c),
             decoration_style,
@@ -3831,15 +3831,20 @@ pub(crate) fn unsmoothed(c: &Computed) -> bool {
     c.text_other.contains_key("-webkit-font-smoothing")
 }
 
+/// What a `font-feature-settings` says of the common ligatures; None for nothing.
+pub(crate) fn asked_ligatures(settings: &str) -> Option<bool> {
+    if settings.is_empty() {
+        return None;
+    }
+    crate::var_instance::font_features("", settings).get(b"liga").map(|&on| on != 0)
+}
+
 /// Whether a text's letters are never drawn joined in one glyph: `font-variant-ligatures: none` or `no-common-ligatures` (or
 /// `font-variant`'s, kept beside its numeric words), or `font-feature-settings: "liga" 0`, which wins.
 pub(crate) fn unligated(c: &Computed) -> bool {
     let told = |name: &str| c.text_other.get(name).map(String::as_str).unwrap_or("");
-    let settings = told("font-feature-settings");
-    if !settings.is_empty()
-        && let Some(&on) = crate::var_instance::font_features("", settings).get(b"liga")
-    {
-        return on == 0;
+    if let Some(joined) = asked_ligatures(told("font-feature-settings")) {
+        return !joined;
     }
     ["font-variant-ligatures", "font-variant-numeric"]
         .iter()

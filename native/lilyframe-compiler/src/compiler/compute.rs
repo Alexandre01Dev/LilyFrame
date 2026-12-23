@@ -1384,17 +1384,47 @@ impl Compilation {
         written.replace("from-font", &crate::values::format((part * 1e6).round() / 1e6))
     }
 
+    /// What the @font-face rule of a text's face asks for all its texts; None in the common case.
+    fn rule_settings(&self, c: &Computed) -> Option<&crate::cascade::FaceSettings> {
+        if !self.rules_set.get() {
+            return None;
+        }
+        let family = self.family_of(c);
+        let (_, weight, italic) = self.matched_face(&family, c.font_weight, c.font_style != "normal");
+        self.face_settings(&family, weight, italic)
+    }
+
+    /// The settings of the @font-face rule `matched_face` found a face by.
+    fn face_settings(&self, family: &str, weight: i32, italic: bool) -> Option<&crate::cascade::FaceSettings> {
+        let mut rules = self.cascade.font_faces.iter().rev().filter(|r| r.family == family && r.italic == italic && !r.sources.is_empty());
+        rules.find(|r| (r.weight.0..=r.weight.1).contains(&weight))?.settings.as_deref()
+    }
+
+    /// Whether the @font-face rule of a text's face keeps its letters apart, and the text says nothing of it.
+    pub(super) fn unligated_by_rule(&self, c: &Computed) -> bool {
+        let Some(rule) = self.rule_settings(c) else { return false };
+        let told = |name: &str| c.text_other.get(name).map(String::as_str).unwrap_or("");
+        super::build::asked_ligatures(&rule.features) == Some(false)
+            && super::build::asked_ligatures(told("font-feature-settings")).is_none()
+            && !["font-variant-ligatures", "font-variant-numeric"].iter().any(|name| told(name).split_ascii_whitespace().any(|w| w == "common-ligatures"))
+    }
+
     /// The face of a text before `font-size-adjust`.
     fn own_face_of(&self, c: &Computed) -> String {
         let face = self.weighted_face_of(c);
+        let rule = self.rule_settings(c);
         let auto = c.text_other.get("font-optical-sizing").map(String::as_str) != Some("none");
         let settings = c.text_other.get("font-variation-settings").map(String::as_str).unwrap_or("");
+        let under = rule.map_or("", |r| r.variations.as_str());
+        let both = if under.is_empty() || settings.is_empty() { None } else { Some(format!("{under}, {settings}")) };
+        let settings = both.as_deref().unwrap_or(if settings.is_empty() { under } else { settings });
         let face = crate::var_instance::optical_face(&face, c.font_size, auto, settings).unwrap_or(face);
         let told = |name: &str| c.text_other.get(name).map(String::as_str).unwrap_or("");
         let (numeric, features, alternates) = (told("font-variant-numeric"), told("font-feature-settings"), told("font-variant-alternates"));
         let caps = told("font-variant-caps");
         let caps = if caps.is_empty() { "" } else { super::small_caps::own_features(&face, caps).unwrap_or("") };
-        if numeric.is_empty() && features.is_empty() && alternates.is_empty() && caps.is_empty() {
+        let under = rule.map_or("", |r| r.features.as_str());
+        if numeric.is_empty() && features.is_empty() && alternates.is_empty() && caps.is_empty() && under.is_empty() {
             return face;
         }
         // (The alternates first: font-feature-settings wins over them. The last rule that names one is the one read.)
@@ -1413,6 +1443,8 @@ impl Compilation {
             _ => format!("{alternates}, {features}"),
         };
         let settings = if caps.is_empty() { settings } else { format!("{caps}, {settings}") };
+        // (The rule's under all of the text's, its figures' too.)
+        let settings = if under.is_empty() { settings } else { format!("{under}, {}, {settings}", crate::var_instance::numeric_settings(numeric)) };
         crate::var_instance::featured_face(&face, numeric, &settings).unwrap_or(face)
     }
 
@@ -1439,6 +1471,9 @@ impl Compilation {
         let (face, late, _) = crate::site::with_lateness(|| {
             let family = self.family_of(c);
             let (mut face, mut weight, slanted) = self.matched_face(&family, c.font_weight, italic);
+            if self.face_settings(&family, weight, slanted).is_some() {
+                self.rules_set.set(true);
+            }
             // (A variable font declared for a range of weights has them all, not only the hundreds matched above: the weight
             // asked, within the range.)
             if c.font_weight != weight

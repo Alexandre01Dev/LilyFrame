@@ -56,6 +56,16 @@ pub struct FontFaceRule {
     /// Of an @font-feature-values rule, which has no source: the alternates it names (their kind, the name in lower case,
     /// its values), for `font-variant-alternates`.
     pub alternates: Vec<(String, String, Vec<u16>)>,
+    /// What it asks of its font for all its texts.
+    pub settings: Option<Box<FaceSettings>>,
+}
+
+/// An @font-face rule's `font-feature-settings` and `font-variation-settings` (CSS Fonts 4 §4.6), empty for none: a text's
+/// own go over them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FaceSettings {
+    pub features: String,
+    pub variations: String,
 }
 
 /// The measures an @font-face rule gives its font in place of its file's (CSS Fonts 5 §4): `size-adjust`, which scales its
@@ -2180,13 +2190,19 @@ impl Cascade {
             descent: part("descent-override"),
             gap: part("line-gap-override"),
         };
+        // (`normal`, and what does not read, ask for nothing.)
+        let settings = FaceSettings {
+            features: value("font-feature-settings").filter(|v| !crate::var_instance::font_features("", v).is_empty()).unwrap_or_default(),
+            variations: value("font-variation-settings").filter(|v| !crate::var_instance::variation_settings(v).is_empty()).unwrap_or_default(),
+        };
+        let settings = (settings != FaceSettings::default()).then(|| Box::new(settings));
         // Declared again with other sources, it is noted beside the first: the last whose file loads is the one drawn
         // (`add_site_faces`), as a browser takes the last of a family's faces that match.
         let last = self.font_faces.iter().rev().find(|r| r.face == face && r.ranges == ranges && r.weight == range);
-        if last.is_none_or(|r| r.sources != files || r.metrics != metrics) {
+        if last.is_none_or(|r| r.sources != files || r.metrics != metrics || r.settings != settings) {
             // (`fallback` and `optional` hide them a tenth of a second: shown at once.)
             let hides = !value("font-display").is_some_and(|d| ["swap", "fallback", "optional"].iter().any(|shown| d.eq_ignore_ascii_case(shown)));
-            self.font_faces.push(FontFaceRule { face, family, italic, weight: range, sources: files, ranges, metrics, hides, alternates: Vec::new() });
+            self.font_faces.push(FontFaceRule { face, family, italic, weight: range, sources: files, ranges, metrics, hides, alternates: Vec::new(), settings });
         }
     }
 
@@ -2218,6 +2234,7 @@ impl Cascade {
                     metrics: FaceMetrics::NORMAL,
                     hides: false,
                     alternates: alternates.clone(),
+                    settings: None,
                 });
             }
         }

@@ -46,6 +46,31 @@ fn the_optical_size_follows_the_text_s_size() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// An @font-face rule's own settings are those of all its texts, under the text's (CSS Fonts 4 §4.6; Chromium 152, WPT
+/// css-fonts `font-variation-settings-descriptor-02`, `font-feature-settings-descriptor-02`).
+#[test]
+fn a_rule_s_settings_are_under_the_text_s() {
+    let folder = std::env::temp_dir().join(format!("lilyframe-rule-settings-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(INTER_LATIN, folder.join("var.woff2")).unwrap();
+    let html = "<!DOCTYPE html><style>@font-face { font-family: Set; src: url(var.woff2); font-variation-settings: 'opsz' 20; font-feature-settings: 'liga' off }\n\
+        @font-face { font-family: Plain; src: url(var.woff2); font-variation-settings: normal; font-feature-settings: liga }\n\
+        p { font: 14px Set } #b { font-variation-settings: 'opsz' 32 } #c { font-family: Plain } #d { font-feature-settings: 'liga' 1 } #e { font-variant-ligatures: common-ligatures }</style>\n\
+        <p id=a>fi</p><p id=b>fi</p><p id=c>fi</p><p id=d>fi</p><p id=e>fi</p>";
+    std::fs::write(folder.join("index.html"), html).unwrap();
+    let page = compile_site(&folder.to_string_lossy(), "index.html", desktop_options(800.0, 600.0)).unwrap();
+    let text = |id: &str| {
+        let p = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).expect(id);
+        let style = &page.tree.nodes.iter().find(|n| n.parent == Some(p) && n.text.is_some()).expect("its text").text_style;
+        (style.face.clone().unwrap_or_default(), style.unligated)
+    };
+    let (a, b) = (text("a"), text("b"));
+    assert!(a.0.ends_with("opsz20") && b.0.ends_with("opsz32"), "{a:?} {b:?}");
+    assert_eq!(text("c"), ("plain".to_string(), false));
+    assert_eq!([a.1, b.1, text("d").1, text("e").1], [true, true, false, false]);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn font_variation_settings_reads_quoted_tags_and_numbers() {
     use lilyframe_compiler::var_instance::variation_settings;
