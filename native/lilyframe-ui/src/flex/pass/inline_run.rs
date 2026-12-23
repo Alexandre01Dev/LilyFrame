@@ -230,13 +230,13 @@ pub(super) struct InlineExtent {
     annotation: f64,
 }
 
-/// Where the bidi algorithm has an absolute box among the pieces of its line (`inline::Sink::place`).
+/// Where an absolute box is among the pieces of its line (`inline::Sink::place`).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PlacedOut {
     node: u32,
     line: u32,
     x: f64,
-    right_to_left: bool,
+    right_to_left: Option<bool>,
 }
 
 impl InlineExtent {
@@ -1052,10 +1052,7 @@ impl inline::Sink for RunSink<'_> {
     }
 
     fn place(&mut self, node: u32, x: f64, right_to_left: Option<bool>) {
-        // (On a line in the order of its pieces, it is after the content before it: `static_after_space`.)
-        if let Some(right_to_left) = right_to_left
-            && self.places.try_reserve(1).is_ok()
-        {
+        if self.places.try_reserve(1).is_ok() {
             self.places.push(PlacedOut { node, line: self.line, x, right_to_left });
         }
     }
@@ -1230,100 +1227,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         strut(container)
     }
 
-    /// Where an inline-level absolute box (before the entry `after` of a run that ends at `len`) has its static position on
-    /// line `line`, the content before it ending at `reach`: where the content after it starts when that is on the
-    /// same line, so after the space that separates them, which belongs to the text before the box (Chromium's line
-    /// breaker keeps a space that content follows on the line and `InlineLayoutAlgorithm` places the box at the
-    /// inline offset it reaches; Edge 158, WPT CSS2 `positioning/abspos-inline-001`: after "The test has " where
-    /// "FAILED" starts, one space past "has"). An inline box that opens between them has its start edges after that
-    /// space, not before it: the box is where its margin edge starts (`InlineLayoutAlgorithm::PlaceOutOfFlowObjects`
-    /// takes the out-of-flow item's own offset, `child.rect.offset.inline_offset`, which is the end of the text item
-    /// before it, trailing space included; the open tag after it adds its margin, border and padding further on).
-    /// A space that the text after the box starts with is that text's own: the box is before it (Chromium 152:
-    /// `ab<i style="position: absolute"></i> cd`, right after "ab"). Only the next few entries are looked at.
-    fn static_after_space(&self, after: usize, len: usize, line: u32, reach: f64) -> f64 {
-        const LOOKAHEAD: usize = 16;
-        // The start edges of the inline boxes that open between the box and the next text.
-        let mut edges = 0.0;
-        for next in after..len.min(after + LOOKAHEAD) {
-            let entry = self.ws.inline_entries[next];
-            let extent = self.ws.inline_extents[next];
-            if entry.kind == InlineKind::Box {
-                let Some(start_edges) = self.opening_edges(entry.node) else {
-                    return reach;
-                };
-                edges += start_edges;
-                continue;
-            }
-            if entry.kind != InlineKind::Text && extent.placed {
-                return reach;
-            }
-            if matches!(entry.kind, InlineKind::Text)
-                && extent.placed
-                && extent.line != NONE
-            {
-                // On that line only, and after the content before: its left edge less the edges opened before it is
-                // where the space before them ends (where the content before ends when there is none).
-                let start = extent.left - edges;
-                return if extent.first_line == line && extent.line == line && start > reach && !self.space_after(after, next) {
-                    start
-                } else {
-                    reach
-                };
-            }
-        }
-        reach
-    }
-
-    /// Whether the space between the content before the entry `after` of a run and the text `next` is after `after`: the
-    /// first text from there starts with one, which the text before does not end with (a space collapses into the one
-    /// before it, unless both are kept).
-    fn space_after(&self, after: usize, next: usize) -> bool {
-        let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
-        let Some(measurer) = self.measurer.as_deref() else { return false };
-        // Whether a text of the run starts with a space, ends with one and keeps its spaces; None for one that is empty.
-        let ends = |index: usize| match measurer.inline_content(NodeId(self.ws.inline_entries[index].node)) {
-            Some(InlineContent::Text { text, style, .. }) if !text.is_empty() => {
-                Some((text.starts_with(space), text.ends_with(space), style.white_space.keeps_spaces()))
-            }
-            _ => None,
-        };
-        let is_text = |index: &usize| self.ws.inline_entries[*index].kind == InlineKind::Text;
-        let Some((true, _, kept)) = (after..=next).filter(is_text).find_map(ends) else {
-            return false;
-        };
-        const LOOKBEHIND: usize = 16;
-        let before = (after.saturating_sub(LOOKBEHIND)..after).rev().find_map(|index| match self.ws.inline_entries[index].kind {
-            InlineKind::Text => ends(index).map(|(_, spaced, _)| spaced),
-            InlineKind::Atomic | InlineKind::Block => Some(false),
-            _ => None,
-        });
-        kept || !before.unwrap_or(false)
-    }
-
-    /// Where the lines of the run have the absolute box `node`, when the bidi algorithm orders the one it is on, and
-    /// that line's top. In the lines' frame, its start edge is there in a run of their direction.
+    /// Where the lines of the run have the absolute box `node`, and the top of the one it is on: after the word before it,
+    /// or after the space there if the line goes on (Blink's `InlineLayoutAlgorithm::PlaceOutOfFlowObjects`, at the item's
+    /// own offset; WPT CSS2 `positioning/abspos-inline-001`: after "The test has " where "FAILED" starts). In the lines'
+    /// frame, its start edge is there in a run of their direction. None on no line, or alone on one.
     fn on_a_line(&self, node: u32) -> Option<(super::LinePlace, f64)> {
         let node = self.source_of(node);
         let places = &self.ws.run_places;
         let placed = places[places.binary_search_by_key(&node, |placed| placed.node).ok()?];
         let &[top, height, _] = self.ws.run_lines.get(placed.line as usize)?;
-        Some((super::LinePlace { x: placed.x, end: placed.right_to_left != self.frame.rtl, height }, top))
-    }
-
-    /// The start edges an inline box opens with: its left margin, border and padding. `auto` is 0 on an inline box;
-    /// none for a percentage or a `calc()`: where the edges end is not known here.
-    fn opening_edges(&self, node: u32) -> Option<f64> {
-        let style = self.own_style(node);
-        let points = |length: Length| match length {
-            Length::Auto => Some(0.0),
-            Length::Points(value) => Some(value),
-            _ => None,
-        };
-        let (Some(margin), Some(padding)) = (points(style.margin.left), points(style.padding.left)) else {
-            return None;
-        };
-        Some(margin + style.border.left + padding)
+        Some((super::LinePlace { x: placed.x, end: placed.right_to_left.is_some_and(|rtl| rtl != self.frame.rtl), height }, top))
     }
 
     /// Whether a block container's child is laid out in line boxes.
@@ -2438,7 +2351,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                                     // (After a break it is on the next line, which holds nothing else when there is none.)
                                     (start, below, if forced { next.map_or(0.0, |[_, height, _]| height) } else { height })
                                 } else {
-                                    (self.static_after_space(index + 1, len, at, reach), line_top, height)
+                                    (reach, line_top, height)
                                 }
                             }
                         };
@@ -2508,7 +2421,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let (y, x) = match (broken, anchor) {
                         (Some((at, _)), _) => (bottom(at), if block_level { 0.0 } else { next_start(at) }),
                         (None, Some((at, _))) if block_level => (bottom(at), 0.0),
-                        (None, Some((at, reach))) => (line(at).map(|[top, ..]| top), self.static_after_space(entry, len, at, reach)),
+                        (None, Some((at, reach))) => (line(at).map(|[top, ..]| top), reach),
                         // No content before it: at the start of the first line, or of an empty one beside
                         // the floats when the run has none (its white space gone; WPT css-position
                         // `static-position/inline-level-absolute-in-block-level-context-001`: after a 50 wide

@@ -2619,6 +2619,11 @@ impl<'s, S: Source> Cursor<'s, S> {
             && self.reading.as_ref().is_some_and(|reading| reading.node == node && reading.breaks && !reading.style.autospace && reading.words.goes_on())
     }
 
+    /// Whether an absolute box's place comes next, from a cursor its next piece was put back in.
+    fn at_a_place(&self) -> bool {
+        matches!(self.queued[0], Some(Piece::Open { mark: true, .. }))
+    }
+
     fn unqueue(&mut self) -> Option<Piece<'s>> {
         let piece = self.queued[0].take()?;
         // (They are half a kilobyte.)
@@ -4053,7 +4058,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     // Up to one layout unit past the room still fits (`text::UNIT`).
                     if !first && !glued && (spent || away || reach > line_width + text::UNIT + FIT_EPSILON) {
                         // From the first edge waiting after the space, if any.
-                        let from = deferred.take().map_or(before, |(from, _)| from);
+                        let mut from = deferred.take().map_or(before, |(from, _)| from);
                         // Kept spaces hang there with their width, inside their boxes: the edges come after them
                         // (Chromium 158 `inline/line_breaker.cc`, `LineBreaker::HandleTrailingSpaces`: the spaces stay
                         // an item of their own width; Edge 158, WPT css-overflow `line-clamp/block-ellipsis-032`).
@@ -4066,6 +4071,22 @@ impl<'s, S: Source> Breaker<'s, S> {
                             if let Some((sink, offset, share, line)) = place.as_mut() {
                                 let x = *offset + width + space_gap + *share * spaces as f64;
                                 sink.hang(node, x, kept, line.baseline);
+                            }
+                        }
+                        // An absolute box right where the line breaks stays on it, unless the space before it has no room there
+                        // (Blink breaks after its item: Chromium 152, probed; not in an inline box that opens there).
+                        if from.at_a_place() && width + space_gap + space <= ahead_room + text::UNIT + FIT_EPSILON {
+                            while from.at_a_place()
+                                && let Some(Piece::Open { node, .. }) = from.next()
+                            {
+                                from.next();
+                                if let Some((sink, offset, share, _)) = place.as_mut() {
+                                    sink.place(node, *offset + width + hang + *share * spaces as f64, None);
+                                }
+                                let mark = from.mark();
+                                if let Some(piece) = from.next() {
+                                    from.unread(piece, mark);
+                                }
                             }
                         }
                         if pending.is_some() {
