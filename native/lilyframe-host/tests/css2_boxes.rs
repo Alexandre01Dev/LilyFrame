@@ -932,3 +932,48 @@ fn a_container_s_trims_are_not_those_beside_its_spanners() {
         ],
     );
 }
+
+/// An outside marker of no text holds the line of an item without content, of the item's font; beside a block it is nothing.
+#[test]
+fn an_empty_marker_holds_the_line_of_an_empty_item() {
+    check(
+        "empty-markers",
+        "body{margin:0;font:16px Arial}section{display:flow-root;width:200px;border-top:1px solid}li{margin-left:30px;list-style:none}ul,ol{margin:0;padding:0}p{margin:3px 0}f{float:left}u{position:absolute}.e::marker{content:''}.b::marker{content:'';font-size:40px}.c::marker{content:'x';font-size:40px}.n::marker{content:none}",
+        &[
+        ("<section><li id=a class=e></li></section>", &[[30.0, 1.0, 170.0, 18.0]]),
+        ("<section><li id=a class=e>a</li></section>", &[[30.0, 1.0, 170.0, 18.0]]),
+        ("<section><li id=a class=e><div id=b>a</div></li></section>", &[[30.0, 1.0, 170.0, 18.0], [30.0, 1.0, 170.0, 18.0]]),
+        ("<section><li id=a class=e><div id=b></div></li></section>", &[[30.0, 1.0, 170.0, 0.0], [30.0, 1.0, 170.0, 0.0]]),
+        ("<section><li id=a class=e><div id=b style='height:5px'></div></li></section>", &[[30.0, 1.0, 170.0, 5.0], [30.0, 1.0, 170.0, 5.0]]),
+        ("<section><li id=a class=e><p id=b>a</p></li></section>", &[[30.0, 4.0, 170.0, 18.0], [30.0, 4.0, 170.0, 18.0]]),
+        ("<section><li id=a class=e><ul id=b><li id=c class=e>a</li></ul></li></section>", &[[30.0, 1.0, 170.0, 18.0], [30.0, 1.0, 170.0, 18.0], [60.0, 1.0, 140.0, 18.0]]),
+        ("<section><li id=a class=e><div id=b style='display:flex'>a</div></li></section>", &[[30.0, 1.0, 170.0, 18.0], [30.0, 1.0, 170.0, 18.0]]),
+        ("<section><li id=a class=e><img id=b style='display:block;width:9px;height:9px'></li></section>", &[[30.0, 1.0, 170.0, 9.0], [30.0, 1.0, 9.0, 9.0]]),
+        ("<section><li id=a class=e><f id=b>a</f></li></section>", &[[30.0, 1.0, 170.0, 18.0], [30.0, 1.0, 8.906, 18.0]]),
+        ("<section><li id=a class=e><b id=b></b></li></section>", &[[30.0, 1.0, 170.0, 18.0], [30.0, 1.0, 0.0, 17.0]]),
+        ("<section><li id=a class=b></li></section>", &[[30.0, 1.0, 170.0, 18.0]]),
+        ("<section><li id=a class=b>a</li></section>", &[[30.0, 1.0, 170.0, 18.0]]),
+        ("<section><li id=a class=b><div id=b>a</div></li></section>", &[[30.0, 1.0, 170.0, 18.0], [30.0, 1.0, 170.0, 18.0]]),
+        ("<section><li id=a class=b><f id=b>a</f></li></section>", &[[30.0, 1.0, 170.0, 18.0], [30.0, 1.0, 8.906, 18.0]]),
+        ("<section><li id=a class=b><b id=b></b></li></section>", &[[30.0, 1.0, 170.0, 18.0], [30.0, 1.0, 0.0, 17.0]]),
+        ("<section><li id=a class=c></li></section>", &[[30.0, 1.0, 170.0, 40.0]]),
+        ("<section><li id=a class=c>a</li></section>", &[[30.0, 1.0, 170.0, 40.0]]),
+        ("<section><li id=a class=c><div id=b>a</div></li></section>", &[[30.0, 1.0, 170.0, 40.0], [30.0, 23.0, 170.0, 18.0]]),
+        ("<section><li id=a class=c><p id=b>a</p></li></section>", &[[30.0, 4.0, 170.0, 40.0], [30.0, 26.0, 170.0, 18.0]]),
+        ("<section><li id=a class=c><div id=b style='display:flex'>a</div></li></section>", &[[30.0, 1.0, 170.0, 40.0], [30.0, 23.0, 170.0, 18.0]]),
+        ("<section><li id=a class=c><f id=b>a</f></li></section>", &[[30.0, 1.0, 170.0, 40.0], [30.0, 23.0, 8.906, 18.0]]),
+        ("<section><li id=a class=c><b id=b></b></li></section>", &[[30.0, 1.0, 170.0, 40.0], [30.0, 23.0, 0.0, 17.0]]),
+        ("<section><li id=a style=list-style-type:''></li></section>", &[[30.0, 1.0, 170.0, 18.0]]),
+        ("<section><li id=a class=e style='overflow:hidden'></li></section>", &[[30.0, 1.0, 170.0, 18.0]]),
+        ("<section><li id=a class=e style='line-height:0'></li></section>", &[[30.0, 1.0, 170.0, 0.0]]),
+        ("<section><li id=a class=e style='list-style-position:inside'></li></section>", &[[30.0, 1.0, 170.0, 0.0]]),
+        ("<section><li id=a class=n></li></section>", &[[30.0, 1.0, 170.0, 0.0]]),
+        ("<section><li id=a class=e style='padding:3px'><f id=b>a</f></li></section>", &[[30.0, 1.0, 170.0, 24.0], [33.0, 4.0, 8.906, 18.0]]),
+        ("<section><li id=a class=e style='height:5px'></li></section>", &[[30.0, 1.0, 170.0, 5.0]]),
+        ("<section><li id=a class=e><u id=b>a</u></li></section>", &[[30.0, 1.0, 170.0, 18.0], [30.0, 1.0, 8.906, 18.0]]),
+        ("<section><li id=a class=e> <f id=b>a</f> </li></section>", &[[30.0, 1.0, 170.0, 18.0], [30.0, 1.0, 8.906, 18.0]]),
+        ("<section><li id=a class=e><b id=b></b><div id=c>a</div></li></section>", &[[30.0, 1.0, 170.0, 18.0], [30.0, 1.0, 0.0, 0.0], [30.0, 1.0, 170.0, 18.0]]),
+        ("<section><li id=a class=e><f id=b>a</f><div id=c>a</div></li></section>", &[[30.0, 1.0, 170.0, 18.0], [30.0, 1.0, 8.906, 18.0], [30.0, 1.0, 170.0, 18.0]]),
+        ],
+    );
+}

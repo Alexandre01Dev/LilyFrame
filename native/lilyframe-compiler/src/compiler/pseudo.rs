@@ -28,7 +28,8 @@ pub struct Counter {
 
 /// A list item's marker, built but not placed (`Compilation::place_marker`).
 pub(crate) struct Marker {
-    pub(crate) node: NodeId,
+    /// None: an outside one of no text (`::marker { content: "" }`), which only holds a line in an item without content.
+    pub(crate) node: Option<NodeId>,
     /// Whether it ends with a space, with which those after it collapse.
     spaced: bool,
     /// The height of its line.
@@ -841,7 +842,7 @@ impl Compilation {
             self.turn_marker(node, &p, true);
             let node = boxed(self, node, !inside);
             let tall = h > ascent(self);
-            return Some(Marker { node, spaced: !inside, line, tall, values: p });
+            return Some(Marker { node: Some(node), spaced: !inside, line, tall, values: p });
         }
         if content.is_none()
             && let Some(open) = self.disclosure(&ty)
@@ -849,7 +850,7 @@ impl Compilation {
             let node = self.disclosure_marker(open, &p, inside, rtl);
             self.turn_marker(node, &p, true);
             let node = boxed(self, node, true);
-            return Some(Marker { node, spaced: true, line, tall: false, values: p });
+            return Some(Marker { node: Some(node), spaced: true, line, tall: false, values: p });
         }
         if content.is_none() && matches!(ty.as_str(), "disc" | "circle" | "square") {
             let scale = lilyframe_truetype::screen_scale();
@@ -859,7 +860,7 @@ impl Compilation {
             let node = self.shape_marker(&ty, ascent, room, rtl, color);
             self.turn_marker(node, &p, false);
             let node = boxed(self, node, true);
-            return Some(Marker { node, spaced: true, line, tall: false, values: p });
+            return Some(Marker { node: Some(node), spaced: true, line, tall: false, values: p });
         }
         let (content, images) = content.unzip();
         let images = images.unwrap_or_default();
@@ -878,7 +879,7 @@ impl Compilation {
             return None;
         };
         if text.is_empty() && images.is_empty() && !inside {
-            return None;
+            return Some(Marker { node: None, spaced: true, line, tall: false, values: p });
         }
         // Its figures of one width (Blink's html.css), unless its rules say.
         let face = if tabular && text.bytes().any(|b| b.is_ascii_digit()) {
@@ -895,7 +896,7 @@ impl Compilation {
             self.turn_marker(node, &p, false);
             self.tree[node].style.contain |= UiContain::Spaced;
         }
-        Some(Marker { node, spaced: !flows, line, tall: !images.is_empty(), values: p })
+        Some(Marker { node: Some(node), spaced: !flows, line, tall: !images.is_empty(), values: p })
     }
 
     /// A marker's box, made for upright lines, on the turned ones of a vertical writing mode: its sizes across, its
@@ -1191,6 +1192,24 @@ impl Compilation {
     pub(crate) fn place_marker(&mut self, marker: &Marker, item: NodeId, children: &mut Vec<NodeId>, inside: bool) {
         let lines = children.iter().any(|&n| self.has_line(n));
         let Marker { node: marker, spaced, line, tall, ref values } = *marker;
+        let Some(marker) = marker else {
+            // (Chromium 152: an empty `<li>`, or one of floats, is a line of its own font high; one with a block as high as it.)
+            let block = |&n: &NodeId| in_line_flow(&self.tree[n]) && !no_box(&self.tree[n]) && (!on_line(&self.tree[n]) || self.holds_block(n));
+            if !lines && !children.iter().any(block) {
+                let mut node = Node::new(UiStyle {
+                    display: UiDisplay::InlineBlock,
+                    width: UiLength::Zero,
+                    height: UiLength::Zero,
+                    contain: UiContain::Spaced,
+                    ..UiStyle::initial()
+                });
+                node.name = Some(shared_name("::marker"));
+                node.selectable = false;
+                let node = self.tree.add_node(node);
+                children.insert(self.line_start(children), node);
+            }
+            return;
+        };
         let mut owner: Option<NodeId> = None;
         // Whether the line is in a block of the item's (Some(false): in an inline box of its lines).
         let mut apart: Option<bool> = None;
@@ -1229,7 +1248,7 @@ impl Compilation {
                         trim_line_start(&mut self.tree[there[0]]);
                     }
                 }
-                if !inside && lines && !self.tree[marker].children.is_empty() {
+                if !inside && !self.tree[marker].children.is_empty() {
                     *super::build::block_size(&mut self.tree[marker].style) = UiLength::Zero;
                 }
                 self.insert_child(owner, at, marker, children);
