@@ -2315,7 +2315,9 @@ impl LiveSite {
         let read = self.frame.is_some() || !crate::electron::network_page();
         for n in nodes_and_self(dom, DOCUMENT) {
             let e = &dom[n];
-            if e.tag == "script" && read {
+            // (Nor a module of an iframe's page: it is asked for as one.)
+            let module = self.frame.is_some() && crate::electron::network_page() && e.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("module"));
+            if e.tag == "script" && read && !module {
                 // The site's own files only, found as its style sheets and images are (`site::resolve`: from its root or
                 // the page's folder, inside it by `within_root`); one outside it is not read, as one missing is not.
                 if let Some(src) = e.attr("src")

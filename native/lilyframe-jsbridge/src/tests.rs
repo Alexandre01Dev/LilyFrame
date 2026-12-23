@@ -208,6 +208,12 @@ impl HostState {
     }
 }
 
+/// The name a script of `web_scripts` is asked by: as said, or without the word before a module's (`module`) where the test
+/// names it by its address alone.
+fn web_name(state: &HostState, arg: &str) -> String {
+    if state.web_scripts.contains_key(arg) { arg } else { arg.trim_start_matches("module+\n").trim_start_matches("module\n") }.to_owned()
+}
+
 /// The `layouts` answer for one element: what `layout` (or, without it, `box`) would say of it.
 fn shown_in_layouts(state: &HostState, id: &str, around: bool) -> String {
     let (laid, drawn, flags) = match state.shown(id) {
@@ -476,14 +482,16 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         // The style sheets of /sheets/ and the images of /img/ the host has: all but the missing ones.
         "resource.exists" if arg.starts_with("/sheets/") || arg.starts_with("/img/") => Some(if arg.contains("missing") { "0" } else { "1" }.to_string()),
         "script.coming" if !state.web_scripts.is_empty() => {
-            let names: Vec<&str> = arg.trim_matches(['[', ']']).split(',').map(|n| n.trim_matches('"')).collect();
-            Some(format!("[{}]", names.iter().map(|n| if state.web_scripts.get(*n).is_some_and(|s| s.1) { "1" } else { "0" }).collect::<Vec<_>>().join(",")))
+            let names: Vec<String> = arg.trim_matches(['[', ']']).split(',').map(|n| web_name(state, &n.trim_matches('"').replace("\\n", "\n"))).collect();
+            Some(format!("[{}]", names.iter().map(|n| if state.web_scripts.get(n).is_some_and(|s| s.1) { "1" } else { "0" }).collect::<Vec<_>>().join(",")))
         }
-        "script.load" if state.web_scripts.contains_key(arg) => {
+        "script.load" if state.web_scripts.contains_key(&web_name(state, arg)) => {
+            let arg = &web_name(state, arg);
             assert!(!state.web_scripts[arg].1, "{arg} asked for while it is on its way: the page would stand still");
             Some(state.web_scripts[arg].0.clone())
         }
-        "script.load" => match arg {
+        // (A page from the web's module says it is one.)
+        "script.load" => match arg.trim_start_matches("module\n") {
             // (By its whole address: as a worker made from a blob names a script of its page's site.)
             "lib.js" | "file:///site/lib.js" => Some("var fromFile = 'loaded';".to_string()),
             "countUp.umd.js" => Some(include_str!("../tests/npm/countup.js-2.10.1/countUp.umd.js").to_string()),
@@ -3543,6 +3551,49 @@ fn a_classic_script_in_a_folder_imports_from_its_folder() {
     w.call("__lily_run", "");
     assert_eq!(settle(&w, "return await globalThis.imported;"), "1", "{:?}", w.host.console);
     assert!(w.host.asked.iter().any(|(op, arg)| op == "script.load" && arg == "/site/lib/counter.js"), "{:?}", w.host.asked);
+}
+
+/// A page from the web says to its host which script is a module (its page reads what it exports, another origin's only as
+/// CORS lets it): the page's own, one inserted, what they import and import(), each asked ahead in the same words; with the
+/// user's cookies (`module+`) one whose element says crossorigin="use-credentials", and what it imports. A classic script,
+/// and any script of a page that is not from the web, by its name.
+#[test]
+fn a_module_of_the_web_is_asked_as_one() {
+    const PAGE: &str = r##"{"href":"HREF"FLAG,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[
+      {"i":3,"t":"base","a":{"href":"https://net.test/app/"}},{"i":4,"t":"script","a":{"src":"https://cdn.test/classic.js"},"c":[]},
+      {"i":5,"t":"script","a":{"type":"module","src":"https://cdn.test/page.js"},"c":[]},
+      {"i":7,"t":"script","a":{"type":"module","crossorigin":"use-credentials","src":"https://cdn.test/mine.js"},"c":[]}]},{"i":6,"t":"body","a":{},"c":[]}]}]}}"##;
+    for (href, flag, marked) in [
+        ("https://net.test/app/page", r#","network":true"#, true),
+        ("file:///site/page.html", "", false),
+    ] {
+        let mut w = World::new();
+        let as_module = |name: &str| match (marked, name.contains("mine")) {
+            (false, _) => name.to_owned(),
+            (_, true) => format!("module+\n{name}"),
+            _ => format!("module\n{name}"),
+        };
+        for (name, text) in [("page.js", "import 'https://cdn.test/dep.js'; globalThis.page = 1"), ("dep.js", ""), ("later.js", "export const mail = 'read'"), ("added.js", ""), ("mine.js", "import './mine-too.js'; globalThis.mine = 1"), ("mine-too.js", "")] {
+            w.host.web_scripts.insert(as_module(&format!("https://cdn.test/{name}")), (text.into(), false));
+        }
+        w.host.web_scripts.insert("https://cdn.test/classic.js".into(), ("globalThis.classic = 1".into(), false));
+        w.call("__lily_load", &PAGE.replace("HREF", href).replace("FLAG", flag));
+        w.call("__lily_run", "");
+        w.eval("const s = document.createElement('script'); s.type = 'module'; s.src = 'https://cdn.test/added.js'; document.body.append(s)");
+        assert_eq!(settle(&w, "return (await import('https://cdn.test/later.js')).mail;"), "\"read\"", "{href}: {:?}", w.host.console);
+        let named = |op: &str| w.host.asked.iter().filter(|(o, _)| o == op).map(|(_, arg)| arg.as_str()).collect::<Vec<_>>();
+        let mut loaded = named("script.load");
+        loaded.sort_unstable();
+        loaded.dedup();
+        let mut wanted: Vec<String> = ["page.js", "dep.js", "later.js", "added.js", "mine.js", "mine-too.js"].iter().map(|n| as_module(&format!("https://cdn.test/{n}"))).collect();
+        wanted.push("https://cdn.test/classic.js".into());
+        wanted.sort_unstable();
+        assert_eq!(loaded, wanted, "{href}");
+        for asked in named("script.ahead").into_iter().chain(named("script.coming")) {
+            assert!(asked.contains("classic") || asked.contains(if asked.contains("mine") { "module+\\n" } else { "module\\n" }) == marked, "{href}: {asked}");
+        }
+        assert_eq!(w.eval("[globalThis.classic, globalThis.page, globalThis.mine].join()"), "1,1,1", "{href}");
+    }
 }
 
 /// import() loads and runs its module in a later task of the page, never inside the call nor in the microtasks after

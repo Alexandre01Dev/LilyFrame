@@ -1557,9 +1557,16 @@ class BrowserWindow extends EventEmitter {
         answer(wc._nodePreload ? wc._nodePreload.callFromPage(msg) : JSON.stringify({ error: 'no preload exposed it' }));
         break;
       case 'protocol':
-        // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type.)
-        ((!frame && this._early && this._early.take(String(msg.url), initiator)) ||
-          resolvePage(String(msg.url), { webContents: wc, resourceType: resourceTypeOf(String(msg.url)), initiator, ...by })
+        // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type. `module`: a
+        // module's credentials.)
+        ((!frame && !msg.module && this._early && this._early.take(String(msg.url), initiator)) ||
+          resolvePage(String(msg.url), {
+            webContents: wc,
+            resourceType: msg.module ? 'script' : resourceTypeOf(String(msg.url)),
+            initiator,
+            ...by,
+            ...(msg.module ? { module: msg.module === 'include' ? 'include' : 'same-origin' } : {}),
+          })
         ).then(
           (r) => answer(JSON.stringify(r ? { path: r.file } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),

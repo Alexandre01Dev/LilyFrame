@@ -1107,6 +1107,7 @@
       }
       resolvedModules.set(key, name);
     }
+    if (withCookies.size && withCookies.has(base)) withCookies.add(name);
     return name;
   }
   // Most of a module graph, exactly and without a URL parsed: a relative specifier of plain characters (nothing to
@@ -1184,10 +1185,17 @@
       return href === src ? null : href;
     } catch { return null; }
   }
+  // What the host is asked for a module with, in a page from the web: its own words (`module`, `script.load`),
+  // for its page reads what a module exports, another origin's only as CORS lets it: without the user's cookies there
+  // (`module+`: with them), but for a script whose element says crossorigin="use-credentials", and for what it imports
+  // (`withCookies`, by their names).
+  const withCookies = new Set();
+  const asksCookies = (id) => (N.getAttr(id, 'crossorigin') || '').toLowerCase() === 'use-credentials';
+  const asModule = (name, cookies) => (shared.network ? (cookies ? 'module+\n' : 'module\n') + name : name);
   const moduleSources = (url) => {
     // (A blob: module is the page's own bytes, a data: one its URL's: VS Code's import map of its style sheets gives
     // each one a blob: module that adds its <link>.)
-    let code = /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', url.startsWith('/') ? url : sitePath(url));
+    let code = /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', asModule(url.startsWith('/') ? url : sitePath(url), withCookies.has(url)));
     // (A module of a page of an Electron app's own scheme is named by its path too, which the host reads as one of this
     // disk: its address is what it is asked for then, as a script element's.)
     if ((code === undefined || code === null) && url.startsWith('/') && !/^(https?|file):/i.test(currentURL())) {
@@ -1202,27 +1210,32 @@
   // Before, each was fetched when it was loaded, one after the other: Claude's sign-in page spent 7 s of a white window
   // on its 174 modules, and its challenge's frame (on the same thread) stood still while 137 more came. Names as
   // moduleSources is given them (a site path, or a URL). Nothing for a page of this disk or of an app's own scheme.
-  function scriptsAhead(names) {
+  function scriptsAhead(names, module, cookies) {
     if (!/^https?:/i.test(currentURL())) return;
     const srcs = [];
     for (const name of names) {
       if (typeof name !== 'string' || name === '' || /^(blob|data):/i.test(name)) continue;
-      srcs.push(name.startsWith('/') ? name : sitePath(name));
+      const path = name.startsWith('/') ? name : sitePath(name);
+      srcs.push(module ? asModule(path, cookies || withCookies.has(name)) : path);
     }
     if (srcs.length) try { hostCall('script.ahead', srcs); } catch { /* a host without it */ }
   }
   // An element's script asked ahead: a `<link rel=modulepreload>` (or `rel=preload as=script`), a `<script src>` the
   // parser runs later (a module, a deferred or async one). Its address as the document's base URL reads it.
   function elementAhead(id) {
-    let href = null;
+    let href = null, module = false;
     if (isHtml(id, 'link')) {
       const rel = (N.getAttr(id, 'rel') || '').toLowerCase().split(/\s+/);
       if (rel.includes('modulepreload') || (rel.includes('preload') && (N.getAttr(id, 'as') || '').trim().toLowerCase() === 'script')) href = N.getAttr(id, 'href');
-    } else if (isHtml(id, 'script')) href = N.getAttr(id, 'src');
+      module = rel.includes('modulepreload');
+    } else if (isHtml(id, 'script')) {
+      href = N.getAttr(id, 'src');
+      module = scriptKind(id) === 'module';
+    }
     if (href === null || href.trim() === '' || inDocument(id) !== mainDocument) return;
     let url;
     try { url = new URL(href.trim(), documentBaseURL(mainDocument)).href; } catch { return; }
-    scriptsAhead([url]);
+    scriptsAhead([url], module, asksCookies(id));
   }
   // An icon a script gave the loaded document (a page counting its messages on its icon): said anew.
   function iconMoved(id) {
@@ -1240,10 +1253,10 @@
         code = r ? new TextDecoderImpl().decode(r.bytes) : null;
       } else {
         // (A page from the web's by its address; as written, it is one of the folder the page is kept in.)
-        const first = networkPage ? comingName(src) : src;
+        const first = module && shared.network ? asModule(comingName(src), asksCookies(id)) : networkPage ? comingName(src) : src;
         code = hostCall('script.load', first);
         const address = code === undefined || code === null ? scriptAddress(src) : null;
-        const again = address === null ? null : networkPage ? src : sitePath(address);
+        const again = address === null || (module && shared.network) ? null : networkPage ? src : sitePath(address);
         if (again !== null && again !== first) code = hostCall('script.load', again);
       }
       if (code === undefined || code === null) {
@@ -1263,6 +1276,7 @@
       const address = scriptAddress(src);
       if (address !== null) name = moduleName(address);
     }
+    if (shared.network && asksCookies(id)) withCookies.add(name);
     try {
       const evaluation = evalScript(code, name, module);
       // A module evaluates to a promise: its rejection is the module script's error.
@@ -1274,13 +1288,14 @@
   // The scripts with a src a page from the web inserted, their files on their way (`script.coming`): each runs in a task
   // of its own once its file is there, the page going on meanwhile, as in a browser; those the page made not `async`
   // in the order they were inserted. (Elsewhere a file is read at once: the script runs in the next task.)
+  const askedName = (id, src, module) => (module ? asModule(comingName(src), asksCookies(id)) : comingName(src));
   const comingName = (src) => (src = src.trim(), src.startsWith('/') || /^https?:/i.test(src) ? src : sitePath(scriptAddress(src) || src));
   function runInsertedScript(id, module) {
     const run = () => { if (runScriptElement(id, module)) fireEvent(wrap(id), new Event('load')); };
     const ordered = wrap(id).async === false;
     const src = N.getAttr(id, 'src').trim();
     if (/^https?:/i.test(currentURL()) && src !== '' && !/^(blob|data):/i.test(src)) {
-      const name = comingName(src);
+      const name = askedName(id, src, module);
       const coming = hostJson('script.coming', [name]);
       if ((coming && coming[0]) || (ordered && comingScripts.some((s) => s.ordered))) {
         comingScripts.push({ name, ordered, run });
@@ -1620,10 +1635,10 @@
   }
   // The name of a script of the page whose file is on its way, null for one that is there: a page from the web is shown,
   // and goes on, while its files come. (An iframe's waits for its own: its page is told of its load as it starts.)
-  function scriptComing(id) {
+  function scriptComing(id, module = false) {
     const src = (N.getAttr(id, 'src') || '').trim();
     if (!networkPage || frameWorld || src === '' || /^(blob|data):/i.test(src)) return null;
-    const name = comingName(src), coming = hostJson('script.coming', [name]);
+    const name = askedName(id, src, module), coming = hostJson('script.coming', [name]);
     return coming && coming[0] ? name : null;
   }
   const namespaceOf = (id) => (N.ns(id) === 2 ? SVG_NS : N.ns(id) === 3 ? MATHML_NS : HTML_NS);
@@ -2591,7 +2606,7 @@
       checkpoint();
     };
     for (const [id, module] of later) {
-      const name = scriptComing(id);
+      const name = scriptComing(id, module);
       if (name !== null && N.getAttr(id, 'async') !== null) {
         asyncComing++;
         comingScripts.push({ name, ordered: false, run: () => { run(id, module); if (--asyncComing === 0 && loadWaits) readOn(); } });
@@ -2915,7 +2930,7 @@
   // itself: the text then goes from the host's answer to the engine's without being a JS string in between
   // (VsCompiled's 18.9 MB workbench: 60 ms, and 38 MB made and thrown away). null when only moduleSources can tell (a
   // blob: or data: module); the engine calls moduleSources too when the host has nothing there.
-  hostFunctions.__lily_module_place = (url) => (/^(blob|data):/i.test(url) ? null : url.startsWith('/') ? url : sitePath(url));
+  hostFunctions.__lily_module_place = (url) => (/^(blob|data):/i.test(url) ? null : asModule(url.startsWith('/') ? url : sitePath(url), withCookies.has(url)));
   // A module's imports, from V8's loader as soon as it is compiled (its specifiers, its name): asked ahead.
   hostFunctions.__lily_module_ahead = (specifiers, base) => {
     if (!/^https?:/i.test(currentURL())) return;
@@ -2923,7 +2938,7 @@
     for (const s of specifiers) {
       try { names.push(resolveModule(String(s), base)); } catch { /* the import says so when it is reached */ }
     }
-    scriptsAhead(names);
+    scriptsAhead(names, true);
   };
   hostFunctions.__lily_module_url = moduleURL;
   // A task of this realm for the engine (import()'s module loaded and run in one, never inside the call: v8world.rs's

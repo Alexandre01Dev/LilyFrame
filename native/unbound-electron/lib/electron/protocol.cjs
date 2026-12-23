@@ -642,6 +642,9 @@ const SUBRESOURCE = {
   image: { mode: 'no-cors', destination: 'image' },
   font: { mode: 'cors', destination: 'font' },
 };
+/** A module (`context.module`, its credentials): what it exports is its page's to read, so another origin's is CORS's to let
+ *  through. */
+const MODULE = { mode: 'cors', destination: 'script' };
 
 /**
  * The answer to a request of `url` ({ method, headers, body, context, … }) as respond() of a protocol gives it
@@ -781,14 +784,16 @@ async function respondOnce(url, init = {}, redirects = 0) {
   // (A frame of an opaque origin, a sandbox's without allow-same-origin (`context.opaque`): its requests made from the
   // origin `null`, as Chromium's, every address another origin's: same-origin credentials send no cookie, CORS asks
   // the answer to allow `null`, a same-origin mode fails.)
-  const pageOrigin = context && context.opaque ? 'null' : network.originOf(initiator);
-  const crossOrigin = !!pageOrigin && parsed.origin !== pageOrigin;
+  // (`cors`: the origin of a request a redirect sent on under CORS, which holds to its end (Fetch's HTTP-redirect fetch):
+  // back at its page's own origin too, and `null` once one other origin sent it to another.)
+  const pageOrigin = init.cors || (context && context.opaque ? 'null' : network.originOf(initiator));
+  const crossOrigin = !!init.cors || (!!pageOrigin && parsed.origin !== pageOrigin);
   // (What the request is for: a page's fetch its own mode, destination `empty`; a navigation `navigate` (loadPage);
   // a file the page names the mode and destination Blink fetches it with, by its type.)
-  const subresource = !fromPage && !init.mode ? SUBRESOURCE[resourceType] : null;
+  const subresource = !fromPage && !init.mode ? (context && context.module ? MODULE : SUBRESOURCE[resourceType]) : null;
   const mode = init.mode || (fromPage ? 'cors' : subresource ? subresource.mode : 'no-cors');
   const destination = init.destination || (fromPage ? 'empty' : subresource ? subresource.destination : null);
-  const credentials = init.credentials || (fromPage || (subresource && mode === 'cors') ? 'same-origin' : 'include');
+  const credentials = init.credentials || (subresource && context && context.module) || (fromPage || (subresource && mode === 'cors') ? 'same-origin' : 'include');
   const withCookies = credentials === 'include' || (credentials === 'same-origin' && !crossOrigin);
   // (Which of them, by their SameSite; an answer that is a window's page may set any (ComputeSameSiteContextForResponse).)
   const site = isWeb && withCookies ? sameSiteOf(url, context, { navigates: mode === 'navigate', method: upper }) : 'cross';
@@ -823,7 +828,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
     }
     referrer = init.referrer !== undefined ? (init.referrer ? network.referrerFor(init.referrer, url) || '' : '') : network.referrerFor(initiator, url) || '';
     if (referrer) requestHeaders['Referer'] = referrer;
-    if (pageOrigin && (fromPage || cors) && (cors || (upper !== 'GET' && upper !== 'HEAD'))) requestHeaders['Origin'] = pageOrigin;
+    // (A font's and a module's say it to their page's own site too, as Blink's.)
+    const says = cors || (!!subresource && mode === 'cors') || (fromPage && upper !== 'GET' && upper !== 'HEAD');
+    if (pageOrigin && says) requestHeaders['Origin'] = pageOrigin;
     // (A navigation that posts: its initiator's origin, `null` for the browser's own (navigation_request.cc,
     // AddAdditionalRequestHeaders).)
     if (mode === 'navigate' && upper !== 'GET' && upper !== 'HEAD' && !has('origin')) requestHeaders['Origin'] = pageOrigin || 'null';
@@ -1035,11 +1042,19 @@ async function respondOnce(url, init = {}, redirects = 0) {
     const toGet = (answer.status === 303 && upper !== 'HEAD') || ((answer.status === 301 || answer.status === 302) && upper === 'POST');
     let nextHeaders = headers;
     if (toGet) nextHeaders = withoutHeader(withoutHeader(withoutHeader(headers, 'content-type'), 'content-language'), 'content-encoding');
+    // (Under CORS each answer on the way is the page's origin's to be sent on by, as the last is its to read.)
+    let under = init.cors || null;
+    if (cors) {
+      const refused = network.corsCheck(url, pageOrigin, credentials, answer.status, answer.headers || {});
+      if (refused) return failNetwork(network.failure('FAILED'), refused);
+      if (to.username || to.password) return failNetwork(network.failure('FAILED'), `Access to fetch at '${to.href}' (redirected from '${url}') from origin '${pageOrigin}' has been blocked by CORS policy: Redirect location '${to.href}' contains a username and password, which is disallowed for cross-origin requests.`);
+      under = parsed.origin !== pageOrigin && to.origin !== parsed.origin ? 'null' : pageOrigin;
+    }
     // (Credentials meant for one origin do not follow the request to another.)
     if (to.origin !== parsed.origin) nextHeaders = withoutHeader(nextHeaders, 'authorization');
     // (A streamed redirect's body is read to its end and dropped, its connection kept.)
     if (answer.stream) readOver(answer);
-    return redirect(to.href, answer.status, done.responseHeaders, { method: toGet ? 'GET' : upper, body: toGet ? null : body, headers: nextHeaders });
+    return redirect(to.href, answer.status, done.responseHeaders, { method: toGet ? 'GET' : upper, body: toGet ? null : body, headers: nextHeaders, cors: under });
   }
   // (A media element's request (destination video or audio, asked by the host's player alone): what its bytes are of the
   // file (`behind`), which tells the player where they go and the page nothing.)
@@ -1049,6 +1064,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
     const refused = network.corsCheck(url, pageOrigin, credentials, answer.status, answer.headers || {});
     if (refused) return failNetwork(network.failure('FAILED'), refused);
     answer.headers = network.exposedHeaders(answer.headers || {}, credentials);
+    answer.cors = true;
     Object.assign(answer, behind);
   } else if (isWeb && fromPage && crossOrigin && webSecurity && mode === 'no-cors') {
     // (Another origin's answer to a no-cors request: opaque, nothing of it the page's to read. An image's (destination
@@ -1087,7 +1103,13 @@ async function resolveToFile(url, context = null) {
   // (A page's subresource, by the type it is asked as: an address with a query is a file of its own (`spool`); a window's
   // page, an iframe's document, and a file asked for no request in particular, at their path's place.)
   const subresource = !!(context && context.resourceType && !['mainFrame', 'subFrame'].includes(context.resourceType));
-  return spool(answer.url || url, answer.bytes, { query: subresource });
+  // (A module CORS let through is read from a folder of its own, gone with its page as the documents of its iframes: in the
+  // one all share, the same address asked with the user's cookies would be written over it, and read by the page that was
+  // let read only the other.)
+  const within = answer.cors && context.module ? documentFolder() : null;
+  const kept = within && context.webContents && context.webContents._documents;
+  if (kept) kept.push(within);
+  return spool(answer.url || url, answer.bytes, { query: subresource, ...(within ? { within } : {}) });
 }
 
 /**

@@ -564,12 +564,19 @@ pub fn asks_ahead() -> bool {
 /// before it: Claude's sign-in page read its 38 fonts one at a time, its window white meanwhile. Nothing for a file of
 /// this disk, and without such an authority.
 pub fn resolve_ahead(root: &str, directory: &str, href: &str) {
+    script_ahead(root, directory, href, "");
+}
+
+/// `resolve_ahead` for a script: `mark` goes before its address, the words its page's world asks for a module with
+/// (09-host.js's `asModule`); empty for a classic one. Asked for otherwise than it is taken, a module was fetched twice, once
+/// as a classic script, with the user's cookies for another site.
+pub fn script_ahead(root: &str, directory: &str, href: &str, mark: &str) {
     let Some(ahead) = SCHEME_AHEAD.get() else { return };
     if is_data(href) || file_url_path(href).is_some() {
         return;
     }
     if let Some(Resolved::Address(address)) = resolve_to(root, directory, href) {
-        ahead(address.trim());
+        ahead(&format!("{mark}{}", address.trim()));
     }
 }
 

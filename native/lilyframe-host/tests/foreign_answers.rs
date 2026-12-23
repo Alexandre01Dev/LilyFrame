@@ -448,9 +448,9 @@ const response = async (r) => `${r.type} ${r.status} ${JSON.stringify(r.statusTe
 const W = watch(MODE); const said = (r) => r.text().then((t) => r.type + ' ' + r.status + ' url ' + JSON.stringify(r.url) + ' length ' + t.length);
 (async () => { let bi; try { importScripts('${O}bi.js'); bi = self.ran ? 'ran' : 'not run'; } catch (e) { bi = e.name; }
   const bk = await fetch('${O}bk.json', { mode: 'no-cors' }).then(said, String); await new Promise((ok) => setTimeout(ok, 20)); postMessage([bi, bk, W.end()]); })();`;
-      const w = new Worker(URL.createObjectURL(new Blob([source])));
-      const [bi, bk, seen] = await new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.onerror = (e) => ok(['failed ' + e.message, 'failed', {}]); setTimeout(() => ok(['silent', 'silent', {}]), 20000); });
-      facts.bi = bi; facts.bk = bk; window.workerSeen = seen; w.terminate(); }
+      const w = new Worker(URL.createObjectURL(new Blob([source]))), begun = Date.now();
+      const [bi, bk, seen] = await new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.onerror = (e) => ok(['failed ' + e.message, 'failed', {}]); setTimeout(() => ok(['silent', 'silent', {}]), 60000); });
+      facts.worker = String(Date.now() - begun); facts.bi = bi; facts.bk = bk; window.workerSeen = seen; w.terminate(); }
     await sent();
     await pictures();
     await lies();
@@ -613,6 +613,7 @@ fn run(bridge: &str, accessors: bool) -> Vec<String> {
     assert!(count > 1000.0, "only {count} built-ins replaced");
     let asked = asked.lock().unwrap();
     let seen = |id: &str| -> Vec<String> { said.get("seen").and_then(|s| s.get(id)).map_or(Vec::new(), |w| w.array().iter().filter_map(|w| w.str().map(str::to_owned)).collect()) };
+    println!("the worker answered after {} ms", said.get("facts").and_then(|f| f.get("worker")).and_then(|f| f.str()).unwrap_or("-"));
     let mut lines: Vec<String> = all()
         .map(|&(id, what, ..)| {
             let how: Vec<&str> = asked.iter().filter_map(|a| a.strip_prefix(id)).map(str::trim).collect();

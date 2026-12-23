@@ -902,11 +902,17 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // asked and where it ended, by this side's word. A page whose own address was sent on to another site, or that
             // replaced a getter of URL, read that site's page in its iframe.)
             let own = arg.strip_prefix(OWN_ONLY);
-            let src = own.unwrap_or(arg).trim_matches('"');
+            // (`module`: its page reads what it exports, so it is asked of the main process as one (`file_asked`), which gives
+            // another origin's as CORS lets it only: a page's import() of a site's private script gave it what the script
+            // had for the site's user.)
+            let (module, name) = crate::electron::module_of(arg);
+            let src = own.unwrap_or(name).trim_matches('"');
             // A `<script src>` of the page by its `src` as written: read when the page was compiled, the site's own
             // files only (`live::read_site_file`), or the bundle's text. Nothing for another name that only ends like it
             // (the audit of 2026-11-25, H2): any other file is found as the site's, by the same rule.
-            if let Some(known) = data.sources.get(src) {
+            // (Not for one its asker reads, which a script element's own request was not judged for: a page that named a site's
+            // script in an element would import it after.)
+            if let Some(known) = data.sources.get(src).filter(|_| own.is_none() && module.is_none()) {
                 return Some(known.clone());
             }
             // (A page from the web names its files by their path from its origin, `/assets/a.js`, or by another origin's
@@ -915,11 +921,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 if own.is_some() && crate::frames::origin_of(&address) != view.origin {
                     return None;
                 }
-                let file = lilyframe_compiler::site::scheme_file(&address)?;
+                let file = match module {
+                    Some(_) => crate::electron::scheme_file(&file_asked(src, module)?)?,
+                    None => lilyframe_compiler::site::scheme_file(&address)?,
+                };
                 if own.is_some() && !kept_at_its_origin(&address, &file) {
                     return None;
                 }
                 return std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(decode_script);
+            }
+            // (No other name is a module's in a page from the web: its folder keeps what every page of its site was given.)
+            if module.is_some() && crate::electron::network_page() {
+                return None;
             }
             let root = data.site_root.clone()?;
             let file = crate::files::within_site_granted(&root, src, &granted_fs)?;
@@ -950,7 +963,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 if data.sources.contains_key(src) {
                     continue;
                 }
-                if let Some(address) = crate::electron::network_address(src) {
+                let (module, src) = crate::electron::module_of(src);
+                if let Some(address) = file_asked(src, module) {
                     crate::electron::scheme_file_ahead(&address);
                     sent += 1;
                 }
@@ -974,7 +988,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 .map(|src| {
                     let address = Json::str(src)
                         .filter(|s| CALLER.with(|c| c.get()) != REALM_WORKER && !data.sources.contains_key(*s))
-                        .and_then(crate::electron::network_address);
+                        .map(crate::electron::module_of)
+                        .and_then(|(module, src)| file_asked(src, module));
                     let coming = address.is_some_and(|a| {
                         crate::electron::scheme_file_ahead(&a);
                         !crate::electron::picture_come(&a) || view.page.live().is_some_and(|l| l.awaits_sheet(Some(&a)))
@@ -3375,6 +3390,13 @@ fn opaque_cookies(frame: bool, origin: &str) -> bool {
 /// an Electron window's sandboxed iframe of the web, whose address's cookies are another origin's.
 fn cookies_refused(page: bool, frame: bool, web_frame: bool, origin: &str) -> bool {
     !page || (frame && !web_frame) || opaque_cookies(frame, origin)
+}
+
+/// The address a script `name` names is asked of the main process as (`electron::network_address`): a module's
+/// (`electron::module_of`) with its mark before it.
+fn file_asked(name: &str, module: Option<&str>) -> Option<String> {
+    let address = crate::electron::network_address(name)?;
+    Some(module.map(|mark| format!("{mark}{address}")).unwrap_or(address))
 }
 
 /// Whether the file the main process keeps for `url` (`scheme_file`) stands for an address of `url`'s own origin (its
