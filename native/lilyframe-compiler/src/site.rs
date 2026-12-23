@@ -843,9 +843,31 @@ pub fn scheme_site_address(full: &str) -> Option<String> {
     let sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
     sites.iter().find_map(|(root, base)| {
         let rest = if full == root { "" } else { full.strip_prefix(root.as_str())?.strip_prefix('\\')? };
-        let names: Vec<String> = rest.split('\\').map(escape_url_name).collect();
+        let names: Vec<String> = rest.split('\\').map(|name| escape_url_name(&if cfg!(windows) { address_name(name) } else { name.into() })).collect();
         Some(format!("{base}/{}", names.join("/")))
     })
+}
+
+/// A name of an address as a file's on Windows, which takes none of `< > : " | ? *`, no control character, and drops a last
+/// dot or space: each as its place in U+F000 to U+F07F, as Cygwin and WSL write them, and as unbound-electron writes a
+/// page's files (protocol.cjs's `windowsName`). `.` and `..` are themselves.
+fn windows_name(name: &str) -> std::borrow::Cow<'_, str> {
+    let refused = |c: char| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\x01'..='\x1f');
+    if name == "." || name == ".." || !name.contains(refused) && !name.ends_with(['.', ' ']) {
+        return name.into();
+    }
+    let last = name.chars().count() - 1;
+    let place = |(i, c): (usize, char)| if refused(c) || i == last && matches!(c, '.' | ' ') { char::from_u32(0xF000 + c as u32).unwrap_or(c) } else { c };
+    name.chars().enumerate().map(place).collect::<String>().into()
+}
+
+/// The name of an address that `windows_name` wrote.
+fn address_name(name: &str) -> std::borrow::Cow<'_, str> {
+    let ours = |c: char| matches!(c, '\u{F001}'..='\u{F01F}' | '\u{F020}' | '\u{F022}' | '\u{F02A}' | '\u{F02E}' | '\u{F03A}' | '\u{F03C}' | '\u{F03E}' | '\u{F03F}' | '\u{F05C}' | '\u{F07C}');
+    if !name.contains(ours) {
+        return name.into();
+    }
+    name.chars().map(|c| if ours(c) { char::from_u32(c as u32 - 0xF000).unwrap_or(c) } else { c }).collect::<String>().into()
 }
 
 /// A name of a path as a segment of a URL's path: what is not unreserved, a sub-delimiter, `:` or `@` percent-escaped.
@@ -927,7 +949,11 @@ fn resolve_to(root: &str, directory: &str, href: &str) -> Option<Resolved> {
         // (An application's own scheme, `vscode-file://…`, when its authority was installed: `scheme_file`.)
         return Some(Resolved::Address(href.to_string()));
     }
-    let path = unescape(path);
+    let mut path = unescape(path);
+    // (In a folder that stands for a scheme, a name Windows takes for no file's is the address's all the same.)
+    if cfg!(windows) && scheme_site_address(&full_path(directory)).is_some() {
+        path = path.split('/').map(windows_name).collect::<Vec<_>>().join("/");
+    }
     let full = full_path(&if let Some(rest) = path.strip_prefix('/') {
         combine(root, rest.trim_start_matches('/'))
     } else {
@@ -2838,6 +2864,37 @@ mod tests {
         assert_eq!(resolve(&root, &root, "../../outside.js"), None, "out of the site: not the scheme's either");
         let plain = full_path(&dir.join("plain").to_string_lossy());
         assert_eq!(resolve(&plain, &plain, "a.js"), Some(format!("{plain}\\a.js")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The names of an address that Windows takes for no file's: written so that it does, and read back as they were.
+    #[test]
+    fn a_scheme_s_names_are_files_on_windows_too() {
+        for name in ["File:a.png", "Spécial:Recherche", "a|b*c\"<d>?", "fin.", "espace ", "a.b", ".", "..", "..."] {
+            let file = windows_name(name);
+            assert_eq!(address_name(&file), name);
+            assert!(name.starts_with('.') || !file.contains(['<', '>', ':', '"', '|', '?', '*']) && !file.ends_with(['.', ' ']), "{file:?}");
+        }
+        assert_eq!(windows_name("a.b"), "a.b");
+        set_scheme_files(test_authority);
+        let dir = std::env::temp_dir().join(format!("lf-site-names-{}", std::process::id()));
+        let spool = dir.join("https").join("names.test");
+        std::fs::create_dir_all(spool.join("wiki")).unwrap();
+        let root = full_path(&spool.to_string_lossy());
+        set_scheme_site(&root, "https://names.test");
+        let asked = |href: &str| match resolve_to(&root, &format!("{root}\\wiki"), href) {
+            Some(Resolved::Address(a)) => a,
+            _ => String::new(),
+        };
+        assert_eq!(asked("/s/a:b.css?v=1"), "https://names.test/s/a:b.css?v=1");
+        assert_eq!(asked("./File:a%7Cb.png"), "https://names.test/wiki/File:a%7Cb.png");
+        assert_eq!(asked("fin."), "https://names.test/wiki/fin.");
+        assert_eq!(asked("../../../outside:a"), "", "out of the site");
+        // A page's own file, as unbound-electron writes it.
+        let name = if cfg!(windows) { "File\u{F03A}a.png" } else { "File:a.png" };
+        assert_eq!(scheme_site_address(&format!("{root}\\wiki\\{name}")).as_deref(), Some("https://names.test/wiki/File:a.png"));
+        std::fs::write(spool.join("wiki").join(name), "<p>").unwrap();
+        assert!(within_root(&root, &format!("{root}\\wiki\\{name}")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
