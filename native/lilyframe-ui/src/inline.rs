@@ -366,6 +366,9 @@ enum Anchor {
     /// A subtree aligned to the line box's bottom, its root's baseline this far above its root's own bottom; and its
     /// root.
     Bottom(f64, u32),
+    /// A subtree aligned to the top (else to the bottom) of the subtree so aligned that it is in: its root's own ascent
+    /// (descent), and its root.
+    Within(bool, f64, u32),
 }
 
 /// Where a piece's baseline is: `shift` above its anchor's.
@@ -422,17 +425,15 @@ fn align(
         VerticalAlign::Percent(percent) => {
             (percent / 100.0 * line_height).clamp(-crate::flex::LAYOUT_UNIT_MAX, crate::flex::LAYOUT_UNIT_MAX)
         }
-        VerticalAlign::Top => {
-            return Place {
-                shift: 0.0,
-                anchor: Anchor::Top(ascent, node),
+        VerticalAlign::Top | VerticalAlign::Bottom => {
+            let top = align == VerticalAlign::Top;
+            let own = if top { ascent } else { descent };
+            let anchor = match parent.place.anchor {
+                Anchor::Line if top => Anchor::Top(own, node),
+                Anchor::Line => Anchor::Bottom(own, node),
+                _ => Anchor::Within(top, own, node),
             };
-        }
-        VerticalAlign::Bottom => {
-            return Place {
-                shift: 0.0,
-                anchor: Anchor::Bottom(descent, node),
-            };
+            return Place { shift: 0.0, anchor };
         }
     };
     Place {
@@ -473,6 +474,9 @@ struct Aligned {
     top: bool,
     above: f64,
     below: f64,
+    /// The root of the subtree it is aligned in, rather than in the line, and how far above that one's baseline its own is.
+    within: Option<u32>,
+    raise: f64,
 }
 
 impl LineBox<'_> {
@@ -488,7 +492,25 @@ impl LineBox<'_> {
             Anchor::Bottom(descent, root) => {
                 self.bottom - reach(root).map_or(descent, |aligned| aligned.below) - place.shift
             }
+            Anchor::Within(top, own, root) => self.baseline_within(top, own, root) - place.shift,
         }
+    }
+
+    /// The baseline of the root of a subtree aligned in another: from the one in the line that holds them all.
+    #[cold]
+    #[inline(never)]
+    fn baseline_within(self, top: bool, own: f64, mut root: u32) -> f64 {
+        let mut raise = 0.0;
+        for _ in 0..self.aligned.len() {
+            let Some(aligned) = self.aligned.iter().find(|aligned| aligned.root == root) else { break };
+            raise += aligned.raise;
+            match aligned.within {
+                Some(outer) => root = outer,
+                None if aligned.top => return self.top + aligned.above - raise,
+                None => return self.bottom - aligned.below - raise,
+            }
+        }
+        if top { self.top + own } else { self.bottom - own }
     }
 }
 
@@ -1867,6 +1889,47 @@ fn strut_extent(strut: Option<LineMetrics>) -> (f64, f64) {
     })
 }
 
+/// Where the aligned subtrees of a line that are in others are in them, the innermost first, and how far those reach with
+/// them (Chromium 152 `InlineLayoutStateStack::MetricsForTopAndBottomAlign`): what holds the tallest of them grows for it,
+/// down when it is aligned to the top, up when to the bottom, then each goes to its top or its bottom.
+#[cold]
+#[inline(never)]
+fn align_within(found: &mut [Aligned]) {
+    let depth = |found: &[Aligned], mut at: Aligned| {
+        let mut depth = 0;
+        while let Some(outer) = at.within.and_then(|outer| found.iter().find(|known| known.root == outer))
+            && depth < found.len()
+        {
+            (at, depth) = (*outer, depth + 1);
+        }
+        depth
+    };
+    let deepest = found.iter().map(|&aligned| depth(found, aligned)).max().unwrap_or(0);
+    for level in (0..deepest).rev() {
+        for at in 0..found.len() {
+            let outer = found[at];
+            if depth(found, outer) != level {
+                continue;
+            }
+            let own = if (outer.above + outer.below).is_finite() { (outer.above, outer.below) } else { (0.0, 0.0) };
+            let (mut room, mut whole) = (own, own);
+            for inner in found.iter().filter(|inner| inner.within == Some(outer.root)) {
+                let height = inner.above + inner.below;
+                if height.is_finite() && height > room.0 + room.1 {
+                    room = if inner.top { (own.0, height - own.0) } else { (height - own.1, own.1) };
+                }
+            }
+            for inner in found.iter_mut().filter(|inner| inner.within == Some(outer.root)) {
+                if (inner.above + inner.below).is_finite() {
+                    inner.raise = if inner.top { room.0 - inner.above } else { inner.below - room.1 };
+                    whole = (whole.0.max(inner.above + inner.raise), whole.1.max(inner.below - inner.raise));
+                }
+            }
+            (found[at].above, found[at].below) = whole;
+        }
+    }
+}
+
 /// A text run being read.
 #[derive(Clone)]
 struct Reading<'s> {
@@ -2907,6 +2970,8 @@ impl Extent {
             Anchor::Bottom(above, _) => {
                 extent.above_bottom = extent.above_bottom.max(above + place.shift + ascent);
             }
+            // As far as the one it is in reaches with it (`Breaker::aligned_subtrees`, which this has the line go through).
+            Anchor::Within(..) => extent.below_top = extent.below_top.max(0.0),
         }
         extent
     }
@@ -3682,11 +3747,13 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// `InlineLayoutStateStack::ApplyBaselineShift` for `kTop` and `kBottom`, and `EndBoxState`; Edge 158, WPT CSS2
     /// `anonymous-inline-inherit-001`: a `vertical-align: top` span around a span five times its size has that
     /// span's top at the line's top). `extent` grows to hold them. Most lines have none: nothing is kept then. At most
-    /// 16 a line, the others stay aligned by their root's box.
+    /// 16 a line, the others stay aligned by their root's box. One in another is aligned to that one's top or bottom, not
+    /// to the line's (`ApplyBaselineShift` leaves it to the nearest box so aligned that it is in; WPT CSS2
+    /// `first-line-pseudo-013`).
     #[inline(never)]
     fn aligned_subtrees(&self, start: &Cursor<'s, S>, end: &Cursor<'s, S>, extent: &mut Extent) -> Vec<Aligned> {
         // A piece's subtree root, and how far above and below the root's baseline it reaches; whether that is past
-        // the root's box.
+        // the root's box, or the root in another subtree.
         let reach = |piece: Option<Piece<'s>>| {
             let (ascent, descent, place) = match piece? {
                 Piece::Word { ascent, descent, place, .. }
@@ -3697,16 +3764,16 @@ impl<'s, S: Source> Breaker<'s, S> {
                 _ => return None,
             };
             let (above, below) = (ascent + place.shift, descent - place.shift);
+            let aligned = |root, top| Aligned { root, top, above, below, within: None, raise: 0.0 };
             match place.anchor {
-                Anchor::Top(own, root) => {
-                    Some((Aligned { root, top: true, above, below }, above > own + FIT_EPSILON))
-                }
-                Anchor::Bottom(own, root) => {
-                    Some((Aligned { root, top: false, above, below }, below > own + FIT_EPSILON))
-                }
+                Anchor::Top(own, root) => Some((aligned(root, true), above > own + FIT_EPSILON)),
+                Anchor::Bottom(own, root) => Some((aligned(root, false), below > own + FIT_EPSILON)),
+                // (In which, `held_in` says.)
+                Anchor::Within(top, _, root) => Some((Aligned { within: Some(root), ..aligned(root, top) }, true)),
                 Anchor::Line => None,
             }
         };
+        let mut nested = false;
         let mut found: Vec<Aligned> = Vec::new();
         let mut cursor = start.clone();
         while cursor.given < end.given {
@@ -3720,6 +3787,10 @@ impl<'s, S: Source> Breaker<'s, S> {
                 && found.try_reserve(1).is_ok()
             {
                 found.push(aligned);
+                if aligned.within.is_some() {
+                    nested = true;
+                    self.held_in(start, &mut found);
+                }
             }
         }
         if found.is_empty() {
@@ -3739,9 +3810,12 @@ impl<'s, S: Source> Breaker<'s, S> {
                 known.below = known.below.max(aligned.below);
             }
         }
+        if nested {
+            align_within(&mut found);
+        }
         // The line is as tall as each of them at least: it grows down for one aligned to its top, up for one
         // aligned to its bottom.
-        for aligned in &found {
+        for aligned in found.iter().filter(|aligned| aligned.within.is_none()) {
             let height = aligned.above + aligned.below;
             if height.is_finite() && aligned.top {
                 extent.below_top = extent.below_top.max(height);
@@ -3750,6 +3824,33 @@ impl<'s, S: Source> Breaker<'s, S> {
             }
         }
         found
+    }
+
+    /// The subtrees the last of `found` is in, each aligned in the next: as tall as their roots' own fonts at least,
+    /// whatever they have on the line that starts at `line`.
+    #[cold]
+    #[inline(never)]
+    fn held_in(&self, line: &Cursor<'s, S>, found: &mut Vec<Aligned>) {
+        let Some(inner) = found.last_mut() else { return };
+        inner.within = None;
+        let mut at = self.source.parent(inner.root);
+        while let Some(node) = at.filter(|&node| node != self.run.container) {
+            at = self.source.parent(node);
+            let top = match line.vertical_align(node) {
+                VerticalAlign::Top => true,
+                VerticalAlign::Bottom => false,
+                _ => continue,
+            };
+            let Item::Inline { strut, .. } = line.item(node) else { continue };
+            if let Some(inner) = found.last_mut() {
+                inner.within = Some(node);
+            }
+            if found.iter().any(|known| known.root == node) || found.len() >= 16 || found.try_reserve(1).is_err() {
+                return;
+            }
+            let (above, below) = strut_extent(strut);
+            found.push(Aligned { root: node, top, above, below, within: None, raise: 0.0 });
+        }
     }
 
     /// The room of the hyphen after a segment of text `node` that ends with a soft hyphen, `reach` into its line: 0

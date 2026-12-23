@@ -2043,3 +2043,45 @@ fn what_follows_a_first_line_goes_on_from_inside_a_word_and_after_a_break() {
     first_line_breaker(&source, 400.0).lay_out(&mut collect);
     assert_eq!(collect.words, [word(there, "a", 0.0, 26.0), word(after, "b", 0.0, 49.0), word(after, "c", 12.0, 49.0)]);
 }
+
+/// A box aligned to the top or the bottom inside another one so aligned goes to that one's, which grows for it (Chromium
+/// 152, WPT CSS2 `first-line-pseudo-013` and `-016`): the outer one alone is put at the line's top or bottom.
+#[test]
+fn a_box_aligned_in_an_aligned_box_goes_to_its_top_or_bottom() {
+    let set = |outer: VerticalAlign, inner: VerticalAlign| {
+        let mut tree = Tree::new();
+        let own = tree.add(0, Node::Text("a", STYLE));
+        let boxed = tree.aligned(0, Node::Inline, outer);
+        tree.fonts[boxed as usize] = true;
+        let word = tree.add(boxed, Node::Text("b", STYLE));
+        let tall = tree.aligned(boxed, Node::Atomic(20.0, 40.0, 40.0), inner);
+        let (lines, collect) = lay_out_in(&tree, 400.0, EM);
+        let baseline = |node| collect.words.iter().find(|word| word.0 == node).unwrap().3;
+        let top = collect.atomics.iter().find(|atomic| atomic.0 == tall).unwrap().2;
+        (lines.height, baseline(own), baseline(word), top)
+    };
+    // The texts are 13 above their baseline and 5 below. In a box at the line's top: the line grows down to 40.
+    assert_eq!(set(VerticalAlign::Top, VerticalAlign::Bottom), (40.0, 13.0, 35.0, 0.0));
+    assert_eq!(set(VerticalAlign::Top, VerticalAlign::Top), (40.0, 13.0, 13.0, 0.0));
+    // At its bottom: it grows up.
+    assert_eq!(set(VerticalAlign::Bottom, VerticalAlign::Top), (40.0, 35.0, 13.0, 0.0));
+    assert_eq!(set(VerticalAlign::Bottom, VerticalAlign::Bottom), (40.0, 35.0, 35.0, 0.0));
+
+    // Three deep, and an outer box with nothing of its own on the second line.
+    let mut tree = Tree::new();
+    let mut boxed = 0;
+    let mut words = Vec::new();
+    for align in [VerticalAlign::Top, VerticalAlign::Bottom] {
+        boxed = tree.aligned(boxed, Node::Inline, align);
+        tree.fonts[boxed as usize] = true;
+        words.push(tree.add(boxed, Node::Text("a", STYLE)));
+    }
+    let tall = tree.aligned(boxed, Node::Atomic(20.0, 60.0, 60.0), VerticalAlign::Top);
+    tree.add(boxed, Node::Break);
+    let after = tree.add(boxed, Node::Text("b", STYLE));
+    let (lines, collect) = lay_out_in(&tree, 400.0, EM);
+    let baselines: Vec<(u32, f64)> = collect.words.iter().map(|word| (word.0, word.3)).collect();
+    assert_eq!(baselines, [(words[0], 55.0), (words[1], 13.0), (after, 73.0)]);
+    assert_eq!(collect.atomics, [(tall, 16.0, 0.0)]);
+    assert_eq!((lines.count, lines.height), (2, 78.0));
+}
