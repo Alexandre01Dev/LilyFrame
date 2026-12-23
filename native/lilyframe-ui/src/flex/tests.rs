@@ -3061,6 +3061,29 @@ fn anchored_boxes_with_fallbacks_inside_one_another_are_laid_out_a_bounded_numbe
     }
 }
 
+/// A chain of absolute boxes each an anchor and anchored to the one before it, in one containing block: each placed
+/// below the last (the boxes placed before it are its anchors), and their anchor boxes sorted a number of times that
+/// grows as their number to the power 1.5, not 2 (review of breaks-land, item 3: 40,000 such boxes took 2.76 s, one
+/// sort of them all for each).
+#[test]
+fn a_chain_of_anchored_anchors_sorts_its_anchors_a_bounded_number_of_times() {
+    let count = 3_000u32;
+    let (mut tree, _) = anchor_root(100.0, 0.0);
+    let mut last = NodeId::ROOT;
+    for name in 2..=count + 1 {
+        let style = block(Style { position: Position::Absolute, width: p(10.0), height: p(10.0), ..Style::default() });
+        last = tree.add(NodeId::ROOT, style).unwrap();
+        let mut anchoring = anchor_placed(&[(1, name - 1, 1.0, 0.0)], &[]);
+        assert!(anchoring.add_name(name));
+        tree.set_anchoring(last, anchoring).unwrap();
+    }
+    let mut workspace = pass::Workspace::default();
+    let layout = compute_layout_in(&mut workspace, &tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, last).y, 10.0 * f64::from(count));
+    let bound = 4.0 * f64::from(count).powf(1.5);
+    assert!((workspace.anchor_sorted as f64) < bound, "{} sorted, at most {bound}", workspace.anchor_sorted);
+}
+
 /// Between both its insets, an absolute box fills the room they leave only when aligned `normal` (its `auto`) or
 /// `stretch` in that axis; otherwise it fits its content there and its alignment places it (Chromium 158
 /// `auto_size_behavior` and `ComputeInsets`; Edge 158, WPT css-grid `alignment/grid-baseline-align-001`). A 40 × 30

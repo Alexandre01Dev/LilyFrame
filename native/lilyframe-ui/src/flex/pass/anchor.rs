@@ -320,14 +320,16 @@ pub(crate) struct AnchorBox {
 /// The anchor boxes of a containing block laying out its absolute boxes, from `start` in `Workspace::anchor_boxes`:
 /// its node and the base of its children's results. Each box's order is the index of the child of the containing
 /// block it is in, then the order it was found in: the walk finds a child's boxes in tree order, the absolute boxes
-/// placed later come after the others of their child (`note_anchor_box`). Sorted by name and order when read.
+/// placed later come after the others of their child (`note_anchor_box`). Sorted by name and order up to `sorted`
+/// when read; those added since follow, in the order they came, until they are more than the square root of those
+/// (`anchor_scope`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AnchorScope {
     cb: u32,
     result_base: u32,
     start: u32,
     found: u32,
-    sorted: bool,
+    sorted: u32,
 }
 
 /// An absolute box placed in a containing block before its anchor boxes were found (`Pass::note_anchor_box`): the
@@ -371,16 +373,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (scope.cb == cb && scope.result_base == result_base).then_some(at)
     }
 
-    /// The start of the anchor boxes of the containing block at `site`, sorted (`AnchorScope`), found the first time
-    /// one of its absolute boxes reads them by one walk of what is laid out in it: its children's boxes and
-    /// everything in them, and the absolute boxes placed in it so far that its results do not hold yet
+    /// The start of the anchor boxes of the containing block at `site` and the end of those sorted (`AnchorScope`),
+    /// found the first time one of its absolute boxes reads them by one walk of what is laid out in it: its children's
+    /// boxes and everything in them, and the absolute boxes placed in it so far that its results do not hold yet
     /// (`note_anchor_box`).
-    fn anchor_scope(&mut self, site: AnchorSite) -> Result<usize, PassError> {
+    fn anchor_scope(&mut self, site: AnchorSite) -> Result<(usize, usize), PassError> {
         let at = match self.anchor_scope_of(site.cb, site.result_base) {
             Some(at) => at,
             None => {
                 let start = self.ws.anchor_boxes.len() as u32;
-                let scope = AnchorScope { cb: site.cb, result_base: site.result_base, start, found: 0, sorted: false };
+                let scope = AnchorScope { cb: site.cb, result_base: site.result_base, start, found: 0, sorted: start };
                 push(&mut self.ws.anchor_scopes, scope)?;
                 let at = self.ws.anchor_scopes.len() - 1;
                 for index in 0..site.count {
@@ -399,12 +401,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
         };
         let scope = &mut self.ws.anchor_scopes[at];
-        if !scope.sorted {
+        let (start, sorted, end) = (scope.start as usize, scope.sorted as usize, self.ws.anchor_boxes.len());
+        // Each box both an anchor and anchored adds one: sorted again only when those added since are more than the
+        // square root of the others, so that a read scans no more than that and the sorts of a containing block's
+        // boxes cost their number to the power 1.5 at most (review of breaks-land, item 3: once each, the square).
+        if (end - sorted).pow(2) > (sorted - start).max(64) {
             // (Stable, and the boxes added since the last sort are a run after sorted ones: about one pass.)
-            self.ws.anchor_boxes[scope.start as usize..].sort_by_key(|anchor| (anchor.name, anchor.order));
-            scope.sorted = true;
+            self.ws.anchor_boxes[start..].sort_by_key(|anchor| (anchor.name, anchor.order));
+            #[cfg(test)]
+            {
+                self.ws.anchor_sorted += end - start;
+            }
+            scope.sorted = end as u32;
         }
-        Ok(scope.start as usize)
+        Ok((start, scope.sorted as usize))
     }
 
     /// Adds to the scope `at` the anchor boxes of the box `record` (in its containing block's child `child`; its
@@ -440,9 +450,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 push(&mut stack, (self.ws.record_children[(laid.children + index) as usize], x, y))?;
             }
         }
-        let scope = &mut self.ws.anchor_scopes[at];
-        scope.sorted &= scope.found == found;
-        scope.found = found;
+        self.ws.anchor_scopes[at].found = found;
         self.ws.anchor_walk = stack;
         Ok(())
     }
@@ -489,12 +497,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
     }
 
-    /// The border box of the anchor named `name` among the sorted boxes from `start` (`anchor_scope`): the last in
-    /// tree order (CSS Anchor Positioning 1 §2.4, as Chromium), in the containing block's (`origin` its origin).
-    fn anchor_rect(&self, start: usize, name: u32, origin: (f64, f64)) -> Option<[f64; 4]> {
-        let boxes = &self.ws.anchor_boxes[start..];
+    /// The border box of the anchor named `name` among the boxes from `start`, sorted up to `sorted` (`anchor_scope`):
+    /// the last in tree order (CSS Anchor Positioning 1 §2.4, as Chromium), in the containing block's (`origin` its
+    /// origin).
+    fn anchor_rect(&self, (start, sorted): (usize, usize), name: u32, origin: (f64, f64)) -> Option<[f64; 4]> {
+        let boxes = &self.ws.anchor_boxes[start..sorted];
         let end = boxes.partition_point(|anchor| anchor.name <= name);
-        let found = boxes[..end].last().filter(|anchor| anchor.name == name)?;
+        let found = boxes[..end].last().filter(|anchor| anchor.name == name);
+        // (Those added since the last sort: fewer than the square root of the others.)
+        let later = self.ws.anchor_boxes[sorted..].iter().filter(|anchor| anchor.name == name);
+        let found = later.fold(found, |found, anchor| if found.is_some_and(|found| found.order > anchor.order) { found } else { Some(anchor) })?;
         let [x, y, width, height] = found.rect;
         Some([x - origin.0, y - origin.1, width, height])
     }
@@ -502,7 +514,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// What an option of `anchoring` (its fallback's `flips`, none for its own rules) gives its box's insets and sizes
     /// in a containing block `cb` wide and high (`AnchorValues`). A flip swaps the box's insets in that axis, its
     /// rules' edges too (`anchor(top)` for its bottom becomes `anchor(bottom)` for its top); its sizes stay.
-    fn anchor_values(&self, child: u32, anchoring: &Anchoring, flips: u8, start: usize, origin: (f64, f64), cb: (f64, f64)) -> AnchorValues {
+    fn anchor_values(&self, child: u32, anchoring: &Anchoring, flips: u8, start: (usize, usize), origin: (f64, f64), cb: (f64, f64)) -> AnchorValues {
         let mut values = AnchorValues { flips, ..AnchorValues::default() };
         let style = self.own_style(child);
         if flips & FLIP_INLINE != 0 {

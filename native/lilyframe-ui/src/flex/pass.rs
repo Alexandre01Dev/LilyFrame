@@ -821,6 +821,9 @@ pub(crate) struct Workspace {
     /// The layouts of anchored boxes (`anchor::anchored_box`), counted for the tests of their cost.
     #[cfg(test)]
     pub(crate) anchor_layouts: usize,
+    /// The anchor boxes sorted (`anchor::anchor_scope`), counted for the tests of their cost.
+    #[cfg(test)]
+    pub(crate) anchor_sorted: usize,
     /// The floats inside a run's inline boxes the container has placed: each one's node and record (in the
     /// container's coordinates), for the run's next layout.
     nested_floats: Vec<(u32, u32)>,
