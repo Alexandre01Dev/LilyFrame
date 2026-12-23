@@ -75,7 +75,7 @@ const _: () = assert!(Turn::Rest as u8 == 14);
 fn takes(property: &str, value: &str) -> bool {
     const WORD: &str = "inherit";
     let named = value.eq_ignore_ascii_case(WORD) || has_substitution(value) && value.to_ascii_lowercase().contains(WORD);
-    named && !super::INHERITED.contains(&property) && !matches!(property, "color" | "cursor" | "visibility" | "list-style-type" | "list-style-position" | "list-style-image")
+    named && crate::supported::known(property) && !super::INHERITED.contains(&property) && !matches!(property, "color" | "cursor" | "visibility" | "list-style-type" | "list-style-position" | "list-style-image")
 }
 
 /// What `apply` asks of a property's name.

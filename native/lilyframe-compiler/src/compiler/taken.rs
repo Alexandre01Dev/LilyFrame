@@ -11,8 +11,9 @@ use std::rc::Rc;
 
 #[derive(Default)]
 pub(crate) struct Taken {
-    /// The properties so taken somewhere in the page, `inherit` said of each.
+    /// The properties so taken somewhere in the page, `inherit` said of each, and their names.
     properties: Vec<Rc<Declaration>>,
+    names: HashSet<String>,
     /// A bit for each element that takes one and whose values were let go (`Compilation::trim`).
     let_go: Vec<u64>,
 }
@@ -37,11 +38,12 @@ impl Taken {
 }
 
 impl Compilation {
-    /// The declarations of an element that name `inherit`, each property noted once.
+    /// The declarations of an element that name `inherit`, each property noted once (of those `Facts` knows).
     #[cold]
     pub(super) fn note_taken(&mut self, list: &[Rc<Declaration>], facts: &[Rc<Facts>]) {
         for (d, _) in list.iter().zip(facts).filter(|(_, f)| f.bits & TAKES != 0) {
-            if !self.taken.properties.iter().any(|known| known.property == d.property) {
+            if !self.taken.names.contains(&d.property) {
+                self.taken.names.insert(d.property.clone());
                 self.taken.properties.push(Rc::new(Declaration { property: d.property.clone(), value: "inherit".into(), important: false }));
             }
         }
@@ -102,5 +104,16 @@ mod tests {
             assert_eq!(c.gives_otherwise(&before, &padded), by_padding, "{rule}");
             assert_eq!(c.gives_otherwise(&before, &aligned), by_alignment, "{rule}");
         }
+    }
+
+    /// A name no browser has takes nothing of a parent, however many there are.
+    #[test]
+    fn a_name_no_browser_has_is_not_noted() {
+        let made_up: String = (0..100).map(|k| format!("a{k}: inherit;")).collect();
+        let page = compile(&format!("<!doctype html><p style=\"{made_up} box-sizing: inherit; --x: inherit\">a"), CompileOptions { keep_compilation: true, ..CompileOptions::default() });
+        let taken = &page.compilation.as_ref().unwrap().taken;
+        assert!(taken.names.contains("box-sizing"));
+        assert!(taken.names.iter().all(|name| crate::supported::known(name)), "{:?}", taken.names);
+        assert_eq!(taken.names.len(), taken.properties.len());
     }
 }
