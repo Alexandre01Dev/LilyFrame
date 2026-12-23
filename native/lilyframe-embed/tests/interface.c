@@ -777,6 +777,45 @@ static void hostile(const char *scratch) {
 
 /* ---- Links. ---- */
 
+/* A page whose logic is Froglet, native code beside it: never loaded without the grant, and the page is shown either way. */
+static void logic(const char *scratch) {
+    printf("a page whose logic is native\n");
+    char site[1024], folder[2048];
+    snprintf(site, sizeof site, "%s/logic", scratch);
+    mkdir(site, 0700);
+    snprintf(folder, sizeof folder, "%s/.lily", site);
+    mkdir(folder, 0700);
+    snprintf(folder, sizeof folder, "%s/.lily/froglet", site);
+    mkdir(folder, 0700);
+    write_file(folder, "liblogic.dylib", "not a library");
+    write_file(folder, "liblogic.so", "not a library");
+    write_file(site, "index.html", "<!doctype html><title>shown</title><body style='background:#123456'><p id=p>x"
+                                   "<script type='application/froglet' src='logic.flet'></script>");
+    for (int granted = 0; granted < 2; granted++) {
+        lfe_view_options o = options(LFE_VIEW_THREADED);
+        o.grants = granted ? LFE_GRANT_NATIVE_LOGIC : LFE_GRANT_NETWORK | LFE_GRANT_CLIPBOARD_WRITE | LFE_GRANT_STORAGE;
+        lfe_view view = 0;
+        IS(lfe_view_create(LFE_ABI_VERSION, &o, &view), LFE_OK);
+        IS(lfe_view_load_folder(view, site, "index.html"), LFE_OK);
+        IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+        static char text[4096];
+        lfe_event e;
+        int told = 0;
+        while (next(view, LFE_EVENT_CONSOLE, &e, text, sizeof text))
+            if (strstr(text, "Froglet logic does not run")) {
+                told = 1;
+                CHECK((strstr(text, "LFE_GRANT_NATIVE_LOGIC") == NULL) == granted);
+            }
+        CHECK(told);
+        lfe_frame frame;
+        uint8_t *pixels = picture(view, &frame);
+        CHECK(pixels && pixels[0] == 0x56 && pixels[1] == 0x34 && pixels[2] == 0x12);
+        free(pixels);
+        IS(lfe_view_post(view, "{\"channel\":\"a\",\"payload\":\"b\"}", 29), LFE_OK);
+        IS(lfe_view_destroy(view), LFE_OK);
+    }
+}
+
 static void links(const char *scratch) {
     printf("links\n");
     char site[1024];
@@ -815,6 +854,7 @@ int main(int argc, char **argv) {
     RUN("threads", threads());
     RUN("hostile", hostile(argv[2]));
     RUN("links", links(argv[2]));
+    RUN("logic", logic(argv[2]));
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }
