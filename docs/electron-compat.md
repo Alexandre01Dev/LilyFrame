@@ -880,7 +880,9 @@ main process is the page's network, as Chromium's network service is a renderer'
   - Their scripts have 500 ms together, the page's iframes included; a handler still running then is stopped. A process
     that has not come through them after a second is ended without. The next page is being loaded meanwhile.
   - A window that closes leaves the screen first, and a view whose page has its own process leaves its window: only
-    that process goes on, seen by nobody. (A view's page that its window draws itself has them on that window's thread.)
+    that process goes on, seen by nobody. A view's page that its window draws itself (`UNBOUND_ELECTRON_VIEWS=inprocess`,
+    or no process of its own to be had) has them on that window's thread: a handler that works for long holds the whole
+    window for as long, 500 ms at most.
   - Nothing of the page runs after them but the promises they settle: no timer, no frame, no message.
   - A page that listens to none of them is ended at once: its bridge tells the main process of the first listener
     (`last-events`), and nothing is asked of a page that has none.

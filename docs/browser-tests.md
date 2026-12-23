@@ -255,6 +255,16 @@ frame: a timer of 400 ms set in `load` after 2.8 s of scripts came 16 ms later, 
 `a_pages_clock_goes_on_from_its_first_script_when_its_host_says_so` (bridge, both engines) and
 `first_scripts_clock.rs` (host). A capture on a virtual clock is as before.
 
+Four scripts of one page each work for 700 ms, then set a timer of 400 ms; what `performance.now()` saw of the work, and
+after how long the timer came (a hidden window, this machine under a load of about 40; Chromium 152: two runs alike):
+
+| Script | Chromium 152 | before | now, V8 | now, QuickJS |
+| --- | --- | --- | --- | --- |
+| the first, inline | 700 ms, 2106 ms | 0 ms, 2110 ms | 700 ms, 2122 ms | 700 ms, 2118 ms |
+| the second, inline | 700 ms, 1401 ms | 0 ms, 1410 ms | 700 ms, 1421 ms | 700 ms, 1418 ms |
+| a deferred one | 700 ms, 700 ms | 0 ms, 709 ms | 700 ms, 718 ms | 700 ms, 718 ms |
+| the `load` event | 700 ms, 401 ms | 0 ms, 9 ms | 700 ms, 409 ms | 700 ms, 416 ms |
+
 ## Equal to itself
 
 Several shortcuts are only allowed because a test shows that they change nothing:
