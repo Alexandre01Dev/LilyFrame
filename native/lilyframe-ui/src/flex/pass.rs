@@ -4025,7 +4025,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cb_height: Option<f64>,
         extra: f64,
     ) -> Result<u32, PassError> {
-        if self.is_measured(node) {
+        // (A grid was laid out in its own already: `grid_without_items`.)
+        if self.is_measured(node) || style.display == Display::Grid {
             return Ok(record);
         }
         let laid = self.ws.records[record as usize];
@@ -4814,6 +4815,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cb_height: Option<f64>,
         known_height: Option<f64>,
     ) -> Result<f64, PassError> {
+        // A box in another writing mode is measured in its own (`intrinsic`): along its container's lines, one across them
+        // has its block size (Edge 159, WPT css-flexbox `intrinsic-width-orthogonal-writing-mode`: the automatic minimum
+        // of a vertical item in a row is its lines' 20, not its longest word). Not a table, whose own block size would
+        // count there, and is no part of its minimum (`table_item_floor`; `table-as-item-specified-width-vertical`).
+        if !self.uniform && self.frame_of(node) != self.frame && self.own_style(node).display != Display::Table {
+            return self.intrinsic_content_across(node, depth, row, minimum, (cb_width, cb_height), known_height);
+        }
         let content =
             self.intrinsic_content_of(node, depth, row, minimum, cb_width, cb_height, known_height)?;
         let Some(multicol) = self.multicol_of(node).filter(|_| row) else { return Ok(content) };
@@ -4823,6 +4831,33 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Ok(content);
         }
         Ok(multicol::intrinsic_width(&multicol, &style, content, minimum))
+    }
+
+    /// [`Self::intrinsic_content`] of a box whose frame is not the pass's, in the box's.
+    #[inline(never)]
+    fn intrinsic_content_across(
+        &mut self,
+        node: u32,
+        depth: usize,
+        row: bool,
+        minimum: bool,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        known_height: Option<f64>,
+    ) -> Result<f64, PassError> {
+        let (outer, saved) = (self.frame, self.basis);
+        let inner = self.frame_of(node);
+        let swap = inner.is_vertical() != outer.is_vertical();
+        self.frame = inner;
+        let result = if swap {
+            self.basis = Some((node, cb_width));
+            let room = if row { cb_height.or_else(|| self.fallback_room(node, inner)) } else { cb_height };
+            self.intrinsic_content(node, depth, !row, minimum, room, cb_width, None)
+        } else {
+            self.intrinsic_content(node, depth, row, minimum, cb_width, cb_height, known_height)
+        };
+        self.frame = outer;
+        self.basis = saved;
+        result
     }
 
     /// [`Self::intrinsic_content`] of the box's content as one column.
@@ -4840,12 +4875,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let style = self.style(node);
         // A compressible form control with a percentage width has no min-content width of its own, whatever its
         // `contain-intrinsic-width` (Blink: the minimum of a text field's, a text area's or a menu list's intrinsic
-        // widths is 0 then): a flex item's content size suggestion is its border and padding.
+        // widths is 0 then): a flex item's content size suggestion is its border and padding, and the length beside the
+        // percentage (Edge 159, WPT css-flexbox `flex-item-compressible-001`: `width: calc(140px + 100%)` is at least 140).
         if row && minimum && style.compressible && style.width.has_percent() {
-            return Ok(0.0);
+            let extra = extra_of(&style, true, self.edge_basis(node, cb_width));
+            let length = dimension(style.width, Some(0.0), extra, &style).unwrap_or(extra);
+            return Ok((length - extra).max(0.0));
         }
         // Size containment: the content is as if there were none (or as `contain-intrinsic-size` says).
         if let Some(size) = contained(&style, row) {
+            if row && style.display == Display::Grid && !matches!(style.contain_intrinsic_width, Length::Points(_)) {
+                return self.contained_grid_width(node, depth, minimum, (cb_width, cb_height));
+            }
             return Ok(size);
         }
         if self.is_measured(node) {

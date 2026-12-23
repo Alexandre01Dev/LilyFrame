@@ -24533,3 +24533,27 @@ fn an_empty_editing_host_is_a_line_high() {
         assert_eq!(height(display, 0, None, None), 3.0, "{display:?}");
     }
 }
+
+/// A size-contained grid is as wide and as high as its explicit tracks and their gaps, whatever it holds (Edge 159, WPT
+/// css-contain `contain-size-grid-002` to `-006`).
+#[test]
+fn a_contained_grid_is_as_large_as_its_tracks() {
+    use crate::flex::contain;
+    use crate::retained::grid_part;
+    for (columns, rows, expected) in [("auto 80px", "40px 40px", (100.0, 100.0)), ("auto", "auto", (0.0, 0.0)), ("1fr 30px", "minmax(10%, 25px)", (50.0, 25.0))] {
+        let mut text = String::new();
+        let mut row = sized(400.0, 300.0);
+        row.layout.align_items = Align::FlexStart;
+        let parts = [(grid_part::TEMPLATE_COLUMNS, columns), (grid_part::TEMPLATE_ROWS, rows)];
+        let mut grid = grid_container(&mut text, 0.0, (20.0, 20.0), &parts);
+        grid.layout.width = Length::Auto;
+        grid.layout.contain = contain::INLINE_SIZE | contain::BLOCK_SIZE;
+        let auto = (flex::GridLine::Auto, flex::GridLine::Auto);
+        let mut item = grid_item(150.0, auto, auto);
+        item.layout.width = Length::Points(150.0);
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &[insert(None, row), insert(Some(0), grid), insert(Some(1), item)], &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), expected, "{columns} / {rows}");
+    }
+}
