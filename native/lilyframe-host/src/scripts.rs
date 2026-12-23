@@ -206,6 +206,8 @@ struct HostData {
     sources: HashMap<String, String>,
     /// The page's document is still read: it waits for its scripts' files (`page.reads`).
     reads: bool,
+    /// It listens to one of the events a page that is left gets (`page.last-events`).
+    hears_leaving: bool,
     /// The site's folder (a page compiled in the process): a module the scripts import is read from it.
     site_root: Option<String>,
     /// The page's own folder in it.
@@ -1491,6 +1493,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 None => Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()),
             }
         }
+        "page.last-events" => {
+            // It listens to one of the events a page that is left gets: the main process, told once, gives it the time for
+            // them (`Scripts::page_left`).
+            if !std::mem::replace(&mut data.hears_leaving, true) {
+                crate::electron::send_event("{\"ev\":\"last-events\"}");
+            }
+            None
+        }
         "fetch.later" => {
             // A request a page from the web makes of the web (`fetch`, an asynchronous `XMLHttpRequest`, an image of
             // another origin), sent to the main process, its network, without waiting for its answer: a ticket, which
@@ -1940,6 +1950,8 @@ pub struct Scripts {
     records: u64,
     /// The page's selection as the bridge last gave it, or as the user made it (`tell_selection`).
     selection: Option<crate::editing::DomSelection>,
+    /// The page was left (`page_left`): its scripts run no more.
+    left: bool,
 }
 
 /// A page's Node programs end with it (its view destroyed, the page replaced): a back-end is its page's, as a renderer's
@@ -2112,6 +2124,7 @@ impl Scripts {
                 browser: None,
                 sources: dom.sources.clone(),
                 reads: false,
+                hears_leaving: false,
                 site_root: live.as_ref().map(|l| l.root().to_owned()),
                 #[cfg(feature = "webgl")]
                 page_directory: live.as_ref().map(|l| l.directory().to_owned()),
@@ -2162,6 +2175,7 @@ impl Scripts {
             records: 0,
             less_motion: lilyframe_compiler::motion_preference::reduced_motion(),
             selection: None,
+            left: false,
         };
         // E1 (audit 2026-11-25): the content's bytecode only when the host trusts it; else its sources are compiled.
         if trusted_bytecode {
@@ -2282,6 +2296,11 @@ impl Scripts {
     }
 
     fn call(&mut self, world: &mut dyn JsWorld, view: &mut View, name: &str, arg: &str) -> String {
+        // (A page that was left runs nothing more: its timers, its input, what came for it.)
+        let leaving = name == "__lily_leave";
+        if self.left && !leaving {
+            return String::new();
+        }
         if name != "__lily_selection" {
             self.tell_selection(world, view);
         }
@@ -2306,6 +2325,7 @@ impl Scripts {
         // What the call asked for next (an event's handler requesting an animation frame, a timer): the host wakes for
         // it, not at the time the last pump gave (a click's frame waited for the next timer, seconds later).
         if name != "__lily_pump"
+            && !self.left
             && let Ok(next) = world.call("__lily_next", "")
         {
             let due = due_time(&next, self.clock(view));
@@ -2325,8 +2345,10 @@ impl Scripts {
         }
         // (An iframe from the web's changes ask for their files as its frame's too, as its scripts' requests do: a
         // background its script sets is the frame's request, its initiator, Referer and cookies the frame's.)
+        // (Nobody sees what a page changes of itself as it goes.)
         if let Ok(changes) = changes
             && !changes.is_empty()
+            && !self.left
         {
             if let Some(dir) = std::env::var_os("FROG_DUMP_RECORDS") {
                 let text = match &changes {
@@ -2889,6 +2911,36 @@ impl Scripts {
     pub fn visibility_changed(&mut self, world: &mut dyn JsWorld, view: &mut View, hidden: bool) {
         self.call(world, view, "__lily_visibility", if hidden { "hidden" } else { "visible" });
         self.next_due = None;
+    }
+
+    /// Whether the page, or one of its iframes that runs in a world of its own, listens to an event a page that is left
+    /// gets: one that does not is ended at once.
+    pub fn hears_leaving(&self, view: &View) -> bool {
+        self.data.borrow().hears_leaving || view.iframes_hear_leaving()
+    }
+
+    /// The page is asked to go: its `beforeunload` and its iframes' (`own` false: its own heard it already, from its script
+    /// that goes elsewhere).
+    pub fn asked_to_go(&mut self, world: &mut dyn JsWorld, view: &mut View, own: bool) {
+        if own && self.data.borrow().hears_leaving {
+            self.call(world, view, "__lily_leave", "asked");
+        }
+        view.iframes_asked_to_go();
+    }
+
+    /// The page is left: its last events (`pagehide`, `visibilitychange`, `unload`), once, then its iframes'. All of them
+    /// have until `until`: a script still running then is stopped, and nothing of the page runs after them.
+    pub fn page_left(&mut self, world: &mut dyn JsWorld, view: &mut View, until: Instant) {
+        if std::mem::replace(&mut self.left, true) {
+            return;
+        }
+        self.next_due = None;
+        let left = until.saturating_duration_since(Instant::now()).as_millis();
+        if self.data.borrow().hears_leaving && left > 0 {
+            world.set_budget(left as u32);
+            self.call(world, view, "__lily_leave", "");
+        }
+        view.iframes_left(until);
     }
 
     /// The system's theme changed: the page compiled for it from now on, and its scripts told (`matchMedia`'s change

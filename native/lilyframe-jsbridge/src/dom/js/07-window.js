@@ -2212,7 +2212,48 @@
   function setURL(url) { mainState().url = url; }
   const sessionHistory = [{ url: 'about:blank', state: null }];
   let historyIndex = 0;
+  // ---- A page that is left. ----
+  // Its last events: `beforeunload` as it is asked to go, `pagehide`, `visibilitychange` when it was seen and `unload` once
+  // it goes, each document's before those of its iframes, in Chromium's order (measured, chrome-headless-shell
+  // 152.0.7977.30; HTML's own has the innermost first). None of them was fired before: a page that says on its way out what
+  // its user did, or keeps what they wrote, did neither.
+  const LAST_EVENTS = { __proto__: null, beforeunload: true, pagehide: true, visibilitychange: true, unload: true };
+  // (The host is told of the first listener of one, in this realm or an iframe's: it ends a page without any at once.)
+  let hearsLeaving = false;
+  listenersChanged = (target, type) => {
+    if (hearsLeaving || LAST_EVENTS[type] !== true || (target !== G && target !== documentObject)) return;
+    hearsLeaving = true;
+    hostCall('page.last-events', '');
+  };
+  let beingAsked = false, gone = false;
+  // (What a listener answers is not obeyed: nothing can show the user the question yet, and a page that was obeyed
+  // without it would hold them.)
+  function askedToGo() {
+    if (beingAsked || gone) return;
+    beingAsked = true;
+    try {
+      if (hearsLeaving) fireEvent(G, new BeforeUnloadEvent('beforeunload', { cancelable: true }), true);
+      childRealms.each((r) => { if (r.__lily_leave) r.__lily_leave('asked'); });
+    } finally { beingAsked = false; }
+  }
+  // Once: the document is gone after them. The promises they settle run on, each event's before the next; no timer, frame
+  // or message does, the host gives this world no other turn.
+  function lastEvents() {
+    if (gone) return;
+    gone = true;
+    if (hearsLeaving) {
+      runTask(() => fireEvent(G, new PageTransitionEvent('pagehide', { persisted: false, bubbles: true, cancelable: true }), true));
+      if (!pageHidden) {
+        pageHidden = true;
+        runTask(() => fireEvent(documentObject, new Event('visibilitychange', { bubbles: true })));
+      }
+      runTask(() => fireEvent(G, new Event('unload'), true));
+    }
+    childRealms.each((r) => { if (r.__lily_leave) r.__lily_leave(''); });
+  }
   function navigate(url, replace) {
+    // (A document that goes goes nowhere else.)
+    if (gone) return;
     const target = new URL(String(url), documentBaseURL(N.main()));
     const current = new URL(currentURL());
     if (target.href.split('#')[0] === current.href.split('#')[0] && target.hash !== '') {
@@ -2238,6 +2279,8 @@
       hostCall('console', ['warn', `Navigation to ${target.href.split(/[?#]/)[0]} blocked: it needs the user's gesture (or the host's 'open-external' capability).`]);
       return;
     }
+    // (An address of the web opened from an app's own page is another program's to show: this page stays.)
+    if (!/^mailto:/i.test(target.href) && (!/^https?:/i.test(target.href) || /^https?:/i.test(currentURL()))) askedToGo();
     try { hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}'); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
   }
   followHyperlink = (id) => {
@@ -2305,7 +2348,7 @@
     }
     assign(url) { navigate(url, false); }
     replace(url) { navigate(url, true); }
-    reload() { hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}'); }
+    reload() { if (gone) return; askedToGo(); hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}'); }
     toString() { return currentURL(); }
     valueOf() { return this; }
   }

@@ -171,6 +171,28 @@ compares the two pictures (`ssim`, a likeness from 0 to 1) and the place of each
 - stackoverflow.com, npmjs.com, bbc.com, reddit.com and chatgpt.com asked for a human check, or refused: not measured.
   The tests never try to pass such a check.
 
+## What a page does, beside Chromium 152
+
+Pages of our own, gone through by Chromium 152 (chrome-headless-shell 152.0.7977.30, a new profile each time) and by the
+engine, with a server on this machine that writes down what it is asked. They are the fixtures of the tests named, in
+`native/unbound-electron/test`, which hold what Chromium did.
+
+### The last events of a page
+
+`last-events.test.cjs`, three runs of Chromium, the same each time:
+
+- `beforeunload` comes when the page is asked to go, inside the click for a link; then `pagehide` (`persisted` false, the
+  page still visible), `visibilitychange` (hidden) and `unload`.
+- **The outermost document first**: the three of the window's page, then those of its first iframe, of the iframe in
+  that one, of its second iframe. The HTML standard's text says the innermost first. Chromium is followed.
+- The promises settled in one run before the next; no timer, frame or message does.
+- A handler that never ends is stopped, and the next page comes. (Here after 500 ms, the next page being loaded
+  meanwhile. Chromium's ran 11 s when the next page was of the same site, which waited 8 s for it, and its 20 s to the
+  end when it was of another, which came at once; two runs.) A `beforeunload` that asks to stay, without a gesture of
+  the user in the page, is not obeyed.
+
+Before (`51664ba5`), none of the four events came in either engine, whichever way the page was left.
+
 ## Equal to itself
 
 Several shortcuts are only allowed because a test shows that they change nothing:

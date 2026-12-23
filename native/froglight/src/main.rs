@@ -2186,9 +2186,10 @@ fn give_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_
 /// The page asked to go elsewhere (`location`): a page of the same site (another one, the same with another query, the
 /// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
 /// system's browser. (In the same process later: the page and its scripts replaced in the window.)
-fn navigate(url: &str, site_root: Option<&str>) {
+fn navigate(url: &str, site_root: Option<&str>, leave: impl FnOnce()) {
     let Some(page) = page_of_site(url, site_root, "navigate") else { return };
     eprintln!("navigate: {page}");
+    leave();
     // (Android: an app does not start its own process again; the window is closed and FrogLight run again in this one
     // on the same activity window, android.rs.)
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -4131,7 +4132,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             match electron_window.as_mut() {
                 // (The main process decides: its BrowserWindow's `close` event, which an app may cancel.)
                 Some(w) => w.close_requested(e, window),
-                None => break,
+                None => {
+                    if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                        s.asked_to_go(w, &mut view, true);
+                        s.page_left(w, &mut view, Instant::now() + lilyframe_host::electron::LAST_EVENTS);
+                    }
+                    break;
+                }
             }
         }
         // std.project's `close()`: frog's project window is done (frog then says what it did).
@@ -4143,6 +4150,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             let out = w.apply(e, window, view.app_window.as_mut());
             #[cfg(windows)]
             transfers.update(out.accept_files, out.drag_file);
+            if let (Some(own), Some(w), Some(s)) = (out.asked_to_go, world.as_mut(), scripts.as_mut()) {
+                s.asked_to_go(w, &mut view, own);
+            }
+            if out.leave {
+                if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                    s.page_left(w, &mut view, Instant::now() + lilyframe_host::electron::LAST_EVENTS);
+                }
+                // (What they asked is sent: the main process waits for nothing more of this page.)
+                lilyframe_host::electron::send_event("{\"ev\":\"left\"}");
+            }
             if out.close {
                 break;
             }
@@ -5467,7 +5484,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         if let Some(url) = scripts.as_mut().and_then(|s| s.take_navigation()) {
             let root = scripts.as_ref().and_then(|s| s.site_root());
-            navigate(&url, root.as_deref());
+            navigate(&url, root.as_deref(), || {
+                if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                    s.page_left(w, &mut view, Instant::now() + lilyframe_host::electron::LAST_EVENTS);
+                }
+            });
         }
         // Another window of the app the page opened on a gesture (window.open of a page of its site): another FrogLight.
         let windows = scripts.as_mut().map(|s| s.take_windows()).unwrap_or_default();

@@ -1379,6 +1379,11 @@ pub fn send_from_page(json: &str) -> bool {
     send(FROM_PAGE, json.as_bytes())
 }
 
+/// How long the scripts of a page that is left have for its last events, all its documents together. (A page and two iframes
+/// took 1 to 7 ms, and more than 100 on a machine at a load of 110, where the last iframes then had none. The main process
+/// gives a second, LAST_EVENTS in unbound-electron's windows.cjs: the time to come to them is in it.)
+pub const LAST_EVENTS: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Something that happened to the window, for the main process (`{"ev":"close"}`, `{"ev":"resize",…}`).
 pub fn send_event(json: &str) -> bool {
     send(EVENT, json.as_bytes())

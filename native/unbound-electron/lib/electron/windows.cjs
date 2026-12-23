@@ -180,6 +180,11 @@ const DEFAULT_SIZE = { width: 800, height: 600 };
 
 /** How long a page that is left may still answer what it was asked, in ms. */
 const LAST_ANSWERS = 100;
+/** How long the process of one that listens to its last events has to come to them and through them, in ms; its scripts have
+ *  500 of these (LAST_EVENTS in lilyframe-host's electron.rs). Nothing waits for it but its window's `closed`. (On a machine
+ *  at a load of 110 it came to them 3 to 548 ms later, the longest when it was left as soon as it was loaded, its first
+ *  frame not drawn yet; Chromium 152 lets a page's `pagehide` run for ten seconds and more.) */
+const LAST_EVENTS = 1000;
 /** The questions `asked` of a page that is gone (id to { resolve, reject }), refused in Electron's words. */
 function refuseAll(asked) {
   for (const p of asked.values()) p.reject(new Error('Render frame was disposed before the request completed'));
@@ -951,12 +956,14 @@ class BrowserWindow extends EventEmitter {
   }
   /**
    * `how`: what the network is told of the navigation (a page from the web's): { initiator (the address of the
-   * document that started it; none for the app's own loadURL), cache ('validate' or 'bypass': a reload's) }; and `take`,
+   * document that started it; none for the app's own loadURL), cache ('validate' or 'bypass': a reload's), byPage (its
+   * script goes there: its document heard `beforeunload` from it) }; and `take`,
    * for an answer the app may show by other means: given { url, status, headers, file } once it is all here, it says
    * whether it took it. The page before it then stays until the app loads another.
    */
   async _navigate(url, reload, options = {}, how = {}) {
     if (this._destroyed) throw new Error('unbound-electron: the window was destroyed');
+    this._askToGo(!how.byPage);
     // (A page from the web: the main process is its network, lib/electron/network.cjs.)
     if (/^https?:/i.test(url)) return this._navigateRemote(url, options || {}, { ...how, cache: reload ? how.cache || 'validate' : how.cache });
     this._leave();
@@ -1458,12 +1465,13 @@ class BrowserWindow extends EventEmitter {
       host._leavePage();
     }
   }
-  /** A view's page this window drew no more (its contents navigated, closed, or drawn in another window). */
-  _unhost(host) {
+  /** A view's page this window drew no more (its contents navigated, closed, or drawn in another window). `leave`: it has
+   *  its last events before it goes. */
+  _unhost(host, leave = false) {
     if (!this._hosted.delete(host)) return;
     if (host._hostWindow === this) host._hostWindow = null;
     host._remoteShown = null;
-    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewPageDrop', id: host.id });
+    if (this._link) this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewPageDrop', id: host.id, ...(leave ? { leave } : {}) });
     devtools.changed(this);
   }
   /** The window's views laid out again once this turn is over (several changes, one layout). */
@@ -1537,11 +1545,11 @@ class BrowserWindow extends EventEmitter {
   _frame(kind, body, link) {
     let msg;
     if (link !== this._link) {
-      // (A page that was left: what it says is heard as its own; its events are of no page any more, what it asks would
-      // be done in the name of the one shown.)
+      // (A page that was left: what it says is heard as its own; its events are of no page any more but the last one, what
+      // it asks would be done in the name of the one shown.)
       if (!link.left || this._destroyed) return;
       if (kind === FROM_WINDOW.REQUEST) link.reply(Buffer.from(body.subarray(0, 8)), JSON.stringify({ error: 'the page was left' }));
-      if (kind !== FROM_WINDOW.FROM_PAGE) return;
+      if (kind !== FROM_WINDOW.FROM_PAGE && kind !== FROM_WINDOW.EVENT) return;
     }
     switch (kind) {
       case FROM_WINDOW.FROM_PAGE:
@@ -1558,7 +1566,9 @@ class BrowserWindow extends EventEmitter {
         } catch {
           return;
         }
-        this._windowEvent(msg);
+        if (msg.ev === 'last-events') link.page.hears = true;
+        else if (msg.ev === 'left') link.emit('left');
+        else if (link === this._link) this._windowEvent(msg);
         break;
       case FROM_WINDOW.REQUEST: {
         // (Answered on the link it came by: the next page's, a new process, numbers its requests from the start too, and
@@ -1759,7 +1769,7 @@ class BrowserWindow extends EventEmitter {
       // (location.reload(): the page's own navigation, its address the initiator and the referrer, the cache
       // validated (local_frame.cc, LocalFrame::Reload: ResourceRequestForReload, kClientRedirect, kValidateCache).)
       if (!wc._url) return;
-      this._navigate(wc._url, true, { httpReferrer: wc._url }, { initiator: wc._url, cache: 'validate' }).catch((err) => {
+      this._navigate(wc._url, true, { httpReferrer: wc._url }, { initiator: wc._url, cache: 'validate', byPage: true }).catch((err) => {
         if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
       });
       return;
@@ -1777,7 +1787,7 @@ class BrowserWindow extends EventEmitter {
     const e = Object.assign(cancelable(), details);
     emitNative(wc, 'will-navigate', e, url, false, true, frame.processId, frame.routingId);
     if (frameEvent.defaultPrevented || e.defaultPrevented) return;
-    this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url, referrerPolicy: wc._referrerPolicy }).catch((err) => {
+    this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url, referrerPolicy: wc._referrerPolicy, byPage: true }).catch((err) => {
       if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
     });
   }
@@ -2083,12 +2093,13 @@ class BrowserWindow extends EventEmitter {
     });
   }
   /**
-   * The page shown is left: another takes its place, or what drew it is gone. What it was asked (`executeJavaScript`) is
-   * waited for, LAST_ANSWERS at most, then refused; `end` ends it. The next page starts meanwhile. (The answer of a script
-   * that clicks a link comes 1 ms after the navigation it started: 9 in 120 were lost with the page, and nothing told
-   * their caller.) What it says until its link closes is still heard, as its own (`_frame`).
+   * The page shown is left: another takes its place, or what drew it is gone. What it was asked (`executeJavaScript`) and
+   * its last events are waited for, LAST_ANSWERS and LAST_EVENTS at most; `end` ends it. The next page starts meanwhile.
+   * (The answer of a script that clicks a link comes 1 ms after the navigation it started: 9 in 120 were lost with the
+   * page, and nothing told their caller.) What it says until its link closes is still heard, as its own (`_frame`).
+   * `dropped`: the window that draws it is told to drop it, and has it run them then (`viewPageDrop`).
    */
-  _leavePage(end = () => {}) {
+  _leavePage(end = () => {}, dropped = false) {
     const link = this._link;
     this._link = null;
     // (The page's ports went with it.)
@@ -2110,20 +2121,36 @@ class BrowserWindow extends EventEmitter {
       link.close();
       end();
     };
-    link.left = { frame: leftFrame(link.page, wc.id), asked, answered: () => asked.size || finish() };
-    if (!asked.size || link.closed) {
+    // (A page that listens to none of its last events and answered all it was asked is ended at once.)
+    const { hears } = link.page;
+    link.left = { frame: leftFrame(link.page, wc.id), asked, answered: () => hears || asked.size || finish() };
+    if (link.closed || (!asked.size && !hears)) {
       finish();
       return;
     }
-    timer = setTimeout(finish, LAST_ANSWERS);
+    const late = () => {
+      refuseAll(asked);
+      timer = setTimeout(finish, LAST_EVENTS - LAST_ANSWERS);
+    };
+    timer = setTimeout(hears ? late : finish, LAST_ANSWERS);
     link.once('close', finish);
+    if (!hears) return;
+    // (Nothing of it runs after them: it answers no more.)
+    link.once('left', finish);
+    if (!dropped) link.sendJson(TO_WINDOW.COMMAND, { op: 'leave' });
+  }
+  /** The page is asked to go: its `beforeunload` (`own` false: its iframes', its own script having told it). Its answer is
+   *  not waited for, nor obeyed: `will-prevent-unload` is not there (docs/electron-compat.md). */
+  _askToGo(own = true) {
+    const link = this._link;
+    if (link && link.page && link.page.hears) link.sendJson(TO_WINDOW.COMMAND, { op: 'beforeunload', ...(own ? {} : { frames: true }) });
   }
   _kill() {
     const into = this._hostWindow;
     // (A page host's page drawn in its window: that page ends. One running in its own FrogLight: below, as a window's.)
     if (into && !this._remote) {
-      this._leavePage();
-      into._unhost(this);
+      this._leavePage(undefined, true);
+      into._unhost(this, true);
       return;
     }
     const child = this._child;
@@ -2160,14 +2187,30 @@ class BrowserWindow extends EventEmitter {
 
   // ---- Closing ----
   close() {
-    if (this._destroyed) return;
+    if (this._destroyed || this._closing) return;
     const e = cancelable();
     this.emit('close', e);
     if (e.defaultPrevented) {
       lazy.app._closePrevented(this);
       return;
     }
-    this.destroy();
+    // (Its page's events come after `close` and before `closed`, as Electron's; a page that listens to none, or does not
+    // come back from them, holds the window no longer than any page that is left. `destroy()` runs none of them.)
+    const link = this._link;
+    if (this._destroyed || !link || link.closed || !link.page || !link.page.hears) {
+      this.destroy();
+      return;
+    }
+    this._closing = true;
+    const gone = () => {
+      clearTimeout(timer);
+      this.destroy();
+    };
+    const timer = setTimeout(gone, LAST_EVENTS);
+    link.once('left', gone);
+    link.once('close', gone);
+    this._askToGo();
+    link.sendJson(TO_WINDOW.COMMAND, { op: 'leave' });
   }
   destroy() {
     if (this._destroyed) return;

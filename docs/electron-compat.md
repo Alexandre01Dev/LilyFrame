@@ -871,6 +871,17 @@ main process is the page's network, as Chromium's network service is a renderer'
 - **Its navigations are the main process's**: the page going to another address of the web (`location.href`, a link,
   `location.reload()`) needs no gesture there, emits `will-navigate` (preventable) and loads the new page as
   `loadURL` does, the window's FrogLight started again on it.
+- **A page that is left has its last events**, in Chromium 152's order
+  ([measured](browser-tests.md#the-last-events-of-a-page)): `beforeunload` when it is asked to
+  go, before the next page is asked for and, when a script of its own leaves, before that script goes on; then, as it
+  ends, `pagehide` (`persisted` false), `visibilitychange` (`hidden`, unless it already was) and `unload`, each once, a
+  document's before its iframes' (the HTML standard's text says the innermost first). So for a link, `loadURL`, a reload, and a window or a view that is closed, between
+  `close` and `closed`; `destroy()` runs none, as in Electron.
+  - Their scripts have 500 ms together, the page's iframes included; a handler still running then is stopped. A process
+    that has not come through them after a second is ended without. The next page is being loaded meanwhile.
+  - Nothing of the page runs after them but the promises they settle: no timer, no frame, no message.
+  - A page that listens to none of them is ended at once: its bridge tells the main process of the first listener
+    (`last-events`), and nothing is asked of a page that has none.
 - **Its iframes are subframes, as Electron has them** (`lib/electron/windows.cjs`; Electron's
   `electron_api_web_frame_main.cc`). The page asks the main process for an iframe's document (`frame-load`). The main
   process makes the frame: `frame-created`, a `WebFrameMain` with its url, origin, name, parent, top, routing id,
@@ -1366,6 +1377,10 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 - **A navigation restarts the window's FrogLight.** A second `loadURL` or a `reload` starts a new process for the
   same window. In-page navigation is routed to the main process (`will-navigate`) only for a page from the web going to
   another address of the web; `window.open` is not, and `setWindowOpenHandler` decides nothing because nothing asks it.
+- **`beforeunload` cannot keep the user in a page.** The event runs, and what it answers (`preventDefault()`,
+  `returnValue`) is not obeyed: no question can be shown yet, and a page obeyed without one would hold its window.
+  `will-prevent-unload` is not emitted. An iframe taken out of a page that stays, or sent elsewhere in it, has no
+  last events, and one in a world of its own does not hear `visibilitychange` when its window is hidden.
 - **No back and forward list.** `navigationHistory` has Electron's methods over one entry, the page loaded now
   (Chromium's initial entry before any): `canGoBack` and `canGoForward` are false, `goBack`, `goForward`, `goToIndex`
   and `goToOffset` do nothing, `removeEntryAtIndex` never removes the active entry (as Chromium's), and `restore` loads

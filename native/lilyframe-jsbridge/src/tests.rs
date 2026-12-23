@@ -2639,6 +2639,71 @@ fn a_beacon_is_a_post_sent_at_once() {
     assert_eq!(refused(""), "TypeError: Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");
 }
 
+/// A page that is left has its last events once, each document before its iframes (Chromium 152's order), the promises of
+/// one before the next event; the host is told of the first listener of one of them, and of none for a page without.
+#[test]
+fn a_page_that_is_left_has_its_last_events_once() {
+    let load = r##"{"href":"http://site.test/index.html","network":true,"frameScripts":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{}}]}]}}"##;
+    let told = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "page.last-events").count();
+    let listen = "for (const type of ['beforeunload', 'pagehide', 'visibilitychange', 'unload'])
+           (type === 'visibilitychange' ? document : window).addEventListener(type, (e) => {
+             const say = (more) => top.log.push(name + ' ' + type + more);
+             say(' ' + e.persisted + ' ' + document.visibilityState + ' ' + (e.target === document));
+             Promise.resolve().then(() => say(', then'));
+             if (type === 'pagehide') location.href = '/elsewhere';
+           });";
+    let mut w = World::new();
+    w.call("__lily_load", load);
+    w.call("__lily_run", "");
+    w.eval("globalThis.log = []; window.name = 'top'; addEventListener('load', () => {}); document.body.addEventListener('unload', () => {}, true);");
+    assert_eq!(told(&w), 0, "none of them listened to");
+    w.eval(&format!(
+        "const inner = document.createElement('iframe'); inner.name = 'inner'; inner.srcdoc = `<script>{listen}</script>`; document.body.append(inner);"
+    ));
+    w.call("__lily_pump", "1000");
+    w.call("__lily_pump", "1100");
+    assert_eq!(told(&w), 1, "an iframe's too");
+    w.eval(listen);
+    assert_eq!(told(&w), 2, "each realm's first");
+    let asked = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "navigate").count();
+    // (Its own script leaves: asked at once, before the script goes on.)
+    w.eval("location.href = '/next'; log.push('the script'); 0");
+    assert_eq!(
+        w.eval("log.splice(0).join('|')"),
+        "top beforeunload undefined visible true|inner beforeunload undefined visible true|the script|top beforeunload, then|inner beforeunload, then"
+    );
+    assert_eq!(asked(&w), 1);
+    // (Another part of the page: it stays.)
+    w.eval("location.hash = '#part'; 0");
+    assert_eq!(w.eval("log.length"), "0");
+    w.call("__lily_leave", "asked");
+    assert_eq!(
+        w.eval("log.splice(0).join('|')"),
+        "top beforeunload undefined visible true|inner beforeunload undefined visible true|top beforeunload, then|inner beforeunload, then"
+    );
+    w.call("__lily_leave", "");
+    let last = |name: &str| {
+        [("pagehide false visible", "pagehide"), ("visibilitychange undefined hidden", "visibilitychange"), ("unload undefined hidden", "unload")]
+            .map(|(said, what)| format!("{name} {said} true|{name} {what}, then"))
+            .join("|")
+    };
+    assert_eq!(w.eval("log.splice(0).join('|')"), format!("{}|{}", last("top"), last("inner")));
+    w.call("__lily_leave", "");
+    w.call("__lily_leave", "asked");
+    assert_eq!(w.eval("log.length"), "0", "once");
+    assert_eq!(asked(&w), 1, "a document that goes goes nowhere else");
+    // One left while nobody sees it: no second `visibilitychange`.
+    let mut w = World::new();
+    w.call("__lily_load", load);
+    w.call("__lily_run", "");
+    w.eval(&format!("globalThis.log = []; window.name = 'top'; {listen}"));
+    w.call("__lily_visibility", "hidden");
+    w.call("__lily_pump", "1000");
+    assert_eq!(w.eval("log.splice(0).join('|')"), "top visibilitychange undefined hidden true|top visibilitychange, then");
+    w.call("__lily_leave", "");
+    assert_eq!(w.eval("log.splice(0).join('|')"), "top pagehide false hidden true|top pagehide, then|top unload undefined hidden true|top unload, then");
+}
+
 /// A request's body reaches the host byte for byte: in base64 when it is no ASCII text, a binary one, a form's file and a
 /// text's accents alike.
 #[test]

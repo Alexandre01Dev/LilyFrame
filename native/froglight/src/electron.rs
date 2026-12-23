@@ -104,6 +104,11 @@ pub const PLACE_EVERY: Duration = Duration::from_millis(250);
 pub struct Outcome {
     /// The window goes (`destroy`, or `close` without the main process keeping it).
     pub close: bool,
+    /// The page is asked to go (`beforeunload`): whether its own document hears it too, or its iframes alone (its script
+    /// told it).
+    pub asked_to_go: Option<bool>,
+    /// The page is left (`leave`), before anything else of these.
+    pub leave: bool,
     /// The page's zoom factor, when a command set it.
     pub zoom: Option<f32>,
     /// Whether a pinch magnifies the page (`setVisualZoomLevelLimits`), when a command said it.
@@ -697,6 +702,8 @@ impl ElectronWindow {
                 #[cfg(windows)]
                 "dragFile" => out.drag_file = cmd.get("file").and_then(Json::str).map(str::to_owned),
                 "destroy" => out.close = true,
+                "beforeunload" => out.asked_to_go = Some(!flag("frames") || out.asked_to_go == Some(true)),
+                "leave" => out.leave = true,
                 op if is_view_command(op) => out.views.push(text),
                 "setTitle" => {
                     if let Some(t) = cmd.get("title").and_then(Json::str) {

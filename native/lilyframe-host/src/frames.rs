@@ -1262,6 +1262,35 @@ impl View {
         views.chain(timers).chain(news).min()
     }
 
+    /// The iframes that run scripts of their own, in the order of the document: their pages' scripts and view given to
+    /// `each`, asking the main process as theirs.
+    fn each_scripted_frame(&mut self, mut each: impl FnMut(&mut FrameScripts, &mut View)) {
+        let mut order: Vec<usize> = self.iframes.keys().copied().collect();
+        order.sort_unstable();
+        for n in order {
+            let Some(f) = self.iframes.get_mut(&n) else { continue };
+            if let (Some(s), Some(view)) = (f.scripts.as_mut(), f.view.as_mut()) {
+                let asker = view.asker.clone();
+                crate::electron::asked_by(&asker, || each(s, view));
+            }
+        }
+    }
+
+    /// `Scripts::hears_leaving`, of its iframes' pages and of those inside them.
+    pub(crate) fn iframes_hear_leaving(&self) -> bool {
+        self.iframes.values().any(|f| f.scripts.as_ref().zip(f.view.as_ref()).is_some_and(|(s, v)| s.scripts.hears_leaving(v)))
+    }
+
+    /// `Scripts::asked_to_go`, of its iframes' pages, then of those inside them.
+    pub(crate) fn iframes_asked_to_go(&mut self) {
+        self.each_scripted_frame(|s, view| s.scripts.asked_to_go(s.world.as_mut(), view, true));
+    }
+
+    /// `Scripts::page_left`, of its iframes' pages, then of those inside them.
+    pub(crate) fn iframes_left(&mut self, until: Instant) {
+        self.each_scripted_frame(|s, view| s.scripts.page_left(s.world.as_mut(), view, until));
+    }
+
     /// Whether an iframe of this page (or of one inside it) still waits for its document: a page is loaded once its
     /// frames are, as Chromium's `did-finish-load` has it.
     pub fn frames_coming(&self) -> bool {

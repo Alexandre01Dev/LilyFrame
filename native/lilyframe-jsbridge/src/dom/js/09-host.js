@@ -3020,6 +3020,8 @@
       childRealms.each((r) => { if (r.__lily_visibility) r.__lily_visibility(hidden ? 'hidden' : 'visible'); });
       queueTask(() => fireEvent(documentObject, new Event('visibilitychange', { bubbles: true })));
     },
+    // The page is asked to go (`asked`), or goes: its last events (07-window.js).
+    __lily_leave(text) { if (text === 'asked') askedToGo(); else lastEvents(); return ''; },
   };
   hostFunctions.__lily_resolve = resolveModule;
   hostFunctions.__lily_module_source = moduleSources;
