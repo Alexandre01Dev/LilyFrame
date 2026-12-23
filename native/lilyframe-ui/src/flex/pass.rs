@@ -3012,7 +3012,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 0.0
             };
-            let (top, bottom) = self.stretch_margins(node, margin);
+            let (top, bottom) = self.stretch_margins(node, margin, false);
             Some(cb - insets - top - bottom)
         });
         if let Some(room) = room_height {
@@ -3048,9 +3048,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             (0.0, 0.0)
         };
+        let stretched = stretches(style.width) || stretches(style.min_width) || stretches(style.max_width);
+        let margins = if stretched && self.basis.is_some_and(|(root, _)| root == node) {
+            let (start, end) = self.stretch_margins(node, margin, true);
+            start + end
+        } else {
+            margin.horizontal()
+        };
         let room = cb_width.map(|cb| {
             let left = cb - insets.0;
-            ((if style.position.out_of_flow() { left.max(0.0) } else { left }) - margin.horizontal()).max(0.0)
+            ((if style.position.out_of_flow() { left.max(0.0) } else { left }) - margins).max(0.0)
         });
         let room = room_width.or(room);
         if width.is_none() && style.width.is_keyword() {
@@ -4011,15 +4018,29 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             0.0
         };
-        let (top, bottom) = self.stretch_margins(node, style.margin.resolve(basis));
+        let (top, bottom) = self.stretch_margins(node, style.margin.resolve(basis), false);
         cb_height.map(|cb| (cb - insets - top - bottom).max(extra))
     }
 
-    fn stretch_margins(&self, node: u32, margin: Edges) -> (f64, f64) {
+    /// The margins a box's `stretch` size leaves room for in its container's block axis: along its own block axis, or along
+    /// its inline axis (`inline`) when its writing mode crosses its container's.
+    fn stretch_margins(&self, node: u32, margin: Edges, inline: bool) -> (f64, f64) {
+        let (start, end) = if inline { (margin.left, margin.right) } else { (margin.top, margin.bottom) };
+        // A box laid out across its container's frame (`across`) has its container's block axis along its lines (Edge 159,
+        // WPT css-sizing `stretch/block-height-007`).
+        if self.basis.is_some_and(|(root, _)| root == node) != inline {
+            return (start, end);
+        }
         let source = self.source;
         let own = self.style(self.source_of(node));
-        let Some(parent_node) = source.parent(self.source_of(node)) else {
-            return (margin.top, margin.bottom);
+        // A block in an inline box is in the block container the inline is in, whose borders alone part the margins (Edge
+        // 159, WPT css-sizing `stretch/block-height-011`).
+        let mut parent_node = source.parent(self.source_of(node));
+        while let Some(inline) = parent_node.filter(|&parent| self.inline_box(parent)) {
+            parent_node = source.parent(inline);
+        }
+        let Some(parent_node) = parent_node else {
+            return (start, end);
         };
         let parent = self.style(parent_node);
         // Margins collapse through the parent only for a box in its flow, in a block of its parent's formatting
@@ -4037,21 +4058,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             || source.parent(parent_node).is_none()
             || item
         {
-            return (margin.top, margin.bottom);
+            return (start, end);
         }
         let separated = |border: f64, padding: Length| border != 0.0 || padding.value() != 0.0;
-        (
-            if separated(parent.border.top, parent.padding.top) {
-                margin.top
-            } else {
-                0.0
-            },
-            if separated(parent.border.bottom, parent.padding.bottom) {
-                margin.bottom
-            } else {
-                0.0
-            },
-        )
+        let (before, after) = if inline {
+            (separated(parent.border.left, parent.padding.left), separated(parent.border.right, parent.padding.right))
+        } else {
+            (separated(parent.border.top, parent.padding.top), separated(parent.border.bottom, parent.padding.bottom))
+        };
+        (if before { start } else { 0.0 }, if after { end } else { 0.0 })
     }
 
     /// The border-box height of a box whose `height` is a `calc-size()`, from the one its ratio or its container

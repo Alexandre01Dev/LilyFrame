@@ -6074,3 +6074,29 @@ fn a_ratio_height_drops_the_last_childs_margin() {
         assert_eq!((bounds(&layout, boxed).height, bounds(&layout, next).y), (expected, expected), "{ratio} {child} {bottom}");
     }
 }
+
+/// `stretch` leaves room for the margins across its container's lines, and along its block axis for those its container's
+/// border keeps in, whichever way the box's own lines go (Edge 159, WPT css-sizing `stretch/block-height-007` and
+/// `-008`).
+#[test]
+fn a_stretched_box_across_its_containers_lines_keeps_their_margins() {
+    use crate::flex::WritingMode::{HorizontalTb, VerticalRl};
+    let block = Style { display: Display::Block, ..Style::default() };
+    let margin = EdgeLengths { top: p(1.0), right: p(3.0), bottom: p(5.0), left: p(7.0) };
+    for (outer, inner, width, height, expected) in [
+        (HorizontalTb, HorizontalTb, p(20.0), Length::Stretch, (20.0, 49.0)),
+        (HorizontalTb, VerticalRl, p(20.0), Length::Stretch, (20.0, 49.0)),
+        (HorizontalTb, VerticalRl, Length::Stretch, p(20.0), (40.0, 20.0)),
+        (VerticalRl, HorizontalTb, p(20.0), Length::Stretch, (20.0, 44.0)),
+        (VerticalRl, HorizontalTb, Length::Stretch, p(20.0), (50.0, 20.0)),
+    ] {
+        let mut tree = FlexTree::new(Style { width: p(200.0), writing_mode: outer, ..block });
+        let mid = tree.add(NodeId::ROOT, Style { writing_mode: outer, ..block }).unwrap();
+        let border = Edges { top: 5.0, ..Edges::default() };
+        let boxed = tree.add(mid, Style { width: p(50.0), height: p(50.0), border, writing_mode: outer, ..block }).unwrap();
+        let child = tree.add(boxed, Style { width, height, margin, writing_mode: inner, ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints { width: Some(200.0), height: Some(400.0) }, None).unwrap();
+        let laid = bounds(&layout, child);
+        assert_eq!((laid.width, laid.height), expected, "{outer:?} {inner:?} {width:?} {height:?}");
+    }
+}
