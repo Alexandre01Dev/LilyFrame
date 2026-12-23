@@ -178,6 +178,18 @@ const DEFAULT_SIZE = { width: 800, height: 600 };
 // WebContents
 // ---------------------------------------------------------------------------------------------------------------
 
+/** How long a page that is left may still answer what it was asked, in ms. */
+const LAST_ANSWERS = 100;
+/** The questions `asked` of a page that is gone (id to { resolve, reject }), refused in Electron's words. */
+function refuseAll(asked) {
+  for (const p of asked.values()) p.reject(new Error('Render frame was disposed before the request completed'));
+  asked.clear();
+}
+/** The main frame of a page that was left, for what it still says: its address and its process as they were, no way to it. */
+function leftFrame({ url, processId }, id) {
+  return { url, origin: frameOrigin(url), name: '', parent: null, top: null, frames: [], framesInSubtree: [], routingId: -1, frameTreeNodeId: id, processId, osProcessId: processId, detached: true, isDestroyed: () => true, send() {}, postMessage() {} };
+}
+
 class WebContents extends EventEmitter {
   constructor(win, prefs) {
     super();
@@ -631,8 +643,10 @@ class WebContents extends EventEmitter {
   }
 
   // ---- From the page ----
-  _event(extra) {
+  _event(extra, left = null) {
     const wc = this;
+    // (From a page that was left: its own frame, as it was, which no webFrameMain.fromId finds and no reply reaches.)
+    if (left) return { sender: wc, senderFrame: left.frame, frameId: left.frame.routingId, processId: left.frame.processId, type: 'frame', ports: [], reply() {}, ...extra };
     return {
       sender: wc,
       senderFrame: wc.mainFrame,
@@ -656,34 +670,36 @@ class WebContents extends EventEmitter {
    * origin, and for an address that is not of the origin the window's page (or its frame `msg.frame`) is of (a page
    * already left).
    */
-  _storageOf(msg) {
-    const frame = msg.frame ? this._subframe(msg.frame) : null;
+  _storageOf(msg, left = null) {
+    const frame = msg.frame && !left ? this._subframe(msg.frame) : null;
     if (msg.opaque || (msg.frame && !frame) || (frame && frame._opaque)) return null;
-    const origin = frameOrigin(frame ? frame.url : this._url);
+    const origin = frameOrigin((frame || (left && left.frame) || this.mainFrame).url);
     if (origin === 'null' || frameOrigin(msg.url) !== origin) return null;
     return { origin, store: msg.kind === 'session' ? this._sessionStorage : this.session._localStorage };
   }
   /** A change a page made to its storage, told to the others of its origin: the session's other windows' pages when it is
    *  localStorage's, and its own window's page when a frame made it. */
-  _storageChange(msg) {
+  _storageChange(msg, left = null) {
     const change = msg.change || {};
     const text = (v) => v === null || typeof v === 'string';
-    const of = text(change.key) && text(change.value) ? this._storageOf({ ...change, frame: msg.frame, opaque: msg.opaque }) : null;
+    const of = text(change.key) && text(change.value) ? this._storageOf({ ...change, frame: msg.frame, opaque: msg.opaque }, left) : null;
     const done = of && of.store.change(of.origin, change.key, change.value);
     if (!done) return;
     const kind = change.kind === 'session' ? 'session' : 'local';
     for (const wc of contents.values()) {
-      if (wc === this ? !msg.frame : kind === 'session' || wc.session !== this.session) continue;
+      if (wc === this ? !msg.frame && !left : kind === 'session' || wc.session !== this.session) continue;
       if (wc._destroyed || frameOrigin(wc._url) !== of.origin) continue;
       wc._win._toPage({ t: 'storage', kind, key: change.key, old: done.old, value: change.value, url: String(change.url) });
     }
   }
-  _fromPage(msg) {
+  /** `left`: the page it comes from was left (`_leavePage`): said as its own; of the rest, the numbers are its own too. */
+  _fromPage(msg, left = null) {
+    if (left && !['send', 'invoke', 'sendTo', 'storage-set', 'exec-result', 'console'].includes(msg && msg.t)) return;
     switch (msg && msg.t) {
       case 'send': {
         const args = codec.decodeArgs(msg.a);
-        this._emitIpc(msg.ch, this._event(), args);
-        if (msg.host) this.emit('ipc-message-host', this._event(), msg.ch, ...args);
+        this._emitIpc(msg.ch, this._event({}, left), args);
+        if (msg.host) this.emit('ipc-message-host', this._event({}, left), msg.ch, ...args);
         break;
       }
       case 'post': {
@@ -692,7 +708,7 @@ class WebContents extends EventEmitter {
         break;
       }
       case 'invoke':
-        this._invoke(msg);
+        this._invoke(msg, left);
         break;
       case 'sendTo': {
         const to = contents.get(Number(msg.to));
@@ -706,14 +722,16 @@ class WebContents extends EventEmitter {
         this._zoomLevel = Number(msg.level) || 0;
         break;
       case 'storage-set':
-        this._storageChange(msg);
+        this._storageChange(msg, left);
         break;
       case 'exec-result': {
-        const p = this._execs.get(msg.id);
+        const asked = left ? left.asked : this._execs;
+        const p = asked.get(msg.id);
         if (!p) break;
-        this._execs.delete(msg.id);
+        asked.delete(msg.id);
         if (msg.ok) p.resolve(codec.decode(msg.v));
         else p.reject(codec.decode(msg.e));
+        if (left) left.answered();
         break;
       }
       case 'preload-error':
@@ -726,16 +744,18 @@ class WebContents extends EventEmitter {
         if (this._nodePreload) this._nodePreload.handle(msg);
         break;
       case 'console':
-        this.emit('console-message', this._event({ level: msg.level, message: msg.message, lineNumber: msg.line || 0, sourceId: msg.source || '' }), msg.levelNumber || 0, msg.message, msg.line || 0, msg.source || '');
+        this.emit('console-message', this._event({ level: msg.level, message: msg.message, lineNumber: msg.line || 0, sourceId: msg.source || '' }, left), msg.levelNumber || 0, msg.message, msg.line || 0, msg.source || '');
         break;
       default:
         process.stderr.write(`unbound-electron: a page message of no known kind (${msg && msg.t})\n`);
     }
   }
-  _invoke(msg) {
+  _invoke(msg, left = null) {
     const handler = this.ipc._handlers.get(msg.ch) || ipcMain._handlers.get(msg.ch);
+    const link = this._win._link;
     const answer = (ok, value) => {
-      if (this._destroyed) return;
+      // (To the page that asked only: the next one numbers what it asks from 1 again, and was given this answer.)
+      if (this._destroyed || left || this._win._link !== link) return;
       let encoded;
       try {
         encoded = codec.encode(value);
@@ -751,7 +771,7 @@ class WebContents extends EventEmitter {
     }
     let result;
     try {
-      result = handler(this._event(), ...codec.decodeArgs(msg.a));
+      result = handler(this._event({}, left), ...codec.decodeArgs(msg.a));
     } catch (e) {
       answer(false, e);
       return;
@@ -799,8 +819,7 @@ class WebContents extends EventEmitter {
     this._destroyed = true;
     if (this._nodePreload) this._nodePreload.dispose();
     this._nodePreload = null;
-    for (const p of this._execs.values()) p.reject(new Error('unbound-electron: the window closed'));
-    this._execs.clear();
+    refuseAll(this._execs);
     this._dropSubframes();
     this._keepDocument();
     contents.delete(this.id);
@@ -1253,11 +1272,10 @@ class BrowserWindow extends EventEmitter {
   _attach(link, hello) {
     this._respawning = false;
     this._link = link;
+    link.page = { url: this.webContents._url, processId: Number(hello.pid) || 0 };
     link.on('frame', (kind, body) => this._frame(kind, body, link));
     link.on('close', () => {
-      if (this._link !== link) return;
-      this._link = null;
-      ports.endpointGone(this._endpoint);
+      if (this._link === link) this._leavePage();
     });
     const wc = this.webContents;
     const files = [];
@@ -1437,9 +1455,7 @@ class BrowserWindow extends EventEmitter {
     for (const host of this._hosted) {
       // (A page host's page runs in its own FrogLight: it goes on, unseen, until a window shows it again.)
       if (host._remote) continue;
-      if (host._link) host._link.close();
-      host._link = null;
-      ports.endpointGone(host._endpoint);
+      host._leavePage();
     }
   }
   /** A view's page this window drew no more (its contents navigated, closed, or drawn in another window). */
@@ -1520,6 +1536,13 @@ class BrowserWindow extends EventEmitter {
   }
   _frame(kind, body, link) {
     let msg;
+    if (link !== this._link) {
+      // (A page that was left: what it says is heard as its own; its events are of no page any more, what it asks would
+      // be done in the name of the one shown.)
+      if (!link.left || this._destroyed) return;
+      if (kind === FROM_WINDOW.REQUEST) link.reply(Buffer.from(body.subarray(0, 8)), JSON.stringify({ error: 'the page was left' }));
+      if (kind !== FROM_WINDOW.FROM_PAGE) return;
+    }
     switch (kind) {
       case FROM_WINDOW.FROM_PAGE:
         try {
@@ -1527,7 +1550,7 @@ class BrowserWindow extends EventEmitter {
         } catch {
           return;
         }
-        this.webContents._fromPage(msg);
+        this.webContents._fromPage(msg, link === this._link ? null : link.left);
         break;
       case FROM_WINDOW.EVENT:
         try {
@@ -2059,27 +2082,59 @@ class BrowserWindow extends EventEmitter {
       this._command({ op: 'dialog', id, kind, options });
     });
   }
+  /**
+   * The page shown is left: another takes its place, or what drew it is gone. What it was asked (`executeJavaScript`) is
+   * waited for, LAST_ANSWERS at most, then refused; `end` ends it. The next page starts meanwhile. (The answer of a script
+   * that clicks a link comes 1 ms after the navigation it started: 9 in 120 were lost with the page, and nothing told
+   * their caller.) What it says until its link closes is still heard, as its own (`_frame`).
+   */
+  _leavePage(end = () => {}) {
+    const link = this._link;
+    this._link = null;
+    // (The page's ports went with it.)
+    ports.endpointGone(this._endpoint);
+    if (!link) {
+      end();
+      return;
+    }
+    const wc = this.webContents;
+    const asked = wc._execs;
+    wc._execs = new Map();
+    let timer = null;
+    let over = false;
+    const finish = () => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      refuseAll(asked);
+      link.close();
+      end();
+    };
+    link.left = { frame: leftFrame(link.page, wc.id), asked, answered: () => asked.size || finish() };
+    if (!asked.size || link.closed) {
+      finish();
+      return;
+    }
+    timer = setTimeout(finish, LAST_ANSWERS);
+    link.once('close', finish);
+  }
   _kill() {
     const into = this._hostWindow;
     // (A page host's page drawn in its window: that page ends. One running in its own FrogLight: below, as a window's.)
     if (into && !this._remote) {
-      if (this._link) this._link.close();
-      this._link = null;
-      ports.endpointGone(this._endpoint);
+      this._leavePage();
       into._unhost(this);
       return;
     }
     const child = this._child;
     if (!child) return;
-    if (this._link) this._link.close();
-    this._link = null;
-    // (The page's ports went with it, and the views' pages it drew with their links: its next FrogLight opens them
-    // again, _attach.)
-    ports.endpointGone(this._endpoint);
+    // (The views' pages it drew go with their links: its next FrogLight opens them again, _attach.)
     this._closeHostedLinks();
-    try {
-      child.kill();
-    } catch {}
+    this._leavePage(() => {
+      try {
+        child.kill();
+      } catch {}
+    });
   }
   _gone() {
     if (this._destroyed) return;
