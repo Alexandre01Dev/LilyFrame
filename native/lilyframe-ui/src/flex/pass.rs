@@ -9639,9 +9639,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if block {
                 y = pending.y + margins.top + block_static_shift(&child_style, height, margins, place);
             }
-        } else if parent_style.display == Display::Grid {
+        } else if matches!(parent_style.display, Display::Grid | Display::Flex) {
             // A grid's static position (its containing block outside it) is the box's own alignment in the grid's
-            // content box, in the grid's writing mode and direction (CSS Grid 1 §9.2; Chromium
+            // content box, as a flex container's (CSS Flexbox 1 §4.1; Edge 159, WPT css-flexbox
+            // `abspos/flex-abspos-align-self-safe-outer-cb-003.tentative`), in the grid's writing mode and direction (CSS Grid 1 §9.2; Chromium
             // `grid_layout_algorithm.cc`, `PlaceOutOfFlowItems` @158.0.8127.100: the static position is set in the
             // grid's frame, then turned into the containing block's; Edge 158, WPT css-grid
             // `abspos/grid-abspos-staticpos-justify-self-rtl-003`: `justify-self: start` in a right-to-left grid at its

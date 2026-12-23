@@ -6901,3 +6901,24 @@ fn a_replaced_boxs_percentage_is_of_its_cells_own_height() {
         assert_eq!((bounds(&layout, cell).width, bounds(&layout, cell).height, bounds(&layout, boxed).height), expected, "{replaced} {beside} {min_height:?}");
     }
 }
+
+/// An absolute box in a flex container of another writing mode than its containing block is at its place in the flex
+/// container's own axes (Edge 159, WPT css-flexbox `abspos/flex-abspos-align-self-safe-outer-cb-003.tentative`: centered
+/// across a vertical container's lines, at their start along them).
+#[test]
+fn an_absolute_box_of_a_vertical_flex_container_is_placed_in_its_axes() {
+    let mode = crate::flex::WritingMode::VerticalRl;
+    for (direction, expected) in [(FlexDirection::Row, (-2.0, 3.0)), (FlexDirection::Column, (-7.0, 8.0))] {
+        let mut tree = FlexTree::new(Style { display: Display::Block, position: Position::Relative, width: p(200.0), ..Style::default() });
+        let margin = EdgeLengths { left: p(100.0), ..EdgeLengths::all(p(0.0)) };
+        let outer = tree
+            .add(NodeId::ROOT, Style { direction, margin, border: Edges::all(3.0), writing_mode: mode, position: Position::Static, ..container(50.0, 50.0) })
+            .unwrap();
+        let boxed = tree
+            .add(outer, Style { position: Position::Absolute, align_self: Align::Center, ..container(60.0, 40.0) })
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let laid = bounds(&layout, boxed);
+        assert_eq!((laid.x, laid.y), expected, "{direction:?}");
+    }
+}
