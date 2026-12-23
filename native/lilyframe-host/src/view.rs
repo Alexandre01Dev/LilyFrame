@@ -400,6 +400,30 @@ fn core_anchors() -> bool {
     *ON.get_or_init(|| std::env::var("LILYFRAME_CORE_ANCHORS").map_or(true, |value| value != "0"))
 }
 
+/// An anchored box's insets (left, top, right, bottom), width and height, as its style holds them.
+fn anchor_lengths(style: &crate::style::Style) -> [crate::style::Length; 6] {
+    [style.length_at(344), style.length_at(360), style.length_at(376), style.length_at(392), style.length_at(88), style.length_at(104)]
+}
+
+/// Where the margin box (`outer` long) of a box centered on its anchor (`anchor-center`) starts in its containing
+/// block (`size` long), from the anchor's `center` and the box's insets: kept inside its inset-modified containing block
+/// when it fits there, else inside the containing block, else at its start; `unsafe` (`stays`) not moved back, `safe`
+/// only off the inset-modified block's start (Chromium 152, as the core's `Pass::anchor_centered`).
+fn anchor_centered(center: f64, (start, end): (f64, f64), outer: f64, size: f64, (safe, stays): (bool, bool)) -> f64 {
+    let at = center - outer / 2.0;
+    if stays {
+        at
+    } else if safe {
+        at.max(start)
+    } else if outer <= size - start - end {
+        at.max(start).min(size - end - outer)
+    } else if outer <= size {
+        at.max(0.0).min(size - outer)
+    } else {
+        0.0
+    }
+}
+
 /// The nodes by each anchor name they have, among `nodes` (`View::anchor_nodes`), in tree order.
 fn anchor_names(page: &Page, nodes: &[usize]) -> HashMap<String, Vec<usize>> {
     let mut named: HashMap<String, Vec<usize>> = HashMap::new();
@@ -805,6 +829,10 @@ pub struct View {
     /// Those of the anchored nodes the view resolves when the core places the others (`core_places`), found as their
     /// records are sent.
     view_anchored: Vec<usize>,
+    /// The lengths an anchored box the view places was given (its insets, width and height), and those the view wrote
+    /// it (`resolve_anchors`): while its style holds the second, the first are its own (an `anchor-center` box's
+    /// inset-modified containing block).
+    anchor_written: HashMap<usize, ([crate::style::Length; 6], [crate::style::Length; 6])>,
     /// The core places the absolute anchored boxes (`Document::sync_anchors`; `LILYFRAME_CORE_ANCHORS=0`: the view
     /// resolves them all after layout, as before).
     pub(crate) core_anchors: bool,
@@ -1503,6 +1531,7 @@ impl View {
             anchored: None,
             anchor_nodes: Vec::new(),
             view_anchored: Vec::new(),
+            anchor_written: HashMap::new(),
             core_anchors: core_anchors(),
             on_paths: Vec::new(),
             sticky_for: (u64::MAX, u64::MAX),
@@ -3606,7 +3635,7 @@ impl View {
     /// one. The absolute ones the core places itself (`core_anchors`): their records are sent instead. Returns whether
     /// a style or a record changed (the page is laid out again).
     pub(crate) fn resolve_anchors(&mut self, viewport_w: f64, viewport_h: f64) -> bool {
-        use crate::style::{field, Length};
+        use crate::style::Length;
         // Found once, and again only when nodes moved or changed by more than colours: every frame comes through here, and
         // most pages have none (reading every node's record took 13 % of an animated page's frames).
         if self.anchored.as_ref().is_none_or(|(version, _)| *version != self.subtrees_version) {
@@ -3615,6 +3644,7 @@ impl View {
                 .collect();
             let found = anchors.iter().copied().filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.rules.is_empty())).collect();
             self.anchored = Some((self.subtrees_version, found));
+            self.anchor_written.retain(|n, _| anchors.binary_search(n).is_ok());
             self.anchor_nodes = anchors;
             self.on_paths = (0..self.page.nodes.len()).filter(|&n| self.page.nodes[n].on_containing_path()).collect();
         }
@@ -3669,7 +3699,7 @@ impl View {
             let mut options: Vec<Vec<(u8, f64)>> = Vec::new();
             for flips in std::iter::once(0u8).chain(spec.fallbacks.iter().copied()) {
                 let mut values = Vec::new();
-                // (`anchor-center`'s axes, 6 and 7, are the core's alone.)
+                    // (`anchor-center`'s axes, 6 and 7, after the option is chosen.)
                 for r in spec.rules.iter().filter(|r| r.property <= 5) {
                     let (mut property, mut along) = (r.property, r.along);
                     if flips & 1 != 0 && (property == 1 || property == 3) {
@@ -3701,11 +3731,53 @@ impl View {
                 let y = get(1).or_else(|| get(3).map(|b| ch - b - h));
                 x.is_none_or(|x| x >= -0.5 && x + w <= cw + 0.5) && y.is_none_or(|y| y >= -0.5 && y + h <= ch + 0.5)
             };
-            let chosen = options.iter().find(|o| fits(o)).or(options.first()).cloned().unwrap_or_default();
+            let mut chosen = options.iter().find(|o| fits(o)).or(options.first()).cloned().unwrap_or_default();
             // Insets a rule sets in some option but not in the chosen one go back to auto.
-            let touched: Vec<u8> = options.iter().flatten().map(|v| v.0).collect();
-            let style = &self.page.nodes[n].style;
+            let mut touched: Vec<u8> = options.iter().flatten().map(|v| v.0).collect();
+            // `anchor-center` (rules 6 in x, 7 in y): the margin box, as laid out, centered on the anchor's center as
+            // the core places it (`flex::Pass::anchor_centered`, Chromium 152), its insets written around it.
+            let centers: Vec<(usize, f64)> = spec
+                .rules
+                .iter()
+                .filter(|r| r.property >= 6)
+                .filter_map(|r| {
+                    let axis = usize::from(r.property - 6);
+                    let (ax, ay, aw, ah) = anchor_box(self, r.name.as_deref())?;
+                    Some((axis, if axis == 0 { ax + r.along * aw - cx } else { ay + r.along * ah - cy } + r.offset))
+                })
+                .collect();
             let at = |p: u8| [344usize, 360, 376, 392][p as usize];
+            let now = anchor_lengths(&self.page.nodes[n].style);
+            let given = match self.anchor_written.get(&n) {
+                Some(&(given, written)) if written == now => given,
+                _ => now,
+            };
+            self.anchor_written.insert(n, (given, now));
+            if !centers.is_empty() {
+                let style = &self.page.nodes[n].style;
+                let rtl = style.text_direction_rtl();
+                for (axis, center) in centers {
+                    let (size, outer) = if axis == 0 {
+                        (cw, own.width + own.margin[0] + own.margin[2])
+                    } else {
+                        (ch, own.height + own.margin[1] + own.margin[3])
+                    };
+                    let (start, end) = (axis as u8, axis as u8 + 2);
+                    let inset = |p: u8| chosen.iter().find(|v| v.0 == p).map_or_else(|| given[p as usize].resolve(size), |v| v.1);
+                    let flags = style.u32_at(if axis == 0 { 508 } else { 20 });
+                    let overflow = (flags & 0x100 != 0, flags & 0x200 != 0);
+                    // (From the inline start, the right in a right-to-left box: the safe side, the one at the start.)
+                    let from = if axis == 0 && rtl {
+                        size - outer - anchor_centered(size - center, (inset(end), inset(start)), outer, size, overflow)
+                    } else {
+                        anchor_centered(center, (inset(start), inset(end)), outer, size, overflow)
+                    };
+                    chosen.retain(|v| v.0 != start && v.0 != end);
+                    chosen.extend([(start, from), (end, size - from - outer)]);
+                    touched.extend([start, end]);
+                }
+            }
+            let style = &self.page.nodes[n].style;
             let current = |p: u8| if p < 4 { style.length_at(at(p)) } else if p == 4 { style.length_at(88) } else { style.length_at(104) };
             let mut writes: Vec<(u8, Length)> = Vec::new();
             for p in 0..6u8 {
@@ -3722,31 +3794,42 @@ impl View {
                     writes.push((p, want));
                 }
             }
+            if let Some(entry) = self.anchor_written.get_mut(&n) {
+                for &(p, length) in &writes {
+                    entry.1[p as usize] = length;
+                }
+            }
             if writes.is_empty() {
                 continue;
             }
-            let mut fields = 0;
-            let style = &mut self.page.nodes[n].style;
-            for (p, length) in writes {
-                match p {
-                    0..=3 => {
-                        style.set_length(at(p), length);
-                        fields |= field::INSET;
-                    }
-                    4 => {
-                        style.set_width(length);
-                        fields |= field::WIDTH;
-                    }
-                    _ => {
-                        style.set_height(length);
-                        fields |= field::HEIGHT;
-                    }
-                }
-            }
-            self.doc.restyle(&self.page, n, fields, 0);
+            self.write_anchor_lengths(n, &writes);
             changed = true;
         }
         changed
+    }
+
+    /// Writes an anchored box's lengths (`anchor_lengths`' order: left, top, right, bottom, width, height) into its style.
+    fn write_anchor_lengths(&mut self, n: usize, writes: &[(u8, crate::style::Length)]) {
+        use crate::style::field;
+        let mut fields = 0;
+        let style = &mut self.page.nodes[n].style;
+        for &(p, length) in writes {
+            match p {
+                0..=3 => {
+                    style.set_length([344usize, 360, 376, 392][p as usize], length);
+                    fields |= field::INSET;
+                }
+                4 => {
+                    style.set_width(length);
+                    fields |= field::WIDTH;
+                }
+                _ => {
+                    style.set_height(length);
+                    fields |= field::HEIGHT;
+                }
+            }
+        }
+        self.doc.restyle(&self.page, n, fields, 0);
     }
 
     /// Puts each box on an offset path of its containing block's (CSS Motion Path 1: a ray, a basic shape, a coordinate
@@ -8651,6 +8734,38 @@ mod anchor_tests {
         let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
         let (laid, _) = view.doc.read_box(t).unwrap();
         assert_eq!((laid.x, laid.y), (140.0, 70.0));
+    }
+
+    /// A fixed box centered on its anchor (`anchor-center`, rule properties 6 and 7) is the view's: placed as Chromium 152
+    /// places it (probed, wptfix/tw/acf.html: an anchor 100 × 30 at 200, 0; boxes 40 × 60 at 230, then 0 `safe`, -15
+    /// `unsafe`, 0 by default, moved back inside the viewport; one with `left: 240px; top: 100px` at 240, 100, kept
+    /// inside its inset-modified containing block), and placed once: the insets it was given stay its own.
+    #[test]
+    fn the_view_centers_a_fixed_box_on_its_anchor() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 }\
+            #a { position: fixed; left: 200px; top: 0; width: 100px; height: 30px; anchor-name: --a }\
+            .f { position: fixed; position-anchor: --a; width: 40px; height: 60px; justify-self: anchor-center }\
+            #s { align-self: safe anchor-center } #u { align-self: unsafe anchor-center } #d { align-self: anchor-center }\
+            #r { left: 240px; top: 100px }\
+            </style></head><body><div id=a></div><div class=f id=s></div><div class=f id=u></div><div class=f id=d></div>\
+            <div class=f id=r></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-anchor-center-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        let at = |view: &mut super::View, id: &str| {
+            let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            let (laid, _) = view.doc.read_box(n).unwrap();
+            (laid.x, laid.y)
+        };
+        let placed = |view: &mut super::View| ["s", "u", "d", "r"].map(|id| at(view, id));
+        assert_eq!(placed(view), [(230.0, 0.0), (230.0, -15.0), (230.0, 0.0), (240.0, 100.0)]);
+        assert!(!view.resolve_anchors(400.0, 300.0), "placed once");
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!(placed(view), [(230.0, 0.0), (230.0, -15.0), (230.0, 0.0), (240.0, 100.0)]);
     }
 
     /// An anchor in a scroll container that its anchored box's containing block is not in: the view places that box
