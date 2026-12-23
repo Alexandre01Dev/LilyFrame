@@ -137,7 +137,7 @@ fn draw(
     // SAFETY: the engine's context is this thread's; the surface is `begin_held`'s.
     unsafe { (e.engine_bind_render_target)(fbo, w, h) };
     renderer.draw(e, &list, w, h, scale, clear);
-    let sent = out.end();
+    let sent = out.end(h, scale, &[]);
     // SAFETY: as above.
     unsafe { (e.engine_bind_window_framebuffer)(window) };
     if sent { Top::Shown } else { Top::Not }

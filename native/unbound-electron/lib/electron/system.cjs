@@ -1044,6 +1044,7 @@ class ShareMenu extends EventEmitter {
  * WebContentsView in it at the view's place in the window, as the tree paints (windows.cjs `_layoutViews`); a change
  * to the tree lays it out again. Plain views (View, ImageView) draw nothing of their own (docs/electron-compat.md).
  */
+const things = require('./things.cjs');
 let motion = 0; // the seconds the change under way is reached in (View.animate)
 const viewsChanged = (...views) => require('./windows.cjs').viewsChanged(motion, ...views);
 class View extends EventEmitter {
@@ -1121,12 +1122,14 @@ class View extends EventEmitter {
   }
   /**
    * This plain View shows what `view`'s page shows, as it changes, `light` times as bright (0 to 1; null: no more): a
-   * reflection, or its side when it is turned (stacked behind it, each a little further). (Ours.)
+   * reflection, or its side when it is turned (stacked behind it, each a little further). With `part`, the number of a
+   * thing the page paints apart (`filter: -unbound-layer(<number>)`), it shows that alone: where it is on the page, moved by
+   * this view's own `x` and `y` (its size is the thing's), turned about the page's centre. (Ours.)
    */
-  setMirror(view, { light = 1 } = {}) {
+  setMirror(view, { light = 1, part = 0 } = {}) {
     if (view != null && !(view instanceof View && view !== this)) throw new TypeError('setMirror expects a View, or null');
-    const next = view == null ? null : { view, light: Number.isFinite(+light) ? Math.min(1, Math.max(0, +light)) : 1 };
-    if ((next && next.view) === (this._mirror && this._mirror.view) && (!next || next.light === this._mirror.light)) return;
+    const next = view == null ? null : { view, light: Number.isFinite(+light) ? Math.min(1, Math.max(0, +light)) : 1, part: Number.isInteger(part) && part > 0 && part <= 65535 ? part : 0 };
+    if ((next && next.view) === (this._mirror && this._mirror.view) && (!next || (next.light === this._mirror.light && next.part === this._mirror.part))) return;
     this._mirror = next;
     viewsChanged(this);
   }
@@ -1150,6 +1153,69 @@ class WebContentsView extends View {
     const windowsModule = require('./windows.cjs');
     this.webContents = windowsModule.viewWebContents(options || {});
     if (!this.webContents._view) this.webContents._view = this;
+  }
+  #layers = new Map(); // the views of the things taken, by number (null: taken, shown nowhere)
+  #watched = false;
+  /**
+   * The things of its page, one by one: what `select` (a CSS selector) names, or all it shows; each as `{ id, kind
+   * ('button', 'field', 'link', 'picture', 'text', 'box'), tag, role, name, classes, text, box, radius, parent, depth }`, in
+   * the page's order (`parent`: the thing it is in, 0 for none). (Ours: Electron has none.)
+   */
+  things(select = '') {
+    return this.webContents.executeJavaScript(things.said({ do: 'list', select: select === 'all' ? '' : String(select) }));
+  }
+  /**
+   * Takes things of its page off it: every one ('all'), those of a CSS selector, or those for which `which(thing)` says 'layer'
+   * (or true; 'hide': off the page and shown nowhere). Each is painted apart from now on, as it changes, and shown by a view
+   * of its own (its `thing` says what it is), put over this one where the thing was, turned as this one: moved, turned, faded
+   * and stacked from there as any View. Asked again, it keeps the views it gave, adds those of the new things that are
+   * picked, and gives back the others. (Ours.)
+   */
+  async take(which = 'all') {
+    const list = await this.things(typeof which === 'function' ? '' : which);
+    const picked = things.picked(list, which);
+    const keep = new Set(picked.map((p) => p.thing.id));
+    const back = [...this.#layers.keys()].filter((id) => !keep.has(id));
+    const given = new Set(await this.webContents.executeJavaScript(things.said({ do: 'give', apart: [...keep], back })));
+    for (const id of back) this.#drop(id);
+    // (A page gone elsewhere takes its things with it.)
+    if (!this.#watched) this.webContents.on('did-navigate', () => { for (const id of [...this.#layers.keys()]) this.#drop(id); });
+    this.#watched = true;
+    const parent = this._parent;
+    let at = parent ? parent.children.indexOf(this) + 1 : 0;
+    const out = [];
+    for (const { thing, as } of picked) {
+      if (!given.has(thing.id)) continue;
+      let layer = this.#layers.get(thing.id);
+      if (!this.#layers.has(thing.id) || (as === 'hide') !== (layer === null)) {
+        this.#drop(thing.id);
+        layer = as === 'hide' ? null : new View();
+        this.#layers.set(thing.id, layer);
+        if (layer) {
+          layer.setMirror(this, { part: thing.id });
+          if (this._transform) layer.setTransform(this._transform, { opacity: this._opacity });
+          if (parent) parent.addChildView(layer, at);
+        }
+      }
+      if (!layer) continue;
+      layer.thing = thing;
+      if (parent && layer._parent === parent) at = parent.children.indexOf(layer) + 1;
+      out.push(layer);
+    }
+    return out;
+  }
+  /** What was taken off its page is on it again, all of it or `layers`; their views are gone. (Ours.) */
+  async giveBack(layers = null) {
+    const ids = [...this.#layers].filter(([, layer]) => !layers || layers.includes(layer)).map(([id]) => id);
+    for (const id of ids) this.#drop(id);
+    await this.webContents.executeJavaScript(things.said({ do: 'give', back: layers ? ids : 'all' }));
+  }
+  #drop(id) {
+    const layer = this.#layers.get(id);
+    this.#layers.delete(id);
+    if (!layer) return;
+    layer.setMirror(null);
+    if (layer._parent) layer._parent.removeChildView(layer);
   }
 }
 class ImageView extends View {

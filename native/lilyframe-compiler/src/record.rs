@@ -1348,6 +1348,7 @@ fn steps(b: &mut Writer, filter: &crate::filter::NodeFilter) {
                 }
             }
             crate::filter::FilterOpKind::Blur => b.f32(op.sigma),
+            crate::filter::FilterOpKind::Apart => b.u32(op.rgba),
             // (A side: how far it goes, then its light as a grey and how much it hides.)
             crate::filter::FilterOpKind::Depth => {
                 b.f32(op.dx);

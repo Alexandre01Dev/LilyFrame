@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use lilyframe_host::draw::Rect;
 use lilyframe_host::view_link::Frame;
-use lilyframe_host::view_pages::{RemoteNews, Turn, ViewPages};
+use lilyframe_host::view_pages::{Part, RemoteNews, Turn, ViewPages};
 
 pub type Id = *mut c_void;
 pub(crate) type Sel = *mut c_void;
@@ -970,6 +970,8 @@ pub const ROWS_GO_UP: bool = true;
 /// One view's layers: its clip (with its colour under the page) and the page's frame in it.
 struct Entry {
     clip: Id,
+    /// The part of the frame it shows, which cuts the rest.
+    part: Id,
     content: Id,
 }
 
@@ -977,20 +979,23 @@ impl Entry {
     fn new(container: Id) -> Entry {
         let clip = new_layer();
         msg![(); clip, "setMasksToBounds:", true => bool];
+        let part = new_layer();
         let content = new_layer();
         if ROWS_GO_UP {
             let mut t = CATransform3D { m: [0.0; 16] };
             (t.m[0], t.m[5], t.m[10], t.m[15]) = (1.0, -1.0, 1.0, 1.0);
             msg![(); content, "setTransform:", t => CATransform3D];
         }
-        msg![(); clip, "addSublayer:", content => Id];
+        msg![(); part, "addSublayer:", content => Id];
+        msg![(); clip, "addSublayer:", part => Id];
         msg![(); container, "addSublayer:", clip => Id];
-        Entry { clip, content }
+        Entry { clip, part, content }
     }
 
     fn remove(self) {
         msg![(); self.clip, "removeFromSuperlayer"];
         msg![(); self.content, "release"];
+        msg![(); self.part, "release"];
         msg![(); self.clip, "release"];
     }
 }
@@ -1009,6 +1014,8 @@ struct Shown {
     of: u64,
     light: f32,
     surface: Option<(u32, i32, i32)>,
+    /// What of its frame it shows (`view_pages::Layer::part`).
+    part: Part,
 }
 
 impl Shown {
@@ -1032,6 +1039,7 @@ pub struct OnScreen<'a> {
     pub background: u32,
     pub light: f32,
     pub surface: Option<&'a Surface>,
+    pub part: Part,
 }
 
 /// The window's compositor: its views' pages' frames over its own page, as Core Animation layers on its content
@@ -1132,7 +1140,7 @@ impl Compositor {
                     .then(|| self.showing.get(&l.of).and_then(|s| self.surfaces.get(&(l.of, *s)).map(|io| (*s, io.width(), io.height()))))
                     .flatten();
                 let background = if surface.is_some() { l.background } else { self.colors.get(&l.id).copied().unwrap_or(l.background) };
-                Shown { id: l.id, bounds: l.bounds, clip: l.clip, radius: l.radius, transform: l.transform, opacity: l.opacity, background, of: l.of, light: l.light, surface }
+                Shown { id: l.id, bounds: l.bounds, clip: l.clip, radius: l.radius, transform: l.transform, opacity: l.opacity, background, of: l.of, light: l.light, surface, part: l.part }
             })
             .collect();
         let changed = want != self.applied || size != self.size || scale != self.scale;
@@ -1220,7 +1228,13 @@ impl Compositor {
             match s.surface.and_then(|(key, _, _)| self.surfaces.get(&(s.of, key))) {
                 Some(io) => {
                     let (w, h) = (io.width() as f64 / scale as f64, io.height() as f64 / scale as f64);
-                    let at = CGRect { x: (s.bounds.x - shown.x) as f64, y: (s.bounds.y - shown.y) as f64, w, h };
+                    // (What of the frame is not the part shown, the sheet under a page or the rest of it, is cut.)
+                    let points = |pixels: i32| pixels as f64 / scale as f64;
+                    let (px, py, pw, ph) = (points(s.part.0), points(s.part.1), points(s.part.2), points(s.part.3));
+                    let within = CGRect { x: (s.bounds.x - shown.x) as f64, y: (s.bounds.y - shown.y) as f64, w: pw, h: ph };
+                    msg![(); e.part, "setFrame:", within => CGRect];
+                    msg![(); e.part, "setMasksToBounds:", (s.part.2, s.part.3) != (io.width(), io.height()) => bool];
+                    let at = CGPoint { x: -px, y: -py };
                     msg![(); e.content, "setBounds:", CGRect { x: 0.0, y: 0.0, w, h } => CGRect];
                     msg![(); e.content, "setPosition:", CGPoint { x: at.x + w / 2.0, y: at.y + h / 2.0 } => CGPoint];
                     msg![(); e.content, "setContentsScale:", scale as f64 => f64];
@@ -1257,6 +1271,7 @@ impl Compositor {
                 opacity: s.opacity,
                 background: s.background,
                 light: s.light,
+                part: s.part,
                 surface: s.surface.and_then(|(key, _, _)| self.surfaces.get(&(s.of, key))),
             })
             .collect()
@@ -1403,7 +1418,7 @@ pub fn composite_into_bmp(path: &str, scale: f32, layers: &[OnScreen<'_>]) -> Re
             bmp[at + 3] = (a + bmp[at + 3] as u32 * (255 - a) / 255).min(255) as u8;
         }
     };
-    for OnScreen { bounds, clip, radius, transform, opacity, background, light, surface } in layers {
+    for OnScreen { bounds, clip, radius, transform, opacity, background, light, surface, part } in layers {
         let shown = bounds.intersect(clip);
         let (x0, y0) = ((shown.x * scale).round() as i32, (shown.y * scale).round() as i32);
         let (x1, y1) = (((shown.x + shown.w) * scale).round() as i32, ((shown.y + shown.h) * scale).round() as i32);
@@ -1426,8 +1441,8 @@ pub fn composite_into_bmp(path: &str, scale: f32, layers: &[OnScreen<'_>]) -> Re
                 }
                 let mut p = if a != 0 { ground } else { [0; 4] };
                 if let Some((all, s_stride, sw, sh)) = pixels {
-                    let (sx, sy) = (px - ox, py - oy);
-                    if sx >= 0 && sy >= 0 && sx < sw && sy < sh {
+                    let (sx, sy) = (px - ox + part.0, py - oy + part.1);
+                    if sx >= part.0 && sy >= part.1 && sx < sw.min(part.0 + part.2) && sy < sh.min(part.1 + part.3) {
                         let src_row = if ROWS_GO_UP { sh - 1 - sy } else { sy } as usize;
                         let at = src_row * s_stride + sx as usize * 4;
                         let of = |c: usize| (all[at + c] as f32 * light) as u32;
@@ -1505,7 +1520,7 @@ mod tests {
         assert_eq!(round(&all, &all, 12.0), 12.0);
         assert_eq!(round(&all, &all, 90.0), 40.0);
         assert_eq!(round(&all, &Rect::new(0.0, 0.0, 100.0, 40.0), 12.0), 0.0, "cut: square");
-        let shown = |radius| Shown { id: 1, bounds: all, clip: all, radius, transform: None, opacity: 1.0, background: 0xFFFF_FFFF, of: 1, light: 1.0, surface: None };
+        let shown = |radius| Shown { id: 1, bounds: all, clip: all, radius, transform: None, opacity: 1.0, background: 0xFFFF_FFFF, of: 1, light: 1.0, surface: None, part: (0, 0, 0, 0) };
         assert_eq!(uncovered_top(&[shown(0.0)], (100.0, 80.0)), Some(0.0));
         assert_eq!(uncovered_top(&[shown(12.0)], (100.0, 80.0)), None);
         let turned = Shown { transform: Some(matrix(None).m.map(|v| v as f32)), ..shown(0.0) };
@@ -1708,7 +1723,7 @@ mod tests {
                 }
             }
         });
-        let on = |bounds, clip, radius, background| OnScreen { bounds, clip, radius, transform: None, opacity: 1.0, background, light: 1.0, surface: Some(&io) };
+        let on = |bounds, clip, radius, background| OnScreen { bounds, clip, radius, transform: None, opacity: 1.0, background, light: 1.0, surface: Some(&io), part: (0, 0, 4, 4) };
         let layers = [on(Rect::new(2.0, 0.0, 4.0, 4.0), Rect::new(0.0, 0.0, 5.0, 4.0), 2.0, 0x00FF_00FF)];
         composite_into_bmp(&path.to_string_lossy(), 1.0, &layers).unwrap();
         let out = std::fs::read(&path).unwrap();
@@ -1746,6 +1761,13 @@ mod tests {
         let out = std::fs::read(&path).unwrap();
         let dark = out[54 + (h - 1) * stride + 4 * 3 + 2];
         assert!((126..=128).contains(&dark), "half as bright: {dark}");
+        // A thing of it given apart: the pixels from there alone, nothing behind them (the frame's second row on, blue).
+        std::fs::write(&path, &bmp).unwrap();
+        let place = Rect::new(0.0, 0.0, 4.0, 4.0);
+        composite_into_bmp(&path.to_string_lossy(), 1.0, &[OnScreen { part: (1, 1, 2, 2), ..on(place, place, 0.0, 0) }]).unwrap();
+        let out = std::fs::read(&path).unwrap();
+        let at = |x: usize, y: usize| out[54 + (h - 1 - y) * stride + x * 3..][..3].to_vec();
+        assert_eq!((at(0, 0), at(1, 1), at(2, 0), at(0, 2)), (vec![255, 0, 0], vec![255, 0, 0], vec![0, 0, 0], vec![0, 0, 0]));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

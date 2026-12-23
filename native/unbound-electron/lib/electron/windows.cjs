@@ -1482,9 +1482,9 @@ class BrowserWindow extends EventEmitter {
           // (A plain View's colour, as Electron draws it, in the paint order: so is a WebContentsView's before its page
           // is shown.)
           const seen = !wc && child._mirror && child._mirror.view.webContents;
-          const mirror = seen && seen._win && seen._win._hostWindow === this ? { id: seen._win.id, light: child._mirror.light } : null;
+          const mirror = seen && seen._win && seen._win._hostWindow === this ? { id: seen._win.id, light: child._mirror.light, ...(child._mirror.part ? { part: child._mirror.part } : {}) } : null;
           if ((!wc || (host && host._hostWindow !== this)) && (child._background || mirror)) {
-            views.push({ id: 0, plain: true, ...box, ...looks(child), clip: inner, visible: shown, background: child._background || null, ...(mirror ? { mirror } : {}) });
+            views.push({ id: 0, plain: true, ...box, ...looks(child), clip: mirror && mirror.part ? clip : inner, visible: shown, background: child._background || null, ...(mirror ? { mirror } : {}) });
             if (traced) traced.push(child._visible === false ? 'hidden' : shown ? 'shown' : 'hidden by a parent');
           }
           walk(child, box.x, box.y, inner, shown);

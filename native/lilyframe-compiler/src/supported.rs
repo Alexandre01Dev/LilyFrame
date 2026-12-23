@@ -261,6 +261,7 @@ mod tests {
         for (property, value) in [
             ("filter", "-unbound-depth(1px 1px)"),
             ("filter", "blur(1px) -unbound-depth(-0.3em 0 0.5 1) drop-shadow(0 1px 2px red)"),
+            ("filter", "-unbound-layer(12)"),
             ("border-radius", "50%"),
             ("border-radius", "10px 20%/5px"),
             ("backdrop-filter", "blur(1px)"),
@@ -301,6 +302,7 @@ mod tests {
             ("filter", "-unbound-depth(1px)"),
             ("filter", "-unbound-other(1px 1px)"),
             ("backdrop-filter", "-unbound-depth(1px 1px)"),
+            ("filter", "-unbound-layer(0)"),
             ("border-radius", "solid"),
             ("border-radius", "-1px"),
             ("mask-composite", "xor"),

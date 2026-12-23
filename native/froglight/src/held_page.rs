@@ -81,15 +81,18 @@ impl Keeper for HeldPage<'_, '_> {
             return;
         }
         let (w, h) = self.size;
-        let Some(fbo) = self.out.begin_held(w, h) else { return };
+        // (The things of the page given apart have their sheet under it.)
+        let tall = h + self.renderer.plan_sheet(&picture.list, w, h, self.scale);
+        let Some(fbo) = self.out.begin_held(w, tall) else { return };
         let clear = premultiplied(self.out.layout.map_or(0xFFFF_FFFF, |l| l.background));
         // SAFETY: the engine's context is this thread's (a page's WebGL has contexts of its own API); the surface is
         // `begin_held`'s.
-        unsafe { (self.e.engine_bind_render_target)(fbo, w, h) };
+        unsafe { (self.e.engine_bind_render_target)(fbo, w, tall) };
         self.renderer.output = Some(fbo);
+        self.renderer.sheet_in(fbo);
         self.renderer.draw(self.e, &picture.list, w, h, self.scale, clear);
         self.renderer.output = None;
-        self.out.end();
+        self.out.end(h, self.scale, self.renderer.apart());
         // SAFETY: as above.
         unsafe { (self.e.engine_bind_window_framebuffer)(self.window) };
         self.at = Some(picture.at());

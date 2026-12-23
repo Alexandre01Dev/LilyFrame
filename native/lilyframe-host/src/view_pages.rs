@@ -62,8 +62,19 @@ pub struct Placement {
     pub visible: bool,
     pub background: u32,
     pub plain: bool,
-    /// A plain view that shows a page's frame: the page's view, and how bright it is (0 to 1).
-    pub mirror: Option<(u64, f32)>,
+    /// A plain view that shows a page's frame.
+    pub mirror: Option<Mirror>,
+}
+
+/// What a plain view shows of a page: its frame, or one thing of it given apart (`part`, its number; 0: the whole page). A
+/// thing given apart is shown where it is on the page, moved by the view's own place; its turn is about the centre of the
+/// page, so that the page's own turn, given to it, leaves it on the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mirror {
+    pub id: u64,
+    /// How bright it is (0 to 1).
+    pub light: f32,
+    pub part: u32,
 }
 
 /// The 16 numbers of a CSS matrix3d, in its order (a perspective's with them).
@@ -128,7 +139,8 @@ pub fn parse_layout(cmd: &Json) -> Vec<Placement> {
             };
             let mirror = v.get("mirror").filter(|_| plain).and_then(|m| {
                 let id = m.get("id").and_then(Json::num).filter(|n| *n >= 1.0)? as u64;
-                Some((id, num(m, "light").unwrap_or(1.0).clamp(0.0, 1.0)))
+                let part = m.get("part").and_then(Json::num).filter(|n| (1.0..=65535.0).contains(n)).unwrap_or(0.0) as u32;
+                Some(Mirror { id, light: num(m, "light").unwrap_or(1.0).clamp(0.0, 1.0), part })
             });
             if plain && mirror.is_none() && background & 0xFF == 0 {
                 return None;
@@ -293,6 +305,33 @@ pub struct Layer {
     pub light: f32,
     /// The frame shown: its surface and size in pixels.
     pub surface: Option<(u32, i32, i32)>,
+    /// What of that surface is shown: the page's rows (what is under them is the sheet of the things given apart), or one of
+    /// those things.
+    pub part: Part,
+}
+
+/// The page's part of a frame.
+fn page_part(f: &Frame) -> Part {
+    (0, 0, f.width, if f.page > 0 { f.page.min(f.height) } else { f.height })
+}
+
+/// A part of a frame's surface: where it starts, from the top left, and its size, in pixels.
+pub type Part = (i32, i32, i32, i32);
+
+/// `turn`, about a point `d` away from the centre of what it turns (that point less the centre), as a turn about the
+/// centre: what Core Animation takes.
+fn turned_about(turn: Turn, d: (f32, f32)) -> Turn {
+    let (x, y) = (-d.0, -d.1); // (the centre, seen from the point)
+    let mut m = turn;
+    for k in 0..4 {
+        m[12 + k] += turn[k] * x + turn[4 + k] * y;
+    }
+    for c in 0..4 {
+        let w = m[4 * c + 3];
+        m[4 * c] -= x * w;
+        m[4 * c + 1] -= y * w;
+    }
+    m
 }
 
 /// What the views' page hosts said since the compositor last asked (`ViewPages::poll_remotes`).
@@ -650,18 +689,39 @@ impl ViewPages {
             return out;
         }
         for place in &self.order {
-            if !place.visible || place.shown().is_empty() {
+            let part = place.mirror.is_some_and(|m| m.part != 0);
+            if !place.visible || (!part && place.shown().is_empty()) {
                 continue;
             }
             if place.plain {
-                let (of, light) = place.mirror.unwrap_or((0, 1.0));
+                let Mirror { id: of, light, part } = place.mirror.unwrap_or(Mirror { id: 0, light: 1.0, part: 0 });
+                if part != 0 {
+                    // One thing of the page: nothing while the page's last frame has it not (gone, or out of what is seen).
+                    let Some((page, f)) = self.remote(of).and_then(|r| r.frame.as_ref().map(|f| (r.place, f))) else { continue };
+                    if f.scale <= 0.0 || !page.visible {
+                        continue;
+                    }
+                    // (A page may give one number to several: each is shown.)
+                    for a in f.apart.iter().filter(|a| a.number == part) {
+                        let s = f.scale;
+                        let bounds = Rect::new(page.bounds.x + a.x as f32 / s + place.bounds.x, page.bounds.y + a.y as f32 / s + place.bounds.y, a.w as f32 / s, a.h as f32 / s);
+                        let centre = |r: &Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+                        let (own, all) = (centre(&bounds), centre(&page.bounds));
+                        let transform = place.transform.map(|t| turned_about(t, (all.0 - own.0, all.1 - own.1)));
+                        // (Flat, it stays within what is around the view; turned, it goes where it is sent.)
+                        let clip = if transform.is_some() { bounds } else { place.clip };
+                        out.push(Layer { id: 0, bounds, clip, radius: 0.0, transform, opacity: place.opacity, background: 0, of, light, surface: Some((f.surface, f.width, f.height)), part: (a.u, a.v, a.w, a.h) });
+                    }
+                    continue;
+                }
                 let surface = self.remote(of).and_then(|r| r.frame.as_ref()).map(|f| (f.surface, f.width, f.height));
                 // (Darkened: what is under a frame less than whole.)
                 let background = if surface.is_some() { 0x0000_00FF } else { place.background };
-                out.push(Layer { id: 0, bounds: place.bounds, clip: place.clip, radius: place.radius, transform: place.transform, opacity: place.opacity, background, of, light, surface });
+                let part = self.remote(of).and_then(|r| r.frame.as_ref()).map_or((0, 0, 0, 0), page_part);
+                out.push(Layer { id: 0, bounds: place.bounds, clip: place.clip, radius: place.radius, transform: place.transform, opacity: place.opacity, background, of, light, surface, part });
             } else if let Some(r) = self.remote(place.id) {
                 let surface = r.frame.as_ref().map(|f| (f.surface, f.width, f.height));
-                out.push(Layer { id: r.id, bounds: r.place.bounds, clip: r.place.clip, radius: r.place.radius, transform: r.place.transform, opacity: r.place.opacity, background: r.place.background, of: r.id, light: 1.0, surface });
+                out.push(Layer { id: r.id, bounds: r.place.bounds, clip: r.place.clip, radius: r.place.radius, transform: r.place.transform, opacity: r.place.opacity, background: r.place.background, of: r.id, light: 1.0, surface, part: r.frame.as_ref().map_or((0, 0, 0, 0), page_part) });
             }
         }
         out
@@ -1591,7 +1651,7 @@ mod tests {
         assert!(!pages.is_empty(), "a plain view is something to draw");
         let cmd = json::parse(r#"{"views":[{"plain":true,"x":0,"y":0,"width":9,"height":9,"mirror":{"id":5,"light":0.6}},{"id":5,"x":0,"y":0,"width":9,"height":9,"mirror":{"id":5}}]}"#).unwrap();
         let both: Vec<_> = parse_layout(&cmd).iter().map(|v| v.mirror).collect();
-        assert_eq!(both, [Some((5, 0.6)), None], "a plain view may show a page's frame, with no colour of its own; a page shows its own");
+        assert_eq!(both, [Some(Mirror { id: 5, light: 0.6, part: 0 }), None], "a plain view may show a page's frame, with no colour of its own; a page shows its own");
         assert_eq!(pages.hit(20.0, 30.0), None, "a plain view takes no pointer: the window's page has it");
         let mut list = DrawList::new();
         pages.frame(&mut NoHost, &mut list, 1.0);
@@ -1736,7 +1796,7 @@ mod tests {
         page_host.send(crate::view_link::kind::CARET, &TextCaret::to_json(Some(caret)));
 
         assert!(pages.layers().iter().all(|l| l.surface.is_none()), "no frame yet");
-        page_host.send(crate::view_link::kind::FRAME, &Frame { surface: 7, width: 400, height: 200, seq: 1, input: 0, dropped: vec![] }.to_json());
+        page_host.send(crate::view_link::kind::FRAME, &Frame { surface: 7, width: 400, height: 200, seq: 1, ..Frame::default() }.to_json());
         page_host.send(crate::view_link::kind::CURSOR, r#"{"cursor":3}"#);
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
         let mut news = RemoteNews::default();
@@ -1750,6 +1810,28 @@ mod tests {
         assert_eq!(layers.len(), 2);
         assert_eq!((layers[0].id, layers[0].background), (0, 0x0000_FFFF), "the plain view under it, as laid out");
         assert_eq!((layers[1].id, layers[1].surface), (5, Some((7, 400, 200))));
+
+        // A thing of the page given apart: a plain view shows it where it is, moved by its own place; nothing without it.
+        let apart = |number, x| crate::view_link::Apart { number, x, y: 50, w: 40, h: 20, u: 6, v: 210 };
+        let next = Frame { surface: 7, width: 400, height: 300, seq: 2, page: 200, scale: 2.0, apart: vec![apart(3, 100), apart(4, 0)], ..Frame::default() };
+        page_host.send(crate::view_link::kind::FRAME, &next.to_json());
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while pages.remote(5).and_then(|r| r.frame.as_ref()).is_none_or(|f| f.seq != 2) && Instant::now() < deadline {
+            pages.poll_remotes();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let place = pages.order.clone();
+        let page = place.iter().find(|p| p.id == 5).copied().unwrap();
+        let one = |part, transform| Placement { mirror: Some(Mirror { id: 5, light: 1.0, part }), plain: true, transform, clip: page.clip, ..Placement::whole(0, Rect::new(3.0, 0.0, 0.0, 0.0), 0) };
+        let mut identity: Turn = [0.0; 16];
+        (identity[0], identity[5], identity[10], identity[15]) = (1.0, 1.0, 1.0, 1.0);
+        pages.layout(&[page, one(3, None), one(9, None), one(4, Some(identity))]);
+        let layers = pages.layers();
+        assert_eq!(layers.len(), 3, "none for a number the page gave nothing under");
+        assert_eq!((layers[1].bounds, layers[1].part, layers[1].of), (Rect::new(page.bounds.x + 53.0, page.bounds.y + 25.0, 20.0, 10.0), (6, 210, 40, 20), 5));
+        assert_eq!(layers[0].part, (0, 0, 400, 200), "the page shows none of the sheet under it");
+        assert_eq!(layers[2].transform, Some(identity), "what does not turn does not move it either");
+        pages.layout(&place);
         pages.release(5, 7);
         assert_eq!(page_host.heard(1).first().map(|(k, _)| *k), Some(crate::view_link::kind::RELEASE));
 
@@ -1993,4 +2075,24 @@ mod tests {
         }
         assert_eq!(buttons, vec![1, 0], "the no-drag click's press and release alone");
     }
+
+    /// A thing given apart and the page it is on, turned alike: every point of it stays where it was on the page.
+    #[test]
+    fn a_turn_about_the_page_s_centre_leaves_a_thing_on_its_page() {
+        // Perspective, then a turn about y.
+        let (c, s, p) = (0.8f32, 0.6f32, 1.0 / 900.0);
+        let turn: Turn = [c, 0.0, -s, s * p, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, -c * p, 0.0, 0.0, 0.0, 1.0];
+        let through = |m: &Turn, x: f32, y: f32| {
+            let at = |k: usize| m[k] * x + m[4 + k] * y + m[12 + k];
+            (at(0) / at(3), at(1) / at(3))
+        };
+        // The page's centre, and the thing's, 120 to its right and 40 above it.
+        let thing = turned_about(turn, (-120.0, 40.0));
+        for (x, y) in [(0.0, 0.0), (15.0, -8.0), (-15.0, 8.0)] {
+            let on_page = through(&turn, x + 120.0, y - 40.0);
+            let alone = through(&thing, x, y);
+            assert!((alone.0 + 120.0 - on_page.0).abs() < 0.01 && (alone.1 - 40.0 - on_page.1).abs() < 0.01, "{alone:?} {on_page:?}");
+        }
+    }
+
 }

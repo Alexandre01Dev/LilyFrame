@@ -5923,8 +5923,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // A page host: drawn into a surface its view's window shows, on the view's colour (none free, every one on screen
         // or on its way: drawn when one is given back).
         #[cfg(target_os = "macos")]
+        // (The things of the page given apart have their sheet under it, in the same surface.)
+        let tall = fb_h + if view_out.is_some() { renderer.plan_sheet(&list, fb_w, fb_h, draw_scale) } else { 0 };
+        #[cfg(not(target_os = "macos"))]
+        let tall = fb_h;
+        #[cfg(target_os = "macos")]
         let (out_fbo, clear) = match view_out.as_mut() {
-            Some(vo) => match vo.begin(fb_w, fb_h) {
+            Some(vo) => match vo.begin(fb_w, tall) {
                 Some(fbo) => (Some(fbo), view_out::premultiplied(vo.layout.map_or(0xFFFF_FFFF, |l| l.background))),
                 None => {
                     last_frame = Instant::now();
@@ -5941,7 +5946,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let (out_fbo, clear): (Option<u32>, u32) = (None, if transparent { 0 } else { 0xFFFF_FFFF });
         unsafe {
             match out_fbo.or(target) {
-                Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, fb_h),
+                Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, tall),
                 None => {
                     // The window's frame started: its swap chain follows the window's size (see the live resize).
                     (e.window_clear)(window);
@@ -5951,6 +5956,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         let draw_started = Instant::now();
         renderer.output = out_fbo;
+        renderer.sheet_in(out_fbo.unwrap_or(0));
         renderer.draw(e, &list, fb_w, fb_h, draw_scale, clear);
         renderer.output = None;
         #[cfg(target_os = "macos")]
@@ -5972,7 +5978,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 .map(|t| lilyframe_host::view_link::Region { x: t.rect.x * z, y: t.rect.y * z, w: t.rect.w * z, h: t.rect.h * z, kind: t.kind })
                 .collect();
             vo.regions(regions);
-            out_sent = vo.end();
+            out_sent = vo.end(fb_h, draw_scale, renderer.apart());
             // (Its first frame, before any of its scripts ran: what its next visit is shown at once. Not one whose texts wait
             // for their font, not seen or in another: the next visit has its fonts from this one, and keeps its own.)
             if let Some(picture) = first_picture.take()

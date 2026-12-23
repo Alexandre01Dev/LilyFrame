@@ -595,6 +595,7 @@ fn filter_steps(r: &mut Reader) -> Option<lilyframe_compiler::filter::NodeFilter
                 let (dx, dy) = (r.f32()?, r.f32()?);
                 FilterOp { rgba: r.u32()?, ..FilterOp::depth(dx, dy, 1.0, 1.0) }
             }
+            6 => FilterOp::apart(r.u32()?),
             _ => return None,
         });
     }
@@ -2740,4 +2741,24 @@ mod node_size_tests {
         assert!(std::ptr::eq(&*a, &*b), "shared again");
         assert_eq!(*SharedText::default(), TextStyle::default(), "a box holds none");
     }
+
+    /// The steps a page's file has are those its writer knows (`record::steps`): the numbers it gives them, one of each.
+    #[test]
+    fn each_step_of_a_filter_is_read_back() {
+        use lilyframe_compiler::filter::{FilterOp, FilterOpKind};
+        let mut bytes = vec![4u8, FilterOpKind::Blur as u8];
+        bytes.extend(3.0f32.to_le_bytes());
+        bytes.push(FilterOpKind::DropShadow as u8);
+        [1.0f32, 2.0, 3.0].iter().for_each(|v| bytes.extend(v.to_le_bytes()));
+        bytes.extend(0x1122_33FFu32.to_le_bytes());
+        bytes.push(FilterOpKind::Depth as u8);
+        [4.0f32, 5.0].iter().for_each(|v| bytes.extend(v.to_le_bytes()));
+        bytes.extend(0x8080_80FFu32.to_le_bytes());
+        bytes.push(FilterOpKind::Apart as u8);
+        bytes.extend(12u32.to_le_bytes());
+        let read = filter_steps(&mut Reader::new(&bytes)).unwrap();
+        let depth = FilterOp { rgba: 0x8080_80FF, ..FilterOp::depth(4.0, 5.0, 1.0, 1.0) };
+        assert_eq!(read.ops, [FilterOp::blur(3.0), FilterOp::drop_shadow(1.0, 2.0, 3.0, 0x1122_33FF), depth, FilterOp::apart(12)]);
+    }
+
 }
