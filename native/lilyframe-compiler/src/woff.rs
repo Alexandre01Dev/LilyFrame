@@ -188,7 +188,9 @@ pub fn cache_folder() -> Option<String> {
         (None, None) => join(&join(&variable("HOME")?, ".cache"), "lilyframe"),
     };
     // Not made absolute: Path.GetFullPath would expand short names (ALEXAN~1) where full_path does not.
-    Some(join(&root, "fonts"))
+    let folder = join(&root, "fonts");
+    lilyframe_truetype::written_whole(&folder);
+    Some(folder)
 }
 
 /// The cache file of a WOFF's sfnt: its FNV-1a in hexadecimal, `.otf` for CFF outlines (`OTTO`), `.ttf` otherwise.

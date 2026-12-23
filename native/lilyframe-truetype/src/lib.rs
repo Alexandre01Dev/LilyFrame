@@ -13,7 +13,11 @@ use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+mod kept;
 mod ligatures;
+
+pub use kept::written_whole;
+use kept::{Kept, Map};
 
 /// How many of the screen's pixels a CSS pixel covers (a double's bits; 1 unless the host says otherwise): what
 /// `line_metrics` rounds to. Chromium lays a page out in the screen's pixels, so on a Retina screen a line's ascent and
@@ -393,6 +397,11 @@ impl<M: Measure> TrueType<M> {
         if M::MAX_FILE.is_some_and(|max| length > max) {
             return None;
         }
+        if kept::lasting(path)
+            && let Some(map) = Map::over(&file, length).map(Arc::new)
+        {
+            return Self::parse_from(map.bytes(), face, Some(&map));
+        }
         let (tables, index) = face_tables(&mut file, length, face, M::GDI_CLASSIC)?;
         let mut font = Self::parse_face(&tables, index)?;
         // (The outlines are not among those tables.)
@@ -421,6 +430,11 @@ impl<M: Measure> TrueType<M> {
 
     /// A single font, or face `face` of a collection ('ttcf': its tables at the face's offset).
     pub fn parse_face(font: &[u8], face: usize) -> Option<Self> {
+        Self::parse_from(font, face, None)
+    }
+
+    /// `parse_face`, `font` being the whole of `map` when there is one.
+    fn parse_from(font: &[u8], face: usize, map: Option<&Arc<Map>>) -> Option<Self> {
         let at = if u32_at(font, 0)? == 0x7474_6366 {
             if face >= u32_at(font, 8)? as usize {
                 return None;
@@ -478,7 +492,7 @@ impl<M: Measure> TrueType<M> {
         // (sxHeight: in version 2 of the table and later. The glyph of x tells better: `measure_x`.)
         let x_height = table(b"OS/2").filter(|t| t.len() >= 88 && u16_at(t, 0).is_some_and(|v| v >= 2)).and_then(|t| i16_at(t, 86)).unwrap_or(0) as i16;
         let cap_height = table(b"OS/2").filter(|t| t.len() >= 90 && u16_at(t, 0).is_some_and(|v| v >= 2)).and_then(|t| i16_at(t, 88)).unwrap_or(0) as i16;
-        let kerning = Kerning::read(table(b"GPOS").unwrap_or(&[]), table(b"kerx").unwrap_or(&[]), table(b"kern").unwrap_or(&[]));
+        let kerning = Kerning::read_from(Kept::of(table(b"GPOS").unwrap_or(&[]), map), table(b"kerx").unwrap_or(&[]), table(b"kern").unwrap_or(&[]));
         let gdi = if M::GDI_CLASSIC {
             // Blink asks no embedded bitmaps of two families (`BLOCKED_FAMILIES`): they keep their fractional advances at
             // every size.
@@ -990,7 +1004,7 @@ fn feature_lookups(
 }
 
 struct Kerning {
-    gpos: Arc<Vec<u8>>,
+    gpos: Kept,
     /// Of `gpos` (`TrueType::kerning_table`).
     fingerprint: u64,
     lookups: Vec<Vec<usize>>,
@@ -1011,20 +1025,24 @@ impl Kerning {
         !self.lookups.is_empty() || !self.classes.is_empty() || self.legacy.as_ref().is_some_and(|l| !l.is_empty())
     }
 
+    #[cfg(test)]
     fn read(gpos: &[u8], kerx: &[u8], kern: &[u8]) -> Kerning {
-        static TABLES: GposCache = GposCache::new();
-        let mut k = Kerning { gpos: TABLES.share(gpos), fingerprint: 0, lookups: Vec::new(), legacy: None, classes: Vec::new() };
+        Self::read_from(Kept::of(gpos, None), kerx, kern)
+    }
+
+    fn read_from(gpos: Kept, kerx: &[u8], kern: &[u8]) -> Kerning {
+        let mut k = Kerning { gpos, fingerprint: 0, lookups: Vec::new(), legacy: None, classes: Vec::new() };
         if k.read_gpos().is_none() {
             k.lookups.clear();
         }
         if !k.lookups.is_empty() {
-            k.fingerprint = fingerprint(gpos);
+            k.fingerprint = fingerprint(&k.gpos);
             return k;
         }
         // No kerning lookup in it: the table is not read again, and not kept (a GPOS of mark positioning alone can be a
         // font's largest table, and every face read held a copy).
         if !k.gpos.is_empty() {
-            k.gpos = Arc::default();
+            k.gpos = Kept::default();
         }
         // (HarfBuzz's order, and so Blink's: `kerx` before `kern`; Helvetica Light, a page's weight 300, has no other.)
         if !kerx.is_empty()
@@ -1489,7 +1507,7 @@ mod tests {
         let changed = Kerning::read(&bytes, &[], &[]);
         assert_eq!(changed.pair(5, 7), Some(-79));
         assert_eq!(original.pair(5, 7), Some(-80));
-        assert!(!Arc::ptr_eq(&original.gpos, &changed.gpos));
+        assert!(!std::ptr::eq(&*original.gpos, &*changed.gpos));
     }
 
     #[test]
