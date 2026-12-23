@@ -1384,6 +1384,8 @@ pub(crate) struct Lines {
     pub count: usize,
     /// The widest line's content.
     pub widest: f64,
+    /// What the break that ends the run, if one does, clears: `height` goes as far.
+    pub clear: Clear,
     /// How far annotations (ruby's, emphasis marks) reach out of the lines: over the first line's top (the container finds
     /// room for them, and moves the run down by what is missing) and under the last one's bottom. Below zero, the room the
     /// line's content leaves there.
@@ -4659,6 +4661,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             // A clearing break that ends the run: its clearance is in the run's height (Edge 158).
             if line.clear != Clear::None && next.is_none() {
                 lines.height = lines.height.max(next_top);
+                lines.clear = line.clear;
             }
             top = next_top;
             lines.count += 1;

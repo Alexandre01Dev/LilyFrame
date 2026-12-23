@@ -5036,6 +5036,58 @@ fn the_ends_of_a_blocks_lines_are_trimmed() {
     // A border between them keeps the first line whole, not one inside the block that trims.
     assert_eq!(lay_out(BOTH, 0, edges, 3.0), ([52.0, 52.0, 36.0, 13.0], 52.0, vec![16.0, 34.0, 52.0, 65.0]));
     assert_eq!(lay_out(0, START, edges, 3.0).0, [52.0, 52.0, 31.0, 18.0]);
+
+    // A block in an inline box, on the first line or the last: trimmed in it, not around it.
+    let in_line = |blocks: &[&[&str]]| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut operations = vec![insert(None, block(font, BOTH))];
+        for lines in blocks {
+            operations.push(insert(Some(0), inline_level(block(font, 0))));
+            let boxed = operations.len() - 1;
+            operations.push(insert(Some(boxed), block(font, 0)));
+            for line in *lines {
+                operations.push(insert(Some(boxed + 1), inline_level(text_leaf(Style::default(), font, &mut text, line))));
+            }
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let mut at = 2;
+        let blocks: Vec<(f64, f64)> = blocks
+            .iter()
+            .map(|lines| {
+                let rect = rects[at];
+                at += lines.len() + 2;
+                (rect.1, rect.3)
+            })
+            .collect();
+        (rects[0].3, blocks)
+    };
+    assert_eq!(in_line(&[&["aaaabbbb ", "ccccdddd"]]), (34.0, vec![(0.0, 34.0)]));
+    assert_eq!(in_line(&[&["a"], &["b"], &["c"]]), (52.0, vec![(0.0, 17.0), (17.0, 18.0), (35.0, 17.0)]));
+
+    // A break that clears floats: the end is trimmed as far as they reach.
+    let cleared = |float: f64| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut floated = block(font, 0);
+        floated.layout.float = flex::Float::Left;
+        floated.layout.width = Length::Points(20.0);
+        floated.layout.height = Length::Points(float);
+        let mut line_break = inline_level(Style::default());
+        line_break.line_break = true;
+        line_break.layout.clear = flex::Clear::Both;
+        let operations = [
+            insert(None, block(font, 0)),
+            insert(Some(0), floated),
+            insert(Some(0), block(font, END)),
+            insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, "aaaa"))),
+            insert(Some(2), line_break),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        rects_of(&document, &ids)[2].3
+    };
+    assert_eq!([cleared(10.0), cleared(17.5), cleared(18.0), cleared(30.0)], [17.0, 17.5, 18.0, 30.0]);
 }
 
 /// A grid's strings in the batch's text: `parts` by `grid_part` (empty for none).

@@ -801,6 +801,8 @@ pub(crate) struct Workspace {
     run_block_margins: [Option<(f64, MarginSet)>; 2],
     /// The floats the block on that first line clears.
     run_block_clear: crate::flex::Clear,
+    /// The blocks on its first line and on its last one.
+    run_end_blocks: [Option<u32>; 2],
     /// `flex-wrap: balance`'s least costs and the breaks that give them, per line count and item (`collect_lines`).
     balance_costs: Vec<f64>,
     balance_breaks: Vec<u32>,
@@ -1346,6 +1348,7 @@ impl Workspace {
             trims: (NONE, 0),
             under_room: (NONE, 0.0),
             annotated: source.annotated(),
+            line_trims: [NONE; 2],
             frame: frame::Frame::HORIZONTAL,
             uniform: !source.writing_modes(),
             viewport: (available.width, available.height),
@@ -1720,6 +1723,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     under_room: (u32, f64),
     /// `LayoutSource::annotated`.
     annotated: bool,
+    /// The same of the blocks in the inline boxes of the run being laid out: the one on its first line and the one on its
+    /// last ([`NONE`]: it is not trimmed, or not a block's).
+    line_trims: [u32; 2],
     /// The frame (writing mode and direction) of the box being laid out: styles are read in its terms (`frame.rs`).
     frame: frame::Frame,
     /// No node has a writing mode of its own: styles are read as they are.
@@ -7427,30 +7433,43 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }))
     }
 
+    /// How far the text of `node`, whose lines have the font `strut`, reaches before and after their baseline in the block
+    /// direction, by its `text-box-edge`: where `vertical-lr` lines are turned over, its over edge is the one after.
+    fn text_edges(&self, node: u32, strut: &crate::flex::Strut) -> (f64, f64) {
+        let (over, under) = strut.area;
+        let mode = self.line_mode(node);
+        // (How much higher the lines' baseline is than the alphabetic one.)
+        let raised = over - mode.area((over, under)).0;
+        let text_box = self.style(node).text_box;
+        let over = match text_box & (text_box::CAP | text_box::EX) {
+            0 => over,
+            text_box::CAP => in_units(strut.cap_height),
+            _ => in_units(strut.x_height),
+        };
+        let under = if text_box & text_box::ALPHABETIC != 0 { 0.0 } else { under };
+        let (over, under) = (over - raised, under + raised);
+        if mode.turned() { (under, over) } else { (over, under) }
+    }
+
     /// How far below the top of its first line the text of `node` starts, by its `text-box-edge` (Chromium 152
     /// `inline_layout_algorithm.cc`, `ApplyTextBoxTrim`).
     fn trimmed_start(&self, node: u32, lines: &crate::inline::Lines) -> f64 {
         let (Some(baseline), Some(strut)) = (lines.first_baseline, self.line_strut(node, true)) else {
             return 0.0;
         };
-        let over = match self.style(node).text_box & (text_box::CAP | text_box::EX) {
-            0 => strut.area.0,
-            text_box::CAP => in_units(strut.cap_height),
-            _ => in_units(strut.x_height),
-        };
-        baseline - over
+        baseline - self.text_edges(node, &strut).0
     }
 
-    /// How far above the bottom of its lines it ends: nothing past a clearing break, whose clearance stays.
-    fn trimmed_end(&self, node: u32, lines: &crate::inline::Lines) -> f64 {
+    /// How far above the bottom of its lines, which start at `top`, it ends: not above the floats that a break there clears.
+    fn trimmed_end(&self, node: u32, lines: &crate::inline::Lines, top: f64) -> f64 {
         let (Some(baseline), Some(strut)) = (lines.last_baseline, self.line_strut(node, lines.count == 1)) else {
             return 0.0;
         };
-        if lines.height > lines.last_bottom {
-            return 0.0;
+        let trimmed = lines.height - baseline - self.text_edges(node, &strut).1;
+        match self.clearance_line(lines.clear) {
+            Some(line) => trimmed.min((top + lines.height - (line - self.floats.y)).max(0.0)),
+            None => trimmed,
         }
-        let under = if self.style(node).text_box & text_box::ALPHABETIC != 0 { 0.0 } else { strut.area.1 };
-        lines.height - baseline - under
     }
 
     // ───────────────────────────── block and absolute (Positioning.cs) ─────────────────────────────
@@ -7759,8 +7778,28 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         true,
                     )?;
                 }
-                // Its first line trimmed: the run starts higher, its floats with it.
-                if collapsing_first && lines.count > 0 && first_in_flow.is_some_and(|first| (index..end).contains(&first)) {
+                // Its first line trimmed: the run starts higher, its floats with it. A block's, on its first line or its last,
+                // is trimmed in it (as a child block's: WPT css-inline `text-box-trim-block-in-inline-end-002`).
+                let holds = |child: Option<usize>| child.is_some_and(|child| (index..end).contains(&child));
+                let [on_first, on_last] = self.ws.run_end_blocks;
+                let on_first = on_first.filter(|_| collapsing_first && holds(first_in_flow));
+                let on_last = on_last.filter(|_| holds(last_in_flow));
+                let outer_trims = self.line_trims;
+                if on_first.is_some() || on_last.is_some() {
+                    self.line_trims = [on_first.unwrap_or(NONE), on_last.unwrap_or(NONE)];
+                    self.ws.float_anchors.truncate(anchors);
+                    self.ws.run_statics.truncate(statics_mark);
+                    lines = self.lay_out_run(
+                        node,
+                        depth,
+                        (child_base, index, end),
+                        result_base,
+                        (Some(inner_width), inner_height),
+                        (content_left, run_top),
+                        true,
+                    )?;
+                }
+                if on_first.is_none() && collapsing_first && lines.count > 0 && holds(first_in_flow) {
                     let trim = self.trimmed_start(node, &lines);
                     if trim != 0.0 {
                         self.ws.float_anchors.truncate(anchors);
@@ -7937,6 +7976,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     self.clamp = Some(left);
                 }
                 self.ws.clamped_blocks.truncate(blocks);
+                self.line_trims = outer_trims;
                 if lines.count > 0 {
                     if first_baseline.is_none() {
                         first_baseline = lines.first_baseline.map(|baseline| run_top + baseline);
@@ -7957,7 +7997,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     all_through = false;
                     after_clearance = false;
                     let trimmed = match last_in_flow {
-                        Some(last) if last < end && bottom.is_none() => self.trimmed_end(node, &lines),
+                        Some(last) if last < end && bottom.is_none() => self.trimmed_end(node, &lines, run_top),
                         _ => 0.0,
                     };
                     let (margin, after) = bottom.unwrap_or((0.0, MarginSet::ZERO));

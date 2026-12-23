@@ -59,6 +59,11 @@ impl LineMode {
         if under.is_finite() { (height - under, under) } else { (ascent, descent) }
     }
 
+    /// Whether the line-over side is the block end.
+    pub(super) fn turned(self) -> bool {
+        self.flipped
+    }
+
     /// A font's line box about the lines' baseline; `area` is its content area about the alphabetic one.
     fn metrics(self, metrics: LineMetrics, area: (f64, f64)) -> LineMetrics {
         LineMetrics {
@@ -1251,7 +1256,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .is_some_and(|strut| strut.sideways)
     }
 
-    fn line_mode(&self, container: u32) -> LineMode {
+    pub(super) fn line_mode(&self, container: u32) -> LineMode {
         LineMode::of(self.frame, self.sideways(container))
     }
 
@@ -1420,6 +1425,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let clamp = self.clamp;
                     if block && clamp.is_some_and(|left| left > 0) {
                         self.clamp = Some(self.clamp_given(entry.node)?);
+                    }
+                    // The run's first or last line is this block's (`text-box-trim`).
+                    let [on_first, on_last] = self.line_trims.map(|trimmed| block && trimmed == entry.node);
+                    if (on_first || on_last) && style.display.is_block() {
+                        let of = |on: bool, bit: u8| if on { bit } else { 0 };
+                        self.trims = (entry.node, of(on_first, text_box::START) | of(on_last, text_box::END));
                     }
                     let record = self.compute(
                         entry.node,
@@ -1925,6 +1936,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )?;
         // What the runs laid out inside its atomic inlines left is not this run's.
         self.ws.run_block_margins = [None, None];
+        self.ws.run_end_blocks = [None, None];
         let anchors_at_entry = self.ws.float_anchors.len();
         if run.first == NONE {
             self.end_run(start);
@@ -2651,6 +2663,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     fn note_block_margins(&mut self, start: usize, count: usize, floats: bool) {
         self.ws.run_block_margins = [None, None];
         self.ws.run_block_clear = crate::flex::Clear::None;
+        self.ws.run_end_blocks = [None, None];
         let Some(last) = count.checked_sub(1) else {
             return;
         };
@@ -2672,10 +2685,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 self.ws.run_block_margins[0] =
                     Some((entry.margins.top, MarginSet::of(entry.margins.top)));
                 self.ws.run_block_clear = clear;
+                self.ws.run_end_blocks[0] = Some(entry.node);
             }
             if extent.line as usize == last && !cut {
                 self.ws.run_block_margins[1] =
                     Some((entry.margins.bottom, MarginSet::of(entry.margins.bottom)));
+                self.ws.run_end_blocks[1] = Some(entry.node);
             }
         }
     }
