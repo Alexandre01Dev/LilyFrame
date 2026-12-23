@@ -710,7 +710,7 @@ impl Document {
         let (face, size, marks) = (key.0.as_str(), f64::from_bits(key.1), key.2);
         // Measured at the font the browser makes for the size (platform_size), set at the size itself: the core scales
         // nothing.
-        let measured = platform_size(size);
+        let measured = platform_size(size, lilyframe_truetype::screen_scale());
         // A fallback run's font of an explicit line height (text_key: "face\u{1}element face"): its face's glyphs and
         // kerning, its element's line metrics (the C# MixedFontSource).
         let (glyph_face, metrics_face) = face.split_once('\u{1}').unwrap_or((face, face));
@@ -1145,6 +1145,11 @@ impl Document {
     /// lines are then other heights, and it is made afresh (`View::fit_screen`).
     pub(crate) fn for_another_screen(&self) -> bool {
         self.built && self.screen_scale != self.screen()
+    }
+
+    /// The screen's pixels a CSS pixel covered when its fonts were measured: they are drawn at the sizes they were measured at.
+    pub(crate) fn measured_screen(&self) -> f64 {
+        self.screen_scale
     }
 
     /// The page is zoomed so much (`View::set_zoom`), or is in an iframe of one that is: another zoom has it made afresh, as
@@ -2466,7 +2471,7 @@ impl Document {
     /// How wide a glyph of the core's text (`core_text`) is in a face at a size.
     pub(crate) fn glyph_width(&mut self, face: &str, size: f64, code: u32) -> f64 {
         let _zoomed = self.zoomed();
-        let size = platform_size(size);
+        let size = platform_size(size, lilyframe_truetype::screen_scale());
         let stands = self.fonts.face_file(face).and_then(|file| crate::clusters::advance(file, code, size));
         stands.or_else(|| self.fonts.metrics(face).and_then(|f| f.advance(code, size).or_else(|| f.box_advance(code, size)))).unwrap_or(0.0)
     }
@@ -2492,9 +2497,24 @@ impl Document {
 /// The size Chromium makes a font at for a CSS size, as the C# host's BrowserFontSource.PlatformSize: its font cache
 /// keys sizes in hundredths of a pixel, computed in single precision and truncated (FontCacheKey,
 /// kFontSizePrecisionMultiplier), and the font it lays out and draws with is that one. An h3's 18.72px is a font of
-/// 18.71 (18.72f * 100f is 1871.9999), 13.333px one of 13.33; 13.28px stays 13.28.
-pub fn platform_size(size: f64) -> f64 {
-    (((size as f32) * 100.0).floor() / 100.0) as f64
+/// 18.71 (18.72f * 100f is 1871.9999), 13.333px one of 13.33; 13.28px stays 13.28. The hundredths are of the screen's
+/// pixels, `screen` of them a CSS pixel (`Document::screen`): on a Retina screen or at a zoom of 200 %, 13.333px is a font
+/// of 26.66 of them, 13.33, and 10.358px one of 20.71, 10.355.
+pub fn platform_size(size: f64, screen: f64) -> f64 {
+    if screen == 1.0 {
+        return f64::from((size as f32 * 100.0).floor() / 100.0);
+    }
+    f64::from((size as f32 * screen as f32 * 100.0).floor() / 100.0) / screen
+}
+
+#[test]
+fn a_font_s_size_is_cut_in_hundredths_of_the_screen_s_pixels() {
+    let at = |size: f64, screen: f64| (platform_size(size, screen) * 1e4).round() / 1e4;
+    assert_eq!([18.72, 13.333, 13.28, 10.358, 16.0].map(|size| at(size, 1.0)), [18.71, 13.33, 13.28, 10.35, 16.0]);
+    // Chromium 152 at a device scale of 2: the font of each size, from the width of 880 letters of Arial set in it.
+    let asked = [18.72, 18.715, 18.71, 13.333, 13.33, 13.28, 10.358, 10.355, 10.35, 16.0, 14.4, 17.6];
+    let fonts = [18.715, 18.715, 18.705, 13.33, 13.33, 13.28, 10.355, 10.355, 10.35, 16.0, 14.4, 17.6];
+    assert_eq!(asked.map(|size| at(size, 2.0)), fonts);
 }
 
 #[test]
