@@ -506,6 +506,8 @@ pub struct ImageStore {
     /// decoded for it so far.
     pub raster_texture_pixels: u64,
     pub raster_decoded_pixels: u64,
+    /// `PAGE_TEXTURE_PIXELS` (less, in a test).
+    pub most_raster_pixels: u64,
     /// Where each address asked so far may be read from (`raster_address`'s answer, None: nowhere), found once: the
     /// file system is asked for an address never seen only, not at every draw (É1 of the check of 61935a0: two
     /// canonicalize a draw, 0.3 ms: a file named 10,000 times took 5.3 s a frame for ever). `address_checks` counts
@@ -615,8 +617,8 @@ struct Decoded {
     motion: Option<Motion>,
 }
 
-/// The most pixels the textures of a page's raster images may hold together (256 MB of RGBA): past it, an image is not
-/// shown. (A bundle's images are its writer's: not counted.)
+/// The most pixels the textures of a page's raster images may hold together (256 MB of RGBA): past it, those off screen
+/// give their place, and an image is not shown when none is. (A bundle's images are its writer's: not counted.)
 pub const PAGE_TEXTURE_PIXELS: u64 = 1 << 26;
 /// The most pixels decoded for a page in all (each image as often as it is decoded: a rounded variant, another size):
 /// a page cannot keep the workers decoding for ever.
@@ -752,6 +754,7 @@ impl ImageStore {
             queued: AddressSet::default(),
             refused: AddressSet::default(),
             raster_texture_pixels: 0,
+            most_raster_pixels: PAGE_TEXTURE_PIXELS,
             raster_decoded_pixels: 0,
             addresses: RefCell::new(SharedMap::default()),
             address_checks: std::cell::Cell::new(0),
@@ -856,6 +859,46 @@ impl ImageStore {
             }
         }
         (textures, freed)
+    }
+
+    /// The textures of raster images not drawn since the frame `since` began, the one drawn longest ago first, until `max`
+    /// bytes. Such an image is decoded again when it is drawn again, on a worker (nothing is shown of it meanwhile), so
+    /// only those whose file is still to be read go, and none once a page has spent half its decodes. An animated one
+    /// keeps its own.
+    fn release_rasters(&mut self, max: u64, since: u64) -> (Vec<u32>, u64) {
+        if self.raster_decoded_pixels > PAGE_DECODED_PIXELS / 2 {
+            return (Vec::new(), 0);
+        }
+        let mut undrawn: Vec<(u64, String, u32)> = self
+            .variants
+            .iter()
+            .filter(|(of, all)| all.iter().any(|v| v.frame < since) && !self.animations.contains_key(*of) && self.is_readable(of))
+            .flat_map(|(of, all)| all.iter().filter(|v| v.frame < since).map(|v| (v.used, of.clone(), v.texture)))
+            .collect();
+        undrawn.sort_unstable();
+        let (mut textures, mut freed) = (Vec::new(), 0u64);
+        for (_, of, texture) in undrawn {
+            if freed >= max {
+                break;
+            }
+            let Some(all) = self.variants.get_mut(&of) else { continue };
+            let Some(v) = all.iter().position(|v| v.texture == texture).map(|at| all.swap_remove(at)) else { continue };
+            self.uploaded.remove(&v.key);
+            self.raster_texture_pixels = self.raster_texture_pixels.saturating_sub(v.pixels);
+            if let Some(&(bytes, _)) = self.held.get(&texture) {
+                self.uncount(texture);
+                textures.push(texture);
+                freed += bytes as u64;
+            }
+        }
+        (textures, freed)
+    }
+
+    /// Whether a raster image's file can still be read.
+    fn is_readable(&self, address: &str) -> bool {
+        self.raster_address(address).is_some_and(|from| {
+            has_web_image(&from) || from.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) || lilyframe_compiler::held::is_file(&from)
+        })
     }
 
     /// The site's folder (for a bundle opened alone, its own): the only place an SVG image the bundle names by its
@@ -1677,8 +1720,15 @@ impl ImageStore {
             }
         }
         let pixels = u64::from(tw) * u64::from(th);
-        if self.raster_texture_pixels + pixels > PAGE_TEXTURE_PIXELS {
-            trace_image!("textures", key, "{}: refused, the page's textures hold {} pixels already", traced(key), self.raster_texture_pixels);
+        // Past what they may hold together, those off screen go first. (Not one the last frame drew: this one may draw it
+        // yet.)
+        let over = (self.raster_texture_pixels + pixels).saturating_sub(self.most_raster_pixels);
+        if over > 0 {
+            let (gone, _) = self.release_rasters(over * 4, self.frame.saturating_sub(1));
+            self.dropped.extend(gone);
+        }
+        if self.raster_texture_pixels + pixels > self.most_raster_pixels {
+            trace_image!("textures", key, "{}: refused, the page's textures hold {} pixels, all on screen or not to be read again", traced(key), self.raster_texture_pixels);
             self.refused.insert(key.to_owned());
             return None;
         }
