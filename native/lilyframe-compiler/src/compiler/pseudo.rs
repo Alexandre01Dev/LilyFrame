@@ -604,23 +604,29 @@ impl Compilation {
     }
 
     /// A counter an element (`own`; a pseudo-element: None) in `scope_end` resets, in place of the one an element before
-    /// it there made. The elements after it go on with it, unless an element around it made the one of that name it is
-    /// in: theirs is then that one (CSS Lists 3 §4.4, as Chromium: an `ol` straight in an `ol` does not renumber the items
-    /// after it; one a sibling of its parent made is not around it).
+    /// it there made. The elements after it go on with it, unless their parent has one of that name, its own or one it
+    /// goes on with: theirs is then that one, and the new one ends with its element (CSS Lists 3 §4.4.1, as Chromium 152:
+    /// an `ol` straight in an `ol` does not renumber the items after it).
     fn reset_counter(&mut self, name: String, scope_end: ElementId, own: Option<ElementId>, value: i32, step: i32) {
         let from = self.contained_from();
+        // (One that ends with the parent itself is the parent's.)
         if let Some(at) = self.counters[from..].iter().rposition(|k| k.name == name)
             && self.counters[from + at].scope_end == scope_end
+            && self.counters[from + at].maker != scope_end
         {
             self.counters.remove(from + at);
         }
-        // (The elements around are marked: `prune_counters`, just called for this one.)
-        let around = self.counters[from..].iter().rfind(|k| k.name == name).is_some_and(|k| self.around.get(k.maker) == Some(&self.around_mark));
-        self.counters.push(Counter { name, scope_end: own.filter(|_| around).unwrap_or(scope_end), maker: own.unwrap_or(NO_ELEMENT), value, step });
+        let around = self.counters[from..].iter().any(|k| k.name == name);
+        let maker = own.unwrap_or(NO_ELEMENT);
+        self.counters.push(Counter { name, scope_end: if around { maker } else { scope_end }, maker, value, step });
     }
 
     /// An element's (`own`; None: a pseudo-element's) counter-reset, then counter-increment, then counter-set.
     pub(crate) fn apply_counters(&mut self, scope_end: ElementId, own: Option<ElementId>, c: &Computed) {
+        if own.is_none() {
+            // (Those that ended with the pseudo-element before it.)
+            self.counters.retain(|k| k.scope_end != NO_ELEMENT);
+        }
         for (name, value) in counter_pairs(c.counter_reset.as_deref(), 0) {
             self.reset_counter(name, scope_end, own, value, 1);
         }
