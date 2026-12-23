@@ -907,3 +907,28 @@ fn a_float_after_the_last_break_is_under_the_trimmed_line() {
         ],
     );
 }
+
+/// The lines beside a column spanner are not trimmed there, but the first and the last ones of the container.
+#[test]
+fn a_container_s_trims_are_not_those_beside_its_spanners() {
+    check(
+        "spanners",
+        "body{margin:0;font:10px/20px Arial}section{display:flow-root}div{columns:3;text-box-trim:trim-both;orphans:1;widows:1;width:300px}b{display:block;column-span:all;font-weight:400}p{margin:0}",
+        &[
+        ("<section><div id=a><b id=b>x</b></div></section>", &[[0.0, 0.0, 300.0, 11.0], [0.0, 0.0, 300.0, 11.0]]),
+        ("<section><div id=a><b id=b>x</b><b id=c>x</b></div></section>", &[[0.0, 0.0, 300.0, 31.0], [0.0, 0.0, 300.0, 16.0], [0.0, 16.0, 300.0, 15.0]]),
+        ("<section><div id=a><b id=b>x</b>x<b id=c>x</b></div></section>", &[[0.0, 0.0, 300.0, 51.0], [0.0, 0.0, 300.0, 16.0], [0.0, 36.0, 300.0, 15.0]]),
+        ("<section><div id=a>x<b id=b>x</b>x<b id=c>x</b></div></section>", &[[0.0, 0.0, 300.0, 71.0], [0.0, 16.0, 300.0, 20.0], [0.0, 56.0, 300.0, 15.0]]),
+        ("<section><div id=a>x<b id=b>x</b>x<b id=c>x</b>x</div></section>", &[[0.0, 0.0, 300.0, 91.0], [0.0, 16.0, 300.0, 20.0], [0.0, 56.0, 300.0, 20.0]]),
+        ("<section><div id=a>x<b id=b>x</b>x<br>x<br>x<b id=c>x</b>x</div></section>", &[[0.0, 0.0, 300.0, 91.0], [0.0, 16.0, 300.0, 20.0], [0.0, 56.0, 300.0, 20.0]]),
+        ("<section><div id=a>x<b id=b>x</b>x<br>x<br>x<br>x<b id=c>x</b>x</div></section>", &[[0.0, 0.0, 300.0, 106.0], [0.0, 16.0, 300.0, 20.0], [0.0, 71.0, 300.0, 20.0]]),
+        ("<section><div id=a>x<br>x<br>x<br>x<b id=b>x</b></div></section>", &[[0.0, 0.0, 300.0, 46.0], [0.0, 31.0, 300.0, 15.0]]),
+        ("<section><div id=a>x<br>x<br>x<br>x<b id=b>x</b>x</div></section>", &[[0.0, 0.0, 300.0, 66.0], [0.0, 31.0, 300.0, 20.0]]),
+        ("<section><div id=a><b id=b>x</b>x<br>x<br>x<br>x</div></section>", &[[0.0, 0.0, 300.0, 51.0], [0.0, 0.0, 300.0, 16.0]]),
+        ("<section><div id=a><p id=b>x</p><b id=c>x</b><p id=d>x</p><b id=e>x</b></div></section>", &[[0.0, 0.0, 300.0, 71.0], [0.0, 0.0, 93.328, 16.0], [0.0, 16.0, 300.0, 20.0], [0.0, 36.0, 93.328, 20.0], [0.0, 56.0, 300.0, 15.0]]),
+        ("<section><div id=a style='text-box-trim:trim-start'><b id=b>x</b>x<b id=c>x</b></div></section>", &[[0.0, 0.0, 300.0, 56.0], [0.0, 0.0, 300.0, 16.0], [0.0, 36.0, 300.0, 20.0]]),
+        ("<section><div id=a style='text-box-trim:trim-end'><b id=b>x</b>x<b id=c>x</b></div></section>", &[[0.0, 0.0, 300.0, 55.0], [0.0, 0.0, 300.0, 20.0], [0.0, 40.0, 300.0, 15.0]]),
+        ("<section><div id=a style='text-box-trim:trim-end'>x<b id=b>x</b></div></section>", &[[0.0, 0.0, 300.0, 35.0], [0.0, 20.0, 300.0, 15.0]]),
+        ],
+    );
+}
