@@ -192,7 +192,9 @@ pub fn frame_worlds() -> crate::frames::FrogletWorlds {
         for note in notes {
             eprintln!("{note}");
         }
-        let path = locate(Path::new(site), &script).map_err(|why| eprintln!("{why}")).ok()?;
+        // (The frame's site is written in Windows' form, which names no folder elsewhere.)
+        let site = lilyframe_compiler::site::os_path(site);
+        let path = locate(Path::new(&*site), &script).map_err(|why| eprintln!("{why}")).ok()?;
         match FrogletWorld::open(&path, &script.prefix) {
             Ok(mut world) => {
                 world.set_channels(channels);
