@@ -1248,6 +1248,8 @@ struct Node {
     /// A multi-column container's columns as its layout filled them (`BoxRecord::columns`), 0 for any other box: its
     /// rules go in the gaps between them (audit of 2026-11-25, A1).
     columns: u16,
+    /// Its content box has a height of its own (`BoxRecord::definite`), which its inline boxes' offsets are of.
+    definite: bool,
     /// A fixed box is below it: hit-testing does not prune it by its bounds or its clip.
     fixed_inside: bool,
     /// An absolute box is below it with none but static boxes between them (one with a transformation among them, which
@@ -3367,6 +3369,7 @@ impl UiDocument {
             staged.baseline = f64::NAN;
             staged.scroller = [0.0; 4];
             staged.columns = 0;
+            staged.definite = false;
         }
         Ok(Placement {
             slot,
@@ -3474,6 +3477,7 @@ impl UiDocument {
             && node.baseline.to_bits() == baseline.to_bits()
             && node.scroller == scroller
             && node.columns == laid_out.columns
+            && node.definite == laid_out.definite
             && node.record_index == record_index
         {
             return Ok(None);
@@ -3488,6 +3492,7 @@ impl UiDocument {
         staged.baseline = baseline;
         staged.scroller = scroller;
         staged.columns = laid_out.columns;
+        staged.definite = laid_out.definite;
         staged.record_index = record_index;
         Ok(Some(Placement {
             slot,
@@ -3904,6 +3909,7 @@ impl UiDocument {
             baseline: f64::NAN,
             scroller: [0.0; 4],
             columns: 0,
+            definite: false,
             fixed_inside: false,
             absolute_inside: false,
             record_index: 0,

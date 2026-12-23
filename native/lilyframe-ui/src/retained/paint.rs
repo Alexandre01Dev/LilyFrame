@@ -2269,21 +2269,19 @@ impl Fragment {
 #[derive(Clone, Copy)]
 struct Shifts {
     container: u32,
-    width: f64,
+    width: Option<f64>,
     height: Option<f64>,
 }
 
 impl Shifts {
     fn of(document: &UiDocument, container: u32, content_box: PaintRect) -> Shifts {
+        // A percentage across the lines is of the container's size there when that is its own, not one of what it holds.
+        let across = document.slots[container as usize].node.is_some_and(|node| node.definite);
+        let vertical = document.styles[container as usize].layout.writing_mode.is_vertical();
         Shifts {
             container,
-            width: content_box.width,
-            // Vertical percentages refer to the content height only when it is a length (as the layout does).
-            height: matches!(
-                document.styles[container as usize].layout.height,
-                crate::flex::Length::Points(_)
-            )
-            .then_some(content_box.height),
+            width: (across || !vertical).then_some(content_box.width),
+            height: (across || vertical).then_some(content_box.height),
         }
     }
 
@@ -2297,7 +2295,7 @@ impl Shifts {
             }
             let layout = &document.styles[current as usize].layout;
             if layout.inline && layout.display == Display::Block {
-                let (dx, dy) = layout.relative_offset(Some(self.width), self.height);
+                let (dx, dy) = layout.relative_offset(self.width, self.height);
                 x += dx;
                 y += dy;
             }

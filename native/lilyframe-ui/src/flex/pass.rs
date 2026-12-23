@@ -185,6 +185,9 @@ pub(crate) struct BoxRecord {
     /// of `column-fill: auto` or of a height limit included, at most `u16::MAX`), 0 for any other box: the
     /// display list draws a rule in each gap between two of them (audit of 2026-11-25, A1). In the record's padding.
     pub columns: u16,
+    /// Its content box has a height of its own, not one of what it holds: a percentage of its relatively positioned
+    /// inline boxes' `top` or `bottom` is of it. In the record's padding.
+    pub definite: bool,
 }
 
 impl BoxRecord {
@@ -2267,6 +2270,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 collapse: NONE,
                 flags: 0,
                 columns: 0,
+                definite: false,
             },
             base,
             count,
@@ -5419,7 +5423,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         depth,
                         (child_base, index, end),
                         0,
-                        (inner_width, inner_height),
+                        (inner_width, inner_height, None),
                         (0.0, 0.0),
                         false,
                     )?;
@@ -7925,6 +7929,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             height.filter(|_| !indefinite_height).map(|height| (height - extra_height - gutter_height).max(0.0))
         };
+        // An offset is of this box's own height, not of one that goes up through it.
+        let own_height = inner_height.filter(|_| !passed);
         let (child_base, child_count) = self.push_children(node)?;
         // A multi-column container lays its children out at the width of a column, then shares them out between
         // its columns (`multicol.rs`, document ABI 44).
@@ -8103,7 +8109,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     depth,
                     (child_base, index, end),
                     result_base,
-                    (Some(inner_width), inner_height),
+                    (Some(inner_width), inner_height, own_height),
                     (content_left, run_top),
                     true,
                 )?;
@@ -8116,7 +8122,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         depth,
                         (child_base, index, end),
                         result_base,
-                        (Some(inner_width), inner_height),
+                        (Some(inner_width), inner_height, own_height),
                         (content_left, run_top),
                         true,
                     )?;
@@ -8138,7 +8144,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         depth,
                         (child_base, index, end),
                         result_base,
-                        (Some(inner_width), inner_height),
+                        (Some(inner_width), inner_height, own_height),
                         (content_left, run_top),
                         true,
                     )?;
@@ -8159,7 +8165,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         depth,
                         (child_base, index, end),
                         result_base,
-                        (Some(inner_width), inner_height),
+                        (Some(inner_width), inner_height, own_height),
                         (content_left, run_top),
                         true,
                     )?;
@@ -8175,7 +8181,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             depth,
                             (child_base, index, end),
                             result_base,
-                            (Some(inner_width), inner_height),
+                            (Some(inner_width), inner_height, own_height),
                             (content_left, run_top),
                             true,
                         )?;
@@ -8213,7 +8219,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             depth,
                             (child_base, index, end),
                             result_base,
-                            (Some(inner_width), inner_height),
+                            (Some(inner_width), inner_height, own_height),
                             (content_left, run_top),
                             true,
                         )?;
@@ -8242,7 +8248,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                                 depth,
                                 (child_base, index, end),
                                 result_base,
-                                (Some(inner_width), inner_height),
+                                (Some(inner_width), inner_height, own_height),
                                 (content_left, run_top),
                                 true,
                             )?;
@@ -8284,7 +8290,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         depth,
                         (child_base, index, end),
                         result_base,
-                        (Some(inner_width), inner_height),
+                        (Some(inner_width), inner_height, own_height),
                         (content_left, run_top),
                         true,
                     )?;
@@ -8767,8 +8773,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     child_top,
                     child_margin,
                     Some(inner_width),
-                    // (An offset is of this box's own height, not of one that goes up through it.)
-                    inner_height.filter(|_| !passed),
+                    own_height,
                 )?;
                 self.ws.results[result_base + index] = placed;
                 under_room = Some(if through { 0.0 } else { line_room.under });
@@ -8861,7 +8866,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 let (_, shift) = source
                     .style(child)
-                    .relative_offset(Some(inner_width), inner_height.filter(|_| !passed));
+                    .relative_offset(Some(inner_width), own_height);
                 self.ws.records[placed as usize].y = committed + shift;
             }
         }
@@ -9162,6 +9167,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         record_mut.baseline = first_baseline.unwrap_or(f64::NAN);
         record_mut.collapse = collapse;
         record_mut.columns = columns_filled;
+        record_mut.definite = own_height.is_some();
         if !own_context && self.ws.exclusions.len() > floats_at_entry {
             record_mut.flags |= FLOATS;
         }
@@ -9322,6 +9328,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         (None, None) => PENDING,
                     },
                     columns: 0,
+                    definite: false,
                 })?;
                 self.ws.results[result_base + index] = pending;
                 continue;

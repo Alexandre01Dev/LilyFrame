@@ -2030,7 +2030,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Lay a run out in `width` from `(left, top)` in its container's box: fill `results` for its inline-level
-    /// children and return its lines.
+    /// children and return its lines. `own_height` is the container's content height when it is its own, which a
+    /// relatively positioned inline box's `top` and `bottom` are of (the painter goes by `BoxRecord::definite`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn lay_out_run(
         &mut self,
@@ -2038,7 +2039,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         depth: usize,
         children: (usize, usize, usize),
         result_base: usize,
-        (inner_width, inner_height): (Option<f64>, Option<f64>),
+        (inner_width, inner_height, own_height): (Option<f64>, Option<f64>, Option<f64>),
         (left, top): (f64, f64),
         place: bool,
     ) -> Result<inline::Lines, PassError> {
@@ -2272,12 +2273,6 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
             }
         }
-        // A relatively positioned inline box moves with what it holds: its vertical percentages refer to the
-        // container's content height only when that is a length (the painter resolves them the same way).
-        let offset_height = match self.style(container).height {
-            Length::Points(_) => inner_height,
-            _ => None,
-        };
         // Records, relative to the parent's box, from the last entry up; an inline box's after its children's. A float
         // or an absolute box among them is laid out here, its own lines in place of the run's: these are kept aside
         // for the floats' anchors below and the columns (`keep_lines`).
@@ -2285,7 +2280,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let run_baselines = std::mem::take(&mut self.ws.run_baselines);
         let run_places = std::mem::take(&mut self.ws.run_places);
         let run_clamp = self.ws.run_clamp;
-        let records = self.run_records((start, len), (inner_width, inner_height), offset_height, depth, (left, top), &run_baselines);
+        let records = self.run_records((start, len), (inner_width, inner_height), own_height, depth, (left, top), &run_baselines);
         self.ws.run_lines = run_lines;
         self.ws.run_baselines = run_baselines;
         self.ws.run_places = run_places;
@@ -2526,6 +2521,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 collapse: NONE,
                 flags: super::PENDING | place.flags(),
                 columns: 0,
+                definite: false,
             });
         };
         let frame = super::StaticFrame {
@@ -2792,6 +2788,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             collapse: NONE,
                             flags: 0,
                             columns: 0,
+                            definite: false,
                         },
                         base,
                         count,
@@ -2820,6 +2817,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         collapse: NONE,
                         flags: 0,
                         columns: 0,
+                        definite: false,
                     })?
                 }
             };

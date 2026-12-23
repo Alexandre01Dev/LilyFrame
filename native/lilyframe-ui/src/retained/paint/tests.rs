@@ -7020,6 +7020,75 @@ fn relative_inline_boxes_move_what_they_hold() {
     );
 }
 
+/// The percentage of a relatively positioned inline box's `top` is of its container's content height when that is its own:
+/// one its flex row, its grid or its insets give it, not the height of its lines nor a least one (WPT css-flexbox
+/// `position-relative-percentage-top-001`; Chromium 152, the same boxes with lines 20 high).
+#[test]
+fn a_relative_inline_box_moves_by_a_share_of_a_height_its_container_is_given() {
+    use crate::flex::{Align, Position};
+    use crate::retained::{PaintCommand, Strut};
+    let moved = |outer: &dyn Fn(&mut Style), inner: &dyn Fn(&mut Style), wrapped: bool| {
+        let lay = |top: Length| {
+            let (mut document, font) = document();
+            let mut text = String::new();
+            let mut root = sized(400.0, 400.0);
+            root.layout.display = Display::Block;
+            let mut around = sized(200.0, 100.0);
+            around.layout.display = Display::Flex;
+            around.layout.align_items = Align::Stretch;
+            outer(&mut around);
+            let mut block = Style::default();
+            block.layout.display = Display::Block;
+            block.strut = Some(Strut { font, style: SET });
+            let mut item = block;
+            inner(&mut item);
+            let mut span = block;
+            span.layout.inline = true;
+            span.layout.position = Position::Relative;
+            span.layout.inset.top = top;
+            let mut operations = vec![insert(None, root), insert(Some(0), around), insert(Some(1), item)];
+            if wrapped {
+                operations.push(insert(Some(2), block));
+            }
+            let held = operations.len() - 1;
+            operations.push(insert(Some(held), span));
+            operations.push(insert(Some(held + 1), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))));
+            let ids = apply(&mut document, &operations, &text);
+            let line = document.display_list().commands.iter().find_map(|command| match command {
+                PaintCommand::Text { line, .. } => Some(line.y),
+                _ => None,
+            });
+            let rects = rects_of(&document, &ids);
+            (rects[held + 1].1, line.unwrap(), rects[held].3)
+        };
+        let (still, share) = (lay(Length::Points(0.0)), lay(Length::Percent(50.0)));
+        assert_eq!(share.0 - still.0, share.1 - still.1, "painted where it is laid out");
+        (share.0 - still.0, still.2)
+    };
+    let nothing = |_: &mut Style| {};
+    let auto = |style: &mut Style| style.layout.height = Length::Auto;
+    let start = |style: &mut Style| style.layout.align_items = Align::FlexStart;
+    let line = moved(&auto, &nothing, false).1;
+    // A row's item is as high as its row, given a height or not; one at its start is as high as its line.
+    assert_eq!(moved(&nothing, &nothing, false), (50.0, 100.0));
+    assert_eq!(moved(&auto, &nothing, false), (line / 2.0, line));
+    assert_eq!(moved(&start, &nothing, false), (0.0, line));
+    // A column gives its item the height it flexes to, a grid that of its row.
+    assert_eq!(moved(&|style| style.layout.direction = FlexDirection::Column, &nothing, false), (line / 2.0, line));
+    assert_eq!(moved(&|style| (style.layout.display, style.layout.height) = (Display::Grid, Length::Auto), &nothing, false), (line / 2.0, line));
+    // Its own share of a height, and what its insets leave.
+    let block = |style: &mut Style| style.layout.display = Display::Block;
+    assert_eq!(moved(&block, &|style| style.layout.height = Length::Percent(80.0), false), (40.0, 80.0));
+    let between = |style: &mut Style| {
+        style.layout.position = Position::Absolute;
+        (style.layout.inset.top, style.layout.inset.bottom) = (Length::Points(0.0), Length::Points(40.0));
+    };
+    assert_eq!(moved(&|style| (style.layout.display, style.layout.position) = (Display::Block, Position::Relative), &between, false), (30.0, 60.0));
+    // Not a least height, nor a block's in it.
+    assert_eq!(moved(&block, &|style| style.layout.min_height = Length::Points(60.0), false), (0.0, 60.0));
+    assert_eq!(moved(&nothing, &nothing, true), (0.0, line));
+}
+
 /// A fixed box inside an absolute box that waits for the root itself (a static box between them) is laid out with it,
 /// at its static position (WPT CSS2 `absolute-non-replaced-max-height-001`, Edge 158's box: 96 × 48 at the absolute
 /// box's content start).
