@@ -12941,6 +12941,16 @@ fn an_initial_letter_lowers_and_indents_its_lines() {
     let ids = apply(&mut document, &lines, &text);
     let rects = rects_of(&document, &ids);
     assert_eq!((rects[1].3, rects[2].1, rects[3].1, rects[5].0), (35.0, 2.0 - 37.0, 0.0, 40.0));
+    // So does a float before the line; not one it is below.
+    for (wide, float, line) in [(40.0, -1.0, 0.0), (200.0, 0.0, 41.0)] {
+        let mut before = letter(1, Float::Left);
+        (before.layout.initial_letter, before.layout.width, before.layout.margin.top) = (None, Length::Points(wide), Length::ZERO);
+        lines[2] = insert(Some(1), before);
+        let (mut document, _) = self::document();
+        let ids = apply(&mut document, &lines, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[2].1, rects[3].1), (float, line), "{wide}");
+    }
 }
 
 /// What follows an `initial-letter` higher than its block's lines: a float of its side goes below it, one of the other side

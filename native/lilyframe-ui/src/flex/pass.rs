@@ -7666,13 +7666,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if mode.turned() { (under, over) } else { (over, under) }
     }
 
-    /// How far below the top of its first line the text of `node` starts, by its `text-box-edge` (Chromium 152
-    /// `inline_layout_algorithm.cc`, `ApplyTextBoxTrim`).
+    /// How far below the top of its first line, which floats may have put lower, the text of `node` starts, by its
+    /// `text-box-edge` (Chromium 152 `inline_layout_algorithm.cc`, `ApplyTextBoxTrim`).
     fn trimmed_start(&self, node: u32, lines: &crate::inline::Lines) -> f64 {
         let (Some(baseline), Some(strut)) = (lines.first_baseline, self.line_strut(node, true)) else {
             return 0.0;
         };
-        baseline - self.text_edges(node, &strut).0
+        baseline - self.ws.run_lines.first().map_or(0.0, |line| line[0]) - self.text_edges(node, &strut).0
     }
 
     /// How far above the bottom of its lines, which start at `top`, it ends: not above the floats that a break there clears.
@@ -7911,8 +7911,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut run_end = 0usize;
         // How much lower the run after an `initial-letter` starts.
         let mut lowered = 0.0;
-        // Where that letter is among the children, and how much of it is for the lines it is raised by.
-        let mut letter: Option<(usize, f64)> = None;
+        // How much of it is for the lines the letter is raised by.
+        let mut raised = 0.0;
         // The layout root's first block-level child in its flow is the root element.
         let mut root_element_seen = false;
         // The room its body fills (`Pass::filled`): its own less its margins, border, padding and scrollbar.
@@ -7937,9 +7937,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     };
                 let sizes = (inner_width, inner_height);
                 self.ws.results[result_base + index] = if self.own_style(child).initial_letter.is_some() {
-                    let (placed, [below, raised]) = self.lay_out_letter((node, child), depth, sizes, content_left, top)?;
-                    (lowered, letter) = (below + raised, Some((index, raised)));
-                    placed
+                    let (letter, [below, over]) = self.lay_out_letter((node, child), depth, sizes, content_left, top)?;
+                    (lowered, raised) = (below + over, over);
+                    letter
                 } else {
                     self.lay_out_float(child, depth, sizes, content_left, top)?
                 };
@@ -7955,7 +7955,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 } else {
                     active.resolve()
                 };
-                let (lowered, letter) = (std::mem::take(&mut lowered), letter.take());
+                let (lowered, raised) = (std::mem::take(&mut lowered), std::mem::take(&mut raised));
                 let clamped_before = self.clamp == Some(0);
                 let mut run_top = committed + offset + lowered;
                 let blocks = self.ws.clamped_blocks.len();
@@ -8037,14 +8037,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     )?;
                 }
                 if on_first.is_none() && collapsing_first && lines.count > 0 && holds(first_in_flow) {
-                    // (An `initial-letter` goes up with its line, and the room it was raised by is trimmed too; its lines go
-                    // around where it was: Chromium 152, probed, WPT css-inline `text-box-trim-initial-letter-start-001`.)
-                    let trim = self.trimmed_start(node, &lines) + letter.map_or(0.0, |(_, raised)| raised);
+                    // (The room of a raised `initial-letter` too: WPT css-inline `text-box-trim-initial-letter-start-001`.)
+                    let trim = self.trimmed_start(node, &lines) + raised;
                     if trim != 0.0 {
-                        if let Some((at, _)) = letter {
-                            let placed = self.ws.records[self.ws.results[result_base + at] as usize];
-                            self.ws.results[result_base + at] = self.push_record(BoxRecord { y: placed.y - trim, ..placed })?;
-                        }
+                        let on_top = lines.first_baseline;
                         self.ws.float_anchors.truncate(anchors);
                         self.ws.run_statics.truncate(statics_mark);
                         run_top -= trim;
@@ -8057,6 +8053,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             (content_left, run_top),
                             true,
                         )?;
+                        // The floats before it go up with it, unless it went below them; the lines go around where they were
+                        // (Chromium 152, probed; WPT css-inline `out-of-flow-002`).
+                        for at in 0..index {
+                            let child = self.ws.children[child_base + at];
+                            if lines.first_baseline == on_top && self.in_flow(child) && self.floating(child) {
+                                let placed = self.ws.records[self.ws.results[result_base + at] as usize];
+                                self.ws.results[result_base + at] = self.push_record(BoxRecord { y: placed.y - trim, ..placed })?;
+                            }
+                        }
                     }
                 }
                 // Ruby annotations over its first line: it goes down by what they need more than the padding or the
