@@ -9004,7 +9004,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             content: 0.0,
         };
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
-        // space, never above the content box (safe); distributed values fall back to start or center.
+        // space, above the content box where it is `unsafe`, written, alone; distributed values fall back to start or center.
         let slack = height
             - content_end(if own_bottom || dropped {
                 0.0
@@ -9030,7 +9030,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             _ => 0.0,
         };
-        if shift > 0.0 {
+        if shift > 0.0 || shift < 0.0 && style.align_content_unsafe {
             for index in 0..child_count {
                 let child = self.ws.children[child_base + index];
                 let placed = self.ws.results[result_base + index];

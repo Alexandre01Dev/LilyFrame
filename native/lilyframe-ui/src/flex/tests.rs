@@ -7599,3 +7599,28 @@ fn a_long_table_is_laid_out_in_linear_time() {
         }
     }
 }
+
+/// `align-content` on a block whose content is higher than it: from the top, but where `unsafe` is written, which lets it
+/// out above as it is aligned (Edge 159, probed on 320 cases; WPT css-align `blocks/align-content-block-003`).
+#[test]
+fn a_blocks_unsafe_content_goes_out_above_it() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (align, spills, tall, expected) in [
+        (AlignContent::Center, false, 50.0, 0.0),
+        (AlignContent::FlexEnd, false, 50.0, 0.0),
+        (AlignContent::Center, true, 50.0, -15.0),
+        (AlignContent::FlexEnd, true, 50.0, -30.0),
+        (AlignContent::FlexStart, true, 50.0, 0.0),
+        // Room to spare: the same either way.
+        (AlignContent::Center, true, 10.0, 5.0),
+        (AlignContent::Center, false, 10.0, 5.0),
+    ] {
+        let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+        let outer = tree.add(NodeId::ROOT, Style { height: p(20.0), align_content: align, align_content_unsafe: spills, ..block }).unwrap();
+        let content = tree.add(outer, Style { height: p(tall), ..block }).unwrap();
+        let still = tree.add(outer, Style { position: Position::Absolute, height: p(5.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, content).y, expected, "{align:?} {spills} {tall}");
+        assert_eq!(bounds(&layout, still).y, expected + tall, "{align:?} {spills} {tall}: a static position moves with it");
+    }
+}

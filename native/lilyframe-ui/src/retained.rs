@@ -801,26 +801,33 @@ impl StylePatch {
         }
         if has(fields::WRAP) {
             to.wrap = from.wrap;
+            to.flex_line_count = from.flex_line_count;
         }
         if has(fields::JUSTIFY_CONTENT) {
             to.justify_content = from.justify_content;
+            to.justify_content_safe = from.justify_content_safe;
         }
         // A block container's justify-items and a block-level box's justify-self go with the flex alignments.
         if has(fields::ALIGN_ITEMS) {
             to.align_items = from.align_items;
+            to.align_items_safe = from.align_items_safe;
             to.justify_items = from.justify_items;
         }
         if has(fields::ALIGN_SELF) {
             to.align_self = from.align_self;
+            (to.align_self_safe, to.align_self_unsafe) = (from.align_self_safe, from.align_self_unsafe);
             to.justify_self = from.justify_self;
+            to.justify_self_unsafe = from.justify_self_unsafe;
             to.vertical_align = from.vertical_align;
         }
         if has(fields::ALIGN_CONTENT) {
             to.align_content = from.align_content;
+            (to.align_content_safe, to.align_content_unsafe) = (from.align_content_safe, from.align_content_unsafe);
         }
         if has(fields::POSITION) {
             to.position = from.position;
             to.float = from.float;
+            to.initial_letter = from.initial_letter;
             to.clear = from.clear;
         }
         // The scrollbars' width goes with the overflow (document ABI 9), and what its word's high bits say (ABI 50).

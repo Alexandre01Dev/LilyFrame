@@ -2828,6 +2828,11 @@ fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
             assert_eq!((back.align_content, back.justify_content), (value | safe, value | safe));
         }
     }
+    // `LF_UI_ALIGN_UNSAFE` on `align_content` (document ABI 52); `justify_content` has none.
+    let spills = decode(&RawStyle { align_content: 0x202, ..base }).unwrap();
+    assert!(spills.layout.align_content_unsafe && !spills.layout.align_content_safe);
+    assert_eq!(raw_style(&spills).align_content, 0x202);
+    assert!(decode(&RawStyle { justify_content: 0x202, ..base }).is_none());
     let baselines = decode(&RawStyle { align_content: 7, justify_content: 8, ..base }).unwrap();
     assert_eq!(
         (baselines.layout.align_content, baselines.layout.justify_content),
@@ -2837,8 +2842,10 @@ fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
         assert!(decode(&RawStyle { align_items: malformed, ..base }).is_none(), "align_items {malformed:#x}");
         assert!(decode(&RawStyle { align_self: malformed, ..base }).is_none(), "align_self {malformed:#x}");
     }
-    for malformed in [9u32, 0x200, 0x109, 1 << 31] {
+    for malformed in [9u32, 0x209, 0x400, 0x109, 1 << 31] {
         assert!(decode(&RawStyle { align_content: malformed, ..base }).is_none(), "align_content {malformed:#x}");
+    }
+    for malformed in [9u32, 0x200, 0x109, 1 << 31] {
         assert!(decode(&RawStyle { justify_content: malformed, ..base }).is_none(), "justify_content {malformed:#x}");
     }
     // `wrap`: 3 is `balance`, 4 `wrap-reverse balance`.

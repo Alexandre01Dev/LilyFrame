@@ -755,7 +755,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * the fallback alignments (start, end) and no line count until theirs land. */
 #define LF_UI_ALIGN_SAFE 0x100u
 /* CSS unsafe, written, or-ed into align_self and justify_self (document ABI 52): an absolute box that overflows between
- * its insets stays where it is aligned, instead of being moved back into its containing block. */
+ * its insets stays where it is aligned, instead of being moved back into its containing block. Or-ed into align_content
+ * too: a block container's content higher than it goes out above it as aligned, instead of starting at its top. */
 #define LF_UI_ALIGN_UNSAFE 0x200u
 /* Lot 48. float_side above its low byte: CSS initial-letter on a ::first-letter's box, its size in 64ths of a line in
  * bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines of the size, raise is

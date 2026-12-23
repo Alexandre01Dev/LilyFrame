@@ -507,6 +507,10 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         s.align_self.0 |= UiAlign::Unsafe.0;
     }
     s.align_content.0 |= safe(SAFE_CONTENT);
+    // (Written, it lets a block's content out above its start, where the default keeps it: `LF_UI_ALIGN_UNSAFE`.)
+    if c.safe & crate::computed::UNSAFE_CONTENT != 0 {
+        s.align_content.0 |= UiAlign::Unsafe.0;
+    }
     s.justify_content.0 |= safe(SAFE_JUSTIFY);
     s.wrap.0 |= u32::from(c.flex_line_count) << lot48::FLEX_LINE_COUNT_SHIFT;
     let track = matches!(

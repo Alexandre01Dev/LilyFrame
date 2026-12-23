@@ -2315,8 +2315,9 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     field!(
         fields::ALIGN_CONTENT,
         {
-            layout.align_content = align_content(raw.align_content & !ALIGN_SAFE)?;
+            layout.align_content = align_content(raw.align_content & !(ALIGN_SAFE | ALIGN_UNSAFE))?;
             layout.align_content_safe = raw.align_content & ALIGN_SAFE != 0;
+            layout.align_content_unsafe = raw.align_content & ALIGN_UNSAFE != 0;
         },
         raw.align_content == 0
     );
@@ -3026,7 +3027,7 @@ fn wrap(value: u32) -> Option<FlexWrap> {
 /// bit of `LF_UI_JUSTIFY_SELF_SAFE`.
 const ALIGN_SAFE: u32 = 0x100;
 
-/// `LF_UI_ALIGN_UNSAFE`: or-ed into `align_self` and `justify_self`.
+/// `LF_UI_ALIGN_UNSAFE`: or-ed into `align_self`, `justify_self` and `align_content`.
 const ALIGN_UNSAFE: u32 = 0x200;
 
 const JUSTIFY_CONTENTS: [JustifyContent; 9] = [
@@ -3450,7 +3451,9 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             ],
         ) | if layout.align_self_safe { ALIGN_SAFE } else { 0 }
             | if layout.align_self_unsafe { ALIGN_UNSAFE } else { 0 },
-        align_content: index(layout.align_content, &ALIGN_CONTENTS) | if layout.align_content_safe { ALIGN_SAFE } else { 0 },
+        align_content: index(layout.align_content, &ALIGN_CONTENTS)
+            | if layout.align_content_safe { ALIGN_SAFE } else { 0 }
+            | if layout.align_content_unsafe { ALIGN_UNSAFE } else { 0 },
         position: index(
             layout.position,
             &[

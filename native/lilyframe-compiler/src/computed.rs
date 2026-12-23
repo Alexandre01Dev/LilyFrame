@@ -660,6 +660,8 @@ pub const SAFE_CONTENT: u8 = 4;
 pub const SAFE_JUSTIFY: u8 = 8;
 /// `align-self` has CSS `unsafe`, written.
 pub const UNSAFE_SELF: u8 = 16;
+/// `align-content` has CSS `unsafe`, written.
+pub const UNSAFE_CONTENT: u8 = 32;
 
 impl RareComputed {
     /// CSS's initial values.
