@@ -6,6 +6,7 @@ use super::Compilation;
 use crate::computed::Computed;
 use crate::css_parser::Declaration;
 use crate::html::ElementId;
+use crate::values::{logical_to_physical, logical_to_physical_in};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -38,13 +39,26 @@ impl Taken {
 }
 
 impl Compilation {
-    /// The declarations of an element that name `inherit`, each property noted once (of those `Facts` knows).
+    /// The declarations of an element that name `inherit`, each property noted once (of those `Facts` knows). One that is
+    /// another in each writing mode and direction is noted as all of these: which it is, is the element's own.
     #[cold]
     pub(super) fn note_taken(&mut self, list: &[Rc<Declaration>], facts: &[Rc<Facts>]) {
+        let taken = &mut self.taken;
+        let mut note = |property: &str| {
+            let new = !taken.names.contains(property);
+            if new {
+                taken.names.insert(property.to_string());
+                taken.properties.push(Rc::new(Declaration { property: property.to_string(), value: "inherit".into(), important: false }));
+            }
+            new
+        };
         for (d, _) in list.iter().zip(facts).filter(|(_, f)| f.bits & TAKES != 0) {
-            if !self.taken.names.contains(&d.property) {
-                self.taken.names.insert(d.property.clone());
-                self.taken.properties.push(Rc::new(Declaration { property: d.property.clone(), value: "inherit".into(), important: false }));
+            if note(&d.property) && logical_to_physical(&d.property) != d.property {
+                for mode in ["horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"] {
+                    for direction in ["ltr", "rtl"] {
+                        note(&logical_to_physical_in(&d.property, mode, direction));
+                    }
+                }
             }
         }
     }

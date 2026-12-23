@@ -2373,3 +2373,23 @@ fn a_pictures_sources_changed_choose_its_image_again() {
         assert_eq!(shown(&page).as_deref(), want, "{inner}");
     }
 }
+
+/// A side taken by a name of the text's direction is the one it is for the element that takes it, in a writing mode or a
+/// direction of its own.
+#[test]
+fn a_logical_side_taken_by_name_follows_the_parent() {
+    for (changed, rule) in [
+        ("padding-right", "direction: rtl; padding-inline-start: inherit"),
+        ("padding-left", "direction: rtl; padding-inline-end: inherit"),
+        ("padding-top", "writing-mode: vertical-rl; padding-inline-start: inherit"),
+        ("padding-right", "writing-mode: vertical-rl; padding-block-start: inherit"),
+        ("padding-bottom", "writing-mode: sideways-lr; padding-inline-start: inherit"),
+        ("height", "writing-mode: vertical-lr; inline-size: inherit"),
+        ("border-top-right-radius", "direction: rtl; border-start-start-radius: inherit"),
+    ] {
+        let body = format!(
+            "<style>b, i {{ display: block }} .one {{ {changed}: 2px }} .two {{ {changed}: 5px }} i {{ {rule} }}</style><p id=p><b id=b class=one><i>c</i></b></p>"
+        );
+        assert!(same(&body, |dom| noted(dom, "b", "class", Some("two"))) > 0, "{changed}, {rule}");
+    }
+}
