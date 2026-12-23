@@ -3625,10 +3625,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // (Children not rendered, `display: none`: nothing to break, among blocks; WPT css-align `blocks/align-content-block-002`:
         // a `script` after the blocks of a body in columns kept it whole.)
         let mut hidden = 0usize;
+        // (Inline absolute boxes an ancestor lays out, `inline_placeholder`: on the lines, which they move with.)
+        let mut on_lines = 0usize;
         for &index in &self.ws.record_children[children.clone()] {
             let child = &self.ws.records[index as usize];
             if self.placeholder(child) {
                 placeholders += 1;
+                continue;
+            }
+            if self.inline_placeholder(child) && parallel.is_none() {
+                on_lines += 1;
                 continue;
             }
             if self.not_rendered(child) {
@@ -3661,13 +3667,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             return if inline == 0 && hidden == 0 && !empty { Fragmentation::Parallel(lines) } else { Fragmentation::Whole };
         }
         match inline {
+            0 if on_lines > 0 => Fragmentation::Whole,
             0 => Fragmentation::Split,
             // (Lines with a hidden child among them: kept whole, as before.)
             _ if hidden > 0 => Fragmentation::Whole,
             _ if empty => Fragmentation::Whole,
-            // (Lines and absolute boxes among them: kept whole, as before they were broken on their own.)
+            // (Lines and absolute boxes it lays out among them: kept whole, as before they were broken on their own.)
             _ if holds_absolutes => Fragmentation::Whole,
-            all if all + placeholders == children.len() => self.lines_of(record).map_or(Fragmentation::Whole, Fragmentation::Lines),
+            all if all + placeholders + on_lines == children.len() => {
+                self.lines_of(record).map_or(Fragmentation::Whole, Fragmentation::Lines)
+            }
+            _ if on_lines > 0 => Fragmentation::Whole,
             _ => Fragmentation::Split,
         }
     }
@@ -3913,6 +3923,36 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         record.flags & (PENDING | STATIC_X) == PENDING
     }
 
+    /// Whether a box on a block's lines stands for an inline absolute box an ancestor lays out ([`PENDING`] on a line:
+    /// [`STATIC_X`]): no piece of the content, it moves with the line its static position is on (`Pass::place_lines`).
+    fn inline_placeholder(&self, record: &BoxRecord) -> bool {
+        record.flags & (PENDING | STATIC_X) == PENDING | STATIC_X && record.node & VARIANT == 0
+    }
+
+    /// Whether a box in a block's run moves with the line its top is on when the columns break the block between its
+    /// lines (`Pass::place_lines`), not looked into: an atomic inline, an absolute box laid out in the run (its
+    /// containing block an inline box of it), an inline absolute box an ancestor lays out (`inline_placeholder`).
+    /// Chromium 152 breaks the lines around them (WPT css-anchor-position `anchor-position-inline-004`: a block of two
+    /// lines in an inline box, with absolute boxes, its first line left at the end of a column).
+    fn moves_with_line(&self, record: &BoxRecord) -> bool {
+        self.inline_placeholder(record)
+            || record.flags & PENDING == 0
+                && record.node & VARIANT == 0
+                && (self.laid_absolute(record) || matches!(self.inline_kind(record.node), super::inline_run::InlineKind::Atomic))
+    }
+
+    /// Whether an inline box in a block's run holds boxes that move with their lines (`moves_with_line`), or inline
+    /// boxes that may: `Pass::place_lines` places its children again.
+    fn holds_line_movers(&self, record: &BoxRecord) -> bool {
+        record.child_count > 0
+            && record.node & VARIANT == 0
+            && matches!(self.inline_kind(record.node), super::inline_run::InlineKind::Box)
+            && self.ws.record_children[record.children as usize..][..record.child_count as usize].iter().any(|&child| {
+                let child = &self.ws.records[child as usize];
+                child.child_count > 0 || self.moves_with_line(child)
+            })
+    }
+
     /// A box not rendered (`display: none`): no piece, nothing drawn.
     fn not_rendered(&self, record: &BoxRecord) -> bool {
         self.own_style(record.node).display == Display::None
@@ -3921,8 +3961,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// The line boxes a block whose content is one run kept inside columns (`keep_lines`; at least two, or one in a
     /// block taller than it, whose own height Blink breaks: WPT css-multicol `multicol-span-all-children-height-001`; or one
     /// that the columns trim),
-    /// when its run holds only text and inline boxes (an atomic inline is painted from its own box, which would have to
-    /// move with its line, and a float or an absolute box would stay where the single column put it).
+    /// when its run holds only text, inline boxes and boxes that move with their lines (`moves_with_line`: atomic
+    /// inlines, absolute boxes; a float would stay where the single column put it).
     fn lines_of(&self, record: &BoxRecord) -> Option<u32> {
         let at = self.ws.line_sets.partition_point(|set| set.children < record.children);
         let set = self.ws.line_sets.get(at).copied().filter(|set| set.children == record.children && set.count >= 1)?;
@@ -3933,21 +3973,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         {
             return None;
         }
-        // Every box below: a text run or an inline box (`InlineKind::Text`, `InlineKind::Box`), or among its own
-        // children an atomic inline, which moves with its line (`place_lines`; not looked into).
+        // Every box below: a text run or an inline box (`InlineKind::Text`, `InlineKind::Box`), or a box that moves with
+        // its line (`place_lines`; not looked into).
         let mut stack: Vec<u32> = Vec::new();
         stack.try_reserve(record.child_count as usize).ok()?;
         let range = record.children as usize..record.children as usize + record.child_count as usize;
-        for &child in &self.ws.record_children[range] {
-            let laid = &self.ws.records[child as usize];
-            if laid.flags & PENDING == 0
-                && laid.node & VARIANT == 0
-                && matches!(self.inline_kind(laid.node), super::inline_run::InlineKind::Atomic)
-            {
-                continue;
-            }
-            stack.push(child);
-        }
+        stack.extend_from_slice(&self.ws.record_children[range]);
         let mut seen = 0usize;
         while let Some(child) = stack.pop() {
             seen += 1;
@@ -3955,6 +3986,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 return None;
             }
             let child = &self.ws.records[child as usize];
+            if self.moves_with_line(child) {
+                continue;
+            }
             if child.flags & PENDING != 0
                 || child.node & VARIANT != 0
                 || !matches!(
@@ -6017,16 +6051,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (column, shift(column) - dx, delta - top_of(column) - dy + extra)
         };
         let line_count = lines.len().min((laid_box.last - laid_box.first) as usize);
+        let line_at = |y: f64| lines[..line_count].partition_point(|&[top, height]| top + height <= y + 1e-6).min(line_count - 1);
+        // (Inline boxes that hold boxes moving with their lines: their copies and their tops from the block's, whose
+        // children are placed again below, once the block's are.)
+        let mut nested: Vec<(u32, f64)> = Vec::new();
         for index in 0..count {
             let child = self.ws.record_children[laid.children as usize + index];
             let own = self.ws.records[child as usize];
             let (mut x, mut y) = (own.x + frame[0], own.y + frame[1]);
-            let line_of = || lines[..line_count].partition_point(|&[top, height]| top + height <= own.y + 1e-6).min(line_count - 1);
-            // An atomic inline moves with its line, the first that ends below its top (`lines_of`).
-            if line_count > 0
-                && own.node & VARIANT == 0
-                && matches!(self.inline_kind(own.node), super::inline_run::InlineKind::Atomic)
-            {
+            let line_of = || line_at(own.y);
+            // An atomic inline or an absolute box moves with its line, the first that ends below its top (`lines_of`).
+            if line_count > 0 && self.moves_with_line(&own) {
                 let (_, line_dx, line_dy) = moved(line_of());
                 (x, y) = (x + line_dx, y + line_dy);
             } else if line_count > 0 && self.is_forced_break(own.node) {
@@ -6044,6 +6079,34 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             let copy = self.push_record(BoxRecord { x, y, ..own })?;
             push(&mut self.ws.record_children, copy)?;
+            if line_count > 0 && self.holds_line_movers(&own) {
+                push(&mut nested, (copy, own.y))?;
+            }
+        }
+        // Their children, from their inline box's place (which the painter keeps in its first fragment): a box that moves
+        // with its line by its line's move, the others where they are. Each record below the block once at most.
+        let mut at = 0;
+        while let Some(&(copy, top)) = nested.get(at) {
+            at += 1;
+            let own = self.ws.records[copy as usize];
+            let start = self.ws.record_children.len();
+            if start + own.child_count as usize >= NONE as usize {
+                return Err(allocation_failed());
+            }
+            for index in 0..own.child_count as usize {
+                let child = self.ws.records[self.ws.record_children[own.children as usize + index] as usize];
+                let (mut x, mut y) = (child.x, child.y);
+                if self.moves_with_line(&child) {
+                    let (_, line_dx, line_dy) = moved(line_at(top + child.y));
+                    (x, y) = (x + line_dx, y + line_dy);
+                }
+                let placed = self.push_record(BoxRecord { x, y, ..child })?;
+                push(&mut self.ws.record_children, placed)?;
+                if self.holds_line_movers(&child) {
+                    push(&mut nested, (placed, top + child.y))?;
+                }
+            }
+            self.ws.records[copy as usize].children = start as u32;
         }
         let shifts = self.ws.column_shifts.len();
         let mut previous = (first, 0.0);

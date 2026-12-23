@@ -18427,6 +18427,108 @@ fn atomic_inlines_move_with_their_lines_between_columns() {
     assert_eq!(rects[6], (second.0 + 156.0, second.1, 80.0, 20.0), "the fourth below it");
 }
 
+/// Lines in an inline box, or beside an absolute box an ancestor lays out or the inline box does, are broken between
+/// columns as any, the atomic inlines and the absolute box moved with their lines, as Chromium 152 breaks them (probed
+/// 2026-12-23: wptfix/probe/ow/o5.html, o6.html; WPT css-anchor-position `anchor-position-inline-004`, css-break
+/// `out-of-flow-in-multicolumn-049`, `-067`, `-068`): in three columns 100 wide, 10 apart, 50 high, filled in turn,
+/// below a block 90 high, a block of two inline-blocks 100 by 10, `orphans` and `widows` 1, leaves its first line at the
+/// end of the second column, its second at the top of the third, with an absolute box 5 by 5 after them at the second's
+/// end; with `orphans` and `widows` 2, it goes whole to the third; the same in `vertical-rl`, the lines from the right.
+/// Rects: the block, then its inline-blocks and absolute box (not the inline box: Chromium's is the union of its
+/// fragments, not drawn here yet).
+#[test]
+fn lines_in_inline_boxes_and_beside_absolute_boxes_are_broken_between_columns() {
+    use crate::flex::{Multicol, Position, WritingMode, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = static_block(320.0, 50.0);
+    columns.layout.column_gap = Length::Points(10.0);
+    columns.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut inline_block = sized(100.0, 10.0);
+    inline_block.layout.display = Display::FlowRoot;
+    inline_block.layout.inline = true;
+    inline_block.layout.position = Position::Static;
+    let mut absolute = inline_level(sized(5.0, 5.0));
+    absolute.layout.display = Display::Block;
+    absolute.layout.position = Position::Absolute;
+    let mut inline_box = inline_level(Style::default());
+    inline_box.layout.display = Display::Block;
+    inline_box.layout.position = Position::Static;
+    // (In an inline box, after an absolute box, orphans and widows, the inline box positioned: the absolute box's
+    // containing block.)
+    let lay_out = |in_box: bool, with_absolute: bool, keep: u16, position: Position| {
+        let (mut page, _) = document();
+        let mut block = column_block(None);
+        (block.layout.orphans, block.layout.widows) = (keep, keep);
+        let mut operations = vec![
+            insert(None, root.clone()),
+            insert(Some(0), columns.clone()),
+            insert(Some(1), column_block(Some(90.0))),
+            insert(Some(1), block),
+        ];
+        let parent = if in_box {
+            let mut inline_box = inline_box.clone();
+            inline_box.layout.position = position;
+            operations.push(insert(Some(3), inline_box));
+            4
+        } else {
+            3
+        };
+        operations.extend([insert(Some(parent), inline_block.clone()), insert(Some(parent), inline_block.clone())]);
+        if with_absolute {
+            operations.push(insert(Some(parent), absolute.clone()));
+        }
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        let mut own = vec![rects[3]];
+        own.extend_from_slice(&rects[parent + 1..]);
+        own
+    };
+    let (block, first, second) = ((110.0, 0.0, 210.0, 50.0), (110.0, 40.0, 100.0, 10.0), (220.0, 0.0, 100.0, 10.0));
+    let still = Position::Static;
+    assert_eq!(lay_out(true, false, 1, still), [block, first, second], "in an inline box");
+    assert_eq!(lay_out(false, true, 1, still), [block, first, second, (320.0, 0.0, 5.0, 5.0)], "beside an absolute box");
+    assert_eq!(lay_out(true, true, 1, still), [block, first, second, (320.0, 0.0, 5.0, 5.0)], "both");
+    let positioned = lay_out(true, true, 1, Position::Relative);
+    assert_eq!(positioned, [block, first, second, (320.0, 0.0, 5.0, 5.0)], "its absolute box the inline box's");
+    assert_eq!(
+        lay_out(true, false, 2, still),
+        [(220.0, 0.0, 100.0, 20.0), (220.0, 0.0, 100.0, 10.0), (220.0, 10.0, 100.0, 10.0)],
+        "orphans and widows 2"
+    );
+    // In `vertical-rl`: columns 320 high, 50 wide, the block 90 wide, the inline-blocks 10 by 100.
+    let vertical = |mut style: Style| {
+        style.layout.writing_mode = WritingMode::VerticalRl;
+        style
+    };
+    let mut columns = vertical(static_block(50.0, 320.0));
+    columns.layout.column_gap = Length::Points(10.0);
+    columns.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut before = vertical(column_block(None));
+    (before.layout.width, before.layout.height) = (Length::Points(90.0), Length::Auto);
+    let mut block = vertical(column_block(None));
+    (block.layout.orphans, block.layout.widows) = (1, 1);
+    let mut inline_box = vertical(inline_box);
+    inline_box.layout.position = Position::Relative;
+    let mut inline_block = vertical(inline_block);
+    (inline_block.layout.width, inline_block.layout.height) = (Length::Points(10.0), Length::Points(100.0));
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root.clone()),
+        insert(Some(0), columns),
+        insert(Some(1), before),
+        insert(Some(1), block),
+        insert(Some(3), inline_box),
+        insert(Some(4), inline_block.clone()),
+        insert(Some(4), inline_block),
+        insert(Some(4), vertical(absolute)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let (block, first, second) = ((0.0, 110.0, 50.0, 210.0), (0.0, 110.0, 10.0, 100.0), (40.0, 220.0, 10.0, 100.0));
+    assert_eq!([rects[3], rects[5], rects[6], rects[7]], [block, first, second, (45.0, 320.0, 5.0, 5.0)], "vertical-rl");
+}
+
 /// A `<br>`'s box is its block's first fragment's origin plus where it is in its own fragment, as Chromium gives a text's
 /// box (Edge 158, WPT css-break `widows-001`, `break-inside-avoid-trailing-empty-block-002`): four lines of a block
 /// below a block 10 high, two in each of two columns, the third line's break is where the first line's is (10 down in

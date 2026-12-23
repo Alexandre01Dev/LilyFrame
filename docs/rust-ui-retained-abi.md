@@ -1341,6 +1341,11 @@ keeps such a block's line boxes while inside columns (era-scoped, as the records
 fragments, and its text records are where its first fragment puts them. The painter breaks its lines again in its
 first fragment's frame and moves each later group of lines to its column (`Workspace::column_lines`): the glyphs of
 the display list, its `Text` lines (one command per line) and its inline boxes' fragments. Nothing changes for a host.
+An atomic inline and an absolute box on the lines, in the block or in its inline boxes, move with the line their top is
+on, as Chromium 152 breaks them (probed 2026-12-23: in three columns 50 high, below a block 90 high, a block of two
+inline-blocks 10 high in an inline box, `orphans` and `widows` 1, leaves its first line at the end of the second column,
+an absolute box after them at the third's top with the second line). An inline box broken this way is still where its
+first fragment is, not the union of its fragments.
 
 **Step 2c: decorated boxes split between columns.** A box with a background, a border or padding is split as any other
 (`box-decoration-break: slice`, the initial value): its block-start border and padding in its first fragment, its
@@ -1373,7 +1378,7 @@ once, over the union of its fragments (5 000 empty blocks cut into 131 070 colum
 as many borders). Nothing changes for a host but more commands per node.
 
 Kept whole for now, though Edge splits them:
-- a run with an atomic inline (an inline-block, an image), painted from its own box, or a float;
+- a run with a float, or with an absolute box laid out by the block itself;
 - a box with an outline or a transformation (drawn once, not in each fragment). Columns lay out again when such a box
   gains or loses one, while the document has multi-column containers;
 - `break-inside: avoid` (Blink breaks inside when nothing better fits), scroll containers, flex, grid, table and MathML
