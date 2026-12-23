@@ -160,6 +160,29 @@ fn a_caption_has_its_own_width() {
     );
 }
 
+/// A generated table whose text waits for the element's children (a quote after them) is no empty table.
+#[test]
+fn a_generated_table_ending_in_a_quote_holds_its_text() {
+    check(
+        "late",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:400px;margin-left:100px;border-top:1px solid}.a:after{display:table;content:'After b' close-quote }.b:after{display:table;content:'After bc de' close-quote}.c:after{display:table;content:'After' close-quote}.d:after{display:inline-block;content:'After bc de' close-quote}.e:after{display:block;float:left;content:'After bc de' close-quote}.f:after{display:table-cell;content:'After bc de' close-quote}.g:after{display:table;content:'After bc de' 'x'}.h:after{display:table;content:'After bc de' ''}.i:before{display:table;content:'After bc de' close-quote}.j:before{display:table;content:open-quote 'After bc de' close-quote}.k:after{display:table;content:open-quote 'After bc de' close-quote}.l:after{display:table;content:open-quote 'After bc de'}",
+        &[
+            ("<section><div id=a class=a>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+            ("<section><div id=a class=b>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+            ("<section><div id=a class=c>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+            ("<section><div id=a class=d>Inner</div></section>", &[[100.0, 1.0, 400.0, 20.0]]),
+            ("<section><div id=a class=e>Inner</div></section>", &[[100.0, 1.0, 400.0, 20.0]]),
+            ("<section><div id=a class=f>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+            ("<section><div id=a class=g>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+            ("<section><div id=a class=h>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+            ("<section><div id=a class=i>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+            ("<section><div id=a class=j>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+            ("<section><div id=a class=k>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+            ("<section><div id=a class=l>Inner</div></section>", &[[100.0, 1.0, 400.0, 40.0]]),
+        ],
+    );
+}
+
 /// A relative size of an absolute one is absolute: `monospace` alone does not make it smaller.
 #[test]
 fn a_relative_size_of_a_told_one_is_told() {

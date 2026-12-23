@@ -141,7 +141,8 @@ impl Compilation {
         let mut images = ContentPictures::new();
         let text = if late && counted { Some(String::new()) } else { self.content(element, &p, &value, &mut sink, Some(&mut images)) };
         // A table with no content (a clearfix's " "): a box of its own formatting context, shrunk to nothing.
-        let empty_table = displays_table(&declarations) && collapse(text.as_deref().unwrap_or("")).is_empty() && images.is_empty();
+        // (Not one whose text is only known later: a counter or a quote, after the element's children.)
+        let empty_table = !(late && counted) && displays_table(&declarations) && collapse(text.as_deref().unwrap_or("")).is_empty() && images.is_empty();
         if empty_table {
             p.display = "flow-root".into();
         }
