@@ -6922,3 +6922,21 @@ fn an_absolute_box_of_a_vertical_flex_container_is_placed_in_its_axes() {
         assert_eq!((laid.x, laid.y), expected, "{direction:?}");
     }
 }
+
+/// A table's minimum height, through its ratio, makes it that much wider (Edge 159, WPT css-sizing
+/// `aspect-ratio/table-element-intrinsic-contribution-001`), within its own maximum.
+#[test]
+fn a_tables_minimum_height_widens_it_through_its_ratio() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (max_width, expected) in [(Length::Auto, 200.0), (p(150.0), 150.0)] {
+        let mut tree = FlexTree::new(Style { width: p(500.0), ..block });
+        let table = tree
+            .add(NodeId::ROOT, Style { display: Display::Table, aspect_ratio: Some(2.0), min_height: p(100.0), max_width, ..Style::default() })
+            .unwrap();
+        let row = tree.add(table, Style { display: Display::TableRow, ..Style::default() }).unwrap();
+        let cell = tree.add(row, Style { display: Display::TableCell, ..Style::default() }).unwrap();
+        tree.add(cell, Style { width: p(10.0), height: p(10.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!((bounds(&layout, table).width, bounds(&layout, table).height), (expected, 100.0), "{max_width:?}");
+    }
+}

@@ -1957,6 +1957,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 };
                 let widest = max + extra_width + gutter_width;
                 let fit = limit_width.map_or(widest, |limit| widest.min(limit));
+                // Its height's limits through its ratio first, as any box's (`ratio_sizes`; Edge 159, WPT css-sizing
+                // `aspect-ratio/table-element-intrinsic-contribution-001`).
+                let fit = match (style.aspect_ratio, height) {
+                    (Some(ratio), None) => super::transferred_limits(&style, true, ratio, cb_height, extra_height, extra_width).clamp(fit),
+                    _ => fit,
+                };
                 clamp_dimension(fit, &style, true, cb_width, extra_width).max(outer_min)
             }
         };
