@@ -759,6 +759,13 @@ pub fn is_quirks_mode(dom: &Dom) -> bool {
     mode(dom) == Mode::Quirks
 }
 
+/// The doctype's name, public and system identifiers, as `document.doctype` has them; None for a page without one. (Of
+/// one that the page's end cuts, the name is lost: `tree::Building::doctype`.)
+pub fn doctype(dom: &Dom) -> Option<[String; 3]> {
+    let doctype = Doctype::read(dom[DOCUMENT].attr("#doctype")?, true);
+    Some([doctype.name, doctype.public, doctype.system].map(Option::unwrap_or_default))
+}
+
 /// The mode the parser gives a page of that doctype.
 fn mode(dom: &Dom) -> Mode {
     match dom[DOCUMENT].attr("#doctype") {

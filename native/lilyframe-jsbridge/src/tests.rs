@@ -814,6 +814,28 @@ fn cost_of_rows_cloned_from_a_template() {
     }
 }
 
+/// The host says the page's doctype and mode (`d`, `m`): a page without a doctype has none, is in quirks mode, and there
+/// its classes and ids match in any case, as in Chromium.
+#[test]
+fn a_pages_doctype_and_mode_are_its_documents() {
+    let page = |more: &str| PAGE.replacen("\"t\":\"#document\",", &format!("\"t\":\"#document\",{more}"), 1);
+    let asked = "[document.compatMode, document.doctype && [document.doctype.name, document.doctype.publicId, document.doctype.systemId].join('|'),
+        document.firstChild.nodeType, document.querySelectorAll('.A.B').length, document.querySelectorAll('#LABEL').length,
+        document.getElementsByClassName('A').length, document.getElementById('LABEL') === null, document.scrollingElement.localName].join()";
+    for (more, said) in [
+        ("", "CSS1Compat,html||,10,0,0,0,true,html"),
+        (r#""m":0,"d":["html","",""],"#, "CSS1Compat,html||,10,0,0,0,true,html"),
+        (r#""m":1,"d":null,"#, "BackCompat,,1,1,1,1,true,body"),
+        (r#""m":1,"d":["html","-//W3C//DTD HTML 3.2//EN",""],"#, "BackCompat,html|-//W3C//DTD HTML 3.2//EN|,10,1,1,1,true,body"),
+        (r#""m":2,"d":["html","p","s"],"#, "CSS1Compat,html|p|s,10,0,0,0,true,html"),
+    ] {
+        let w = World::new();
+        w.call("__lily_load", &page(more));
+        w.call("__lily_run", "");
+        assert_eq!(w.eval(asked), said, "{more}");
+    }
+}
+
 /// What the engine's version starts with, and what its envelopes' engine field does.
 #[cfg(not(any(feature = "bellard", feature = "v8")))]
 const ENGINE: (&str, &[u8]) = ("0.18", b"0.18.0");

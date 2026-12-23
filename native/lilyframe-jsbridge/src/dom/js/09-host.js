@@ -2592,7 +2592,10 @@
         for (const n of nodes) N.adopt(n, mainDocument);
         moveChildren(nodes, mainDocument, later);
       } else {
-        N.insert(mainDocument, N.createDoctype(mainDocument, 'html', '', ''), 0);
+        // (Its doctype, null without one, and its mode; a host that says neither has a page in standards mode.)
+        const doctype = model.d === undefined ? ['html', '', ''] : model.d;
+        if (doctype) N.insert(mainDocument, N.createDoctype(mainDocument, ...doctype.map(String)), 0);
+        N.setQuirks(mainDocument, model.m === 1 || model.m === 2 ? model.m : 0);
         N.setHostId(mainDocument, model.i ?? 0);
         const root = model.t === 'html' ? model : (model.c || []).find((n) => n.t === 'html');
         bodyModel = (root && root.c || []).find((n) => n.t === 'body') ?? null;

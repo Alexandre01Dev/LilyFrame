@@ -2379,6 +2379,16 @@ impl LiveSite {
         }
         _ = write!(out, "{{\"i\":{id},\"t\":");
         json::quote_into(out, &e.tag);
+        if n == DOCUMENT {
+            // (`document.compatMode` and `document.doctype`: the mode the page is laid out in, 1 for quirks.)
+            let quirks = !self.options.standards_mode.unwrap_or(self.options.xhtml || !lilyframe_compiler::html::is_quirks_mode(dom));
+            let limited = !quirks && !self.options.xhtml && lilyframe_compiler::html::has_line_quirk(dom);
+            _ = write!(out, ",\"m\":{},\"d\":", if quirks { 1 } else if limited { 2 } else { 0 });
+            match lilyframe_compiler::html::doctype(dom) {
+                Some(ids) => out.push_str(&format!("[{}]", ids.map(|id| json::quote(&id)).join(","))),
+                None => out.push_str("null"),
+            }
+        }
         out.push_str(",\"a\":{");
         let mut first = true;
         for (k, v) in e.attributes.iter().filter(|(k, _)| !k.starts_with('#')) {
@@ -3427,6 +3437,22 @@ mod tests {
         let mut options = desktop_options(800.0, 600.0);
         options.color_scheme_dark = Some(false);
         LiveSite::from_html(options, String::new(), String::new(), "about:blank".into(), source, None, 800.0, 600.0)
+    }
+
+    #[test]
+    fn the_scripts_document_has_the_pages_doctype_and_mode() {
+        let xhtml = "html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\"";
+        let limited = r#""m":2,"d":["html","-//W3C//DTD XHTML 1.0 Transitional//EN","http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"]"#;
+        for (doctype, said) in [
+            ("<!DOCTYPE HTML>", r#""m":0,"d":["html","",""]"#),
+            ("", r#""m":1,"d":null"#),
+            ("<!doctype html public \"-//W3C//DTD HTML 3.2//EN\">", r#""m":1,"d":["html","-//W3C//DTD HTML 3.2//EN",""]"#),
+            (&format!("<!doctype {xhtml}>"), limited),
+        ] {
+            let live = static_site(&format!("{doctype}<title>t</title><p>a"));
+            let document = live.tree_json(&live.dom, DOCUMENT);
+            assert!(document.starts_with(&format!("{{\"i\":0,\"t\":\"#document\",{said},\"a\":{{")), "{document}");
+        }
     }
 
     #[test]
