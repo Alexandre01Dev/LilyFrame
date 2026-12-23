@@ -645,7 +645,35 @@ scripts, and it stays. Fonts: no difference seen.
 The price of the second is a file asked again by an iframe of another site than its page's. Four pages of the web,
 visited once each on the same day: YouTube's home, a film's page there, lemonde.fr and 20minutes.fr asked for 35, 308,
 492 and 288 files, and none twice. A limit of that count: the consent these sites ask for was not given, and most of
-their iframes come after it.
+their iframes come after it. To be counted again: a test of 2026-12-24 (a page on one server of this Mac, its pictures on
+another) finds that an `<img>` of another origin is asked for twice, once to draw it and once to tell the page's scripts its
+size, where Chromium asks once. The count above did not see it, and it is not mended yet.
+
+## Pictures and fonts that come after the page
+
+A page is laid out before its pictures and fonts are there, and changed in place when they come. The work of bringing them
+all in, in millions of instructions (median of 3; saved copies of the pages, their files answered from this Mac's disk; no
+window; 2026-12-24, on `b94d6126`), before and after `17cac8ca` and `324c5bc1`: the rules of the elements concerned are no
+longer matched again, and the folder of the site is looked at once for a change, not once for each element.
+
+| | Before | After |
+|---|---|---|
+| Pictures of a Wikipedia article (Frog) | 535 | 169 |
+| Pictures of a longer one (France) | 766 | 293 |
+| Fonts of react.dev | 248 | 230 |
+| Fonts of developer.mozilla.org | 294 | 262 |
+| Fonts of lemonde.fr | 483 | 439 |
+| 40,000 elements with one background that is missing | 33,271 | 10,214 |
+| 40,000 `<img>` of one missing file | 33,550 | 10,478 |
+
+**What it costs**: a name that was missing is looked at each time it is asked for, so that a link made since cannot lead
+out of the site's folder. The first build of the last two pages takes 8 % and 15 % more for it (4,118 to 4,461 and 13,584
+to 15,638), that of a saved apple.com 3 % (1,737 to 1,791), eight others 0.3 % at most. It stays. The fonts of apple.com and
+of YouTube are left out: that measure did not say which of their files it had found.
+
+A long page's top, shown while the rest is compiled, goes on until 750 nodes after its first paragraph (`e26f7f1e`): the
+menus of a long Wikipedia article hold as many nodes as the top did, with nothing to see. Of ten long pages looked at, one
+had another top.
 
 ## Scripts, WebGL, films, network
 
