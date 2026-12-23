@@ -241,7 +241,10 @@ fn em_edges(size: f64, em_ascent: f64, (ascent, descent): (f64, f64), central: b
         return (ascent, descent);
     }
     // (Whole pixels of a length in 64ths of one, as Blink's are.)
-    let spare = |side: f64, em: f64| (((side - em) * 64.0).round() / 64.0).floor().max(0.0);
+    let spare = |side: f64, em: f64| {
+        let screen = text::screen();
+        ((crate::flex::in_units(side - em).round() / 64.0).floor() / screen).max(0.0)
+    };
     if central {
         let spare = spare(area / 2.0, size / 2.0);
         return (ascent - spare, descent - spare);
@@ -386,8 +389,9 @@ fn align(
     // rounded to 1/64 px, divided and truncated: `ComputedFontSizeAsFixed() / 5 + 1`). Edge 158 drops a sub at 64 px
     // by 13.796875 (WPT CSS2 `text-decoration-va-sub-super-001`).
     let fraction = |divisor: f64| {
-        let size = (em.size as f32 * 64.0).round();
-        if size.is_finite() { (f64::from(size) / divisor).trunc() / 64.0 + 1.0 } else { 0.0 }
+        let screen = text::screen();
+        let size = ((em.size * screen) as f32 * 64.0).round();
+        if size.is_finite() { ((f64::from(size) / divisor).trunc() / 64.0 + 1.0) / screen } else { 0.0 }
     };
     let raise = match align {
         VerticalAlign::Baseline => 0.0,
@@ -857,7 +861,7 @@ impl BidiSink<'_> {
             };
             if let Some(end) = end {
                 let gap = x - end;
-                if gap > crate::text::UNIT + 1e-9 {
+                if gap > crate::text::unit() + 1e-9 {
                     let (level, over) = self.embeddings.here(self.paragraph);
                     let class = over.unwrap_or(Class::N);
                     units.push(Unit {
@@ -3003,14 +3007,14 @@ impl<'s, S: Source> Breaker<'s, S> {
                     let Some(reading) = probe.reading.as_ref().filter(|reading| reading.node == node) else { break };
                     let wrap = reading.style.wrap;
                     let breaks = reading.breaks && if minimum { wrap.breaks_anywhere() } else { wrap.breaks_overflowing() };
-                    let fits = used + width <= room + text::UNIT + FIT_EPSILON;
+                    let fits = used + width <= room + text::unit() + FIT_EPSILON;
                     cut = ended.take().or(cut);
                     let head = if !breaks || fits {
                         None
                     } else {
                         text::split_point(reading.font, reading.style, text, width, room - used)
                             // (One character at least is taken, but where the line holds some it has to fit.)
-                            .filter(|&head| cut.is_none() || used + text::word_width(reading.font, reading.style, &text[..head]) <= room + text::UNIT + FIT_EPSILON)
+                            .filter(|&head| cut.is_none() || used + text::word_width(reading.font, reading.style, &text[..head]) <= room + text::unit() + FIT_EPSILON)
                     };
                     // The last place of the segment that fits: in this word, or after it when it goes on in another text
                     // (`<b>aaaa</b>aaaa`; Chromium retries the whole line with breaks anywhere,
@@ -3411,7 +3415,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         let gap = ahead.before(Some(node), word);
                         let segment = gap + word;
                         let reach = width + space_gap + space + segment + ahead.gap();
-                        let fits = reach <= line_width + text::UNIT + FIT_EPSILON;
+                        let fits = reach <= line_width + text::unit() + FIT_EPSILON;
                         if fits && !spent || placed && glued {
                             let spaced = inked && pending.is_some();
                             if spaced && let Some(Pending { node, .. }) = pending {
@@ -3516,14 +3520,14 @@ impl<'s, S: Source> Breaker<'s, S> {
                     // text allows it (`overflow-wrap`, CSS Text 3 §5.5): the start on this line, the rest on the next.
                     let reach = reach + past;
                     if !placed
-                        && reach > line_width + text::UNIT + FIT_EPSILON
+                        && reach > line_width + text::unit() + FIT_EPSILON
                         && let Some(cut) = self.cut_overflowing(&before, line_width - (width + edges_gap), false)
                     {
                         cursor = cut;
                         continue;
                     }
-                    // Up to one layout unit past the room still fits (`text::UNIT`).
-                    if placed && !glued && (spent || reach > line_width + text::UNIT + FIT_EPSILON) {
+                    // Up to one layout unit past the room still fits (`text::unit()`).
+                    if placed && !glued && (spent || reach > line_width + text::unit() + FIT_EPSILON) {
                         // From the first edge waiting after the space, if any.
                         let from = deferred.take().map_or(before, |(from, _)| from);
                         // Kept spaces hang there with their width, inside their boxes: the edges come after them
@@ -3589,7 +3593,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     extent = extent.join(piece_extent);
                     placed = true;
                     // (A text past the line ends it, though the edges after it come back.)
-                    spent |= past > 0.0 && reach > line_width + text::UNIT + FIT_EPSILON;
+                    spent |= past > 0.0 && reach > line_width + text::unit() + FIT_EPSILON;
                     inked |= segment_inked;
                     pending = None;
                     glued = false;
@@ -3730,11 +3734,11 @@ impl<'s, S: Source> Breaker<'s, S> {
                 return 0.0;
             }
             reach += segment.width + segment.snap.gap();
-            if reach > line_width + text::UNIT + FIT_EPSILON {
+            if reach > line_width + text::unit() + FIT_EPSILON {
                 return width(node);
             }
             match segment.soft {
-                Some(next) if reach + width(next) > line_width + text::UNIT + FIT_EPSILON => cursor = segment.after,
+                Some(next) if reach + width(next) > line_width + text::unit() + FIT_EPSILON => cursor = segment.after,
                 _ => return 0.0,
             }
         }
@@ -3844,7 +3848,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     next.unread(piece, mark);
                     let segment = self.segment(&next, snap, reach);
                     let room = segment.width - segment.gap + segment.snap.gap();
-                    return reach + room > line_width + text::UNIT + FIT_EPSILON;
+                    return reach + room > line_width + text::unit() + FIT_EPSILON;
                 }
                 _ => return true,
             }
@@ -4188,7 +4192,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             lines.push((line, room));
         }
         // The next line shorter than one `width` wide in `room`.
-        let shorter = |width: f64, room: f64| room - width + 2.0 * text::UNIT;
+        let shorter = |width: f64, room: f64| room - width + 2.0 * text::unit();
         // Whether a line has no break in it: no shorter one starts where it does.
         let single = |line: &Line<'s, S>, room: f64| {
             line_at(&line.start, false, 0.0, shorter(line.width, room)).is_none_or(|(less, _)| less.end.given >= line.end.given)
@@ -4220,7 +4224,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 let left = (room - line.width).max(0.0);
                 let whole = line.end.given == end;
                 if line.end.cut.is_some()
-                    || narrower > 0.0 && left < narrower - 1.5 * text::UNIT
+                    || narrower > 0.0 && left < narrower - 1.5 * text::unit()
                     || (balance || !whole) && cost + left * left > bound
                 {
                     break;

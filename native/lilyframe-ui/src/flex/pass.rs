@@ -384,7 +384,7 @@ pub(crate) struct PassError {
 
 /// A length in Blink's units, 64ths of a pixel.
 fn in_units(length: f64) -> f64 {
-    (length * 64.0).round() / 64.0
+    crate::flex::of_units(crate::flex::in_units(length).round())
 }
 
 fn allocation_failed() -> PassError {
@@ -6779,7 +6779,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Ok(None);
         }
         // NaN counts as nothing (`f64::max`), and 4,096 sizes and gaps of 2^40 64ths add up within an i64.
-        let units = |value: f64| (value.max(0.0) * 64.0).round().min((1u64 << 40) as f64) as i64;
+        let units = |value: f64| crate::flex::in_units(value.max(0.0)).round().min((1u64 << 40) as f64) as i64;
         let gap = units(gap);
         ws.balance_sums.clear();
         let mut added = 0i64;
@@ -6810,7 +6810,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // The lines again, each holding what fits in that room.
         ws.lines.truncate(line_base);
         push_lines_in_room(&mut ws.lines, sums, first, gap, room)?;
-        Ok(Some((ws.lines.len() - line_base, room as f64 / 64.0, gap as f64 / 64.0)))
+        Ok(Some((ws.lines.len() - line_base, crate::flex::of_units(room as f64), crate::flex::of_units(gap as f64))))
     }
 
     /// `flex-wrap: balance` (as Edge 158 breaks them): the `count` lines `wrap` made, their items shared again so
@@ -6835,7 +6835,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if summed {
                 let sums = &pass.ws.balance_sums;
                 let before = if at == 0 { 0 } else { sums[at - 1] };
-                return (sums[at] - before) as f64 / 64.0 - gap;
+                return crate::flex::of_units((sums[at] - before) as f64) - gap;
             }
             let item = pass.ws.items[pass.ws.line_items[first + at] as usize];
             (item.hypothetical() + sum(item.margins, row)).max(0.0)
@@ -7140,7 +7140,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             );
             if factor_sum < 1.0 && (initial_free * factor_sum).abs() < free.abs() {
                 // In Chromium's layout unit (`LayoutUnit(double)` truncates).
-                free = (initial_free * factor_sum * 64.0).trunc() / 64.0;
+                free = crate::flex::of_units(crate::flex::in_units(initial_free * factor_sum).trunc());
             }
             let mut weight_sum = total(
                 self.ws
@@ -7163,7 +7163,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 } else {
                     let extra = left * fraction;
                     if extra.is_finite() {
-                        (extra * 64.0).round() / 64.0
+                        crate::flex::of_units(crate::flex::in_units(extra).round())
                     } else {
                         0.0
                     }
@@ -10019,7 +10019,7 @@ pub(super) struct Diffuser {
 impl Diffuser {
     fn new(total: f64, count: usize) -> Diffuser {
         Diffuser {
-            total: if total.is_finite() { (total * 64.0).round() as i64 } else { 0 },
+            total: if total.is_finite() { crate::flex::in_units(total).round() as i64 } else { 0 },
             count: count.clamp(1, i32::MAX as usize) as i32,
             step: 0,
             backward: false,
@@ -10046,11 +10046,11 @@ impl Diffuser {
             }
             let to = self.at(self.step);
             self.step -= 1;
-            return (to - self.at(self.step)) as f64 / 64.0;
+            return crate::flex::of_units((to - self.at(self.step)) as f64);
         }
         let from = self.at(self.step);
         self.step += 1;
-        (self.at(self.step) - from) as f64 / 64.0
+        crate::flex::of_units((self.at(self.step) - from) as f64)
     }
 
     /// Walks the steps backward from step `from`; returns the first `from` steps' sum, in px.
@@ -10060,7 +10060,7 @@ impl Diffuser {
         if self.total == 0 {
             return 0.0;
         }
-        self.at(self.step) as f64 / 64.0
+        crate::flex::of_units(self.at(self.step) as f64)
     }
 
     /// The steps' size as one share: the total divided and truncated (for the grid, which does not diffuse).
@@ -10068,7 +10068,7 @@ impl Diffuser {
         if self.total == 0 {
             0.0
         } else {
-            (self.total / i64::from(self.count)) as f64 / 64.0
+            crate::flex::of_units((self.total / i64::from(self.count)) as f64)
         }
     }
 }
@@ -10079,7 +10079,7 @@ pub(super) fn unit_div(value: f64, count: usize) -> f64 {
     if !value.is_finite() || count == 0 {
         return value;
     }
-    ((value * 64.0).round() / count as f64).trunc() / 64.0
+    crate::flex::of_units((crate::flex::in_units(value).round() / count as f64).trunc())
 }
 
 /// The room a flex item's `stretch` cross size, minimum or maximum fills once its line is known (none without such a
@@ -10723,7 +10723,7 @@ fn transfer(
         input * ratio
     };
     let output = if output.is_finite() {
-        (output * 64.0 + 1e-6).trunc() / 64.0
+        crate::flex::of_units((crate::flex::in_units(output) + 1e-6).trunc())
     } else {
         output
     };

@@ -584,7 +584,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let laid = self.ws.records[record as usize];
         let (left, right) = (inset(0, style.inset.left, cb.0).unwrap_or(0.0), inset(2, style.inset.right, cb.0).unwrap_or(0.0));
         let (top, bottom) = (inset(1, style.inset.top, cb.1).unwrap_or(0.0), inset(3, style.inset.bottom, cb.1).unwrap_or(0.0));
-        let slack = 1.0 / 64.0;
+        let slack = crate::text::unit();
         // Both insets of an axis at their anchor's center (`position-area` over the three tracks of that axis, a box of a
         // definite size centered on its anchor: `compiler::finish::position_area`) leave it its whole containing block
         // there, the area's (WPT css-anchor-position `container-queries/anchored-fallback-color-change`: `position-area:

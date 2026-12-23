@@ -168,7 +168,7 @@ impl Length {
         match self {
             Length::Points(value) => Some(layout_unit(value)),
             Length::Percent(value) => reference
-                .map(|reference| layout_unit(f64::from(reference as f32 * value as f32 / 100.0))),
+                .map(|reference| percent_unit(reference, value)),
             // Clamped at 0 for a non-negative property.
             Length::Calc { px, percent, nonnegative } => {
                 let value = pixels_and_percent(px, percent, reference)?;
@@ -205,12 +205,42 @@ pub(crate) const LAYOUT_UNIT_MAX: f64 = 33_554_431.984375;
 /// Edge 158 lays out `width: 33.999px` 33.984375 wide). Past that unit's range (2^25 px), and when it is not finite,
 /// it stays as it is: the core's coordinate limit is wider and refuses what is too far.
 pub(crate) fn layout_unit(value: f64) -> f64 {
+    let screen = crate::text::screen();
+    unit_of(value * screen) / screen
+}
+
+/// `layout_unit` of a length in the screen's pixels, as Chromium has them (a zoomed page laid out in them).
+fn unit_of(value: f64) -> f64 {
     const RANGE: f64 = 33_554_432.0;
     if value.is_finite() && value.abs() < RANGE {
         f64::from((value as f32 * 64.0).trunc()) / 64.0
     } else {
         value
     }
+}
+
+/// `percent` of `reference` in Chromium's layout unit, taken in floats of the screen's pixels.
+pub(crate) fn percent_unit(reference: f64, percent: f64) -> f64 {
+    let screen = crate::text::screen();
+    unit_of(f64::from((reference * screen) as f32 * percent as f32 / 100.0)) / screen
+}
+
+/// A length in 64ths of the screen's pixels, the page zoomed as it is: what Chromium counts in (`LayoutUnit`). A whole
+/// number of them comes back whole, though a CSS pixel is no whole number of the screen's: 7.997159 px at 110 % is 563 of
+/// them, not 562.99999.
+pub(crate) fn in_units(value: f64) -> f64 {
+    let screen = crate::text::screen();
+    let units = value * screen * 64.0;
+    if screen == 1.0 {
+        return units;
+    }
+    let whole = units.round();
+    if (units - whole).abs() < 1e-4 { whole } else { units }
+}
+
+/// The length of so many 64ths (`in_units`).
+pub(crate) fn of_units(units: f64) -> f64 {
+    units / 64.0 / crate::text::screen()
 }
 
 /// Physical edges in points.

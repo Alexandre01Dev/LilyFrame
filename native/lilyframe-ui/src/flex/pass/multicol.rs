@@ -60,14 +60,14 @@ pub(crate) fn used_columns(multicol: &Multicol, available: f64, gap: f64) -> Col
     let gap = gap.max(0.0);
     let count = if multicol.width > 0.0 {
         let width = multicol.width.max(1.0);
-        let fitting = ((available + gap) / (width + gap)).floor();
+        let fitting = ((available + gap) / (width + gap) + 1e-9).floor();
         let fitting = if fitting.is_finite() { fitting.clamp(1.0, f64::from(Multicol::MAX_COUNT)) as u32 } else { 1 };
         if multicol.count == 0 { fitting } else { multicol.count.min(fitting).max(1) }
     } else {
         multicol.count.max(1)
     };
     // LayoutUnit division by an integer truncates to 1/64 px.
-    let width = (((available + gap) * 64.0 / f64::from(count)).floor() / 64.0 - gap).max(0.0);
+    let width = (crate::flex::of_units((crate::flex::in_units(available + gap) / f64::from(count)).floor()) - gap).max(0.0);
     Columns { count, width, gap }
 }
 
@@ -530,7 +530,7 @@ fn fill_flows(
         moved,
         column_tops,
         // A column shorter than 1/64 px cuts nothing: every cut moves the content on by at least that.
-        cuts: height >= 1.0 / 64.0,
+        cuts: height >= crate::text::unit(),
         placement,
         tops,
         shifts,
@@ -894,7 +894,7 @@ impl Filling<'_, '_> {
                 // In `clone` boxes each column holds less of it, their border and padding at both its ends (none
                 // when that leaves no room: cut as without them).
                 let (reserve, repeat) =
-                    if height - item.clone_tail - item.clone_head < 1.0 / 64.0 { (0.0, 0.0) } else { (item.clone_tail, item.clone_head) };
+                    if height - item.clone_tail - item.clone_head < crate::text::unit() { (0.0, 0.0) } else { (item.clone_tail, item.clone_head) };
                 let step = height - reserve - repeat;
                 let over = item.bottom() + at.shift - at.top - (height - reserve) - 1e-9;
                 if over > 0.0 {
@@ -1154,8 +1154,9 @@ fn rest_piece() -> ColumnItem {
 /// The block size `content` needs when broken into `parts` columns, rounded up to 1/64 px from a float division
 /// (Blink's `ContentRun::ColumnBlockSize`, `LayoutUnit::FromFloatCeil`).
 fn part_size(content: f64, parts: u32) -> f64 {
-    let size = content as f32 / parts as f32;
-    (f64::from(size) * 64.0).ceil() / 64.0
+    let screen = crate::text::screen();
+    let size = (content * screen) as f32 / parts as f32;
+    (f64::from(size) * 64.0).ceil() / 64.0 / screen
 }
 
 /// Blink's `ContentRuns::DistributeImplicitBreaks` and `ColumnBlockSize`: the runs between forced breaks (`runs`, their
@@ -1201,7 +1202,7 @@ fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f6
         return Ok(tallest.min(f64::MAX));
     }
     // In 64ths (at most 6.4e10, within `u64`): `low` does not fit (it is at most `floor`), `high` does.
-    let (mut low, mut high) = ((floor * 64.0).floor().max(0.0) as u64, (ceiling * 64.0).ceil() as u64);
+    let (mut low, mut high) = (crate::flex::in_units(floor).floor().max(0.0) as u64, crate::flex::in_units(ceiling).ceil() as u64);
     // Test builds hold the search to its halvings (36 for 6.4e10), so that a test fails instead of running on (the
     // verification of e7b8b37, R3: the test of Z0 checked its time only once the layout returned).
     #[cfg(test)]
@@ -1213,13 +1214,13 @@ fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f6
             assert!(steps <= 64, "distribute_implicit_breaks: {steps} halvings");
         }
         let middle = low + (high - low) / 2;
-        if fits(middle as f64 / 64.0) {
+        if fits(crate::flex::of_units(middle as f64)) {
             high = middle;
         } else {
             low = middle;
         }
     }
-    Ok(high as f64 / 64.0)
+    Ok(crate::flex::of_units(high as f64))
 }
 
 /// Where a container's own lines move, each to its column (`placement`, a line's column first), from where the first
@@ -1421,7 +1422,7 @@ fn least_fitting(
         return Ok(high);
     }
     // The lattice points from `low` to `high`, `low` itself the first when it is one; past 2^53 of them, `high`.
-    let (first, last) = ((low.max(0.0) * 64.0).ceil(), (high * 64.0).floor());
+    let (first, last) = (crate::flex::in_units(low.max(0.0)).ceil(), crate::flex::in_units(high).floor());
     if !(first <= last && last < 9_007_199_254_740_992.0) {
         return Ok(high);
     }
@@ -1429,8 +1430,8 @@ fn least_fitting(
     let mut best = high;
     while lower <= upper {
         let middle = lower + (upper - lower) / 2;
-        if fits(middle as f64 / 64.0)? {
-            best = middle as f64 / 64.0;
+        if fits(crate::flex::of_units(middle as f64))? {
+            best = crate::flex::of_units(middle as f64);
             if middle == 0 {
                 break;
             }
@@ -2010,7 +2011,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // it (`column-height-005`, `-030`). Every row is that high, the last one too, its content balanced or not
         // (`column-height-014`: the container 4 rows of 25 high for 160 px of content in two columns).
         if breaks.is_empty()
-            && let Some(height) = column_height.or(definite.filter(|_| wraps)).filter(|&height| height >= 1.0 / 64.0)
+            && let Some(height) = column_height.or(definite.filter(|_| wraps)).filter(|&height| height >= crate::text::unit())
         {
             let per_row = if wraps { columns.count.max(1) } else { u32::MAX };
             let mut tops: Vec<Tops> = Vec::new();
@@ -2199,7 +2200,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         row: RowPlan,
         placed: &Placed,
     ) -> Result<(), PassError> {
-        if row.height < 1.0 / 64.0 {
+        if row.height < crate::text::unit() {
             return Ok(());
         }
         let in_row = &tops[row.tops_start as usize..row.tops_end as usize];

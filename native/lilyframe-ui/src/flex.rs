@@ -11,6 +11,7 @@
 
 pub(crate) mod pass;
 mod style;
+pub(crate) use style::{in_units, of_units};
 
 pub use style::{
     Align, AlignContent, Bound, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
