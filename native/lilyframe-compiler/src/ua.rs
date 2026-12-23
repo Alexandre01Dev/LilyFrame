@@ -38,6 +38,7 @@ td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
 th { font-weight: bold; text-align: center; }
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title,
 [hidden]:not([hidden=until-found i]) { display: none; }
+[hidden=until-found i]:not(script, style, template) { content-visibility: hidden; }
 dialog:not([open]), [popover]:not(:popover-open):not(dialog[open]) { display: none; }
 slot { display: contents; }
 dialog { position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto; padding: 1em;
