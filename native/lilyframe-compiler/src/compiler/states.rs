@@ -30,6 +30,8 @@ pub struct RestylePass {
     /// Whether an element computed again gives its children other values of what they take by name
     /// (`Compilation::takes_otherwise`).
     pub(super) gives_otherwise: HashMap<ElementId, bool>,
+    /// The last two compared and what came of it: the items of a list change alike.
+    pub(super) last_given: Option<(Computed, std::rc::Rc<Computed>, bool)>,
     /// The element each fresh node was built for (a structural change adopts some: `structure.rs`).
     pub(super) fresh: HashMap<NodeId, ElementId>,
     /// Each stand-in and the node it stands for.

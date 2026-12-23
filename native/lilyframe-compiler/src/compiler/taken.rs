@@ -61,23 +61,33 @@ impl Compilation {
         }
         // (Taken out while the two are compared: an element's children come after it.)
         let (Some(before), Some(now)) = (pass.before.remove(&parent), self.computed.get(&parent).cloned()) else { return false };
-        let otherwise = self.gives_otherwise(&before, &now);
+        let known = pass.last_given.take().filter(|(was, is, _)| *was == before && *is == now);
+        let last = known.unwrap_or_else(|| {
+            let otherwise = self.gives_otherwise(&before, &now);
+            (before.clone(), now, otherwise)
+        });
+        let otherwise = last.2;
         let pass = self.pass.as_mut().unwrap();
+        pass.last_given = Some(last);
         pass.before.insert(parent, before);
         pass.gives_otherwise.insert(parent, otherwise);
         otherwise
     }
 
     /// Whether the values taken by name of an element that had the values `before` are not the same of the values `now`:
-    /// each property given to one element by the two.
+    /// all the properties given to one element by the two.
     fn gives_otherwise(&mut self, before: &Computed, now: &Computed) -> bool {
-        let properties = self.taken.properties.clone();
-        let mut given = |parent: &Computed, d: &Declaration| {
+        let properties = std::mem::take(&mut self.taken.properties);
+        let mut given = |parent: &Computed| {
             let mut c = Computed::inherit(now);
-            self.apply(&mut c, parent, d, &mut HashSet::new(), &mut HashSet::new(), false);
+            for d in &properties {
+                self.apply(&mut c, parent, d, &mut HashSet::new(), &mut HashSet::new(), false);
+            }
             c
         };
-        properties.iter().any(|d| given(before, d) != given(now, d))
+        let otherwise = given(before) != given(now);
+        self.taken.properties = properties;
+        otherwise
     }
 }
 
@@ -96,7 +106,12 @@ mod tests {
         padded.style.padding.left = UiLength::Points(3.0);
         let mut aligned = before.clone();
         aligned.style.set_vertical_align(UiVerticalAlign::Top, 0.0);
-        for (rule, by_padding, by_alignment) in [("* { box-sizing: inherit }", false, true), ("", false, true), ("b { padding: inherit }", true, true)] {
+        for (rule, by_padding, by_alignment) in [
+            ("* { box-sizing: inherit }", false, true),
+            ("", false, true),
+            ("b { padding: inherit }", true, true),
+            ("b { all: inherit } * { box-sizing: inherit }", true, true),
+        ] {
             let source = format!("<!doctype html><style>{rule}</style><p>a <b>b</b></p><table><tr><td>c</table>");
             let mut page = compile(&source, CompileOptions { keep_compilation: true, ..CompileOptions::default() });
             let c = page.compilation.as_mut().unwrap();
