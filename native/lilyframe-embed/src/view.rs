@@ -31,7 +31,8 @@ const LEAST_STACK: usize = 512 << 10;
 pub const GRANT_NETWORK: u32 = 1;
 pub const GRANT_CLIPBOARD_WRITE: u32 = 2;
 pub const GRANT_STORAGE: u32 = 4;
-pub const GRANTS: u32 = GRANT_NETWORK | GRANT_CLIPBOARD_WRITE | GRANT_STORAGE;
+pub const GRANT_NATIVE_LOGIC: u32 = 8;
+pub const GRANTS: u32 = GRANT_NETWORK | GRANT_CLIPBOARD_WRITE | GRANT_STORAGE | GRANT_NATIVE_LOGIC;
 
 #[derive(Debug, Clone)]
 pub struct Options {

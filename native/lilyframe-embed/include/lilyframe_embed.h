@@ -137,6 +137,10 @@ typedef uint64_t lfe_view;        /* 0 is no view */
 #define LFE_GRANT_NETWORK 1u          /* the web: pictures, fonts, styles, fetch, sockets */
 #define LFE_GRANT_CLIPBOARD_WRITE 2u  /* a script writes the clipboard during the user's gesture (LFE_EVENT_CLIPBOARD) */
 #define LFE_GRANT_STORAGE 4u          /* IndexedDB kept in lfe_library_options.data_folder (else gone with the page) */
+#define LFE_GRANT_NATIVE_LOGIC 8u     /* a page whose logic is Froglet (<script type="application/froglet" src="logic.flet">)
+                                         runs it from the native library its folder was built with (.lily/froglet): native
+                                         code, with the application's own powers: only for pages the application ships. Its
+                                         messages are {"channel": text, "payload": text}, both ways */
 
 /* lfe_view_options.color_scheme */
 #define LFE_SCHEME_LIGHT 0u

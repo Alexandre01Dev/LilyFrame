@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use lilyframe_host::composing::Composing;
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::frames::FrameSite;
+use lilyframe_host::froglet::{self, FrogletWorld};
 use lilyframe_host::images::ImageStore;
 use lilyframe_host::jsbridge::World;
 use lilyframe_host::live::{self, Reopen};
@@ -24,7 +25,7 @@ use crate::host::{Clip, Drawer};
 use crate::library;
 use crate::paint::Painter;
 use crate::picture;
-use crate::view::{Command, Event, EventKind, GRANT_CLIPBOARD_WRITE, GRANT_NETWORK, GRANT_STORAGE, Options, PointerAt, Shared, Source};
+use crate::view::{Command, Event, EventKind, GRANT_CLIPBOARD_WRITE, GRANT_NATIVE_LOGIC, GRANT_NETWORK, GRANT_STORAGE, Options, PointerAt, Shared, Source};
 
 /// Pictures drawn after something happened to a page, whatever it says: what shows one frame late is then shown.
 const SETTLE: u8 = 2;
@@ -187,6 +188,97 @@ impl JsWorld for Watched {
     }
 }
 
+// ---- A page whose logic is Froglet, not JavaScript. ----
+
+/// What such a page sent (`send(channel, payload)`), for the application.
+type Sent = Rc<RefCell<VecDeque<(String, String)>>>;
+
+/// Its world: the native library its folder was built with (`.lily/froglet`), and what it sends, taken after each call.
+struct Logic {
+    world: FrogletWorld,
+    sent: Sent,
+    /// The last message taken, known by the place of its channel in memory: the world keeps the last 256 alone.
+    last: *const u8,
+}
+
+impl Logic {
+    /// The page's logic, when it has one: Err says why it does not run.
+    fn of(dom: &scripts::Dom, root: &str, granted: bool) -> Option<Result<(Logic, Sent), String>> {
+        let script = match froglet::script_of(&dom.document) {
+            Ok(found) => found?,
+            Err(why) => return Some(Err(why)),
+        };
+        if !granted {
+            return Some(Err("it is native code, and the view does not have LFE_GRANT_NATIVE_LOGIC".to_owned()));
+        }
+        let world = froglet::locate(Path::new(root), &script).and_then(|path| FrogletWorld::open(&path, &script.prefix));
+        Some(world.map(|world| {
+            let sent = Sent::default();
+            (Logic { world, sent: sent.clone(), last: std::ptr::null() }, sent)
+        }))
+    }
+}
+
+impl JsWorld for Logic {
+    fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
+        let answer = self.world.call(name, arg);
+        let all = self.world.sent();
+        let new = all.iter().rposition(|(channel, _)| channel.as_ptr() == self.last).map_or(0, |at| at + 1);
+        if new < all.len() {
+            let mut sent = self.sent.borrow_mut();
+            sent.extend(all[new..].iter().cloned());
+            let past = sent.len().saturating_sub(MAX_POSTS);
+            sent.drain(..past);
+            self.last = all[all.len() - 1].0.as_ptr();
+        }
+        answer
+    }
+
+    fn run_jobs(&mut self) -> Result<(), String> {
+        self.world.run_jobs()
+    }
+
+    fn load_bytecode(&mut self, envelope: &[u8]) -> bool {
+        self.world.load_bytecode(envelope)
+    }
+
+    fn set_budget(&mut self, ms: u32) {
+        self.world.set_budget(ms);
+    }
+
+    fn runs_host_scripts(&self) -> bool {
+        self.world.runs_host_scripts()
+    }
+
+    fn can_defer_resize_layout(&self) -> bool {
+        self.world.can_defer_resize_layout()
+    }
+
+    fn pending(&self) -> bool {
+        self.world.pending()
+    }
+
+    fn take_records(&mut self) -> Option<Vec<Record>> {
+        self.world.take_records()
+    }
+
+    fn take_scroll_axes(&mut self) -> Vec<(i32, bool, f64)> {
+        self.world.take_scroll_axes()
+    }
+}
+
+/// The application's message as such a page takes it: `{"channel": …, "payload": …}` on that channel, any other JSON as
+/// the payload of the channel "message".
+fn to_logic(json: &str) -> String {
+    use lilyframe_host::json::{Json, parse_limited};
+    let value = parse_limited(json, 128);
+    let text = |name: &str| value.as_ref().and_then(|v| v.get(name)).and_then(Json::str);
+    match (text("channel"), text("payload")) {
+        (Some(channel), Some(payload)) => format!("\n{}", froglet::frame_message("message", channel, payload)),
+        _ => json.to_owned(),
+    }
+}
+
 // ---- A page given as text. ----
 
 /// A folder of the library's own, readable by this user alone, gone with the page.
@@ -230,6 +322,8 @@ struct Page {
     /// The page's console lines told so far.
     console: usize,
     scripted: bool,
+    /// What a page whose logic is Froglet sent.
+    logic: Option<Sent>,
 }
 
 impl Page {
@@ -270,8 +364,17 @@ impl Page {
         let dom = opened.dom.take();
         let clock = Rc::new(Clock::default());
         let mut world: Option<Box<dyn JsWorld>> = None;
-        let mut why_none = None;
+        let (mut why_none, mut sent) = (None, None);
+        let native = options.scripts && options.grants & GRANT_NATIVE_LOGIC != 0;
+        let logic = dom.as_ref().filter(|_| options.scripts).and_then(|dom| Logic::of(dom, &root, native));
         match bridge {
+            _ if logic.is_some() => match logic.expect("its logic") {
+                Ok((logic, said)) => {
+                    world = Some(Box::new(logic));
+                    sent = Some(said);
+                }
+                Err(why) => why_none = Some(format!("the page's Froglet logic does not run: {why}")),
+            },
             // (Every page has a world, scripts of its own or not: its links and the application's messages go through it.)
             Ok(api) => {
                 if let Some(w) = World::open(api, &json, Some(clipboard_op)) {
@@ -299,7 +402,7 @@ impl Page {
         let live = LiveScripts::new(world, dom, std::mem::take(&mut opened.scripts), opened.live.take(), own_grants)
             .with_preload("lilyframe-embed", format!("{LIMITS_JS}\n{MESSAGES_JS}"));
         let host = Drawer::new(images, scale, clip);
-        let page = Page { view, live, reopen, host, list: DrawList::new(), clock, root, _folder: own, console: 0, scripted };
+        let page = Page { view, live, reopen, host, list: DrawList::new(), clock, root, _folder: own, console: 0, scripted, logic: sent };
         Ok((page, why_none))
     }
 
@@ -507,6 +610,10 @@ impl Runner {
 
     /// The page asked for in the place of the one there, which stays when the new one cannot be opened.
     fn load(&mut self, source: &Source) -> Result<(), String> {
+        if self.page.as_ref().is_some_and(|p| p.logic.is_some()) {
+            // (A Froglet library runs one page at a time: the new one may be of the same.)
+            self.page.take().expect("the page there").end();
+        }
         let (w, h) = self.size();
         let css = (f64::from(w) / f64::from(self.scale), f64::from(h) / f64::from(self.scale));
         let (mut page, no_scripts) = Page::open(source, &self.options, css, self.scale, self.clip.clone())?;
@@ -625,7 +732,10 @@ impl Runner {
         let Some(page) = &mut self.page else { return };
         if page.live.started() {
             while let Some(json) = self.posts.pop_front() {
-                page.live.call_function(&mut page.view, "__lfe_post", &json);
+                match page.logic {
+                    Some(_) => page.live.call_function(&mut page.view, "__lily_message", &to_logic(&json)),
+                    None => page.live.call_function(&mut page.view, "__lfe_post", &json),
+                };
             }
         }
         self.settle = self.settle.saturating_sub(1);
@@ -656,6 +766,10 @@ impl Runner {
             self.told.push(Event::text(EventKind::Clipboard, text));
         }
         let Some(page) = &mut self.page else { return };
+        for (channel, payload) in page.logic.iter().flat_map(|sent| std::mem::take(&mut *sent.borrow_mut())) {
+            use lilyframe_host::json::quote;
+            self.told.push(Event::text(EventKind::Message, format!("{{\"channel\":{},\"payload\":{}}}", quote(&channel), quote(&payload))));
+        }
         if page.scripted && page.live.started() {
             let said = page.live.call_function(&mut page.view, "__lfe_take", "").unwrap_or_default();
             // (What a page makes of the prelude's functions is only text: what is no JSON is not passed on.)

@@ -781,7 +781,9 @@ pub unsafe extern "C" fn lfe_view_post(view: u64, json: *const c_char, length: u
         if !v.options.scripts {
             return Err(Failure::new(Status::Unsupported, "this view runs no scripts (LFE_VIEW_NO_SCRIPTS)"));
         }
-        library::bridge().map_err(|why| Failure::new(Status::Unsupported, format!("no page runs scripts here: {why}")))?;
+        if v.options.grants & view::GRANT_NATIVE_LOGIC == 0 {
+            library::bridge().map_err(|why| Failure::new(Status::Unsupported, format!("no page runs scripts here: {why}")))?;
+        }
         v.send(Command::Post(json.to_owned()))
     })
 }
