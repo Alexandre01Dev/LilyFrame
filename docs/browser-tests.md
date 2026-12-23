@@ -385,6 +385,16 @@ bridge's tests).
 
 (*) Measured again, alone: 98.4 / 155.3 / 184.0 the first time, with some 40 programs waiting for the 8 cores.
 
+### The text of a one-line field, aligned
+
+`field_align.rs` (host) and `field_align.rs` (compiler): `text-align` and `text-indent` in one-line inputs, 88 fields measured in Chromium
+152 (`start`, `end`, `left`, `right`, `center`, left to right and right to left, a placeholder, a number, a search, a text
+wider than its field). A text wider than its field starts at its start, whatever the alignment; a number keeps 15 pixels
+for its buttons and a search the width of its cross. Before, every text started at the left.
+
+Not as Chromium (two of the 88): `text-align` on `::placeholder` itself is not followed; the field's is. A text area's
+`text-indent` is not followed either.
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first

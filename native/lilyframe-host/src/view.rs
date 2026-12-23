@@ -8320,7 +8320,16 @@ impl View {
         if lines.is_empty() {
             let b = self.settled_box(leaf)?;
             let top = self.bounds.y + b.y as f32 + self.shift(Some(leaf)) + self.field_offset_y(Some(leaf));
-            return Some((self.bounds.x + b.x as f32, top, top + b.height as f32));
+            // (Where its first letter comes: the leaf of a field aligned elsewhere is as wide as the field.)
+            let (align, rtl) = (self.page.nodes[leaf].style.text_align(), self.page.nodes[n].style.text_direction_rtl());
+            let along = match align {
+                lilyframe_compiler::ui::UiTextAlign::Center => b.width / 2.0,
+                lilyframe_compiler::ui::UiTextAlign::End => b.width - 1.0,
+                // (Right to left at its line's start, the leaf has no width: at the right edge.)
+                _ if rtl && b.width == 0.0 => -1.0,
+                _ => 0.0,
+            };
+            return Some((self.bounds.x + (b.x + along) as f32, top, top + b.height as f32));
         }
         let caret = if field.shows_placeholder() { 0 } else { field.caret };
         let line = lines
@@ -8329,8 +8338,16 @@ impl View {
             .or_else(|| lines.iter().rev().find(|l| caret >= l.start))
             .unwrap_or(&lines[0]);
         let i = caret.saturating_sub(line.start).min(line.starts.len());
-        let x =
-            (if i < line.starts.len() { line.starts[i] } else { line.end }) - self.field_scroll.get(&n).copied().unwrap_or(0.0);
+        let mut x = if i < line.starts.len() { line.starts[i] } else { line.end };
+        // (After a text that ends at the field's own edge, inside it as Blink's: the text does not move for its caret.)
+        if !field.multiline()
+            && let Some(inner) = self.field_inner(n, true)
+            && *line.starts.first().unwrap_or(&line.end) >= inner.x - 0.5
+            && line.end <= inner.x + inner.w + 0.5
+        {
+            x = x.min(inner.x + inner.w - 1.0);
+        }
+        let x = x - self.field_scroll.get(&n).copied().unwrap_or(0.0);
         // The page's own font at the leaf's size, as the C# host measures the caret (its descent may come negative).
         let style = crate::page::TextStyle { face: String::new(), ..(*self.page.nodes[leaf].text_style).clone() };
         let (ascent, descent) = self.doc.line_metrics(&style);
@@ -8528,7 +8545,11 @@ impl View {
         }
         let leaf = self.fields[&n].spec.leaf;
         let end = leaf.map(|l| self.selection.lines_of(l).iter().map(|l| l.end).fold(left, f32::max)).unwrap_or(left);
-        self.field_scroll.insert(n, scroll.clamp(0.0, (end + 1.0 - right).max(0.0)));
+        // (A text wider than its field right to left begins at the right: it goes on past the left.)
+        let start = leaf.map(|l| self.selection.lines_of(l).iter().flat_map(|l| l.starts.iter().copied()).fold(left, f32::min)).unwrap_or(left);
+        // (One that fits its field does not move, for its caret either.)
+        let scroll = if end - start <= right - left + 0.5 { 0.0 } else { scroll.clamp((start - left).min(0.0), (end + 1.0 - right).max(0.0)) };
+        self.field_scroll.insert(n, scroll);
     }
 }
 

@@ -840,6 +840,7 @@ impl Compilation {
         elements.push(CompiledElement { element, tag: tag.clone(), node, unsupported: own_sorted, not_drawn: paint_sorted });
         if has_field {
             let leaf = self.field_text(node, &c);
+            self.align_field_text(element, node, leaf, &c);
             self.tree.add(node, &[leaf]);
             return Err(Opened::Done(node));
         }
@@ -2152,6 +2153,57 @@ impl Compilation {
             }
         }
         hint
+    }
+
+    /// Where a one-line field's text goes when `text-align` sends it elsewhere than to its line's start: its leaf is as wide
+    /// as the field, less the room of the button Blink keeps after the text, and aligns its line itself. (It was as wide as
+    /// its text, at the start whatever the alignment.) A text wider than the field still begins at its start.
+    /// Its `text-indent` is a margin at that start: the core indents the lines of a box, not a leaf laid out alone.
+    fn align_field_text(&mut self, element: ElementId, node: NodeId, leaf: NodeId, c: &Computed) {
+        use crate::node::FieldKind;
+        let kind = self.tree[node].field.as_ref().map_or(FieldKind::TextArea, |f| f.kind);
+        if kind == FieldKind::TextArea {
+            return;
+        }
+        if let Some(indent) = text_indent_of(c).filter(|&v| v != UiLength::Auto) {
+            let margin = &mut self.tree[leaf].style.margin;
+            *if c.direction == "rtl" { &mut margin.right } else { &mut margin.left } = indent;
+        }
+        if !matches!(align_of(&c.text_align, &c.direction), UiTextAlign::Center | UiTextAlign::End) {
+            return;
+        }
+        // The inner spin button, the search field's cancel button and the 4 px before it (Blink's
+        // AdjustSearchFieldCancelButtonStyle): their room is kept drawn or not, also with `appearance: textfield`.
+        let (button, room, bare) = match kind {
+            FieldKind::Number => ("-webkit-inner-spin-button", SPIN_BUTTON_WIDTH * c.zoom as f64, 0.0),
+            FieldKind::Search => {
+                let gap = 4.0 * c.zoom as f64;
+                ("-webkit-search-cancel-button", (c.font_size * 9.0 / 13.0).clamp(5.0, 21.0).round() + gap, gap)
+            }
+            _ => ("", 0.0, 0.0),
+        };
+        let mut look = c.clone();
+        look.display = "block".into();
+        look.appearance = "auto".into();
+        if room > 0.0 && let Some(pseudo) = self.pseudo_of.get(&element).cloned() {
+            let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
+            for (name, cascaded) in pseudo.iter() {
+                if name.as_str() == button && matches!(cascaded.declaration.property.as_str(), "display" | "appearance" | "-webkit-appearance") {
+                    self.apply(&mut look, c, &cascaded.declaration, &mut sink, &mut not_drawn, false);
+                }
+            }
+        }
+        let room = if look.display == "none" { 0.0 } else if look.appearance == "none" { bare } else { room };
+        let (style, rtl) = (&mut self.tree[leaf].style, c.direction == "rtl");
+        style.grow = 1.0;
+        // (A leaf laid out alone has its line's start at its left, whatever its direction.)
+        if rtl && align_of(&c.text_align, &c.direction) == UiTextAlign::End {
+            style.text_align = UiTextAlign::Start;
+        }
+        if room > 0.0 {
+            let end = if rtl { &mut style.margin.left } else { &mut style.margin.right };
+            *end = UiLength::Points(room);
+        }
     }
 
     /// The element's values computed again with the focus on it (`:focus` and the like then match).
