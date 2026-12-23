@@ -4411,6 +4411,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let own = self.grid_gaps(subgrid.node, &style, Some(inner), inner_height);
         let (child_base, child_count) = self.push_children(subgrid.node)?;
         let limits = self.grid_limits(&style, Some(area), Some(rows), 0.0, 0.0);
+        // Across this grid, its columns are along this grid's rows: the item's height here is its area's width there.
+        let turned = !self.uniform && self.orthogonal(subgrid.node);
+        let (own, limits, sizes) = if turned {
+            ([own[1], own[0]], [limits[1], limits[0]], [inner_height, Some(inner)])
+        } else {
+            (own, limits, [Some(inner), inner_height])
+        };
         // The subgrid in its own writing mode and direction (its rows along this grid's).
         let outer = self.frame;
         if !self.uniform {
@@ -4419,7 +4426,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let sub = match self.grid_frame(
             subgrid.node,
             (child_base, child_count),
-            [Some(inner), inner_height],
+            sizes,
             limits,
             own,
         ) {
@@ -4429,13 +4436,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 return Err(error);
             }
         };
-        let space = inner_height.map_or(Space::MaxContent, Space::Definite);
+        let space = |axis: usize| sizes[axis].map_or(Space::MaxContent, Space::Definite);
         let height = self
-            .size_axis(&sub, 0, Space::Definite(inner), own, Some(inner), depth + 1)
-            .and_then(|()| self.size_axis(&sub, 1, space, own, inner_height, depth + 1))
+            .size_axis(&sub, 0, space(0), own, sizes[0], depth + 1)
+            .and_then(|()| if turned { Ok(()) } else { self.size_axis(&sub, 1, space(1), own, sizes[1], depth + 1) })
             .and_then(|()| {
                 let source = sub.items.0 + carried.source as usize;
-                if source < sub.items.0 + sub.items.1 {
+                if source < sub.items.0 + sub.items.1 && turned {
+                    self.item_width(&sub, source, own, depth + 1)
+                } else if source < sub.items.0 + sub.items.1 {
                     self.carried_row_height(&sub, source, own, depth + 1)
                 } else {
                     Ok(0.0)

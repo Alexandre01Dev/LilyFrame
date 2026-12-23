@@ -12529,6 +12529,42 @@ fn a_subgrid_list_without_a_parent_grid_names_the_lines_of_the_subgrids_in_it() 
     }
 }
 
+/// A vertical subgrid that takes its rows from the columns of a horizontal grid gives them its item's lines at the length
+/// its own columns have, down the page (Edge 159, probed on 424 cases; WPT css-grid `subgrid/orthogonal-writing-mode-001`):
+/// two boxes of 10 are on one line, in a column 10 wide, not on two in one of 20.
+#[test]
+fn a_vertical_subgrids_lines_are_measured_down_its_own_columns() {
+    use crate::flex::{FlexWrap, JustifyContent, WritingMode};
+    use crate::retained::grid_part;
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[]);
+    grid.layout.justify_content = JustifyContent::FlexStart;
+    let mut subgrid = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_ROWS, "subgrid")]);
+    subgrid.layout.width = Length::Auto;
+    subgrid.layout.align_self = Align::Auto;
+    subgrid.layout.writing_mode = WritingMode::VerticalRl;
+    let mut item = sized(0.0, 0.0);
+    (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+    item.layout.writing_mode = WritingMode::VerticalRl;
+    item.layout.wrap = FlexWrap::Wrap;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), subgrid),
+            insert(Some(1), item),
+            insert(Some(2), sized(10.0, 10.0)),
+            insert(Some(2), sized(10.0, 10.0)),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    let sizes: Vec<_> = rects[1..3].iter().map(|rect| (rect.2, rect.3)).collect();
+    assert_eq!(sizes, [(10.0, 20.0); 2]);
+    assert_eq!((rects[3].0, rects[3].1, rects[4].0, rects[4].1), (0.0, 0.0, 0.0, 10.0));
+}
+
 /// A vertical-rl subgrid in both axes of a horizontal grid lies across it (CSS Grid 2 §9; Edge 158, WPT css-grid
 /// `subgrid/orthogonal-writing-mode-003`): its columns are its parent's rows, its rows its parent's columns from the
 /// right. In columns `10px 40px` and rows `10px 20px`, its item on its row 1 and column 2 fills the second column and
