@@ -67,7 +67,7 @@ extern "C" {
 #define LFE_ABI_MISMATCH 10u      /* the library is of another ABI than the header */
 #define LFE_ALREADY_SET 11u       /* lfe_init: called before, or a view exists already */
 #define LFE_WRONG_THREAD 12u      /* the page runs on the thread of its first lfe_view_update, and this is another */
-#define LFE_BUSY 13u              /* the page is running already: called from inside its own update */
+#define LFE_BUSY 13u              /* the page is running already, or this is called from inside a wake */
 
 /* ---- The library ---- */
 
@@ -130,7 +130,8 @@ typedef uint64_t lfe_view;        /* 0 is no view */
 /* lfe_view_options.format */
 #define LFE_FORMAT_BGRA 0u        /* bytes B, G, R, A */
 #define LFE_FORMAT_RGBA 1u        /* bytes R, G, B, A */
-/* Both are premultiplied by alpha, 8 bits a channel, sRGB, the top row first. */
+/* Both are 8 bits a channel, sRGB, the top row first, premultiplied by alpha as they are stored (not in linear light): over
+ * a scene, result = page + scene * (1 - page's alpha), on the stored values (a texture without the sRGB flag). */
 
 /* lfe_view_options.grants: what the page may reach beyond its folder. Nothing by default. */
 #define LFE_GRANT_NETWORK 1u          /* the web: pictures, fonts, styles, fetch, sockets */
@@ -142,7 +143,8 @@ typedef uint64_t lfe_view;        /* 0 is no view */
 #define LFE_SCHEME_DARK 1u
 
 /* Something is there: an event or a picture to take, or (a page the application runs) a reason to update it. Called from
- * any thread, at most once until the application polls or updates. Only tell the application's own loop here. */
+ * any thread, at most once until the application polls or updates. Only tell the application's own loop here: an update, a
+ * wait or a destroy from inside it is LFE_BUSY. */
 typedef void (*lfe_wake)(void *context, lfe_view view);
 
 typedef struct lfe_view_options {
@@ -165,7 +167,7 @@ typedef struct lfe_view_options {
 LFE_API uint32_t lfe_view_create(uint32_t abi, const lfe_view_options *options, lfe_view *out);
 /* The view, its page and its pictures end; a picture held (lfe_view_acquire) stays readable until its release. When it
  * returns, wake is not running and will not be called again. A page the application runs is destroyed from the thread
- * that runs it (LFE_WRONG_THREAD otherwise: nothing is destroyed). */
+ * that runs it (LFE_WRONG_THREAD otherwise: nothing is destroyed), or from any once that thread has ended. */
 LFE_API uint32_t lfe_view_destroy(lfe_view view);
 
 /* A page to show, in place of the one there. They return once the arguments are checked; the page is read and compiled at
@@ -185,6 +187,8 @@ LFE_API uint32_t lfe_view_load_html(lfe_view view, const char *html, uint32_t le
  * LFE_UNSUPPORTED for a LFE_VIEW_THREADED view. */
 LFE_API uint32_t lfe_view_update(lfe_view view, double *wake);
 
+/* As the options' width, height and scale. The picture of the new size comes with the page's next turn; until then the last
+ * one is given, at its own size. */
 LFE_API uint32_t lfe_view_resize(lfe_view view, uint32_t width, uint32_t height, float scale);
 /* The keyboard is the page's (1) or not (0): its caret blinks, its focus styles show. */
 LFE_API uint32_t lfe_view_focus(lfe_view view, uint32_t focused);

@@ -1,0 +1,11 @@
+# What build.sh, and the bindings' own tools, make.
+/lib/
+/out/
+bin/
+obj/
+build/
+target/
+node_modules/
+__pycache__/
+*.class
+.DS_Store
