@@ -247,7 +247,7 @@ impl Compilation {
             return drawn;
         }
         if let Some(shown) = super::build::shown_by_content(&self.dom, &self.options, element, c) {
-            let density = self.densities.get(shown).copied().unwrap_or(1.0);
+            let density = self.density_of(shown);
             match self.natural_of(shown, density, c) {
                 Some(Natural { stretched, .. }) if stretched > 0.0 => self.svg_natural(s, None, None, stretched),
                 Some(Natural { width, height, ratio: true, .. }) => self.natural(s, width, height),
@@ -2504,7 +2504,7 @@ impl Compilation {
     /// does not load.
     pub(super) fn content_image_size(&self, source: &str, c: &Computed) -> (f64, f64) {
         let size = self.options.image_size.as_ref().and_then(|f| f(source)).filter(|&(w, h)| w > 0.0 && h > 0.0);
-        let scale = c.zoom as f64 / self.densities.get(source).copied().unwrap_or(1.0);
+        let scale = c.zoom as f64 / self.density_of(source);
         let size = size.or_else(|| self.unsized_svg(source));
         let size = size.map(|(w, h)| if self.unturned(source, c) { (h, w) } else { (w, h) });
         size.map_or((0.0, 0.0), |(w, h)| (w * scale, h * scale))
