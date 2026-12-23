@@ -2,6 +2,7 @@
 use super::*;
 use crate::flex::{Float, FlexDirection, InitialLetter, Multicol, contain, multicol_flags, text_box};
 use crate::retained::Strut;
+use crate::text::{FitScale, TextFit};
 
 /// What a level of the nest has, a bit each.
 type Level = u32;
@@ -27,7 +28,8 @@ const MIN_HEIGHT: Level = 1 << 18;
 const RUBY: Level = 1 << 19;
 const SHORT: Level = 1 << 20;
 const COLUMNS: Level = 1 << 21;
-const NAMES: [(Level, &str); 22] = [
+const FITS: Level = 1 << 22;
+const NAMES: [(Level, &str); 23] = [
     (SPAN, "in an inline box"),
     (MARGINS, "margins"),
     (CLAMP, "one clamp around them all"),
@@ -50,6 +52,7 @@ const NAMES: [(Level, &str); 22] = [
     (RUBY, "a ruby annotation over its first line"),
     (SHORT, "a clamp of one line around them all"),
     (COLUMNS, "two columns 40 high filled in turn"),
+    (FITS, "lines grown to their room"),
 ];
 
 fn name(level: Level) -> String {
@@ -68,7 +71,8 @@ fn laid_out(depth: usize, level: Level) -> (usize, usize) {
     let block = |margins: bool| {
         let mut style = Style::default();
         style.layout.display = Display::Block;
-        style.strut = Some(Strut { font, style: SET });
+        let fit = if level & FITS != 0 { TextFit { scale: FitScale::Grow, ..TextFit::NONE } } else { TextFit::NONE };
+        style.strut = Some(Strut { font, style: TextStyle { fit, ..SET } });
         if margins {
             style.layout.margin.top = Length::Points(3.0);
             style.layout.margin.bottom = Length::Points(3.0);
