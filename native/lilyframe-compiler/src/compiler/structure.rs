@@ -62,7 +62,7 @@ impl DomChanges {
 }
 
 /// What a picture that came for an element is noted as (`DomChanges::previous`, `CompiledPage::pictures_come`).
-const PICTURE: &str = "\0picture";
+pub(super) const PICTURE: &str = "\0picture";
 
 /// What a textarea's value set by a script is noted as (`DomChanges::previous`): the compiler reads that value as the
 /// textarea's text, which no attribute holds.
@@ -2025,6 +2025,7 @@ impl CompiledPage {
             all.extend(&c.beside_of);
             all.extend(c.holders.keys());
             all.extend(c.coming.keys());
+            all.extend(&c.waiting_images);
             all.extend(c.order_of.keys());
             all.extend(&c.viewport_elements);
             all.extend(c.built.keys());
@@ -2099,6 +2100,7 @@ impl Compilation {
             self.beside_of.remove(&e);
             self.holders.remove(&e);
             self.coming.remove(&e);
+            self.forget_image(e);
             self.order_of.remove(&e);
             self.viewport_elements.remove(&e);
             self.container_units.remove(&e);

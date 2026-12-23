@@ -133,6 +133,8 @@ struct HostState {
     files: std::collections::HashMap<String, Vec<u8>>,
     /// The host tells no image's size (`image.size` unanswered: an older host, or an Electron app's own scheme).
     no_image_size: bool,
+    /// The host tells which lazy images are near the window (`images.wait`, then `__lily_images_near`), as lilyframe-host does.
+    tells_near: bool,
     /// Files of `files` whose request ended elsewhere, by their path: the address `fetch` says it ended at (redirected,
     /// as an Electron app's main process answers a redirect).
     redirects: std::collections::HashMap<String, String>,
@@ -337,6 +339,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
                 None => "0".to_string(),
             })
         }
+        "images.wait" => state.tells_near.then(|| "1".to_string()),
         "image.put" => {
             let (url, b64) = arg.split_once('\n').unwrap_or((arg, ""));
             let info = crate::image::unbase64(b64.as_bytes()).and_then(|bytes| crate::image::decode::info(&bytes));
@@ -780,6 +783,41 @@ fn cases_on_page(page: &str, script: &str, chromium: &str) {
 #[test]
 fn the_load_of_a_resource_is_heard_by_whoever_listens() {
     cases_as_chromium(include_str!("tests/load_listeners.js"), include_str!("tests/load_listeners.txt"));
+}
+
+/// What a lazy image says of itself until it is near the window, and what makes it ask: the test's page has no window, its
+/// host says that an image is near once it has a `data-near` (whose style brings it there in Chromium).
+#[test]
+fn a_lazy_image_waits_to_be_near_the_window() {
+    let (script, chromium) = (include_str!("tests/lazy_images.js"), include_str!("tests/lazy_images.txt"));
+    let mut differing = Vec::new();
+    for line in chromium.lines() {
+        let (name, wanted) = line.split_once(": ").unwrap();
+        let mut w = World::new();
+        w.host.tells_near = true;
+        w.call("__lily_load", PAGE);
+        w.call("__lily_run", "");
+        let all = script[script.find("({").unwrap()..].trim_end();
+        w.eval(&format!(
+            "globalThis.said = undefined;
+             (async () => {{ const all = {all}; const p = all.parts(); await all.cases.{name}(p); return p.log.join(' | '); }})().then((r) => {{ said = r; }}, (e) => {{ said = 'threw ' + e; }}); 0"
+        ));
+        for t in 1..4000 {
+            let changes = w.call("__lily_mutations", "");
+            for part in changes.split(r#"{"o":"attr","i":"#).skip(1) {
+                let (id, rest) = part.split_once(',').unwrap();
+                if rest.starts_with(r#""n":"data-near","v":"""#) {
+                    w.call("__lily_images_near", &format!("[{id}]"));
+                }
+            }
+            w.call("__lily_pump", &t.to_string());
+        }
+        let said = w.eval("String(said)");
+        if said != wanted {
+            differing.push(format!("{name}\n    Chromium {wanted}\n        here {said}"));
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
 
 /// The `<base>` a document's addresses are read against, whatever comes, goes, moves or changes.

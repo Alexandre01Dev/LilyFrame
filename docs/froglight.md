@@ -70,7 +70,7 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   `data:` URL, a web address, a `file:` URL, a share or a device path, which the engine would open itself (any file of
   the drive, the network outside the host's policy, SMB and the user's NTLM hash). The compilers resolve a video's
   `src` and `<source>`s as files of the site only, and FrogLight checks the file again before the engine. A view plays
-  16 videos at most, 256 MB of pictures, near the window only (1250 px, as a lazy iframe); a video autoplays only
+  16 videos at most, 256 MB of pictures, near the window only (1250 px, as a lazy image); a video autoplays only
   muted (Chromium's policy without the user's gesture); one whose address changes, whose node goes or that gives
   nothing in the time waited is let go, its texture given back. COM's multithreaded apartment is a thread of its own:
   the window's thread enters none.
@@ -1137,7 +1137,8 @@ An iframe whose `srcdoc` or `src` names a page of the site, or whose `src` is a 
   and shared with the page's), drawn into the page's draw list inside the content box, clipped there, where the page
   paints the iframe (the core's fill of its box). Out of the window it is not drawn.
 - **Loading**: as Edge 158 (the C# `IframeLoading.Browser`): every iframe once the page is laid out, a `loading="lazy"`
-  one once within 1,250 px of the window; none with an empty box (`display: none`).
+  one once within 2,500 px of the window, on each side (Chromium 152's distance on a fast link, by its own table);
+  none with an empty box (`display: none`).
 - **Scripts**: a page with scripts (and an iframe without a `sandbox` that forbids them) runs them in a JS world of its
   own (`View::worlds`, FrogLight's JS bridge), started when the page is loaded, its timers pumped each frame, drawn or
   not; its DOM changes compile the page again (`LiveSite`), as the page's own. Its `window.name` is the iframe's

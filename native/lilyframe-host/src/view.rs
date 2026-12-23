@@ -21,6 +21,8 @@ use crate::selection::{SelectionStyle, TextSelection};
 
 #[path = "view_painted.rs"]
 mod painted;
+#[path = "view_lazy.rs"]
+mod lazy;
 #[path = "view_pictures.rs"]
 mod pictures;
 #[path = "view_ahead.rs"]
@@ -675,6 +677,8 @@ pub struct View {
     /// The answers for pictures (`electron::pictures_come`) when they were last looked at, and when the next that come
     /// may be brought in (`bring_in_pictures`).
     pictures_seen: u64,
+    /// The lazy images that wait to be near the window (`view_lazy.rs`).
+    pub(crate) lazy: lazy::LazyPictures,
     /// Audios and videos of the web pressed to play (`play_wanted`), and whether one asked for is still to come.
     pub(crate) media_wanted: std::collections::HashSet<String>,
     media_coming: bool,
@@ -1265,7 +1269,7 @@ impl View {
             bounds, screen, zoom, scroll_x, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
             // Its clock, and what goes on on its elements' new nodes.
             frames, motion_epoch, motion_virtual_clock, motion_clock, transitions, mut animations, mut shadow_textures,
-            mut canvases, mut media, videos, retired_videos, page_serial,
+            mut canvases, mut media, videos, retired_videos, page_serial, lazy,
             // Its nodes, for what `adopt` matches.
             page: mut replaced,
             // Made anew (`View::new`): what is laid out and drawn of the page, and what the user was in the middle of.
@@ -1316,6 +1320,9 @@ impl View {
         std::mem::swap(&mut self.media, &mut media);
         self.media.at.clear();
         self.retired_videos.extend(videos.into_values().chain(retired_videos));
+        // (Its lazy images are looked for anew: they were placed by the old page's nodes. Those asked for that its scripts
+        // have not been told of are the same elements.)
+        self.lazy = lazy.of_the_page_again();
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
         (self.frames, self.motion_epoch) = (frames, motion_epoch);
         (self.motion_virtual_clock, self.motion_clock) = (motion_virtual_clock, motion_clock);
@@ -1590,6 +1597,7 @@ impl View {
             dormant_key: None,
             dormant_scrolls: Vec::new(),
             pictures_seen: 0,
+            lazy: Default::default(),
             media_wanted: Default::default(),
             media_coming: false,
             pictures_next: std::time::Instant::now(),
@@ -1870,6 +1878,7 @@ impl View {
         if self.advance_motion() {
             self.lay_out_as_shown(viewport_w, viewport_h)?;
         }
+        self.lay_out_near_pictures(viewport_w, viewport_h)?;
         // Its scroll containers where they rest (`snap`), the window's too.
         if self.snaps() {
             self.bounds = Rect::new(0.0, 0.0, viewport_w as f32, viewport_h as f32);
@@ -3931,6 +3940,7 @@ impl View {
                     || self.scroll_room_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
             || self.rasters_pending
+            || self.lazy.unsettled()
             || self.videos.values().any(crate::video::Video::loading)
             || self.date_picker_settling()
     }
@@ -4635,6 +4645,7 @@ impl View {
         self.look_ahead(std::time::Instant::now());
         self.update_videos(host);
         self.fit_screen();
+        self.ask_near_pictures();
         self.bring_in_pictures();
         let mark = if self.frames == 0 { crate::trace::mark } else { |_: &str| {} };
         mark("page's styles fitted to its window");
@@ -4751,6 +4762,7 @@ impl View {
         if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {
             self.load_undrawn_frames(pixel_scale * self.pinch.raster_scale());
         }
+        self.find_near_pictures();
         if !self.nested && self.take_frame_fonts_changed() {
             host.fonts_in_use(&self.all_fonts());
         }

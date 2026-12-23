@@ -1097,7 +1097,7 @@ fn is_data(address: &str) -> bool {
 }
 
 /// The same with nothing before it. (A name may be of any script: its fifth byte may be inside a character.)
-fn is_data_url(address: &str) -> bool {
+pub(crate) fn is_data_url(address: &str) -> bool {
     address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
 }
 

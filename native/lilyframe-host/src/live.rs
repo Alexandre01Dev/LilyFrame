@@ -672,17 +672,55 @@ impl LiveStates {
     /// The elements built without a picture that has come since (`come` holds of its address) built again with it, and
     /// what that did in the page's places; None when none has. Err as `restructure`'s.
     pub fn bring_in_pictures(&mut self, come: &dyn Fn(&str) -> bool) -> Result<Option<DomRestructured>, &'static str> {
-        // (A large change's parts brought in first, `View::bring_in_held`.)
-        if self.deferred.is_some() || !self.held.is_empty() {
+        if self.brings_in_parts() {
             return Ok(None);
         }
         let changes = self.page.pictures_come(come);
+        self.show_pictures(&changes)
+    }
+
+    /// Whether a large change's parts are still brought in (`View::bring_in_held`): the pictures come after them.
+    fn brings_in_parts(&self) -> bool {
+        self.deferred.is_some() || !self.held.is_empty()
+    }
+
+    /// The lazy images that wait to be near the window (`CompiledPage::waiting_images`): how many joined them so far, a
+    /// number to compare. None when none waits, or not now (`brings_in_parts`).
+    pub fn waiting_images_revision(&self) -> Option<u64> {
+        self.page.waiting_images().filter(|_| !self.brings_in_parts()).map(|(_, revision)| revision)
+    }
+
+    /// Whether this image waits still, and can be asked for now.
+    pub fn image_waits(&self, image: ElementId) -> bool {
+        !self.brings_in_parts() && self.page.waiting_images().is_some_and(|(waiting, _)| waiting.contains(&image))
+    }
+
+    /// Whether the page's lazy images wait to be near the window (`CompileOptions::lazy_images`).
+    pub fn lazy_images_wait(&self) -> bool {
+        self.page.lazy_images_wait()
+    }
+
+    /// Those that have a place in the page, each with it.
+    pub fn waiting_images(&self) -> Vec<(ElementId, usize)> {
+        let (Some((waiting, _)), Some(nodes)) = (self.page.waiting_images(), self.page.element_nodes()) else { return Vec::new() };
+        waiting.iter().filter_map(|&e| Some((e, self.at.place(nodes.get(&e)?)?))).collect()
+    }
+
+    /// Asks for the pictures of lazy images that came near the window; those had already are shown (as
+    /// `bring_in_pictures`), the others once they come.
+    pub fn images_near(&mut self, near: &[ElementId]) -> Result<Option<DomRestructured>, &'static str> {
+        let changes = self.page.images_near(near);
+        self.show_pictures(&changes)
+    }
+
+    /// The page with the elements built again whose pictures are had now; None for no such element.
+    fn show_pictures(&mut self, changes: &DomChanges) -> Result<Option<DomRestructured>, &'static str> {
         if changes.is_empty() {
             return Ok(None);
         }
         let started = std::time::Instant::now();
         let count = changes.attributes.len();
-        let r = self.page.restructure(&changes)?;
+        let r = self.page.restructure(changes)?;
         let out = if self.patches_in_place(&r) { self.patched_in_place(&r) } else { self.retree(r.remap.as_deref(), &r.patched).map(DomRestructured::Tree) };
         if crate::trace::live() {
             eprintln!("trace: live: pictures come for {count} elements, built again in {:.2} ms ({})", started.elapsed().as_secs_f64() * 1000.0, self.how);
@@ -1935,6 +1973,8 @@ impl LiveSite {
             keep_compilation: true,
             sparse_hidden: std::env::var_os("LF_DENSE_HIDDEN").is_none(),
             match_window: Some(Default::default()),
+            // (The view tells which are near: `View::ask_near_pictures`.)
+            lazy_images: options.scripting.then(Default::default),
             resolve_image: Some(resolve_image),
             image_size: Some(image_size),
             image_rows: Some(image_rows),

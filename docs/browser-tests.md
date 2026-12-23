@@ -432,6 +432,57 @@ refused for good. A picture decoded that no frame asks for within 12 is let go; 
 **Not done.** A box that scrolls inside the page has its 128 px alone, and so have the pictures of its iframes, those
 inside a transformation and a page scrolled sideways. Gradients, svgs and the shadows of a picture's box are made as they come.
 
+### Which pictures are asked for
+
+An image that says `loading="lazy"` is asked for once it is near the window. 43 invented pages of such images, each opened
+in a window of 1000 by 700 with a server on this machine that writes down what it is asked (Chromium 152.0.7977.30,
+headless), and a page of each of the cases held by the tests.
+
+**The distance.** Chromium has a table of it, by the speed of the link: 1250 px on 4G, 2500 on 3G, 6000 on 2G, 8000 slower
+or offline for images; 2500, 3500, 6000 and 8000 for iframes. We take the 4G row. **It is read in the browser's own
+settings, not seen in a page as it comes**: the headless shell knows nothing of its link and uses 3000 px (4000 for
+iframes), measured. Told to use the 4G row (`--blink-settings`), it asks for images up to 1249 px above and below the
+window, and half of that, 624 px, on its left and right; for iframes, up to 2495 px on the four sides (steps of 5 px).
+
+What else Chromium does, followed here:
+
+- A box that scrolls, or that hides what is past its edges, is a window as large again to what it holds; one with
+  `overflow: clip` is not. An absolute image is clipped by the box it is placed in, not by those in between.
+- An iframe of another origin than the page's gets no distance: only what is in view is asked for, as its page would
+  learn how far it is from the window. A page that runs no script has all its pictures at once, as they would tell its
+  server how far its reader has gone.
+- An image without a box (`display: none`, a closed `<details>`, a dialog or a popover) is not asked for; one that is only
+  not seen (`visibility: hidden`, `opacity: 0`) is.
+- Until it is asked for, an image is as its attributes and its style size it, or 0 by 0: no broken mark, no `alt` text,
+  `complete` false, no event. One of an empty address is broken at once, wherever it is.
+- An address the page has already is shown at once, however far, at no request.
+- An image that came near is lazy no more: another `src` is asked for wherever it is.
+
+**The same pages in FrogLight**, the real program in a window that is not shown, with V8, before (`70734840`) and now. One
+run each: what is counted is what the server was asked, not a time.
+
+| | Before | Now | Chromium 152 |
+|---|---|---|---|
+| Cases whose whole answer is Chromium's | 0 of 42 | **32 of 42** | |
+| 40,000 lazy images of 10 px, 100 px apart, scrolled 100 px a frame, 300 frames: pictures asked for | 40,000 | 240 | 319 |
+| The same page: processor time of the page's process, a frame | 7.63 ms | 3.17 ms | 48.8 ms |
+
+(Chromium's processor time is that of all its processes, ours of the page's alone: they are not to be compared with each
+other, each with itself.) The machine was in use by other builds: an M-series Mac of 8 cores and 16 GB.
+
+The ten cases that differ: two of them, the picture under a `clip-path` that hides it and the one 1,200 px down in a
+`content-visibility: auto` box, are asked for here and not there. A line that holds an image is 22.5 px tall here on a
+screen of two pixels a point, 23 there on one of one; a stack of images of no size yet asks for 105 of them against 108.
+An image that gets another `src` while it is far keeps its picture there until the new one comes, and is empty here. An
+image of an address another one is waiting for has its size at once there. The window's `load` waits there for the images
+that are not lazy, and not here; one of them is asked for there before the page's sheet has come, here after it.
+`<link rel=preload as=image>` asks for nothing here. Lazy iframes that a script puts in the page are all asked for,
+however far, when they are of the page's own origin. None of the ten was as Chromium before.
+
+**Not followed, or not measured**: `<video loading=lazy>`, which Chromium 152 has; printing, not measured; `loading` reads
+`eager` when it is missing or unknown, as the HTML standard says, where Chromium 152 says `auto`; an address that another
+image is waiting for gives its size to a far one once it comes, not its `naturalWidth`.
+
 ## One HTML parser, Chromium's tree
 
 Until December 2026 LilyFrame read HTML twice, with two parsers of its own: the compiler's, for the page, and the one of

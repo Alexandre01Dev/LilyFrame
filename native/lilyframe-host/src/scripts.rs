@@ -1302,6 +1302,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let coming = crate::electron::picture_file(&address) == lilyframe_compiler::site::PictureAnswer::Coming;
             Some(if coming { "1".into() } else { "0".into() })
         }
+        // Whether the page's lazy images wait to be near the window ("1"): told by `__lily_images_near` once they are.
+        "images.wait" => (page && view.page.live().is_some_and(|l| l.lazy_images_wait())).then(|| "1".into()),
         // Whether the page is shown before a font of its rules ("1"), which is to come (`site::late_fonts`): its
         // `document.fonts` is not ready until then.
         "fonts.coming" => {
@@ -2491,6 +2493,7 @@ impl Scripts {
         }
         self.report_frame_step(world, view);
         self.report_scroll(world, view);
+        self.tell_near_images(world, view);
         self.report_layout(world, view);
         self.report_focus(world, view);
         let now = self.clock(view);
@@ -2546,6 +2549,19 @@ impl Scripts {
         }
         if !moved.is_empty() {
             self.call(world, view, "__lily_scrolled", &format!("[{}]", moved.join(",")));
+        }
+    }
+
+    /// The lazy images asked for since they came near the window (`View::ask_near_pictures`), told to the scripts, whose
+    /// requests for them start: their `load` events, `complete`, `currentSrc`.
+    fn tell_near_images(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        if view.lazy.near.is_empty() {
+            return;
+        }
+        let near = std::mem::take(&mut view.lazy.near);
+        let ids: Vec<String> = self.live.iter().flat_map(|l| near.iter().filter_map(|&e| l.js_id(e))).map(|id| id.to_string()).collect();
+        if !ids.is_empty() {
+            self.call(world, view, "__lily_images_near", &format!("[{}]", ids.join(",")));
         }
     }
 

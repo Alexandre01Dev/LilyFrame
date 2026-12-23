@@ -50,8 +50,16 @@ impl View {
             _ => crate::electron::picture_come(address),
         };
         let Some(live) = self.page.live_mut() else { return };
-        match live.bring_in_pictures(&come) {
-            Ok(None) => return,
+        let shown = live.bring_in_pictures(&come);
+        if self.show_pictures(shown) {
+            self.pictures_next = Instant::now() + (started.elapsed() * 4).clamp(PICTURES_EVERY, PICTURES_LATEST);
+        }
+    }
+
+    /// The page as its live part built it again with pictures that are had now; false when it did not change.
+    pub(crate) fn show_pictures(&mut self, shown: Result<Option<crate::live::DomRestructured>, &'static str>) -> bool {
+        match shown {
+            Ok(None) => return false,
             Ok(Some(crate::live::DomRestructured::InPlace(records))) => {
                 let changed = self.page.patch_records(records);
                 self.restyled(changed);
@@ -69,7 +77,7 @@ impl View {
                 self.recompile_wanted = true;
             }
         }
-        self.pictures_next = Instant::now() + (started.elapsed() * 4).clamp(PICTURES_EVERY, PICTURES_LATEST);
+        true
     }
 
     /// Brings in the style sheets scripts added that have come since the page was made without them, before the scripts'
