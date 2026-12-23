@@ -4255,6 +4255,30 @@ fn table_item(tree: &mut FlexTree, style: Style, (width, height): (Length, Lengt
     table
 }
 
+/// A table of the fixed layout whose width is given takes no width from what its cells hold, only from the widths given
+/// to its columns; with a percentage in it, its max-content is as wide as a table may be (WPT css-flexbox
+/// `fixed-table-layout-with-percentage-width-in-flex-item`, `intrinsic-size/row-compat-001`; Chromium 152).
+#[test]
+fn a_fixed_table_of_a_given_width_does_not_grow_with_its_cells() {
+    let fixed = || TableStyle { fixed: true, ..TableStyle::default() };
+    for (width, cell, min, max) in [
+        (p(20.0), Length::Auto, 20.0, 20.0),
+        (Length::Percent(100.0), Length::Auto, 0.0, 400.0),
+        (Length::Percent(100.0), p(50.0), 50.0, 400.0),
+        (Length::MaxContent, Length::Auto, 30.0, 30.0),
+    ] {
+        for (outer, expected) in [(Length::MinContent, min), (Length::MaxContent, max)] {
+            let mut tree = FlexTree::new(block(Style { width: p(400.0), ..Style::default() }));
+            let outer = tree.add(NodeId::ROOT, block(Style { width: outer, max_width: p(400.0), ..Style::default() })).unwrap();
+            let table = tree.add(outer, Style { display: Display::Table, width, table: fixed(), ..Style::default() }).unwrap();
+            let cell = tree.add(table, Style { display: Display::TableCell, width: cell, ..Style::default() }).unwrap();
+            tree.add(cell, block(Style { width: p(30.0), height: p(10.0), ..Style::default() })).unwrap();
+            let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+            assert_eq!(bounds(&layout, outer).width, expected, "{width:?} {cell:?}");
+        }
+    }
+}
+
 /// An absolute box straight in a row group is laid out, in the group when it is positioned, else in the box around the
 /// table (WPT css-contain `contain-layout-009`: 20 above the group), and without insets at the group's start.
 #[test]
