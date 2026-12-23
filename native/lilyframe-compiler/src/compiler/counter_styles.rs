@@ -115,9 +115,13 @@ impl Compilation {
     }
 }
 
-/// A @counter-style rule's descriptor: its last value, trimmed.
+/// A @counter-style rule's descriptor: its last value, trimmed. One whose symbols are not all symbols is none: an identifier
+/// that CSS keeps for itself (`inherit`, `default`) is no `<custom-ident>` (CSS Values 4 §4.2).
 fn descriptor(rule: &[Declaration], name: &str) -> Option<String> {
-    rule.iter().rev().find(|d| d.property == name).map(|d| d.value.trim().to_string())
+    let kept = |token: &str| token.eq_ignore_ascii_case("default") || crate::validity::WIDE_KEYWORDS.iter().any(|word| token.eq_ignore_ascii_case(word));
+    let symbols = matches!(name, "symbols" | "prefix" | "suffix" | "negative" | "pad");
+    let mut given = rule.iter().rev().filter(|d| d.property == name && !(symbols && tokenize(&d.value).into_iter().any(kept)));
+    given.next().map(|d| d.value.trim().to_string())
 }
 
 /// A rule's prefix and suffix where it gives them: their first symbol.

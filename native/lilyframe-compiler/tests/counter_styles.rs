@@ -159,6 +159,17 @@ fn a_page_s_counter_style_is_named_in_its_case() {
     assert_eq!(list("LOWER-GREEK"), told("abc. ", "abc"));
 }
 
+/// A keyword of CSS's own is no symbol: its descriptor is as if it was not there (WPT css-counter-styles `broken-symbols`).
+#[test]
+fn a_symbol_is_no_css_wide_keyword() {
+    let list = |rule: &str| markers(&page(&format!("<style>@counter-style s {{ {rule} }}</style><ol style=\"list-style-type: s\"><li>x</li></ol>"), options())).join("|");
+    assert_eq!(list("system: cyclic; symbols: \u{24D0} b"), "\u{24D0}. ");
+    assert_eq!(list("system: alphabetic; symbols: \u{24D0} inherit"), "1. ");
+    assert_eq!(list("system: cyclic; symbols: a; symbols: b Default; suffix: ')'; suffix: unset"), "a)");
+    // (In quotes, they are texts.)
+    assert_eq!(list("system: cyclic; symbols: 'inherit'"), "inherit. ");
+}
+
 #[test]
 fn a_counter_steps_by_a_math_function_and_a_square_is_blink_s() {
     let page = page(
