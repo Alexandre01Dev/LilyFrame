@@ -19904,6 +19904,69 @@ fn what_follows_an_overflowed_box_goes_on_from_its_end() {
     assert_eq!(rects[2..], [(50.0, 0.0, 50.0, 0.0), (0.0, 0.0, 50.0, 100.0), (50.0, 0.0, 50.0, 100.0), (0.0, 0.0, 50.0, 75.0)]);
 }
 
+/// A break gone back before what follows a box its content overflows, for a break to avoid after it, is not taken back
+/// to the column the box ends in (review of breaks-land, item 1: the fill went from one to the other for ever; Chromium
+/// 152, probed: wptfix/probe/loop1.html): in two columns 100 wide and 100 high, after a box 20 high whose child is 30
+/// high, a block 10 high 15 below it, then a flex row that avoids a break before it, of an item 80 high kept whole:
+/// the block at the second column's top, its margin truncated, the row below it.
+#[test]
+fn a_break_before_what_follows_an_overflowed_box_is_not_taken_back() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(200.0, 100.0);
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut next = column_block(Some(10.0));
+    next.layout.margin.top = Length::Points(15.0);
+    let mut row = column_block(None);
+    row.layout.display = Display::Flex;
+    row.multicol = Some(Multicol { flags: multicol_flags::AVOID_BREAK_BEFORE, ..Multicol::default() });
+    let mut item = static_block(20.0, 80.0);
+    item.multicol = Some(Multicol { flags: multicol_flags::AVOID_BREAK_INSIDE, ..Multicol::default() });
+    let operations = [
+        insert(None, root),
+        insert(Some(0), container),
+        insert(Some(1), column_block(Some(20.0))),
+        insert(Some(2), column_block(Some(30.0))),
+        insert(Some(1), next),
+        insert(Some(1), row),
+        insert(Some(5), item),
+    ];
+    let (mut page, _) = document();
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let expected = [(0.0, 0.0, 100.0, 20.0), (0.0, 0.0, 100.0, 30.0), (100.0, 0.0, 100.0, 10.0), (100.0, 10.0, 100.0, 80.0), (0.0, 0.0, 20.0, 80.0)];
+    assert_eq!(rects[2..], expected, "{rects:?}");
+}
+
+/// Past its budget of steps a fill breaks no more, what is left staying in the column it is in (`multicol::fill_flows`:
+/// no page holds the layout, whatever goes wrong; review of breaks-land, item 1): in two columns 100 wide and 100 high,
+/// five blocks 40 high are at 0 and 40 in the first column, 0 and 40 in the second, the fifth at the top of a third
+/// past the container; with a budget of three steps, the fifth at 80 in the second.
+#[test]
+fn a_fill_past_its_budget_leaves_what_is_left_in_its_column() {
+    use crate::flex::Multicol;
+    use crate::flex::multicol_flags;
+    use crate::flex::pass::multicol::FILL_BUDGET;
+    let lay_out = |budget: Option<usize>| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(200.0, 100.0);
+        container.layout.column_gap = Length::Points(0.0);
+        container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        operations.extend((0..5).map(|_| insert(Some(1), column_block(Some(40.0)))));
+        let (mut page, _) = document();
+        FILL_BUDGET.set(budget);
+        let ids = apply(&mut page, &operations, "");
+        FILL_BUDGET.set(None);
+        rects_of(&page, &ids)[2..].iter().map(|rect| (rect.0, rect.1)).collect::<Vec<_>>()
+    };
+    assert_eq!(lay_out(None), [(0.0, 0.0), (0.0, 40.0), (100.0, 0.0), (100.0, 40.0), (200.0, 0.0)]);
+    assert_eq!(lay_out(Some(3)), [(0.0, 0.0), (0.0, 40.0), (100.0, 0.0), (100.0, 40.0), (100.0, 80.0)]);
+}
+
 /// A float kept whole fits in a column only with its block-end margin, which Blink 158 does not truncate at a break as a
 /// block's (WPT css-break `float-013`): in two columns 50 wide and 200 high, a float 100 high that avoids breaks, with
 /// a margin of 1 below it, after a block 100 high goes to the second column's top; without the margin it stays.

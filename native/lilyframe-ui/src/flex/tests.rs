@@ -3061,6 +3061,68 @@ fn anchored_boxes_with_fallbacks_inside_one_another_are_laid_out_a_bounded_numbe
     }
 }
 
+/// Some thousand small trees of columns, random: heights, margins, forced and avoided breaks, boxes kept whole, floats,
+/// flex rows, columns in columns, filled in turn or balanced. Each is laid out, every fill within its bound (a test
+/// build fails a fill past the steps it is proved to take or past its budget: `multicol::fill_flows`), as the review
+/// of breaks-land asked after a fill that went round for ever.
+#[test]
+fn random_trees_of_columns_are_laid_out_within_the_fill_s_bound() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let flags = [
+        multicol_flags::BREAK_BEFORE,
+        multicol_flags::BREAK_AFTER,
+        multicol_flags::AVOID_BREAK_BEFORE,
+        multicol_flags::AVOID_BREAK_AFTER,
+        multicol_flags::AVOID_BREAK_INSIDE,
+    ];
+    for _ in 0..1500 {
+        let mut tree = FlexTree::new(Style { display: Display::Block, width: p(200.0), ..Style::default() });
+        let height = if next(3) == 0 { Length::Auto } else { p((20 + next(120)) as f64) };
+        let container = tree.add(NodeId::ROOT, block(Style { height, column_gap: p(0.0), ..Style::default() })).unwrap();
+        let fill = if next(2) == 0 { multicol_flags::FILL_AUTO } else { 0 };
+        tree.set_multicol(container, Multicol { count: 2 + next(2) as u32, flags: fill, ..Multicol::default() }).unwrap();
+        let mut parents = vec![(container, 0u32, false)];
+        for _ in 0..1 + next(9) {
+            let (parent, depth, flex) = parents[next(parents.len() as u64) as usize];
+            let kind = next(10);
+            let mut style = block(Style::default());
+            if kind == 0 {
+                style.display = Display::Flex;
+            }
+            if next(3) != 0 {
+                style.height = p(next(90) as f64);
+            }
+            if next(3) == 0 {
+                style.margin.top = p(next(30) as f64);
+            }
+            if next(4) == 0 {
+                style.margin.bottom = p(next(30) as f64);
+            }
+            if kind == 1 || flex {
+                style.width = p((10 + next(60)) as f64);
+                style.float = if kind == 1 && !flex { Float::Left } else { Float::None };
+            }
+            let node = tree.add(parent, style).unwrap();
+            let own = flags.iter().filter(|_| next(6) == 0).fold(0, |own, flag| own | flag);
+            let nested = kind == 2 && depth < 2;
+            if own != 0 || nested {
+                let count = if nested { 2 } else { 0 };
+                tree.set_multicol(node, Multicol { count, flags: own | fill * u32::from(nested), ..Multicol::default() }).unwrap();
+            }
+            if depth < 3 {
+                parents.push((node, depth + 1, kind == 0));
+            }
+        }
+        compute_layout(&tree, Constraints::default(), None).unwrap();
+    }
+}
+
 /// A chain of absolute boxes each an anchor and anchored to the one before it, in one containing block: each placed
 /// below the last (the boxes placed before it are its anchors), and their anchor boxes sorted a number of times that
 /// grows as their number to the power 1.5, not 2 (review of breaks-land, item 3: 40,000 such boxes took 2.76 s, one

@@ -36,6 +36,9 @@ thread_local! {
     pub(crate) static RUN_BOX_WALK_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Tests only: the boxes and pieces [`Pass::empty_grid`] has looked at, for the tests of its cost.
     pub(crate) static GRID_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests only: a budget for a fill's steps in place of its own (`fill_flows`), so that a few pieces reach what is
+    /// done past it; without one, a fill that reaches its own fails the test.
+    pub(crate) static FILL_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// How many siblings `Pass::float_stands_alone` may read for the floats of one parent, besides four per child.
@@ -508,6 +511,11 @@ fn fill_flows(
             })
             .sum::<usize>()
         + items.len() * items.iter().filter(|item| item.flags & (multicol_flags::AVOID_BREAK_BEFORE | multicol_flags::AVOID_BREAK_AFTER) != 0).count();
+    // Whatever goes wrong, no fill holds a page: one is about three steps a piece (above), a run of pieces that avoid
+    // breaks between them walked again once at most when a break goes back before them.
+    let budget = 8 * items.len() + 64;
+    #[cfg(test)]
+    let budget = FILL_BUDGET.get().unwrap_or(budget);
     let mut moved = Vec::new();
     if !flows.sets.is_empty() || items.iter().any(|item| item.flags & OWN_HEIGHT != 0) {
         moved.try_reserve(items.len()).map_err(|_| FlexError::AllocationFailed)?;
@@ -528,6 +536,10 @@ fn fill_flows(
         own_tops: Vec::new(),
         ahead: None,
         reached: 0,
+        broke: None,
+        budget,
+        walked: 0,
+        spent: false,
         #[cfg(test)]
         limit,
         #[cfg(test)]
@@ -570,6 +582,14 @@ struct Filling<'a, 'b> {
     own_tops: Vec<Tops>,
     ahead: Option<(u32, bool)>,
     reached: u32,
+    /// The last break the fill took outside a flow: the item after it and the column it starts (`resume_at` does not
+    /// take what follows it back before that column).
+    broke: Option<(usize, u32)>,
+    /// The steps the fill may take (`fill_flows`), those it took, and whether it took them all: what is left then goes
+    /// on in the column it is in, unbroken.
+    budget: usize,
+    walked: usize,
+    spent: bool,
     #[cfg(test)]
     limit: usize,
     #[cfg(test)]
@@ -601,7 +621,10 @@ impl Filling<'_, '_> {
         };
         let (_, end, floats) = resumes[found];
         let end = end - self.flows.lift + at.shift;
-        let (mut low, mut high) = (0u32, at.column);
+        // (Not before the column the fill's last break started, when it was before this item: what follows a break is
+        // after it, wherever the box before ends; else a break gone back to it for one to avoid is taken back again.)
+        let floor = self.broke.filter(|&(item, _)| index >= item).map_or(0, |(_, column)| column);
+        let (mut low, mut high) = (floor, at.column);
         while low < high {
             let middle = low + (high - low).div_ceil(2);
             if top_of(&self.own_tops, middle) <= end + 1e-9 {
@@ -720,7 +743,14 @@ impl Filling<'_, '_> {
         let mut broke_first = false;
         let mut index = range.start;
         while index < range.end {
-            if !parallel && !self.flows.resumes.is_empty() {
+            // Past its budget the fill breaks no more: what is left stays in the column it is in.
+            self.walked += 1;
+            if self.walked > self.budget && !self.spent {
+                self.spent = true;
+                #[cfg(test)]
+                assert!(FILL_BUDGET.get().is_some(), "fill: past its budget of {} steps for {} items", self.budget, items.len());
+            }
+            if !parallel && !self.flows.resumes.is_empty() && !self.spent {
                 self.resume_at(index, &mut at);
             }
             if sets.start < sets.end && self.flows.sets[sets.start].first as usize - base == index {
@@ -729,6 +759,7 @@ impl Filling<'_, '_> {
                 // A break before it to avoid (a flex line's or grid row's item's `break-before: avoid`, the item
                 // before's `break-after: avoid`) goes before an earlier piece of the column when one may take it.
                 if index > at.start
+                    && !self.spent
                     && !before
                     && items[index].flags & multicol_flags::BREAK_BEFORE == 0
                     && avoids_break_before(items, index)
@@ -737,6 +768,7 @@ impl Filling<'_, '_> {
                 {
                     self.back_to(earlier, &mut at, &mut sets, filled);
                     self.next_column(&mut at, earlier, parallel)?;
+                    self.broke = (!parallel).then_some((earlier, at.column)).or(self.broke);
                     index = earlier;
                     continue;
                 }
@@ -776,7 +808,7 @@ impl Filling<'_, '_> {
             }
             // The block-end border and padding of the `clone` boxes it is in, which end its column too.
             let reserve = item.clone_tail;
-            if index > at.start {
+            if index > at.start && !self.spent {
                 let forced = item.flags & multicol_flags::BREAK_BEFORE != 0
                     || if index == range.start { after } else { items[index - 1].flags & multicol_flags::BREAK_AFTER != 0 }
                     || item.flags & TALL_AVOID != 0 && top > at.top + 1e-9;
@@ -826,6 +858,7 @@ impl Filling<'_, '_> {
                         self.back_to(target, &mut at, &mut sets, filled);
                     }
                     self.next_column(&mut at, target, parallel)?;
+                    self.broke = (!parallel).then_some((target, at.column)).or(self.broke);
                     broke_first |= target == range.start;
                     index = target;
                     // (Back before a set: it is filled again from the next column.)
