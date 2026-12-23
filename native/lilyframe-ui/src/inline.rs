@@ -3549,7 +3549,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 Some(Piece::Close { width, .. }) => edges += width,
                 Some(Piece::Word { node, text, width, .. }) => {
                     let reading = probe.reading.as_ref().filter(|reading| reading.node == node)?;
-                    (boxed, letters) = (false, reading.style.wrap.breaks_all());
+                    (open, boxed, letters) = (0, false, reading.style.wrap.breaks_all());
                     cut = if reading.breaks && reading.style.wrap.breaks_overflowing() {
                         text::split_point(reading.font, reading.style, text, width, width - 2.0 * text::unit())
                             .map(|head| Cut { at: text.as_ptr() as usize, head })
