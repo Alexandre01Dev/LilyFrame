@@ -443,8 +443,10 @@ pub struct Document {
     text: Vec<u8>,
     revision: u64,
     built: bool,
-    /// The screen's pixels a CSS pixel its fonts' line metrics are rounded to (`set_screen_scale` when it was built).
+    /// The screen's pixels a CSS pixel its fonts' line metrics are rounded to (`screen` when it was built).
     screen_scale: f64,
+    /// The page's zoom (`set_zoom`).
+    zoom: f64,
     width: f64,
     height: f64,
     pub batches: u32,
@@ -612,6 +614,7 @@ impl Document {
             revision: 0,
             built: false,
             screen_scale: 1.0,
+            zoom: 1.0,
             width: -1.0,
             height: -1.0,
             batches: 0,
@@ -678,6 +681,7 @@ impl Document {
         fresh.natural_keys = std::mem::take(&mut self.natural_keys);
         fresh.restore = Some((offsets, self.paint_window));
         fresh.set_paint_scale(self.paint_scale);
+        fresh.zoom = self.zoom;
         *self = fresh;
         Ok(())
     }
@@ -707,6 +711,7 @@ impl Document {
     }
 
     fn create_font(&mut self, key: &FontKey, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
+        let _zoomed = self.zoomed();
         let (face, size, marks) = (key.0.as_str(), f64::from_bits(key.1), key.2);
         // Measured at the font the browser makes for the size (platform_size), set at the size itself: the core scales
         // nothing.
@@ -1133,14 +1138,35 @@ impl Document {
     /// Whether its fonts were measured for a screen of another scale than the window's now (`set_screen_scale`): their
     /// lines are then other heights, and it is made afresh (`View::fit_screen`).
     pub(crate) fn for_another_screen(&self) -> bool {
-        self.built && self.screen_scale != lilyframe_truetype::screen_scale()
+        self.built && self.screen_scale != self.screen()
+    }
+
+    /// The page is zoomed so much (`View::set_zoom`), or is in an iframe of one that is: another zoom has it made afresh, as
+    /// another screen (`for_another_screen`).
+    pub(crate) fn set_zoom(&mut self, zoom: f64) {
+        self.zoom = zoom;
+    }
+
+    pub(crate) fn zoom(&self) -> f64 {
+        self.zoom
+    }
+
+    /// While it is held, what is measured is measured for the page's zoom.
+    fn zoomed(&self) -> crate::Zoomed {
+        crate::Zoomed::new(self.zoom)
+    }
+
+    /// The screen's pixels a CSS pixel of the page covers, zoomed as it is: what its lines are rounded to.
+    pub(crate) fn screen(&self) -> f64 {
+        let _zoomed = self.zoomed();
+        lilyframe_truetype::screen_scale()
     }
 
     fn build(&mut self, page: &Page, width: f64, height: f64) -> Result<(), CoreError> {
         if self.fonts.archive.is_none() {
             self.fonts.archive = metrics::Archive::capture();
         }
-        self.screen_scale = lilyframe_truetype::screen_scale();
+        self.screen_scale = self.screen();
         let mut groups: HashMap<FontKey, Vec<usize>> = HashMap::new();
         for n in 0..page.nodes.len() {
             if page.nodes[n].text.is_some() {
@@ -1291,6 +1317,7 @@ impl Document {
     /// A batch; `reorders`: whether it may change the painting order, `moves`: whether it may move boxes (both false for
     /// one that only recolours; `reorders` false too for one that only turns transformations).
     fn apply_batch_moving(&mut self, ops: &[Op], ids: &mut [NodeId], reorders: bool, moves: bool) -> Result<(), (String, Option<u32>)> {
+        let _zoomed = self.zoomed();
         // The list read no longer stands: read again (and the colours given since forgotten) at the next paint. Every
         // batch, a rebase's too (the scripts' new nodes and those they took out): a recolouring before one left the list
         // taken for current, drawn as read before the batch (VS Code's title bar toolbars, inserted after a hover's
@@ -1927,6 +1954,7 @@ impl Document {
             self.recoloured.clear();
         }
         self.filled = None;
+        let _zoomed = self.zoomed();
         let mut info = core::PaintInfo::default();
         let read = |doc: &mut Document, info: &mut core::PaintInfo| unsafe {
             // SAFETY: the buffers are live and sized as passed.
@@ -2326,6 +2354,7 @@ impl Document {
 
     /// One line of a text leaf's font, as the core lays it out.
     pub fn line_metrics(&mut self, t: &TextStyle) -> (f64, f64) {
+        let _zoomed = self.zoomed();
         match self.fonts.metrics(&t.face) {
             Some(f) => {
                 let (a, d, _) = f.line_metrics(t.font_size);
@@ -2345,6 +2374,7 @@ impl Document {
 
     /// How wide a glyph of the core's text (`core_text`) is in a face at a size.
     pub(crate) fn glyph_width(&mut self, face: &str, size: f64, code: u32) -> f64 {
+        let _zoomed = self.zoomed();
         let size = platform_size(size);
         let stands = self.fonts.face_file(face).and_then(|file| crate::clusters::advance(file, code, size));
         stands.or_else(|| self.fonts.metrics(face).and_then(|f| f.advance(code, size).or_else(|| f.box_advance(code, size)))).unwrap_or(0.0)
@@ -2358,6 +2388,7 @@ impl Document {
     /// The height of one line, measured by the core.
     pub fn line_height(&mut self, t: &TextStyle) -> f64 {
         let Some(entry) = self.by_size.get(&Self::key_of(t)) else { return t.font_size * 1.15 };
+        let _zoomed = self.zoomed();
         let request = core::MeasureRequest::default();
         let mut size = core::Size::default();
         let style = text_style_raw(t);

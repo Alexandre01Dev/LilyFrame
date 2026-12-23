@@ -2288,6 +2288,7 @@ impl View {
     /// Sets the page's zoom, within Chromium's levels' range (25 to 500 %).
     pub fn set_zoom(&mut self, zoom: f32) {
         self.zoom = zoom.clamp(Self::ZOOM_LEVELS[0], Self::ZOOM_LEVELS[16]);
+        self.doc.set_zoom(f64::from(self.zoom));
         self.apply_gutter();
     }
 
@@ -6947,13 +6948,13 @@ impl View {
         let turned = list.is_turned();
         let (mtx, mty) = if !turned && list.has_matrix() { list.matrix_offset() } else { (0.0, 0.0) };
         let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
-        // On a whole pixel of the screen (`crate::set_screen_scale`), a half rounded up as Chromium rounds it: a label centred in a box of an odd height has its
-        // baseline on a half (VS Code's tabs, 31 px high), and halves to even put one line in two a pixel higher than
+        // On a whole pixel of the screen, the page zoomed as it is (`Document::screen`), a half rounded up as Chromium rounds
+        // it: a label centred in a box of an odd height has its baseline on a half (VS Code's tabs, 31 px high), and halves to even put one line in two a pixel higher than
         // Edge's (seen by superposing: 12.5 was 12, Edge's 13; 30.5 was 30, Edge's 31).
         let baseline = if turned {
             self.bounds.y + c.baseline + dy + field_dy
         } else {
-            crate::draw::round_half_up_on(self.bounds.y + c.baseline + dy + mty, lilyframe_truetype::screen_scale() as f32) - mty + field_dy
+            crate::draw::round_half_up_on(self.bounds.y + c.baseline + dy + mty, self.doc.screen() as f32) - mty + field_dy
         };
         let rgba = if mask { 0xFFFF_FFFF } else { self.doc.text_rgba(c) };
         if !mask && rgba & 0xFF == 1 && self.clip_text_only(owner) {
@@ -7241,7 +7242,7 @@ impl View {
             let baseline = y + down;
             let quad = if level {
                 host.place_glyph_variant(file, size, code, x + dx, list.in_filtered_layer()).map(|(g, x)| {
-                    let line = crate::draw::round_half_up_on(baseline + dy, lilyframe_truetype::screen_scale() as f32);
+                    let line = crate::draw::round_half_up_on(baseline + dy, self.doc.screen() as f32);
                     (g.texture, Rect::new(x - dx, host.snap(line - g.bearing_y) - dy, g.width, g.height), g.uv)
                 })
             } else {
@@ -8870,6 +8871,55 @@ mod anchor_tests {
         let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
         let (laid, _) = view.doc.read_box(t).unwrap();
         assert_eq!((laid.x, laid.y), (140.0, 70.0));
+    }
+
+    /// A zoomed page's lines are whole pixels of the screen high, their baselines on them, as Edge 159 lays it out at each of
+    /// these zooms (the three heights in the screen's pixels, measured there on Windows, the zoom its profile's); zoomed back,
+    /// they are what they were, and another page of the process keeps its own.
+    #[test]
+    fn a_zoomed_pages_lines_are_whole_pixels_of_the_screen() {
+        let page = "<!doctype html><html><head><style>body { margin: 0; font-family: Arial, sans-serif }</style></head><body>\
+            <div id=a style='font-size: 11px'>HE</div><div id=b style='font-size: 13px'>HE</div>\
+            <div id=c style='font: 16px Times New Roman, serif'>HE</div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-zoomed-lines-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let open = || crate::open_site(&dir.to_string_lossy(), "index.html", 600.0, 300.0, None).unwrap().view;
+        let (mut view, mut other) = (open(), open());
+        std::fs::remove_dir_all(&dir).ok();
+        let heights = |view: &mut super::View| -> Vec<f64> {
+            view.fit_screen();
+            view.lay_out_as_shown(600.0, 300.0).unwrap();
+            view.doc.refresh_paint().unwrap();
+            let screen = view.doc.screen();
+            // (Where the text is drawn: its line's place in the box, a whole pixel too.)
+            for c in view.doc.paint.iter().filter(|c| c.kind == super::core::PAINT_TEXT) {
+                let above = f64::from(c.baseline - c.rect.y) * screen;
+                assert!((above - above.round()).abs() < 1e-3, "a baseline {above} pixels down");
+            }
+            ["a", "b", "c"]
+                .map(|id| {
+                    let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+                    view.doc.read_box(n).unwrap().0.height * screen
+                })
+                .to_vec()
+        };
+        let still = heights(&mut view);
+        assert_eq!(heights(&mut other), still);
+        let edge = [(0.9, [11.0, 13.0, 17.0]), (1.1, [14.0, 16.0, 21.0]), (1.25, [15.0, 19.0, 23.0]), (1.5, [19.0, 23.0, 27.0]), (2.0, [26.0, 31.0, 37.0])];
+        for (zoom, edge) in edge {
+            view.set_zoom(zoom);
+            assert!(view.doc.for_another_screen());
+            let zoomed = heights(&mut view);
+            assert!(zoomed.iter().all(|h| (h - h.round()).abs() < 0.02), "{zoomed:?} at {zoom}");
+            if cfg!(windows) {
+                assert_eq!(zoomed.iter().map(|h| h.round()).collect::<Vec<_>>(), edge, "at {zoom}");
+            }
+            assert!(!other.doc.for_another_screen());
+            assert_eq!(heights(&mut other), still);
+        }
+        view.set_zoom(1.0);
+        assert_eq!(heights(&mut view), still);
     }
 
     /// The pointer finds what is painted under it in boxes on whole device pixels (`Style::settles`), one in another, scrolled

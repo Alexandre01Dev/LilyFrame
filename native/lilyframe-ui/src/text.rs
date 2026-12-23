@@ -44,6 +44,17 @@ pub(crate) use justify::{Shares, stretches};
 /// `line_metrics` alone, for the half-leading: Chromium lays a page out in the screen's pixels.
 static SCREEN_SCALE: AtomicU64 = AtomicU64::new(1f64.to_bits());
 
+thread_local! {
+    /// The zoom of the page this thread lays out or paints (`set_zoom`).
+    static ZOOM: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+}
+
+/// The page this thread lays out or paints from now on is zoomed so much: a CSS pixel covers that many times the screen's
+/// pixels. The host's to say around each call, with the zoom it measures the page's fonts for; the one before is returned.
+pub fn set_zoom(zoom: f64) -> f64 {
+    ZOOM.replace(if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 })
+}
+
 /// The screen's pixels a CSS pixel covers from now on. The host's to say, with the scale it measures its fonts for
 /// (`lilyframe_host::set_screen_scale`): a document laid out before keeps its lines until it is made again.
 pub fn set_screen_scale(scale: f64) {
@@ -830,7 +841,7 @@ pub fn line_metrics(font: &Font, style: &TextStyle) -> LineMetrics {
     let metrics = font.metrics;
     let scale = setter.scale();
     let content = (metrics.ascent - metrics.descent) * scale;
-    let screen = f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed));
+    let screen = f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed)) * ZOOM.get();
     LineMetrics {
         height,
         baseline: half_leading(height - content, screen) + metrics.ascent * scale,
