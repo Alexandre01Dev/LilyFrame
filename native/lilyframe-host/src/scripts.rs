@@ -185,13 +185,14 @@ pub struct Dom {
 }
 
 impl Dom {
-    /// Whether anything in the page can run a script: a `script` element or an `on…` handler attribute (a page
-    /// without either needs no JS world: its DOM is never read).
+    /// Whether the page needs a JS world: something in it can run a script, a `script` element or an `on…` handler
+    /// attribute, or only the DOM does what a press on it asks: a details' summary, the button of a popover or of a
+    /// dialog (the DOM of a page without any of these is never read).
     pub fn has_scripts(&self) -> bool {
         // In the JSON a string's quotes are escaped: an unescaped `"t":"script"` is a tag, `{"on…":` or `,"on…":` an
         // attribute's name (the DOM's names are in lower case).
         let bytes = self.document.as_bytes();
-        self.document.contains(r#""t":"script""#)
+        [r#""t":"script""#, r#""t":"summary""#, r#""popovertarget":"#, r#""commandfor":"#].iter().any(|sign| self.document.contains(sign))
             || self.document.match_indices("\"on").any(|(at, _)| {
                 let rest = &bytes[at + 3..];
                 let name = rest.iter().take_while(|c| c.is_ascii_alphabetic()).count();
@@ -3414,6 +3415,21 @@ mod tests {
         assert!(!super::kept_at_its_origin("https://other.test/img/a.png", &mine), "another origin's address");
         assert!(super::kept_at_its_origin("app-x://app/a.png", &elsewhere), "an app's own scheme");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_page_needs_a_world_for_its_scripts_and_for_what_only_the_dom_does() {
+        let of = |document: &str| super::Dom { document: document.into(), ..Default::default() }.has_scripts();
+        for needs in [
+            r#"{"i":1,"t":"script","a":{},"c":[]}"#,
+            r#"{"i":1,"t":"p","a":{"id":"a","onclick":"b()"},"c":[]}"#,
+            r#"{"i":1,"t":"details","a":{},"c":[{"i":2,"t":"summary","a":{},"c":[]}]}"#,
+            r#"{"i":1,"t":"button","a":{"popovertarget":"menu"},"c":[]}"#,
+            r#"{"i":1,"t":"button","a":{"commandfor":"box","command":"show-modal"},"c":[]}"#,
+        ] {
+            assert!(of(needs), "{needs}");
+        }
+        assert!(!of(r#"{"i":1,"t":"p","a":{"title":"\"popovertarget\":"},"c":[{"i":2,"x":"\"t\":\"summary\""}]}"#));
     }
 
     #[test]
