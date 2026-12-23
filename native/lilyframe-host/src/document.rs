@@ -104,7 +104,7 @@ impl FontFiles {
         let units = prepared
             .or_else(|| self.kerning.iter().find_map(|set| set.subset((file, table), &characters)))
             .unwrap_or_else(|| {
-                let em = f64::from(font.units_per_em);
+                let em = font.em;
                 if stands.is_empty() {
                     return font.kerning_pairs(&characters, em);
                 }
@@ -137,7 +137,7 @@ impl FontFiles {
     }
 
     fn scale_pairs(units: &[metrics::Pair], font: &TrueType, size: f64) -> Vec<core::KernPair> {
-        let scale = size / f64::from(font.units_per_em);
+        let scale = size / font.em;
         units.iter().map(|&(left, right, value)| core::KernPair { left, right, adjustment: value * scale }).collect()
     }
 

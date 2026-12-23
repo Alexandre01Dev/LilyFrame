@@ -530,12 +530,12 @@ fn baseline_shift(font: &FontFile, baseline: &str, size: f64) -> f64 {
 fn x_height(font: &FontFile, size: f64) -> f64 {
     let Some(x) = font.metrics.glyph('x' as u32) else { return size / 2.0 };
     let top = font.outline(x).iter().flatten().map(|p| p.1).fold(f32::MIN, f32::max);
-    if top <= 0.0 { size / 2.0 } else { top as f64 * size / font.metrics.units_per_em as f64 }
+    if top <= 0.0 { size / 2.0 } else { top as f64 * size / font.metrics.em }
 }
 
 /// A placed glyph's contours on the canvas: its quadratic curves flattened where they are drawn.
 fn glyph_contours(g: &Placed, local: &M, out: &mut Vec<Vec<V2>>) {
-    let scale = g.size / g.font.metrics.units_per_em as f64;
+    let scale = g.size / g.font.metrics.em;
     let place = |x: f32, y: f32| local.apply(v2((g.x + x as f64 * scale) as f32, (g.y - y as f64 * scale) as f32));
     for contour in g.font.outline(g.glyph) {
         let m = contour.len();

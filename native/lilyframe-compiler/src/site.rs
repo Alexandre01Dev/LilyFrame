@@ -2079,14 +2079,14 @@ pub fn ink(face: &str, text: &str, size: f64) -> Option<[f64; 4]> {
 /// The x-height of a face, in ems: None for a face the host does not have or whose file does not say it.
 pub fn x_height(face: &str) -> Option<f64> {
     let font = face_font(face)?;
-    (font.x_height > 0).then(|| f64::from(font.x_height) / f64::from(font.units_per_em))
+    (font.x_height > 0).then(|| f64::from(font.x_height) / font.em)
 }
 
 /// The height of a face's capitals, in ems: its ascent where its file does not say it (CSS Values 4 §6.1.1). None for a
 /// face the host does not have.
 pub fn cap_height(face: &str) -> Option<f64> {
     let font = face_font(face)?;
-    let em = f64::from(font.units_per_em);
+    let em = font.em;
     Some(if font.cap_height > 0 { f64::from(font.cap_height) / em } else { font.line_metrics(em).0 / em })
 }
 
@@ -2094,7 +2094,7 @@ pub fn cap_height(face: &str) -> Option<f64> {
 /// glyph, whose `ic` is an em.
 pub fn water_advance(face: &str) -> Option<f64> {
     let font = face_font(face)?;
-    let em = f64::from(font.units_per_em);
+    let em = font.em;
     font.has('水' as u32).then(|| font.advance('水' as u32, em)).flatten().map(|advance| advance / em)
 }
 
@@ -2161,7 +2161,7 @@ pub fn platform_math_font(face: &str) -> Option<std::sync::Arc<crate::math_font:
 /// The width of the box every glyph of a face fits in at a size (its head table's xMax - xMin), unrounded.
 pub fn font_box_width(face: &str, size: f64) -> Option<f64> {
     let font = face_font(face)?;
-    Some(font.box_width as f64 * size / font.units_per_em as f64)
+    Some(font.box_width as f64 * size / font.em)
 }
 
 pub fn font_ascent(face: &str, size: f64) -> Option<f64> {
