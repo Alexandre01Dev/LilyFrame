@@ -288,12 +288,13 @@ fn checked(r: Ret) -> Ret {
     if crate::dom::past_budget() { Ret::Throw("interrupted: the script ran past its time budget".into()) } else { r }
 }
 
-/// Calls the native function `index` of NATIVES for the engine (its module's callback).
+/// Calls the native function `index` of NATIVES for the engine (its module's callback); a panic in it, or in a function
+/// of the native DOM under it, is thrown (panics.rs).
 pub(crate) fn call(world: *mut World, index: usize, args: &mut dyn Args) -> Ret {
     // SAFETY: the engine's functions are made with their world's pointer, which outlives its engine.
     let w = unsafe { &mut *world };
     match NATIVES.get(index) {
-        Some((_, _, f)) => f(w, args),
+        Some((name, _, f)) => crate::panics::caught(name, || f(w, args)).unwrap_or_else(|| Ret::Throw(crate::panics::MESSAGE.into())),
         None => Ret::Throw("no such native function".into()),
     }
 }
@@ -733,7 +734,7 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut engine::Engine) -> Outcome) -> (c_in
     w.depth += 1;
     let engine = w.engine.as_mut().expect("a world's engine") as *mut engine::Engine;
     // SAFETY: the engine lives as long as the world; natives reach the world through its pointer, not this borrow.
-    let outcome = f(unsafe { &mut *engine });
+    let outcome = crate::panics::caught("entry", || f(unsafe { &mut *engine })).unwrap_or_else(|| Outcome::Threw(crate::panics::MESSAGE.into()));
     let w = unsafe { &mut *(js as *mut World) };
     w.depth -= 1;
     if w.depth == 0 {

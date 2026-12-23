@@ -249,12 +249,24 @@ impl World {
     }
 }
 
-/// The engine's host callback: the bridge's operations here, the rest checked (trust.rs) and given to the host's own
-/// callback.
+/// The engine's host callback: `serve`, whose panic is the operation refused (panics.rs).
 ///
 /// # Safety
 /// Called by the engine with the `World` given to it and valid (pointer, length) pairs.
 pub unsafe extern "C" fn shim(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
+    // SAFETY: as the caller says.
+    crate::panics::caught("shim", || unsafe { serve(user, js, op, op_length, arg, arg_length) }).unwrap_or_else(|| {
+        // SAFETY: inside the engine's host call: the result is copied.
+        unsafe { crate::lfjs_result(js, crate::panics::MESSAGE.as_ptr().cast(), crate::panics::MESSAGE.len()) };
+        1
+    })
+}
+
+/// The bridge's operations here, the rest checked (trust.rs) and given to the host's own callback.
+///
+/// # Safety
+/// As `shim`.
+unsafe fn serve(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
     // SAFETY: the engine passes back the world it was given; it lives as long as the engine's world.
     let world = unsafe { &*(user as *const World) };
     let op_bytes = unsafe { std::slice::from_raw_parts(op as *const u8, op_length) };

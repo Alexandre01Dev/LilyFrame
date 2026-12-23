@@ -898,7 +898,7 @@ extern "C" fn promise_reject(message: v8::PromiseRejectMessage) {
 
 macro_rules! natives {
     ($scope:expr, $object:expr, $($name:literal => $f:ident),* $(,)?) => {
-        $(if let Some(function) = v8::Function::new($scope, $f) {
+        $(if let Some(function) = v8::Function::new($scope, crate::v8world::guarded!($f)) {
             let k = s($scope, $name);
             $object.set($scope, k.into(), function.into());
         })*

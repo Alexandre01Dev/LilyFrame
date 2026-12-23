@@ -1587,6 +1587,8 @@ impl Dom {
                     let first = self.nodes[id as usize].first;
                     self.remove(first);
                 }
+                #[cfg(test)]
+                crate::panics::trip("set_text_content, its children gone");
                 let owner = self.nodes[id as usize].owner;
                 let created = if text.is_empty() {
                     NONE
@@ -2151,6 +2153,13 @@ impl Dom {
         let out = format!("[{}]", self.records.json.join(","));
         self.records.json.clear();
         out
+    }
+
+    /// After a panic under a call (panics.rs): what it had counted up is put back, and nothing kept by the version is
+    /// taken for the tree as it is now.
+    pub(crate) fn settle(&mut self) {
+        self.record_pause = 0;
+        self.version += 1;
     }
 
     pub fn set_recording(&mut self, on: bool) {

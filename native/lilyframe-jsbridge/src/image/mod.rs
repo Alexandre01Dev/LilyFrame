@@ -86,7 +86,9 @@ thread_local! {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfimage_encode(kind: u32, rgba: *const u8, length: usize, width: u32, height: u32, quality: f64, in_base64: u32) -> u32 {
     let pixels = if rgba.is_null() || length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(rgba, length) } };
-    let (status, out) = match run(kind, pixels, width, height, quality, in_base64 != 0) {
+    let mut made = Err(String::new());
+    crate::panics::kept("lfimage_encode", || made = run(kind, pixels, width, height, quality, in_base64 != 0), || {});
+    let (status, out) = match made {
         Ok(v) => (0, v),
         Err(e) => (1, e.into_bytes()),
     };
@@ -231,7 +233,9 @@ pub fn decode_into(source: &[u8], in_base64: bool, out: &mut [u8]) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfimage_info(source: *const u8, length: usize, in_base64: u32, out: *mut u32) -> u32 {
     let source = if source.is_null() || length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(source, length) } };
-    match info(source, in_base64 != 0) {
+    let mut read = None;
+    crate::panics::kept("lfimage_info", || read = info(source, in_base64 != 0), || {});
+    match read {
         Some(found) => {
             unsafe { std::ptr::copy_nonoverlapping(found.as_ptr(), out, 4) };
             1
@@ -249,7 +253,7 @@ pub unsafe extern "C" fn lfimage_info(source: *const u8, length: usize, in_base6
 pub unsafe extern "C" fn lfimage_decode(source: *const u8, length: usize, in_base64: u32, out: *mut u8, out_length: usize) -> u32 {
     let source = if source.is_null() || length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(source, length) } };
     let out = if out.is_null() || out_length == 0 { &mut [][..] } else { unsafe { std::slice::from_raw_parts_mut(out, out_length) } };
-    decode_into(source, in_base64 != 0, out) as u32
+    crate::panics::kept("lfimage_decode", || decode_into(source, in_base64 != 0, out) as u32, || {})
 }
 
 #[cfg(test)]
