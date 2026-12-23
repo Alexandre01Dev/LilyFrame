@@ -2321,7 +2321,11 @@ impl LiveSite {
         let mut sources = HashMap::new();
         let directory = &self.directory;
         let read = self.frame.is_some() || !crate::electron::network_page();
-        for n in nodes_and_self(dom, DOCUMENT) {
+        // (What a template holds is no part of the page: where a file is asked of an authority, a script in there is asked
+        // for once a script puts it in the page, `script.load`, as Chromium does. On this disk nobody is asked, and a page
+        // compiled into a bundle has no other copy of the text.)
+        let elements = if lilyframe_compiler::site::asks_ahead() { dom.descendants_and_self(DOCUMENT) } else { nodes_and_self(dom, DOCUMENT) };
+        for n in elements {
             let e = &dom[n];
             // (Nor a module of an iframe's page: it is asked for as one.)
             let module = self.frame.is_some() && crate::electron::network_page() && e.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("module"));
