@@ -394,6 +394,9 @@ enum Anchor {
     /// A subtree aligned to the top (else to the bottom) of the subtree so aligned that it is in: its root's own ascent
     /// (descent), and its root.
     Within(bool, f64, u32),
+    /// A subtree that `vertical-align: middle`, `text-top` or `text-bottom` on its root, an inline box, aligns by all it
+    /// holds on the line: how far above its parent's baseline its root's is by the root's own box alone, and its root.
+    Held(f64, u32),
 }
 
 /// Where a piece's baseline is: `shift` above its anchor's.
@@ -490,18 +493,33 @@ struct Pending {
     tabbed: bool,
 }
 
-/// A subtree aligned to its line's top or bottom, on a line: its root, and how far above and below its root's
-/// baseline it reaches there.
+/// A subtree aligned to its line's top or bottom, or by all it holds, on a line: its root, and how far above and below its
+/// root's baseline it reaches there.
 #[derive(Clone, Copy, Debug)]
 struct Aligned {
     root: u32,
-    /// Aligned to the line's top (else to its bottom).
-    top: bool,
+    to: AlignedTo,
     above: f64,
     below: f64,
-    /// The root of the subtree it is aligned in, rather than in the line, and how far above that one's baseline its own is.
+    /// The root of the subtree it is aligned in, rather than in the line, and how far above that one's baseline its own is
+    /// (`AlignedTo::Parent`: or above the line's).
     within: Option<u32>,
     raise: f64,
+}
+
+/// What an [`Aligned`] subtree is aligned to: the top or the bottom of its line or of the subtree it is in, or its parent's
+/// baseline and font.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AlignedTo {
+    Top,
+    Bottom,
+    Parent,
+}
+
+impl AlignedTo {
+    fn side(top: bool) -> AlignedTo {
+        if top { AlignedTo::Top } else { AlignedTo::Bottom }
+    }
 }
 
 impl LineBox<'_> {
@@ -517,25 +535,30 @@ impl LineBox<'_> {
             Anchor::Bottom(descent, root) => {
                 self.bottom - reach(root).map_or(descent, |aligned| aligned.below) - place.shift
             }
-            Anchor::Within(top, own, root) => self.baseline_within(top, own, root) - place.shift,
+            Anchor::Within(top, own, root) => {
+                self.baseline_within(root).unwrap_or(if top { self.top + own } else { self.bottom - own }) - place.shift
+            }
+            Anchor::Held(own, root) => self.baseline_within(root).unwrap_or(self.baseline - own) - place.shift,
         }
     }
 
-    /// The baseline of the root of a subtree aligned in another: from the one in the line that holds them all.
+    /// The baseline of the root of a subtree aligned in another or by what it holds: from the one in the line that holds
+    /// them all, or the line's.
     #[cold]
     #[inline(never)]
-    fn baseline_within(self, top: bool, own: f64, mut root: u32) -> f64 {
+    fn baseline_within(self, mut root: u32) -> Option<f64> {
         let mut raise = 0.0;
         for _ in 0..self.aligned.len() {
-            let Some(aligned) = self.aligned.iter().find(|aligned| aligned.root == root) else { break };
+            let aligned = self.aligned.iter().find(|aligned| aligned.root == root)?;
             raise += aligned.raise;
-            match aligned.within {
-                Some(outer) => root = outer,
-                None if aligned.top => return self.top + aligned.above - raise,
-                None => return self.bottom - aligned.below - raise,
+            match (aligned.within, aligned.to) {
+                (Some(outer), _) => root = outer,
+                (None, AlignedTo::Top) => return Some(self.top + aligned.above - raise),
+                (None, AlignedTo::Bottom) => return Some(self.bottom - aligned.below - raise),
+                (None, AlignedTo::Parent) => return Some(self.baseline - raise),
             }
         }
-        if top { self.top + own } else { self.bottom - own }
+        None
     }
 }
 
@@ -1999,15 +2022,16 @@ fn align_within(found: &mut [Aligned]) {
             }
             let own = if (outer.above + outer.below).is_finite() { (outer.above, outer.below) } else { (0.0, 0.0) };
             let (mut room, mut whole) = (own, own);
-            for inner in found.iter().filter(|inner| inner.within == Some(outer.root)) {
+            let in_it = |inner: &Aligned| inner.within == Some(outer.root) && inner.to != AlignedTo::Parent;
+            for inner in found.iter().filter(|inner| in_it(inner)) {
                 let height = inner.above + inner.below;
                 if height.is_finite() && height > room.0 + room.1 {
-                    room = if inner.top { (own.0, height - own.0) } else { (height - own.1, own.1) };
+                    room = if inner.to == AlignedTo::Top { (own.0, height - own.0) } else { (height - own.1, own.1) };
                 }
             }
-            for inner in found.iter_mut().filter(|inner| inner.within == Some(outer.root)) {
+            for inner in found.iter_mut().filter(|inner| in_it(inner)) {
                 if (inner.above + inner.below).is_finite() {
-                    inner.raise = if inner.top { room.0 - inner.above } else { inner.below - room.1 };
+                    inner.raise = if inner.to == AlignedTo::Top { room.0 - inner.above } else { inner.below - room.1 };
                     whole = (whole.0.max(inner.above + inner.raise), whole.1.max(inner.below - inner.raise));
                 }
             }
@@ -2401,17 +2425,18 @@ impl<'s, S: Source> Cursor<'s, S> {
     ) -> Context {
         let (ascent, descent) = strut_extent(strut);
         let line_height = strut.map_or(0.0, |strut| strut.height);
-        Context {
-            place: align(
-                outer,
-                node,
-                self.vertical_align(node),
-                ascent,
-                descent,
-                line_height,
-            ),
-            em: em.unwrap_or(outer.em),
+        let to = self.vertical_align(node);
+        let mut place = align(outer, node, to, ascent, descent, line_height);
+        if matches!(to, VerticalAlign::Middle | VerticalAlign::TextTop | VerticalAlign::TextBottom) && self.holds_more(node) {
+            place = Place { shift: 0.0, anchor: Anchor::Held(place.shift - outer.place.shift, node) };
         }
+        Context { place, em: em.unwrap_or(outer.em) }
+    }
+
+    /// Whether the inline box `node` holds more than a text of its own, as high as its own line box.
+    fn holds_more(&self, node: u32) -> bool {
+        let child = self.source.first_child(node);
+        child.is_some_and(|child| self.source.next_sibling(child).is_some() || !matches!(self.item(child), Item::Text { .. }))
     }
 
     /// Move past `node` (not entering it): to its next sibling within the run, or to its inline box's end edge.
@@ -3161,7 +3186,7 @@ impl Extent {
                 extent.above_bottom = extent.above_bottom.max(above + place.shift + ascent);
             }
             // As far as the one it is in reaches with it (`Breaker::aligned_subtrees`, which this has the line go through).
-            Anchor::Within(..) => extent.below_top = extent.below_top.max(0.0),
+            Anchor::Within(..) | Anchor::Held(..) => extent.below_top = extent.below_top.max(0.0),
         }
         extent
     }
@@ -4150,8 +4175,8 @@ impl<'s, S: Source> Breaker<'s, S> {
         })
     }
 
-    /// The subtrees aligned to the line's top or bottom, on the line from `start` to `end`, that reach past their
-    /// root's own box: a piece of one aligned to the top that is higher than its root's top (a taller child on the
+    /// The subtrees aligned to the line's top or bottom or by what they hold, on the line from `start` to `end`, the first
+    /// where they reach past their root's own box: a piece of one aligned to the top that is higher than its root's top (a taller child on the
     /// root's baseline, a raised one), a piece of one aligned to the bottom that is lower than its root's bottom. The
     /// whole subtree is aligned, not its root's box (CSS 2.1 §10.8.1, the aligned subtree; Chromium aligns the box's
     /// metrics united with its descendants' on the line: `inline/inline_box_state.cc`,
@@ -4160,7 +4185,8 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// span's top at the line's top). `extent` grows to hold them. Most lines have none: nothing is kept then. At most
     /// 16 a line, the others stay aligned by their root's box. One in another is aligned to that one's top or bottom, not
     /// to the line's (`ApplyBaselineShift` leaves it to the nearest box so aligned that it is in; WPT CSS2
-    /// `first-line-pseudo-013`).
+    /// `first-line-pseudo-013`). `middle`, `text-top` and `text-bottom` take the box's metrics so united too: an icon of 32
+    /// in a `middle` span has its middle there, not the span's letters (Chromium 152, probed).
     #[inline(never)]
     fn aligned_subtrees(&self, start: &Cursor<'s, S>, end: &Cursor<'s, S>, extent: &mut Extent) -> Vec<Aligned> {
         // A piece's subtree root, and how far above and below the root's baseline it reaches; whether that is past
@@ -4175,12 +4201,13 @@ impl<'s, S: Source> Breaker<'s, S> {
                 _ => return None,
             };
             let (above, below) = (ascent + place.shift, descent - place.shift);
-            let aligned = |root, top| Aligned { root, top, above, below, within: None, raise: 0.0 };
+            let aligned = |root, to| Aligned { root, to, above, below, within: None, raise: 0.0 };
             match place.anchor {
-                Anchor::Top(own, root) => Some((aligned(root, true), above > own + FIT_EPSILON)),
-                Anchor::Bottom(own, root) => Some((aligned(root, false), below > own + FIT_EPSILON)),
+                Anchor::Top(own, root) => Some((aligned(root, AlignedTo::Top), above > own + FIT_EPSILON)),
+                Anchor::Bottom(own, root) => Some((aligned(root, AlignedTo::Bottom), below > own + FIT_EPSILON)),
                 // (In which, `held_in` says.)
-                Anchor::Within(top, _, root) => Some((Aligned { within: Some(root), ..aligned(root, top) }, true)),
+                Anchor::Within(top, _, root) => Some((Aligned { within: Some(root), ..aligned(root, AlignedTo::side(top)) }, true)),
+                Anchor::Held(_, root) => Some((Aligned { within: Some(root), ..aligned(root, AlignedTo::Parent) }, true)),
                 Anchor::Line => None,
             }
         };
@@ -4214,42 +4241,48 @@ impl<'s, S: Source> Breaker<'s, S> {
             if piece.is_none() {
                 break;
             }
-            if let Some((aligned, _)) = reach(piece)
-                && let Some(known) = found.iter_mut().find(|known| known.root == aligned.root)
-            {
+            let Some((aligned, _)) = reach(piece) else { continue };
+            if let Some(known) = found.iter_mut().find(|known| known.root == aligned.root) {
                 known.above = known.above.max(aligned.above);
                 known.below = known.below.max(aligned.below);
+            } else if aligned.to == AlignedTo::Parent {
+                // (One too many: as if it were on the line's baseline.)
+                *extent = extent.with(aligned.above, aligned.below, Place::LINE);
             }
         }
         if nested {
+            self.align_held(start, &mut found, extent);
             align_within(&mut found);
         }
         // The line is as tall as each of them at least: it grows down for one aligned to its top, up for one
         // aligned to its bottom.
         for aligned in found.iter().filter(|aligned| aligned.within.is_none()) {
             let height = aligned.above + aligned.below;
-            if height.is_finite() && aligned.top {
-                extent.below_top = extent.below_top.max(height);
-            } else if height.is_finite() {
-                extent.above_bottom = extent.above_bottom.max(height);
+            match aligned.to {
+                _ if !height.is_finite() => {}
+                AlignedTo::Top => extent.below_top = extent.below_top.max(height),
+                AlignedTo::Bottom => extent.above_bottom = extent.above_bottom.max(height),
+                AlignedTo::Parent => {}
             }
         }
         found
     }
 
     /// The subtrees the last of `found` is in, each aligned in the next: as tall as their roots' own fonts at least,
-    /// whatever they have on the line that starts at `line`.
+    /// whatever they have on the line that starts at `line`. One aligned to a top or a bottom is in the nearest one so
+    /// aligned, one by what it holds in the nearest of any.
     #[cold]
     #[inline(never)]
     fn held_in(&self, line: &Cursor<'s, S>, found: &mut Vec<Aligned>) {
         let Some(inner) = found.last_mut() else { return };
         inner.within = None;
-        let mut at = self.source.parent(inner.root);
+        let (mut at, mut held) = (self.source.parent(inner.root), inner.to == AlignedTo::Parent);
         while let Some(node) = at.filter(|&node| node != self.run.container) {
             at = self.source.parent(node);
-            let top = match line.vertical_align(node) {
-                VerticalAlign::Top => true,
-                VerticalAlign::Bottom => false,
+            let to = match line.vertical_align(node) {
+                VerticalAlign::Top => AlignedTo::Top,
+                VerticalAlign::Bottom => AlignedTo::Bottom,
+                VerticalAlign::Middle | VerticalAlign::TextTop | VerticalAlign::TextBottom if held => AlignedTo::Parent,
                 _ => continue,
             };
             let Item::Inline { strut, .. } = line.item(node) else { continue };
@@ -4260,7 +4293,48 @@ impl<'s, S: Source> Breaker<'s, S> {
                 return;
             }
             let (above, below) = strut_extent(strut);
-            found.push(Aligned { root: node, top, above, below, within: None, raise: 0.0 });
+            held = to == AlignedTo::Parent;
+            found.push(Aligned { root: node, to, above, below, within: None, raise: 0.0 });
+        }
+    }
+
+    /// Where the subtrees of the line that starts at `line` aligned by what they hold are, the innermost first, and how far
+    /// what each is in reaches with it: another of `found`, or the line, whose `extent` grows.
+    #[cold]
+    #[inline(never)]
+    fn align_held(&self, line: &Cursor<'s, S>, found: &mut [Aligned], extent: &mut Extent) {
+        // (One in another comes after it, or just before it with `held_in`: by how many it is in.)
+        let depth = |found: &[Aligned], mut at: Aligned| {
+            let mut depth = 0;
+            while let Some(outer) = at.within.and_then(|outer| found.iter().find(|known| known.root == outer))
+                && depth < found.len()
+            {
+                (at, depth) = (*outer, depth + 1);
+            }
+            depth
+        };
+        for level in (0..found.len()).rev() {
+            for at in 0..found.len() {
+                let mut held = found[at];
+                if held.to != AlignedTo::Parent || depth(found, held) != level {
+                    continue;
+                }
+                if let Item::Inline { strut: Some(strut), .. } = line.item(held.root)
+                    && !self.source.hollow(held.root)
+                {
+                    held.above = held.above.max(strut.baseline);
+                    held.below = held.below.max(strut.height - strut.baseline);
+                }
+                let parent = self.source.parent(held.root).map_or(line.root, |parent| line.context_of(parent));
+                let place = align(parent, held.root, line.vertical_align(held.root), held.above, held.below, 0.0);
+                held.raise = place.shift;
+                found[at] = held;
+                let (above, below) = (held.above + held.raise, held.below - held.raise);
+                match held.within.and_then(|outer| found.iter_mut().find(|known| known.root == outer)) {
+                    Some(outer) => (outer.above, outer.below) = (outer.above.max(above), outer.below.max(below)),
+                    None => (extent.ascent, extent.descent) = (extent.ascent.max(above), extent.descent.max(below)),
+                }
+            }
         }
     }
 

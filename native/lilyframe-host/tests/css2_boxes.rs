@@ -400,3 +400,39 @@ fn a_float_after_a_break_in_an_inline_box_is_under_its_line() {
         ],
     );
 }
+
+/// `middle`, `text-top` and `text-bottom` align an inline box by all it holds on the line, not by its own font alone.
+#[test]
+fn an_inline_box_is_aligned_by_all_it_holds() {
+    check(
+        "held",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:400px;margin-left:100px;border-top:1px solid}i{display:inline-block;width:40px;height:40px}.m{vertical-align:middle}.t{vertical-align:text-top}.b{vertical-align:text-bottom}.u{vertical-align:super}.s{vertical-align:sub}.p{vertical-align:50%}.o{vertical-align:top}.e{vertical-align:bottom}",
+        &[
+            ("<section><s id=a>abc</s> <span id=b class=m><i id=c></i></span></section>", &[[100.0, 13.656, 25.797, 17.0], [130.25, 27.0, 40.0, 17.0], [130.25, 1.0, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=m><i id=c></i>x</span></section>", &[[100.0, 13.656, 25.797, 17.0], [130.25, 27.0, 48.0, 17.0], [130.25, 1.0, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=m><i id=c style=margin:10px></i>x</span></section>", &[[100.0, 23.656, 25.797, 17.0], [130.25, 47.0, 68.0, 17.0], [140.25, 11.0, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=m><i id=c class=m></i>x</span></section>", &[[100.0, 11.156, 25.797, 17.0], [130.25, 11.156, 48.0, 17.0], [130.25, 1.0, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=m><b id=c style=font-size:32px;line-height:40px>x</b></span></section>", &[[100.0, 11.156, 25.797, 17.0], [130.25, 18.0, 17.797, 17.0], [130.25, 3.0, 17.797, 36.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=m><b id=c style=vertical-align:10px>x</b></span></section>", &[[100.0, 6.156, 25.797, 17.0], [130.25, 12.0, 8.906, 17.0], [130.25, 2.0, 8.906, 17.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=m style=line-height:50px><b id=c style=line-height:10px>x</b></span></section>", &[[100.0, 16.156, 25.797, 17.0], [130.25, 17.0, 8.906, 17.0], [130.25, 17.0, 8.906, 17.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=m><i id=c class=o></i>x</span></section>", &[[100.0, 2.0, 25.797, 17.0], [130.25, 2.844, 48.0, 17.0], [130.25, 1.844, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=m><img id=c src=sq.svg></span></section>", &[[100.0, 9.656, 25.797, 17.0], [130.25, 19.0, 32.0, 17.0], [130.25, 1.0, 32.0, 32.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=m><span id=c><img id=d src=sq.svg></span></span></section>", &[[100.0, 9.656, 25.797, 17.0], [130.25, 19.0, 32.0, 17.0], [130.25, 19.0, 32.0, 17.0], [130.25, 1.0, 32.0, 32.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=m><span id=c class=m><img id=d src=sq.svg></span></span></section>", &[[100.0, 9.656, 25.797, 17.0], [130.25, 9.656, 32.0, 17.0], [130.25, 19.0, 32.0, 17.0], [130.25, 1.0, 32.0, 32.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=t><i id=c></i>x</span></section>", &[[100.0, 2.0, 25.797, 17.0], [130.25, 28.0, 48.0, 17.0], [130.25, 2.0, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=t><img id=c src=sq.svg></span></section>", &[[100.0, 2.0, 25.797, 17.0], [130.25, 20.0, 32.0, 17.0], [130.25, 2.0, 32.0, 32.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=b><i id=c></i>x</span></section>", &[[100.0, 29.0, 25.797, 17.0], [130.25, 27.0, 48.0, 17.0], [130.25, 1.0, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=b><b id=c style=font-size:32px;line-height:40px>x</b></span></section>", &[[100.0, 24.0, 25.797, 17.0], [130.25, 18.0, 17.797, 17.0], [130.25, 3.0, 17.797, 36.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=b><b id=c style=vertical-align:-10px>x</b></span></section>", &[[100.0, 14.0, 25.797, 17.0], [130.25, 2.0, 8.906, 17.0], [130.25, 12.0, 8.906, 17.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=u><i id=c></i>x</span></section>", &[[100.0, 33.328, 25.797, 17.0], [130.25, 27.0, 48.0, 17.0], [130.25, 1.0, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=p><i id=c></i>x</span></section>", &[[100.0, 37.0, 25.797, 17.0], [130.25, 27.0, 48.0, 17.0], [130.25, 1.0, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=o><i id=c></i>x</span></section>", &[[100.0, 2.0, 25.797, 17.0], [130.25, 27.0, 48.0, 17.0], [130.25, 1.0, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=e><i id=c></i>x</span></section>", &[[100.0, 27.0, 25.797, 17.0], [130.25, 27.0, 48.0, 17.0], [130.25, 1.0, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=m><i id=c></i><br>x</span></section>", &[[100.0, 13.656, 25.797, 17.0], [100.0, 27.0, 70.25, 37.844], [130.25, 1.0, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=t><i id=c></i><br>x</span></section>", &[[100.0, 2.0, 25.797, 17.0], [100.0, 28.0, 70.25, 38.0], [130.25, 2.0, 40.0, 40.0]]),
+            ("<section><s id=a>abc</s> <span id=b class=t><b id=c style=font-size:32px;line-height:40px>x</b><br>x</span></section>", &[[100.0, 2.0, 25.797, 17.0], [100.0, 19.0, 48.047, 42.0], [130.25, 4.0, 17.797, 36.0]]),
+            ("<section style=line-height:normal><s id=a>abc</s> <span id=b class=m><img id=c src=sq.svg></span></section>", &[[100.0, 9.156, 25.797, 17.0], [130.25, 19.0, 32.0, 17.0], [130.25, 1.0, 32.0, 32.0]]),
+            ("<section style=line-height:normal><s id=a>abc</s> <span id=b class=m><img id=c src=sq.svg class=m></span></section>", &[[100.0, 7.156, 25.797, 17.0], [130.25, 7.156, 32.0, 17.0], [130.25, 1.0, 32.0, 32.0]]),
+        ],
+    );
+}
