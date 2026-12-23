@@ -6409,8 +6409,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     );
                     let line = &mut self.ws.lines[line];
                     let group = if start { &mut line.start_group } else { &mut line.end_group };
-                    group.own = f64::max(group.own, own);
-                    group.other = f64::max(group.other, outer_cross - own);
+                    group.join(own, outer_cross - own);
                     line.cross_size = f64::max(line.cross_size, group.own + group.other);
                 }
                 self.ws.items[item_index].record = record;
@@ -9605,6 +9604,19 @@ struct FlexLine {
 struct BaselineGroup {
     own: f64,
     other: f64,
+    joined: bool,
+}
+
+impl BaselineGroup {
+    /// One more item. The first one's distances are the group's as they are, below 0 too: a baseline past its item's
+    /// other edge does not make the line larger (Edge 159, WPT css-flexbox `baseline-outside-flex-item`).
+    fn join(&mut self, own: f64, other: f64) {
+        *self = BaselineGroup {
+            own: if self.joined { self.own.max(own) } else { own },
+            other: if self.joined { self.other.max(other) } else { other },
+            joined: true,
+        };
+    }
 }
 
 impl FlexLine {

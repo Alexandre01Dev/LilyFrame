@@ -6196,3 +6196,15 @@ fn an_item_that_scrolls_across_its_row_keeps_its_minimum_along_it() {
         assert_eq!(if row { laid.width } else { laid.height }, expected, "{direction:?} {x:?} {y:?}");
     }
 }
+
+/// An item whose baseline is past its own end does not make its line larger (Edge 159, WPT css-flexbox
+/// `baseline-outside-flex-item`).
+#[test]
+fn a_baseline_past_its_items_end_leaves_the_line_its_size() {
+    let mut tree = FlexTree::new(Style { align_items: Align::Baseline, width: p(100.0), ..Style::default() });
+    let item = tree.add(NodeId::ROOT, Style { display: Display::Block, ..container(100.0, 100.0) }).unwrap();
+    let margin = EdgeLengths { top: p(200.0), ..EdgeLengths::all(p(0.0)) };
+    tree.add_measured(item, Style { display: Display::Block, margin, ..Style::default() }).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), Some(&mut Baselined)).unwrap();
+    assert_eq!((bounds(&layout, NodeId::ROOT).height, bounds(&layout, item).y), (100.0, 0.0));
+}
