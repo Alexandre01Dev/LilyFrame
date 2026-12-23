@@ -1590,6 +1590,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )?;
         // What the runs laid out inside its atomic inlines left is not this run's.
         self.ws.run_block_margins = [None, None];
+        self.ws.run_through = None;
         let anchors_at_entry = self.ws.float_anchors.len();
         if run.first == NONE {
             self.end_run(start);
@@ -2311,10 +2312,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     #[inline(never)]
     fn note_block_margins(&mut self, start: usize, count: usize, floats: bool) {
         self.ws.run_block_margins = [None, None];
+        self.ws.run_through = None;
         self.ws.run_block_clear = crate::flex::Clear::None;
         let Some(last) = count.checked_sub(1) else {
             return;
         };
+        let (mut empty, mut brought) = (0, MarginSet::ZERO);
         for index in start..self.ws.inline_entries.len() {
             let entry = self.ws.inline_entries[index];
             let extent = self.ws.inline_extents[index];
@@ -2327,6 +2330,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             // Its margins already hold what collapses through it (`collapsed_margins`).
             let clear = self.own_style(entry.node).clear;
+            if clear == crate::flex::Clear::None && self.collapse_of(&self.ws.records[entry.record as usize]).through {
+                empty += 1;
+                brought = brought.join(MarginSet::of(entry.margins.top)).join(MarginSet::of(entry.margins.bottom));
+            }
             if extent.line == 0 && !(floats && clear != crate::flex::Clear::None) {
                 self.ws.run_block_margins[0] =
                     Some((entry.margins.top, MarginSet::of(entry.margins.top)));
@@ -2336,6 +2343,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 self.ws.run_block_margins[1] =
                     Some((entry.margins.bottom, MarginSet::of(entry.margins.bottom)));
             }
+        }
+        // A block has its line to itself: as many such blocks as lines, and there is nothing else on them.
+        if !floats && empty == count {
+            self.ws.run_through = Some(brought);
         }
     }
 

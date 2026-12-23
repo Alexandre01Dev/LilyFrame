@@ -10847,6 +10847,57 @@ fn an_inline_box_split_by_a_block_is_bounded_by_its_pieces() {
     }
 }
 
+/// Margins collapse through an empty block in an inline box, as through one among its container's children (Chromium
+/// 152, probed; WPT css-position `position-absolute-dynamic-relayout-006`): between a block's bottom margin and the
+/// next one's top margin, 16 each, the empty one's own margins only count where they are larger; and through a box
+/// that holds nothing else.
+#[test]
+fn margins_collapse_through_an_empty_block_in_an_inline_box() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    // (its margins, whether a block is around the inline box) -> where the empty block and the next one are.
+    for (margin, wrapped, expected) in [
+        (0.0, false, (36.0, 36.0)),
+        (0.0, true, (36.0, 36.0)),
+        (30.0, false, (50.0, 50.0)),
+        (30.0, true, (50.0, 50.0)),
+    ] {
+        let (mut document, font) = document();
+        let block = |height: Length, top: f64, bottom: f64| {
+            let mut style = sized(0.0, 0.0);
+            style.layout.display = Display::Block;
+            style.layout.position = Position::Static;
+            style.layout.width = Length::Auto;
+            style.layout.height = height;
+            style.layout.margin.top = Length::Points(top);
+            style.layout.margin.bottom = Length::Points(bottom);
+            style
+        };
+        let mut container = sized(300.0, 200.0);
+        container.layout.display = Display::FlowRoot;
+        container.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.strut = Some(Strut { font, style: SET });
+        let mut operations = vec![insert(None, container), insert(Some(0), block(Length::Points(20.0), 0.0, 16.0))];
+        let mut around = 0;
+        if wrapped {
+            around = operations.len();
+            let mut wrapper = block(Length::Auto, 0.0, 0.0);
+            wrapper.strut = Some(Strut { font, style: SET });
+            operations.push(insert(Some(0), wrapper));
+        }
+        let inline = operations.len();
+        operations.push(insert(Some(around), span));
+        operations.push(insert(Some(inline), block(Length::Auto, margin, margin)));
+        operations.push(insert(Some(0), block(Length::Points(20.0), 16.0, 0.0)));
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[inline + 1].1, rects[inline + 2].1), expected, "margins of {margin}, wrapped: {wrapped}");
+    }
+}
+
 /// The containing block a positioned inline box split by a block is: from its first fragment's start padding edge to
 /// its last one's end padding edge, the block's line being a fragment as wide as the lines and as tall as the block
 /// (Chromium 152, probed; WPT css-position `position-absolute-in-inline-003`): after "ab", the box's `inset: 0` child
