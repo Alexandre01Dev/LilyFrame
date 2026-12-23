@@ -1167,7 +1167,8 @@ pub mod contain {
     /// a node with neither content nor children, first in its box, gives it its edges and its font there.
     pub const FIRST_LINE: u8 = 1 << 6;
     /// No containment: a list item's marker, an atomic inline that the white space after it collapses with, as with a space
-    /// or a line's start.
+    /// or a line's start. With `display: none`, first in an item: the line of its outside marker, whose box is in another
+    /// box's first line or out of the flow just after; the item's first box with a baseline is no higher than it lets it be.
     pub const SPACED: u8 = 1 << 7;
     pub const ALL: u8 = u8::MAX;
 }

@@ -359,6 +359,8 @@ struct RunSource<'a, S: LayoutSource> {
     annotated: bool,
     /// An inline box of it has its edges on each of its lines (`Pass::cloned_run`).
     clones: bool,
+    /// The blocks in its inline boxes are laid out among floats, their clearance with them (`float::RunFlow`).
+    around: bool,
     /// The container's lines take nothing of its font where they hold none of its text.
     hollow: bool,
     /// The container sets its text right to left whatever its characters.
@@ -606,6 +608,13 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
     }
 
     fn clear(&self, node: u32) -> crate::flex::Clear {
+        // (A block has its clearance in its place among the floats.)
+        if self.around
+            && let Some(&index) = self.slot.get(node as usize)
+            && self.entries.get(index as usize).is_some_and(|entry| entry.kind == InlineKind::Block)
+        {
+            return crate::flex::Clear::None;
+        }
         self.source.style(node).clear
     }
 }
@@ -1514,10 +1523,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.ws.inline_rects.resize(len, Rect4::at(0.0, 0.0));
         }
         // The inline boxes a block splits: its ancestors in the run.
+        let mut split = false;
         for index in start..len {
             if self.ws.inline_entries[index].kind != InlineKind::Block {
                 continue;
             }
+            split = true;
             let mut parent = self.ws.inline_entries[index].parent;
             while parent != NONE && !self.ws.inline_entries[parent as usize].split {
                 self.ws.inline_entries[parent as usize].split = true;
@@ -1525,6 +1536,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
         }
         let (mut annotated, mut clones) = (false, false);
+        // The next of the blocks laid out among the container's floats, those of the start of the run.
+        let mut flowed = if self.run_flow.around == Some(true) { self.run_flow.base } else { usize::MAX };
         // The next of the blocks that share the clamp's lines.
         let mut shared = self.clamp_run;
         for index in start..len {
@@ -1584,6 +1597,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             }
             let block = entry.kind == InlineKind::Block;
+            if block && let Some(&(node, record)) = self.ws.line_blocks.get(flowed) && node == entry.node {
+                flowed += 1;
+                let laid = self.ws.records[record as usize];
+                let margins = self.collapsed_margins(&laid, Edges::default());
+                let from_top = |baseline: Option<f64>| baseline.map_or(f64::NAN, |baseline| margins.top + baseline);
+                let (first, last) = (from_top(laid.first_baseline()), from_top(self.ws.last_baseline(&laid)));
+                let entry = &mut self.ws.inline_entries[index];
+                (entry.margins, entry.width, entry.height) = (margins, inner_width.unwrap_or(laid.width), laid.height + margins.vertical());
+                (entry.baseline, entry.last_baseline, entry.record) = (first, last, record);
+                continue;
+            }
             // Its own line height, for a percentage `vertical-align`.
             let strut = self
                 .measurer
@@ -1717,7 +1741,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             end: after,
             fit: 1.0,
         };
-        (self.annotated_run, self.cloned_run) = (annotated || self.annotated, clones);
+        (self.annotated_run, self.cloned_run, self.split_run) = (annotated || self.annotated, clones, split);
         Ok((start, run))
     }
 
@@ -1773,6 +1797,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             mode,
             annotated: self.annotated_run,
             clones: self.cloned_run,
+            around: floats.is_some() && self.run_flow.around == Some(true),
             hollow: strut.is_some_and(|strut| strut.hollow),
             overrides: rtl && strut.is_some_and(|strut| strut.bidi.overrides()),
             rtl,
@@ -2013,6 +2038,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // (Their widths need nothing of it.)
                 annotated: false,
                 clones: self.cloned_run,
+                around: false,
                 hollow: false,
                 rtl: self.style(container).text_direction == crate::flex::Direction::Rtl,
                 overrides: self.style(container).text_direction == crate::flex::Direction::Rtl
@@ -2155,6 +2181,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (left, top): (f64, f64),
         place: bool,
     ) -> Result<inline::Lines, PassError> {
+        // (A run only measured is not the one whose blocks are laid out among floats.)
+        let flow = self.run_flow;
+        if !place {
+            self.run_flow = super::float::RunFlow::default();
+        }
         let (start, run) = self.prepare_run(
             container,
             depth,
@@ -2162,6 +2193,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (inner_width, inner_height),
             Sizing::Layout,
         )?;
+        if !place {
+            self.run_flow = flow;
+        } else if flow.around.is_none() {
+            self.run_flow.around = Some(self.split_run && self.flows_around(start, children, top));
+        }
+        let around = place && self.run_flow.around == Some(true);
         // What the runs laid out inside its atomic inlines left is not this run's.
         self.ws.run_block_margins = [None, None];
         self.ws.run_end_blocks = [None, None];
@@ -2552,6 +2589,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     continue;
                 }
                 let extent = self.ws.inline_extents[at];
+                if around && inner.kind == InlineKind::Block {
+                    let place = (extent.placed && extent.line != NONE).then_some([extent.first, inner.height, inner.margins.top]);
+                    push(&mut self.ws.float_anchors, (super::float::LINE_BLOCK | inner.node, place, crate::flex::Clear::None))?;
+                }
                 if inner.kind != InlineKind::Box
                     && extent.placed
                     && extent.line != NONE
@@ -2579,7 +2620,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             entry = stop;
         }
-        let floats = self.ws.float_anchors.len() > anchors_at_entry;
+        let floats = self.ws.float_anchors[anchors_at_entry..].iter().any(|anchor| super::float::line_block(anchor.0).is_none());
         self.note_block_margins(start, lines.count, floats);
         self.end_run(start);
         Ok(lines)
@@ -2863,7 +2904,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let annotation = self.ws.inline_extents[index].annotation;
                     let record = if annotation.is_nan() { entry.record } else { self.annotated_column(entry, annotation)? };
                     let record = self.held_by_inline_box(index, record, depth, (left, top), (inner_width, baselines))?;
-                    self.place(record, x, y, entry.margins, inner_width, inner_height)?
+                    let laid = self.ws.records[record as usize];
+                    if entry.kind == InlineKind::Block && laid.node != entry.node && laid.child_count == 1 {
+                        // Laid out among the container's floats: where it is in the anonymous block it is alone in.
+                        let placed = self.ws.records[self.ws.record_children[laid.children as usize] as usize];
+                        self.push_record(BoxRecord { x: x + placed.x, y: y + placed.y, ..placed })?
+                    } else {
+                        self.place(record, x, y, entry.margins, inner_width, inner_height)?
+                    }
                 }
                 // A float inside an inline box that the container has placed: there, relative to that box.
                 InlineKind::Other
@@ -2980,11 +3028,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(())
     }
 
+    /// Whether the entry `at` is a float, or a block of the container's flow that holds some.
+    pub(super) fn flows_floats(&mut self, at: usize) -> bool {
+        let entry = self.ws.inline_entries[at];
+        match entry.kind {
+            InlineKind::Other => entry.parent != NONE && self.floating(entry.node),
+            InlineKind::Block => self.own_style(entry.node).display.is_block() && !self.avoids_floats(entry.node) && self.holds_floats(entry.node, 0),
+            _ => false,
+        }
+    }
+
     /// A block's margins in an inline box with what collapses through its top and bottom from its children (Edge 158:
     /// a 15 px top margin of its first child goes above it, `<div><span><div><div style="margin-top: 15px">`); when its
     /// top and bottom adjoin, all of them above it.
     #[inline(never)]
-    fn collapsed_margins(&self, laid: &BoxRecord, margins: Edges) -> Edges {
+    pub(super) fn collapsed_margins(&self, laid: &BoxRecord, margins: Edges) -> Edges {
         let collapse = self.collapse_of(laid);
         let top = collapse.top.with(margins.top);
         let bottom = collapse.bottom.with(margins.bottom);
@@ -3023,7 +3081,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             }
             // Its margins already hold what collapses through it (`collapsed_margins`).
-            let clear = self.own_style(entry.node).clear;
+            // (Among floats, its clearance is in its place.)
+            let around = self.run_flow.around == Some(true);
+            let clear = if around { crate::flex::Clear::None } else { self.own_style(entry.node).clear };
             if clear == crate::flex::Clear::None && self.collapse_of(&self.ws.records[entry.record as usize]).through {
                 empty += 1;
                 brought = brought.join(MarginSet::of(entry.margins.top)).join(MarginSet::of(entry.margins.bottom));

@@ -33,6 +33,10 @@ pub(crate) struct Marker {
     spaced: bool,
     /// The height of its line.
     line: f64,
+    /// Its picture is higher than its font's letters: its line is as high as that.
+    tall: bool,
+    /// Its values.
+    values: Computed,
 }
 
 /// A counter's maker when it is a pseudo-element (`Counter::maker`).
@@ -797,11 +801,12 @@ impl Compilation {
         let face = self.face_of(&p);
         let size = p.font_size;
         let line = self.line_height_of(&face, &p);
+        let ascent = |this: &Self| this.options.font_ascent.as_ref().and_then(|f| f(&face, size)).unwrap_or(size * 0.9);
         let boxed = |this: &mut Self, node: NodeId, spaced: bool| {
             if spaced {
                 this.tree[node].style.contain |= UiContain::Spaced;
             }
-            Some(Marker { node: this.marker_line(node, c, &p, inside), spaced, line })
+            this.marker_line(node, c, &p, inside)
         };
         // An image (list-style-image, 1cd87641), at its natural size on the baseline, 7 px before the content edge outside,
         // 7 px before the text inside (Edge 158); its type's marker while its size is not known.
@@ -812,23 +817,27 @@ impl Compilation {
         {
             let node = self.image_marker(&address, (w, h), 7.0, inside, rtl, p.group_opacity());
             self.turn_marker(node, &p, true);
-            return boxed(self, node, !inside);
+            let node = boxed(self, node, !inside);
+            let tall = h > ascent(self);
+            return Some(Marker { node, spaced: !inside, line, tall, values: p });
         }
         if content.is_none()
             && let Some(open) = self.disclosure(&ty)
         {
             let node = self.disclosure_marker(open, &p, inside, rtl);
             self.turn_marker(node, &p, true);
-            return boxed(self, node, true);
+            let node = boxed(self, node, true);
+            return Some(Marker { node, spaced: true, line, tall: false, values: p });
         }
         if content.is_none() && matches!(ty.as_str(), "disc" | "circle" | "square") {
             let scale = lilyframe_truetype::screen_scale();
-            let ascent = (self.options.font_ascent.as_ref().and_then(|f| f(&face, size)).unwrap_or(size * 0.9) * scale).round() as i32;
+            let ascent = (ascent(self) * scale).round() as i32;
             let color = super::build::fade(p.color, p.group_opacity());
             let room = inside.then(|| (size * scale * 64.0).floor() / 64.0);
             let node = self.shape_marker(&ty, ascent, room, rtl, color);
             self.turn_marker(node, &p, false);
-            return boxed(self, node, true);
+            let node = boxed(self, node, true);
+            return Some(Marker { node, spaced: true, line, tall: false, values: p });
         }
         let (content, images) = content.unzip();
         let images = images.unwrap_or_default();
@@ -864,7 +873,7 @@ impl Compilation {
             self.turn_marker(node, &p, false);
             self.tree[node].style.contain |= UiContain::Spaced;
         }
-        Some(Marker { node, spaced: !flows, line })
+        Some(Marker { node, spaced: !flows, line, tall: !images.is_empty(), values: p })
     }
 
     /// A marker's box, made for upright lines, on the turned ones of a vertical writing mode: its sizes across, its
@@ -1152,13 +1161,17 @@ impl Compilation {
     /// The marker of `item` in its first line: before the first box of the item's lines, or of its first block's when the
     /// line is there (`li > p`, a nested list), white space at the line's start left before it and out of its first text;
     /// inside, before the first in-flow box of the item itself (a block after it then comes on a line of its own).
-    /// An outside one makes its line higher above its baseline only (Blink's `UnpositionedListMarker::AddToBox`); where
-    /// that line is not a block's lines (a flex, a grid or a table box first), or there is none, it is at the item's top,
-    /// the item as high as it at least when it has no line. The C# `PlaceMarker`.
+    /// An outside one makes its line higher above its baseline only (Blink's `UnpositionedListMarker::AddToBox`); in a
+    /// block's of the item it takes no room, and the core puts that block as low as the marker's line asks
+    /// (`hidden_marker`). Where that line is not a block's lines (a flex, a grid or a table box first), or there is none, it
+    /// is out of the flow, on that line or at the item's top, the item as high as it at least when it has no line. The C#
+    /// `PlaceMarker`.
     pub(crate) fn place_marker(&mut self, marker: &Marker, item: NodeId, children: &mut Vec<NodeId>, inside: bool) {
         let lines = children.iter().any(|&n| self.has_line(n));
-        let Marker { node: marker, spaced, line } = *marker;
+        let Marker { node: marker, spaced, line, tall, ref values } = *marker;
         let mut owner: Option<NodeId> = None;
+        // Whether the line is in a block of the item's (Some(false): in an inline box of its lines).
+        let mut apart: Option<bool> = None;
         loop {
             let list: Vec<NodeId> = match owner {
                 None => children.clone(),
@@ -1176,6 +1189,7 @@ impl Compilation {
             // A block without lines there (a picture) has no line to take it.
             match first.filter(|_| !inside).and_then(|f| self.block_starting_inline(f)) {
                 Some(Ok(block)) => {
+                    apart.get_or_insert(false);
                     owner = Some(block);
                     continue;
                 }
@@ -1197,17 +1211,36 @@ impl Compilation {
                     *super::build::block_size(&mut self.tree[marker].style) = UiLength::Zero;
                 }
                 self.insert_child(owner, at, marker, children);
+                if apart == Some(true) && !inside && !tall {
+                    // Its room over the line goes, the item has it.
+                    let margin = &mut self.tree[marker].style.margin;
+                    let over = match super::finish::writing_mode_of(&values.writing_mode) {
+                        UiWritingMode::HorizontalTb => &mut margin.top,
+                        UiWritingMode::SidewaysLr => &mut margin.left,
+                        _ => &mut margin.right,
+                    };
+                    *over = UiLength::Points(-line);
+                    let hidden = self.hidden_marker(values);
+                    children.insert(0, hidden);
+                }
                 return;
             }
             if !lines || !first.is_some_and(|f| plain_block(&self.tree[f])) {
                 break;
             }
+            apart.get_or_insert(true);
             owner = first;
         }
         // Out of the flow, at its static position.
+        let on_line = lines && !tall && apart != Some(false);
+        let marker = if on_line && self.tree[marker].children.is_empty() { self.lined_marker(marker, values) } else { marker };
         self.tree[marker].style.position = UiPosition::Absolute;
         let held = children.iter().any(|&n| in_line_flow(&self.tree[n]) && !no_box(&self.tree[n]));
         children.insert(0, marker);
+        if on_line {
+            let hidden = self.hidden_marker(values);
+            children.insert(0, hidden);
+        }
         let style = &mut self.tree[item].style;
         let free = |length: UiLength| length == UiLength::Auto || length == UiLength::Zero;
         if lines || style.max_height != UiLength::Auto {
@@ -1229,6 +1262,33 @@ impl Compilation {
                 style.min_height = UiLength::Points(least);
             }
         }
+    }
+
+    /// The line of an item's outside marker for the core, when the marker is not in the item's own lines: a node without a
+    /// box, first in the item, of the marker's font.
+    fn hidden_marker(&mut self, p: &Computed) -> NodeId {
+        let mut node = Node::new(UiStyle { display: UiDisplay::None, contain: UiContain::Spaced, ..UiStyle::initial() });
+        self.own_line(&mut node, p);
+        node.selectable = false;
+        self.tree.add_node(node)
+    }
+
+    /// A symbol's or an image's marker out of the flow, on a line of its font as in its item's lines.
+    fn lined_marker(&mut self, symbol: NodeId, p: &Computed) -> NodeId {
+        let mut node = Node::new(UiStyle {
+            display: UiDisplay::Block,
+            width: UiLength::Zero,
+            contain: UiContain::Spaced,
+            writing_mode: super::finish::writing_mode_of(&p.writing_mode),
+            ..UiStyle::initial()
+        });
+        node.name = Some(shared_name("::marker"));
+        self.own_line(&mut node, p);
+        node.selectable = false;
+        self.tree[symbol].name = Some(shared_name("::marker symbol"));
+        let line = self.tree.add_node(node);
+        self.tree.add(line, &[symbol]);
+        line
     }
 
     /// The block that begins inline box `node` (through the inline boxes that begin it), nothing else on a line before

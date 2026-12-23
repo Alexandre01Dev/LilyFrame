@@ -2643,8 +2643,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let style = self.style(node);
         style.text_box & text_box::BOTH != 0
             || style.line_clamp > 0
+            || self.source.first_child(self.source_of(node)).is_some_and(|child| self.marks_item(child))
             || self.holds_floats(node, depth)
             || self.margins_in(node, depth) > 1
+    }
+
+    /// Whether `child`, first in its box, is the hidden node of a list item's outside marker (`contain::SPACED`).
+    fn marks_item(&self, child: u32) -> bool {
+        let style = self.own_style(child);
+        style.display == Display::None && style.contain & contain::SPACED != 0
+    }
+
+    /// How far the line of the outside marker of `item` reaches over its baseline, from its hidden node.
+    fn marker_line(&self, item: u32, child: u32) -> Option<f64> {
+        let strut = self.measurer.as_deref()?.strut(NodeId(child))?;
+        Some(self.line_mode(item).metrics(strut.metrics?, strut.area).baseline)
     }
 
     /// How many boxes with a margin above or below there are in the block formatting context that `node`, a block
@@ -8203,6 +8216,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut raised = 0.0;
         // The layout root's first block-level child in its flow is the root element.
         let mut root_element_seen = false;
+        // The line of its outside marker when that is no part of its own lines (how far it reaches over its baseline), until
+        // a child has a line for it; and where the static position of the marker's box is, if out of the flow.
+        let mut marker: Option<(f64, Option<usize>)> = None;
         // The room its body fills (`Pass::filled`): its own less its margins, border, padding and scrollbar.
         let outer_filled = std::mem::replace(
             &mut self.filled,
@@ -8212,6 +8228,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let child = self.ws.children[child_base + index];
             self.push_static(node, child, index >= run_end, (static_y, content_left, inner_width))?;
             if index < run_end || !self.in_flow(child) {
+                // (Before them, what `::first-line` gives the item.)
+                if index < 2 && marker.is_none() && columns.is_none() && self.marks_item(child) {
+                    marker = self.marker_line(node, child).map(|over| (over, None));
+                } else if index < 3
+                    && let Some((_, out)) = &mut marker
+                    && self.own_style(child).contain & contain::SPACED != 0
+                {
+                    *out = Some(statics + index);
+                }
                 continue;
             }
             if self.floating(child) {
@@ -8964,6 +8989,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     self.drop_floats(floats_before);
                     attempt = child_top;
                     continue;
+                }
+                // An outside marker is on the first line of the item's boxes, which goes down where the marker reaches higher
+                // over it (Blink's `UnpositionedListMarker::AddToBox`; Chromium 152, probed: `<li><p>` in a smaller font).
+                if first_baseline.is_none()
+                    && let Some((over, out)) = marker
+                    && let Some(line) = laid_out.first_baseline()
+                {
+                    let pushed = (over - line).max(0.0);
+                    child_top += pushed;
+                    offset += pushed;
+                    if let Some(out) = out {
+                        self.ws.statics[out] = child_top + line - over;
+                    }
                 }
                 let mut x = content_left + child_margin.left + justified + shift;
                 // Blocks stack from the right in the root element's writing mode: it starts at the right edge of
