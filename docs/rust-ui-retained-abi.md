@@ -1348,9 +1348,18 @@ block-end ones in its last, as Edge 158 (probed on 2026-11-25 with `getClientRec
 - a box's block-end border and padding go with its last piece: a break before them is a last resort (Blink's
   `FinishFragmentation`), so two blocks 30 high in a box with a bottom border of 10, `column-fill: auto` 60 high, put
   the second block in the second column with the border, not the border alone;
-- nested boxes each have their fragments (a box with a border of 4 around one with a border of 2 and padding of 3).
+- nested boxes each have their fragments (a box with a border of 4 around one with a border of 2 and padding of 3);
+- a box's fragments consume its block size, as Blink's (`FinishFragmentation`; Chromium 152, probed on 2026-12-23): one
+  of a definite or minimum height ends as far below its start as it is high, the columns it crosses counted whole,
+  whatever breaks took from its content (a margin or a flex row gap truncated at a break: a block 180 high in columns
+  50 high ends 30 into the fourth) or added to it (a forced break: what follows goes on at the next column's top); one
+  at its `max-height` grows no more when breaks push its content on; one its content overflows ends at its own end,
+  its block-end border and padding there and what follows after them (WPT css-break `block-max-height-001b`).
 
-The box is still one rectangle, the union of its fragments. The display list draws its background
+The box is still one rectangle, the union of its fragments as Blink's (`gfx::RectF::Union`): an empty fragment adds
+nothing to it, and the union of empty ones is the last (Chromium 152, probed on 2026-12-23: a block around a spanner
+alone is its empty fragment below it, one with a block before the spanner that block's fragment). The display list
+draws its background
 (`LF_UI_PAINT_FILL`) and its border (`LF_UI_PAINT_BORDER`) once in each fragment, several commands with the same
 `node`: a fragment's border has no top width but in the first fragment and no bottom width but in the last, and its
 corners are rounded only there (`Workspace::box_fragments`, `paint_fragments`). Within a budget for the whole list:
@@ -1366,11 +1375,10 @@ Kept whole for now, though Edge splits them:
   boxes, replaced or measured content, nested multi-column containers but those of step 2d.
 
 Not yet either: `orphans` and `widows` other than 2, a split line's or fragment's hit-testing (text in a later column
-hits its block, the union), the empty space a box with a definite height keeps after its content (never cut: it goes
-with the box's end border and padding, or the columns leave it out), a spanner in a block the columns keep whole
+hits its block, the union), a box below its `max-height` that breaks push past it (Chromium clamps it there), a
+spanner in a block the columns keep whole
 for other reasons than its style (one with both inline and block children, or a float among them: laid out across the
-content box all the same, inside that block), a block's empty fragments before or after a spanner (Edge counts them in
-the block's rectangle), floats and absolute boxes inside the columns (left where
+content box all the same, inside that block), floats and absolute boxes inside the columns (left where
 the strip puts them), a container whose content is inline-level (one column), vertical writing modes.
 
 **Step 2d: nested multi-column containers** (no change to the ABI; `flex/pass/multicol.rs`, `Band`). As Chromium 152
