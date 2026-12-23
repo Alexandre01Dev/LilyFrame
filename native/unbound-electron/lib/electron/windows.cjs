@@ -185,6 +185,49 @@ const LAST_ANSWERS = 100;
  *  at a load of 110 it came to them 3 to 548 ms later, the longest when it was left as soon as it was loaded, its first
  *  frame not drawn yet; Chromium 152 lets a page's `pagehide` run for ten seconds and more.) */
 const LAST_EVENTS = 1000;
+/** What a page's requests that outlive it (`keepalive`) may have under way: 64 KiB of bodies for each of its documents, as
+ *  its bridge counts them (07-window.js), and 256 of them (of a thousand beacons asked at once in Chromium 152, some 350
+ *  went out); how long after it they are waited for, in ms (30 s in Chromium 152, to a server that never answers), and how
+ *  much of an answer nobody reads is taken, for its connection to serve again. */
+const KEPT_ALIVE = { bytes: 65536, requests: 256, after: 30000, unread: 65536 };
+/**
+ * The page of a window's link, as it is known here while its window may already show another: what it asks for that
+ * outlives it is judged by this alone (protocol.cjs's `context.page`), its session its contents'.
+ */
+class Page {
+  constructor(wc, processId) {
+    this.url = wc._url;
+    this.referrerPolicy = wc._referrerPolicy;
+    this.processId = processId;
+    /** Whether it listens to one of its last events. */
+    this.hears = false;
+    /** Its iframes, once it was left; until then its contents'. */
+    this.frames = null;
+    /** Its main frame as it was (`leftFrame`), once it was left. */
+    this.left = null;
+    this._under = new Map();
+    /** What stops each of them. */
+    this._stops = new Set();
+  }
+  /** It was left, its main frame `frame` as it was: what it still waits for has its time. */
+  leave(frame, frames) {
+    this.left = frame;
+    this.frames ||= frames;
+    setTimeout(() => this._stops.forEach((stop) => stop.abort()), KEPT_ALIVE.after).unref();
+  }
+  /** The room of a request of its document `of` (an iframe's routing id, or what stands for one) of a body of `size`
+   *  bytes, which `stop` stops, given back by what is returned; null when there is none. */
+  room(of, size, stop) {
+    const under = this._under.get(of) || 0;
+    if (under + size > KEPT_ALIVE.bytes || this._stops.size >= KEPT_ALIVE.requests) return null;
+    this._under.set(of, under + size);
+    this._stops.add(stop);
+    return () => {
+      this._under.set(of, this._under.get(of) - size);
+      this._stops.delete(stop);
+    };
+  }
+}
 /** The questions `asked` of a page that is gone (id to { resolve, reject }), refused in Electron's words. */
 function refuseAll(asked) {
   for (const p of asked.values()) p.reject(new Error('Render frame was disposed before the request completed'));
@@ -284,6 +327,8 @@ class WebContents extends EventEmitter {
   }
   /** The page's iframes gone with it (another page loaded, the contents destroyed): each WebFrameMain detached. */
   _dropSubframes() {
+    const link = this._win._link;
+    if (link && link.page) link.page.frames = this._subframes;
     for (const f of this._subframes) f._detach();
     this._subframes = [];
   }
@@ -1279,7 +1324,7 @@ class BrowserWindow extends EventEmitter {
   _attach(link, hello) {
     this._respawning = false;
     this._link = link;
-    link.page = { url: this.webContents._url, processId: Number(hello.pid) || 0 };
+    link.page = new Page(this.webContents, Number(hello.pid) || 0);
     link.on('frame', (kind, body) => this._frame(kind, body, link));
     link.on('close', () => {
       if (this._link === link) this._leavePage();
@@ -1545,11 +1590,9 @@ class BrowserWindow extends EventEmitter {
   _frame(kind, body, link) {
     let msg;
     if (link !== this._link) {
-      // (A page that was left: what it says is heard as its own; its events are of no page any more but the last one, what
-      // it asks would be done in the name of the one shown.)
-      if (!link.left || this._destroyed) return;
-      if (kind === FROM_WINDOW.REQUEST) link.reply(Buffer.from(body.subarray(0, 8)), JSON.stringify({ error: 'the page was left' }));
-      if (kind !== FROM_WINDOW.FROM_PAGE && kind !== FROM_WINDOW.EVENT) return;
+      // (A page that was left: what it says is heard as its own; its events are of no page any more but the last one; of
+      // what it asks, only what outlives it goes out (`_request`). What it gives up as it ends it still asked.)
+      if (!link.left || this._destroyed || kind === FROM_WINDOW.FORGET) return;
     }
     switch (kind) {
       case FROM_WINDOW.FROM_PAGE:
@@ -1582,7 +1625,7 @@ class BrowserWindow extends EventEmitter {
           answer(JSON.stringify({ error: 'not JSON' }));
           return;
         }
-        this._request(msg, answer);
+        this._request(msg, answer, link);
         break;
       }
       case FROM_WINDOW.FORGET:
@@ -1600,8 +1643,19 @@ class BrowserWindow extends EventEmitter {
     const site = network ? { site: lazy.protocol.cacheSite(this.webContents._url) } : {};
     return { root, folder: documents[0] || null, keeps: session._keeps, ...site, ...(session._keeps && !noStore ? { file } : {}) };
   }
-  _request(msg, answer) {
+  /** `link`: the one it came by. Of a page that was left only what outlives it (`keepalive`) goes out, in its name, and
+   *  only until it is over (`_leavePage`). */
+  _request(msg, answer, link = this._link) {
     const wc = this.webContents;
+    const keptAlive = !!(msg && msg.t === 'protocol-fetch' && msg.request && msg.request.keepalive === true);
+    if (link && link.left && (!keptAlive || link.left.over)) {
+      answer(JSON.stringify({ error: 'the page was left' }));
+      return;
+    }
+    if (keptAlive && link) {
+      this._outliving(msg, answer, link.page);
+      return;
+    }
     // (Asked by an iframe the window loaded through this process (`frame-load`): as that frame's, its address the
     // initiator, its origin its cookies', as each frame asks Chromium's network as itself. A frame of an opaque origin,
     // a sandbox's without allow-same-origin (`frame-load`'s opaque): its requests made from the origin `null`, as
@@ -1676,6 +1730,26 @@ class BrowserWindow extends EventEmitter {
       default:
         answer(JSON.stringify({ error: `no request ${msg && msg.t}` }));
     }
+  }
+  /** A page's request that outlives it, a beacon or a fetch with `keepalive`: judged from what that page is, or was, never
+   *  from what its window shows by now, sent whatever becomes of it, its answer read by nobody once it is gone. */
+  _outliving(msg, answer, page) {
+    const wc = this.webContents;
+    const { request } = msg;
+    const frame = msg.frame ? (page.frames || wc._subframes).find((f) => f.routingId === Number(msg.frame)) : null;
+    const opaque = !!(frame && frame._opaque) || !!(msg.opaque || (msg.frame && !frame));
+    const size = typeof request.body64 === 'string' ? Buffer.byteLength(request.body64, 'base64') : Buffer.byteLength(String(request.body ?? ''));
+    const raw = msg.raw ? answer.raw : request.unread === true ? new UnreadAnswer(answer.raw.link, answer.raw.idBytes) : null;
+    const stop = new AbortController();
+    const over = page.room(frame ? frame.routingId : opaque ? 'null' : 0, size, raw ? raw.outliving(stop) : stop);
+    if (!over) {
+      answer('null');
+      return;
+    }
+    const context = { webContents: wc, page, resourceType: 'xhr', initiator: frame ? frame.url : page.url, fromPage: true, ...(frame ? { frame } : {}), ...(opaque ? { opaque } : {}) };
+    protocolFetch(request, context, raw, stop.signal)
+      .then((text) => text === null || answer(text), (e) => answer(JSON.stringify({ error: e.message })))
+      .finally(over);
   }
   /**
    * An iframe of the window's page from the web (`msg`: its address, its name, the frame it is in, 0 for the main frame)
@@ -2120,10 +2194,15 @@ class BrowserWindow extends EventEmitter {
       refuseAll(asked);
       link.close();
       end();
+      // (It may have asked, before it was ended, what its socket still brings: what is there by the end of this time is read
+      // first, however late this process comes to it.)
+      setTimeout(() => setImmediate(() => (link.left.over = true)), LAST_ANSWERS).unref();
     };
     // (A page that listens to none of its last events and answered all it was asked is ended at once.)
     const { hears } = link.page;
-    link.left = { frame: leftFrame(link.page, wc.id), asked, answered: () => hears || asked.size || finish() };
+    const frame = leftFrame(link.page, wc.id);
+    link.page.leave(frame, wc._subframes);
+    link.left = { frame, asked, answered: () => hears || asked.size || finish(), over: false };
     if (link.closed || (!asked.size && !hears)) {
       finish();
       return;
@@ -2839,7 +2918,7 @@ class RawAnswer {
     if (!link.requests) {
       link.requests = new Map();
       link.once('close', () => {
-        for (const stop of link.requests.values()) stop.abort();
+        for (const stop of link.requests.values()) if (!stop.outlives) stop.abort();
       });
     }
     return link.requests;
@@ -2851,6 +2930,11 @@ class RawAnswer {
   get signal() {
     if (!this._stop) RawAnswer.under(this.link).set(this.idBytes.toString('hex'), (this._stop = new AbortController()));
     return this._stop.signal;
+  }
+  /** Of a request that outlives its page: `stop` stops it, its script's or its page's (`Page`), not the link's close. */
+  outliving(stop) {
+    RawAnswer.under(this.link).set(this.idBytes.toString('hex'), (this._stop = Object.assign(stop, { outlives: true })));
+    return stop;
   }
   done() {
     if (this._stop) this.link.requests.delete(this.idBytes.toString('hex'));
@@ -2878,6 +2962,23 @@ class RawAnswer {
     if (kept && !this.link.closed) keep.write(Buffer.concat(kept, size));
   }
 }
+/** The answer nobody reads, a beacon's: the window told of it at its headers, its body let go. */
+class UnreadAnswer extends RawAnswer {
+  bytes(text) {
+    this.link.reply(this.idBytes, text);
+  }
+  async body(text, { stream, ended = () => {} }) {
+    this.link.reply(this.idBytes, text);
+    let size = 0;
+    let failed = null;
+    try {
+      for await (const bytes of stream) if ((size += bytes.length) > KEPT_ALIVE.unread) break;
+    } catch (e) {
+      failed = e;
+    }
+    ended(failed);
+  }
+}
 
 /** A fetch's cache modes, but for the usual one (http-cache.cjs). */
 const FETCH_CACHE = new Set(['no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached']);
@@ -2890,17 +2991,18 @@ const FETCH_CACHE = new Set(['no-store', 'reload', 'no-cache', 'force-cache', 'o
  * `empty`), an opaque answer keeps its bytes for the bridge's decoder, `noStore` says what its headers,
  * not told, did, and a refusal is `{ status: 0, failed: true }`.
  * `context` as resolvePage's. `raw` (a RawAnswer): given the answer without its body and the body, as bytes or as it
- * comes (a page's fetch and a media element's request, which take them as they are), `null` returned then.
+ * comes (a page's fetch and a media element's request, which take them as they are), `null` returned then; it has its own
+ * signal, a request without it `signal`.
  */
-async function protocolFetch(request, context = null, raw = null) {
+async function protocolFetch(request, context = null, raw = null, signal = null) {
   try {
-    return await fetchForPage(request, context, raw);
+    return await fetchForPage(request, context, raw, signal);
   } finally {
     if (raw) raw.done();
   }
 }
 
-async function fetchForPage({ url, method, headers, body, body64, credentials, mode, destination, cache }, context, raw) {
+async function fetchForPage({ url, method, headers, body, body64, credentials, mode, destination, cache }, context, raw, signal) {
   const said = (answer, bytes) => {
     if (!raw) return JSON.stringify({ ...answer, body64: bytes.toString('base64') });
     raw.bytes(JSON.stringify(answer), bytes);
@@ -2913,7 +3015,7 @@ async function fetchForPage({ url, method, headers, body, body64, credentials, m
   // (video, audio: a media element's, asked piece by piece for its player, answered as an img's is.)
   const image = ['image', 'video', 'audio'].includes(destination) ? { destination } : {};
   if (raw) raw.link.widenSoon();
-  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, cache: FETCH_CACHE.has(cache) ? cache : null, ...image, ...(raw ? { stream: 'page', signal: raw.signal } : {}) });
+  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, cache: FETCH_CACHE.has(cache) ? cache : null, ...image, ...(raw ? { stream: 'page', signal: raw.signal } : signal ? { signal } : {}) });
   const notFound = JSON.stringify({ status: 404, statusText: 'Not Found', headers: {} });
   // (An img's request cancelled or failed: an answer that says so, which the bridge tells from a host that does not
   // fetch the web, and fires the img's error event for, as Blink's does on CORS's refusal; a fetch's, none: a TypeError.)
@@ -2925,7 +3027,8 @@ async function fetchForPage({ url, method, headers, body, body64, credentials, m
     if (raw && raw.signal.aborted) return;
     const wc = context && context.webContents;
     const said = why || `Failed to load resource: net::${failure.code}`;
-    if (wc && typeof wc._event === 'function') wc.emit('console-message', wc._event({ level: 'error', message: said, lineNumber: 0, sourceId: String(url) }), 3, said, 0, String(url));
+    const left = context && context.page && context.page.left;
+    if (wc && !wc._destroyed && typeof wc._event === 'function') wc.emit('console-message', wc._event({ level: 'error', message: said, lineNumber: 0, sourceId: String(url) }, left && { frame: left }), 3, said, 0, String(url));
     process.stderr.write(`unbound-electron: ${said}\n`);
   };
   if (r.failed) {

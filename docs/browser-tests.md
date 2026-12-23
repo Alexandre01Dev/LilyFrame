@@ -193,6 +193,23 @@ engine, with a server on this machine that writes down what it is asked. They ar
 
 Before (`51664ba5`), none of the four events came in either engine, whichever way the page was left.
 
+### What a page still says as it is left
+
+`last-words.test.cjs`, three runs of Chromium: a beacon (`navigator.sendBeacon`), a `fetch` with `keepalive` and a plain
+one, to the page's own site and to another, asked in the script that leaves and in each of the four events, for 8 ways
+of leaving (a link to its own site and to another, the address bar, a reload, the window closed, and a link from a page
+of each of three referrer policies). The server's side of it, in every run:
+
+- every beacon and every `keepalive` arrives; a plain one sometimes, in Chromium, and never here;
+- the origin, the referrer and the cookies are those of the page that is left: its whole address for its own site and
+  its origin for another, or what its policy says; its `Lax` and `Strict` cookies for its own site alone;
+- 64 KiB of bodies under way for each document, both kinds together, an iframe having its own 64 KiB;
+- a server that never answers is let go 30.0 s after the page went, an answer that never ends 0.3 s after (one run).
+
+Before (one run with each engine), nothing asked in one of the four events arrived. Of what the script that leaves asks,
+V8's page sent some for one of the six ways that have such a script and nothing for the others, QuickJS's some or all for
+the six.
+
 ## Equal to itself
 
 Several shortcuts are only allowed because a test shows that they change nothing:

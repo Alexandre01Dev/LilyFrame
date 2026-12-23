@@ -2619,7 +2619,7 @@ fn a_beacon_is_a_post_sent_at_once() {
     assert_eq!(w.eval("navigator.sendBeacon('/seen?x=1', 'a=b')"), "true");
     assert_eq!(
         sent(&w),
-        [r#"{"url":"https://net.test/seen?x=1","method":"POST","headers":{"content-type":"text/plain;charset=UTF-8"},"body":"a=b","credentials":"include","mode":"no-cors"}"#]
+        [r#"{"url":"https://net.test/seen?x=1","method":"POST","headers":{"content-type":"text/plain;charset=UTF-8"},"body":"a=b","credentials":"include","mode":"no-cors","keepalive":true,"unread":true}"#]
     );
     assert_eq!(w.eval("navigator.sendBeacon('/seen?x=1')"), "true");
     assert!(sent(&w)[1].contains(r#""headers":{},"body":null"#), "{:?}", sent(&w)[1]);
@@ -2637,6 +2637,37 @@ fn a_beacon_is_a_post_sent_at_once() {
     assert_eq!(refused("'http://['"), "TypeError: Failed to execute 'sendBeacon' on 'Navigator': The URL argument is ill-formed or unsupported.");
     assert_eq!(refused("'data:,x'"), "TypeError: Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S).");
     assert_eq!(refused(""), "TypeError: Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");
+}
+
+/// A fetch with `keepalive`: the host is told that it outlives its page, never sent by the page's own network, which goes
+/// with it; its body has its room among the beacons' (64 KiB for a document), given back once it is answered.
+#[test]
+fn a_fetch_that_outlives_its_page_says_so_and_shares_the_beacons_room() {
+    let mut w = World::new();
+    w.host.web_pictures.insert("https://net.test/seen".into(), Vec::new());
+    let page = PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    let sent = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "fetch.later").map(|(_, arg)| arg.clone()).collect::<Vec<_>>();
+    w.eval("globalThis.said = []; const post = (n, keepalive) => { fetch('/seen', { method: 'POST', body: 'x'.repeat(n), keepalive }).then((r) => said.push(n + ' ' + r.status), (e) => said.push(n + ' ' + e.name + ': ' + e.message)); }; 0");
+    w.eval("post(1, true); post(2, false); 0");
+    assert!(sent(&w)[0].contains(r#""body":"x""#) && sent(&w)[0].contains(r#""keepalive":true"#), "{}", sent(&w)[0]);
+    assert!(sent(&w)[1].contains(r#""body":"xx""#) && !sent(&w)[1].contains("keepalive"), "{}", sent(&w)[1]);
+    w.eval("post(65530, true); post(6, true); post(100000, false); 0");
+    assert_eq!(w.eval("navigator.sendBeacon('/seen', 'x'.repeat(6)) + ' ' + navigator.sendBeacon('/seen', 'x'.repeat(5))"), "false true");
+    assert_eq!(w.eval("said.join('|')"), "6 TypeError: Failed to fetch");
+    w.call("__lily_pump", "1000");
+    w.call("__lily_pump", "2000");
+    assert_eq!(w.eval("said.splice(1).sort().join('|')"), "1 200|100000 200|2 200|65530 200");
+    assert_eq!(w.eval("navigator.sendBeacon('/seen', 'x'.repeat(65536)) + ' ' + navigator.sendBeacon('/seen', 'x')"), "true false", "their room is free again");
+    assert_eq!(
+        w.eval("const r = new Request('/seen', { keepalive: true }); [r.keepalive, r.clone().keepalive, new Request(r, { keepalive: false }).keepalive, new Request('/seen').keepalive].join()"),
+        "true,true,false,false"
+    );
+    assert_eq!(
+        w.eval("try { new Request('/seen', { method: 'POST', body: new ReadableStream(), duplex: 'half', keepalive: true }); 'made' } catch (e) { e.name }"),
+        "TypeError"
+    );
 }
 
 /// A page that is left has its last events once, each document before its iframes (Chromium 152's order), the promises of

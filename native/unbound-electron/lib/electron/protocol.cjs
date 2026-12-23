@@ -738,7 +738,8 @@ const MODULE = { mode: 'cors', destination: 'script' };
  *
  * `context` is the requester: { webContents, frame (an iframe's WebFrameMain: `details.frame`; its page's main frame
  * without one), resourceType, initiator (the page's address), opaque (the frame's origin is opaque: requests made
- * from `null`), fromPage (a page's own
+ * from `null`), page (the page that asks for what outlives it: { url, referrerPolicy, left (once its window shows another) },
+ * taken for its webContents' own page), fromPage (a page's own
  * fetch: the headers it may not set left out), onRedirect(url, status) (false cancels) }; the webContents's session's
  * webRequest listeners see the request first, as Electron's do. A page's fetch also gives `credentials` ('omit',
  * 'same-origin', 'include') and `mode` ('cors', 'no-cors', 'same-origin', 'navigate'): another origin's answer is
@@ -806,9 +807,9 @@ function sitesOf(top, own = top) {
 /** The sites a request is made for, by which the HTTP cache keeps its answer (Chromium's network isolation key): its
  *  window's page's, a window's page's own for the page itself; and the iframe's it is for, or whose document it is. */
 function siteOf(url, context, initiator) {
-  const { webContents: wc, resourceType, frame, coming } = context || {};
+  const { webContents: wc, resourceType, frame, coming, page } = context || {};
   // (`coming`: the page on its way that names it, its window still on the one before.)
-  const top = resourceType === 'mainFrame' ? url : coming || (wc && wc.getURL && wc.getURL()) || initiator || url;
+  const top = resourceType === 'mainFrame' ? url : coming || (page && page.url) || (wc && wc.getURL && wc.getURL()) || initiator || url;
   // (A document of no origin has answers of its own: those the user's cookies brought are not for it.)
   return sitesOf(top, resourceType === 'subFrame' ? url : frame ? initiator : top) + (context && context.opaque && resourceType !== 'subFrame' ? ' null' : '');
 }
@@ -844,7 +845,7 @@ function sameSiteOf(url, context, { navigates = false, method = 'GET' } = {}) {
   for (let f = context.frame; f && f !== wc.mainFrame; f = f.parent) {
     if (f._apart || ((f !== context.frame || !navigates) && (f._opaque || !near(f.url)))) return 'cross';
   }
-  const page = context.coming || (wc.getURL && wc.getURL()) || context.initiator;
+  const page = context.coming || (context.page && context.page.url) || (wc.getURL && wc.getURL()) || context.initiator;
   return !page || (near(page) && (!context.initiator || near(context.initiator))) ? 'strict' : 'cross';
 }
 
@@ -929,7 +930,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
     }
     // (The document's own policy, unless the request has one; a document of an opaque origin says nothing of itself.)
     const document = mode === 'navigate' ? null : (context && context.frame) || wc;
-    const policy = init.referrerPolicy || (context && context.coming ? context.referrerPolicy : document && document._referrerPolicy) || '';
+    const page = context && context.page && !context.frame ? context.page : null;
+    const policy = init.referrerPolicy || (context && context.coming ? context.referrerPolicy : page ? page.referrerPolicy : document && document._referrerPolicy) || '';
     const from = init.referrer !== undefined ? init.referrer : context && context.opaque ? '' : initiator;
     referrer = (from && network.referrerFor(from, url, policy)) || '';
     if (referrer) requestHeaders['Referer'] = referrer;
@@ -977,8 +979,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
     // (Not Electron's: the origin of the page that asks, as Chromium's own webRequest has it. A page on its way asks before
     // its window's address is its own.)
     ...(initiator ? { initiator: network.originOf(initiator) } : {}),
-    // (The frame it is for: an iframe's own WebFrameMain when one asks, its page's main frame otherwise.)
-    ...(wc ? { webContentsId: wc.id, webContents: wc, frame: (context && context.frame) || wc.mainFrame } : {}),
+    // (The frame it is for: an iframe's own WebFrameMain when one asks, its page's main frame otherwise; null for a page
+    // that was left, as Electron has it of a frame that is gone.)
+    ...(wc ? { webContentsId: wc.id, webContents: wc, frame: context && context.page && context.page.left ? null : (context && context.frame) || wc.mainFrame } : {}),
     ...(body != null && upper !== 'GET' && upper !== 'HEAD' ? { uploadData: [{ type: 'rawData', bytes: Buffer.isBuffer(body) ? body : Buffer.from(String(body)) }] } : {}),
   };
   let answer = null;
@@ -1066,7 +1069,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
       // (`cache`: a reload's, its Cache-Control the network's to add (http_network_transaction.cc).)
       // (`stream`: the main process's own request, or a page's ('page'), its body given as it comes (network.send).)
       // (A page loaded again without its cache (reloadIgnoringCache) loads all it names so.)
-      const cache = init.cache || (wc && wc._ignoreCache && wc.isLoading() ? 'bypass' : null);
+      const cache = init.cache || (wc && wc._ignoreCache && !(context && context.page) && wc.isLoading() ? 'bypass' : null);
       // (A page's answer, heard as it comes (early.cjs), once the listener has let it through as it is; refused, its body is
       // not waited for. A redirect's and a 304's are asked with their whole answer. The cookies it sets go with what it
       // names, as Chromium's network service keeps them at the headers.)

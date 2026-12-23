@@ -875,13 +875,23 @@ main process is the page's network, as Chromium's network service is a renderer'
   ([measured](browser-tests.md#the-last-events-of-a-page)): `beforeunload` when it is asked to
   go, before the next page is asked for and, when a script of its own leaves, before that script goes on; then, as it
   ends, `pagehide` (`persisted` false), `visibilitychange` (`hidden`, unless it already was) and `unload`, each once, a
-  document's before its iframes' (the HTML standard's text says the innermost first). So for a link, `loadURL`, a reload, and a window or a view that is closed, between
-  `close` and `closed`; `destroy()` runs none, as in Electron.
+  document's before its iframes' (the HTML standard's text says the innermost first). So for a link, `loadURL`, a reload,
+  and a window or a view that is closed, between `close` and `closed`; `destroy()` runs none, as in Electron.
   - Their scripts have 500 ms together, the page's iframes included; a handler still running then is stopped. A process
     that has not come through them after a second is ended without. The next page is being loaded meanwhile.
   - Nothing of the page runs after them but the promises they settle: no timer, no frame, no message.
   - A page that listens to none of them is ended at once: its bridge tells the main process of the first listener
     (`last-events`), and nothing is asked of a page that has none.
+- **A beacon and a `fetch` with `keepalive` outlive their page** (`navigator.sendBeacon`, `{ keepalive: true }`):
+  asked while it is left, they are sent, in its name and not in that of the page its window shows by then. Its origin,
+  its address and its Referrer-Policy make their `Origin` and `Referer`, its session has their cookies (`SameSite` as
+  from that page), CORS is as for any request of it. The bounds are Chromium 152's, measured:
+  - 64 KiB of bodies under way for each document, both kinds together (a beacon answers `false` past it, a `fetch`
+    fails), and 256 requests for a page, its iframes included;
+  - they are heard until the page has ended, then waited for 30 seconds; nobody reads their answers.
+  - `webRequest` listeners see them with `details.frame` null once the page is left.
+
+  Any other request of a page that was left is refused.
 - **Its iframes are subframes, as Electron has them** (`lib/electron/windows.cjs`; Electron's
   `electron_api_web_frame_main.cc`). The page asks the main process for an iframe's document (`frame-load`). The main
   process makes the frame: `frame-created`, a `WebFrameMain` with its url, origin, name, parent, top, routing id,
