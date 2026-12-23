@@ -244,7 +244,9 @@ impl Page {
         let full = std::fs::canonicalize(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let full = full.to_str().ok_or("the folder's name is not Unicode")?;
         let full = full.strip_prefix(r"\\?\").unwrap_or(full);
-        let root = files::site_root(full).ok_or_else(|| format!("{full} cannot be a site: a folder below a drive's root"))?;
+        // (The root stays in the system's own form, `site_root`'s has `\\` for every separator.)
+        files::site_root(full).ok_or_else(|| format!("{full} cannot be a site: a folder below a drive's root"))?;
+        let root = full.to_owned();
         if !files::page_of_site(&root, &page) {
             return Err(format!("{page} is not a page of {root}"));
         }
@@ -600,6 +602,7 @@ impl Runner {
                         self.held.push(key);
                     }
                 }
+                let key = crate::keys::shortcut(key, &text, mods);
                 let text = if action == keys::RELEASE { String::new() } else { crate::keys::typed(&text, mods) };
                 let mut chars = text.chars();
                 let (first, more) = (chars.next(), chars.next().is_some());

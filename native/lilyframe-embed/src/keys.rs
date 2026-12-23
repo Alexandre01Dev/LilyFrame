@@ -53,6 +53,23 @@ pub fn typed(text: &str, mods: i32) -> String {
     text.chars().filter(|c| !c.is_control() && !('\u{F700}'..='\u{F8FF}').contains(c)).collect()
 }
 
+/// The key of a shortcut, by the letter the application says it types ("a", or the control character some systems give in
+/// its place): the engine takes a key for its place, and asks the system what that place types, where it can (macOS, the
+/// main thread). The place that gives this letter back there; elsewhere the letter's own key.
+pub fn shortcut(key: i32, text: &str, mods: i32) -> i32 {
+    let altgr = mods & keys::MOD_CONTROL != 0 && mods & keys::MOD_ALT != 0 && mods & keys::MOD_SUPER == 0;
+    if mods & (keys::MOD_CONTROL | keys::MOD_SUPER) == 0 || altgr {
+        return key;
+    }
+    let mut chars = text.chars();
+    let letter = match (chars.next(), chars.next()) {
+        (Some(c @ '\u{1}'..='\u{1A}'), None) if mods & keys::MOD_CONTROL != 0 && !matches!(key, 256..=348) => c as i32 + 0x40,
+        (Some(c), None) if c.is_ascii_alphabetic() => c.to_ascii_uppercase() as i32,
+        _ => return key,
+    };
+    lilyframe_host::keyboard::place(letter, mods)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +84,18 @@ mod tests {
         assert_eq!((from_name("ShiftRight"), from_name("ContextMenu"), from_name("IntlBackslash")), (344, 348, 161));
         assert_eq!((from_name(""), from_name("KeyÉ"), from_name("é"), from_name("\u{1}"), from_name("keya")), (0, 0, 0, 0, 0));
         assert!(known(0) && known(65) && !known(1) && !known(349) && !known(u32::MAX));
+    }
+
+    #[test]
+    fn a_shortcut_is_its_letters() {
+        // (A test's thread is not the main one: the letter's own key.)
+        assert_eq!(shortcut(81, "a", keys::MOD_SUPER), 65);
+        assert_eq!(shortcut(81, "\u{1}", keys::MOD_CONTROL), 65);
+        assert_eq!(shortcut(0, "V", keys::MOD_CONTROL), 86);
+        assert_eq!((shortcut(81, "a", 0), shortcut(81, "", keys::MOD_SUPER), shortcut(49, "&", keys::MOD_SUPER)), (81, 81, 49));
+        assert_eq!(shortcut(69, "\u{5}", keys::MOD_CONTROL | keys::MOD_ALT), 69);
+        // (Control and Enter, or Tab, give a control character too.)
+        assert_eq!((shortcut(257, "\r", keys::MOD_CONTROL), shortcut(258, "\t", keys::MOD_CONTROL)), (257, 258));
     }
 
     #[test]

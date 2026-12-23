@@ -321,8 +321,10 @@ LFE_API uint32_t lfe_view_wheel(lfe_view view, float x, float y, float dx, float
 #define LFE_KEY_UP 0u
 #define LFE_KEY_DOWN 1u
 #define LFE_KEY_REPEAT 2u
-/* key: from lfe_key_from_name (GLFW's numbers). text: what the key types with these modifiers (NULL: nothing): typed in the
- * field unless the page takes the key. A system that gives the text apart from the key: lfe_view_text. */
+/* key: from lfe_key_from_name (GLFW's numbers): the key's place, named as on a US keyboard; 0 when it is not known.
+ * text: what the key types with these modifiers (NULL: nothing), typed in the field unless the page takes the key; with
+ * Control or Command held, the key's letter ("c"), which says what shortcut it is on the user's own keyboard. A system that
+ * gives the text apart from the key: lfe_view_text. */
 LFE_API uint32_t lfe_view_key(lfe_view view, uint32_t action, uint32_t key, uint32_t mods, const char *text);
 /* Text typed, pasted or dictated, without a key. */
 LFE_API uint32_t lfe_view_text(lfe_view view, const char *text, uint32_t length);

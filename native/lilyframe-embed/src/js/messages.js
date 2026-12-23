@@ -34,7 +34,8 @@
       if (first < next) soon.then(flush);
     },
   });
-  define(G, 'lilyframe', { __proto__: null, value: lilyframe, enumerable: true });
+  // (On the window's prototype: the engine deletes its own `lilyframe` of the window once the page is loaded.)
+  define(Object.getPrototypeOf(G), 'lilyframe', { __proto__: null, value: lilyframe, enumerable: true });
   define(G, '__lfe_take', { __proto__: null, value: () => { const text = out; out = ''; count = 0; return text; } });
   define(G, '__lfe_post', {
     __proto__: null,
