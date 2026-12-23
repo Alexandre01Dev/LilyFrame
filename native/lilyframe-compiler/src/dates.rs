@@ -323,7 +323,9 @@ pub fn date_input_parts(ty: &str, value: &str, step: Option<&str>, language: &st
         "datetime-local" => {
             let (d, t) = parse_date_time(value);
             date_fields(&mut parts, d);
-            text(&mut parts, " ");
+            // (As the platform sets a date beside a time: with a comma in English on macOS, Chromium 152, WPT css-transforms
+            // `transform-input-013`; with a space alone in Edge 158 on Windows, in French.)
+            text(&mut parts, if language == "en" && !cfg!(windows) { ", " } else { " " });
             time_fields(&mut parts, t, seconds(t));
         }
         "month" => {
