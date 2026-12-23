@@ -268,8 +268,8 @@ runs. The first run after a build is not kept.
 
 | | Open | A change, all drawn again | Memory | Characters written |
 |---|---|---|---|---|
-| LilyFrame, Froglet and MOSS built ahead (what ships) | 46 to 52 ms | 0.52 to 0.55 ms | 24 to 25 MB | 2,003 |
-| LilyFrame, HTML, CSS and JavaScript | 208 to 231 ms | 0.52 to 0.54 ms | 40 to 41 MB | 2,097 |
+| LilyFrame, Froglet and MOSS built ahead (what ships) | 46 to 52 ms | 0.52 to 0.55 ms | 17 MB | 2,003 |
+| LilyFrame, HTML, CSS and JavaScript | 208 to 231 ms | 0.52 to 0.54 ms | 32 MB | 2,097 |
 | SwiftUI | 79 to 84 ms | 1.30 to 1.36 ms | 14 MB | 1,576 |
 | Avalonia 11.2.8 (.NET 10) | 389 to 553 ms | 0.38 to 0.59 ms | 62 to 63 MB | 3,387 |
 | Swing (Java 25, its start included) | 338 to 439 ms | 0.66 to 0.91 ms | 73 to 74 MB | 3,237 |
@@ -284,7 +284,9 @@ What these figures do not say:
   and Swing too draw only what changed: their own applications would not pay the times above.
 - Froglet is not shorter to write here than HTML, and SwiftUI is a quarter shorter than both. The characters leave out comments,
   spaces and line breaks; types and the text's names are in them.
-- SwiftUI takes the least memory, by ten megabytes.
+- SwiftUI takes the least memory, by three megabytes. It was ten until the same day: the engine read all of the system's font
+  (`SFNS.ttf`, 7.9 MB) for a few kilobytes of it, and the freed room stayed with the process. The first program to draw a weight
+  of that font still reads it whole, once: what it makes of it is kept on the disk.
 - One interface, one Mac. Unity, Godot and Unreal are not installed here: nothing is claimed of their own interfaces.
 
 ### Small devices
