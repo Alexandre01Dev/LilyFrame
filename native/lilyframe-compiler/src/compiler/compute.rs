@@ -1605,7 +1605,10 @@ impl Compilation {
         let fallback = format!("{family}{}{}", if weight >= 600 { " bold" } else { "" }, if italic { " italic" } else { "" });
         let Some(faces) = &self.options.font_faces else { return (fallback, weight, italic) };
         // (A site's face is its family's alone: "Some Light" at 400 is not "Some" at 300.)
-        let own = |n: &str| faces.contains(n) && crate::site::site_family(n).is_none_or(|f| f == family);
+        // (Nor is a family whose own name ends in a weight the shorter one's: Chromium 152 on macOS draws Arial at 900 in its
+        // bold. DirectWrite does have Arial Black among Arial's.)
+        let apart = |n: &str| n != family && self.options.weight_matching == super::WeightMatching::Css && crate::site::names_a_family(n);
+        let own = |n: &str| faces.contains(n) && crate::site::site_family(n).is_none_or(|f| f == family) && !apart(n);
         let of = |italic: bool| -> Vec<(String, i32)> { WEIGHT_NAMES.iter().map(|&(s, w)| (name(s, italic), w)).filter(|(n, _)| own(n)).collect() };
         // (A face whose font no source gives is matched all the same: a browser then takes the list's next family,
         // `family_draws`, not another of this one's weights.)

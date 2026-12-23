@@ -62,3 +62,20 @@ fn on_windows_a_weight_takes_the_face_direct_write_picks() {
         assert_eq!(face(&html, &faces, &["segoe ui"], WeightMatching::DirectWrite).as_deref(), Some(expected), "{weight}");
     }
 }
+
+// Chromium 152 on macOS, whose fonts say so: "Arial Black" is a family, not Arial's black; Avenir's is its own.
+#[test]
+#[cfg(target_os = "macos")]
+fn on_a_mac_a_family_named_as_a_weight_is_not_the_shorter_one_s() {
+    let faces = ["arial", "arial bold", "arial black", "avenir", "avenir black"];
+    for (family, weight, expected) in [
+        ("Arial", 800, "arial bold"),
+        ("Arial", 900, "arial bold"),
+        ("Arial Black", 400, "arial black"),
+        ("Arial Black", 900, "arial black"),
+        ("Avenir", 900, "avenir black"),
+    ] {
+        let html = format!("<!DOCTYPE html><body><p id=\"t\" style=\"font-family: '{family}'; font-weight: {weight}\">Display</p></body>");
+        assert_eq!(face(&html, &faces, &["arial", "arial black", "avenir"], WeightMatching::Css).as_deref(), Some(expected), "{family} {weight}");
+    }
+}

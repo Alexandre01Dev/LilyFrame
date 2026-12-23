@@ -2099,12 +2099,36 @@ pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
 /// English record, else the Macintosh one) in lower case, a closing " regular" dropped, with its index in the file (what
 /// "path#index" names: msgothic.ttc holds MS Gothic, MS UI Gothic and MS PGothic). Empty for a file that is not one.
 pub fn collection_faces(path: &str) -> Vec<(String, usize)> {
-    sfnt_faces(path).into_iter().filter_map(|(name, index, _)| Some((name, index?))).collect()
+    sfnt_faces(path).into_iter().filter_map(|face| Some((face.name, face.index?))).collect()
+}
+
+/// Whether the machine's face `face` is a family's by itself, as its font says, though its name reads as another's in a
+/// weight: "Arial Black" on a Mac is none of Arial's faces.
+pub fn names_a_family(face: &str) -> bool {
+    static KNOWN: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let Some(file) = platform_faces().get(face) else { return false };
+    let mut known = KNOWN.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(&is) = known.get(face) {
+        return is;
+    }
+    let path = file.rsplit_once('#').filter(|(_, index)| index.bytes().all(|b| b.is_ascii_digit())).map_or(file.as_str(), |(path, _)| path);
+    let is = sfnt_faces(path).iter().any(|read| read.family && read.name == face);
+    known.insert(face.to_string(), is);
+    is
+}
+
+/// A face read from a font file: its name ([`collection_faces`]), its place in a collection, what else macOS lets a page
+/// call it, and whether its name is its whole family's.
+struct SfntFace {
+    name: String,
+    index: Option<usize>,
+    others: Vec<String>,
+    family: bool,
 }
 
 /// The full name of the face whose table directory starts at `start` in a font file of `length` bytes (`read` gives
 /// its bytes); None for another format, no name table, or one past the file.
-fn sfnt_face_name(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>, start: u64, length: u64) -> Option<(String, Vec<String>)> {
+fn sfnt_face(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>, start: u64, length: u64) -> Option<SfntFace> {
     let be32 = |b: &[u8], i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
     let be16 = |b: &[u8], i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as usize;
     let head = read(start, 12)?;
@@ -2127,14 +2151,15 @@ fn sfnt_face_name(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>, start: u6
         let (name, windows) = full_name(&table)?;
         let mut others = if cfg!(target_os = "macos") { local_names(&table, &name) } else { Vec::new() };
         others.extend(windows.filter(|windows| *windows != name));
-        return Some((name, others));
+        let family = families(&table).iter().any(|(language, _, family)| *language == 0x409 && *family == name);
+        return Some(SfntFace { name, index: None, others, family });
     }
     None
 }
 
 /// The faces of a font file, each named as [`collection_faces`] names them: a collection's with their index in it, a
 /// single TrueType or OpenType face's with None. Empty for a file that is neither.
-fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>, Vec<String>)> {
+fn sfnt_faces(path: &str) -> Vec<SfntFace> {
     use std::io::{Read, Seek, SeekFrom};
     let mut faces = Vec::new();
     let Ok(mut file) = std::fs::File::open(&*os_path(path)) else { return faces };
@@ -2156,8 +2181,8 @@ fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>, Vec<String>)> {
         vec![(0, None)]
     };
     for (start, index) in starts {
-        if let Some((name, others)) = sfnt_face_name(&mut read, start, length) {
-            faces.push((name, index, others));
+        if let Some(face) = sfnt_face(&mut read, start, length) {
+            faces.push(SfntFace { index, ..face });
         }
     }
     faces
@@ -2203,12 +2228,11 @@ fn full_name(table: &[u8]) -> Option<(String, Option<String>)> {
     }
 }
 
-/// What else macOS lets a page call the face named `face`: its family's names in other languages ("ヒラギノ角ゴ ProN"), each
-/// followed by the style the face's own name ends with.
-fn local_names(table: &[u8], face: &str) -> Vec<String> {
+/// Each language's family in a name table, in lower case, with the name it is from: its typographic one (name 16), else the
+/// plain one (name 1).
+fn families(table: &[u8]) -> Vec<(usize, usize, String)> {
     let be16 = |i: usize| u16::from_be_bytes([table[i], table[i + 1]]) as usize;
     let (count, storage) = (be16(2), be16(4));
-    // Each language's family: its typographic one (name 16), else the plain one (name 1).
     let mut families: Vec<(usize, usize, String)> = Vec::new();
     for record in (0..count).map(|i| 6 + i * 12).take_while(|record| record + 12 <= table.len()) {
         let (platform, encoding, language, id) = (be16(record), be16(record + 2), be16(record + 4), be16(record + 6));
@@ -2224,6 +2248,13 @@ fn local_names(table: &[u8], face: &str) -> Vec<String> {
             None => families.push((language, id, family)),
         }
     }
+    families
+}
+
+/// What else macOS lets a page call the face named `face`: its family's names in other languages ("ヒラギノ角ゴ ProN"), each
+/// followed by the style the face's own name ends with.
+fn local_names(table: &[u8], face: &str) -> Vec<String> {
+    let families = families(table);
     let Some(own) = families.iter().find(|f| f.0 == 0x409).map(|f| f.2.clone()) else { return Vec::new() };
     let Some(style) = face.strip_prefix(&own).filter(|style| style.is_empty() || style.starts_with(' ')) else { return Vec::new() };
     let mut names: Vec<String> = families
@@ -2506,7 +2537,7 @@ pub fn add_font_file(path: &str, faces: &mut HashMap<String, String>) {
         }
         return;
     }
-    for (face, index, others) in sfnt_faces(path) {
+    for SfntFace { name: face, index, others, .. } in sfnt_faces(path) {
         let file = match index {
             Some(i) => format!("{path}#{i}"),
             None => path.to_string(),
