@@ -2,10 +2,11 @@
 //! (woff.rs, var_instance.rs), its scripts' compiled code and text (lilyframe-jsbridge's code_cache.rs). Nothing of a
 //! page of a session that keeps nothing (`Page::private`), whose fonts go in a folder that goes with it, and nothing of
 //! an answer that says `no-store`: each file by its own answer, as the main process says it (`answered`), one it says
-//! nothing of being no page of the web's to keep. A page is known by its site's folder (`CompileOptions::site`'s root):
+//! nothing of being no page of the web's to keep, and a font a sheet or a document holds in a `data:` URL as that file
+//! is (`fonts_of`). A page is known by its site's folder (`CompileOptions::site`'s root):
 //! a process may have several, an iframe's among them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::RwLock;
 
@@ -22,9 +23,11 @@ struct State {
     pages: BTreeMap<String, Page>,
     /// What was said of an answer, by its address (the fragment aside) and by its file.
     answers: BTreeMap<String, bool>,
+    /// The `data:` URLs of the fonts in files that may be kept.
+    fonts: BTreeSet<AddressId>,
 }
 
-static STATE: RwLock<State> = RwLock::new(State { pages: BTreeMap::new(), answers: BTreeMap::new() });
+static STATE: RwLock<State> = RwLock::new(State { pages: BTreeMap::new(), answers: BTreeMap::new(), fonts: BTreeSet::new() });
 
 fn state() -> std::sync::RwLockReadGuard<'static, State> {
     STATE.read().unwrap_or_else(|e| e.into_inner())
@@ -66,6 +69,42 @@ pub fn said(address: &str) -> Option<bool> {
 /// What was said of the answer kept in `file`.
 pub fn said_of_file(file: &str) -> Option<bool> {
     state().answers.get(&*crate::site::os_path(file)).copied()
+}
+
+/// What tells a `data:` URL from another: its length and its hash (an address is the whole font).
+pub type AddressId = (usize, u64);
+
+pub fn address_id(address: &str) -> AddressId {
+    let address = address.trim();
+    (address.len(), crate::woff::fnv1a(address.as_bytes()))
+}
+
+/// The `text` of `file`, a sheet or a document, is read: the fonts its @font-face rules hold in `data:` URLs may be kept
+/// when it may (`font_said`).
+pub fn fonts_of(file: &str, text: &str) {
+    if said_of_file(file) != Some(true) {
+        return;
+    }
+    const RULE: &str = "@font-face";
+    let mut from = 0;
+    while let Some(at) = text[from..].find('@').map(|p| p + from) {
+        from = at + 1;
+        if !text.as_bytes()[at..].get(..RULE.len()).is_some_and(|name| name.eq_ignore_ascii_case(RULE.as_bytes())) {
+            continue;
+        }
+        let end = text[at..].find('}').map_or(text.len(), |p| p + at);
+        let fonts: Vec<_> = crate::site::data_addresses(&text[at..end]).iter().map(|address| address_id(address)).collect();
+        let mut state = state_mut();
+        if state.fonts.len() < 4096 {
+            state.fonts.extend(fonts);
+        }
+        from = end;
+    }
+}
+
+/// What was said of the font a `data:` URL holds, by the file that holds it (`fonts_of`); None when nothing was.
+pub fn font_said(address: AddressId) -> Option<bool> {
+    state().fonts.contains(&address).then_some(true)
 }
 
 /// The folder what is made of a font of the page at `root` is written in, `kept` being what was said of the answer that

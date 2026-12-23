@@ -1135,7 +1135,8 @@ its assets are streams, and an API proxy answers `POST`s. unbound-electron serve
 - **The caches all pages share** (`~/.cache/lilyframe`: fonts decoded, scripts' compiled code and the text of the big
   ones) take of a page of the web what the answer to each file lets be stored: `keep` in the main process's answer, by its
   `Cache-Control` (`lilyframe-compiler`'s `keep.rs`; what it does not say counts as `no-store`). So a script sent
-  `no-store` leaves nothing there, nor an inline one, nor a font given as a `data:` URL, whatever their page's own answer.
+  `no-store` leaves nothing there, nor an inline one, whatever their page's own answer. A font given as a `data:` URL is
+  kept as the file that holds it is, a sheet or the document; one a script writes in the page is not.
   A session that keeps nothing (in memory, `setHttpCache(null)` or `setRestFiles(false)`) neither writes nor reads them: its
   pages compile their scripts at each visit, read the big ones from a file without a name, and have their fonts decoded in
   the page's own folder.

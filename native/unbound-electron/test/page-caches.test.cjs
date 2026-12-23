@@ -26,6 +26,13 @@ test("a private page, and an answer's that says no-store, leave nothing in the s
     // (Its page's inline script is no answer of its own; its script and its font are.)
     assert.deepEqual([r.ofNoStorePage.ran, r.ofNoStorePage.js, r.ofNoStorePage.texts], [ran(2), 1, 1], 'a page sent no-store');
     assert.ok(r.ofNoStorePage.fonts >= 1);
+    // (A font in a data: URL as the file that holds it, its sheet or its page.)
+    for (const name of ['data', 'dataown']) {
+      const [first, again] = r[name];
+      assert.ok(first.fonts >= 1, `${name}: kept`);
+      assert.deepEqual([again.fonts, again.touched >= 1], [0, true], `${name}: and read back`);
+    }
+    for (const name of ['datasecret', 'dataownsecret']) for (const load of r[name]) assert.deepEqual(load, { ran: ran(1), ...nothing }, name);
     assert.deepEqual(r.memory, { ran: ran(1), ...nothing }, 'a session in memory');
     assert.deepEqual(r.private, { ran: ran(1), ...nothing }, 'a session told to keep no answer');
     assert.deepEqual(r.privateAgain, { ran: ran(1), ...nothing }, 'what is in the caches is not read there either');

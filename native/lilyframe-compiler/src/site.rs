@@ -995,11 +995,12 @@ fn is_data_url(address: &str) -> bool {
 /// The font a data: URL of the page at `root` holds, as a file (`woff::font_in`), decoded once an address (kept by its
 /// length and hash: an address is the whole font) and a folder.
 fn data_font(root: &str, address: &str) -> Option<String> {
-    type Seen = std::collections::HashMap<(String, usize, u64), Option<String>>;
+    type Seen = std::collections::HashMap<(String, crate::keep::AddressId), Option<String>>;
     static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
     let address = address.trim();
-    let folder = crate::keep::font_folder(root, None)?;
-    let id = (folder.clone(), address.len(), crate::woff::fnv1a(address.as_bytes()));
+    let address_id = crate::keep::address_id(address);
+    let folder = crate::keep::font_folder(root, crate::keep::font_said(address_id))?;
+    let id = (folder.clone(), address_id);
     let seen = SEEN.get_or_init(Default::default);
     let known = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
     if let Some(file) = known
@@ -1159,6 +1160,18 @@ fn skip_css_white(css: &str, mut j: usize) -> usize {
         j += c.len_utf8();
     }
     j
+}
+
+/// The `data:` addresses of a text's `url()`s, as they are written.
+pub fn data_addresses(css: &str) -> Vec<String> {
+    let found = std::cell::RefCell::new(Vec::new());
+    rewrite_url_functions(css, &|address: &str| {
+        if is_data(address) {
+            found.borrow_mut().push(address.to_string());
+        }
+        String::new()
+    });
+    found.into_inner()
 }
 
 /// `url\(\s*(['"]?)([^'")]*)\1\s*\)`: each address rebased.
@@ -2521,7 +2534,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
             crate::prepared::linked(d1.strip_prefix(&r1).unwrap_or(&d1), href, || Some(match resolve(&r1, &d1, href) {
-                Some(css) => match crate::held::read(&css).map(|b| decode_text(&b)) {
+                Some(css) => match crate::held::read(&css).map(|b| decode_text(&b)).inspect(|text| crate::keep::fonts_of(&css, text)) {
                     // (A sheet of another origin, named by its address and kept outside the site (a page from the web's
                     // CDN): its relative names are its own address's, made whole.)
                     Ok(text) if !lexically_within(&r1, &css) && sheet_address(&d1, href).is_some() => {

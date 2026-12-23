@@ -11,6 +11,13 @@ fn files(folder: &Path) -> Vec<PathBuf> {
     all
 }
 
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let digit = |n: u32| DIGITS[n as usize & 63] as char;
+    assert_eq!(bytes.len() % 3, 0, "no padding here");
+    bytes.chunks(3).flat_map(|c| { let n = u32::from_be_bytes([0, c[0], c[1], c[2]]); [digit(n >> 18), digit(n >> 12), digit(n >> 6), digit(n)] }).collect()
+}
+
 #[test]
 fn a_font_that_may_not_be_kept_is_decoded_in_its_pages_folder() {
     let base = std::env::temp_dir().join(format!("lilyframe-fonts-kept-{}", std::process::id()));
@@ -21,7 +28,7 @@ fn a_font_that_may_not_be_kept_is_decoded_in_its_pages_folder() {
     let shared = PathBuf::from(woff::cache_folder().unwrap());
     let own = page.join(".fonts");
     // (A TrueType font's head and some bytes of its own: written as it is.)
-    let font = |n: u8| [&[0, 1, 0, 0][..], &[n; 60]].concat();
+    let font = |n: u8| [&[0, 1, 0, 0][..], &[n; 62]].concat();
     let web = |name: &str, n: u8, keeps: Option<bool>| {
         let file = page.join(name).to_string_lossy().into_owned();
         held::hold(&file, Arc::new(font(n)), std::time::SystemTime::now());
@@ -47,13 +54,36 @@ fn a_font_that_may_not_be_kept_is_decoded_in_its_pages_folder() {
     assert_eq!(decoded(woff::font_file("site", &web("secret.ttf", 3, Some(false)))), own);
     assert_eq!(decoded(woff::font_file("site", &web("unsaid.ttf", 4, None))), own);
     assert_eq!(decoded(bytes("site", 5)), own, "its document's or its sheet's own bytes");
+    // A data: font as the file that holds it: a sheet that may be kept, one that may not, one nothing is said of.
+    let data = |n: u8| format!("data:font/ttf;base64,{}", base64(&font(n)));
+    let sheet = |file: &str, n: u8| format!("/* {file} */ .a {{ color: red }} @Font-Face {{ font-family: F; src: url(a.eot), url(\"{}\") format('truetype') }}", data(n));
+    let on_disk = |name: &str, text: String, keeps: Option<bool>| {
+        let file = page.join(name).to_string_lossy().into_owned();
+        std::fs::write(&file, text).unwrap();
+        if let Some(keeps) = keeps {
+            keep::answered(&format!("https://fonts.test/{name}"), &file, keeps);
+        }
+        file
+    };
+    let root = site::full_path(&page.to_string_lossy());
+    keep::set_page(&root, keep::Page { private: false, folder: folder.clone() });
+    let options = site::page_options(&root, &root, Default::default());
+    for (name, n, keeps, place) in [("kept.css", 7, Some(true), &shared), ("secret.css", 8, Some(false), &own), ("unsaid.css", 9, None, &own)] {
+        on_disk(name, sheet(name, n), keeps);
+        assert!(options.load_stylesheet.as_ref().unwrap()(name).unwrap().contains("font-family: F"), "{name}");
+        assert_eq!(&decoded(site::font_source(&root, &root, &data(n))), place, "{name}");
+    }
+    // (In a document's own rules too; one that a script writes is in no file.)
+    keep::fonts_of(&on_disk("page.html", format!("<p>a@b</p><style>{}</style>", sheet("page", 10)), Some(true)), &format!("<style>{}</style>", sheet("page", 10)));
+    assert_eq!(decoded(site::font_source(&root, &root, &data(10))), shared);
+    assert_eq!(decoded(site::font_source(&root, &root, &data(11))), own);
     // What is made of a font is beside it; of the machine's, in the cache.
     let made = |file: &Path| PathBuf::from(keep::instance_folder(&file.to_string_lossy()).unwrap());
     assert_eq!((made(&own.join("a.ttf")), made(&shared.join("a.ttf")), made(Path::new("/Library/Fonts/a.ttf"))), (own.clone(), shared.clone(), shared.clone()));
     // A private page, beside the other: nothing in the cache, whatever was said.
     keep::set_page("private", keep::Page { private: true, folder });
     let before = files(&shared);
-    assert_eq!(before.len(), 2);
+    assert_eq!(before.len(), 4);
     let later = web("later.ttf", 6, Some(true));
     assert_eq!(decoded(woff::font_file("private", &later)), own);
     assert_eq!(decoded(bytes("private", 1)), own, "one that is in the cache already is not read there");

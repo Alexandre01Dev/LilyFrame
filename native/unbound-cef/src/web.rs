@@ -34,6 +34,8 @@ pub struct Document {
     pub base: String,
     /// Its file in that folder.
     pub page: String,
+    /// That file, when its answer may be kept.
+    pub kept: Option<PathBuf>,
 }
 
 /// What FrogLight is started with to link to this library: `--electron <endpoint> --electron-window <window>`, the
@@ -171,6 +173,13 @@ pub fn keep_cookies_in(folder: &std::path::Path) {
     cookies::with(|jar| jar.keep_in(file, cookies::now()));
 }
 
+/// Whether an answer says that nothing of it is to be stored.
+fn says_no_store(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("cache-control") && value.split([',', ' ', '\t']).any(|part| part.eq_ignore_ascii_case("no-store"))
+    })
+}
+
 /// The document at `url`, fetched and kept in the spool (on a thread of the caller's: this waits for the web).
 pub fn document(url: &str) -> Result<Document, String> {
     let host = host()?;
@@ -180,7 +189,8 @@ pub fn document(url: &str) -> Result<Document, String> {
     let file = scheme::file_of(&site, &ended).ok_or_else(|| format!("{}: the address leaves its site", fetched.url))?;
     keep(&file, &fetched.body)?;
     let page = scheme::page_name(&site, &file).ok_or("the page is not in its site")?;
-    Ok(Document { url: fetched.url, status: fetched.status, site, base, page })
+    let kept = (!says_no_store(&fetched.headers)).then_some(file);
+    Ok(Document { url: fetched.url, status: fetched.status, site, base, page, kept })
 }
 
 /// A FrogLight for `browser`'s page `doc`, of `width` x `height`: its window known to the link, its INIT kept until it
@@ -199,7 +209,11 @@ pub fn launch(browser: &Arc<Inner>, browser_id: i32, doc: &Document, width: i32,
         "schemeSite": { "root": doc.site.to_string_lossy(), "base": doc.base },
         "network": true,
         // (What it may leave on the disk; the folder is for its fonts that may not be kept in the cache every page shares.)
-        "disk": { "root": doc.site.to_string_lossy(), "folder": host.spool.join(".pages").join(window.to_string()).to_string_lossy() },
+        "disk": {
+            "root": doc.site.to_string_lossy(),
+            "folder": host.spool.join(".pages").join(window.to_string()).to_string_lossy(),
+            "file": doc.kept.as_ref().map(|file| file.to_string_lossy()),
+        },
         "appName": "unbound-cef",
         // (navigator.userAgent: the one the page's requests carry.)
         "userAgent": crate::process::user_agent(),
@@ -447,10 +461,7 @@ fn protocol(url: &str) -> Result<Value, String> {
     }
     keep(&file, &fetched.body)?;
     // (Whether what it holds may stay on the disk past the page: a font decoded, a script's compiled code.)
-    let no_store = fetched.headers.iter().any(|(k, v)| {
-        k.eq_ignore_ascii_case("cache-control") && v.split([',', ' ', '\t']).any(|part| part.eq_ignore_ascii_case("no-store"))
-    });
-    Ok(json!({ "path": file.to_string_lossy(), "keep": !no_store }))
+    Ok(json!({ "path": file.to_string_lossy(), "keep": !says_no_store(&fetched.headers) }))
 }
 
 /// A `protocol-fetch` request (`r`: url, method, headers, body), made from the page at `page`: its status, its

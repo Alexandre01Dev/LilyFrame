@@ -838,13 +838,17 @@ fn protocol_request(url: &str) -> String {
 }
 
 /// What a page may leave on the disk as the main process says it, INIT's or an iframe's answer's `disk`: `{root, folder,
-/// keeps}` (its site's folder; the one removed with it; whether its session keeps anything). Its root is given back.
+/// keeps, file}` (its site's folder; the one removed with it; whether its session keeps anything; its document's file, when
+/// that one's answer may be kept). Its root is given back.
 fn page_on_disk(disk: Option<&crate::json::Json>) -> String {
     let text = |key: &str| disk.and_then(|d| d.get(key)).and_then(|v| v.str()).filter(|v| !v.is_empty());
     let root = text("root").map(lilyframe_compiler::site::full_path).unwrap_or_default();
     if let Some(disk) = disk {
         let private = disk.get("keeps").and_then(|k| k.boolean()) == Some(false);
         lilyframe_compiler::keep::set_page(&root, lilyframe_compiler::keep::Page { private, folder: text("folder").map(str::to_owned) });
+    }
+    if let Some(file) = text("file") {
+        lilyframe_compiler::keep::answered(file, file, true);
     }
     root
 }

@@ -16,23 +16,31 @@ const source = (what) => `var ran = (window.ran || 0) + 1;\n${Array.from({ lengt
 const page = (name, inline) => `<!doctype html><meta charset="utf-8"><title>${name}</title>
 <style>@font-face { font-family: F; src: url(${name}.woff2) } p { font: 20px F, monospace }</style><p id="p">a text in its font</p>
 <script src="${name}.js"></script>${inline ? `<script>${source(`${name} inline`)}</script>` : ''}`;
+// (Each its own font, for the cache: the version its header says, which changes nothing it draws.)
+const fontOf = (name) => {
+  const own = Buffer.from(font);
+  own.writeUInt16BE([...name].reduce((n, c) => (n * 31 + c.charCodeAt(0)) & 0xffff, 7), 26);
+  return own;
+};
+const dataFont = (name) => `@font-face { font-family: F; src: url("data:font/woff2;base64,${fontOf(name).toString('base64')}") format("woff2") }`;
+// (Its font in its sheet, or in its own rules: `dataown`, and `dataownsecret`, sent no-store.)
+const dataPage = (name) => `<!doctype html><meta charset="utf-8"><title>${name}</title>
+${name.startsWith('dataown') ? `<style>${dataFont(name)}</style>` : `<link rel="stylesheet" href="${name}.css">`}
+<style>p { font: 20px F, monospace }</style><p id="p">a text in its font</p><script>var ran = 1;</script>`;
 const server = http.createServer((req, res) => {
   const { pathname } = new URL(req.url, 'http://x');
   const name = path.basename(pathname).replace(/\..*/, '');
-  // (`secret`: the script and the font sent no-store, their page as any other; `closed`: the page alone.)
-  const file = pathname.endsWith('.js') || pathname.endsWith('.woff2');
-  const store = (name === 'secret' && file) || (name === 'closed' && !file) ? 'private, no-store' : 'max-age=600';
+  // (`secret`: the script, the font or the sheet sent no-store, their page as any other; `closed`: the page alone.)
+  const file = /\.(js|woff2|css)$/.test(pathname);
+  const store = (name.endsWith('secret') && (file || name === 'dataownsecret')) || (name === 'closed' && !file) ? 'private, no-store' : 'max-age=600';
   const send = (type, body) => {
     res.writeHead(200, { 'content-type': type, 'cache-control': store });
     res.end(body);
   };
   if (pathname.endsWith('.js')) send('text/javascript', source(name));
-  else if (pathname.endsWith('.woff2')) {
-    // (Each its own font, for the cache: the version its header says, which changes nothing it draws.)
-    const own = Buffer.from(font);
-    own.writeUInt16BE([...name].reduce((n, c) => (n * 31 + c.charCodeAt(0)) & 0xffff, 7), 26);
-    send('font/woff2', own);
-  }
+  else if (pathname.endsWith('.woff2')) send('font/woff2', fontOf(name));
+  else if (pathname.endsWith('.css')) send('text/css', dataFont(name));
+  else if (name.startsWith('data')) send('text/html', dataPage(name));
   else send('text/html', page(name, name === 'closed'));
 });
 
@@ -86,6 +94,7 @@ app.whenReady().then(async () => {
   report.again = await load('plain');
   report.noStore = await load('secret');
   report.ofNoStorePage = await load('closed');
+  for (const name of ['data', 'datasecret', 'dataown', 'dataownsecret']) report[name] = [await load(name), await load(name)];
   report.memory = await load('one', 'memory');
   session.defaultSession.setHttpCache(null);
   report.private = await load('two');

@@ -1642,6 +1642,13 @@ pub fn read_site_file(root: &str, file: &str) -> std::io::Result<Vec<u8>> {
     lilyframe_compiler::held::read(file).map_err(|_| missing())
 }
 
+/// The text of a page's document, or an iframe's, its fonts kept as it is (`keep::fonts_of`).
+fn read_document(root: &str, file: &str) -> Result<String, String> {
+    let text = decode_text(&read_site_file(root, file).map_err(|e| format!("{file}: {e}"))?);
+    lilyframe_compiler::keep::fonts_of(file, &text);
+    Ok(text)
+}
+
 /// Only accept the four sections emitted by Bundle::write_page. A page
 /// picture cannot introduce scripts, state deltas, media or an alternate DOM.
 fn prepared_nodes(bytes: &[u8]) -> Option<Bundle> {
@@ -1771,7 +1778,7 @@ impl LiveSite {
         let (options, file) = site_options(folder, page, desktop_options(width, height));
         let root = lilyframe_compiler::site::full_path(folder);
         let dom = crate::prepared::page_document(page, options.xhtml, options.scripting, || {
-            read_site_file(&root, &file).map(|bytes| decode_text(&bytes)).map_err(|e| format!("{file}: {e}"))
+            read_document(&root, &file)
         })?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         let href = page_href(&file, rest);
@@ -1806,7 +1813,7 @@ impl LiveSite {
         let Some(file) = file else { return Ok(None) };
         let file = lilyframe_compiler::site::full_path(file);
         // A file of the site only: the one a bundle's record names is the bundle's word (V1 of the audit of 2026-11-25).
-        let bytes = read_site_file(&root, &file).map_err(|e| format!("{file}: {e}"))?;
+        let text = read_document(&root, &file)?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
         let xhtml = lilyframe_compiler::site::is_xhtml(&file);
@@ -1817,7 +1824,7 @@ impl LiveSite {
             Some(address) => format!("{address}{rest}"),
             None => format!("{}{rest}", file_href(&file)),
         };
-        Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
+        Ok(Some(LiveSite::from_html(options, root, directory, href, &text, Some(no_scrolling), width, height)))
     }
 
     /// The page a `data:` iframe shows (`frames::data_kind`): its decoded text `html` (XHTML read as XML), at its address
@@ -1860,10 +1867,10 @@ impl LiveSite {
         let (width, height) = (width.max(1.0), height.max(1.0));
         let root = lilyframe_compiler::site::full_path(root);
         let file = lilyframe_compiler::site::full_path(file);
-        let bytes = read_site_file(&root, &file).map_err(|e| format!("{file}: {e}"))?;
+        let text = read_document(&root, &file)?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         let options = CompileOptions { math_budget, ..page_options(&root, &directory, desktop_options(width, height)) };
-        Ok(LiveSite::from_html(options, root, directory, href.to_owned(), &decode_text(&bytes), Some(no_scrolling), width, height))
+        Ok(LiveSite::from_html(options, root, directory, href.to_owned(), &text, Some(no_scrolling), width, height))
     }
 
     #[allow(clippy::too_many_arguments)]
