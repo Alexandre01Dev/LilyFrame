@@ -877,7 +877,7 @@ impl Compilation {
     }
 
     /// The natural size of the picture at an address, at its density; None where there is none.
-    fn natural_of(&mut self, source: &str, density: f64, c: &Computed) -> Option<Natural> {
+    pub(super) fn natural_of(&mut self, source: &str, density: f64, c: &Computed) -> Option<Natural> {
         match self.size_of_file(source) {
             // (An SVG's side may be 0, and is then its natural one.)
             Some(((w, h), stretched)) => {
@@ -2625,16 +2625,6 @@ impl Compilation {
         let address = self.options.site.as_ref().and(self.options.resolve_image.as_ref()).and_then(|r| r(source))?;
         let sides = crate::site::svg_sides(&address)?;
         sides.ratio.filter(|_| sides.width.is_none() && sides.height.is_none() && !sides.stretched)
-    }
-
-    /// The size `content` shows the picture at `source` at: its file's at its density, in the zoom of `c`; none where it
-    /// does not load.
-    pub(super) fn content_image_size(&self, source: &str, c: &Computed) -> (f64, f64) {
-        let size = self.options.image_size.as_ref().and_then(|f| f(source)).filter(|&(w, h)| w > 0.0 && h > 0.0);
-        let scale = c.zoom as f64 / self.density_of(source);
-        let size = size.or_else(|| self.unsized_svg(source));
-        let size = size.map(|(w, h)| if self.unturned(source, c) { (h, w) } else { (w, h) });
-        size.map_or((0.0, 0.0), |(w, h)| (w * scale, h * scale))
     }
 
     /// A replaced box of natural size `width` by `height` (the C# `Natural`): the core measures it by that size where

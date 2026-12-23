@@ -314,7 +314,7 @@ impl Compilation {
             from = *at;
             if shows_content(&self.tree[node]) {
                 // (A file not found, or of a kind not read.)
-                if self.picture_size(source, p) == (0.0, 0.0) {
+                if self.picture_size(source, p).is_none() {
                     sink.insert("generated content: url(…)".to_string());
                 }
                 let child = self.generated_picture(source, which, p);
@@ -325,11 +325,17 @@ impl Compilation {
         self.generated_table_content(node);
     }
 
-    /// The size of a picture of a `content` in a box of these values.
-    fn picture_size(&self, picture: &ContentPicture, p: &Computed) -> (f64, f64) {
+    /// The size of a picture of a `content` in a box of these values, None for a file not found. (An image that gives none is
+    /// as wide as its container lets it, and as high as its ratio says: a view box alone; a gradient has none.)
+    fn picture_size(&mut self, picture: &ContentPicture, p: &Computed) -> Option<PictureSize> {
         match picture {
-            ContentPicture::Url(source) => self.content_image_size(source, p),
-            ContentPicture::Disclosure(_) => (disclosure_side(p), disclosure_side(p)),
+            ContentPicture::Url(source) => {
+                let natural = self.natural_of(source, self.density_of(source), p)?;
+                let zoom = p.zoom as f64;
+                Some(if natural.stretched > 0.0 { PictureSize::Across(natural.stretched) } else { PictureSize::Of(natural.width * zoom, natural.height * zoom) })
+            }
+            ContentPicture::Gradient => Some(PictureSize::Across(0.0)),
+            ContentPicture::Disclosure(_) => Some(PictureSize::Of(disclosure_side(p), disclosure_side(p))),
         }
     }
 
@@ -337,12 +343,15 @@ impl Compilation {
     /// faded as the box is; an url() of no size where its file does not load. A counter's symbol is a part of the text to
     /// its line, whose height it does not change.
     fn generated_picture(&mut self, source: &ContentPicture, which: &str, p: &Computed) -> NodeId {
-        let (width, height) = self.picture_size(source, p);
+        let size = self.picture_size(source, p).unwrap_or(PictureSize::Of(0.0, 0.0));
+        let (width, height) = size.sides();
         let address = match source {
             ContentPicture::Url(source) => {
                 let address = self.options.resolve_image.as_ref().and_then(|r| r(source)).unwrap_or_default();
                 self.drawn_from(address, p)
             }
+            // (Of no height: nothing of it shows.)
+            ContentPicture::Gradient => String::new(),
             ContentPicture::Disclosure(open) => disclosure_picture(*open, p),
         };
         let mut picture = UiStyle {
@@ -352,6 +361,13 @@ impl Compilation {
             rgba: FILL_MARKER,
             ..UiStyle::initial()
         };
+        if let PictureSize::Across(ratio) = size {
+            // (`svg_natural`.)
+            picture.width = UiLength::Stretch;
+            if ratio > 0.0 {
+                (picture.height, picture.aspect_ratio) = (UiLength::Auto, -ratio);
+            }
+        }
         let symbol = matches!(source, ContentPicture::Disclosure(_));
         if symbol {
             // (Its margins leave it no height, at the middle of the font's line: in the line box however low that is. The
@@ -375,6 +391,7 @@ impl Compilation {
         child.name = Some(shared_name(&format!("::{which} image")));
         child.selectable = false;
         child.background = Some(Box::new(image));
+        child.natural = matches!(size, PictureSize::Across(_)).then(|| Box::new((0.0, 0.0)));
         let child = self.tree.add_node(child);
         if symbol {
             self.turn_marker(child, p, true);
@@ -924,7 +941,7 @@ impl Compilation {
         let width = |line: &str| self.width_of(face, size, line, p).unwrap_or(line.encode_utf16().count() as f64 * size / 2.0);
         let mut text_width = text.split('\n').map(width).fold(0.0, f64::max);
         for (_, source) in images {
-            text_width += self.picture_size(source, p).0;
+            text_width += self.picture_size(source, p).map_or(0.0, |size| size.sides().0);
         }
         let hang = if inside { 0.0 } else { -text_width };
         let style = UiStyle {
@@ -1699,12 +1716,17 @@ impl Compilation {
             self.counter_read(element, &name);
         } else if matches!(lower.as_str(), "open-quote" | "close-quote" | "no-open-quote" | "no-close-quote") {
             self.quote_mark(element, c, &lower, text);
-        } else if let Some(images) = images
+        } else if let Some(images) = images.as_deref_mut()
             && lower.starts_with("url(")
             && lower.ends_with(')')
             && let Some(source) = super::paint::url(token, sink)
         {
             images.push((text.len(), ContentPicture::Url(source)));
+        } else if let Some(images) = images
+            && lower.ends_with(')')
+            && lower.split('(').next().is_some_and(|name| name.ends_with("-gradient"))
+        {
+            images.push((text.len(), ContentPicture::Gradient));
         } else {
             let shown = match lower.find('(') {
                 Some(p) => format!("{}…)", &lower[..p + 1]),
@@ -1749,11 +1771,30 @@ impl Compilation {
     }
 }
 
-/// A picture in a `content` value: a `url()` image, or a counter's symbol that is drawn (`disclosure-open` or not).
+/// A picture in a `content` value: a `url()` image, a gradient, or a counter's symbol that is drawn (`disclosure-open` or
+/// not).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ContentPicture {
     Url(String),
+    Gradient,
     Disclosure(bool),
+}
+
+/// The size of a `content` picture: its own, or as wide as its container lets it and of a ratio (0: of no height).
+#[derive(Clone, Copy)]
+enum PictureSize {
+    Of(f64, f64),
+    Across(f64),
+}
+
+impl PictureSize {
+    /// What it asks of its container.
+    fn sides(self) -> (f64, f64) {
+        match self {
+            PictureSize::Of(width, height) => (width, height),
+            PictureSize::Across(_) => (0.0, 0.0),
+        }
+    }
 }
 
 /// The pictures of a `content` value, each with its place in the value's text (a byte offset).
