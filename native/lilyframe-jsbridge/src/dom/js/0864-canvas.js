@@ -62,8 +62,9 @@
     const own = (k) => slotApply(slotGet, m, [k]);
     canvasHome.answers[ask] = own;
     canvasHome.answers[ask + 1] = (k) => (own(k) === undefined ? undefined : canvasHome);
+    // (Not through `own`: every canvas call asks this, and one function more was some 5 % of a `translate` in QuickJS.)
     const get = (k) => {
-      const v = own(k);
+      const v = slotApply(slotGet, m, [k]);
       return v === undefined && canvasRealms && canvasRealms.several() ? canvasRealms.find(canvasHome, ask, k) : v;
     };
     // (The realm that made it, when it is another one.)
@@ -460,6 +461,7 @@
   }
   // (By another realm's function: its own realm shows it.)
   function changed(ctx) {
+    if (dirtyCanvases.has(ctx)) return;
     const other = canvasRealms && canvasRealms.several() && !contexts.own(ctx) ? contexts.get(ctx) : undefined;
     (other ? other.home.drawn : dirtyCanvases).add(ctx);
   }
