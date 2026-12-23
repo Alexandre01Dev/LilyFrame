@@ -12,6 +12,8 @@ use crate::retained::{Measurer, Mutation, NodeRef, RetainedError, StylePatch, Te
 use crate::test_alloc::allocations;
 use crate::text::{Font, FontMetrics, TextStyle};
 
+mod nesting;
+
 /// The text tests' font: 16 px, letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2 (lines of 18).
 fn font() -> Arc<Font> {
     static FONT: OnceLock<Arc<Font>> = OnceLock::new();

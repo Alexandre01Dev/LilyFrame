@@ -607,6 +607,7 @@ struct RunSink<'a> {
     /// line's content.
     clamp: u32,
     blocks: &'a mut [ClampedBlock],
+    next_block: usize,
     taken: u32,
     clamped: u32,
     clamped_break: Option<(u32, f64)>,
@@ -870,9 +871,13 @@ impl inline::Sink for RunSink<'_> {
 
     fn block(&mut self, node: u32, x: f64, top: f64) {
         self.atomic(node, x, top);
-        if let Some(block) = self.blocks.iter_mut().rev().find(|block| block.node == node) {
-            block.left = self.clamp;
-            self.taken = block.taken;
+        // (In their order: from the one after the last.)
+        if let Some(blocks) = self.blocks.get_mut(self.next_block..)
+            && let Some(at) = blocks.iter().position(|block| block.node == node)
+        {
+            blocks[at].left = self.clamp;
+            self.taken = blocks[at].taken;
+            self.next_block += at + 1;
         }
         if self.clamp > 0 {
             self.block_last = self.entry(node).map(|entry| top + entry.last_baseline);
@@ -1363,6 +1368,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
         }
         let mut annotated = false;
+        // The next of the blocks that share the clamp's lines.
+        let mut shared = self.clamp_run;
         for index in start..len {
             let entry = self.ws.inline_entries[index];
             self.ws.inline_slot[entry.node as usize] = index as u32;
@@ -1461,8 +1468,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // split, the short check of the nested spanners, R3).
                     let outer_span = self.span_width.take();
                     let clamp = self.clamp;
-                    if block && clamp.is_some_and(|left| left > 0) {
-                        self.clamp = Some(self.clamp_given(entry.node)?);
+                    let shares = block && clamp.is_some_and(|left| left > 0);
+                    if shares {
+                        self.clamp = Some(self.clamp_given(shared, entry.node)?);
                     }
                     // The run's first or last line is this block's (`text-box-trim`).
                     let [on_first, on_last] = self.line_trims.map(|trimmed| block && trimmed == entry.node);
@@ -1485,11 +1493,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         false,
                     )?;
                     self.span_width = outer_span;
-                    if self.clamp != clamp {
+                    if shares {
                         let left = std::mem::replace(&mut self.clamp, clamp).unwrap_or(0);
-                        if let Some(of) = self.ws.clamped_blocks.iter_mut().rev().find(|of| of.node == entry.node) {
+                        if let Some(of) = self.ws.clamped_blocks.get_mut(shared) {
                             of.taken = of.given - left.min(of.given);
                         }
+                        shared += 1;
                     }
                     let laid = self.ws.records[record as usize];
                     if block {
@@ -1653,7 +1662,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             ruby: inline::RubyLine::EMPTY,
             columns: Vec::new(),
             clamp: self.clamp.unwrap_or(0),
-            blocks: &mut ws.clamped_blocks,
+            blocks: ws.clamped_blocks.get_mut(self.clamp_run..).unwrap_or_default(),
+            next_block: 0,
             taken: 1,
             clamped: NONE,
             clamped_break: None,
@@ -1724,12 +1734,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (strut.and_then(|strut| Some(mode.metrics(strut.metrics?, strut.area))), em)
     }
 
-    /// The lines a line clamp gives a block in an inline box: as many as it has, until the lines before it are known.
+    /// The lines a line clamp gives a block in an inline box, `Workspace::clamped_blocks[at]`: as many as it has, until the
+    /// lines before it are known.
     #[inline(never)]
-    fn clamp_given(&mut self, node: u32) -> Result<u32, PassError> {
-        if let Some(block) = self.ws.clamped_blocks.iter().rev().find(|block| block.node == node) {
+    fn clamp_given(&mut self, at: usize, node: u32) -> Result<u32, PassError> {
+        if let Some(block) = self.ws.clamped_blocks.get(at).filter(|block| block.node == node) {
             return Ok(block.given);
         }
+        self.ws.clamped_blocks.truncate(at);
         push(&mut self.ws.clamped_blocks, ClampedBlock { node, given: u32::MAX, taken: 0, left: u32::MAX })?;
         Ok(u32::MAX)
     }

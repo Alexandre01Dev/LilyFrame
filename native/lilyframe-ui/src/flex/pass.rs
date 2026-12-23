@@ -66,8 +66,11 @@ const COLLAPSE: u16 = 1 << 8;
 const ROOT: u16 = 1 << 9;
 /// Layout cache keys with this bit are for a box whose given height is indefinite for its children's percentages.
 const INDEFINITE_HEIGHT: u16 = 1 << 10;
+/// Layout cache keys with this bit are for a box laid out with the lines a clamp had left or with lines its container
+/// trims, which `Workspace::held_layouts` holds.
+const HELD: u16 = 1 << 11;
 /// The flags of a layout cache key: none is a bit of its lengths' byte.
-const _: () = assert!((COLLAPSE | ROOT | INDEFINITE_HEIGHT) & 0xff == 0);
+const _: () = assert!((COLLAPSE | ROOT | INDEFINITE_HEIGHT | HELD) & 0xff == 0);
 
 /// Of which boxes the containing block is met between a box being measured and the scroll container whose overflow is
 /// measured, that container included (`Pass::reach`): those boxes scroll with it.
@@ -632,6 +635,15 @@ struct LayoutEntry {
     room: u32,
 }
 
+/// What a layout with [`HELD`] in its key was given besides: the lines the clamp of its formatting context had left, and
+/// those its container trims (`Pass::trims`); and the lines the clamp has left after it.
+#[derive(Clone, Copy, Debug)]
+struct HeldLayout {
+    entry: u32,
+    given: (Option<u32>, u8),
+    left: Option<u32>,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct IntrinsicEntry {
     key: [u64; 2],
@@ -713,6 +725,8 @@ pub(crate) struct Workspace {
     /// What the first and last lines of block boxes leave to the ones beside them, in a tree with annotations: by record,
     /// in their order.
     line_rooms: Vec<LineRoom>,
+    /// By layout entry, in their order.
+    held_layouts: Vec<HeldLayout>,
     annotated: bool,
     /// The measurer's answers. They outlive eras: an era copies the live ones into `spare_measures` and swaps.
     measures: Vec<MeasureEntry>,
@@ -854,6 +868,9 @@ pub(crate) struct Workspace {
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
+    /// How many boxes the last pass laid out, as often as it did.
+    #[cfg(test)]
+    laid_out: usize,
 }
 
 /// An era ends once the tree holds this many times fewer nodes than its opening layout had boxes (beyond a chunk's
@@ -906,6 +923,7 @@ impl Workspace {
         self.collapses.clear();
         self.last_baselines.clear();
         self.line_rooms.clear();
+        self.held_layouts.clear();
         // The painter's tables of the era of the committed layout go aside, replacing an older era's; an era no
         // committed layout is of (only refused batches laid out in it) leaves the kept ones as they are.
         if self.committed_era == Some(self.era) {
@@ -1122,6 +1140,7 @@ impl Workspace {
         }
         fit(&mut self.record_children);
         fit(&mut self.line_rooms);
+        fit(&mut self.held_layouts);
         fit(&mut self.sources);
         fit(&mut self.variants);
         fit(&mut self.measures);
@@ -1323,6 +1342,16 @@ impl Workspace {
         self.content_walks
     }
 
+    #[cfg(test)]
+    pub(crate) fn laid_out(&self) -> usize {
+        self.laid_out
+    }
+
+    /// What layout entry `entry`, with [`HELD`] in its key, holds besides.
+    fn held_layout(&self, entry: u32) -> Option<&HeldLayout> {
+        self.held_layouts.binary_search_by_key(&entry, |held| held.entry).ok().map(|at| &self.held_layouts[at])
+    }
+
     /// Lay out the tree below `root` and return the record of its placed box.
     pub(crate) fn layout<S: LayoutSource>(
         &mut self,
@@ -1349,6 +1378,7 @@ impl Workspace {
             under_room: (NONE, 0.0),
             annotated: source.annotated(),
             line_trims: [NONE; 2],
+            clamp_run: 0,
             frame: frame::Frame::HORIZONTAL,
             uniform: !source.writing_modes(),
             viewport: (available.width, available.height),
@@ -1480,6 +1510,7 @@ impl Workspace {
         #[cfg(test)]
         {
             self.content_walks = 0;
+            self.laid_out = 0;
         }
         Ok(())
     }
@@ -1726,6 +1757,8 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The same of the blocks in the inline boxes of the run being laid out: the one on its first line and the one on its
     /// last ([`NONE`]: it is not trimmed, or not a block's).
     line_trims: [u32; 2],
+    /// Where the blocks of the run being laid out start in `Workspace::clamped_blocks`.
+    clamp_run: usize,
     /// The frame (writing mode and direction) of the box being laid out: styles are read in its terms (`frame.rs`).
     frame: frame::Frame,
     /// No node has a writing mode of its own: styles are read as they are.
@@ -2611,19 +2644,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(())
     }
 
-    fn lookup_layout(&mut self, node: u32, key: [u64; 7], present: u16) -> Option<u32> {
+    /// The entry of the layout of `node` with that key, `held` what it was given besides (`HeldLayout`).
+    fn lookup_layout(&mut self, node: u32, key: [u64; 7], present: u16, held: (Option<u32>, u8)) -> Option<u32> {
         let mut entry = self.heads(node).layout;
         while entry != NONE {
             let candidate = &self.ws.layout_entries[entry as usize];
             if candidate.present == present
                 && candidate.key == key
                 && (candidate.room == 0 || candidate.room == self.ws.room_stamp)
+                && (present & HELD == 0 || self.ws.held_layout(entry).is_some_and(|of| of.given == held))
             {
-                let record = candidate.record;
                 if candidate.room != 0 {
                     self.fallbacks = self.fallbacks.wrapping_add(1);
                 }
-                return Some(record);
+                return Some(entry);
             }
             entry = candidate.next;
         }
@@ -2697,30 +2731,43 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // time (`float.rs`).
         let around = matches!(self.shared, Some((shared, space, _))
             if shared == node && self.ws.exclusions.len() > space.base);
+        // A box in a line clamp's formatting context ends where its lines run out, and is one line a run high after; any
+        // other is laid out without the clamp.
+        let clamp = self.clamp;
+        if clamp.is_some() && !self.joins_clamp(&self.style(node)) {
+            self.clamp = None;
+        }
+        // The lines it was given, and those its container trims (`Pass::trims`): with its key, beside the entry.
+        let held = (self.clamp, if self.trims.0 == node { self.trims.1 } else { 0 });
+        if held != (None, 0) {
+            present |= HELD;
+        }
         // A subgrid lays out in its parent's tracks, which the key does not hold.
-        // A box in a line clamp's formatting context ends where its lines run out, and is one line a run high after, which
-        // the key does not hold.
         // So does a box whose content height its keyword height limit is measuring: laid out without those limits.
         // So does a box whose `stretch` sizes fill a room of its own (`Pass::room`), and the body that fills the room
         // its html element gives it (`Pass::filled`).
-        // So does a box whose lines its container trims (`Pass::trims`), and a cell whose scrolled children ask nothing.
+        // So does a cell whose scrolled children ask nothing.
         let around = around
             || self.restricted == node
             || based
-            || self.trims.0 == node
             || self.under_room.0 == node
             // (Margins below zero above a block move its first line into the room over its content.)
             || (self.annotated
                 && matches!(self.shared, Some((shared, _, Some(above))) if shared == node && above.margins.resolve() < 0.0))
             || self.subgridded(node)
-            || self.clamp.is_some()
             || self.measuring == node
             || self.room.0 == node
             || (self.filled.is_some()
                 && cb_height.is_none()
                 && self.style(node).margin_trim & margin_trim::FILLS != 0);
-        if !around && let Some(cached) = self.lookup_layout(node, bits, present) {
-            return Ok(cached);
+        if !around && let Some(cached) = self.lookup_layout(node, bits, present, held) {
+            if present & HELD != 0 {
+                self.take_held(node, cached);
+            }
+            if held.0.is_none() {
+                self.clamp = clamp;
+            }
+            return Ok(self.ws.layout_entries[cached as usize].record);
         }
         let fallbacks = self.fallbacks;
         let rooms_above = self.rooms_above;
@@ -2742,6 +2789,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let result = self.ws.records[record as usize];
         if !result.width.is_finite() || !result.height.is_finite() {
             return Err(self.fail(node, FlexError::NotFinite));
+        }
+        let left = self.clamp;
+        if held.0.is_none() {
+            self.clamp = clamp;
         }
         if around || result.flags & FLOATS != 0 {
             return Ok(record);
@@ -2770,7 +2821,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             room,
         })?;
         self.heads_mut(node).layout = index as u32;
+        if present & HELD != 0 {
+            push(&mut self.ws.held_layouts, HeldLayout { entry: index as u32, given: held, left })?;
+        }
         Ok(record)
+    }
+
+    /// A layout with [`HELD`] in its key taken from the cache: the clamp has the lines left that it left, and the trims its
+    /// container gave `node` are taken.
+    #[inline(never)]
+    fn take_held(&mut self, node: u32, entry: u32) {
+        if let Some(held) = self.ws.held_layout(entry) {
+            self.clamp = held.left;
+        }
+        if self.trims.0 == node {
+            self.trims = (NONE, 0);
+        }
     }
 
     /// A box's sizes through its ratio (CSS Sizing 4 §5): its fit-content width first when its content sizes it, then
@@ -2992,6 +3058,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         indefinite_height: bool,
     ) -> Result<u32, PassError> {
         self.note_computed(node);
+        #[cfg(test)]
+        {
+            self.ws.laid_out += 1;
+        }
         let mut style = self.style(node);
         if style.display == Display::None {
             return self.hidden(node, depth);
@@ -3938,17 +4008,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
     }
 
+    /// Whether a box is in the formatting context of the block around it: in its line clamp.
+    fn joins_clamp(&self, style: &Style) -> bool {
+        style.display == Display::Block
+            && !style.inline
+            && !independent_context(style)
+            && style.float == Float::None
+            && !style.position.out_of_flow()
+    }
+
     /// Sets the line clamp a block box lays its content out in, and whether it changed it (the caller puts the outer
     /// one back after). A line clamp counts the lines of its own formatting context: a clamping box with an
     /// automatic height opens one (`-webkit-line-clamp`), a block in it joins it, any other box lays its content
     /// out without.
     fn enter_clamp(&mut self, style: &Style, auto_height: bool) -> bool {
         let opens = style.line_clamp > 0 && auto_height;
-        let joins = style.display == Display::Block
-            && !style.inline
-            && !independent_context(style)
-            && style.float == Float::None
-            && !style.position.out_of_flow();
+        let joins = self.joins_clamp(style);
         if opens {
             self.clamp = Some(style.line_clamp);
         } else if !joins {
@@ -5071,7 +5146,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         minimum,
                     )?
                 } else {
-                    self.lay_out_run(
+                    let blocks = self.ws.clamped_blocks.len();
+                    let outer_blocks = std::mem::replace(&mut self.clamp_run, blocks);
+                    let lines = self.lay_out_run(
                         node,
                         depth,
                         (child_base, index, end),
@@ -5079,8 +5156,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         (inner_width, inner_height),
                         (0.0, 0.0),
                         false,
-                    )?
-                    .height
+                    )?;
+                    self.ws.clamped_blocks.truncate(blocks);
+                    self.clamp_run = outer_blocks;
+                    lines.height
                 } + if beside { lefts + rights } else { 0.0 };
                 // A line's max-content width is never below its min-content one, which a negative margin on the
                 // line can leave wider (Chromium `InlineNode::ComputeMinMaxSizes`, `layout/inline/inline_node.cc`:
@@ -7727,6 +7806,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let clamped_before = self.clamp == Some(0);
                 let mut run_top = committed + offset + lowered;
                 let blocks = self.ws.clamped_blocks.len();
+                let outer_blocks = std::mem::replace(&mut self.clamp_run, blocks);
                 // The run's floats go where they come: at the top of the line the content before them ends on when
                 // they fit beside it, else below it (at the run's top before any content); then its lines are
                 // broken around them (CSS 2.1 §9.5.1).
@@ -7976,6 +8056,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     self.clamp = Some(left);
                 }
                 self.ws.clamped_blocks.truncate(blocks);
+                self.clamp_run = outer_blocks;
                 self.line_trims = outer_trims;
                 if lines.count > 0 {
                     if first_baseline.is_none() {
@@ -10850,6 +10931,7 @@ impl Workspace {
             ("collapses", self.collapses.heap_bytes()),
             ("last_baselines", self.last_baselines.heap_bytes()),
             ("line_rooms", vec(&self.line_rooms)),
+            ("held_layouts", vec(&self.held_layouts)),
             ("measures", vec(&self.measures) + vec(&self.spare_measures)),
             // The painter's tables of columns and floats, this era's and the one before's (the pre-audit of the nested
             // spanners, S3).
