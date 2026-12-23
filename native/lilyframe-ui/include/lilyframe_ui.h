@@ -1571,20 +1571,23 @@ uint32_t lf_ui_document_hit_test(lf_ui_document *document, const lf_ui_point *po
                                  uint32_t point_count, lf_ui_node_id *hits, uint32_t hit_capacity,
                                  lf_ui_pointer_result *out_result);
 
-/* A node's scroll position (ABI 18): where to scroll it (max_x and max_y ignored), or where it is
+/* A node's scroll position (ABI 18; min_x and min_y since ABI 52): where to scroll it (its limits ignored), or where it is
  * scrolled and how far it scrolls: its scrollable overflow (its children's border boxes, the in-flow
  * ones with its end padding after them, and what their descendants reach while no box clips them)
- * past its scrollport (its padding box less its scrollbars), right and down; 0 for a box that is not
- * a scroll container. */
+ * past its scrollport (its padding box less its scrollbars), right and down (max_x, max_y, 0 or more), or left
+ * and up on an axis whose content goes that way (min_x, min_y, 0 or less: direction rtl, vertical-rl, a reversed flex
+ * container), never both; 0 for a box that is not a scroll container. */
 typedef struct lf_ui_scroll {
     lf_ui_node_id node;     /* offset 0 */
     double x;               /* offset 16 */
     double y;               /* offset 24 */
     double max_x;           /* offset 32 */
     double max_y;           /* offset 40 */
-} lf_ui_scroll;             /* size 48 */
+    double min_x;           /* offset 48 */
+    double min_y;           /* offset 56 */
+} lf_ui_scroll;             /* size 64 */
 
-/* Scroll each entry's node to its x and y, each clamped between 0 and how far it scrolls, in order,
+/* Scroll each entry's node to its x and y, each clamped to how far it scrolls, in order,
  * and write one state per entry (all zero for an identifier naming no live node, which changes
  * nothing); state_capacity must be at least scroll_count. A non-finite offset is
  * LF_UI_MALFORMED_INPUT at its entry (out_result->error_input) and changes nothing. The host draws

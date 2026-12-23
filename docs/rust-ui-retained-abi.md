@@ -840,11 +840,11 @@ asserts. Bench unchanged (Taffy 1404 of 1422, grid 533 of 539, WPT 571); Rust te
 ## Document ABI 18: scrolling
 
 No structure changes; two functions, with `lf_ui_scroll` (48 bytes, C# `UiScroll`): `node` (offset 0), `x`, `y`
-(16, 24), `max_x`, `max_y` (32, 40). The scroll position is the core's, so that every host (FrogEngine's C#,
+(16, 24), `max_x`, `max_y` (32, 40); 64 bytes since ABI 52, with `min_x`, `min_y` (48, 56, below). The scroll position is the core's, so that every host (FrogEngine's C#,
 FrogLight's Rust) hit-tests, routes events and draws scrolled boxes the same way.
 
 - `lf_ui_document_set_scroll(document, scrolls, count, states, capacity, result)` (C# `RustUiDocument.SetScroll`):
-  each entry scrolls its node to its `x` and `y` (`max_x`, `max_y` ignored), in order, each clamped between 0 and how
+  each entry scrolls its node to its `x` and `y` (`max_x`, `max_y` ignored), in order, each clamped to how
   far the node scrolls; one state per entry comes back (the node, where it is scrolled, how far it scrolls; all zero for
   an identifier naming no live node, which changes nothing). A non-finite offset is `LF_UI_MALFORMED_INPUT` at its entry
   (`error_input`) and changes nothing; buffers and statuses as for hit-testing (at most `LF_UI_MAX_POINTER_INPUTS`
@@ -1450,6 +1450,13 @@ leaves its plane is laid out, drawn and asked as before.
 
 `baseline_flags` takes `LF_UI_BASELINE_SOURCE_FIRST` (8) or `LF_UI_BASELINE_SOURCE_LAST` (16): the line of an
 inline-level box its baseline is read from, whatever its overflow; neither, its display's own.
+
+## Document ABI 52: scrolling to the left and up
+
+`lf_ui_scroll` (C# `UiScroll`) gains `min_x` and `min_y` at its end (offsets 48 and 56; 64 bytes), 0 or less: how far
+the node scrolls left and up, on an axis whose content goes that way (`direction: rtl`, `vertical-rl`, a reversed flex
+container). An axis scrolls to one side only, so one of its two limits is 0. `lf_ui_document_set_scroll` clamps to them
+and ignores the ones it is given; a node's scroll size is its client size and the whole range.
 
 ## Document ABI 52: anchor positioning in layout (no member changes)
 

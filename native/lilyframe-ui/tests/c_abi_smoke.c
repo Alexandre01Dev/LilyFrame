@@ -64,7 +64,7 @@ _Static_assert(sizeof(lf_ui_tree_info) == 16 && offsetof(lf_ui_tree_info, text_b
 _Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 52u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
 _Static_assert(offsetof(lf_ui_style, paint_flags) == 684 && LF_UI_PAINT_FLAG_OUTLINE == 1u && LF_UI_PAINT_OUTLINE == 9u, "outlines (document ABI 43)");
 _Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
-_Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
+_Static_assert(sizeof(lf_ui_scroll) == 64 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40 && offsetof(lf_ui_scroll, min_x) == 48 && offsetof(lf_ui_scroll, min_y) == 56, "scroll states (document ABI 18, 52)");
 _Static_assert(LF_UI_DISPLAY_INLINE == 4u && LF_UI_DISPLAY_INLINE_BLOCK == 5u && LF_UI_DISPLAY_INLINE_FLEX == 6u && LF_UI_CONTENT_BREAK == 3u, "inline formatting (document ABI 13)");
 _Static_assert(offsetof(lf_ui_style, vertical_align) == 588 && offsetof(lf_ui_style, vertical_align_value) == 592 && LF_UI_VERTICAL_ALIGN_MIDDLE == 5u && LF_UI_VERTICAL_ALIGN_PERCENT == 9u, "vertical-align (document ABI 14)");
 _Static_assert(LF_UI_WHITE_SPACE_PRE == 2u && LF_UI_WHITE_SPACE_PRE_WRAP == 3u && LF_UI_WHITE_SPACE_PRE_LINE == 4u && LF_UI_WHITE_SPACE_BREAK_SPACES == 5u, "white-space (document ABI 14)");

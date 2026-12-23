@@ -2041,7 +2041,7 @@ impl Document {
     /// laid out). Its state after; None for a node with no box. The C# `LilyDocument.Scroll`.
     pub fn scroll(&mut self, n: usize, x: f64, y: f64) -> Option<core::Scroll> {
         let id = *self.ids.get(n)?;
-        let entry = core::Scroll { node: id, x, y, max_x: 0.0, max_y: 0.0 };
+        let entry = core::Scroll { node: id, x, y, ..core::Scroll::default() };
         let mut state = core::Scroll::default();
         let mut out = core::PointerResult::default();
         // SAFETY: one entry and room for one state, as passed.

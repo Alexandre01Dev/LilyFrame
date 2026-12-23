@@ -265,8 +265,8 @@ impl UiDocument {
         }
         let NodePlace { flags, border_box, drawn_box, border, client } = self.placed(slot, rect, entry.scroller, self.way_walked(slot));
         let (margin, padding) = self.used_edges(slot, rect.width);
-        let (max_x, max_y) = if flags & (box_flags::INLINE | box_flags::SCROLLS) != 0 {
-            self.scroll_max(slot)
+        let [across, down] = if flags & (box_flags::INLINE | box_flags::SCROLLS) != 0 {
+            self.scroll_range(slot)
         } else {
             self.overflow_past(slot, client)
         };
@@ -295,7 +295,7 @@ impl UiDocument {
             border,
             padding,
             client,
-            scroll_size: (client.0 + max_x, client.1 + max_y),
+            scroll_size: (client.0 + across.1 - across.0, client.1 + down.1 - down.0),
             scroll,
             offset_parent: offset_parent.map(|parent| NodeId {
                 epoch: self.epoch,

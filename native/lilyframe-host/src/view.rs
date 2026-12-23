@@ -7435,7 +7435,7 @@ impl View {
     /// `PaintBoxBars`.
     fn paint_box_bars(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, port: Rect, seen: Rect, scale: f32) {
         let Some(state) = self.doc.scroll_state(n) else { return };
-        if state.max_x <= 0.0 && state.max_y <= 0.0 {
+        if !state.moves(true) && !state.moves(false) {
             return;
         }
         // The box's own bars: none drawn (scrollbar-width: none, ::-webkit-scrollbar not drawn), the box still scrolling.
@@ -7487,16 +7487,23 @@ impl View {
         }
         let thick = if down.style.gutter > 0.0 { down.style.gutter } else { down.style.width };
         let wide = if across.style.gutter > 0.0 { across.style.gutter } else { across.style.width };
-        let both = state.max_x > 0.0 && state.max_y > 0.0;
-        let upright = if state.max_y > 0.0 {
+        let both = state.moves(true) && state.moves(false);
+        // (Where the bar is counts from the start of what is scrolled, on the left and at the top.)
+        let along = |across: bool| {
+            let ((least, most), at) = (state.range(across), if across { state.x } else { state.y });
+            ((at - least) as f32, (most - least) as f32)
+        };
+        let upright = if state.moves(false) {
+            let (at, room) = along(false);
             let bounds = Rect::new(port.x, port.y, port.w, port.h - if both { wide } else { 0.0 });
-            down.measure(bounds, down.style.gutter, port.h + state.max_y as f32, state.y as f32, state.max_y as f32)
+            down.measure(bounds, down.style.gutter, port.h + room, at, room)
         } else {
             Geometry::default()
         };
-        let sideways = if state.max_x > 0.0 {
+        let sideways = if state.moves(true) {
+            let (at, room) = along(true);
             let bounds = Rect::new(port.x, port.y, port.w - if both { thick } else { 0.0 }, port.h);
-            across.measure(bounds, across.style.gutter, port.w + state.max_x as f32, state.x as f32, state.max_x as f32)
+            across.measure(bounds, across.style.gutter, port.w + room, at, room)
         } else {
             Geometry::default()
         };

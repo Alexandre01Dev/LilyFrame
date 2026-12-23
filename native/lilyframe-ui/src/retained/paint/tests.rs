@@ -6355,7 +6355,7 @@ fn scroll_containers_draw_and_hit_their_content_where_it_scrolls() {
         ],
         &text,
     );
-    let state = |x: f64, y: f64, max_x: f64, max_y: f64| Some(ScrollState { x, y, max_x, max_y });
+    let state = |x: f64, y: f64, max_x: f64, max_y: f64| Some(ScrollState { x, y, max_x, max_y, ..ScrollState::default() });
     // c ends at 410, the page's end padding 10 after it: 220 past the scrollport's 200; nothing across.
     assert_eq!(document.scroll(ids[0]), state(0.0, 0.0, 0.0, 220.0));
     assert_eq!(

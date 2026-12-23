@@ -1222,7 +1222,7 @@ struct Node {
     /// The baseline it sits on in a line, from the top of `rect` (NaN when the box has none): an inline-block's
     /// last (CSS 2.1 §10.8.1), any other box's first. The painter sets a line of inline boxes again from it.
     baseline: f64,
-    /// A scroll container's end padding (right, bottom: its in-flow children's scrollable overflow reaches past them)
+    /// A scroll container's end padding (right, bottom, or left, top, `flex::pass::scrolls_back`: its in-flow children's scrollable overflow reaches past them)
     /// and the scrollbars the layout gave it (the vertical bar's width, the horizontal bar's height); zero for any
     /// other box. Single precision: padding and scrollbars in points, and nodes stay small.
     scroller: [f32; 4],
@@ -1690,7 +1690,7 @@ pub struct UiDocument {
     pub(crate) extents: std::cell::RefCell<paint::Extents>,
     /// How far the boxes asked about scroll (`scroll`), by slot, for one scene and document revision: a host asks at
     /// each frame, and each answer walks all the box holds.
-    scroll_rooms: std::cell::RefCell<(u64, u64, Vec<(u32, (f64, f64))>)>,
+    scroll_rooms: std::cell::RefCell<(u64, u64, Vec<(u32, scroll::Range)>)>,
     /// The painter's inline runs of each block container as it last drew them (`paint::CachedRuns`): drawn again from
     /// here while the block's layout, content box and place are the same and no node in it was touched since.
     pub(crate) run_cache: std::cell::RefCell<std::collections::HashMap<u32, paint::CachedRuns>>,
@@ -4548,7 +4548,7 @@ impl Iterator for CommittedScene<'_> {
 }
 
 /// What a scroll container keeps for its scrollable overflow, from its box as laid out in `frame`: its end padding
-/// (right, bottom) and its scrollbars (vertical, horizontal). Zeros for any other box.
+/// (right, bottom; left, top where its content goes that way: `scrolls_back`) and its scrollbars (vertical, horizontal). Zeros for any other box.
 fn scroller_room(layout: &flex::Style, laid_out: &flex::pass::BoxRecord, frame: flex::pass::frame::Frame) -> [f32; 4] {
     if !layout.scroll_container() {
         return [0.0; 4];
@@ -4561,9 +4561,10 @@ fn scroller_room(layout: &flex::Style, laid_out: &flex::pass::BoxRecord, frame: 
         }
     };
     let padding = flex::pass::frame::physical_edges(laid_out.padding, frame);
+    let (left, up) = flex::pass::scrolls_back(layout);
     [
-        padding.right as f32,
-        padding.bottom as f32,
+        if left { padding.left } else { padding.right } as f32,
+        if up { padding.top } else { padding.bottom } as f32,
         bar(crate::flex::pass::VERTICAL_BAR),
         bar(crate::flex::pass::HORIZONTAL_BAR),
     ]

@@ -1736,6 +1736,15 @@ fn flex_reversed_axes(style: &Style) -> (bool, bool) {
     }
 }
 
+/// Whether the box's content goes on to the left, and up, of where it starts: the sides its overflow is scrolled to
+/// (CSS Overflow 3 §2.2; Chromium 152, probed: an axis scrolls to one side only, `direction: rtl` and `row-reverse` to
+/// the left, both together to the right, `vertical-rl` to the left, `column-reverse` and `wrap-reverse` up).
+pub(crate) fn scrolls_back(style: &Style) -> (bool, bool) {
+    let frame = frame::Frame::of(style);
+    let (flex_inline, flex_block) = flex_reversed_axes(style);
+    swapped_if(frame.is_vertical(), (frame.inline_reversed() != flex_inline, frame.block_reversed() != flex_block))
+}
+
 /// A width and height (or anything paired so), the other way round when `swap`.
 fn swapped_if<T>(swap: bool, (first, second): (T, T)) -> (T, T) {
     if swap { (second, first) } else { (first, second) }

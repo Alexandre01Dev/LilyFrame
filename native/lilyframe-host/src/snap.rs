@@ -74,6 +74,7 @@ struct Port {
     /// scroll-padding, at its start and its end.
     padding: [[f64; 2]; 2],
     at: [f64; 2],
+    least: [f64; 2],
     most: [f64; 2],
 }
 
@@ -100,6 +101,7 @@ struct Area {
 struct Search {
     axes: [bool; 2],
     at: [f64; 2],
+    least: [f64; 2],
     most: [f64; 2],
     reach: [f64; 2],
     from: Option<[f64; 2]>,
@@ -113,13 +115,13 @@ impl Search {
             Some((first, last)) => self.at[axis].clamp(first, last),
             None => aligned,
         };
-        Some(place.clamp(0.0, self.most[axis]))
+        Some(place.clamp(self.least[axis], self.most[axis]))
     }
 
     fn shown(&self, area: &Area, axis: usize, offset: f64) -> bool {
         let (first, last) = area.shown[axis];
         // (Within what the container scrolls.)
-        first.clamp(0.0, self.most[axis]) <= offset && offset <= last.clamp(0.0, self.most[axis])
+        first.clamp(self.least[axis], self.most[axis]) <= offset && offset <= last.clamp(self.least[axis], self.most[axis])
     }
 
     /// The nearest area along an axis, the container at `across` along the other.
@@ -151,7 +153,7 @@ impl Search {
 
     /// Where it rests along x and y, and at which boxes.
     fn rest(&self, areas: &[Area]) -> [Option<(f64, usize)>; 2] {
-        let within = |axis: usize| self.at[axis].clamp(0.0, self.most[axis]);
+        let within = |axis: usize| self.at[axis].clamp(self.least[axis], self.most[axis]);
         let along = |axis: usize| if self.axes[axis] { self.nearest(areas, axis, within(1 - axis)) } else { None };
         let (x, y) = (along(0), along(1));
         match (x, y) {
@@ -160,7 +162,7 @@ impl Search {
                 let mut best: Option<([f64; 2], usize)> = None;
                 for area in areas {
                     let [Some(x), Some(y)] = area.aligned else { continue };
-                    let to = [x.clamp(0.0, self.most[0]), y.clamp(0.0, self.most[1])];
+                    let to = [x.clamp(self.least[0], self.most[0]), y.clamp(self.least[1], self.most[1])];
                     let far = |to: &[f64; 2], axis: usize| (to[axis] - self.at[axis]).abs();
                     if far(&to, 0) < self.reach[0] && far(&to, 1) < self.reach[1] && best.is_none_or(|(b, _)| far(&to, 1) < far(&b, 1)) {
                         best = Some((to, area.node));
@@ -254,6 +256,7 @@ impl View {
                 scale: [1.0; 2],
                 padding: sides(size),
                 at,
+                least: [0.0; 2],
                 most: [self.max_scroll_x() as f64, self.max_scroll_y() as f64],
             });
         }
@@ -267,6 +270,7 @@ impl View {
             scale,
             padding: sides(size),
             at: [state.x, state.y],
+            least: [state.min_x, state.min_y],
             most: [state.max_x, state.max_y],
         })
     }
@@ -372,6 +376,7 @@ impl View {
             let search = Search {
                 axes: snap.axes,
                 at: port.at,
+                least: port.least,
                 most: port.most,
                 reach: [0, 1].map(|axis| if snap.mandatory { f64::INFINITY } else { port.inner(axis) / 3.0 }),
                 from: c.at.filter(|_| moved && directed && !at_once),
@@ -513,6 +518,26 @@ mod tests {
         view.doc.scroll(c, 0.0, 90.0);
         view.snap();
         assert_eq!(offset(view, "c"), (0.0, 0.0), "a script's");
+    }
+
+    /// A right to left container scrolls to the left, by the wheel too, and rests there.
+    #[test]
+    fn a_right_to_left_container_scrolls_and_snaps_to_the_left() {
+        let css = ".r { direction: rtl; display: flex; width: 100px; overflow: scroll; scrollbar-width: none; scroll-snap-type: x mandatory } .r p { flex: none; margin: 0; width: 100%; height: 20px; scroll-snap-align: start }";
+        let mut opened = opened("rtl", css, "<div class=r id=c><p></p><p></p><p></p></div>");
+        let view = &mut opened.view;
+        let c = node(view, "c");
+        let state = view.doc.scroll_state(c).unwrap();
+        assert_eq!((state.x, state.max_x), (0.0, 0.0));
+        let page = -state.min_x / 2.0;
+        assert!(page > 0.0);
+        view.doc.scroll(c, 5.0, 0.0);
+        assert_eq!(offset(view, "c"), (0.0, 0.0), "nothing on the right");
+        assert!(view.box_wheel((10.0, 10.0), -(page * 0.8), true, true));
+        assert_eq!(offset(view, "c").0, -page * 0.8);
+        view.snapping.at_once = true;
+        view.snap();
+        assert_eq!(offset(view, "c").0, -page);
     }
 
     /// Let go by the user, a container goes to where it rests as Chromium 152 does (measured: 120 px in 0.2 s, eased), the

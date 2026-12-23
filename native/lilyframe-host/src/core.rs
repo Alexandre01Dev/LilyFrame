@@ -457,6 +457,22 @@ pub struct Scroll {
     pub y: f64,
     pub max_x: f64,
     pub max_y: f64,
+    /// 0 or less: how far it scrolls left and up, where its content goes that way (`direction: rtl`).
+    pub min_x: f64,
+    pub min_y: f64,
+}
+
+impl Scroll {
+    /// Whether it scrolls across, or down.
+    pub fn moves(&self, across: bool) -> bool {
+        let (least, most) = self.range(across);
+        most > least
+    }
+
+    /// The least and the most offset along x or y.
+    pub fn range(&self, across: bool) -> (f64, f64) {
+        if across { (self.min_x, self.max_x) } else { (self.min_y, self.max_y) }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -594,7 +610,7 @@ const _: () = {
     assert!(size_of::<KeyInput>() == 40);
     assert!(size_of::<KeyEvent>() == 48);
     assert!(size_of::<PointerResult>() == 24);
-    assert!(size_of::<Scroll>() == 48);
+    assert!(size_of::<Scroll>() == 64);
     assert!(size_of::<LayoutBox>() == 264);
     assert!(size_of::<TreeNode>() == 48);
     assert!(size_of::<TreeInfo>() == 16);
