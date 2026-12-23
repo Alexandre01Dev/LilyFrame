@@ -1619,13 +1619,12 @@ impl Document {
     /// record changed.
     pub(crate) fn sync_anchors(&mut self, page: &Page, nodes: &[(usize, bool)], version: u64) -> bool {
         self.anchors_for = Some((version, self.frames_sent));
-        let mut records = HashMap::with_capacity(nodes.len());
-        for &(n, places) in nodes {
-            let (Some(spec), Some(&id)) = (page.nodes[n].anchor.as_deref(), self.ids.get(n)) else { continue };
-            let record = self.anchor_record(spec, places);
-            if !record.is_empty() && id != NodeId::default() {
-                records.insert(id, record);
-            }
+        let (mut records, used) = self.anchor_records_of(page, nodes);
+        // The names no record uses forgotten once they are many (a script naming its anchors anew each frame): all
+        // numbered again, every record made again with them (those whose bytes stay the same mean the same).
+        if self.anchor_names.len() > 2 * used + 64 {
+            self.anchor_names.clear();
+            records = self.anchor_records_of(page, nodes).0;
         }
         let held = std::mem::take(&mut self.anchor_records);
         let mut changed = false;
@@ -1646,13 +1645,30 @@ impl Document {
         changed
     }
 
+    /// The records of `nodes` (`sync_anchors`) by their core identifiers, and how many names they use.
+    fn anchor_records_of(&mut self, page: &Page, nodes: &[(usize, bool)]) -> (HashMap<NodeId, Vec<u8>>, usize) {
+        let mut records = HashMap::with_capacity(nodes.len());
+        let mut used = std::collections::HashSet::new();
+        for &(n, places) in nodes {
+            let (Some(spec), Some(&id)) = (page.nodes[n].anchor.as_deref(), self.ids.get(n)) else { continue };
+            let record = self.anchor_record(spec, places, &mut used);
+            if !record.is_empty() && id != NodeId::default() {
+                records.insert(id, record);
+            }
+        }
+        (records, used.len())
+    }
+
     /// The core's record of an anchor spec (`lf_ui_document_set_anchors`): its names and, when `places`, its default
     /// anchor, its rules (the first of each property, its numbers finite) and its fallbacks, within the core's bounds.
-    fn anchor_record(&mut self, spec: &lilyframe_compiler::anchor::AnchorSpec, places: bool) -> Vec<u8> {
+    /// The numbers of the names it uses are noted in `used`.
+    fn anchor_record(&mut self, spec: &lilyframe_compiler::anchor::AnchorSpec, places: bool, used: &mut std::collections::HashSet<u32>) -> Vec<u8> {
         let names = &mut self.anchor_names;
         let mut intern = |name: &str| {
             let next = names.len() as u32 + 1;
-            *names.entry(name.to_owned()).or_insert(next)
+            let number = *names.entry(name.to_owned()).or_insert(next);
+            used.insert(number);
+            number
         };
         let mut bytes = Vec::new();
         let count = spec.names.len().min(core::MAX_ANCHOR_NAMES);
@@ -2424,6 +2440,37 @@ fn kerning_is_reused_at_every_zoom_size_for_the_same_face_and_characters() {
 #[cfg(test)]
 mod recolour_tests {
     use super::*;
+
+    /// The anchor names no record uses are forgotten once they are many (`Document::sync_anchors`): a page whose anchor
+    /// takes a new name each frame keeps a bounded table (twice the names in use and 64), its box still placed by it.
+    #[test]
+    fn anchor_names_no_record_uses_are_forgotten() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 }\
+            #b { position: absolute; left: 40px; top: 30px; width: 100px; height: 20px; anchor-name: --btn }\
+            #t { position: absolute; position-anchor: --btn; top: anchor(bottom); left: anchor(right); width: 10px; height: 10px }\
+            </style></head><body><div id=b></div><div id=t></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-anchor-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        let named = |page: &Page, id: &str| page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let (b, t) = (named(&view.page, "b"), named(&view.page, "t"));
+        let mut most = 0;
+        for frame in 0..500u64 {
+            let name = format!("--n{frame}");
+            view.page.nodes[b].anchor.as_mut().unwrap().names = vec![name.clone()];
+            view.page.nodes[t].anchor.as_mut().unwrap().target = Some(name);
+            view.doc.sync_anchors(&view.page, &[(b, true), (t, true)], u64::MAX - frame);
+            most = most.max(view.doc.anchor_names.len());
+        }
+        assert_eq!(most, 2 + 64);
+        view.doc.layout(&view.page, 400.0, 300.0).unwrap();
+        let (laid, _) = view.doc.read_box(t).unwrap();
+        assert_eq!((laid.x, laid.y), (140.0, 50.0));
+    }
 
     /// Two boxes, `#a` with a background, as a site's page: its view's document laid out and its list read.
     fn opened(tag: &str) -> Option<crate::Opened> {
