@@ -361,10 +361,8 @@ impl JsBridge {
         }
     }
 
-    pub fn collect_soon(&mut self) {
-        if let Inner::Js(w) = &mut self.0 {
-            w.collect_soon();
-        }
+    pub fn collect_soon(&mut self) -> Option<bool> {
+        if let Inner::Js(w) = &mut self.0 { w.collect_soon() } else { None }
     }
 
     /// The bridge's heaps (`lfjs_heap_stats`): the page's world and its workers', as JSON. None from an older bridge

@@ -812,12 +812,23 @@ impl EngineHost<'_> {
     pub fn release_undrawn_images(&mut self, max: u64) -> u64 {
         let (textures, bytes) = self.images.release_undrawn(max);
         self.drop_spares(None);
+        self.delete_undrawn(textures);
+        bytes
+    }
+
+    /// The same of the pages' pictures, at a warning of the system (each is decoded again when drawn).
+    pub fn release_undrawn_rasters(&mut self, max: u64) -> u64 {
+        let (textures, bytes) = self.images.release_undrawn_rasters(max);
+        self.delete_undrawn(textures);
+        bytes
+    }
+
+    fn delete_undrawn(&mut self, textures: Vec<u32>) {
         for texture in textures {
             self.sizes.remove(&texture);
             // SAFETY: a texture this host uploaded, not drawn in the last frame (its list no longer names it).
             unsafe { (self.e.texture_delete)(texture, self.window) };
         }
-        bytes
     }
 }
 

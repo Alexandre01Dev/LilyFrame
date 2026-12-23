@@ -106,8 +106,8 @@ pub struct Api {
     /// `lfjs_set_wake`, in bridges since workers on threads of their own (optional: an older bridge pumps its workers
     /// with the page, which needs no wake).
     set_wake: Option<WakeSetter>,
-    /// `lfjs_collect_soon`, optional: a collection that does not stop the page.
-    collect_soon: Option<unsafe extern "C" fn(*mut c_void)>,
+    /// `lfjs_collect_soon`, optional: a collection in steps, for a page that moves.
+    collect_soon: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     /// `lfjs_trim_step`, optional: `lfjs_trim_if_worth` in steps of some milliseconds.
     trim_step: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
     /// `lfjs_trim_if_worth`, optional: `lfjs_trim`, when there is garbage enough.
@@ -309,7 +309,7 @@ fn open(path: &Path) -> Result<Api, String> {
             .map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p) }),
         calling_realm: sym(b"lfjs_calling_realm\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         set_wake: sym(b"lfjs_set_wake\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, WakeSetter>(p) }),
-        collect_soon: sym(b"lfjs_collect_soon\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
+        collect_soon: sym(b"lfjs_collect_soon\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         trim_step: sym(b"lfjs_trim_step\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, u32) -> i32>(p) }),
         trim_if_worth: sym(b"lfjs_trim_if_worth\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
         trim: sym(b"lfjs_trim\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
@@ -610,14 +610,13 @@ impl World {
         unsafe { (self.api.set_budget)(self.js, ms) };
     }
 
-    /// Asks the bridge for a collection that does not stop the page (`lfjs_collect_soon`).
-    pub fn collect_soon(&mut self) {
-        if !self.js.is_null()
-            && let Some(collect) = self.api.collect_soon
-        {
-            // SAFETY: a live world on its owning thread, outside any host callback.
-            unsafe { collect(self.js) };
-        }
+    /// Asks the bridge for a collection in steps, when there is garbage enough (`lfjs_collect_soon`): whether one is under
+    /// way, for `trim_step`. None under an engine whose collections come whole.
+    pub fn collect_soon(&mut self) -> Option<bool> {
+        let collect = self.api.collect_soon.filter(|_| self.api.trim_step.is_some() && !self.js.is_null())?;
+        // SAFETY: a live world on its owning thread, outside any host callback.
+        let under_way = unsafe { collect(self.js) };
+        (under_way >= 0).then_some(under_way > 0)
     }
 
     /// `trim_if_worth` in steps of about `milliseconds`: how long to wait for the next, None when none is left. (Whole at

@@ -138,6 +138,30 @@ V8's own memory on a YouTube film's page after three scrolls of the wheel, two r
 The page's own objects are what fills the heap, in both: nothing was left to win in V8's settings. Quote: **no** (two
 runs).
 
+When macOS says it is short of memory (the first level, "warn"; forced here, twice, a tenth of a second apart), a page
+on screen used to give its scripts' garbage back at once, all in one stop. It now does so in small steps, and the
+graphics stores give back the pictures that are not on screen. 2026-12-23, four rounds in turn in one build, median
+[range]; the page's process, dirty + swapped by `vmmap -summary`, before the warning and 5 seconds after, MB; the
+longest time its scripts were stopped, ms:
+
+| Page | | Before | After | Longest stop |
+|---|---|---|---|---|
+| An animation by script (local) | as before | 240 [231 to 245] | 158 [156 to 167] | 113 [94 to 133] |
+| | in steps | 230 [230 to 232] | 157 [156 to 171] | **2.2** [2.0 to 2.2] |
+| A YouTube film's page (online) | as before | 595 [511 to 661] | 510 [478 to 577] | 274 [248 to 321] |
+| | in steps | 584 [569 to 594] | 496 [476 to 526] | **25** [14 to 37] |
+| | in steps, pictures too | 644 [489 to 678] | 548 [469 to 550] | **20** [15 to 25] |
+| 130 pictures, scrolled down (local) | in steps | 233 [229 to 235] | 210 [202 to 217] | 0 |
+| | in steps, pictures too | 234 [230 to 240] | **153** [140 to 160] | 1.1 [1.0 to 3.0] |
+
+The same memory comes back, without the stop. Scrolled back up at once, the page of pictures decodes two of them again,
+6 to 14 ms each away from the page. On YouTube the pictures' part is within the spread: nothing is claimed for it there.
+
+A page that always moves is asked for its garbage without any warning, every 45 seconds at most, and now only when there
+is enough. No difference was seen: under an animation by CSS, with 194 MB of its scripts' objects held, the longest stop
+after the first ten seconds was 2.6, 2.6 and 3.3 ms when asked every time, 9.2, 2.5 and 3.3 ms with the rule.
+Quote: **with its date**.
+
 Against other browsers, on the same machine but on other days and with other builds of ours, before the table of
 2026-12-23 above, which replaces it:
 
@@ -574,6 +598,30 @@ stops and the processor, **no** for the memory (5 % of one page).
 
 A tab behind another gives back its whole surface (`83a30c5d`, 2026-12-22): 15 MB, then 0, for react.dev. Quote: **with
 its date** (one page).
+
+## What each site's own files cost
+
+Each site has its own entries in the caches of compiled scripts and decoded fonts, and in the HTTP cache an iframe of
+another site has its own as well ([electron-compat.md](electron-compat.md), "The caches all pages share" and "The HTTP
+cache"), so that none can time what another loaded. The price of the first: three sites (a local server under three
+names) that use the same script of 3 MB, one after the other, 2026-12-23, commit `aa612cd1`, four rounds in turn in one
+build (a switch of the measure puts all of them under one site), the time until the page has loaded, ms, median [range]:
+
+| | One entry for all | One a site |
+|---|---|---|
+| The second site's first visit | 238 [227 to 364] | 285 [272 to 317] |
+| The third site's | 236 [228 to 646] | 284 [277 to 312] |
+| The second site's second visit | 232 [224 to 276] | 232 [230 to 240] |
+| On the disk, after the three | 5.5 MB | 15.1 MB |
+
+So a site pays about 47 ms once, and 4.8 MB, for a library as large as that, though another site has it already (the
+ranges overlap: the first round of the shared one was slow). That is the price of keeping one site from timing another's
+scripts, and it stays. Fonts: no difference seen.
+
+The price of the second is a file asked again by an iframe of another site than its page's. Four pages of the web,
+visited once each on the same day: YouTube's home, a film's page there, lemonde.fr and 20minutes.fr asked for 35, 308,
+492 and 288 files, and none twice. A limit of that count: the consent these sites ask for was not given, and most of
+their iframes come after it.
 
 ## Scripts, WebGL, films, network
 

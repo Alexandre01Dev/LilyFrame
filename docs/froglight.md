@@ -205,6 +205,19 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
       (`release_unused_targets`, with the drawables above).
     - What a matrix only moves (`translate3d(0, 0, 0)`) under a rounded clip is cut by the shader too: the renderer
       takes the clip back by the translation (`run_round`). Only what a matrix turns, scales or flips is masked.
+  - **The scripts' garbage** (V8). A page at rest for two seconds gives it back in steps of 3 ms, between which an input or a
+    frame comes; one that always moves (an animation, a film) is asked for it every 45 s at most. V8 ends a collection in
+    one go, 20 to 26 ms for a heap of 200 MB. Neither comes before an eighth of the heap is garbage, or half a minute
+    later 4 MB.
+  - **The files of its pictures**, once it rests or at a warning, are put in a file of the temporary folder made for this
+    process alone (mode 0600, its name removed at once, so gone with the process) and read from there. Never those an
+    answer sent `no-store`, nor any of a page sent so. A web view's page puts its own there only when its session keeps
+    answers on a disk (`session.setHttpCache`), or says so (`session.setRestFiles`).
+  - **Short of memory**, the system warns FrogLight. A page seen then gives its garbage back in the same steps, between its
+    frames, and the glyphs, images, shadows and layer targets its last frame did not draw (a picture is decoded again
+    when it is drawn again: nothing shows in its place meanwhile). A page nobody sees has its heap collected whole at
+    once, and so has any page at the critical level.
+    A limit: at a warning too, a heap with less garbage than said above gives nothing back.
   - `LILY_TRACE_MASKS=1` prints each rounded clip the renderer cannot cut, and why, and each mask opened.
     `FROG_UI_LAYER_TRACE=1` prints each layer of each frame drawn, its mode and its target.
   - `--capture`, `--shot`, `--capture-steps`, `--bench`, `--self-test` and `--redraw always` still draw every frame.

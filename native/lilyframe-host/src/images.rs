@@ -947,6 +947,11 @@ impl ImageStore {
         (textures, freed)
     }
 
+    /// `release_undrawn` for a system short of memory: the raster images' textures too (`release_rasters`).
+    pub fn release_undrawn_rasters(&mut self, max: u64) -> (Vec<u32>, u64) {
+        self.release_rasters(max, self.frame)
+    }
+
     /// The textures of raster images not drawn since the frame `since` began, the one drawn longest ago first, until `max`
     /// bytes. Such an image is decoded again when it is drawn again, on a worker (nothing is shown of it meanwhile), so
     /// only those whose file is still to be read go, and none once a page has spent half its decodes. An animated one
