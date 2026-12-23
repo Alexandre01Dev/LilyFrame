@@ -132,6 +132,20 @@ pub fn set_pixel_ratio(ratio: f64) {
     }
 }
 
+/// While it is held, what this thread measures (a line, a border, a marker) is measured for a page styled for a density of
+/// `ratio`: on the pixels of the screen its zoom gives it (`lilyframe_truetype::set_zoom`), then as before.
+pub(crate) struct Measured(f64);
+impl Measured {
+    pub(crate) fn at(ratio: f64) -> Measured {
+        Measured(lilyframe_truetype::set_zoom(ratio / get().pixel_ratio))
+    }
+}
+impl Drop for Measured {
+    fn drop(&mut self) {
+        lilyframe_truetype::set_zoom(self.0);
+    }
+}
+
 /// Gives a parsed page's root element `data-platform` and `data-form-factor` from the device, when the host asked for
 /// them (`Device::marks_root`) and unless the page set them itself (an author's value wins, which also lets a page be
 /// tried as another platform's).

@@ -285,7 +285,7 @@ impl LiveStates {
 
     /// The page for a screen of another density (`set_screen_scale`); the records of the nodes that changed.
     pub fn set_pixel_ratio(&mut self, ratio: f64) -> Restyled {
-        if self.deferred.as_ref().is_some_and(|p| p.ratio.is_none_or(|r| r == ratio)) || self.resume().is_err() {
+        if self.deferred.as_ref().is_some_and(|p| p.ratio.unwrap_or(lilyframe_compiler::device::get().pixel_ratio) == ratio) || self.resume().is_err() {
             return Restyled::Records(Vec::new());
         }
         let before = self.page.restructured();
@@ -2088,7 +2088,9 @@ impl LiveSite {
         let inputs = self.prepared_inputs(&dom, &document, &picture)?;
         let mut reader = crate::bundle::Reader::new(eligibility.strip_prefix(inputs.as_slice())?);
         let ratio = Some(reader.f64()?).filter(|&r| r != 0.0);
-        if ratio.is_some_and(|r| r != lilyframe_compiler::device::get().pixel_ratio) {
+        // (None: styled for any that has a CSS pixel cover whole pixels of the screen.)
+        let screen = lilyframe_compiler::device::get().pixel_ratio;
+        if ratio.map_or(screen.fract() != 0.0, |r| r != screen) {
             return None;
         }
         let mut bundle = prepared_nodes(&picture)?;

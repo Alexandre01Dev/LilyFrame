@@ -3064,7 +3064,7 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
     // Its offset and width within the core's coordinates (LF_UI_MAX_COORDINATE; security audit E1 of the hosts at
     // ABI 41/43: an offset of 1e8 px drew a ring of 400 million dots). The C# `OutlineOf` does the same.
     const MAX_COORDINATE: f64 = 1e9;
-    let mut offset = c.outline_offset.clamp(-MAX_COORDINATE, MAX_COORDINATE);
+    let mut offset = line_offset(c.outline_offset.clamp(-MAX_COORDINATE, MAX_COORDINATE));
     if auto {
         let bordered = style.border.top > 0.0 || style.border.right > 0.0 || style.border.bottom > 0.0 || style.border.left > 0.0;
         offset -= 1.0 + if bordered { 1.0 } else { 0.0 };
@@ -3082,9 +3082,22 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
 
 /// A line's width as Blink keeps it (StyleBuilderConverter's ClampLineWidth, core/css/resolver/style_builder_converter.cc
 /// @158.0.8127.100; read, not copied): under a pixel but above none, a pixel; otherwise whole pixels, rounded down
-/// (security audit N2: an outline 1e-30 px wide was dotted at that pitch). The C# `LineWidth`.
+/// (security audit N2: an outline 1e-30 px wide was dotted at that pitch). The C# `LineWidth`. The pixels are the screen's,
+/// the page zoomed as it is: a border, an outline and a column's rule of 1, 1.5, 1.7, 2 and 3 px are of 0.8, 0.8, 1.6, 1.6
+/// and 2.4 px in Edge 159 at 125 %, a screen's scale or a page's zoom, and of 1.11, 1.11, 1.11, 1.11 and 2.22 px at 90 %
+/// (tests/line_widths.rs). An underline's thickness is not one: it keeps its own.
 pub(crate) fn line_width(width: f64) -> f64 {
-    if width > 0.0 && width < 1.0 { 1.0 } else { width.floor() }
+    if !(width > 0.0) {
+        return 0.0;
+    }
+    let scale = lilyframe_truetype::screen_scale();
+    // (A zoom is a single's: 1.2 a hair under it.)
+    (width * scale + 1e-5).floor().max(1.0) / scale
+}
+
+/// An outline's offset, whole pixels as a line's width is, towards the box from either side (measured as it is).
+pub(crate) fn line_offset(offset: f64) -> f64 {
+    line_width(offset.abs()).copysign(offset)
 }
 
 /// A date or time input's type (date, time, datetime-local, month, week); None for anything else.

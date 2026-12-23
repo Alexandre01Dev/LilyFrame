@@ -414,10 +414,11 @@ impl Compilation {
     /// styled again, its rules' `resolution` and its images' srcsets and `image-set()`s answered for this one; returns
     /// how many nodes changed.
     fn set_pixel_ratio(&mut self, ratio: f64, patched: &mut HashSet<NodeId>) -> usize {
-        let asked = self.cascade.ratio_asked().is_some();
-        if !self.cascade.set_ratio(ratio) || !asked {
+        // (Whatever its rules ask: any line is of the screen's pixels, `line_width`, a field's width, a list's marker.)
+        if !self.cascade.set_ratio(ratio) {
             return 0;
         }
+        let _measured = crate::device::Measured::at(ratio);
         let all: HashSet<ElementId> = self.node_of.keys().collect();
         if all.is_empty() { 0 } else { self.rebuild(all, patched) }
     }
@@ -1427,7 +1428,9 @@ impl CompiledPage {
         std::mem::swap(&mut c.dom, &mut self.dom);
         std::mem::swap(&mut c.tree, &mut self.tree);
         let pass = c.match_pass(kind);
+        let measured = crate::device::Measured::at(c.cascade.ratio_styled());
         let out = f(c);
+        drop(measured);
         c.note_has_asked(&pass);
         drop(pass);
         std::mem::swap(&mut c.dom, &mut self.dom);
@@ -1550,9 +1553,11 @@ impl CompiledPage {
         (count, patched)
     }
 
-    /// The density of the screen the page is styled for; None when nothing of it depends on one.
+    /// The density of the screen the page is styled for; None when nothing of it asked it, and a CSS pixel covers whole
+    /// pixels of the screen (its lines would be others where it does not: `line_width`).
     pub fn pixel_ratio_asked(&self) -> Option<f64> {
-        self.compilation.as_ref().and_then(|c| c.cascade.ratio_asked())
+        let cascade = &self.compilation.as_ref()?.cascade;
+        cascade.ratio_asked().or_else(|| Some(cascade.ratio_styled()).filter(|r| r.fract() != 0.0))
     }
 
     /// The page for a user who asked for less motion, or no longer does: how many nodes changed, and which.

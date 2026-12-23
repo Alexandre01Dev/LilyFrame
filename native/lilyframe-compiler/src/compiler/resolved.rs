@@ -454,7 +454,7 @@ impl Compilation {
             (c.border_bottom, &c.border_style_bottom, c.border_color_bottom, ["border-bottom-width", "border-bottom-style", "border-bottom-color"]),
             (c.border_left, &c.border_style_left, c.border_color_left, ["border-left-width", "border-left-style", "border-left-color"]),
         ] {
-            put!(width_name, px(if matches!(style.as_str(), "none" | "hidden") { 0.0 } else { width }));
+            put!(width_name, px(if matches!(style.as_str(), "none" | "hidden") { 0.0 } else { super::build::line_width(width) }));
             put!(style_name, style.to_string());
             put!(color_name, color(rgba));
         }
@@ -470,9 +470,9 @@ impl Compilation {
             });
         }
         put!("outline-style", c.outline_style.to_string());
-        put!("outline-width", px(c.outline_width));
+        put!("outline-width", px(super::build::line_width(c.outline_width)));
         put!("outline-color", color(c.outline_color));
-        put!("outline-offset", px(c.outline_offset));
+        put!("outline-offset", px(super::build::line_offset(c.outline_offset)));
         put!("box-shadow", shadows(c.box_shadows.as_deref(), c.color, true));
         put!("object-fit", c.object_fit.to_string());
         put!("object-position", place(&c.object_position));
@@ -1302,10 +1302,11 @@ fn as_computed(property: &str, value: String, color: u32) -> String {
     }
     let degrees = |w: &str| crate::registered::angle(w).filter(|_| w != "0").map(|a| format!("{}deg", css_number(a)));
     match property {
-        "clip" | "clip-path" | "shape-outside" | "perspective" | "overflow-clip-margin" | "-webkit-text-stroke-width" | "column-rule-width"
+        "clip" | "clip-path" | "shape-outside" | "perspective" | "overflow-clip-margin" | "-webkit-text-stroke-width"
         | "grid-template-columns" | "grid-template-rows" | "grid-auto-columns" | "grid-auto-rows" => {
             each(&value, &|w| (w == "0").then(|| "0px".into()))
         }
+        "column-rule-width" => each(&value, &|w| crate::values::border_width(w).map(|v| px(super::build::line_width(v)))),
         name if name.starts_with("scroll-margin") || name.starts_with("scroll-padding") => each(&value, &|w| (w == "0").then(|| "0px".into())),
         "stroke-width" | "stroke-dashoffset" | "stroke-dasharray" => each(&value, &|w| number(w).map(px)),
         "rotate" => each(&value, &degrees),

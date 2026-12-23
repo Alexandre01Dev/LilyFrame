@@ -390,9 +390,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             s.inset = UiEdgeLengths::Auto;
         }
     }
-    // Border widths snapped as Edge 158 snaps them at a device pixel ratio of 1: over 0 and under 1 px is 1, more is
-    // floored.
-    let snap = |w: f64| if w <= 0.0 { 0.0 } else if w < 1.0 { 1.0 } else { (w + 1e-9).floor() };
+    let snap = super::build::line_width;
     s.border = UiEdges::new(
         snap(if c.styled_left { c.border_left } else { 0.0 }),
         snap(if c.styled_top { c.border_top } else { 0.0 }),

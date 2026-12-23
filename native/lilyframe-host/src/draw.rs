@@ -1544,7 +1544,7 @@ fn corner_squares(rect: Rect, b: Corners) -> [(Rect, Rect); 4] {
 /// A rectangle on whole device pixels, as Chromium paints backgrounds and borders (the C# `SnapToPixels`): halves go up,
 /// as LayoutUnit rounds (to even would take 816.5 to 816, a pixel short).
 pub fn snap(rect: Rect, scale: f32) -> Rect {
-    let s = scale.max(1.0);
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     let half_up = |v: f32| (v + 0.5).floor();
     let left = half_up(rect.x * s);
     let top = half_up(rect.y * s);

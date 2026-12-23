@@ -3017,7 +3017,7 @@ impl MatchedCache {
 fn content_box(c: &Computed, cw: f64, ch: f64, sized: bool) -> (f64, f64) {
     let s = &c.style;
     let edge = |l: UiLength| l.resolve(cw).unwrap_or(0.0);
-    let border = |styled: bool, w: f64| if styled { w } else { 0.0 };
+    let border = |styled: bool, w: f64| if styled { super::build::line_width(w) } else { 0.0 };
     let across = edge(s.padding.left) + edge(s.padding.right) + border(c.styled_left, c.border_left) + border(c.styled_right, c.border_right);
     let down = edge(s.padding.top) + edge(s.padding.bottom) + border(c.styled_top, c.border_top) + border(c.styled_bottom, c.border_bottom);
     let border_box = s.box_sizing == UiBoxSizing::BorderBox;
