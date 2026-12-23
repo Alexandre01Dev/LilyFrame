@@ -44,6 +44,20 @@ Quote: **yes**, with the date and what each column is. We use 21 to 52 % less th
 WebKit we use less on the two heavy ones, as much on GitHub's, and 29 to 80 MB more on the five light ones. WebKit's column
 is a window with a web view and nothing around it: no address bar, no tabs, no settings; it is not Safari.
 
+The same, 45 seconds after the page was opened instead of 15 (01:37 to 01:56, two rounds; two checks of a source file, of
+two seconds each, ran on the machine meanwhile). By then the spare page process has been given back. MB, [each round]:
+
+| Page | Ours | Brave | WebKit |
+|---|---|---|---|
+| example.com | 81, 100 | 178, 179 | **70, 72** |
+| en.wikipedia.org/wiki/Frog | 199, 152 | 261, 265 | **142, 143** |
+| react.dev | 130, 161 | 275, 272 | **115, 115** |
+| news.ycombinator.com | 86, 106 | 154, 179 | **77, 76** |
+
+Quote: the range, never the lower figure alone. Our own spread is wide (19 to 47 MB between two rounds, the page process
+and the window's most of it) where the two others give the same figure twice: it is not explained yet, and is the next
+thing to look at.
+
 What ours is made of, on example.com: the program that drives the browser 25, its window 27, the page 33, the page
 process kept ready 22. The aims set for the project are half reached: a light page is 7 MB over 100 as long as the spare
 page process is there, and speedtest.net is at 257 at rest, its peak not measured again on this build.
@@ -480,6 +494,19 @@ its date** (one page).
 | 20 files of 1 MB with `fetch` | 1355 to 1477 ms in 0.3.9, **49 to 84** in 0.3.10 | Brave 46 to 65 | 21 or 22 December 2026 | with its date |
 | Longest frame during that `fetch` | **8.8 to 10.1 ms** | Brave 9.3 to 38.8 ms | 21 or 22 December 2026 | with its date |
 | speedtest.net while it runs, frames a second | 102 to 118 | Brave 124 to 132 | 21 or 22 December 2026 | with its date |
+
+A canvas's calls, from a script on QuickJS, nanoseconds a call (median of three, 2026-12-23, the machine busy with other
+work: the columns were taken in turn, their differences count, not the figures alone). A canvas may since be drawn from a
+page and from its frames of the same origin, which made each call look its window up; it is now looked up once a context:
+
+| Call | Before frames could share | Shared, looked up at each call | Looked up once |
+|---|---|---|---|
+| `translate`, the page's canvas | 270 | 275 | 261 |
+| `fillRect`, the page's canvas | 3,183 | 3,158 | 3,092 |
+| `translate`, a frame's own canvas | 254 | 533 | 514 |
+| `fillRect`, a frame's own canvas | 3,128 | 3,682 | 3,353 |
+
+Quote: **no**. A frame's own canvas is still slower than before on that small engine; the browser runs V8, not measured here.
 
 ## Rules for a new figure
 
