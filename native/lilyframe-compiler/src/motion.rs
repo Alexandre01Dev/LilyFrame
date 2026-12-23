@@ -144,7 +144,8 @@ pub fn time(value: &str) -> Option<f64> {
     if let Some(s) = value.strip_suffix('s').and_then(number) {
         return Some(s * 1000.0);
     }
-    (value == "0").then_some(0.0)
+    // (A 0 without its unit is no time: in `animation: a 1s 0` it is the iteration count.)
+    None
 }
 
 /// steps()'s jump positions (CSS Easing 1 §3.1).
@@ -1673,6 +1674,20 @@ impl AnimationLists {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As Chromium 152 reads them (`CSSStyleDeclaration`).
+    #[test]
+    fn a_zero_without_its_unit_is_a_count_and_no_time() {
+        let read = |value: &str| AnimationLists::shorthand(value).map(|l| (l.durations[0].clone(), l.delays[0].clone(), l.iterations[0].clone()));
+        let told = |duration: &str, count: &str| Some((duration.to_string(), "0s".to_string(), count.to_string()));
+        assert_eq!(read("a 1s 0"), told("1s", "0"));
+        assert_eq!(read("a 0 0s"), told("0s", "0"));
+        assert_eq!(read("a 0s both"), told("0s", "1"));
+        assert_eq!(read("a 0s 0 0"), None);
+        assert_eq!(time("0"), None);
+        assert!(TransitionSpec::shorthand("color 0").is_none());
+        assert!(TransitionSpec::shorthand("color 0 1s").is_none());
+    }
 
     #[test]
     fn transitions_and_easings() {
