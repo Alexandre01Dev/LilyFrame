@@ -3281,6 +3281,8 @@ struct Segment<'s, S: Source> {
     gap: f64,
     /// It ends with start edges that take room, before a space (`Breaker::segment_before`).
     starts: bool,
+    /// It ends with an inline box that has nothing in it.
+    vacant: bool,
 }
 
 /// A segment's measure so far.
@@ -3621,8 +3623,13 @@ impl<'s, S: Source> Breaker<'s, S> {
             content: false,
             snap,
         };
-        // Before the start edges that end the segment so far (they may go with what follows).
-        let mut opened: Option<(Measure, Cursor<'s, S>)> = None;
+        // Before the start edges that end the segment so far (they may go with what follows), and `vacant` there; how many of
+        // their boxes are still open, whether one holds an absolute box's place, and whether an end edge came after them.
+        let mut opened: Option<(Measure, Cursor<'s, S>, bool)> = None;
+        let (mut inside, mut held, mut closed) = (0usize, false, false);
+        // It ends with an inline box that has nothing in it; and what comes next is a word or an atomic inline.
+        let mut vacant = false;
+        let ended;
         let (mut word, mut atomic) = (false, false);
         // Its last content is an atomic inline; a line may break after that, or between its last word and one: they are in
         // boxes that wrap, or end there in one that does, and then the characters say too (`Cursor::closed`).
@@ -3735,26 +3742,51 @@ impl<'s, S: Source> Breaker<'s, S> {
                     // A line breaks at a space, not before the start edges it comes after: they are on the line of the word
                     // before them (Chromium 152, probed; WPT css-sizing `slice-intrinsic-size`).
                     if matches!(piece, Some(Piece::Space { breaks: true, .. }))
-                        && opened.as_ref().is_some_and(|(before, _)| before.content && before.width != at.width)
+                        && opened.as_ref().is_some_and(|(before, ..)| before.content && before.width != at.width)
                         // (A space alone in their box has nothing to take them along.)
                         && (keeps || matches!(cursor.clone().next(), None | Some(Piece::Close { .. })))
                     {
                         (starts, opened) = (true, None);
                     }
+                    ended = matches!(piece, Some(Piece::Word { .. } | Piece::Atomic { .. }));
                     if let Some(piece) = piece {
                         cursor.unread(piece, mark);
                     }
                     break;
                 }
             };
-            if !opening {
-                opened = None;
-            } else if opened.is_none()
-                && let Some(piece) = piece
-            {
-                let mut before = cursor.clone();
-                before.unread(piece, mark);
-                opened = Some((at, before));
+            match piece {
+                // (Its own place says nothing of what is around it, but that the box it is in is not empty; after an empty one
+                // it goes with a word or an atomic inline that follows, but an ideograph.)
+                Some(piece @ Piece::Open { mark: true, .. }) => {
+                    held |= inside > 0;
+                    if opened.is_none() && vacant {
+                        let mut before = cursor.clone();
+                        before.unread(piece, mark);
+                        if !self.before_ideograph(&before) {
+                            opened = Some((at, before, true));
+                            (inside, held, closed) = (0, false, true);
+                        }
+                    }
+                }
+                Some(Piece::Close { mark: true, .. }) => {}
+                Some(piece) if opening => {
+                    inside += 1;
+                    if opened.is_none() {
+                        let mut before = cursor.clone();
+                        before.unread(piece, mark);
+                        opened = Some((at, before, vacant));
+                        (inside, held, closed) = (1, false, false);
+                    }
+                    vacant = true;
+                }
+                // (An empty box stays with what is before it, but in one that goes with what follows.)
+                Some(Piece::Close { .. }) if inside > 1 || inside == 1 && held => {
+                    inside -= 1;
+                    closed = true;
+                }
+                Some(Piece::Close { .. }) => (opened, inside) = (None, 0),
+                _ => (opened, inside, vacant) = (None, 0, false),
             }
             at.width += at.snap.before(owner, width) + width;
             if wording {
@@ -3765,9 +3797,9 @@ impl<'s, S: Source> Breaker<'s, S> {
             at.content |= width != 0.0;
             at.pieces += 1;
         }
-        let (measure, after) = match opened {
-            Some((measure, start)) if measure.content => (measure, start),
-            _ => (at, cursor),
+        let (measure, after, vacant) = match opened {
+            Some((measure, start, vacant)) if measure.content && (ended || !closed) => (measure, start, vacant),
+            _ => (at, cursor, vacant),
         };
         Segment {
             width: measure.width,
@@ -3784,6 +3816,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             soft,
             gap,
             starts,
+            vacant,
         }
     }
 
@@ -3859,6 +3892,8 @@ impl<'s, S: Source> Breaker<'s, S> {
         // The width a line may break before its last segment in: just less than it takes; and whether that is an atomic inline.
         let mut before_last = None;
         let mut atomic_last = false;
+        // The last piece ends with an empty inline box.
+        let mut vacant = false;
         // The kerning across the opportunity just read, and its text: the line's when the next segment is on it.
         let mut joint: Option<(u32, f64)> = None;
         loop {
@@ -4127,6 +4162,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         soft,
                         gap,
                         starts: _,
+                        vacant: segment_vacant,
                     } = segment;
                     // An absolute box after a space with no room for it is after the break there, at the next line's start
                     // (Blink's `LineBreaker::NextLine`: it is no item that can trail; Chromium 152, probed; WPT CSS2
@@ -4218,8 +4254,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                             }
                         }
                         // An absolute box right where the line breaks stays on it, unless the space before it has no room there
-                        // (Blink breaks after its item: Chromium 152, probed; not in an inline box that opens there).
-                        if from.at_a_place() && width + space_gap + space <= line_width + text::UNIT + FIT_EPSILON {
+                        // (Blink breaks after its item: Chromium 152, probed; not in an inline box that opens there), or an
+                        // empty box ends the line before it, but where an ideograph comes next: its text may break before it.
+                        if from.at_a_place() && (pending.is_some() || !vacant || self.before_ideograph(&from)) && width + space_gap + space <= line_width + text::UNIT + FIT_EPSILON {
                             while from.at_a_place()
                                 && let Some(Piece::Open { node, .. }) = from.next()
                             {
@@ -4237,7 +4274,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                             // The end edges right after the space the line breaks at end it, past its width if need
                             // be: the space goes at the line's end, the edges are glued to the content before it (as
                             // Edge 158 breaks `<span>ab </span><span>cd`). So do the empty boxes there.
-                            let (closes, edges, edges_extent, after) = self.trails(&from);
+                            let (closes, edges, edges_extent, after) = self.line_end(&from, pending.is_some());
                             if closes > 0 {
                                 if let Some((sink, offset, share, line)) = place.as_mut() {
                                     let x = *offset + width + hang + *share * spaces as f64;
@@ -4276,6 +4313,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         }
                         self.emit_hyphenated(&before, pieces, x + edges_gap, *line, &mut **sink, ahead, hyphen, trim);
                     }
+                    vacant = segment_vacant;
                     if segment_inked {
                         atomic_last = atomic;
                         if !first && !glued {
@@ -4648,41 +4686,50 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
     }
 
-    /// What ends a line that breaks at `from`: the edges up to the last end edge before anything else, whatever their room.
-    /// A box that opens there and holds something goes with it (Blink's `LineBreaker::Rewind`, then the tags as items that
-    /// trail, less the last open ones, `RewindTrailingOpenTags`; Chromium 152, probed). As `closes`.
-    fn trails(&self, from: &Cursor<'s, S>) -> (usize, f64, Extent, Cursor<'s, S>) {
-        let (count, width, extent, cursor) = self.closes(from);
-        if !matches!(cursor.queued[0], Some(Piece::Open { mark: false, .. })) {
-            return (count, width, extent, cursor);
-        }
-        self.trailing_boxes(count, width, extent, cursor)
-    }
-
-    /// `trails`, past the first box that opens there.
+    /// What stays on the line that breaks at `from`, though what comes after it does not: the inline boxes with nothing in
+    /// them, however wide their edges are, and with `closes` the end edges of those around (Blink's `LineBreaker::Rewind`, then the
+    /// tags as items that trail, less the last open ones, `RewindTrailingOpenTags`; Chromium 152, probed: 390 rows
+    /// of `<i></i><b></b>text`, `aa <u></u><i></i>`, `<b> </b>`; an absolute box's place goes with the empty box after it,
+    /// and else with what follows; a box with one in it is not empty). How many pieces, their width and extent, and the
+    /// cursor after them.
     #[inline(never)]
-    fn trailing_boxes(&self, count: usize, width: f64, extent: Extent, cursor: Cursor<'s, S>) -> (usize, f64, Extent, Cursor<'s, S>) {
-        let mut ended = (count, width, extent, cursor.clone());
-        let (mut count, mut width, mut extent, mut cursor) = (count, width, extent, cursor);
+    fn line_end(&self, from: &Cursor<'s, S>, closes: bool) -> (usize, f64, Extent, Cursor<'s, S>) {
+        let mut cursor = from.clone();
+        let mut found = (0, 0.0, Extent::NONE, from.clone());
+        let (mut count, mut width, mut extent) = (0, 0.0, Extent::NONE);
+        // The boxes open there, and the absolute boxes' places among them.
+        let mut open = 0usize;
         loop {
-            let piece = cursor.next();
+            let (edge, ascent, descent, place) = match cursor.next() {
+                Some(Piece::Open { mark: true, .. }) if open > 0 => return found,
+                Some(Piece::Open { mark: true, .. } | Piece::Close { mark: true, .. }) => {
+                    count += 1;
+                    continue;
+                }
+                Some(Piece::Open { width, ascent, descent, place, .. }) => {
+                    open += 1;
+                    (width, ascent, descent, place)
+                }
+                Some(Piece::Close { width, ascent, descent, place, .. }) if open > 0 || closes => {
+                    open = open.saturating_sub(1);
+                    (width, ascent, descent, place)
+                }
+                // (White space alone in a box collapses with what is before it.)
+                Some(Piece::Space { kept: false, width: 0.0, .. } | Piece::Opportunity { .. }) if open > 0 => {
+                    count += 1;
+                    continue;
+                }
+                _ => return found,
+            };
             count += 1;
-            match piece {
-                Some(Piece::Open { width: edge, ascent, descent, place, mark: false, .. }) => {
-                    width += edge;
-                    extent = extent.join(Extent::NONE.with(ascent, descent, place));
+            width += edge;
+            extent = extent.join(Extent::NONE.with(ascent, descent, place));
+            if open == 0 {
+                let mark = cursor.mark();
+                if let Some(piece) = cursor.next() {
+                    cursor.unread(piece, mark);
                 }
-                Some(Piece::Close { width: edge, ascent, descent, place, .. }) => {
-                    width += edge;
-                    extent = extent.join(Extent::NONE.with(ascent, descent, place));
-                    let mark = cursor.mark();
-                    if let Some(piece) = cursor.next() {
-                        cursor.unread(piece, mark);
-                    }
-                    ended = (count, width, extent, cursor.clone());
-                }
-                Some(Piece::Space { width: 0.0, .. } | Piece::Opportunity { .. }) => {}
-                _ => return ended,
+                found = (count, width, extent, cursor.clone());
             }
         }
     }
@@ -4698,6 +4745,21 @@ impl<'s, S: Source> Breaker<'s, S> {
     fn places(&self, from: &Cursor<'s, S>, pieces: usize) -> bool {
         let mut cursor = from.clone();
         (0..pieces).any(|_| matches!(cursor.next(), Some(Piece::Open { mark: true, .. })))
+    }
+
+    /// Whether an ideograph is the first letter from `from`.
+    #[inline(never)]
+    fn before_ideograph(&self, from: &Cursor<'s, S>) -> bool {
+        const LOOKAHEAD: usize = 16;
+        let mut cursor = from.clone();
+        for _ in 0..LOOKAHEAD {
+            match cursor.next() {
+                Some(Piece::Word { text, .. }) => return text.chars().next().is_some_and(text::ideograph),
+                Some(Piece::Open { .. } | Piece::Close { .. } | Piece::Opportunity { .. }) => {}
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Whether a line `line_width` wide breaks after the segment that ends at `after`, `reach` from its start: what comes
@@ -5631,8 +5693,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                     cursor.unread(piece, mark);
                     let mut from = cursor;
                     let mut ended = None;
-                    if let (true, Some(last)) = (spaced, last) {
-                        let (closes, edges, _, after) = self.closes(&from);
+                    if let Some(last) = last {
+                        let (closes, edges, _, after) = self.line_end(&from, spaced);
                         if closes > 0 {
                             let last = match words.take() {
                                 Some((node, widest, _)) if node == space_of => widest,

@@ -25133,6 +25133,9 @@ mod chosen_beside_floats;
 /// Thousands of boxes in one inline box.
 mod many_in_inline_boxes;
 
+/// Rows of images and inline blocks, and the empty boxes among them, where their lines break.
+mod rows_of_atomics;
+
 /// Lines whose text grows or shrinks to their room.
 mod text_fit;
 

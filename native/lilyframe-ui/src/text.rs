@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::flex::{MeasureMode, MeasureRequest, Size};
 pub use justify::TextJustify;
-pub(crate) use justify::{Shares, stretches};
+pub(crate) use justify::{Shares, ideograph, stretches};
 
 /// How many of the screen's pixels a CSS pixel covers (a double's bits; 1 unless the host says otherwise), read by
 /// `line_metrics` alone, for the half-leading: Chromium lays a page out in the screen's pixels.
