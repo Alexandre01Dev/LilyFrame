@@ -33,7 +33,7 @@ fun Bar(value: Int): Node {
 }
 
 fun Slot(item: Item): Node {
-    return <li class={s.slot} title="${price(item.name)} coins" onClick={fun(e: Event): Void { use(item.name); }}>
+    return <li class={s.slot} title={"${price(item.name)} coins"} onClick={fun(e: Event): Void { use(item.name); }}>
         <span class={s.name(rank: rankOf(item.rank))}>{item.name}</span>
         <span class={s.count}>{item.count}</span>
     </li>;
