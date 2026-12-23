@@ -1837,7 +1837,11 @@ impl CompiledPage {
         let pass = c.match_pass("DOM changes");
         // (On the pixels the page is styled for, as a restyle is: `with_compilation`.)
         let measured = crate::device::Measured::at(c.cascade.ratio_styled());
+        // (As the page's compilation holds it. Before, a font that came had its folder asked of the system for each of
+        // the elements set in it.)
+        let checking = crate::site::checking();
         let mut out = c.restructure(changes);
+        drop(checking);
         drop(measured);
         c.note_has_asked(&pass);
         if pass.refused().is_some() {
