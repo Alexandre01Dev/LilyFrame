@@ -323,6 +323,14 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             }
         }
     };
+    let left_to_right_over = match c.unicode_bidi {
+        UiTextFlags::UnicodeBidiBidiOverride | UiTextFlags::UnicodeBidiIsolateOverride => c.direction == "ltr",
+        UiTextFlags::None => parent.left_to_right_over && matches!(display, "inline" | "contents"),
+        _ => false,
+    };
+    if c.left_to_right_over != left_to_right_over {
+        c.left_to_right_over = left_to_right_over;
+    }
     if c.ruby_inside != ruby_inside {
         c.ruby_inside = ruby_inside;
     }

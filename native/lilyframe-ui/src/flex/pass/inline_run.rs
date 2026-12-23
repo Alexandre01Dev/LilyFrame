@@ -227,6 +227,8 @@ struct RunSource<'a, S: LayoutSource> {
     hollow: bool,
     /// The container sets its text right to left whatever its characters.
     overrides: bool,
+    /// The container is right to left.
+    rtl: bool,
     /// Its container is in a ruby column.
     columned: bool,
     /// Its absolute boxes are given their places (not when it is only measured).
@@ -375,6 +377,10 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
 
     fn overrides(&self, _container: u32) -> bool {
         self.overrides
+    }
+
+    fn right_to_left(&self, _container: u32) -> bool {
+        self.rtl
     }
 
     fn hollow(&self, node: u32) -> bool {
@@ -1327,6 +1333,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             annotated: self.annotated_run,
             hollow: strut.is_some_and(|strut| strut.hollow),
             overrides: rtl && strut.is_some_and(|strut| strut.bidi.overrides()),
+            rtl,
             columned: self
                 .source
                 .parent(run.container)
@@ -1447,6 +1454,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // (Their widths need nothing of it.)
                 annotated: false,
                 hollow: false,
+                rtl: self.style(container).text_direction == crate::flex::Direction::Rtl,
                 overrides: self.style(container).text_direction == crate::flex::Direction::Rtl
                     && measurer
                         .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))

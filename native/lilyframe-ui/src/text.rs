@@ -303,14 +303,18 @@ impl Font {
         }
     }
 
-    /// The kerning adjustment after `left` when `right` follows it, at the font's pixel size (0 without a pair).
+    /// The kerning adjustment after `left` when `right` follows it, at the font's pixel size (0 without a pair, and
+    /// between letters of two scripts: `ТA`, a Cyrillic letter and a Latin one).
     pub fn kern(&self, left: char, right: char) -> f64 {
         let pairs = self.pairs_after(left).unwrap_or(&self.kerning);
         if pairs.is_empty() {
             return 0.0;
         }
         let key = (u64::from(left as u32) << 32) | u64::from(right as u32);
-        pairs.binary_search_by_key(&key, |&(key, _)| key).map_or(0.0, |index| pairs[index].1)
+        match pairs.binary_search_by_key(&key, |&(key, _)| key) {
+            Ok(index) if !script::differ(left, right) => pairs[index].1,
+            _ => 0.0,
+        }
     }
 
     /// The kerning pairs that start with `left`; `None` for a character that is not ASCII (they are among them all).
@@ -1013,6 +1017,9 @@ pub(crate) struct Words<'a, 't> {
     kerns: bool,
     /// How the last word kerns with the space after it is in its width and that space's already.
     counted: bool,
+    /// It is set in a right-to-left context, and the last letter before the text ([`Words::across`]).
+    right_to_left: bool,
+    led: Option<char>,
     /// The text's only word was a zero-width space.
     held: bool,
     /// A zero-width space ended the previous word; and one came between the previous word and the last one read (after
@@ -1026,6 +1033,42 @@ impl<'t> Words<'_, 't> {
     pub(crate) fn wrapping(mut self, wraps: bool) -> Self {
         self.whole = !wraps;
         self
+    }
+
+    /// The last letter of the texts before it on its lines.
+    pub(crate) fn after(mut self, letter: Option<char>) -> Self {
+        self.led = letter;
+        self
+    }
+
+    /// Its context is right to left ([`Words::across`]).
+    pub(crate) fn in_right_to_left(mut self, right_to_left: bool) -> Self {
+        self.right_to_left = right_to_left;
+        self
+    }
+
+    /// How the white space before `at` kerns with `last` before it and with `next` after it. Chromium 152 shapes a text
+    /// by runs of one direction and one script, and nothing kerns from one to the next: white space is of the script of
+    /// the letter before it, wherever that is (`Привет W` has none of the pair of a space and a `W`, `abc W` has it), and
+    /// of the direction of the letters on its two sides, or of its context's when they differ.
+    fn across(&self, last: Option<char>, next: Option<char>, at: usize) -> f64 {
+        use crate::bidi::{Class, class_of};
+        let before = last.map_or(0.0, |last| self.setter.kern(last, ' '));
+        let after = next.map_or(0.0, |next| self.setter.kern(' ', next));
+        if before == 0.0 && after == 0.0 {
+            return 0.0;
+        }
+        // (Not looked for far, so that a text without a letter is not read again for each of its spaces.)
+        let letter = |c: char| script::of(c).map(|script| (script, matches!(class_of(c), Class::R | Class::Al)));
+        let left = self.text[..at].chars().rev().take(64).chain(self.led).find_map(letter);
+        let right = self.text[at..].chars().take(64).find_map(letter);
+        let turned = match (left, right) {
+            (Some((_, left)), Some((_, right))) if left == right => left,
+            _ => self.right_to_left,
+        };
+        let with = |side: Option<(u32, bool)>| side.is_none_or(|(_, side)| side == turned);
+        let one_script = left.is_none() || right.is_none() || left.map(|(script, _)| script) == right.map(|(script, _)| script);
+        (if with(left) { before } else { 0.0 }) + if with(right) && one_script { after } else { 0.0 }
     }
 
     /// Once every word is read: the collapsed spaces after the last one, one space's advance for each run of white
@@ -1182,7 +1225,7 @@ impl<'t> Iterator for Words<'_, 't> {
                     && space == Some(true)
                     && !self.tabbed
                     && (keeps || self.text[self.at..].chars().any(|c| !collapsible(c)));
-                let pair = if self.counted { self.setter.kern(current, ' ') } else { 0.0 };
+                let pair = if self.counted { self.across(Some(current), None, self.at) } else { 0.0 };
                 let second = self.setter.font.second_share(pair);
                 width += pair - second;
                 self.gap = match space {
@@ -1209,9 +1252,9 @@ impl<'t> Iterator for Words<'_, 't> {
         let last = self.last.replace(current);
         // Kerning with what is before it: across the space (the pairs with a space), or with the word it touches.
         let kerning = match last {
-            Some(last) if spaced && !counted => self.setter.kern(last, ' ') + self.setter.kern(' ', first),
+            Some(last) if spaced && !counted => self.across(Some(last), Some(first), start),
             // (A text's first word kerns with the space before it too.)
-            _ if spaced => self.setter.kern(' ', first),
+            _ if spaced => self.across(None, Some(first), start),
             Some(last) if joined => self.setter.kern(last, first),
             _ => 0.0,
         };
@@ -1725,6 +1768,8 @@ impl<'a> Setter<'a> {
             zero: false,
             broke: false,
             counted: false,
+            right_to_left: false,
+            led: None,
             held: false,
         }
     }
@@ -2174,6 +2219,7 @@ mod ideographs;
 mod justify;
 mod line_break;
 mod line_class;
+pub(crate) mod script;
 mod spaced_scripts;
 mod upright;
 

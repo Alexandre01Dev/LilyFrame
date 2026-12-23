@@ -1991,6 +1991,10 @@ impl inline::Source for PaintSource<'_> {
         inline::Source::embedding(self, container).is_some_and(|(bidi, rtl)| rtl && bidi.overrides())
     }
 
+    fn right_to_left(&self, container: u32) -> bool {
+        self.document.styles.get(container as usize).is_some_and(|style| style.layout.text_direction == crate::flex::Direction::Rtl)
+    }
+
     fn hollow(&self, node: u32) -> bool {
         self.document.styles.get(node as usize).and_then(|style| style.strut).is_some_and(|strut| strut.style.hollow)
     }

@@ -375,6 +375,9 @@ pub struct RareComputed {
     pub ruby: u8,
     /// Whether its children are in a ruby's lines, where a box is an inline one (`compiler::finish`).
     pub ruby_inside: bool,
+    /// Whether an override sets its letters left to right whatever they are (`compiler::finish`): the right-to-left ones
+    /// join the other way round.
+    pub left_to_right_over: bool,
     /// unicode-bidi (not inherited): its `text_flags` bits 4 to 6, sent on an inline box (document ABI 41).
     pub unicode_bidi: UiTextFlags,
     /// Multi-column layout (document ABI 44), none of it inherited: `column-count` (0 auto, at most 65535),
@@ -687,6 +690,7 @@ impl RareComputed {
             mix_blend: 0,
             ruby: 0,
             ruby_inside: false,
+            left_to_right_over: false,
             unicode_bidi: UiTextFlags::None,
             column_count: 0,
             column_width: 0.0,
