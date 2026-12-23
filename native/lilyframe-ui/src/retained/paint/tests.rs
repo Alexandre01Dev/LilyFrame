@@ -46,6 +46,7 @@ const SET: TextStyle = TextStyle {
     combine_upright: false,
     autospace: false,
     hollow: false,
+    fit: crate::text::TextFit::NONE,
     font_size: 16.0,
     line_height: crate::text::LineHeight::Normal,
     letter_spacing: 0.0,
@@ -12850,7 +12851,7 @@ fn an_initial_letter_lowers_and_indents_its_lines() {
     let paragraph = |indent: f64| {
         let mut block = static_block(200.0, 0.0);
         block.layout.height = Length::Auto;
-        let indent = crate::text::TextIndent { value: indent, percent: false };
+        let indent = crate::text::TextIndent { px: indent, percent: 0.0 };
         block.strut = Some(Strut { font, style: TextStyle { indent, ..SET } });
         block
     };
@@ -13055,7 +13056,7 @@ fn line_clamp_accounts_for_alignment_and_indent() {
         (64.0, TextAlign::Center, 0.0, "abcd…", 48.0),
         (40.0, TextAlign::Start, 8.0, "ab…", 24.0),
     ] {
-        let indent = TextIndent { value: indent, percent: false };
+        let indent = TextIndent { px: indent, percent: 0.0 };
         let style = TextStyle { align, indent, ..SET };
         let list = painted_clamp(width, 1, Length::Auto, style, true, &["abcd", "e"]);
         let marker = list.glyphs.iter().position(|g| g.character == '…').unwrap();
@@ -24036,6 +24037,7 @@ mod absolute_clips;
 mod bands;
 
 /// Text in a vertical writing mode.
+mod text_fit;
 mod vertical_text;
 
 /// A column flex item in a perpendicular writing mode: its main size is its inline size, its base size and its

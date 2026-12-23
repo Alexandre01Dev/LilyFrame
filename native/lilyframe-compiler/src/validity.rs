@@ -101,7 +101,7 @@ const OTHER_PROPERTIES: &[&str] = &[
     "animation-direction", "animation-fill-mode", "animation-play-state", "translate", "rotate", "scale", "perspective", "perspective-origin", "transform-origin", "-webkit-transform-origin", "word-wrap", "border-inline-start",
     "border-inline-end", "border-block-start", "border-block-end", "content", "unicode-bidi", "text-orientation",
     "text-combine-upright", "-webkit-text-combine",
-    "-webkit-line-clamp", "clip", "quotes", "tab-size",
+    "-webkit-line-clamp", "clip", "quotes", "tab-size", "text-fit",
     // The flexible boxes of 2009 (`LegacyBox`).
     "-webkit-box-orient", "-webkit-box-direction", "-webkit-box-pack", "-webkit-box-align", "-webkit-box-flex", "-webkit-box-ordinal-group",
     // Size containment's sizes (document ABI 29).
@@ -370,6 +370,20 @@ pub fn is_valid(property: &str, value: &str) -> bool {
         return false;
     }
     // A number of spaces, or a length: one, not negative.
+    if property == "text-fit" {
+        // `[none | grow | shrink] [consistent | per-line | per-line-all]? <percentage [0,∞]>?` (Chromium 152).
+        let parts = crate::values::length_parts(value);
+        let share = |part: &str| {
+            let percent = part.strip_suffix('%').and_then(|share| share.parse::<f64>().ok());
+            percent.map_or_else(|| crate::values::pixels_and_percent(part).is_some_and(|(px, _)| px == 0.0), |percent| percent >= 0.0)
+        };
+        let rest = match parts.as_slice() {
+            ["none" | "grow" | "shrink", "consistent" | "per-line" | "per-line-all", rest @ ..] => rest,
+            ["none" | "grow" | "shrink", rest @ ..] => rest,
+            _ => return false,
+        };
+        return rest.is_empty() || rest.len() == 1 && share(rest[0]);
+    }
     if property == "tab-size" {
         return tokens.len() == 1 && (tokens[0].parse::<f64>().is_ok_and(|n| n >= 0.0) || lengths_valid("padding-left", &tokens) && !tokens[0].ends_with('%'));
     }

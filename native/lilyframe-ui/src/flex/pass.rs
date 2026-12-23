@@ -7661,7 +7661,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// How far below the top of its first line the text of `node` starts, by its `text-box-edge` (Chromium 152
     /// `inline_layout_algorithm.cc`, `ApplyTextBoxTrim`).
     fn trimmed_start(&self, node: u32, lines: &crate::inline::Lines) -> f64 {
-        let (Some(baseline), Some(strut)) = (lines.first_baseline, self.line_strut(node, true)) else {
+        let (Some(baseline), Some(strut)) = (lines.first_baseline, self.line_strut(node, true, lines.fits.map_or(1.0, |[first, _]| first))) else {
             return 0.0;
         };
         baseline - self.text_edges(node, &strut).0
@@ -7669,7 +7669,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// How far above the bottom of its lines, which start at `top`, it ends: not above the floats that a break there clears.
     fn trimmed_end(&self, node: u32, lines: &crate::inline::Lines, top: f64) -> f64 {
-        let (Some(baseline), Some(strut)) = (lines.last_baseline, self.line_strut(node, lines.count == 1)) else {
+        let (Some(baseline), Some(strut)) = (lines.last_baseline, self.line_strut(node, lines.count == 1, lines.fits.map_or(1.0, |[_, last]| last))) else {
             return 0.0;
         };
         let trimmed = lines.height - baseline - self.text_edges(node, &strut).1;

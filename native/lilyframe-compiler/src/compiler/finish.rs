@@ -14,6 +14,15 @@ pub(super) fn unboxed_contents(tag: &str) -> bool {
     )
 }
 
+/// The text flags a block container's lines are laid out by, all inherited: `text-fit`, `text-orientation` and
+/// `text-wrap-style`.
+const LINES_OF_BLOCKS: u32 = 0b11 << 19 | 0b11 << 16 | 0b11_1111 << 9;
+
+/// Those of an anonymous block, from the box it is in.
+pub(super) fn anonymous_text_flags(around: &UiStyle) -> UiTextFlags {
+    UiTextFlags(around.text_flags.0 & LINES_OF_BLOCKS)
+}
+
 /// What is left of a line break's style: Blink makes a `<br>` a text (`HTMLBRElement::CreateLayoutObject`), which has no
 /// position, no float, no edges and no alignment of its own.
 pub(super) fn break_style(s: &mut UiStyle) {
@@ -538,8 +547,8 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // its strut fields. Of the other boxes, an override is around their lines, and with `plaintext` each paragraph has its
     // own direction, which moves its lines unless `text-align` names a side (`inline_box_only` clears it where the box
     // stops being an inline one).
-    // text-wrap-style (bits 19 and 20) and text-orientation (bits 16 and 17), inherited: how a block container's lines
-    // are chosen, and the baseline of vertical ones, with its strut fields.
+    // text-wrap-style (bits 19 and 20), text-orientation (bits 16 and 17) and text-fit (bits 9 to 14), inherited: how a
+    // block container's lines are chosen, the baseline of vertical ones, how they are scaled, with its strut fields.
     s.text_flags = if s.display == UiDisplay::Inline {
         c.unicode_bidi
     } else {
@@ -550,7 +559,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             bidi @ (UiTextFlags::UnicodeBidiPlaintext | UiTextFlags::UnicodeBidiBidiOverride | UiTextFlags::UnicodeBidiIsolateOverride) => bidi,
             _ => UiTextFlags::None,
         };
-        UiTextFlags(super::build::text_wrap_of(c).0 & (0b11 << 19 | 0b11 << 16) | bidi.0)
+        UiTextFlags(super::build::text_wrap_of(c).0 & LINES_OF_BLOCKS | bidi.0)
     };
     // column-gap: normal is 1em in a multi-column container, a block container with a count or a width (document ABI 44:
     // the core takes the style's column gap; Blink: ComputedStyle::ColumnGap's normal, the font size).

@@ -2,7 +2,7 @@
 //! 5c5d5bcb compiles them.
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::Node;
-use lilyframe_compiler::ui::{UiFontKerning, UiLength};
+use lilyframe_compiler::ui::{UiFontKerning, UiLength, UiTextFlags};
 
 fn page(css: &str, body: &str) -> CompiledPage {
     let html = format!("<!doctype html><html><head><style>{css}</style></head><body>{body}</body></html>");
@@ -29,10 +29,32 @@ fn text_indent_goes_on_boxes_inherited_as_its_computed_length() {
     assert_eq!(tagged(&p, "p").style.text_indent, UiLength::Points(40.0));
     let p = page("p { text-indent: -10% }", "<p>Back</p>");
     assert_eq!(tagged(&p, "p").style.text_indent, UiLength::Percent(-10.0));
-    // A calc() of both stays refused, and is said so.
-    let p = page("p { text-indent: calc(10px + 5%) }", "<p>Refused</p>");
-    assert_eq!(tagged(&p, "p").style.text_indent, UiLength::Auto);
-    assert!(p.unsupported.iter().any(|u| u.starts_with("text-indent: calc(")), "{:?}", p.unsupported);
+    // A calc() of both is resolved in the core, as any other length.
+    let p = page("p { text-indent: calc(10px + 5%) }", "<p>Both</p>");
+    assert_eq!(tagged(&p, "p").style.text_indent, UiLength::Calc(10.0, 5.0));
+    assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
+}
+
+/// `text-fit` (CSS Text 5; WPT css-text `text-fit`): which way the lines are scaled, which of them together, and how far in
+/// thousandths; inherited, on the block and on its text.
+#[test]
+fn text_fit_says_how_the_lines_are_scaled() {
+    let of = |value: &str| {
+        let p = page(&format!("div {{ text-fit: {value} }}"), "<div><p>Fit</p></div>");
+        let read = |n: &Node| (n.style.text_flags.0 >> 9 & 0xF, n.style.text_align.0 >> 16);
+        assert_eq!(read(tagged(&p, "div")), read(tagged(&p, "p")), "{value}");
+        read(tagged(&p, "p"))
+    };
+    let (grow, shrink) = (UiTextFlags::FitGrow.0 >> 9, UiTextFlags::FitShrink.0 >> 9);
+    let (line, all) = (UiTextFlags::FitPerLine.0 >> 9, UiTextFlags::FitPerLineAll.0 >> 9);
+    assert_eq!(of("none"), (0, 0));
+    assert_eq!((of("grow"), of("shrink"), of("grow consistent")), ((grow, 0), (shrink, 0), (grow, 0)));
+    assert_eq!((of("grow per-line 150%"), of("shrink per-line-all 0%")), ((grow | line, 1500), (shrink | all, 1)));
+    assert_eq!(of("shrink calc(20% + 12.5%)"), (shrink, 325));
+    // Not a value: the lines keep their size.
+    for no in ["per-line", "150%", "grow 10px", "grow -5%", "none 50%", "grow shrink", "grow 150% per-line per-line-all"] {
+        assert_eq!(of(no), (0, 0), "{no}");
+    }
 }
 
 #[test]

@@ -524,6 +524,7 @@ impl Compilation {
         put!("text-align-last", other("text-align-last", "auto"));
         put!("text-justify", other("text-justify", "auto"));
         put!("text-autospace", other("text-autospace", "no-autospace"));
+        put!("text-fit", other("text-fit", "none"));
         put!("text-indent", tidy(&other("text-indent", "0px"), c.color));
         put!("text-transform", other("text-transform", "none"));
         put!("text-decoration-line", {
