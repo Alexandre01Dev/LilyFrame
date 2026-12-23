@@ -24,6 +24,8 @@ pub(super) enum Turn {
     MathShift,
     MathDepth,
     FontFamily,
+    /// Which of the family's faces, and how large its glyphs are: a length in `ex` or `ch` is of it.
+    FontFace,
     FontSize,
     LineHeight,
     /// The font shorthand, whole for its `var()`.
@@ -34,19 +36,22 @@ pub(super) enum Turn {
 
 impl Turn {
     /// Those applied before the others, each one's declarations before the next's.
-    pub(super) const FIRST: [Turn; 6] = [Turn::Color, Turn::MathStyle, Turn::MathShift, Turn::MathDepth, Turn::FontFamily, Turn::FontSize];
+    pub(super) const FIRST: [Turn; 7] =
+        [Turn::Color, Turn::MathStyle, Turn::MathShift, Turn::MathDepth, Turn::FontFamily, Turn::FontFace, Turn::FontSize];
 
     fn of(property: &str) -> Turn {
         match property {
             _ if property.starts_with("--") => Turn::Custom,
             "zoom" => Turn::Zoom,
-            "writing-mode" | "direction" => Turn::Mode,
+            "writing-mode" | "direction" | "text-orientation" => Turn::Mode,
             "color-scheme" => Turn::ColorScheme,
             "color" => Turn::Color,
             "math-style" => Turn::MathStyle,
             "math-shift" => Turn::MathShift,
             "math-depth" => Turn::MathDepth,
             "font-family" => Turn::FontFamily,
+            "font-weight" | "font-style" | super::compute::FONT_RESET => Turn::FontFace,
+            _ if super::compute::FONT_RESET_PROPERTIES.contains(&property) => Turn::FontFace,
             "font-size" => Turn::FontSize,
             "line-height" => Turn::LineHeight,
             "font" => Turn::Font,

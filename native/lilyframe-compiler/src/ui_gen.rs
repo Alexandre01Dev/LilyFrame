@@ -283,6 +283,7 @@ impl UiContain {
     pub const HoldsAbsolutes: Self = Self(4);
     pub const HoldsFixed: Self = Self(8);
     pub const NoBaseline: Self = Self(16);
+    pub const RubyColumn: Self = Self(32);
     pub const Compressible: Self = Self(256);
     pub const Anonymous: Self = Self(512);
 }
@@ -323,6 +324,8 @@ impl UiTextFlags {
     pub const UnicodeBidiBidiOverride: Self = Self(3 << 4);
     pub const UnicodeBidiIsolateOverride: Self = Self(4 << 4);
     pub const UnicodeBidiPlaintext: Self = Self(5 << 4);
+    pub const UnicodeBidiPlaintextAligned: Self = Self(6 << 4);
+    pub const CombineUpright: Self = Self(1 << 18);
     pub const WrapBalance: Self = Self(1 << 19);
     pub const WrapPretty: Self = Self(2 << 19);
 }

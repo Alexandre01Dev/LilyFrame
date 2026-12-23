@@ -177,18 +177,23 @@ impl Shapes {
             return Ok(None);
         };
         let kind = numbers.0.next();
+        let start = self.points.len();
+        // A shape of no area: the lines have all the room beside its float (Chromium 152, `Shape::IsEmpty`).
+        let nothing = Placed::Rows { start, count: 0, top: 0.0, height: 1.0, margin: 0.0 };
         let rounded = |rect: [f64; 4], radii: [[f64; 2]; 4]| {
             let grown = [rect[0] - margin, rect[1] - margin, rect[2] + margin, rect[3] + margin];
-            (grown[2] > grown[0] && grown[3] > grown[1]).then(|| Placed::Rounded {
+            if grown[2] <= grown[0] || grown[3] <= grown[1] {
+                return nothing;
+            }
+            Placed::Rounded {
                 rect: grown,
                 radii: fitted(radii, rect[2] - rect[0], rect[3] - rect[1])
                     .map(|radius| radius.map(|radius| radius + margin)),
-            })
+            }
         };
-        let start = self.points.len();
         let shape = match kind {
             // (The corners are the border box's, their percentages of it, and turn with the box within or around it.)
-            Some("k") => numbers.radii(boxes.width, boxes.height).and_then(|radii| {
+            Some("k") => numbers.radii(boxes.width, boxes.height).map(|radii| {
                 let radii = fitted(radii, boxes.width, boxes.height);
                 let edges = [x, y, x + width, y + height];
                 let border = [boxes.margin.left, boxes.margin.top, boxes.margin.left + boxes.width, boxes.margin.top + boxes.height];
@@ -205,7 +210,7 @@ impl Shapes {
                 let left = numbers.length(width)?;
                 let (w, h) = ((width - left - right).max(0.0), (height - top - bottom).max(0.0));
                 let radii = numbers.radii(width, height)?;
-                rounded([x + left, y + top, x + left + w, y + top + h], radii)
+                Some(rounded([x + left, y + top, x + left + w, y + top + h], radii))
             })(),
             Some(kind @ ("o" | "e")) => (|| {
                 // (The centre comes after the radii, which it says the lengths of.)
@@ -231,7 +236,7 @@ impl Shapes {
                     [radius(0, width, near[0], far[0]), radius(2, height, near[1], far[1])]
                 };
                 let radii = [rx + margin, ry + margin];
-                (radii[0] > 0.0 && radii[1] > 0.0).then_some(Placed::Ellipse { centre: [x + cx, y + cy], radii })
+                Some(if radii[0] > 0.0 && radii[1] > 0.0 { Placed::Ellipse { centre: [x + cx, y + cy], radii } } else { nothing })
             })(),
             Some("p") => {
                 while let (Some(px), Some(py)) = (numbers.length(width), numbers.length(height)) {
@@ -242,7 +247,13 @@ impl Shapes {
                     self.points.push([x + px, y + py]);
                 }
                 let count = self.points.len() - start;
-                (count >= 3).then_some(Placed::Polygon { start, count, margin })
+                let wide = |axis: usize| self.points[start..].iter().any(|at| at[axis] != self.points[start][axis]);
+                if count >= 3 && wide(0) && wide(1) {
+                    Some(Placed::Polygon { start, count, margin })
+                } else {
+                    self.points.truncate(start);
+                    Some(nothing)
+                }
             }
             Some("r") => {
                 while let (Some(from), Some(to)) = (numbers.next(), numbers.next()) {
@@ -384,7 +395,7 @@ impl Shapes {
                 }
             }
             Placed::Ellipse { centre: [cx, cy], radii: [rx, ry] } => {
-                if bottom < cy - ry || top >= cy + ry {
+                if !(top < cy + ry && bottom > cy - ry || top == bottom && top == cy - ry) {
                     return None;
                 }
                 let y = if top > cy { top } else if bottom < cy { bottom } else { cy };
@@ -401,6 +412,10 @@ impl Shapes {
                 }
                 for (index, &a) in points.iter().enumerate() {
                     let b = points[(index + 1) % count];
+                    // (An edge along the lines says nothing: those it joins end where it does.)
+                    if a[1] == b[1] {
+                        continue;
+                    }
                     if margin == 0.0 {
                         if let Some((from, to)) = clipped(a, b, top, bottom) {
                             add(from, to);
@@ -442,17 +457,17 @@ impl Shapes {
     }
 }
 
-/// The ends of a segment's part within a band, `None` outside it.
+/// The ends of a segment's part within a band, `None` outside it or where it only touches it.
 fn clipped(a: [f64; 2], b: [f64; 2], top: f64, bottom: f64) -> Option<(f64, f64)> {
     let (a, b) = if a[1] <= b[1] { (a, b) } else { (b, a) };
-    if b[1] < top || a[1] > bottom {
+    if b[1] <= top || a[1] > bottom || a[1] == bottom && bottom > top {
         return None;
     }
     let at = |y: f64| {
         let part = ((y - a[1]) / (b[1] - a[1])).clamp(0.0, 1.0);
         a[0] + part * (b[0] - a[0])
     };
-    let (from, to) = if a[1] == b[1] { (a[0], b[0]) } else { (at(top), at(bottom)) };
+    let (from, to) = (at(top), at(bottom));
     Some((from.min(to), from.max(to)))
 }
 

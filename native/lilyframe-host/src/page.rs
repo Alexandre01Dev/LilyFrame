@@ -33,6 +33,8 @@ pub struct TextStyle {
     pub underline_offset: Option<f32>,
     /// Its lines' thickness (bundle prop DECORATION_THICKNESS, CSS pixels), None for auto.
     pub decoration_thickness: Option<f32>,
+    /// Its emphasis marks (bundle prop EMPHASIS), drawn by the host; None for none.
+    pub emphasis: Option<Box<lilyframe_compiler::node::Emphasis>>,
     /// The face, as the page's face resolver names it; empty for the page's own font.
     pub face: String,
 }
@@ -57,6 +59,7 @@ impl TextStyle {
         decoration_style: 0,
         underline_offset: None,
         decoration_thickness: None,
+        emphasis: None,
         face: String::new(),
     };
 }
@@ -82,6 +85,9 @@ impl Look for TextStyle {
         add(self.letter_spacing.to_bits());
         add(u64::from(self.rgba) << 32 | u64::from(self.decoration_rgba));
         add(u64::from(self.underline) | u64::from(self.overline) << 1 | u64::from(self.line_through) << 2 | u64::from(self.unsmoothed) << 3 | u64::from(self.unligated) << 4);
+        if let Some(marks) = &self.emphasis {
+            add(marks.mark as u64 | u64::from(marks.under) << 32);
+        }
         for chunk in self.face.as_bytes().chunks(8) {
             let mut w = [0u8; 8];
             w[..chunk.len()].copy_from_slice(chunk);
@@ -655,6 +661,7 @@ fn text_style(r: &mut Reader) -> Option<TextStyle> {
         decoration_style: 0,
         underline_offset: None,
         decoration_thickness: None,
+        emphasis: None,
         face: r.str()?,
     })
 }
@@ -1220,6 +1227,18 @@ impl Node {
             // After TEXT_STYLE too: where its underline goes.
             prop::UNDERLINE_OFFSET => self.text_style.underline_offset = Some(r.f32()?),
             prop::DECORATION_THICKNESS => self.text_style.decoration_thickness = Some(r.f32()?),
+            prop::EMPHASIS => {
+                let flags = r.u8()?;
+                let mark = char::from_u32(r.u32()?)?;
+                let (rgba, clear) = (r.u32()?, f64::from(r.f32()?));
+                let clear = (flags & 2 != 0).then_some(clear);
+                let face = Some(r.str()?).filter(|face| !face.is_empty());
+                let marks = Some(Box::new(lilyframe_compiler::node::Emphasis { mark, under: flags & 1 != 0, rgba, face, clear }));
+                match &mut self.strut {
+                    Some(strut) if self.text.is_none() => strut.emphasis = marks,
+                    _ => self.text_style.emphasis = marks,
+                }
+            }
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
             prop::DATE_INPUT => {
@@ -2330,7 +2349,8 @@ impl Page {
                 || current.selectable != value.selectable
                 || current.no_pointer != value.no_pointer;
             let semantics = if pointer { semantics | crate::style::semantic::POINTER } else { semantics };
-            let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE);
+            let marks = differing.contains(&prop::EMPHASIS);
+            let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE) || marks && value.text.is_some();
             // Only its colour or its underline (a hover's): the core measures nothing again (the underline is the host's).
             let colour_only = text
                 && !differing.contains(&prop::TEXT)
@@ -2353,7 +2373,7 @@ impl Page {
                     || value.text_style.decoration_rgba != current.text_style.decoration_rgba);
             let text = text && !colour_only;
             let host = differing.iter().any(|&t| t != prop::STYLE && t != prop::TEXT && t != prop::TEXT_STYLE);
-            let strut = differing.contains(&prop::STRUT);
+            let strut = differing.contains(&prop::STRUT) || marks && value.text.is_none();
             // Its grid, or its columns (sent with the display patch, document ABI 44).
             let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT) || differing.contains(&prop::MULTICOL) || differing.contains(&prop::SHAPE_OUTSIDE);
             // A replaced element's natural size (a picture come, or another one a script gave it) is what the core

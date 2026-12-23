@@ -123,11 +123,20 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     if c.position == "absolute" || c.position == "fixed" {
         c.style.float = UiFloat::None;
     }
+    // In a ruby, its annotations and the inline boxes in them, a box is an inline one and does not float (CSS Ruby 1 §2.2,
+    // inlinification; Blink's `StyleAdjuster`, Chromium 152).
+    let in_ruby = parent.ruby_inside && !(c.position == "absolute" || c.position == "fixed");
+    let floats = c.style.float != UiFloat::None;
+    if in_ruby && floats {
+        c.style.float = UiFloat::None;
+        s.float = UiFloat::None;
+    }
     let blockify = matches!(c.parent_display.as_deref().unwrap_or(&parent.display), "flex" | "inline-flex" | "grid" | "inline-grid")
         || c.position == "absolute"
         || c.position == "fixed"
         || tag == "html"
-        || c.style.float != UiFloat::None;
+        || floats;
+    let ruby = c.ruby;
     let mut display = c.display.as_str();
     // display: contents: the root's is block; a replaced element's or a form control's is none.
     if display == "contents" {
@@ -153,6 +162,20 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             d => d,
         };
     }
+    if in_ruby {
+        display = match display {
+            // (A ruby that is a block is an inline one there.)
+            "block" if ruby != 0 => "inline",
+            "block" | "flow-root" => "inline-block",
+            "list-item" => "inline",
+            "flex" => "inline-flex",
+            "grid" => "inline-grid",
+            "table" => "inline-table",
+            "block-math" => "inline-math",
+            d => d,
+        };
+    }
+    let ruby_inside = ruby == super::ruby::CONTAINER || in_ruby && matches!(display, "inline" | "contents");
     // A box with an `appearance` other than none is never an inline box or a table's part, whatever the element: an
     // inline-block, a block for a list item or a table (Blink's LayoutTheme::AdjustStyle, before it looks at the element;
     // Chromium 152, WPT css-ui `appearance-auto-001`: an `<a>` with `appearance: auto` is an inline-block 18 px high).
@@ -220,6 +243,9 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             }
         }
     };
+    if c.ruby_inside != ruby_inside {
+        c.ruby_inside = ruby_inside;
+    }
     if c.display == "none" {
         s.display = UiDisplay::None;
     }
@@ -329,6 +355,11 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             | UiDisplay::TableColumnGroup
     );
     if track && !is_root {
+        // (Its font keeps the orientation its declared mode gave it, for its cells' `ch` too: Blink's FontBuilder has set
+        // it before StyleAdjuster comes.)
+        if c.writing_mode != parent.writing_mode && super::apply::upright_text(c) {
+            std::rc::Rc::make_mut(&mut c.text_other).insert(super::apply::UPRIGHT_FONT.into(), "1".into());
+        }
         c.writing_mode = parent.writing_mode.clone();
     } else {
         c.table_direction = c.direction.clone();
@@ -390,14 +421,22 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // It goes with the strut fields; a box sent without a font sends none (the host's document).
     s.text_indent = super::build::text_indent_of(c).unwrap_or(UiLength::Auto);
     // unicode-bidi (document ABI 41): what an inline box opens for the bidi algorithm, in text_flags bits 4 to 6 with
-    // its strut fields; no other box sends it (the core reads it on inline boxes only; `inline_box_only` clears it where
-    // the box stops being one).
+    // its strut fields. Of the other boxes, an override is around their lines, and with `plaintext` each paragraph has its
+    // own direction, which moves its lines unless `text-align` names a side (`inline_box_only` clears it where the box
+    // stops being an inline one).
     // text-wrap-style (bits 19 and 20) and text-orientation (bits 16 and 17), inherited: how a block container's lines
     // are chosen, and the baseline of vertical ones, with its strut fields.
     s.text_flags = if s.display == UiDisplay::Inline {
         c.unicode_bidi
     } else {
-        UiTextFlags(super::build::text_wrap_of(c).0 & (0b11 << 19 | 0b11 << 16))
+        let bidi = match c.unicode_bidi {
+            UiTextFlags::UnicodeBidiPlaintext if matches!(c.text_align.as_str(), "left" | "right" | "-webkit-left" | "-webkit-right") => {
+                UiTextFlags::UnicodeBidiPlaintextAligned
+            }
+            bidi @ (UiTextFlags::UnicodeBidiPlaintext | UiTextFlags::UnicodeBidiBidiOverride | UiTextFlags::UnicodeBidiIsolateOverride) => bidi,
+            _ => UiTextFlags::None,
+        };
+        UiTextFlags(super::build::text_wrap_of(c).0 & (0b11 << 19 | 0b11 << 16) | bidi.0)
     };
     // column-gap: normal is 1em in a multi-column container, a block container with a count or a width (document ABI 44:
     // the core takes the style's column gap; Blink: ComputedStyle::ColumnGap's normal, the font size).

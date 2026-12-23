@@ -23,8 +23,22 @@ fn signed_int(value: &str) -> Option<i32> {
 }
 
 /// Whether ideographs stand upright on an element's lines: a vertical writing mode, unless its text is set sideways.
-fn vertical_text(c: &Computed) -> bool {
+pub(super) fn vertical_text(c: &Computed) -> bool {
     c.writing_mode.starts_with("vertical-") && c.text_other.get("text-orientation").map(String::as_str) != Some("sideways")
+}
+
+/// Whether every character stands upright on its lines (`text-orientation: upright` in a vertical writing mode).
+pub(super) fn upright_text(c: &Computed) -> bool {
+    c.writing_mode.starts_with("vertical-") && c.text_other.get("text-orientation").map(String::as_str) == Some("upright")
+}
+
+/// The mark, among an element's inherited text values, of a font set upright by a writing mode the element lost
+/// (`finish`: a table's row or column), which its descendants' `ch` reads until one gives its own.
+pub(super) const UPRIGHT_FONT: &str = "upright font";
+
+/// Whether an element's `ch` is an upright character's advance.
+fn upright_font(c: &Computed) -> bool {
+    upright_text(c) || c.text_other.contains_key(UPRIGHT_FONT)
 }
 
 /// Whether `(?<![a-z])(em|ex|ch|cap|ic|lh)\b` matches: a relative font size.
@@ -399,6 +413,10 @@ impl Compilation {
         }
         if traits.paint {
             self.apply_paint(c, parent, &property, &value, &cased, not_drawn);
+            return;
+        }
+        if property.starts_with("text-emphasis") {
+            self.apply_emphasis(c, parent, &property, &value, &cased);
             return;
         }
         if property.starts_with("offset") {
@@ -778,7 +796,7 @@ impl Compilation {
         if !value.bytes().any(|b| b.is_ascii_digit()) {
             return value.to_owned();
         }
-        let ahem = first_family(&c.font_family) == "ahem";
+        let ahem = first_family(&c.font_family) == "ahem" && !c.text_other.contains_key("font-size-adjust");
         let (vw, vh) = (self.viewport_width, self.viewport_height);
         let face = std::cell::OnceCell::new();
         let metrics = self.options.font_metrics.clone();
@@ -804,6 +822,7 @@ impl Compilation {
                     .or(Some(0.5))
                     .map(|x| n * font_size * x),
                 "ch" if ahem => Some(n * font_size),
+                "ch" if upright_font(c) => crate::site::upright(&face_of(), font_size).map(|(advance, _)| n * advance),
                 "ch" => metrics.as_ref().and_then(|m| m(&face_of(), font_size)).map(|f| n * f.0),
                 "lh" if lined.line_height_kind == LineHeightKind::Normal => {
                     // (The parent's, out of the element's zoom: its font's line spacing at its own size, rounded, then zoomed.)
@@ -821,7 +840,7 @@ impl Compilation {
                 "rlh" | "rex" | "rch" | "rcap" | "ric" => {
                     let root = root.as_deref().unwrap_or(c);
                     let (face, size) = (self.face_of(root), root.font_size / root.zoom as f64);
-                    let ahem = first_family(&root.font_family) == "ahem";
+                    let ahem = first_family(&root.font_family) == "ahem" && !root.text_other.contains_key("font-size-adjust");
                     let one = match unit {
                         "rlh" => match root.line_height_kind {
                             LineHeightKind::Normal => metrics.as_ref().and_then(|m| m(&face, size))?.1,
@@ -829,6 +848,7 @@ impl Compilation {
                             _ => root.line_height / root.zoom as f64,
                         },
                         "rch" if ahem => size,
+                        "rch" if upright_text(root) => crate::site::upright(&face, size)?.0,
                         "rch" => metrics.as_ref().and_then(|m| m(&face, size))?.0,
                         "ric" if vertical_text(root) => size,
                         "ric" => size * crate::site::water_advance(&face).unwrap_or(1.0),
@@ -966,10 +986,20 @@ impl Compilation {
                         // MathML Core §3.1 (document ABI 42).
                         | "math" | "inline math" | "block math"
                 );
-                if !ok {
+                let ruby = match value {
+                    "ruby" | "block ruby" | "inline ruby" => super::ruby::CONTAINER,
+                    "ruby-text" => super::ruby::TEXT,
+                    _ => 0,
+                };
+                if !ok && ruby == 0 {
                     return false;
                 }
+                if c.ruby != ruby {
+                    c.ruby = ruby;
+                }
                 c.display = match value {
+                    "ruby" | "inline ruby" | "ruby-text" => "inline",
+                    "block ruby" => "block",
                     "block grid" => "grid",
                     "inline grid" => "inline-grid",
                     "block table" => "table",
@@ -1360,9 +1390,13 @@ impl Compilation {
             "letter-spacing" => {
                 if value == "normal" {
                     c.letter_spacing = 0.0;
-                    return true;
+                    return text(c, property, "0", &["0"]);
                 }
-                set!(c.letter_spacing, px(value))
+                let share = value.strip_suffix('%').filter(|_| !value.contains('(')).and_then(|share| share.parse::<f64>().ok());
+                let parts = share.map(|share| (0.0, share)).or_else(|| px(value).map(|px| (px, 0.0))).or_else(|| crate::values::pixels_and_percent(value));
+                let Some((px, share)) = parts else { return false };
+                c.letter_spacing = px;
+                text(c, property, &share.to_string(), &["0", "-0"])
             }
             "text-align" => {
                 // -webkit-match-parent (Bootstrap's th): the parent's alignment, its start and end taken in the parent's
@@ -1391,16 +1425,37 @@ impl Compilation {
             }
             "writing-mode" => {
                 // Laid out by the core (document ABI 25); the SVG 1.1 names as Chromium reads them.
-                c.writing_mode = value.into();
-                matches!(
-                    value,
-                    "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb" | "vertical-rl" | "tb-rl" | "tb" | "vertical-lr" | "sideways-rl" | "sideways-lr"
-                )
+                if c.text_other.contains_key(UPRIGHT_FONT) {
+                    std::rc::Rc::make_mut(&mut c.text_other).remove(UPRIGHT_FONT);
+                }
+                c.writing_mode = match value {
+                    "lr" | "lr-tb" | "rl" | "rl-tb" => "horizontal-tb".into(),
+                    "tb-rl" | "tb" => "vertical-rl".into(),
+                    _ => value.into(),
+                };
+                matches!(&*c.writing_mode, "horizontal-tb" | "vertical-rl" | "vertical-lr" | "sideways-rl" | "sideways-lr")
             }
             "white-space" => {
                 let Some(read) = crate::validity::white_space(value) else { return false };
                 c.white_space = read.into();
                 true
+            }
+            // The longhands of `white-space`, which holds both (CSS Text 4 §3), and the shorthand of one of them and of
+            // text-wrap-style (§6.1), which a wrapped line keeps.
+            "white-space-collapse" => {
+                let (_, unwrapped) = crate::validity::white_space_parts(&c.white_space);
+                c.white_space = crate::validity::white_space_of(value, unwrapped).into();
+                matches!(value, "collapse" | "preserve" | "preserve-breaks" | "break-spaces")
+            }
+            "text-wrap" | "text-wrap-mode" => {
+                let (collapse, _) = crate::validity::white_space_parts(&c.white_space);
+                let words = value.split_whitespace();
+                c.white_space = crate::validity::white_space_of(collapse, words.clone().any(|word| word == "nowrap")).into();
+                if property == "text-wrap" {
+                    let style = words.clone().find(|word| matches!(*word, "balance" | "pretty" | "stable")).unwrap_or("auto");
+                    text(c, "text-wrap-style", style, &["auto"]);
+                }
+                words.clone().all(|word| matches!(word, "wrap" | "nowrap" | "balance" | "pretty" | "stable" | "auto"))
             }
             "grid-template-columns" | "grid-template-rows" => {
                 let tracks = if value == "none" { None } else { super::grid::tracks(value, false) };
@@ -1559,6 +1614,11 @@ impl Compilation {
             // Inherited: a variable font's opsz at the size (auto) or not, and its axes as given (`compute::face_of`).
             "font-optical-sizing" => text(c, property, value, &["auto"]),
             "font-variation-settings" => text(c, property, value, &["normal"]),
+            // Inherited: how large its glyphs are for the font size, by one of the font's measures (`compute::face_of`).
+            "font-size-adjust" => {
+                let value = value.strip_prefix("ex-height").map_or(value, str::trim_start);
+                (value == "none" || crate::var_instance::size_adjust(value).is_some()) && text(c, property, value, &["none"])
+            }
             // Inherited: whether a bold or an italic the family lacks is made (`compute::weighted_face_of`).
             "font-synthesis-weight" | "font-synthesis-style" => text(c, property, value, &["auto"]),
             "font-synthesis" => {
@@ -1571,6 +1631,8 @@ impl Compilation {
             // Inherited (document ABI 48, text_align's bits 8 to 11): the keyword as written, auto not recorded; left and
             // right are resolved with the direction where it is written (`build::text_align_of`).
             "text-align-last" => text(c, property, value, &["auto"]),
+            "text-autospace" if matches!(value, "normal" | "no-autospace") => text(c, property, value, &["no-autospace"]),
+            "text-justify" if matches!(value, "auto" | "none" | "inter-word" | "inter-character" | "distribute") => text(c, property, value, &["auto"]),
             // Inherited: whether the system's font smoothing makes its strokes heavier (macOS), which auto and
             // subpixel-antialiased leave on (`build::unsmoothed`).
             "-webkit-font-smoothing" => text(c, property, value, &["auto", "subpixel-antialiased"]),
@@ -1578,19 +1640,22 @@ impl Compilation {
             "text-orientation" => text(c, property, value, &["mixed"]),
             // Inherited: the tab stops of a text that keeps its tabs (`build::tab_size_of`), 8 not recorded.
             "tab-size" => text(c, property, value, &["8"]),
+            // Inherited: a text set across its vertical line (`combine.rs`), none not recorded.
+            "text-combine-upright" => text(c, property, value, &["none"]),
+            "-webkit-text-combine" => text(c, "text-combine-upright", if value == "horizontal" { "all" } else { "none" }, &["none"]),
             // Inherited: where words are hyphenated (`build`), manual (at the soft hyphens) not recorded.
             "hyphens" => text(c, property, value, &["manual"]),
+            // Inherited: how a ruby's annotations stand by their bases (`ruby.rs`), the initial values not recorded.
+            "ruby-align" if matches!(value, "start" | "center" | "space-between" | "space-around") => text(c, property, value, &["space-around"]),
+            "ruby-position" if matches!(value, "over" | "under") => text(c, property, value, &["over"]),
+            "ruby-overhang" if matches!(value, "auto" | "none" | "spaces") => text(c, property, value, &["auto"]),
             // Inherited: how far under the baseline an underline is drawn (`build::underline_offset_of`), auto not recorded.
             "text-underline-offset" => text(c, property, value, &["auto"]),
             // Its lines' thickness (`build::decoration_thickness_of`), auto and from-font not recorded: kept beside the
             // offset (not inherited in CSS, but the lines are the decorating box's, which its text reads).
             "text-decoration-thickness" => text(c, property, value, &["auto", "from-font"]),
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break"
-            | "text-wrap" | "text-wrap-mode" | "text-wrap-style" | "white-space-collapse" => {
-                if property == "text-wrap" {
-                    // The shorthand sets text-wrap-style too (CSS Text 4 §6.1).
-                    Rc::make_mut(&mut c.text_other).remove("text-wrap-style");
-                }
+            | "text-wrap-style" => {
                 text(c, property, value, &["normal", "none", "0", "0px", "manual", "wrap", "collapse", "auto"])
             }
             "float" => {
@@ -2392,11 +2457,20 @@ fn side_of(value: &str) -> Option<&'static str> {
 
 /// A CSS-wide keyword's value copied from `source` (the parent's or the initial values); false when it cannot be.
 pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
+    // Start then end, as their longhands map in the element's writing mode.
+    if matches!(property, "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block") {
+        let side = |end: &str| crate::values::logical_to_physical_in(&format!("{property}-{end}"), &c.writing_mode, &c.direction);
+        let (start, end) = (side("start"), side("end"));
+        return copy(c, source, &start) && copy(c, source, &end);
+    }
     let from = *source.style;
     let s = &mut c.style;
     match property {
         "display" => {
             c.display = source.display.clone();
+            if c.ruby != source.ruby {
+                c.ruby = source.ruby;
+            }
             if c.list_item != source.list_item {
                 c.list_item = source.list_item;
             }
@@ -2524,11 +2598,23 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "font-family" => c.font_family = source.font_family.clone(),
         "font-weight" => c.font_weight = source.font_weight,
         "font-style" => c.font_style = source.font_style.clone(),
-        "letter-spacing" => c.letter_spacing = source.letter_spacing,
+        "letter-spacing" => {
+            c.letter_spacing = source.letter_spacing;
+            text(c, property, source.text_other.get(property).map_or("0", String::as_str), &["0"]);
+        }
         "text-align" => c.text_align = source.text_align.clone(),
         "direction" => c.direction = source.direction.clone(),
         "writing-mode" => c.writing_mode = source.writing_mode.clone(),
         "white-space" => c.white_space = source.white_space.clone(),
+        "white-space-collapse" | "text-wrap-mode" | "text-wrap" => {
+            let (own, from) = (crate::validity::white_space_parts(&c.white_space), crate::validity::white_space_parts(&source.white_space));
+            let (collapse, unwrapped) = if property == "white-space-collapse" { (from.0, own.1) } else { (own.0, from.1) };
+            c.white_space = crate::validity::white_space_of(collapse, unwrapped).into();
+            if property == "text-wrap" {
+                let style = source.text_other.get("text-wrap-style").map_or("auto", String::as_str).to_string();
+                text(c, "text-wrap-style", &style, &["auto"]);
+            }
+        }
         "table-layout" => s.table_layout = from.table_layout,
         "grid-template-columns" => c.grid_columns = source.grid_columns.clone(),
         "grid-template-rows" => c.grid_rows = source.grid_rows.clone(),

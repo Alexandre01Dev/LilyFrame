@@ -23,6 +23,7 @@ pub mod device;
 pub mod entities;
 pub mod fallback;
 pub mod fast;
+mod dictionary;
 mod hyphenate;
 pub mod filter;
 pub mod ffi;

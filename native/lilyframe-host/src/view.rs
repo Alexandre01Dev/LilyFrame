@@ -6391,7 +6391,7 @@ impl View {
                 // A glyph's end: its pen plus its advance (not the next glyph's pen: a space may lie between them).
                 let start = self.bounds.x + g.x;
                 let next = glyphs.get(i + 1).map_or(run_end, |n| self.bounds.x + n.x);
-                let ch = char::from_u32(g.codepoint).filter(|_| g.codepoint <= 0xFFFF).unwrap_or(' ');
+                let ch = g.character().filter(|&c| c <= '\u{FFFF}').unwrap_or(' ');
                 let advance = lilyframe_compiler::site::text_width(&face, leaf_size, &ch.to_string()).unwrap_or(leaf_size * 0.5) as f32;
                 let end = next.min(start + advance);
                 if end > cut + 0.01 {
@@ -6424,6 +6424,8 @@ impl View {
         let mut silhouette: Option<Vec<(u32, Rect, Rect, bool)>> = (blurred && !turned).then(Vec::new);
         let unsmoothed = owner.is_some_and(|n| self.page.nodes[n].text_style.unsmoothed);
         host.smooth_text(!unsmoothed);
+        // The characters of a vertical line that stand upright, drawn after the others (`paint_upright`).
+        let mut upright: Vec<(u32, f32, u32)> = Vec::new();
         let (mut at, mut glyph_index) = (0usize, 0usize);
         for &placed in &glyphs {
             let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
@@ -6437,6 +6439,11 @@ impl View {
             }
             // Beyond the BMP too: an emoji or a Han character of plane 2 drawn from its fallback face.
             let pen = self.bounds.x + placed.x + field_dx;
+            if placed.upright() {
+                let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
+                upright.push((placed.code(), pen, if chosen { selected_color } else { rgba }));
+                continue;
+            }
             let rect = if turned {
                 let raster = turned_raster_size(size, turned_scale);
                 let Some(g) = host.glyph(&file, raster, placed.codepoint) else { continue };
@@ -6477,6 +6484,7 @@ impl View {
                 silhouette.push((gray.texture, Rect::new(gx, host.snap(baseline - gray.bearing_y), gray.width, gray.height), gray.uv, color));
             }
         }
+        self.emphasis_quads(host, list, owner, &glyphs[..glyph_index], (baseline, field_dx, mty), rgba, mask, &mut quads);
         // The ellipsis (U+2026) in its block's style (the block's own text's font and colour, as Chromium draws it), right
         // after the last glyph that shows.
         if let Some(dots_at) = ellipsis_at {
@@ -6555,30 +6563,20 @@ impl View {
         // each shadow's colour, moved by its offset; with one, their silhouette (opaque) drawn as a layer whose picture
         // becomes its shadows (text shadow steps, UI shader mode 8); on a renderer that cannot blur, the sharp ones only.
         if let Some(shadow) = shadow.as_ref() {
-            const SILHOUETTE: u32 = 0x0000_00FF;
-            if blurred {
-                list.push_layer_filtered(1.0, Some(shadow));
-                match silhouette.as_ref() {
-                    Some(s) => s.iter().for_each(|&(t, r, uv, color)| glyph_quad(list, t, r, uv, SILHOUETTE, color, false)),
-                    None => quads.iter().for_each(|&(t, r, uv, _, color)| glyph_quad(list, t, r, uv, SILHOUETTE, color, false)),
-                }
-                for &l in &lines {
-                    list.rect(l, SILHOUETTE, 0.0, None);
-                }
-                list.pop_layer();
-            } else {
-                for op in shadow.ops.iter().rev().filter(|op| op.sigma <= 0.0) {
-                    for &(t, r, uv, _, color) in &quads {
-                        glyph_quad(list, t, Rect::new(r.x + op.dx, r.y + op.dy, r.w, r.h), uv, op.rgba, color, false);
-                    }
-                    for &l in &lines {
-                        list.rect(Rect::new(l.x + op.dx, l.y + op.dy, l.w, l.h), op.rgba, 0.0, None);
-                    }
-                }
-            }
+            text_shadows(list, shadow, blurred, silhouette.as_deref(), &quads, &lines);
         }
         for &(t, r, uv, rgba, color) in &quads {
             glyph_quad(list, t, r, uv, rgba, color, true);
+        }
+        if !upright.is_empty() {
+            let face = face.as_str();
+            let lines_of = self.doc.font_face_of(c.font);
+            let lines_of = lines_of.split_once('\u{1}').map_or(lines_of, |(_, element)| element);
+            let boxes = lilyframe_compiler::site::em_box(lines_of, f64::from(size)).zip(lilyframe_compiler::site::upright(face, f64::from(size)));
+            if let Some(((ascent, descent, _), (_, down))) = boxes {
+                let middle = baseline - (ascent - descent) as f32 / 2.0;
+                self.paint_upright(host, list, &upright, (face, &file, size), (middle, down as f32), unsmoothed, shadow.as_ref().map(|s| (s, blurred)));
+            }
         }
         for &l in &lines {
             list.rect(l, line_rgba, 0.0, None);
@@ -6601,6 +6599,109 @@ impl View {
         }
         if quads.capacity() <= GLYPH_BUF_KEEP {
             self.quad_buf = quads;
+        }
+    }
+
+    /// The characters of a text on a vertical line that stand upright (code, where its cell starts along the line, colour), the
+    /// line's matrix pushed: each centred on the line's `middle`, its baseline `down` its cell, through a quarter turn back,
+    /// so that they are drawn as horizontal text is.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_upright(
+        &mut self,
+        host: &mut dyn Host,
+        list: &mut DrawList,
+        characters: &[(u32, f32, u32)],
+        (face, file, size): (&str, &str, f32),
+        (middle, down): (f32, f32),
+        unsmoothed: bool,
+        shadow: Option<(&crate::draw::NodeFilter, bool)>,
+    ) {
+        // (The line's frame goes down the page along x: this one's x is its y turned round, this one's y its x.)
+        list.push_matrix([0.0, -1.0, 1.0, 0.0, 0.0, 0.0]);
+        let level = !list.is_turned();
+        let (dx, dy) = if level { list.matrix_offset() } else { (0.0, 0.0) };
+        let scale = if level { 1.0 } else { self.turned_text_scale(host, file, size) };
+        let mut quads: Vec<GlyphQuad> = Vec::new();
+        // Where the character before starts across the line, and ends: a mark that takes no room goes there.
+        let mut before = (0.0f32, f32::NAN);
+        host.smooth_text(!unsmoothed);
+        for &(code, along, rgba) in characters {
+            let width = self.doc.glyph_width(face, f64::from(size), code) as f32;
+            let (x, y) = if width == 0.0 && before.1 == along { before } else { (-middle - width / 2.0, along) };
+            before = (x + width, y);
+            let baseline = y + down;
+            let quad = if level {
+                host.place_glyph_variant(file, size, code, x + dx, list.in_filtered_layer()).map(|(g, x)| {
+                    let line = crate::draw::round_half_up_on(baseline + dy, lilyframe_truetype::screen_scale() as f32);
+                    (g.texture, Rect::new(x - dx, host.snap(line - g.bearing_y) - dy, g.width, g.height), g.uv)
+                })
+            } else {
+                let raster = turned_raster_size(size, scale);
+                let k = size / raster;
+                host.glyph(file, raster, code).map(|g| (g.texture, Rect::new(x + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k), g.uv))
+            };
+            if let Some((texture, rect, uv)) = quad.filter(|(_, rect, _)| rect.w > 0.0 && rect.h > 0.0) {
+                quads.push((texture, rect, uv, rgba, host.texture_is_color(texture)));
+            }
+        }
+        host.smooth_text(true);
+        if let Some((shadow, blurred)) = shadow {
+            text_shadows(list, shadow, blurred, None, &quads, &[]);
+        }
+        for &(texture, rect, uv, rgba, color) in &quads {
+            glyph_quad(list, texture, rect, uv, rgba, color, true);
+        }
+        list.pop_matrix();
+    }
+
+    /// The emphasis marks of a text (CSS Text Decoration 3 §3): over each character that takes one or under it, a character
+    /// half its size, its ink centred on the character's advance and its line against the text's, as Blink draws them.
+    #[allow(clippy::too_many_arguments)]
+    fn emphasis_quads(
+        &mut self,
+        host: &mut dyn Host,
+        list: &DrawList,
+        owner: Option<usize>,
+        glyphs: &[core::PaintGlyph],
+        (baseline, dx, mty): (f32, f32, f32),
+        rgba: u32,
+        mask: bool,
+        quads: &mut Vec<GlyphQuad>,
+    ) {
+        let Some(leaf) = owner else { return };
+        let look = &self.page.nodes[leaf].text_style;
+        let Some(marks) = look.emphasis.clone() else { return };
+        let (face, font_size) = (look.face.clone(), look.font_size);
+        let mark_face = marks.face.as_deref().unwrap_or(&face);
+        let size = crate::document::platform_size(font_size / 2.0);
+        let boxes = lilyframe_compiler::site::em_box(&face, font_size).zip(lilyframe_compiler::site::em_box(mark_face, size));
+        let Some(((ascent, descent, em_ascent), (mark_ascent, mark_descent, _))) = boxes else { return };
+        let line = match (marks.under, marks.clear) {
+            (false, None) => -ascent - mark_descent,
+            (true, None) => descent + mark_ascent,
+            (false, Some(clear)) => -em_ascent - clear - mark_descent,
+            (true, Some(clear)) => font_size - em_ascent + clear + mark_ascent,
+        } as f32;
+        let file = self.font_file(mark_face);
+        let size = size as f32;
+        let Some(shape) = host.glyph(&file, size, marks.mark as u32).filter(|g| g.width > 0.0 && g.height > 0.0) else { return };
+        let rgba = if mask || marks.rgba == 0 { rgba } else { marks.rgba };
+        for glyph in glyphs {
+            let drawn = glyph.character();
+            if drawn.is_some_and(|c| !lilyframe_compiler::compiler::emphasis::takes_mark(c)) {
+                continue;
+            }
+            let advance = if glyph.upright() {
+                lilyframe_compiler::site::upright(&face, font_size).map(|(advance, _)| advance)
+            } else {
+                drawn.and_then(|c| lilyframe_compiler::site::text_width(&face, font_size, c.encode_utf8(&mut [0; 4])))
+            }
+            .unwrap_or(font_size);
+            let pen = self.bounds.x + glyph.x + dx + advance as f32 / 2.0 - shape.width / 2.0 - shape.bearing_x;
+            if let Some((g, x)) = host.place_glyph_variant(&file, size, marks.mark as u32, pen, mask || list.in_filtered_layer()) {
+                let y = host.snap(baseline + mty + line - g.bearing_y) - mty;
+                quads.push((g.texture, Rect::new(x, y, g.width, g.height), g.uv, rgba, host.texture_is_color(g.texture)));
+            }
         }
     }
 
@@ -7563,6 +7664,31 @@ fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
         Some((w.parse().ok()?, h.parse().ok()?))
     };
     matches!((size(a), size(b)), (Some(x), Some(y)) if (x.0 - y.0).abs() <= 1 && (x.1 - y.1).abs() <= 1)
+}
+
+/// A text's shadows under it, from its glyphs' quads and its lines (a blurred one from its `silhouette` where there is one).
+fn text_shadows(list: &mut DrawList, shadow: &crate::draw::NodeFilter, blurred: bool, silhouette: Option<&[(u32, Rect, Rect, bool)]>, quads: &[GlyphQuad], lines: &[Rect]) {
+    const SILHOUETTE: u32 = 0x0000_00FF;
+    if blurred {
+        list.push_layer_filtered(1.0, Some(shadow));
+        match silhouette {
+            Some(s) => s.iter().for_each(|&(t, r, uv, color)| glyph_quad(list, t, r, uv, SILHOUETTE, color, false)),
+            None => quads.iter().for_each(|&(t, r, uv, _, color)| glyph_quad(list, t, r, uv, SILHOUETTE, color, false)),
+        }
+        for &l in lines {
+            list.rect(l, SILHOUETTE, 0.0, None);
+        }
+        list.pop_layer();
+    } else {
+        for op in shadow.ops.iter().rev().filter(|op| op.sigma <= 0.0) {
+            for &(t, r, uv, _, color) in quads {
+                glyph_quad(list, t, Rect::new(r.x + op.dx, r.y + op.dy, r.w, r.h), uv, op.rgba, color, false);
+            }
+            for &l in lines {
+                list.rect(Rect::new(l.x + op.dx, l.y + op.dy, l.w, l.h), op.rgba, 0.0, None);
+            }
+        }
+    }
 }
 
 /// A glyph's quad: an emoji face's colour glyph (its COLR layers composed by the engine) drawn as the picture it is, white

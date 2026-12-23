@@ -68,6 +68,7 @@ fn text_style(font: u32, start: u32, length: u32) -> Style {
             style: crate::text::TextStyle {
                 orientation: crate::text::TextOrientation::Mixed,
                 combine_upright: false,
+                autospace: false,
                 font_size: 16.0,
                 line_height: crate::text::LineHeight::Normal,
                 letter_spacing: 0.0,
@@ -79,6 +80,7 @@ fn text_style(font: u32, start: u32, length: u32) -> Style {
                 white_space: crate::text::WhiteSpace::Normal,
                 align: crate::text::TextAlign::Start,
                 align_last: Default::default(),
+                justify: Default::default(),
             },
             start,
             length,

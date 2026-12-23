@@ -178,5 +178,11 @@ pub fn advance(file: &str, codepoint: u32, size: f64) -> Option<f64> {
     let mut em = 0f32;
     // SAFETY: the out pointer is valid.
     let is = unsafe { (engine.advance)(face.as_ptr(), codepoint, &mut em) };
-    (is != 0).then(|| f64::from(em) * size)
+    (is != 0).then(|| {
+        if cfg!(target_os = "macos") && file.contains("Apple Color Emoji") {
+            lilyframe_truetype::emoji_advance(f64::from(em), size)
+        } else {
+            f64::from(em) * size
+        }
+    })
 }

@@ -37,6 +37,7 @@ fn font() -> Arc<Font> {
 const SET: TextStyle = TextStyle {
     orientation: crate::text::TextOrientation::Mixed,
     combine_upright: false,
+    autospace: false,
     font_size: 16.0,
     line_height: crate::text::LineHeight::Normal,
     letter_spacing: 0.0,
@@ -48,6 +49,7 @@ const SET: TextStyle = TextStyle {
     white_space: crate::text::WhiteSpace::Normal,
     align: crate::text::TextAlign::Start,
     align_last: crate::text::TextAlignLast::Auto,
+    justify: crate::text::TextJustify::Auto,
 };
 
 const INK: u32 = 0x0000_00ff;
@@ -499,6 +501,7 @@ fn a_text_leaf_is_set_in_lines_with_every_glyph_placed() {
     let glyph = |character: char, x: f64| PaintGlyph {
         character,
         x: 13.0 + x,
+        upright: false,
     };
     assert_eq!(
         list.glyphs,
@@ -1322,6 +1325,7 @@ fn reference(document: &UiDocument) -> Vec<Drawn> {
                         list.glyphs.push(PaintGlyph {
                             character,
                             x: content.x + x,
+                            upright: false,
                         });
                     }
                     next += count;
@@ -2244,6 +2248,7 @@ fn breaks_and_struts_are_validated() {
         style: TextStyle {
             align: crate::text::TextAlign::Center,
             align_last: Default::default(),
+            justify: Default::default(),
             ..TextStyle::default()
         },
     });
@@ -3865,6 +3870,210 @@ fn an_inline_block_shorter_than_its_lines_that_clips_keeps_its_baseline() {
         );
         assert_eq!((ab.1, boxed.1, boxed.3), (ab_top, box_top, 10.0), "{overflow:?}");
     }
+}
+
+/// A block's "ab" and a ruby column, a break, "gh" and another column: a column 20 wide, its line of "cd" 18 high under an
+/// annotation of 12, which its margin takes out of its line. In `around`, with a top margin when it is a block's.
+fn ruby_lines(document: &mut UiDocument, font: u32, around: Style, margin: f64, padding_top: f64) -> Vec<NodeId> {
+    use crate::retained::Strut;
+    let mut text = String::new();
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.layout.padding.top = Length::Points(padding_top);
+    block.layout.margin.top = Length::Points(margin);
+    block.strut = Some(Strut { font, style: SET });
+    let mut operations = vec![insert(None, around), insert(Some(0), block)];
+    for string in ["ab", "gh"] {
+        operations.push(insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, string))));
+        let mut column = Style::default();
+        column.layout.display = Display::FlowRoot;
+        column.layout.inline = true;
+        column.layout.width = Length::Points(20.0);
+        column.layout.height = Length::Auto;
+        column.layout.margin.top = Length::Points(-12.0);
+        column.layout.contain = crate::flex::contain::RUBY_COLUMN;
+        column.strut = Some(Strut { font, style: SET });
+        operations.push(insert(Some(1), column));
+        let at = operations.len() - 1;
+        let mut annotation = sized(20.0, 12.0);
+        annotation.layout.display = Display::Block;
+        operations.push(insert(Some(at), annotation));
+        operations.push(insert(Some(at), block_text(font, &mut text, "cd")));
+        if string == "ab" {
+            let mut line_break = inline_level(Style::default());
+            line_break.line_break = true;
+            operations.push(insert(Some(1), line_break));
+        }
+    }
+    apply(document, &operations, &text)
+}
+
+/// The tops of "ab", its column, "gh" and its column, and the block's top and bottom; the painter sets the two texts on
+/// the same lines (their baseline 12 under their boxes' tops).
+fn ruby_tops(document: &UiDocument, ids: &[NodeId]) -> [f64; 6] {
+    let rects = document.snapshot().rects.to_vec();
+    let rect = |index: usize| *rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+    let list = document.display_list();
+    for index in [2, 7] {
+        let painted = list.commands.iter().find_map(|command| match *command {
+            PaintCommand::Text { node, baseline, .. } if node == ids[index] => Some(baseline),
+            _ => None,
+        });
+        assert_eq!(painted, Some(rect(index).y + 12.0));
+    }
+    [rect(2).y, rect(3).y, rect(7).y, rect(8).y, rect(1).y, rect(1).y + rect(1).height]
+}
+
+fn formatting_context() -> Style {
+    let mut around = sized(300.0, 0.0);
+    around.layout.display = Display::FlowRoot;
+    around.layout.height = Length::Auto;
+    around
+}
+
+/// A line goes down by what its ruby annotations need more than the room above it: the padding over the first line, the
+/// margins above the block when nothing parts them from it, and under a line, the pixel its text leaves there (18 px
+/// lines of 16 px text, one over it and one under it).
+#[test]
+fn ruby_annotations_push_their_line_down_where_there_is_no_room() {
+    let tops = |margin: f64, padding_top: f64| {
+        let (mut document, font) = document();
+        let ids = ruby_lines(&mut document, font, formatting_context(), margin, padding_top);
+        ruby_tops(&document, &ids)
+    };
+    // 12 of annotation in no room, then in 1 under the first line's text.
+    assert_eq!(tops(0.0, 0.0), [13.0, 0.0, 42.0, 29.0, 0.0, 59.0]);
+    assert_eq!(tops(0.0, 8.0), [13.0, 0.0, 42.0, 29.0, 0.0, 59.0]);
+    assert_eq!(tops(0.0, 20.0), [21.0, 8.0, 50.0, 37.0, 0.0, 67.0]);
+    // In the margin above the block, whose own top does not move.
+    assert_eq!(tops(8.0, 0.0), [13.0, 0.0, 42.0, 29.0, 8.0, 59.0]);
+    assert_eq!(tops(20.0, 0.0), [21.0, 8.0, 50.0, 37.0, 20.0, 67.0]);
+}
+
+/// The annotations of a line's ruby columns are on one baseline, clear of the tallest base and of the deepest annotation
+/// (Chromium 152: a base of 16 px and one of 32 beside it), over the lines and under them; the text beside counts for
+/// nothing. A column's own room is its base's line.
+#[test]
+fn the_ruby_annotations_of_a_line_share_a_baseline() {
+    use crate::retained::Strut;
+    // A column 20 wide of a line 18 high (its baseline 13 down) and an annotation `height` high, `foot` from its baseline
+    // to the edge that faces its base: `texts` of the base past the baseline, `near` and `far` of the annotation.
+    let lay_out = |under: bool, columns: &[(f64, [Option<f64>; 4])]| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::FlowRoot;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut operations = vec![insert(None, block)];
+        let (mut boxes, mut annotations) = (Vec::new(), Vec::new());
+        for &(height, [texts, near, far, foot]) in columns {
+            let mut column = Style::default();
+            column.layout.display = Display::FlowRoot;
+            column.layout.inline = true;
+            column.layout.width = Length::Points(20.0);
+            column.layout.height = Length::Auto;
+            *(if under { &mut column.layout.margin.bottom } else { &mut column.layout.margin.top }) = Length::Points(-height);
+            column.layout.position = crate::flex::Position::Static;
+            column.layout.contain = crate::flex::contain::RUBY_COLUMN;
+            let points = |given: Option<f64>| given.map_or(Length::Auto, Length::Points);
+            column.layout.inset = EdgeLengths { left: points(texts), right: points(near), top: points(far), bottom: points(foot) };
+            column.strut = Some(Strut { font, style: SET });
+            operations.push(insert(Some(0), column));
+            let at = operations.len() - 1;
+            boxes.push(at);
+            let mut annotation = sized(20.0, height);
+            annotation.layout.display = Display::Block;
+            let base = block_text(font, &mut text, "cd");
+            if under {
+                annotation.layout.contain = crate::flex::contain::NO_BASELINE;
+                operations.push(insert(Some(at), base));
+            }
+            annotations.push(operations.len());
+            operations.push(insert(Some(at), annotation));
+            if !under {
+                operations.push(insert(Some(at), base));
+            }
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = document.snapshot().rects.to_vec();
+        let rect = |index: usize| *rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        let tops = |of: &[usize]| of.iter().map(|&at| rect(at).y).collect::<Vec<f64>>();
+        (rect(0).height, tops(&boxes), tops(&annotations))
+    };
+    let column = |height: f64, texts: Option<f64>, near: f64| (height, [texts, Some(near), Some(height - 3.0), Some(2.0)]);
+    // One alone: its annotation's baseline 14 over its base's, 20 with the annotation: 7 more than its line has.
+    assert_eq!(lay_out(false, &[column(9.0, Some(12.0), 2.0)]), (25.0, vec![-2.0], vec![-1.0]));
+    // Beside one whose base reaches 25 up: 27 over the baseline both, 20 more than the line has.
+    assert_eq!(lay_out(false, &[column(9.0, Some(12.0), 2.0), column(9.0, Some(25.0), 2.0)]), (38.0, vec![11.0, 11.0], vec![-1.0, -1.0]));
+    // The deepest of two annotations moves the other, and the tallest makes the room.
+    assert_eq!(lay_out(false, &[column(9.0, Some(12.0), 2.0), column(15.0, Some(12.0), 4.0)]), (33.0, vec![6.0, 0.0], vec![5.0, -1.0]));
+    // Without text in any base, over the line.
+    assert_eq!(lay_out(false, &[column(9.0, None, 2.0)]), (26.0, vec![-1.0], vec![-1.0]));
+    // Under the lines, the other way round.
+    assert_eq!(lay_out(true, &[column(9.0, Some(3.0), 2.0), column(9.0, Some(25.0), 2.0)]), (46.0, vec![0.0, 0.0], vec![38.0, 38.0]));
+}
+
+/// Emphasis marks push their lines as a ruby's annotations do, a text's and an inline-block's (over all of it), where the
+/// painter sets them too.
+#[test]
+fn emphasis_marks_push_their_line_down_where_there_is_no_room() {
+    let tops = |over: f64, padding_top: f64, boxed: bool| {
+        let (mut document, plain) = document();
+        let traits = crate::text::FontTraits { over, ..Default::default() };
+        let marked = document.add_font(Arc::new(crate::text::Font::clone(&font()).with(traits).unwrap())).unwrap();
+        let mut text = String::new();
+        let mut block = Style::default();
+        block.layout.display = Display::Block;
+        block.layout.padding.top = Length::Points(padding_top);
+        block.strut = Some(crate::retained::Strut { font: marked, style: SET });
+        let mut operations = vec![insert(None, formatting_context()), insert(Some(0), block)];
+        let text_font = if boxed { plain } else { marked };
+        operations.push(insert(Some(1), inline_level(text_leaf(Style::default(), text_font, &mut text, "ab"))));
+        if boxed {
+            let mut inline_block = sized(20.0, 18.0);
+            inline_block.layout.display = Display::FlowRoot;
+            inline_block.layout.inline = true;
+            inline_block.strut = Some(crate::retained::Strut { font: marked, style: SET });
+            operations.push(insert(Some(1), inline_block));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = document.snapshot().rects.to_vec();
+        let rect = |index: usize| *rects.iter().find(|rect| rect.id == ids[index]).unwrap();
+        let painted = document.display_list().commands.iter().find_map(|command| match *command {
+            PaintCommand::Text { node, baseline, .. } if node == ids[2] => Some(baseline),
+            _ => None,
+        });
+        assert_eq!(painted, Some(rect(2).y + 12.0));
+        (rect(2).y, rect(1).height)
+    };
+    // A text a pixel under its line's top.
+    assert_eq!(tops(0.0, 0.0, false), (1.0, 18.0));
+    assert_eq!(tops(8.0, 0.0, false), (8.0, 25.0));
+    assert_eq!(tops(8.0, 5.0, false), (8.0, 25.0));
+    assert_eq!(tops(8.0, 20.0, false), (21.0, 38.0));
+    // A box 18 high on the baseline, 5 over the text's line, and its marks over it.
+    assert_eq!(tops(0.0, 0.0, true), (6.0, 23.0));
+    assert_eq!(tops(8.0, 0.0, true), (14.0, 31.0));
+}
+
+/// The margins above a block are not in its layout's key: one whose annotations took them is laid out again when they
+/// change, though nothing in it did.
+#[test]
+fn ruby_annotations_follow_the_margins_above_their_block() {
+    let (mut document, font) = document();
+    let mut outer = formatting_context();
+    outer.layout.padding.top = Length::Points(0.0);
+    let ids = ruby_lines(&mut document, font, outer, 4.0, 0.0);
+    assert_eq!(ruby_tops(&document, &ids)[0], 13.0);
+    let mut before = sized(300.0, 5.0);
+    before.layout.display = Display::Block;
+    before.layout.margin.bottom = Length::Points(20.0);
+    let inserted = Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: Some(NodeRef::Existing(ids[1])), style: before };
+    apply(&mut document, &[inserted], "");
+    // 5 of block and 20 of margins: room for the 12.
+    assert_eq!(ruby_tops(&document, &ids), [26.0, 13.0, 55.0, 42.0, 25.0, 72.0]);
 }
 
 /// An inline-flex that clips its content sits on its first item's baseline as one that does not (Blink: only a block
@@ -20914,12 +21123,12 @@ fn an_absolute_box_below_a_box_of_another_frame_keeps_its_containing_block_s_edg
     }
 }
 
-/// Right to left, an inline-level absolute box alone on an empty line is at the line's start beside the floats,
-/// whatever the text alignment (Edge 158, WPT css-position
+/// Right to left, an inline-level absolute box alone on an empty line has its end at the place the alignment gives a line of
+/// no width beside the floats (Chromium 152, WPT css-position
 /// `static-position/inline-level-absolute-in-block-level-context-008` to `-010`): in a block 100 wide, beside a float
-/// 50 wide at the left it fills the right half, centered or aligned left; beside one at the right, the left half.
+/// 50 wide at the left, a box 50 wide is at 25 centered and at 0 aligned left; beside one at the right, at 0.
 #[test]
-fn an_inline_level_absolute_box_on_an_empty_right_to_left_line_ignores_the_alignment() {
+fn an_inline_level_absolute_box_on_an_empty_right_to_left_line_ends_where_the_alignment_says() {
     use crate::flex::{Direction, Float};
     use crate::retained::Strut;
     use crate::text::TextAlign;
@@ -20956,9 +21165,9 @@ fn an_inline_level_absolute_box_on_an_empty_right_to_left_line_ignores_the_align
         let rect = rects_of(&document, &ids)[4];
         [rect.0, rect.1]
     };
-    assert_eq!(lay_out(TextAlign::Center, Float::Left), [50.0, 0.0]);
+    assert_eq!(lay_out(TextAlign::Center, Float::Left), [25.0, 0.0]);
     // `text-align: left` is the end there, `right` the start.
-    assert_eq!(lay_out(TextAlign::End, Float::Left), [50.0, 0.0]);
+    assert_eq!(lay_out(TextAlign::End, Float::Left), [0.0, 0.0]);
     assert_eq!(lay_out(TextAlign::Start, Float::Right), [0.0, 0.0]);
 }
 
@@ -21063,7 +21272,7 @@ fn glyphs_past_the_budget_reach_no_sink() {
         fragments: 0,
         tape: None,
     };
-    let glyph = PaintGlyph { character: 'a', x: 0.0 };
+    let glyph = PaintGlyph { character: 'a', x: 0.0, upright: false };
     out.glyph(glyph);
     let fill = |rgba: u32| PaintCommand::PopClip { node: NodeId { epoch: 1, slot: rgba, generation: 1 } };
     out.clips = 2;

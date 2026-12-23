@@ -987,12 +987,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// A cell laid out with `border` (its collapsed border) in place of its own and without a height of its own (the
-    /// least its rows get): a variant, kept while its style stays the same; the cell itself when it needs neither.
+    /// least its rows get; that of a cell in the other writing mode is how long its lines are, and stays): a variant, kept while its style stays the same; the cell itself when it needs neither.
     fn cell_variant(&mut self, node: u32, border: Option<Edges>) -> Result<u32, PassError> {
         let original = self.style(node);
         let style = Style {
             border: border.unwrap_or(original.border),
-            height: Length::Auto,
+            height: if self.orthogonal(node) && matches!(original.height, Length::Points(_)) { original.height } else { Length::Auto },
             ..*original
         };
         if style == *original {
@@ -1994,6 +1994,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         for cell in grid.cells..grid.cells + grid.cell_count {
             let entry = self.ws.table_cells[cell];
             let width = self.span_width(grid, entry, spacing_x);
+            let outer = self.restricts(entry)?;
             let record = self.compute(
                 entry.node,
                 depth + 1,
@@ -2006,6 +2007,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 false,
                 false,
             )?;
+            self.restricted = outer;
             let laid = self.ws.records[record as usize];
             let cell_style = self.style(entry.node);
             let cell_padding = cell_style.padding.resolve(Some(inner_width));
@@ -2860,6 +2862,36 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .find(|&cell| self.ws.table_cells[cell].index == index as u32)
     }
 
+    /// A cell about to be laid out without a height its children's percentages could be of: a child that scrolls down it
+    /// and has a percentage of its height asks nothing of its row when the cell has a height (a length) or its table any
+    /// (CSS Tables 3, row layout; Blink's `TableCellChildLayoutMode::kMeasureRestricted`). A box at 100 % of a cell 100
+    /// high, twice as much in it, made the row 200 high. The cell that was so before, to be put back after.
+    fn restricts(&mut self, cell: Cell) -> Result<u32, PassError> {
+        let outer = self.restricted;
+        let own = cell.index != ANONYMOUS && matches!(self.style(self.source_of(cell.node)).height, Length::Points(_));
+        if !own && !self.ws.table_rows[cell.row as usize].sizing.table_height {
+            return Ok(outer);
+        }
+        let (child_base, child_count) = self.push_children(cell.node)?;
+        let found = self.ws.children[child_base..child_base + child_count].iter().any(|&child| scrolled_percentage(&self.style(child)));
+        self.ws.children.truncate(child_base);
+        if found {
+            self.restricted = cell.node;
+        }
+        Ok(outer)
+    }
+
+    /// The height such a child of the cell being laid out has: its padding and borders, and its least height. None for
+    /// any other box.
+    pub(super) fn restricted_height(&self, node: u32, cb_width: Option<f64>) -> Option<f64> {
+        let style = self.style(node);
+        if !scrolled_percentage(&style) || self.source.parent(self.source_of(node)) != Some(self.source_of(self.restricted)) {
+            return None;
+        }
+        let extra = style.border.vertical() + style.padding.resolve(cb_width).vertical();
+        Some(dimension(style.min_height, None, extra, &style).unwrap_or(0.0).max(extra))
+    }
+
     /// A cell of the row at `depth` laid out at its columns' width and its rows' height, its content aligned in them
     /// (its `vertical-align`): its record and its left in the table.
     fn laid_cell(
@@ -2902,6 +2934,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let base = cell_percentage_base(inner_width, spacing_x);
         let mut cell_entry = cell_entry;
         if units(base) != units(inner_width) && percent_padding(&self.style(cell_entry.node)) {
+            let outer = self.restricts(cell_entry)?;
             let measured = self.compute(
                 cell_entry.node,
                 depth + 1,
@@ -2914,12 +2947,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 false,
                 false,
             )?;
+            self.restricted = outer;
             let laid = self.ws.records[measured as usize];
             let style = self.style(cell_entry.node);
             let below = style.padding.resolve(Some(base)).bottom + style.border.bottom;
             cell_entry.content = laid.height;
             cell_entry.baseline = laid.first_baseline().unwrap_or(laid.height - below);
         }
+        let outer = if own || grown { self.restricted } else { self.restricts(cell_entry)? };
         let record = self.compute(
             cell_entry.node,
             depth + 1,
@@ -2932,6 +2967,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             false,
             !(own || grown),
         )?;
+        self.restricted = outer;
         // A cell is as wide as its columns, narrower than its padding and borders if they are (fixed layout; Edge 158:
         // a 100 wide column's empty cell with 60 px side padding is 100 wide, WPT CSS2 `fixed-table-layout-003a01`).
         if self.ws.records[record as usize].width > width + 1e-9 {
@@ -3169,6 +3205,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.ws.children.truncate(child_base);
         self.place(record, left, top, Edges::default(), None, None)
     }
+}
+
+/// Whether a box scrolls down its block axis and has a percentage as its height or its least height.
+fn scrolled_percentage(style: &Style) -> bool {
+    matches!(style.overflow_y(), Overflow::Auto | Overflow::Scroll)
+        && (style.height.has_percent() || style.min_height.has_percent())
 }
 
 /// Whether a box's padding has a percentage.

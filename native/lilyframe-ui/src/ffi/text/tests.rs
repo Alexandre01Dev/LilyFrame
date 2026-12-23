@@ -520,3 +520,54 @@ fn a_kerned_font_measures_with_its_pairs() {
         assert_eq!((status, font.addr()), (INVALID_FONT, 0x10));
     }
 }
+
+/// `lf_ui_text_font_create_with`: a font measures the same whatever its traits; what is out of range is refused.
+#[test]
+fn a_font_is_made_with_its_traits() {
+    let create_with = |traits: RawFontTraits| {
+        let mut font = 0x10 as *mut UiTextFont;
+        let glyphs = glyphs();
+        // SAFETY: live local buffers.
+        let status = unsafe {
+            lf_ui_text_font_create_with(
+                TEXT_ABI_VERSION,
+                &METRICS,
+                glyphs.as_ptr(),
+                glyphs.len() as u32,
+                null(),
+                0,
+                &traits,
+                &mut font,
+            )
+        };
+        (status, font)
+    };
+    let height = |traits: RawFontTraits| {
+        let (status, font) = create_with(traits);
+        assert_eq!(status, OK);
+        let (status, size) = measure(&Font(font), b"av", &STYLE, &request(0, 0.0));
+        assert_eq!((status, size.width), (OK, 16.0));
+        size.height
+    };
+    let none = RawFontTraits::default();
+    assert_eq!(height(none), 18.0);
+    assert_eq!(height(RawFontTraits { flags: FONT_SPLIT_KERNING, ..none }), 18.0);
+    assert_eq!(height(RawFontTraits { over: 9.0, under: 5.0, em_ascent: 11.0, ..none }), 18.0);
+    for wrong in [
+        RawFontTraits { over: f64::NAN, ..none },
+        RawFontTraits { under: -1.0, ..none },
+        RawFontTraits { under: 1e12, ..none },
+        RawFontTraits { em_ascent: f64::INFINITY, ..none },
+        RawFontTraits { em_ascent: -1.0, ..none },
+        RawFontTraits { em_ascent: METRICS.pixel_size + 1.0, ..none },
+        RawFontTraits { flags: 2, ..none },
+        RawFontTraits { reserved: 1, ..none },
+    ] {
+        let (status, font) = create_with(wrong);
+        assert_eq!((status, font.addr()), (INVALID_FONT, 0x10), "{wrong:?}");
+    }
+    let mut font = null_mut();
+    // SAFETY: a null `traits` is refused before it is read; the rest are live local buffers.
+    let status = unsafe { lf_ui_text_font_create_with(TEXT_ABI_VERSION, &METRICS, null(), 0, null(), 0, null(), &mut font) };
+    assert_eq!((status, font.is_null()), (INVALID_ARGUMENT, true));
+}

@@ -359,6 +359,8 @@ impl Compilation {
                 Some("-webkit-inline-box") if clamped => "inline-block",
                 Some(_) if clamped => "flow-root",
                 Some(kind) => kind,
+                None if c.ruby == super::ruby::TEXT => "ruby-text",
+                None if c.ruby != 0 => if c.display == "block" { "block ruby" } else { "ruby" },
                 None => c.display.as_str(),
             };
             let block = root || out_of_flow || item || s.float != UiFloat::None;
@@ -506,15 +508,24 @@ impl Compilation {
         put!("font-kerning", other("font-kerning", "auto"));
         put!("font-optical-sizing", other("font-optical-sizing", "auto"));
         put!("font-variation-settings", other("font-variation-settings", "normal"));
+        put!("font-size-adjust", self.size_adjust_of(c));
         put!("line-height", match c.line_height_kind {
             LineHeightKind::Normal => "normal".into(),
             LineHeightKind::Number => px(c.line_height * c.font_size),
             LineHeightKind::Length => px(c.line_height),
         });
-        put!("letter-spacing", if c.letter_spacing == 0.0 { "normal".into() } else { px(c.letter_spacing) });
+        put!("letter-spacing", match c.text_other.get("letter-spacing") {
+            Some(share) if c.letter_spacing == 0.0 => format!("{share}%"),
+            Some(share) => format!("calc({share}% + {})", px(c.letter_spacing)),
+            None if c.letter_spacing == 0.0 => "normal".into(),
+            None => px(c.letter_spacing),
+        });
         put!("word-spacing", tidy(&other("word-spacing", "0px"), c.color));
         put!("text-align", c.text_align.to_string());
+        put!("text-combine-upright", other("text-combine-upright", "none"));
         put!("text-align-last", other("text-align-last", "auto"));
+        put!("text-justify", other("text-justify", "auto"));
+        put!("text-autospace", other("text-autospace", "no-autospace"));
         put!("text-indent", tidy(&other("text-indent", "0px"), c.color));
         put!("text-transform", other("text-transform", "none"));
         put!("text-decoration-line", {
@@ -536,6 +547,12 @@ impl Compilation {
             None => "auto".into(),
         });
         put!("text-underline-offset", tidy(&other("text-underline-offset", "auto"), c.color));
+        put!("text-emphasis-style", other("text-emphasis-style", "none"));
+        put!("text-emphasis-color", color(c.text_other.get("text-emphasis-color").and_then(|v| super::paint::try_color(v)).flatten()));
+        put!("text-emphasis-position", match other("text-emphasis-position", "over") {
+            position if position.ends_with(" right") => position[..position.len() - 6].into(),
+            position => position,
+        });
         put!("text-overflow", if c.text_overflow_ellipsis { "ellipsis" } else { "clip" }.into());
         put!("text-shadow", shadows(c.text_shadows.as_ref().map(|s| s.as_slice()), c.color, false));
         let area = pseudo.is_none() && self.dom[element].tag == "textarea";
@@ -546,8 +563,8 @@ impl Compilation {
             "break-spaces" => "break-spaces",
             _ => "collapse",
         }.into());
-        put!("text-wrap-mode", if matches!(c.white_space.as_str(), "nowrap" | "pre") || c.text_other.get("text-wrap").is_some_and(|w| w == "nowrap") { "nowrap" } else { "wrap" }.into());
-        put!("text-wrap-style", match c.text_other.get("text-wrap").map(String::as_str) {
+        put!("text-wrap-mode", if matches!(c.white_space.as_str(), "nowrap" | "pre") { "nowrap" } else { "wrap" }.into());
+        put!("text-wrap-style", match c.text_other.get("text-wrap-style").map(String::as_str) {
             Some(style @ ("balance" | "pretty" | "stable")) => style.into(),
             _ => "auto".into(),
         });
@@ -914,6 +931,8 @@ fn blockified(display: &str) -> &str {
         "inline-grid" => "grid",
         "inline-table" => "table",
         "inline-math" => "block-math",
+        "ruby" => "block ruby",
+        "ruby-text" => "block",
         "-webkit-inline-box" => "-webkit-box",
         other => other,
     }

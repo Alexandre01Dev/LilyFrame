@@ -166,6 +166,10 @@ pub mod prop {
     /// A float's `shape-outside` (a string, `clip_path::ShapeOutside::text`), which the core reads (document ABI 52).
     /// Skipped by older readers.
     pub const SHAPE_OUTSIDE: u16 = 67;
+    /// After TEXT_STYLE or STRUT: its text's emphasis marks (`node::Emphasis`): a byte (1: on the under side, 2: a ruby's
+    /// column makes their room), the mark (u32), its colour (u32), how far past the em box it is (an f32, 0 when the lines
+    /// leave its room), and its face. Skipped by older readers (no marks, and no room for them).
+    pub const EMPHASIS: u16 = 68;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -294,6 +298,16 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     }
     if let Some(strut) = &n.strut {
         add(prop::STRUT, &|b| text_style(b, strut));
+    }
+    let marked = if n.text.is_some() { Some(&n.text_style) } else { n.strut.as_ref() };
+    if let Some(emphasis) = marked.and_then(|look| look.emphasis.as_deref()) {
+        add(prop::EMPHASIS, &|b| {
+            b.u8(u8::from(emphasis.under) | u8::from(emphasis.clear.is_some()) << 1);
+            b.u32(emphasis.mark as u32);
+            b.u32(emphasis.rgba);
+            b.f32(emphasis.clear.unwrap_or(0.0) as f32);
+            b.str(emphasis.face.as_deref());
+        });
     }
     add(prop::FLAGS, &|b| b.u32(flags_of(n)));
     if n.cursor.keyword != crate::node::CursorKind::Auto || !n.cursor.images.is_empty() {

@@ -32,10 +32,15 @@ fn f2dot14_at(b: &[u8], at: usize) -> Option<f64> {
 
 /// The tables of an sfnt by tag.
 fn tables(sfnt: &[u8]) -> Option<Vec<([u8; 4], &[u8])>> {
-    let count = u16_at(sfnt, 4)? as usize;
+    tables_at(sfnt, 0)
+}
+
+/// `tables` of the font whose table directory is at `start` (a collection's face).
+fn tables_at(sfnt: &[u8], start: usize) -> Option<Vec<([u8; 4], &[u8])>> {
+    let count = u16_at(sfnt, start.checked_add(4)?)? as usize;
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let record = 12 + 16 * i;
+        let record = start.checked_add(12 + 16 * i)?;
         let tag: [u8; 4] = sfnt.get(record..record + 4)?.try_into().ok()?;
         let (offset, length) = (u32_at(sfnt, record + 8)? as usize, u32_at(sfnt, record + 12)? as usize);
         out.push((tag, sfnt.get(offset..offset.checked_add(length)?)?));
@@ -1706,6 +1711,129 @@ pub fn featured_face(face: &str, numeric: &str, settings: &str) -> Option<String
     }
     cache.insert(key, made.clone());
     made
+}
+
+/// What `font-size-adjust` measures a font by (CSS Fonts 5 §4.4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SizeBasis {
+    ExHeight,
+    CapHeight,
+    ChWidth,
+    IcWidth,
+    IcHeight,
+}
+
+/// `font-size-adjust`'s value, in lower case: the measure it is of, and the part of the font size that one has to be
+/// (none negative), None for `from-font`. None for `none` and for what does not read.
+pub fn size_adjust(value: &str) -> Option<(SizeBasis, Option<f64>)> {
+    let (first, rest) = value.split_once(char::is_whitespace).unwrap_or((value, ""));
+    let basis = match first {
+        "ex-height" => SizeBasis::ExHeight,
+        "cap-height" => SizeBasis::CapHeight,
+        "ch-width" => SizeBasis::ChWidth,
+        "ic-width" => SizeBasis::IcWidth,
+        "ic-height" => SizeBasis::IcHeight,
+        _ => return size_part(value).map(|part| (SizeBasis::ExHeight, part)),
+    };
+    size_part(rest.trim()).map(|part| (basis, part))
+}
+
+fn size_part(value: &str) -> Option<Option<f64>> {
+    if value == "from-font" {
+        return Some(None);
+    }
+    crate::values::number(value).filter(|&n| n >= 0.0).map(Some)
+}
+
+/// The part of the font size that `basis` is in a face; None where its file does not say it.
+pub fn aspect(face: &str, basis: SizeBasis) -> Option<f64> {
+    match basis {
+        SizeBasis::ExHeight => crate::site::x_height(face),
+        SizeBasis::CapHeight => crate::site::cap_height(face),
+        SizeBasis::ChWidth => crate::site::font_metrics(face, 1000.0).map(|m| m.0 / 1000.0),
+        SizeBasis::IcWidth => Some(crate::site::water_advance(face).unwrap_or(1.0)),
+        SizeBasis::IcHeight => Some(1.0),
+    }
+}
+
+/// The largest font copied for a page's `font-size-adjust`, and how many a process makes: a page may ask for any number.
+const ADJUSTED_FONT: usize = 8 << 20;
+const ADJUSTED_FONTS: usize = 64;
+
+/// The face a text in `face` is drawn in under `font-size-adjust`: the same font, larger or smaller at every size, for its
+/// `basis` to be `part` of the font size. Its unicode-range subsets are adjusted each by its own measure. None when it has
+/// that already, or when its file does not say what it has.
+pub fn adjusted_face(face: &str, basis: SizeBasis, part: f64) -> Option<String> {
+    let suffix = format!("size{}-{:.0}", basis as u8, part * 1e4);
+    let key = (face.to_string(), suffix.clone());
+    if let Some(found) = featured_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return found.clone();
+    }
+    let file_of = move |face: &str| -> Option<String> {
+        let size = part / aspect(face, basis).filter(|a| *a > 0.0)?;
+        if (size - 1.0).abs() < 1e-4 {
+            return None;
+        }
+        let sfnt = one_face(&crate::site::face_file(face)?)?;
+        let (ascent, descent, gap) = crate::fallback::stand_in_lines(face).map_or((None, None, None), |l| (Some(l.0), Some(l.1), Some(l.2)));
+        let metrics = crate::cascade::FaceMetrics { size, ascent, descent, gap };
+        let path = instance_path(crate::woff::fnv1a(&sfnt), &format!("size-{:.0}{}", size * 1e5, if ascent.is_some() { "-stand-in" } else { "" }))?;
+        if cached(&path) {
+            return Some(path);
+        }
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if sfnt.len() > ADJUSTED_FONT || MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= ADJUSTED_FONTS {
+            return None;
+        }
+        write_made(path, &fitted(&sfnt, metrics)?)
+    };
+    let name = format!("{face} %{suffix}");
+    let family = crate::site::site_family(face);
+    let register = |file: &str| {
+        crate::site::register_site_face(&name, file);
+        if let Some(family) = &family {
+            crate::site::register_site_family(&name, family);
+        }
+        derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+    };
+    let made = match crate::site::face_segments(face).filter(|s| !s.is_empty()) {
+        None => file_of(face).map(|file| {
+            register(&file);
+            name.clone()
+        }),
+        Some(_) => file_of(face).or_else(|| crate::site::site_face_file(face)).map(|file| {
+            register(&file);
+            let family = family.clone().unwrap_or_else(|| face.to_string());
+            register_subsets(face, &name, &format!(" %{suffix}"), &family, move |face| file_of(face).or_else(|| crate::site::site_face_file(face)));
+            name.clone()
+        }),
+    };
+    let mut cache = featured_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= OPTICAL_CACHE {
+        cache.clear();
+    }
+    cache.insert(key, made.clone());
+    made
+}
+
+/// A font file's bytes, those of its one face for a collection (`path#index`): a font of its own.
+fn one_face(file: &str) -> Option<Vec<u8>> {
+    let (path, index) = lilyframe_truetype::split_face(file);
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.get(..4)? != b"ttcf" {
+        return Some(bytes);
+    }
+    if index >= u32_at(&bytes, 8)? as usize {
+        return None;
+    }
+    let start = u32_at(&bytes, 12 + 4 * index)? as usize;
+    let all = tables_at(&bytes, start)?;
+    if all.iter().map(|(_, data)| data.len()).sum::<usize>() > ADJUSTED_FONT {
+        return None;
+    }
+    let mut out = write_sfnt(all.into_iter().map(|(tag, data)| (tag, std::borrow::Cow::Borrowed(data))).collect())?;
+    out[..4].copy_from_slice(bytes.get(start..start + 4)?);
+    Some(out)
 }
 
 /// The face a text in the site's face `face` at `size` px is drawn in, as Chromium sets a variable font's axes: `opsz`

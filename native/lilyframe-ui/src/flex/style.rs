@@ -1042,7 +1042,13 @@ pub mod contain {
     pub const HOLDS_FIXED: u8 = 1 << 3;
     /// Layout containment: it has no baseline (CSS Contain 2 §3.3).
     pub const NO_BASELINE: u8 = 1 << 4;
-    pub const ALL: u8 = (1 << 5) - 1;
+    /// An atomic inline that is a ruby column: its negative block margins are how far its annotations reach over and
+    /// under its line (CSS Ruby 1). Its `inset`, which places nothing else, tells its line where to put its annotation, on
+    /// one baseline with the others of the line (`inline::RubyEdge`): `left`, how far its base's texts reach past the
+    /// baseline on the annotation's side (`auto`: no text); `right` and `top`, how much of the annotation is between its
+    /// baseline and the base, and past it; `bottom`, from its baseline to its box's edge that faces the base.
+    pub const RUBY_COLUMN: u8 = 1 << 5;
+    pub const ALL: u8 = (1 << 6) - 1;
 }
 
 /// [`Style::text_box`] bits.

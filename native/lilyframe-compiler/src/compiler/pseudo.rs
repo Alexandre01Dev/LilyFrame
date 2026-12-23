@@ -734,10 +734,12 @@ impl Compilation {
             && let Some((w, h)) = self.options.image_size.as_ref().and_then(|f| f(source)).filter(|&(w, h)| w > 0.0 && h > 0.0)
         {
             let node = self.image_marker(&address, (w, h), 7.0, inside, rtl, p.group_opacity());
+            self.turn_marker(node, &p, true);
             return boxed(self, node, !inside);
         }
         if content.is_none() && matches!(ty.as_str(), "disclosure-open" | "disclosure-closed") {
             let node = self.disclosure_marker(ty == "disclosure-open", &p, inside, rtl);
+            self.turn_marker(node, &p, true);
             return boxed(self, node, true);
         }
         if content.is_none() && matches!(ty.as_str(), "disc" | "circle" | "square") {
@@ -745,6 +747,7 @@ impl Compilation {
             let ascent = (self.options.font_ascent.as_ref().and_then(|f| f(&face, size)).unwrap_or(size * 0.9) * scale).round() as i32;
             let color = super::build::fade(p.color, p.group_opacity());
             let node = self.shape_marker(&ty, ascent, inside, rtl, color);
+            self.turn_marker(node, &p, false);
             return boxed(self, node, true);
         }
         let (content, images) = content.unzip();
@@ -777,7 +780,38 @@ impl Compilation {
         // alone, which would take the marker into the left-to-right text after it.)
         let flows = inside && !rtl;
         let node = if flows { self.inside_marker(&text, &images, &p, sink) } else { self.text_marker(&text, &images, &p, &face, inside, rtl) };
+        if !flows {
+            self.turn_marker(node, &p, false);
+        }
         Some(Marker { node, spaced: !flows, line })
+    }
+
+    /// A marker's box, made for upright lines, on the turned ones of a vertical writing mode: its sizes across, its
+    /// margins on the sides its line's start, end, over and under are. `upright`: a picture, which does not turn: the
+    /// room it takes on the line is its height.
+    fn turn_marker(&mut self, node: NodeId, p: &Computed, upright: bool) {
+        let mode = super::finish::writing_mode_of(&p.writing_mode);
+        if mode == UiWritingMode::HorizontalTb {
+            return;
+        }
+        let s = &mut self.tree[node].style;
+        let UiEdgeLengths { left: mut start, top: over, right: mut end, bottom: under } = s.margin;
+        if upright {
+            let less = super::build::points(s.width) - super::build::points(s.height);
+            for side in [&mut start, &mut end] {
+                if super::build::points(*side) < 0.0 {
+                    *side = UiLength::Points(super::build::points(*side) + less);
+                }
+            }
+        } else {
+            (s.width, s.height) = (s.height, s.width);
+        }
+        let [left, top, right, bottom] = match mode {
+            UiWritingMode::SidewaysLr => [over, end, under, start],
+            _ => [under, start, over, end],
+        };
+        s.margin = UiEdgeLengths { left, top, right, bottom };
+        s.writing_mode = mode;
     }
 
     /// The height of a line of a text of these values in `face`.
@@ -1087,7 +1121,7 @@ impl Compilation {
                     trim_line_start(&mut self.tree[f]);
                 }
                 if !inside && lines && !self.tree[marker].children.is_empty() {
-                    self.tree[marker].style.height = UiLength::Zero;
+                    *super::build::block_size(&mut self.tree[marker].style) = UiLength::Zero;
                 }
                 self.insert_child(owner, at, marker, children);
                 return;
@@ -1143,10 +1177,16 @@ impl Compilation {
 
     /// The outermost element above a node whose marker, or first letter, is in the node: put there once the element's
     /// children were built (`place_marker`, `first_letter`), it is no part of what the node's own element builds.
+    /// So is a ruby's annotation: from the outermost ruby around the node (`ruby.rs`).
     pub(super) fn line_owner(&self, node: NodeId) -> Option<ElementId> {
         if self.line_starts.is_empty() {
             return None;
         }
+        let ruby = self.ruby_around(node);
+        self.first_line_owner(ruby.map_or(node, |(_, box_of)| box_of)).or(ruby.map(|(element, _)| element))
+    }
+
+    fn first_line_owner(&self, node: NodeId) -> Option<ElementId> {
         let first_of = |n: NodeId| {
             let kids: Vec<NodeId> = self.tree[n].children.iter().copied().filter(|&k| self.tree[k].name.as_deref() != Some("::marker")).collect();
             let start = self.line_start(&kids);
@@ -1518,7 +1558,7 @@ fn names(list: Option<&str>, name: &str) -> bool {
 }
 
 /// A CSS string's text, its escapes read.
-fn unquoted(value: &str) -> String {
+pub(super) fn unquoted(value: &str) -> String {
     let mut text = String::new();
     read_string(value, 0, &mut text);
     text

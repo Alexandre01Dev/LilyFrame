@@ -260,6 +260,17 @@ pub fn platform_font_file(path: &str) -> String {
     folders.into_iter().map(|f| f.join(mac)).find(|p| p.exists()).map_or_else(|| path.to_string(), |p| p.to_string_lossy().into_owned())
 }
 
+/// On which side of its lines a text's emphasis marks take room, those of a ruby on none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Marks {
+    None,
+    Over,
+    Under,
+}
+
+/// What tells the core's fonts apart: a face, a size's bits and the marks of the texts set in it.
+type FontKey = (String, u64, Marks);
+
 struct FontEntry {
     font: *mut core::TextFont,
     number: u32,
@@ -418,7 +429,7 @@ pub struct Document {
     doc: *mut core::Document,
     pub fonts: FontFiles,
     /// Fonts by face and size (the size's bits: one core font per fractional CSS size, as the C# host registers them).
-    by_size: HashMap<(String, u64), FontEntry>,
+    by_size: HashMap<FontKey, FontEntry>,
     /// Metadata `(face, size, ascent)` for every registered core font number, including superseded subsets still used by unchanged nodes.
     font_info: HashMap<u32, (String, f64, f64)>,
     pub ids: Vec<NodeId>,
@@ -675,14 +686,11 @@ impl Document {
         self.font_info.get(&number).map(|e| e.0.as_str()).unwrap_or("")
     }
 
-    fn create_font(&mut self, face: &str, size: f64, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
-        // A font's pixel size stays positive: a text or strut of size 0 (document ABI 40) is set in the face's 1 px font,
-        // which the core scales by 0 (as key_of keys it).
-        let size = size.max(1.0);
+    fn create_font(&mut self, key: &FontKey, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
+        let (face, size, marks) = (key.0.as_str(), f64::from_bits(key.1), key.2);
         // Measured at the font the browser makes for the size (platform_size), set at the size itself: the core scales
         // nothing.
         let measured = platform_size(size);
-        let key = (face.to_owned(), size.to_bits());
         // A fallback run's font of an explicit line height (text_key: "face\u{1}element face"): its face's glyphs and
         // kerning, its element's line metrics (the C# MixedFontSource).
         let (glyph_face, metrics_face) = face.split_once('\u{1}').unwrap_or((face, face));
@@ -712,7 +720,7 @@ impl Document {
         if characters.contains(&0xAD) {
             characters.insert(0x2D);
         }
-        if let Some(old) = self.by_size.get(&key) {
+        if let Some(old) = self.by_size.get(key) {
             characters.extend(old.characters.iter().copied());
         }
         // (The archive knows a font by its file's tables, which are not where a stand-in's lines come from.)
@@ -732,7 +740,7 @@ impl Document {
             let glyphs: Vec<core::GlyphAdvance> = characters
                 .iter()
                 .filter_map(|&c| {
-                    let advance = crate::clusters::advance(cluster_file, c, measured).or_else(|| source.advance(c, measured))?;
+                    let advance = crate::clusters::advance(cluster_file, c, measured).or_else(|| source.advance(c, measured)).or_else(|| source.box_advance(c, measured))?;
                     (advance.is_finite() && advance >= 0.0).then_some(core::GlyphAdvance { codepoint: c, reserved: 0, advance })
                 })
                 .collect();
@@ -745,16 +753,27 @@ impl Document {
         }
         let pairs = FontFiles::scale_pairs(&units, &source, measured);
         drop(units);
+        let room = if marks == Marks::None { 0.0 } else { lilyframe_compiler::compiler::emphasis::height(size) };
+        let traits = core::FontTraits {
+            over: if marks == Marks::Over { room } else { 0.0 },
+            under: if marks == Marks::Under { room } else { 0.0 },
+            em_ascent: line_source.em_ascent(size).clamp(0.0, size),
+            // (HarfBuzz gives each glyph of a pair half of a `kern` or `kerx` table's kerning, GPOS says which moves.)
+            flags: if source.kerns() && source.kerning_table() == 0 { core::FONT_SPLIT_KERNING } else { 0 },
+            reserved: 0,
+            upright: source.upright(measured).0,
+        };
         let mut font = ptr::null_mut();
         // SAFETY: the arrays live through the call.
         let status = unsafe {
-            core::lf_ui_text_font_create_kerned(
+            core::lf_ui_text_font_create_with(
                 core::TEXT_ABI,
                 &metrics,
                 glyphs.as_ptr(),
                 glyphs.len() as u32,
                 pairs.as_ptr(),
                 pairs.len() as u32,
+                &traits,
                 &mut font,
             )
         };
@@ -768,35 +787,39 @@ impl Document {
             unsafe { core::lf_ui_text_font_destroy(font) };
             return Err(CoreError(format!("registering the font '{face}' at {size} px: status {status}")));
         }
-        if let Some(old) = self.by_size.remove(&key) {
+        if let Some(old) = self.by_size.remove(key) {
             // SAFETY: the document keeps its own reference; this one is ours.
             unsafe { core::lf_ui_text_font_destroy(old.font) };
         }
         self.font_info.insert(number, (key.0.clone(), size, metrics.ascent.abs()));
-        self.by_size.insert(key, FontEntry { font, number, characters });
+        self.by_size.insert(key.clone(), FontEntry { font, number, characters });
         Ok(())
     }
 
     // A text's or strut's font: its face at its size, a size of 0 (CSS font-size: 0, document ABI 40) the face's 1 px
-    // font (the C# LilyDocument.KeyOf and StrutKey).
-    fn key_of(t: &TextStyle) -> (String, u64) {
-        (t.face.clone(), t.font_size.max(1.0).to_bits())
+    // font (the C# LilyDocument.KeyOf and StrutKey), its pixel size staying positive.
+    fn key_of(t: &TextStyle) -> FontKey {
+        let marks = match t.emphasis.as_deref() {
+            Some(e) if e.clear.is_none() => if e.under { Marks::Under } else { Marks::Over },
+            _ => Marks::None,
+        };
+        (t.face.clone(), t.font_size.max(1.0).to_bits(), marks)
     }
 
     // A text leaf's font: key_of its text style; a run of a text in a fallback face (a leaf of an anonymous "#text-runs"
     // box) of an explicit line height takes its element's metrics, as Blink lets a fallback font lift a line only when
     // line-height is normal: "face\u{1}element face" (the C# LilyDocument.KeyOf).
-    fn text_key(page: &Page, n: usize) -> (String, u64) {
+    fn text_key(page: &Page, n: usize) -> FontKey {
         let node = &page.nodes[n];
-        let (face, size) = Self::key_of(&node.text_style);
+        let (face, size, marks) = Self::key_of(&node.text_style);
         if node.text_style.line_height > 0.0
             && node.parent.is_some_and(|p| page.nodes[p].name.as_deref() == Some("#text-runs"))
             && let Some(element) = Self::element_face(page, n)
             && element != face
         {
-            return (format!("{face}\u{1}{element}"), size);
+            return (format!("{face}\u{1}{element}"), size, marks);
         }
-        (face, size)
+        (face, size, marks)
     }
 
     // A text leaf's text as the core is given it: its emoji sequences as its face shapes them, each a stand-in the engine
@@ -805,7 +828,7 @@ impl Document {
     // letters are set apart, as Blink does (CSS Text 3 §8.2), or that asks for none.
     pub(crate) fn core_text(&mut self, page: &Page, n: usize) -> Option<String> {
         let text = page.nodes[n].text.as_deref()?;
-        let (face, _) = Self::text_key(page, n);
+        let (face, ..) = Self::text_key(page, n);
         let glyph_face = face.split_once('\u{1}').map_or(face.as_str(), |(glyph, _)| glyph);
         self.fonts.learn(glyph_face);
         let Some(file) = self.fonts.face_file(glyph_face).map(str::to_owned) else { return Some(text.to_owned()) };
@@ -1060,7 +1083,7 @@ impl Document {
             self.fonts.archive = metrics::Archive::capture();
         }
         self.screen_scale = lilyframe_truetype::screen_scale();
-        let mut groups: HashMap<(String, u64), Vec<usize>> = HashMap::new();
+        let mut groups: HashMap<FontKey, Vec<usize>> = HashMap::new();
         for n in 0..page.nodes.len() {
             if page.nodes[n].text.is_some() {
                 groups.entry(Self::text_key(page, n)).or_default().push(n);
@@ -1074,15 +1097,15 @@ impl Document {
             for &n in &nodes {
                 used.extend(self.core_text(page, n).unwrap_or_default().chars().map(|c| c as u32));
             }
-            self.create_font(&key.0, f64::from_bits(key.1), used.into_iter())?;
+            self.create_font(&key, used.into_iter())?;
         }
-        let mut struts: Vec<(String, u64)> =
+        let mut struts: Vec<FontKey> =
             page.nodes.iter().filter(|n| n.text.is_none()).filter_map(|n| n.strut.as_deref().map(Self::key_of)).collect();
         struts.sort();
         struts.dedup();
         for key in struts {
             if !self.by_size.contains_key(&key) {
-                self.create_font(&key.0, f64::from_bits(key.1), std::iter::empty())?;
+                self.create_font(&key, std::iter::empty())?;
             }
         }
         // The first layout may happen after the opening scope. Release the
@@ -1266,7 +1289,7 @@ impl Document {
             && let Some(strut) = page.nodes[n].strut.clone()
             && !self.by_size.contains_key(&Self::key_of(&strut))
         {
-            let _ = self.create_font(&strut.face, strut.font_size, std::iter::empty());
+            let _ = self.create_font(&Self::key_of(&strut), std::iter::empty());
         }
         let p = self.pending_for(n);
         p.fields |= fields;
@@ -1368,7 +1391,7 @@ impl Document {
             None => true,
         };
         if missing {
-            let _ = self.create_font(&key.0, f64::from_bits(key.1), text.chars().map(|c| c as u32));
+            let _ = self.create_font(&key, text.chars().map(|c| c as u32));
         }
         self.pending_for(n).fields |= field::CONTENT | field::TEXT_RGBA;
     }
@@ -1433,7 +1456,7 @@ impl Document {
         }
         // The fonts the new and changed texts, struts and line breaks need (a face the page did not use yet, a character
         // a font lacks: the font made again).
-        let mut wanted: HashMap<(String, u64), BTreeSet<u32>> = HashMap::new();
+        let mut wanted: HashMap<FontKey, BTreeSet<u32>> = HashMap::new();
         for &(p, _) in &change.records {
             let n = &page.nodes[p];
             match (&n.text, &n.strut) {
@@ -1456,7 +1479,7 @@ impl Document {
         missing.sort_unstable_by_key(|(_, chars)| std::cmp::Reverse(chars.len()));
         for (key, chars) in missing {
             // (A face the page did not use yet gets its file in `create_font`.)
-            let _ = self.create_font(&key.0, f64::from_bits(key.1), chars.into_iter());
+            let _ = self.create_font(&key, chars.into_iter());
         }
         // The new nodes in pre-order, a batch at most LF_UI_MAX_OPERATIONS long (a parent in an earlier batch is named by
         // its id).
@@ -2079,14 +2102,15 @@ impl Document {
     /// (after every character, spaces included) and, after a space or a no-break space, its word spacing (document ABI
     /// 38).
     pub fn advance(&mut self, t: &TextStyle, word_spacing: f64, c: char) -> f64 {
-        let own = if t.font_size > 0.0 {
-            let size = platform_size(t.font_size);
-            let stands = self.fonts.face_file(&t.face).and_then(|file| crate::clusters::advance(file, c as u32, size));
-            stands.or_else(|| self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, size))).unwrap_or(0.0)
-        } else {
-            0.0
-        };
+        let own = if t.font_size > 0.0 { self.glyph_width(&t.face, t.font_size, c as u32) } else { 0.0 };
         own + t.letter_spacing + if c == ' ' || c == '\u{A0}' { word_spacing } else { 0.0 }
+    }
+
+    /// How wide a glyph of the core's text (`core_text`) is in a face at a size.
+    pub(crate) fn glyph_width(&mut self, face: &str, size: f64, code: u32) -> f64 {
+        let size = platform_size(size);
+        let stands = self.fonts.face_file(face).and_then(|file| crate::clusters::advance(file, code, size));
+        stands.or_else(|| self.fonts.metrics(face).and_then(|f| f.advance(code, size).or_else(|| f.box_advance(code, size)))).unwrap_or(0.0)
     }
 
     /// Whether a character of the core's text (`core_text`) only goes on with the one before it, in a text's face.

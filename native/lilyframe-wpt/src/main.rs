@@ -98,6 +98,34 @@ fn chosen(args: &Args, wpt: &Path) -> Vec<select::TestPage> {
     pages
 }
 
+/// Marks, conjuncts, emoji sequences and ligatures shaped by the engine `FROG_ENGINE` names, as FrogLight has them shaped
+/// (its `engine.rs`): the bench measured them a letter at a time, which no window does.
+#[cfg(unix)]
+fn shape_as_the_engine() {
+    use lilyframe_host::clusters::{AdvanceFn, ShapeFn};
+    use std::ffi::{CString, c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    const RTLD_NOW: c_int = 2;
+    let Some(name) = std::env::var_os("FROG_ENGINE").filter(|p| !p.is_empty()).and_then(|p| CString::new(p.as_bytes()).ok()) else { return };
+    // SAFETY: NUL-terminated names; the library stays loaded for the process; the signatures are the engine's (engine_font.h).
+    unsafe {
+        let library = dlopen(name.as_ptr(), RTLD_NOW);
+        if library.is_null() {
+            return;
+        }
+        let find = |name: &std::ffi::CStr| Some(dlsym(library, name.as_ptr())).filter(|p| !p.is_null());
+        lilyframe_host::clusters::install(
+            find(c"font_shape_clusters").map(|p| std::mem::transmute::<*mut c_void, ShapeFn>(p)),
+            find(c"font_cluster_advance").map(|p| std::mem::transmute::<*mut c_void, AdvanceFn>(p)),
+        );
+        lilyframe_host::clusters::install_sequence(find(c"font_shape_sequence").map(|p| std::mem::transmute::<*mut c_void, ShapeFn>(p)));
+    }
+}
+
 fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
     let command = all.first().cloned().unwrap_or_default();
@@ -113,6 +141,8 @@ fn main() {
         }
         return;
     }
+    #[cfg(unix)]
+    shape_as_the_engine();
     match command.as_str() {
         "worker" => page::workers(args.need("--wpt"), args.value("--ahem")),
         "page" => page::worker(args.need("--wpt"), args.need("--page"), args.value("--ahem")),

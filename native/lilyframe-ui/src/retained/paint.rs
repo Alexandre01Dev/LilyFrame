@@ -138,6 +138,8 @@ pub enum PaintCommand {
 pub struct PaintGlyph {
     pub character: char,
     pub x: f64,
+    /// It stands upright on a vertical line, whose text the command's matrix lays on its side: `x` is where its cell starts.
+    pub upright: bool,
 }
 
 /// Receives the display list. Glyphs are numbered in the order they arrive, from 0; a `Text` command arrives after
@@ -566,6 +568,7 @@ impl<S: PaintSink> LineSink for Lines<'_, '_, S> {
         self.out.glyph(PaintGlyph {
             character,
             x: self.content.x + x,
+            upright: false,
         });
     }
 
@@ -1558,6 +1561,11 @@ impl UiDocument {
         let source = PaintSource {
             document: self,
             containing: inline_size,
+            annotated: self.ruby_columns > 0 || self.marked_fonts,
+            columned: self.ruby_columns > 0
+                && boxes.parent(slot).is_some_and(|column| self.styles[column as usize].layout.contain & crate::flex::contain::RUBY_COLUMN != 0),
+            central: matches!(self.styles[slot as usize].layout.writing_mode, crate::flex::WritingMode::VerticalRl | crate::flex::WritingMode::VerticalLr),
+            flipped: self.styles[slot as usize].layout.writing_mode == crate::flex::WritingMode::VerticalLr,
         };
         // A definite block size disables the line clamp, as in Pass::enter_clamp.
         let layout = &self.styles[slot as usize].layout;
@@ -1625,9 +1633,11 @@ impl UiDocument {
                 strut: metrics,
                 align,
                 align_last: strut.map_or(Default::default(), |strut| strut.style.align_last),
+                justify: strut.map_or(Default::default(), |strut| strut.style.justify),
                 wrap_style: strut.map_or(Default::default(), |strut| strut.style.wrap.style),
                 em,
                 rtl: self.styles[slot as usize].layout.text_direction == crate::flex::Direction::Rtl,
+                bidi: strut.map_or(Default::default(), |strut| strut.style.bidi),
                 // As the layout indents it: the run that starts the container's content.
                 indent: match strut {
                     Some(strut) if starts == Some(first) => {
@@ -1759,6 +1769,7 @@ impl UiDocument {
             x_height: text::x_height(font, &strut.style),
             ascent,
             descent,
+            em_ascent: text::scaled_traits(font, &strut.style).em_ascent,
         })
     }
 
@@ -1817,11 +1828,59 @@ struct Geometry {
 /// boxes, text from the document.
 struct PaintSource<'d> {
     document: &'d UiDocument,
+    /// The document holds ruby columns or fonts with emphasis marks.
+    annotated: bool,
+    /// The run's container is in a ruby column.
+    columned: bool,
+    /// The lines have a central baseline, in the layout.
+    central: bool,
+    /// The lines' over side is where the blocks end.
+    flipped: bool,
     /// The container's content box width, which inline-level margins refer to.
     containing: f64,
 }
 
 impl inline::Source for PaintSource<'_> {
+    fn annotated(&self) -> bool {
+        self.annotated
+    }
+
+    fn columned(&self) -> bool {
+        self.columned
+    }
+
+    fn annotations(&self, node: u32) -> Option<inline::Annotations> {
+        let style = self.document.styles.get(node as usize)?;
+        let layout = &style.layout;
+        if layout.contain & crate::flex::contain::RUBY_COLUMN == 0 {
+            let strut = style.strut?;
+            let text::FontTraits { over, under, .. } = text::scaled_traits(self.document.font(strut.font)?, &strut.style);
+            return (over > 0.0 || under > 0.0).then_some(inline::Annotations { over, under, base: None, ruby: None });
+        }
+        let margins = layout.margin.resolve(Some(self.containing));
+        let sides = if self.flipped { (margins.bottom, margins.top) } else { (margins.top, margins.bottom) };
+        Some(inline::Annotations::of(sides, self.document.em_of(node), &layout.inset))
+    }
+
+    fn combined(&self, node: u32) -> Option<(&str, (text::TextWrap, bool))> {
+        if !self.central {
+            return None;
+        }
+        let document = self.document;
+        inline::combined_text(node, |at| inline::Source::first_child(self, at), |at| {
+            let leaf = document.styles.get(at as usize)?.text.as_ref()?;
+            Some((&document.texts[at as usize], &leaf.style))
+        })
+    }
+
+    fn central(&self) -> bool {
+        self.central
+    }
+
+    fn turned_over(&self) -> bool {
+        self.flipped
+    }
+
     fn embedding(&self, node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
         let style = self.document.styles.get(node as usize)?;
         let bidi = style.strut?.style.bidi;
@@ -2570,11 +2629,11 @@ impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
 }
 
 /// Forwards a word's glyphs.
-struct GlyphsOut<'a, 'b, S: PaintSink>(&'a mut Counting<'b, S>);
+struct GlyphsOut<'a, 'b, S: PaintSink>(&'a mut Counting<'b, S>, text::TextOrientation);
 
 impl<S: PaintSink> LineSink for GlyphsOut<'_, '_, S> {
     fn glyph(&mut self, character: char, x: f64) {
-        self.0.glyph(PaintGlyph { character, x });
+        self.0.glyph(PaintGlyph { character, x, upright: self.1.stands(character) });
     }
 
     fn end_line(&mut self, _x: f64, _width: f64) {}
@@ -2644,7 +2703,7 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
                 &leaf.style,
                 word,
                 self.left + x + dx,
-                &mut GlyphsOut(&mut *self.out),
+                &mut GlyphsOut(&mut *self.out, if self.turn.is_some() { leaf.style.orientation } else { text::TextOrientation::Mixed }),
             );
         }
     }

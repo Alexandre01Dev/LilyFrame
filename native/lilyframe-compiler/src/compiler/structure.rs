@@ -1140,8 +1140,9 @@ impl Compilation {
             (pass.top, pass.top_end, pass.flow_broken) = (top, top_end, false);
             pass.first_line = super::states::FirstLine::No;
         }
-        let fresh = self.build(element, parent, is_root, hidden, &mut Vec::new());
         let old = self.node_of.of(element);
+        self.said = super::Said::Before(old);
+        let fresh = self.build(element, parent, is_root, hidden, &mut Vec::new());
         self.reconcile(old, fresh, st);
     }
 
@@ -1968,6 +1969,7 @@ impl CompiledPage {
             all.extend(c.counters_at.keys().map(|place| place / 2));
             all.extend(c.counters_end.keys());
             all.extend(&c.line_starts);
+            all.extend(&c.rubies);
             all.extend(c.coming.keys());
             all.extend(c.order_of.keys());
             all.extend(&c.viewport_elements);
@@ -2038,6 +2040,7 @@ impl Compilation {
             self.counters_at.remove(&noted_place(e, true));
             self.counters_end.remove(&e);
             self.line_starts.remove(&e);
+            self.rubies.remove(&e);
             self.coming.remove(&e);
             self.order_of.remove(&e);
             self.viewport_elements.remove(&e);

@@ -291,8 +291,27 @@ pub struct PaintCommand {
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct PaintGlyph {
+    /// With `GLYPH_UPRIGHT` where it stands upright on a vertical line.
     pub codepoint: u32,
     pub x: f32,
+}
+
+/// `LF_UI_GLYPH_UPRIGHT`.
+const GLYPH_UPRIGHT: u32 = 1 << 31;
+
+impl PaintGlyph {
+    /// Its character's code.
+    pub fn code(&self) -> u32 {
+        self.codepoint & !GLYPH_UPRIGHT
+    }
+
+    pub fn character(&self) -> Option<char> {
+        char::from_u32(self.code())
+    }
+
+    pub fn upright(&self) -> bool {
+        self.codepoint & GLYPH_UPRIGHT != 0
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -470,6 +489,21 @@ pub struct KernPair {
     pub adjustment: f64,
 }
 
+/// `lf_ui_font_traits`: the height of its text's emphasis marks, the em's part over the baseline and `FONT_*` flags.
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct FontTraits {
+    pub over: f64,
+    pub under: f64,
+    pub em_ascent: f64,
+    pub flags: u32,
+    pub reserved: u32,
+    pub upright: f64,
+}
+
+/// `LF_UI_FONT_SPLIT_KERNING`.
+pub const FONT_SPLIT_KERNING: u32 = 1;
+
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct TextStyleRaw {
@@ -538,6 +572,7 @@ const _: () = {
     assert!(size_of::<FontMetrics>() == 56);
     assert!(size_of::<GlyphAdvance>() == 16);
     assert!(size_of::<KernPair>() == 16);
+    assert!(size_of::<FontTraits>() == 40);
     assert!(size_of::<TextStyleRaw>() == 24);
     assert!(size_of::<MeasureRequest>() == 56);
 };
@@ -658,13 +693,15 @@ unsafe extern "C" {
         cursor_capacity: u32,
         out: *mut PointerResult,
     ) -> u32;
-    pub fn lf_ui_text_font_create_kerned(
+    /// `lf_ui_text_font_create_kerned` with the font's traits (added to text ABI 3).
+    pub fn lf_ui_text_font_create_with(
         abi: u32,
         metrics: *const FontMetrics,
         glyphs: *const GlyphAdvance,
         glyph_count: u32,
         pairs: *const KernPair,
         pair_count: u32,
+        traits: *const FontTraits,
         out: *mut *mut TextFont,
     ) -> u32;
     pub fn lf_ui_text_font_destroy(font: *mut TextFont);

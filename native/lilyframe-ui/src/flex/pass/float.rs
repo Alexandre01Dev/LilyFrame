@@ -123,6 +123,11 @@ fn opening(
             to = to.min(starts);
         } else {
             from = from.max(ends);
+            // (A float wider than its container leaves an opening of no width at its margin box's end: its shape gives
+            // the lines the room up to there; Chromium 152, WPT css-shapes `shape-outside-content-box-with-margin`.)
+            if ends < exclusion.right {
+                to = to.max(exclusion.right);
+            }
         }
         next = Some(next.map_or(below, |next: f64| next.min(below)));
     }

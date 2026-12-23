@@ -6,23 +6,28 @@ mod border_image;
 pub(crate) use apply::computed_where_declared;
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
+mod combine;
 mod compute;
 #[doc(hidden)]
 pub use compute::{matched_hits, set_matched_cache};
 mod counter_styles;
 mod density;
+pub mod emphasis;
 mod facts;
 mod finish;
 mod grid;
 mod hints;
+mod joins;
 pub mod motion_path;
 pub(crate) mod mathml;
 pub use mathml::MathBudget;
 pub(crate) mod paint;
 pub(crate) mod pseudo;
 pub(crate) mod resolved;
+mod ruby;
 mod states;
 mod structure;
+mod text_case;
 
 pub use resolved::UsedBox;
 pub use structure::{DomChanges, Restructured, ASLEEP, REFUSED};
@@ -347,7 +352,7 @@ impl CompiledPage {
 pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "-webkit-text-decoration", "-webkit-text-decoration-line", "-webkit-text-decoration-color", "-webkit-text-decoration-style", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scroll-snap-type", "scroll-snap-align", "scroll-margin", "scroll-padding", "scrollbar-color", "scrollbar-gutter", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left", "scroll-margin-block", "scroll-margin-inline", "scroll-margin-block-start", "scroll-margin-block-end", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left", "scroll-padding-block", "scroll-padding-inline", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "overscroll-behavior-block", "overscroll-behavior-inline", "backface-visibility", "-webkit-backface-visibility", "text-anchor", "text-underline-position", "font-variant-alternates", "text-decoration-skip-ink", "column-span", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-box-ordinal-group", "-webkit-box-direction", "-webkit-box-lines", "-webkit-box-flex-group"];
 
 /// Inherited properties the compiler reads (`user-select` included because `ComputedStyle::inherit_from` propagates `selectable`).
-pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "text-align-last", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "text-orientation", "hyphens", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse", "font-stretch", "font-kerning", "math-depth", "math-style", "math-shift", "user-select", "-webkit-user-select", "text-underline-offset", "font-optical-sizing", "font-variation-settings", "font-synthesis", "font-synthesis-weight", "font-synthesis-style", "quotes", "tab-size", "-webkit-font-smoothing"];
+pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "text-align-last", "text-combine-upright", "text-justify", "text-autospace", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "text-orientation", "hyphens", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse", "font-stretch", "font-kerning", "math-depth", "math-style", "math-shift", "user-select", "-webkit-user-select", "text-underline-offset", "ruby-align", "ruby-position", "ruby-overhang", "text-emphasis-style", "text-emphasis-color", "text-emphasis-position", "font-optical-sizing", "font-variation-settings", "font-size-adjust", "font-synthesis", "font-synthesis-weight", "font-synthesis-style", "quotes", "tab-size", "-webkit-font-smoothing"];
 
 pub const INVALID_PREFIX: &str = "ignored, invalid CSS: ";
 
@@ -455,6 +460,16 @@ pub(crate) fn noted_place(element: ElementId, after: bool) -> usize {
     2 * element + after as usize
 }
 
+/// The character before the text to come, in the inline boxes around it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Said {
+    /// None: a line starts, or a box that is no text is there.
+    Nothing,
+    One(char),
+    /// What the page's boxes have before this one, which is built again.
+    Before(NodeId),
+}
+
 /// One page being compiled: its cascade, and what it found.
 pub struct Compilation {
     pub(crate) options: CompileOptions,
@@ -546,6 +561,15 @@ pub struct Compilation {
     /// The elements whose marker, or first letter, was looked a place for in their first line when they were last built,
     /// in whatever box of theirs holds it (`Compilation::line_owner`).
     pub(crate) line_starts: std::collections::HashSet<ElementId>,
+    /// The elements of ruby (`ruby.rs`), and while they are built, the annotations that wait for their column and how far
+    /// the ones at a ruby's ends may reach.
+    pub(crate) rubies: std::collections::HashSet<ElementId>,
+    /// A text of the page has Arabic letters (`join_texts`).
+    pub(crate) arabic: bool,
+    /// What was last written on the line being built, for the next text's `text-transform: capitalize`.
+    pub(crate) said: Said,
+    pub(crate) annotations: HashMap<NodeId, ruby::Annotation>,
+    pub(crate) overhangs: HashMap<NodeId, ruby::Overhang>,
     /// Whether the boxes asked about have a line in them (`Compilation::has_line`), while elements are built: a box built
     /// keeps what it holds until they are.
     pub(crate) lines: std::cell::RefCell<Option<HashMap<NodeId, bool>>>,
@@ -758,6 +782,11 @@ impl Compilation {
             counters_at: Default::default(),
             counters_end: Default::default(),
             line_starts: Default::default(),
+            rubies: Default::default(),
+            arabic: false,
+            said: Said::Nothing,
+            annotations: Default::default(),
+            overhangs: Default::default(),
             lines: Default::default(),
             coming: HashMap::new(),
             coming_sheets: Vec::new(),

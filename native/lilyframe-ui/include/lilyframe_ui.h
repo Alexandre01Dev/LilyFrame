@@ -803,6 +803,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_CONTAIN_HOLDS_ABSOLUTES (1u << 2)
 #define LF_UI_CONTAIN_HOLDS_FIXED (1u << 3)
 #define LF_UI_CONTAIN_NO_BASELINE (1u << 4)
+/* An atomic inline that is a ruby column (document ABI 52): its negative block margins are how far its annotations reach
+ * over and under its line, which goes down where they need more room than there is above it. Its inset, which places nothing
+ * else, tells its line where to put its annotation, on one baseline with the others of the line: left, how far its base's
+ * texts reach past the baseline on the annotation's side (auto: no text); right and top, how much of the annotation is
+ * between its baseline and the base, and past it; bottom, from its baseline to its box's edge that faces the base. */
+#define LF_UI_CONTAIN_RUBY_COLUMN (1u << 5)
 /* Not CSS contain (document ABI 49): a compressible form control's percentage width (see above). */
 #define LF_UI_CONTAIN_COMPRESSIBLE (1u << 8)
 /* Nor this one (document ABI 51, added to it): an anonymous block a compiler puts around a box's content; percentage
@@ -863,7 +869,16 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_TEXT_ALIGN_END 1u
 #define LF_UI_TEXT_ALIGN_CENTER 2u
 #define LF_UI_TEXT_ALIGN_JUSTIFY 3u     /* every line but the last fills the width at its spaces */
-/* text_align's bits 8 to 11 are CSS text-align-last (its low byte is text-align; every other bit is zero):
+/* text_align's bits 12 to 15 are CSS text-justify, or how a ruby column's lines share their room (ruby-align): where a
+ * justified line is stretched, between the characters the shares fall at. Paint only, as text_align. */
+#define LF_UI_TEXT_JUSTIFY_SHIFT 12u
+#define LF_UI_TEXT_JUSTIFY_AUTO 0u       /* at the spaces, before and after each character of Chinese or Japanese */
+#define LF_UI_TEXT_JUSTIFY_NONE 1u       /* nowhere: at the start */
+#define LF_UI_TEXT_JUSTIFY_INTER_WORD 2u
+#define LF_UI_TEXT_JUSTIFY_INTER_CHARACTER 3u
+#define LF_UI_TEXT_JUSTIFY_RUBY_BETWEEN 4u /* as auto on any line, aligned as text-align says when it has no share */
+#define LF_UI_TEXT_JUSTIFY_RUBY_AROUND 5u  /* the same, half a share more at each end */
+/* text_align's bits 8 to 11 are CSS text-align-last (its low byte is text-align; its bits past 15 are zero):
  * where a block's last line goes, and each line a forced break ends. Paint only, as text_align. */
 #define LF_UI_TEXT_ALIGN_LAST_SHIFT 8u
 #define LF_UI_TEXT_ALIGN_LAST_AUTO 0u    /* as text-align, but a justified block's last line at the start */
@@ -1127,10 +1142,19 @@ typedef struct lf_ui_style {
 #define LF_UI_TEXT_FLAGS_UNICODE_BIDI_BIDI_OVERRIDE 48u
 #define LF_UI_TEXT_FLAGS_UNICODE_BIDI_ISOLATE_OVERRIDE 64u
 #define LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT 80u
+/* plaintext on a block container whose text-align is left or right: its lines stay on that side whatever the
+ * direction of their paragraph (with PLAINTEXT, text-align: start and end follow it). */
+#define LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT_ALIGNED 96u
 /* Document ABI 50: text-orientation (inherited) in bits 16 and 17, text-combine-upright: all in bit 18. Decoded and kept. */
+/* text-autospace: normal: an eighth of an em between an ideograph and a letter or a digit of another script, after the
+ * first of the two, none where a line breaks between them. */
+#define LF_UI_TEXT_FLAGS_AUTOSPACE (1u << 7)
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_MIXED 0u
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_UPRIGHT (1u << 16)
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_SIDEWAYS (2u << 16)
+/* `mixed` on a vertical line, its ideographs, kana and their punctuation upright (LF_UI_GLYPH_UPRIGHT); with _MIXED every
+ * character lies on its side. Neither this nor _UPRIGHT is for a text on a horizontal line. */
+#define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_MIXED_UPRIGHT (3u << 16)
 #define LF_UI_TEXT_FLAGS_TEXT_COMBINE_UPRIGHT_ALL (1u << 18)
 /* text-wrap-style (inherited) in bits 19 and 20, read on a block container: balance or pretty. 3 is malformed. */
 #define LF_UI_TEXT_FLAGS_WRAP_BALANCE (1u << 19)
@@ -1763,6 +1787,33 @@ uint32_t lf_ui_text_font_create_kerned(uint32_t abi_version, const lf_ui_font_me
                                        const lf_ui_kern_pair *pairs, uint32_t pair_count,
                                        lf_ui_text_font **out_font);
 
+/* What a font has beside its metrics and glyphs. over, under: the height of the marks over and under the text set in it
+ * (CSS text-emphasis) at pixel_size, >= 0. They are annotations, as a ruby's: they sit on the text's em box, outside a ruby
+ * annotation on the same side; the font's ascent and descent and the line's box stay what they are, and a line goes down by
+ * what its annotations need more than the room over it. em_ascent: how much of an em is over the baseline at pixel_size,
+ * 0 to pixel_size (0: unknown, the em is then parted as the ascent and the descent). flags: LF_UI_FONT_*. upright: how far a
+ * character that stands upright takes a vertical line on at pixel_size, >= 0 (0: unknown, as far as it is wide). */
+typedef struct lf_ui_font_traits {
+    double over;            /* offset 0 */
+    double under;           /* offset 8 */
+    double em_ascent;       /* offset 16 */
+    uint32_t flags;         /* offset 24 */
+    uint32_t reserved;      /* offset 28: zero */
+    double upright;         /* offset 32 */
+} lf_ui_font_traits;        /* size 40 */
+
+/* Half of a pair's adjustment is in each of its two glyphs' advances (a kern or kerx table's pairs), not all of it in the
+ * first one's. Kept with the font; the layout does not read it yet. */
+#define LF_UI_FONT_SPLIT_KERNING 1u
+
+/* As lf_ui_text_font_create_kerned (which has every trait at zero), with the font's traits (added to text ABI 3). A number
+ * not finite or negative, a height over the layout's maximum, em_ascent over pixel_size, an unknown flag, reserved not zero:
+ * LF_UI_INVALID_FONT. */
+uint32_t lf_ui_text_font_create_with(uint32_t abi_version, const lf_ui_font_metrics *metrics,
+                                     const lf_ui_glyph_advance *glyphs, uint32_t glyph_count,
+                                     const lf_ui_kern_pair *pairs, uint32_t pair_count,
+                                     const lf_ui_font_traits *traits, lf_ui_text_font **out_font);
+
 /* Destroy each font exactly once, after its last use and before unloading the module; NULL is a no-op. */
 void lf_ui_text_font_destroy(lf_ui_text_font *font);
 
@@ -1864,9 +1915,14 @@ typedef struct lf_ui_paint_command {
 } lf_ui_paint_command;          /* size 120 */
 
 typedef struct lf_ui_paint_glyph {
-    uint32_t codepoint;     /* offset 0: a Unicode scalar value */
+    uint32_t codepoint;     /* offset 0: a Unicode scalar value, with LF_UI_GLYPH_UPRIGHT or not */
     float x;                /* offset 4: absolute x of its origin; y is its line's baseline */
 } lf_ui_paint_glyph;        /* size 8 */
+
+/* It stands upright on a vertical line, in a TEXT whose matrix lays its text on its side: x is where its cell starts along
+ * the line, and it is centred across it. Only where a text asks for it (LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_UPRIGHT and
+ * _MIXED_UPRIGHT). */
+#define LF_UI_GLYPH_UPRIGHT (1u << 31)
 
 typedef struct lf_ui_paint_info {
     uint64_t document_revision;  /* offset 0 */

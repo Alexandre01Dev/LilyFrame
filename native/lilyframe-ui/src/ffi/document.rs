@@ -31,7 +31,7 @@ use crate::retained::{
     access, cursor, extras, fields, pointer_flags, semantic_fields, user_select,
 };
 use crate::text::{
-    FontKerning, LineHeight, OverflowWrap, TextAlign, TextAlignLast, TextIndent, TextOrientation, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
+    FontKerning, LineHeight, OverflowWrap, TextAlign, TextAlignLast, TextIndent, TextJustify, TextOrientation, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
     WordBreak,
 };
 
@@ -363,7 +363,8 @@ const TEXT_ALIGN_START: u32 = 0;
 const TEXT_ALIGN_END: u32 = 1;
 const TEXT_ALIGN_CENTER: u32 = 2;
 const TEXT_ALIGN_JUSTIFY: u32 = 3;
-/// `text_align`: its low byte is `text-align`, its bits 8 to 11 `text-align-last` (`LF_UI_TEXT_ALIGN_LAST_*`).
+/// `text_align`: its low byte is `text-align`, its bits 8 to 11 `text-align-last` (`LF_UI_TEXT_ALIGN_LAST_*`), its bits 12
+/// to 15 `text-justify` (`LF_UI_TEXT_JUSTIFY_*`).
 const TEXT_ALIGN_LAST_SHIFT: u32 = 8;
 const TEXT_ALIGN_MASK: u32 = 0xff;
 const TEXT_ALIGN_LASTS: [TextAlignLast; 5] = [
@@ -372,6 +373,15 @@ const TEXT_ALIGN_LASTS: [TextAlignLast; 5] = [
     TextAlignLast::End,
     TextAlignLast::Center,
     TextAlignLast::Justify,
+];
+const TEXT_JUSTIFY_SHIFT: u32 = 12;
+const TEXT_JUSTIFIES: [TextJustify; 6] = [
+    TextJustify::Auto,
+    TextJustify::None,
+    TextJustify::InterWord,
+    TextJustify::InterCharacter,
+    TextJustify::RubyBetween,
+    TextJustify::RubyAround,
 ];
 
 /// `LF_UI_Z_INDEX_*`: whether `z_index` is `auto` or an integer.
@@ -768,9 +778,13 @@ pub struct RawPaintCommand {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RawPaintGlyph {
+    /// With `GLYPH_UPRIGHT` where it stands upright on a vertical line.
     pub codepoint: u32,
     pub x: f32,
 }
+
+/// `LF_UI_GLYPH_UPRIGHT`.
+pub(crate) const GLYPH_UPRIGHT: u32 = 1 << 31;
 
 /// `lf_ui_paint_info`.
 #[repr(C)]
@@ -1684,7 +1698,7 @@ impl PaintSink for PaintWriter {
     fn glyph(&mut self, glyph: PaintGlyph) {
         if self.glyph_count < self.glyph_capacity {
             let raw = RawPaintGlyph {
-                codepoint: glyph.character as u32,
+                codepoint: glyph.character as u32 | if glyph.upright { GLYPH_UPRIGHT } else { 0 },
                 x: paint_float(glyph.x),
             };
             // SAFETY: index < capacity of a shape-checked, disjoint, writable caller range.
@@ -2346,15 +2360,16 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 TEXT_ALIGN_JUSTIFY => TextAlign::Justify,
                 _ => return None,
             },
-            // Bits 8 to 11; a bit above them, or a value past the last one, is refused.
-            align_last: *TEXT_ALIGN_LASTS.get((raw.text_align >> TEXT_ALIGN_LAST_SHIFT) as usize)?,
+            align_last: *TEXT_ALIGN_LASTS.get((raw.text_align >> TEXT_ALIGN_LAST_SHIFT & 0xf) as usize)?,
+            // Bits 12 to 15; a bit above them, or a value past the last one, is refused.
+            justify: *TEXT_JUSTIFIES.get((raw.text_align >> TEXT_JUSTIFY_SHIFT) as usize)?,
             indent: text_indent(&raw.text_indent)?,
             kerning: *FONT_KERNINGS.get(raw.font_kerning as usize)?,
             wrap: text_wrap(raw.text_flags)?,
             bidi: *UNICODE_BIDIS.get(((raw.text_flags & TEXT_FLAGS_UNICODE_BIDI) >> 4) as usize)?,
-            // 3 in the orientation's bits is malformed.
-            orientation: *TEXT_ORIENTATIONS.get(((raw.text_flags & TEXT_FLAGS_ORIENTATION) >> 16) as usize)?,
+            orientation: TEXT_ORIENTATIONS[((raw.text_flags & TEXT_FLAGS_ORIENTATION) >> 16) as usize],
             combine_upright: raw.text_flags & TEXT_FLAGS_COMBINE_UPRIGHT != 0,
+            autospace: raw.text_flags & TEXT_FLAGS_AUTOSPACE != 0,
         })
     };
     field!(
@@ -2550,35 +2565,41 @@ fn text_indent(raw: &RawLength) -> Option<TextIndent> {
 const TEXT_FLAGS_OVERFLOW_WRAP: u32 = 0b11;
 const TEXT_FLAGS_WORD_BREAK: u32 = 0b1100;
 const TEXT_FLAGS_UNICODE_BIDI: u32 = 0b111_0000;
+/// `text-autospace: normal`.
+const TEXT_FLAGS_AUTOSPACE: u32 = 1 << 7;
 /// Lot 48: `text-orientation` in bits 16 and 17 (`LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_*`), `text-combine-upright: all` in
 /// bit 18.
 const TEXT_FLAGS_ORIENTATION: u32 = 0b11 << 16;
 const TEXT_FLAGS_COMBINE_UPRIGHT: u32 = 1 << 18;
 /// `text-wrap-style` in bits 19 and 20 (`LF_UI_TEXT_FLAGS_WRAP_*`): auto, balance, pretty.
 const TEXT_FLAGS_WRAP_STYLE: u32 = 0b11 << 19;
-/// `line-break` in bits 21 to 23: auto, loose, normal, strict, anywhere.
+/// `line-break` in bits 21 to 23: auto, loose, normal, strict, anywhere, then loose and normal in a Chinese, Japanese or
+/// Korean text.
 const TEXT_FLAGS_LINE_BREAK: u32 = 0b111 << 21;
 /// `tab-size` in bits 24 to 31: 0 is its initial value (8 spaces), 1 to 127 one more than its number of spaces, 128 and
 /// up its pixels past 128.
 const TEXT_FLAGS_TAB_SIZE: u32 = 0xFF << 24;
 const WRAP_STYLES: [crate::text::WrapStyle; 3] =
     [crate::text::WrapStyle::Auto, crate::text::WrapStyle::Balance, crate::text::WrapStyle::Pretty];
-const LINE_BREAKS: [crate::text::LineBreak; 5] = [
+const LINE_BREAKS: [crate::text::LineBreak; 7] = [
     crate::text::LineBreak::Auto,
     crate::text::LineBreak::Loose,
     crate::text::LineBreak::Normal,
     crate::text::LineBreak::Strict,
     crate::text::LineBreak::Anywhere,
+    crate::text::LineBreak::LooseCjk,
+    crate::text::LineBreak::NormalCjk,
 ];
-const TEXT_ORIENTATIONS: [TextOrientation; 3] =
-    [TextOrientation::Mixed, TextOrientation::Upright, TextOrientation::Sideways];
-const UNICODE_BIDIS: [UnicodeBidi; 6] = [
+const TEXT_ORIENTATIONS: [TextOrientation; 4] =
+    [TextOrientation::Mixed, TextOrientation::Upright, TextOrientation::Sideways, TextOrientation::MixedUpright];
+const UNICODE_BIDIS: [UnicodeBidi; 7] = [
     UnicodeBidi::Normal,
     UnicodeBidi::Embed,
     UnicodeBidi::Isolate,
     UnicodeBidi::BidiOverride,
     UnicodeBidi::IsolateOverride,
     UnicodeBidi::Plaintext,
+    UnicodeBidi::PlaintextAligned,
 ];
 const OVERFLOW_WRAPS: [OverflowWrap; 3] = [OverflowWrap::Normal, OverflowWrap::BreakWord, OverflowWrap::Anywhere];
 const WORD_BREAKS: [WordBreak; 4] = [WordBreak::Normal, WordBreak::BreakAll, WordBreak::KeepAll, WordBreak::BreakWord];
@@ -2588,6 +2609,7 @@ fn text_wrap(flags: u32) -> Option<TextWrap> {
         & !(TEXT_FLAGS_OVERFLOW_WRAP
             | TEXT_FLAGS_WORD_BREAK
             | TEXT_FLAGS_UNICODE_BIDI
+            | TEXT_FLAGS_AUTOSPACE
             | TEXT_FLAGS_ORIENTATION
             | TEXT_FLAGS_COMBINE_UPRIGHT
             | TEXT_FLAGS_WRAP_STYLE
@@ -2620,6 +2642,7 @@ fn text_flags(text: &TextStyle) -> u32 {
         | bidi << 4
         | orientation << 16
         | if text.combine_upright { TEXT_FLAGS_COMBINE_UPRIGHT } else { 0 }
+        | if text.autospace { TEXT_FLAGS_AUTOSPACE } else { 0 }
         | (WRAP_STYLES.iter().position(|value| *value == text.wrap.style).unwrap_or(0) as u32) << 19
         | (LINE_BREAKS.iter().position(|value| *value == text.wrap.line_break).unwrap_or(0) as u32) << 21
         | match text.wrap.tab {
@@ -3375,6 +3398,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 TextAlign::Justify => TEXT_ALIGN_JUSTIFY,
             }) | (TEXT_ALIGN_LASTS.iter().position(|last| *last == text.align_last).unwrap() as u32)
                 << TEXT_ALIGN_LAST_SHIFT
+                | (TEXT_JUSTIFIES.iter().position(|justify| *justify == text.justify).unwrap() as u32) << TEXT_JUSTIFY_SHIFT
         }),
         line_height_unit: text.map_or(0, |(_, text)| match text.line_height {
             LineHeight::Normal => LINE_HEIGHT_NORMAL,
@@ -3528,7 +3552,7 @@ fn paint_flags(raw: u32) -> Option<(bool, bool)> {
         .then_some((raw & PAINT_FLAG_OUTLINE != 0, raw & PAINT_FLAG_STACKING_CONTEXT != 0))
 }
 
-/// `LF_UI_CONTAIN_*` bits: any of the two, and of the three of document ABI 52.
+/// `LF_UI_CONTAIN_*` bits: any of the two, and of the four of document ABI 52.
 fn contain_bits(raw: u32) -> Option<u8> {
     let raw = raw & !(CONTAIN_COMPRESSIBLE | CONTAIN_ANONYMOUS);
     (raw & !u32::from(crate::flex::contain::ALL) == 0).then_some(raw as u8)

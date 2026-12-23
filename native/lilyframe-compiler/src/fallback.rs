@@ -167,25 +167,26 @@ pub(crate) fn add_pingfang(faces: &mut std::collections::HashMap<String, String>
 }
 
 /// Hiragino's families have faces named by their stroke alone ("Hiragino Kaku Gothic ProN W3", "W6"), none regular:
-/// each is its family's face of the weight Chromium has for that stroke (`weighted_face`'s names), W3 a light one that
-/// stands for the regular in a family without W4.
+/// each is its family's face of the weight Chromium takes it for (`weighted_face`'s names): W0 to W8 are 100 to 900 (asked
+/// of Chromium 152 for each weight and family, `CSS.getPlatformFontsForNode`), a family's only stroke its regular too.
 #[cfg(target_os = "macos")]
 pub(crate) fn add_hiragino(faces: &mut std::collections::HashMap<String, String>) {
-    const STROKES: [&str; 10] = ["thin", "extralight", "", "light", "", "medium", "semibold", "bold", "extrabold", "black"];
+    const STROKES: [&str; 9] = ["thin", "extralight", "light", "", "medium", "semibold", "bold", "extrabold", "black"];
     let named: Vec<(String, String)> = faces
         .iter()
-        .filter(|(face, _)| face.starts_with("hiragino "))
         .filter_map(|(face, file)| {
             let (family, stroke) = face.rsplit_once(" w")?;
             let stroke: usize = stroke.parse().ok()?;
             let weight = STROKES.get(stroke)?;
-            if stroke == 2 {
-                return None;
-            }
             Some((if weight.is_empty() { family.to_string() } else { format!("{family} {weight}") }, file.clone()))
         })
         .collect();
     for (face, file) in named {
+        if let Some(family) = face.strip_suffix(" medium")
+            && !faces.contains_key(&format!("{family} w3"))
+        {
+            faces.entry(family.to_string()).or_insert_with(|| file.clone());
+        }
         faces.entry(face).or_insert(file);
     }
 }

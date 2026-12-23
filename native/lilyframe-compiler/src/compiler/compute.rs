@@ -64,7 +64,7 @@ impl Compilation {
         // A single-line editor centres the font's ink in its available box.
         // Rounding both a custom line box and its inner leading moves odd-sized
         // fonts up a pixel. An auto-height field still needs the declared line box.
-        if !multiline && self.tree[node].style.height.unit != UiLengthUnit::Auto {
+        if !multiline && super::build::block_size(&mut self.tree[node].style).unit != UiLengthUnit::Auto {
             text.line_height_kind = crate::computed::LineHeightKind::Normal;
             text.line_height = 0.0;
         }
@@ -114,11 +114,14 @@ impl Compilation {
                     _ => UiLength::Points(extra + super::build::points(v)),
                 };
                 let z = c.zoom as f64;
-                let (left, right) = if c.direction == "rtl" { (16.0 * z, 4.0 * z) } else { (4.0 * z, 16.0 * z) };
-                s.padding.left = add(s.padding.left, left);
-                s.padding.right = add(s.padding.right, right);
-                s.padding.top = add(s.padding.top, z);
-                s.padding.bottom = add(s.padding.bottom, z);
+                // (At its line's start and end, whichever way the line goes.)
+                let (start, end) = if (c.direction == "rtl") != (s.writing_mode == UiWritingMode::SidewaysLr) { (16.0 * z, 4.0 * z) } else { (4.0 * z, 16.0 * z) };
+                let turned = super::build::is_turned(s);
+                let UiEdgeLengths { left, top, right, bottom } = &mut s.padding;
+                let [first, last, over, under] = if turned { [top, bottom, left, right] } else { [left, right, top, bottom] };
+                for (side, extra) in [(first, start), (last, end), (over, z), (under, z)] {
+                    *side = add(*side, extra);
+                }
             }
             let face = self.face_of(c);
             // (Size containment: as if it had no option.)
@@ -155,8 +158,9 @@ impl Compilation {
             return None;
         }
         if input.as_deref() == Some("color") {
-            // Its baseline is its swatch wrapper's content bottom: 4 px above its own content box's (Edge 158).
-            if s.vertical_align == UiVerticalAlign::Baseline {
+            // Its baseline is its swatch wrapper's content bottom: 4 px above its own content box's (Edge 158); on a turned
+            // line it has none, and its middle stands for it.
+            if s.vertical_align == UiVerticalAlign::Baseline && !super::build::is_turned(s) {
                 let below = super::build::points(s.margin.bottom) + s.border.bottom + super::build::points(s.padding.bottom) + 4.0;
                 s.set_vertical_align(UiVerticalAlign::Length, -below);
             }
@@ -1290,6 +1294,8 @@ impl Compilation {
                 "font-kerning" => value == "none",
                 // A variable font's axes (`var_instance::optical_face`).
                 "font-optical-sizing" | "font-variation-settings" => true,
+                // How large it is drawn (`var_instance::adjusted_face`).
+                "font-size-adjust" => true,
                 // Which of its glyphs (`var_instance::featured_face`).
                 "font-feature-settings" | "font-variant-numeric" | "font-variant-ligatures" | "font-variant-alternates" => true,
                 // An svg's, inherited through the text's box.
@@ -1299,11 +1305,15 @@ impl Compilation {
                 // Its strokes' weight on macOS (bundle: the text style's bit 8).
                 "-webkit-font-smoothing" => true,
                 // Where the last line goes (document ABI 48, text_align's bits 8 to 11).
-                "text-align-last" => true,
+                "text-align-last" | "text-justify" | "text-autospace" => true,
                 // What generated content writes (`pseudo::quote_mark`).
                 "quotes" => true,
+                // Where a ruby's annotations go (`ruby.rs`).
+                "ruby-align" | "ruby-position" | "ruby-overhang" => true,
+                // Its marks, drawn by the host (`emphasis.rs`).
+                "text-emphasis-style" | "text-emphasis-color" | "text-emphasis-position" => true,
                 // The baseline of vertical lines (text_flags bits 16 and 17).
-                "text-orientation" => true,
+                "text-orientation" | "text-combine-upright" => true,
                 // Which characters may start a line, and the tab stops (text_flags bits 21 to 31).
                 "line-break" => matches!(value.as_str(), "loose" | "normal" | "strict" | "anywhere"),
                 "tab-size" => super::build::tab_size_of(c).is_some() || !matches!(c.white_space.as_str(), "pre" | "pre-wrap" | "break-spaces"),
@@ -1315,7 +1325,7 @@ impl Compilation {
                 "overflow-wrap" => value == "break-word" || value == "anywhere",
                 "word-break" => value == "break-all" || value == "keep-all" || value == "break-word",
                 // How a block container's lines are chosen (text_flags bits 19 and 20).
-                "text-wrap" | "text-wrap-style" => value.split_whitespace().any(|w| matches!(w, "balance" | "pretty" | "auto" | "stable")),
+                "text-wrap-style" => matches!(value.as_str(), "balance" | "pretty" | "auto" | "stable"),
                 _ => false,
             };
             if !compiled {
@@ -1327,6 +1337,28 @@ impl Compilation {
     /// The face a text is drawn in (see the C# `FaceOf`): a variable font's at the text's optical size and
     /// `font-variation-settings` (`var_instance::optical_face`).
     pub(crate) fn face_of(&self, c: &Computed) -> String {
+        let face = self.own_face_of(c);
+        self.size_adjusted(&face, c, &face).unwrap_or(face)
+    }
+
+    /// `face`, larger or smaller as `font-size-adjust` says (`var_instance::adjusted_face`); `from-font` is the measure
+    /// of `first`, the face of the text's family. None when it stays as it is.
+    fn size_adjusted(&self, face: &str, c: &Computed, first: &str) -> Option<String> {
+        let (basis, part) = crate::var_instance::size_adjust(c.text_other.get("font-size-adjust")?)?;
+        let part = part.or_else(|| crate::var_instance::aspect(first, basis))?;
+        crate::var_instance::adjusted_face(face, basis, part)
+    }
+
+    /// `font-size-adjust` as `getComputedStyle` gives it: `from-font` is the measure the font has.
+    pub(super) fn size_adjust_of(&self, c: &Computed) -> String {
+        let Some(written) = c.text_other.get("font-size-adjust") else { return "none".to_string() };
+        let Some((basis, None)) = crate::var_instance::size_adjust(written) else { return written.clone() };
+        let Some(part) = crate::var_instance::aspect(&self.own_face_of(c), basis) else { return written.clone() };
+        written.replace("from-font", &crate::values::format((part * 1e6).round() / 1e6))
+    }
+
+    /// The face of a text before `font-size-adjust`.
+    fn own_face_of(&self, c: &Computed) -> String {
         let face = self.weighted_face_of(c);
         let auto = c.text_other.get("font-optical-sizing").map(String::as_str) != Some("none");
         let settings = c.text_other.get("font-variation-settings").map(String::as_str).unwrap_or("");
@@ -1577,6 +1609,9 @@ impl Compilation {
     /// it; the characters none of them has go on to the font group and the system's fallback, as a face's own.
     pub(crate) fn fallback_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
         let Some(segments) = crate::site::face_segments(face) else { return self.engine_runs(text, face, c) };
+        // (What no rule's range holds is the next family's, though the file of the face's own rule may have it.)
+        let next = std::cell::OnceCell::new();
+        let next_family = || next.get_or_init(|| self.font_group(c).0.iter().find_map(|family| self.fallback_face(family, c))).as_deref();
         let mut runs: Vec<(String, Option<String>)> = Vec::new();
         for ch in text.chars() {
             let code = ch as u32;
@@ -1584,6 +1619,10 @@ impl Compilation {
                 .iter()
                 .find(|s| crate::cascade::range_covers(&s.ranges, code) && s.font().is_some_and(|f| f.has(code)))
                 .map(|s| s.face.as_str())
+                .or_else(|| {
+                    let named = segments.iter().any(|s| crate::cascade::range_covers(&s.ranges, code));
+                    if named || !crate::site::site_face_has(face, code).unwrap_or(false) { None } else { next_family() }
+                })
                 .filter(|name| *name != face);
             match runs.last_mut() {
                 Some(last) if last.1.as_deref() == drawn_in => last.0.push(ch),
@@ -1677,13 +1716,17 @@ impl Compilation {
         let name = super::lower_invariant(family);
         let weighted = self.weighted_face(&name, c.font_weight, c.font_style != "normal");
         let Some(faces) = &self.options.font_faces else { return Some(weighted) };
-        if faces.contains(&weighted) && crate::site::face_reads(&weighted) {
-            Some(weighted)
+        let face = if faces.contains(&weighted) && crate::site::face_reads(&weighted) {
+            weighted
         } else if faces.contains(&name) && crate::site::face_reads(&name) {
-            Some(name)
+            name
         } else {
-            None
+            return None;
+        };
+        if c.text_other.contains_key("font-size-adjust") {
+            return Some(self.size_adjusted(&face, c, &self.own_face_of(c)).unwrap_or(face));
         }
+        Some(face)
     }
 
     /// The width of a text at a size, each of its fallback runs in the face that draws it (`CompileOptions::text_width`).
@@ -2179,7 +2222,8 @@ pub(crate) fn font_longhands(d: &Declaration, text: &str, sink: &mut HashSet<Str
 /// What the font shorthand puts back to its initial value besides (CSS Fonts 4 §2.8), in one declaration of no page's:
 /// which of the font's glyphs and axes a text asks for.
 pub(crate) const FONT_RESET: &str = "-lily-font-reset";
-pub(crate) const FONT_RESET_PROPERTIES: [&str; 6] = [
+pub(crate) const FONT_RESET_PROPERTIES: [&str; 7] = [
+    "font-size-adjust",
     "font-feature-settings",
     "font-variation-settings",
     "font-optical-sizing",
@@ -2283,7 +2327,10 @@ impl Compilation {
     /// own.
     fn svg_natural(&mut self, s: &mut UiStyle, width: Option<f64>, height: Option<f64>, ratio: f64) {
         let ratio = if s.contain.has(UiContain::Size) { 0.0 } else { ratio };
-        if ratio > 0.0 && width.is_none() && height.is_none() && s.width.unit == UiLength::Auto.unit && s.height.unit == UiLength::Auto.unit {
+        // (A size its content gives is as none: Chromium 152, WPT css-sizing `svg-intrinsic-size-003`, `-006`, where a ratio
+        // of `aspect-ratio` counts as a view box's too.)
+        let content = |side: UiLength| [UiLength::Auto, UiLength::MaxContent, UiLength::MinContent, UiLength::FitContent].iter().any(|kind| kind.unit == side.unit);
+        if ratio.max(s.aspect_ratio) > 0.0 && width.is_none() && height.is_none() && content(s.width) && content(s.height) {
             // A ratio and no size at all (a view box alone): Chromium stretches it across its containing block (CSS 2
             // §10.3.2's suggestion), its height by the ratio, and its min- and max-content contributions are nothing
             // (0 by 0 in an inline-block, a float or a table cell; flex items share the line). The C# host's d3979b61.

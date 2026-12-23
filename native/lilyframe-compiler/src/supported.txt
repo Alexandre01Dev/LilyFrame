@@ -167,6 +167,7 @@ font-family|3,|ksvw||||
 font-kerning|1|||auto none normal||
 font-palette|1|v||dark light normal||
 font-size|1|cpz||large larger medium small smaller x-large x-small xx-large xx-small xxx-large||
+font-size-adjust|2|hiuz|hiuz|from-font none|cap-height ch-width ex-height from-font ic-height ic-width|
 font-stretch|1|c||condensed extra-condensed normal semi-condensed ultra-condensed||
 font-style|2||d|italic normal oblique||
 font-synthesis|3|||none small-caps style weight||

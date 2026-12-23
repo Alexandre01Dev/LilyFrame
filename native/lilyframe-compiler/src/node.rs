@@ -131,6 +131,21 @@ impl std::fmt::Debug for SharedStyle {
     }
 }
 
+/// Its text's emphasis marks (CSS Text Decoration 3 §3): a character of half its size over each of its characters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Emphasis {
+    pub mark: char,
+    /// On the under side of its lines, the left one of vertical lines.
+    pub under: bool,
+    /// The marks' colour, 0 for the text's.
+    pub rgba: u32,
+    /// The face that draws the mark, when the text's own has none.
+    pub face: Option<String>,
+    /// In a ruby, whose column makes the marks' room: how far past the text's em box they are (CSS pixels), over the
+    /// annotation of that side. `None`: the lines leave their room.
+    pub clear: Option<f64>,
+}
+
 /// How a text leaf looks (`LilyTextStyle`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextStyle {
@@ -160,6 +175,8 @@ pub struct TextStyle {
     pub underline_offset: Option<f64>,
     /// Its lines' thickness (text-decoration-thickness, CSS pixels), None for auto.
     pub decoration_thickness: Option<f64>,
+    /// Its emphasis marks, drawn by the host (a box's strut has them for the boxes on its lines).
+    pub emphasis: Option<Box<Emphasis>>,
 }
 
 /// A value most of its owners have at its first value (`none`): they hold nothing then, the others a box of it.
@@ -422,6 +439,7 @@ impl TextStyle {
         decoration_style: 0,
         underline_offset: None,
         decoration_thickness: None,
+        emphasis: None,
     };
 
     /// A quick hash of what tells most looks apart.

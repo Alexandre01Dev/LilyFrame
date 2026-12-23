@@ -275,6 +275,9 @@ pub mod lot48 {
     /// `text_align`'s bits 8 to 11: CSS `text-align-last` (`LF_UI_TEXT_ALIGN_LAST_*`: 0 auto, 1 start, 2 end, 3 center,
     /// 4 justify).
     pub const TEXT_ALIGN_LAST_SHIFT: u32 = 8;
+    /// `text_align`'s bits 12 to 15: CSS `text-justify` (`LF_UI_TEXT_JUSTIFY_*`: 0 auto, 1 none, 2 inter-word,
+    /// 3 inter-character), or a ruby line's `ruby-align` (4 space-between, 5 space-around).
+    pub const TEXT_JUSTIFY_SHIFT: u32 = 12;
     /// `overflow`'s bits 8 to 11: `overflow-y` plus one, 0 when it is `overflow-x` (`LF_UI_OVERFLOW_Y_SHIFT`).
     pub const OVERFLOW_Y_SHIFT: u32 = 8;
     /// `wrap`'s bits 16 to 31: `flex-line-count` (0 as 1; `LF_UI_FLEX_LINE_COUNT_SHIFT`).

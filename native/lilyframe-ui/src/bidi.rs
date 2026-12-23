@@ -181,6 +181,19 @@ impl Embeddings {
         self.stack.iter().filter(|entry| entry.isolate).count().min(255) as u8
     }
 
+    /// Goes past `c` when it is an explicit formatting character (`rtl`: the direction a first-strong isolate, U+2068,
+    /// takes from what it holds); false for any other.
+    pub(crate) fn passes(&mut self, c: char, paragraph: u8, rtl: impl FnOnce() -> bool) -> bool {
+        let Some(mut formatting) = explicit(c) else { return false };
+        if c == '\u{2068}'
+            && let Explicit::Open { right_to_left, .. } = &mut formatting
+        {
+            *right_to_left = rtl();
+        }
+        self.apply(formatting, paragraph);
+        true
+    }
+
     /// Goes past `text`: the level and the override at its first character that is not an explicit formatting one
     /// (at its end when it has none).
     pub(crate) fn word(&mut self, text: &str, paragraph: u8) -> (u8, Option<Class>) {
@@ -205,7 +218,7 @@ impl Embeddings {
         match bidi {
             UnicodeBidi::Normal => {}
             UnicodeBidi::Embed => self.apply(open(false, false), paragraph),
-            UnicodeBidi::Isolate | UnicodeBidi::Plaintext => self.apply(open(false, true), paragraph),
+            UnicodeBidi::Isolate | UnicodeBidi::Plaintext | UnicodeBidi::PlaintextAligned => self.apply(open(false, true), paragraph),
             UnicodeBidi::BidiOverride => self.apply(open(true, false), paragraph),
             UnicodeBidi::IsolateOverride => {
                 self.apply(open(false, true), paragraph);
@@ -219,7 +232,7 @@ impl Embeddings {
         match bidi {
             UnicodeBidi::Normal => {}
             UnicodeBidi::Embed | UnicodeBidi::BidiOverride => self.apply(Explicit::PopEmbedding, paragraph),
-            UnicodeBidi::Isolate | UnicodeBidi::Plaintext | UnicodeBidi::IsolateOverride => {
+            UnicodeBidi::Isolate | UnicodeBidi::Plaintext | UnicodeBidi::PlaintextAligned | UnicodeBidi::IsolateOverride => {
                 self.apply(Explicit::PopIsolate, paragraph)
             }
         }
@@ -264,6 +277,64 @@ impl Embeddings {
             }
         }
     }
+}
+
+/// The search for the first strong character of a paragraph or of an isolate (UAX #9 P2), past what the isolates in it
+/// hold.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FirstStrong {
+    isolates: usize,
+}
+
+/// What a search came upon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Strong {
+    LeftToRight,
+    RightToLeft,
+    /// The end of the isolate searched.
+    End,
+}
+
+impl FirstStrong {
+    /// An inline box that isolates what it holds starts.
+    pub(crate) fn enter(&mut self) {
+        self.isolates += 1;
+    }
+
+    /// One ends: the end of the search when it is the one searched.
+    pub(crate) fn leave(&mut self) -> Option<Strong> {
+        if self.isolates == 0 {
+            return Some(Strong::End);
+        }
+        self.isolates -= 1;
+        None
+    }
+
+    pub(crate) fn text(&mut self, text: &str) -> Option<Strong> {
+        for c in text.chars() {
+            match explicit(c) {
+                Some(Explicit::Open { isolate: true, .. }) => self.enter(),
+                Some(Explicit::PopIsolate) => {
+                    if let Some(end) = self.leave() {
+                        return Some(end);
+                    }
+                }
+                Some(_) => {}
+                None if self.isolates > 0 => {}
+                None => match class_of(c) {
+                    Class::L => return Some(Strong::LeftToRight),
+                    Class::R | Class::Al => return Some(Strong::RightToLeft),
+                    _ => {}
+                },
+            }
+        }
+        None
+    }
+}
+
+/// Whether an inline box's `unicode-bidi` isolates what it holds.
+pub(crate) fn isolates(bidi: UnicodeBidi) -> bool {
+    matches!(bidi, UnicodeBidi::Isolate | UnicodeBidi::Plaintext | UnicodeBidi::PlaintextAligned | UnicodeBidi::IsolateOverride)
 }
 
 /// A word's class: its first strong character's (L, R or AL), else EN or AN when it holds such a number, else N (a

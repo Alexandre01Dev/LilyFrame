@@ -404,6 +404,7 @@ fn the_style_record_is_laid_out_as_the_c_header_says() {
         ("LF_UI_TEXT_FLAGS_UNICODE_BIDI_BIDI_OVERRIDE", UiTextFlags::UnicodeBidiBidiOverride),
         ("LF_UI_TEXT_FLAGS_UNICODE_BIDI_ISOLATE_OVERRIDE", UiTextFlags::UnicodeBidiIsolateOverride),
         ("LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT", UiTextFlags::UnicodeBidiPlaintext),
+        ("LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT_ALIGNED", UiTextFlags::UnicodeBidiPlaintextAligned),
     ] {
         assert!(header.contains(&format!("#define {define} {}u", value.0)), "{define}");
     }

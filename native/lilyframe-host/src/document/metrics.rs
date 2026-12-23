@@ -78,7 +78,7 @@ impl Archive {
         }
         // (The line metrics are rounded to the screen's pixels.)
         let mut key = format!(
-            "metrics3\0{}\0{}\0{}{}",
+            "metrics4\0{}\0{}\0{}{}",
             std::env::consts::OS,
             std::env::consts::ARCH,
             self.files.get(glyph)?,

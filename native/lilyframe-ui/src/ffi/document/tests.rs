@@ -1868,14 +1868,15 @@ fn the_compressible_flag_round_trips_through_the_abi() {
         (2, contain::BLOCK_SIZE, false),
         // Document ABI 52: the containing blocks a style makes, and layout containment's lack of a baseline.
         (4, contain::HOLDS_ABSOLUTES, false),
-        (0x1C, contain::ALL & !contain::SIZE, false),
+        (0x3C, contain::ALL & !contain::SIZE, false),
+        (0x20, contain::RUBY_COLUMN, false),
     ] {
         let raw = RawStyle { contain: word, ..base };
         let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
         assert_eq!((style.layout.contain, style.layout.compressible), (bits, compressible), "{word:#x}");
         assert_eq!(raw_style(&style).contain, word);
     }
-    for word in [0x20, 0x80, 0x400, CONTAIN_COMPRESSIBLE | 0x20, 1 << 31, u32::MAX] {
+    for word in [0x40, 0x80, 0x400, CONTAIN_COMPRESSIBLE | 0x40, 1 << 31, u32::MAX] {
         let raw = RawStyle { contain: word, ..base };
         assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none(), "{word:#x}");
     }
@@ -1932,16 +1933,16 @@ fn font_kerning_round_trips_through_the_abi() {
             font_kerning: 3,
             ..base
         },
-        // A text flag past `unicode-bidi` (document ABI 41), a `unicode-bidi` past `plaintext`, and an
+        // A text flag past `unicode-bidi` (document ABI 41), a `unicode-bidi` past the last one, and an
         // `overflow-wrap` past `anywhere`.
         RawStyle {
             font_size: 16.0,
-            text_flags: 1 << 7,
+            text_flags: 1 << 8,
             ..base
         },
         RawStyle {
             font_size: 16.0,
-            text_flags: 6 << 4,
+            text_flags: 7 << 4,
             ..base
         },
         RawStyle {
@@ -2648,7 +2649,7 @@ fn an_outline_command_crosses_the_abi() {
 /// back; a value past `justify`, a bit above them, or an unknown `text-align` beside one is malformed.
 #[test]
 fn text_align_carries_text_align_last_above_its_low_byte() {
-    use crate::text::TextAlignLast;
+    use crate::text::{TextAlignLast, TextJustify};
     let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
     let raw = |text_align: u32| RawStyle {
         content_kind: 3,
@@ -2671,7 +2672,18 @@ fn text_align_carries_text_align_last_above_its_low_byte() {
         assert_eq!((set.align, set.align_last), (TextAlign::Justify, expected));
         assert_eq!(raw_style(&style).text_align, word);
     }
-    for malformed in [5 << 8, 1 << 12, 3 | 1 << 16, 4 | 1 << 8, 1 << 31, 0xff] {
+    for (word, expected) in [
+        (3 | 1 << 12, TextJustify::None),
+        (3 | 2 << 12, TextJustify::InterWord),
+        (3 | 4 << 8 | 3 << 12, TextJustify::InterCharacter),
+        (2 | 4 << 12, TextJustify::RubyBetween),
+        (2 | 5 << 12, TextJustify::RubyAround),
+    ] {
+        let style = decode_style(&raw(word), FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!(style.strut.unwrap().style.justify, expected);
+        assert_eq!(raw_style(&style).text_align, word);
+    }
+    for malformed in [5 << 8, 6 << 12, 3 | 1 << 16, 4 | 1 << 8, 1 << 31, 0xff] {
         assert!(
             decode_style(&raw(malformed), FIELD_ALL, semantic_fields::ALL).is_none(),
             "{malformed:#x}"
@@ -2862,6 +2874,7 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
         (0u32, TextOrientation::Mixed, false),
         (1 << 16, TextOrientation::Upright, false),
         (2 << 16 | 1 << 18, TextOrientation::Sideways, true),
+        (3 << 16, TextOrientation::MixedUpright, false),
         (1 << 18 | 1, TextOrientation::Mixed, true),
     ] {
         let style = decode(&RawStyle { text_flags: flags, ..text }).unwrap();
@@ -2881,7 +2894,7 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
         assert_eq!((wrap.line_break, wrap.tab), (line_break, tab), "{flags:#x}");
         assert_eq!(raw_style(&style).text_flags, flags);
     }
-    for malformed in [3u32 << 16, 3 << 19, 5 << 21, 7 << 21] {
+    for malformed in [3u32 << 19, 7 << 21] {
         assert!(decode(&RawStyle { text_flags: malformed, ..text }).is_none(), "{malformed:#x}");
     }
     // column-height and column-wrap.

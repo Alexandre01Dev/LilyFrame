@@ -11,7 +11,7 @@ use std::sync::Arc;
 use super::document::{RawMeasureAxis, RawMeasureRequest, RawSize, disjoint, optional_range};
 use super::{INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::{MeasureAxis, MeasureMode, MeasureRequest};
-use crate::text::{self, Font, FontError, FontMetrics, LineHeight, TextError, TextStyle};
+use crate::text::{self, Font, FontError, FontMetrics, FontTraits, LineHeight, TextError, TextStyle};
 
 /// Version of the text structures and exports, checked by `lf_ui_text_font_create`.
 /// Version 2: kerning. `lf_ui_text_font_create_kerned` takes a font's kerning pairs (`lf_ui_kern_pair`) with its
@@ -66,6 +66,22 @@ pub struct RawKernPair {
     pub adjustment: f64,
 }
 
+/// `lf_ui_font_traits`: the height of its text's emphasis marks and the em's part over the baseline, at the font's pixel
+/// size, and `FONT_*` flags.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawFontTraits {
+    pub over: f64,
+    pub under: f64,
+    pub em_ascent: f64,
+    pub flags: u32,
+    pub reserved: u32,
+    pub upright: f64,
+}
+
+/// `LF_UI_FONT_SPLIT_KERNING`: its kerning is shared between a pair's two glyphs.
+pub(crate) const FONT_SPLIT_KERNING: u32 = 1;
+
 /// `lf_ui_text_style`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -79,6 +95,7 @@ const _: () = {
     assert!(size_of::<RawFontMetrics>() == 56);
     assert!(size_of::<RawGlyphAdvance>() == 16);
     assert!(size_of::<RawKernPair>() == 16);
+    assert!(size_of::<RawFontTraits>() == 40);
     assert!(size_of::<RawTextStyle>() == 24);
 };
 
@@ -146,19 +163,55 @@ pub unsafe extern "C" fn lf_ui_text_font_create_kerned(
     pair_count: u32,
     out_font: *mut *mut UiTextFont,
 ) -> u32 {
+    let traits = RawFontTraits::default();
+    // SAFETY: the caller's guarantees; the traits live through the call.
+    unsafe {
+        lf_ui_text_font_create_with(
+            abi_version,
+            metrics,
+            glyphs,
+            glyph_count,
+            pairs,
+            pair_count,
+            &traits,
+            out_font,
+        )
+    }
+}
+
+/// `lf_ui_text_font_create_kerned` with the font's traits (added to text ABI 3): how high its text's emphasis marks are over
+/// and under it, how much of an em is over the baseline, whether its kerning is shared between a pair's glyphs
+/// (`FONT_SPLIT_KERNING`), and how far a character that stands upright takes a vertical line on. A number not finite or negative, a height over the layout's maximum, an em's part over the pixel
+/// size, an unknown flag or a non-zero reserved field: `INVALID_FONT`.
+///
+/// # Safety
+/// As `lf_ui_text_font_create_kerned`; `traits` is live, aligned and in one allocation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_text_font_create_with(
+    abi_version: u32,
+    metrics: *const RawFontMetrics,
+    glyphs: *const RawGlyphAdvance,
+    glyph_count: u32,
+    pairs: *const RawKernPair,
+    pair_count: u32,
+    traits: *const RawFontTraits,
+    out_font: *mut *mut UiTextFont,
+) -> u32 {
     let count = glyph_count as usize;
     let used = if count <= MAX_GLYPHS { count } else { 0 };
     let kerned = pair_count as usize;
     let kerned_used = if kerned <= MAX_KERN_PAIRS { kerned } else { 0 };
-    let (Some(out_range), Some(metrics_range), Some(glyph_range), Some(pair_range)) = (
+    let (Some(out_range), Some(metrics_range), Some(traits_range), Some(glyph_range), Some(pair_range)) = (
         checked_range(out_font.cast_const(), 1),
         checked_range(metrics, 1),
+        checked_range(traits, 1),
         optional_range(glyphs, used),
         optional_range(pairs, kerned_used),
     ) else {
         return INVALID_ARGUMENT;
     };
     if overlaps(&out_range, &metrics_range)
+        || overlaps(&out_range, &traits_range)
         || [&glyph_range, &pair_range].into_iter().any(|range| {
             range
                 .as_ref()
@@ -174,9 +227,10 @@ pub unsafe extern "C" fn lf_ui_text_font_create_kerned(
         return INVALID_COUNT;
     }
     // SAFETY: checked shapes; the caller guarantees initialized, unmutated input for the call.
-    let (metrics, glyphs, pairs) = unsafe {
+    let (metrics, traits, glyphs, pairs) = unsafe {
         (
             *metrics,
+            *traits,
             if count == 0 {
                 &[][..]
             } else {
@@ -190,7 +244,10 @@ pub unsafe extern "C" fn lf_ui_text_font_create_kerned(
         )
     };
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        if glyphs.iter().any(|glyph| glyph.reserved != 0) {
+        if traits.reserved != 0
+            || traits.flags & !FONT_SPLIT_KERNING != 0
+            || glyphs.iter().any(|glyph| glyph.reserved != 0)
+        {
             return Err(INVALID_FONT);
         }
         let mut advances = Vec::new();
@@ -220,6 +277,15 @@ pub unsafe extern "C" fn lf_ui_text_font_create_kerned(
             &advances,
             &kerning,
         )
+        .and_then(|font| {
+            font.with(FontTraits {
+                over: traits.over,
+                under: traits.under,
+                em_ascent: traits.em_ascent,
+                split_kerning: traits.flags & FONT_SPLIT_KERNING != 0,
+                upright: traits.upright,
+            })
+        })
         .map_err(|error| match error {
             FontError::AllocationFailed => ALLOCATION_FAILED,
             _ => INVALID_FONT,

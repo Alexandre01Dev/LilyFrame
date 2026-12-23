@@ -903,7 +903,8 @@ impl Host for EngineHost<'_> {
         let unsmoothed = cfg!(target_os = "macos") && !smooth;
         let flags = if unsmoothed { crate::engine::FONT_GLYPH_UNSMOOTHED } else { 0 }
             | if self.grayscale_surface { crate::engine::FONT_GLYPH_GRAYSCALE } else { 0 };
-        for g in glyphs {
+        // (An upright character of a vertical line is drawn at another place: when it comes.)
+        for g in glyphs.iter().filter(|g| !g.upright()) {
             let (_, quarter) = self.quarter_pen(g.x + dx);
             let drawn = if flags != 0 {
                 self.gray_glyphs.contains_key(&(font, g.codepoint, quarter | flags << 2))

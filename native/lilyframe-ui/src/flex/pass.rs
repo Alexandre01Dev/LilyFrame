@@ -194,6 +194,8 @@ pub(crate) const FLOATS: u8 = 32;
 /// A [`PENDING`] record's `x` is its static inline position, from its parent's border-box left: an inline-level
 /// absolute box among its parent's lines, where the content before it ends on its line.
 pub(crate) const STATIC_X: u8 = 64;
+/// With [`STATIC_X`]: the box's end edge is there, not its start edge (`LinePlace`).
+pub(crate) const STATIC_END: u8 = 128;
 
 /// A containing block's padding box, and where it starts in its border box.
 #[derive(Clone, Copy, Debug)]
@@ -206,6 +208,47 @@ struct ContainingBlock {
     root: bool,
 }
 
+/// Whether a box of this style is an inline box: on its container's lines, and what it holds too.
+fn on_lines(style: &Style) -> bool {
+    style.inline && style.display == Display::Block && style.float == Float::None && !style.position.out_of_flow()
+}
+
+/// Where an inline-level absolute box is on the line that would hold it: its start edge at `x`, or its end edge where
+/// the bidi algorithm has its place on the line in a run against the lines' direction (Chromium's
+/// `inline/inline_layout_algorithm.cc`, `PlaceOutOfFlowObjects`: a static position's inline edge is the item's own
+/// direction's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LinePlace {
+    pub(super) x: f64,
+    pub(super) end: bool,
+}
+
+impl LinePlace {
+    pub(super) const fn start(x: f64) -> LinePlace {
+        LinePlace { x, end: false }
+    }
+
+    /// The place `by` further along.
+    fn moved(self, by: f64) -> LinePlace {
+        LinePlace { x: self.x + by, ..self }
+    }
+
+    /// Where a border box `width` wide with these margins starts.
+    fn border_start(self, width: f64, margins: Edges) -> f64 {
+        if self.end { self.x - margins.right - width } else { self.x + margins.left }
+    }
+
+    /// A pending record's flags for it.
+    pub(super) fn flags(self) -> u8 {
+        if self.end { STATIC_X | STATIC_END } else { STATIC_X }
+    }
+
+    /// A pending record's place, when its lines gave it one.
+    fn of(record: &BoxRecord) -> Option<LinePlace> {
+        (record.flags & STATIC_X != 0).then_some(LinePlace { x: record.x, end: record.flags & STATIC_END != 0 })
+    }
+}
+
 /// Where an absolute box's static position is measured: its parent's content box, in the containing block's
 /// padding-box coordinates; in a block parent, also where its margin box would have started in the flow.
 #[derive(Clone, Copy, Debug)]
@@ -216,7 +259,7 @@ struct StaticFrame {
     height: f64,
     block_y: Option<f64>,
     /// An inline-level box's static position on its line, in the containing block's coordinates.
-    inline_x: Option<f64>,
+    inline_x: Option<LinePlace>,
 }
 
 /// Adjoining vertical margins: they collapse into the largest positive one plus the most negative one.
@@ -701,15 +744,17 @@ pub(crate) struct Workspace {
     /// A run's absolute children (by child index) and their static block positions from the run's top, then from
     /// the container's, until its children are laid out; an inline-level one's inline position too (from the
     /// container's content box's left, NaN for a block-level one).
-    run_statics: Vec<(u32, f64, f64)>,
-    /// A block container's children's static inline positions beside `statics` (NaN for none).
-    static_xs: Vec<f64>,
+    run_statics: Vec<(u32, f64, Option<LinePlace>)>,
+    /// A block container's children's static inline positions beside `statics`, where lines give them.
+    static_xs: Vec<Option<LinePlace>>,
     /// The floats inside a run's inline boxes the container has placed: each one's node and record (in the
     /// container's coordinates), for the run's next layout.
     nested_floats: Vec<(u32, u32)>,
     run_lines: Vec<[f64; 3]>,
     /// Each of those lines' baseline, from the run's top.
     run_baselines: Vec<f64>,
+    /// Where a run whose lines the bidi algorithm orders has its absolute boxes, by node (`RunSink::place`).
+    run_places: Vec<inline_run::PlacedOut>,
     /// What a run's last layout left at its ends of its blocks' margins (`note_block_margins`): a block's on its first
     /// line, its top margin and all that collapses with it; a block's on its last line, its bottom margin and all that
     /// collapses with it.
@@ -1251,9 +1296,12 @@ impl Workspace {
             viewport: (available.width, available.height),
             icb: (available.width, available.height),
             fallbacks: 0,
+            annotated_run: false,
+            rooms_above: 0,
             basis: None,
             clamp: None,
             measuring: NONE,
+            restricted: NONE,
             flexed: NONE,
             room: (NONE, None, None),
             cells: 0,
@@ -1292,6 +1340,7 @@ impl Workspace {
         self.nested_floats.clear();
         self.run_lines.clear();
         self.run_baselines.clear();
+        self.run_places.clear();
         self.balance_costs.clear();
         self.balance_breaks.clear();
         self.balance_sums.clear();
@@ -1623,6 +1672,11 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     icb: (Option<f64>, Option<f64>),
     /// How many layouts so far read the fallback room (an orthogonal box's, or a cached one's that did).
     fallbacks: u32,
+    /// The run just prepared holds annotations, ruby columns' or emphasis marks (`inline_run`).
+    annotated_run: bool,
+    /// How many blocks found room for their first line's annotations in the margins above them, which a layout's key
+    /// does not hold: neither they nor the blocks around them are kept, up to their formatting context.
+    rooms_above: u32,
     /// The orthogonal box being laid out in its own frame and the size its own percentage margins and padding resolve
     /// against: its containing block's inline size, in the containing block's writing mode (`across`).
     basis: Option<(u32, Option<f64>)>,
@@ -1631,6 +1685,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     clamp: Option<u32>,
     /// The box whose content height a keyword minimum or maximum height is measuring: its own limits wait.
     measuring: u32,
+    /// The table cell laid out without a height its children's percentages could be of, whose scrolled children of a
+    /// percentage height ask nothing of its row (`Pass::restricts`).
+    restricted: u32,
     /// The flex item being laid out at its flexed main size: a size its ratio's transferred limits leave alone (none
     /// once a nested flex container laid its own out, by then past the check).
     flexed: u32,
@@ -1700,9 +1757,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
     }
 
-    /// The frame a node lays its content out in.
+    /// The frame a node lays its content out in: an inline box's is its container's, whose lines hold it.
     fn frame_of(&self, node: u32) -> frame::Frame {
-        frame::Frame::of(self.source.style(self.source_of(node)))
+        let mut node = self.source_of(node);
+        while on_lines(self.source.style(node))
+            && let Some(parent) = self.source.parent(node)
+        {
+            node = parent;
+        }
+        frame::Frame::of(self.source.style(node))
     }
 
     /// Whether a child's block size is along this frame's inline axis (`frame.rs`).
@@ -2232,11 +2295,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// a transformation.
     #[inline(never)]
     fn contains_absolutes(&self, node: u32, style: &Style) -> bool {
-        // A frame root keeps its absolute boxes in its own frame.
         style.position != Position::Static
             || style.contain & contain::HOLDS_ABSOLUTES != 0
             || node == self.root
-            || (!self.uniform && self.source.writing_root(self.source_of(node)))
             || self.source.contains_positioned(self.source_of(node))
     }
 
@@ -2529,6 +2590,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 indefinite_height,
             );
         }
+        let forced_height = match forced_height {
+            None if self.restricted != NONE => self.restricted_height(node, cb_width),
+            given => given,
+        };
         // A limit bounds a size the box finds for itself: with the size given, it changes nothing, and leaving it out
         // of the key lets a stretched item reuse the layout its line was sized with.
         let limit_width = limit_width.filter(|_| forced_width.is_none());
@@ -2560,8 +2625,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // So does a box whose content height its keyword height limit is measuring: laid out without those limits.
         // So does a box whose `stretch` sizes fill a room of its own (`Pass::room`), and the body that fills the room
         // its html element gives it (`Pass::filled`).
-        // So does a box whose lines its container trims (`Pass::trims`).
+        // So does a box whose lines its container trims (`Pass::trims`), and a cell whose scrolled children ask nothing.
         let around = around
+            || self.restricted == node
             || based
             || self.trims.0 == node
             || self.subgridded(node)
@@ -2575,6 +2641,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Ok(cached);
         }
         let fallbacks = self.fallbacks;
+        let rooms_above = self.rooms_above;
+        let handed = matches!(self.shared, Some((shared, ..)) if shared == node);
         let record = self.compute_core(
             node,
             depth,
@@ -2595,6 +2663,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         if around || result.flags & FLOATS != 0 {
             return Ok(record);
+        }
+        if self.rooms_above != rooms_above {
+            if handed {
+                return Ok(record);
+            }
+            self.rooms_above = rooms_above;
         }
         let next = self.heads(node).layout;
         let index = self.ws.layout_entries.len();
@@ -3494,7 +3568,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// Whether `node` is the containing block of the absolute boxes in it for what they overflow: a positioned box, the
-    /// root, or a box with a transformation (a frame root, which lays them out, is not: `contains_absolutes`).
+    /// root, or a box with a transformation.
     #[inline(never)]
     fn holds_absolutes(&self, node: u32) -> bool {
         self.own_style(node).position != Position::Static
@@ -3606,11 +3680,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let base = self.ws.results.len();
         let record = self.new_box(node, size, padding, margin, base, 0)?;
-        let baseline = self
-            .leaf_baseline(node)
-            .map(|baseline| baseline + style.border.top + padding.top);
+        let first = self.leaf_baseline(node);
+        let mut lines_height = content.height;
         // Only a leaf with a first baseline has a last one.
-        let last_baseline = if baseline.is_none() {
+        let last = if first.is_none() {
             None
         } else {
             match self.leaf_last_baseline(node, content.height) {
@@ -3625,13 +3698,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             ..asked
                         },
                     )?;
+                    lines_height = lines.height;
                     self.leaf_last_baseline(node, lines.height)
                 }
                 last => last,
             }
-            .map(|baseline| baseline + style.border.top + padding.top)
-            .or(baseline)
+            .or(first)
         };
+        let (first, last) = self.turned_baselines(node, (first, last), lines_height);
+        let [baseline, last_baseline] =
+            [first, last].map(|baseline| baseline.map(|baseline| baseline + style.border.top + padding.top));
         // An empty block leaf lets margins collapse through it; content (a line box) does not.
         let through = style.display.is_block()
             && !blocks_collapse_through(style, padding, height, cb_height)
@@ -4978,7 +5054,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// An inline-level absolute box among block-level boxes, outside any run of lines: its static position is where an
     /// empty line there would start, beside the floats at its top and by its container's text alignment, as Chromium
     /// puts it (WPT css-position `static-position/inline-level-absolute-in-block-level-context-001` to `-003`: after
-    /// a 50 wide float, at 50); left to right only, as on lines. Pushes each child's static position, this x when it is
+    /// a 50 wide float, at 50). Pushes each child's static position, this x when it is
     /// not the content box's left edge. Out of `block`'s frame, which recurses.
     #[inline(never)]
     fn push_static(
@@ -4989,14 +5065,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (top, content_left, inner_width): (f64, f64, f64),
     ) -> Result<(), PassError> {
         push(&mut self.ws.statics, top)?;
-        push(&mut self.ws.static_xs, f64::NAN)?;
+        push(&mut self.ws.static_xs, None)?;
         let at = self.ws.static_xs.len() - 1;
         let style = self.own_style(child);
         if !outside_runs
             || !style.inline
             || !style.position.out_of_flow()
             || style.display == Display::None
-            || self.style(container).text_direction != crate::flex::Direction::Ltr
         {
             return Ok(());
         }
@@ -5008,7 +5083,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .map_or(crate::text::TextAlign::Start, |strut| strut.align_last.of_line(strut.align, true));
         let x = self.empty_line_start((space.x + content_left, space.y + top), inner_width, align);
         if x != 0.0 {
-            self.ws.static_xs[at] = x;
+            self.ws.static_xs[at] = Some(LinePlace::start(x));
         }
         Ok(())
     }
@@ -5033,11 +5108,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// Whether `node` is an inline box (not an atomic inline, nor a float): what it holds is on its container's lines.
     fn inline_box(&self, node: u32) -> bool {
-        let style = self.own_style(node);
-        style.inline
-            && style.display == Display::Block
-            && style.float == Float::None
-            && !style.position.out_of_flow()
+        on_lines(self.own_style(node))
     }
 
     /// The floats inside the inline box `boxed` and the inline boxes in it, as its container's own:
@@ -7399,6 +7470,31 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         )?;
                     }
                 }
+                // Ruby annotations over its first line: it goes down by what they need more than the padding or the
+                // margins above it (Chromium 152 `block_layout_algorithm.cc`, `BlockStartAnnotationSpace`).
+                if lines.over > 0.0 {
+                    let room = if collapsing_first && own_top {
+                        self.rooms_above = self.rooms_above.wrapping_add(1);
+                        above.map_or(0.0, |above| above.margins.resolve())
+                    } else {
+                        active.resolve() + if collapsing_first { padding.top } else { 0.0 }
+                    };
+                    let missing = lines.over - room.max(0.0);
+                    if missing > 1e-9 {
+                        self.ws.float_anchors.truncate(anchors);
+                        self.ws.run_statics.truncate(statics_mark);
+                        run_top += missing;
+                        lines = self.lay_out_run(
+                            node,
+                            depth,
+                            (child_base, index, end),
+                            result_base,
+                            (Some(inner_width), inner_height),
+                            (content_left, run_top),
+                            true,
+                        )?;
+                    }
+                }
                 let nested = self.ws.nested_floats.len();
                 if self.ws.float_anchors.len() > anchors {
                     let count = self.ws.float_anchors.len() - anchors;
@@ -7538,6 +7634,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     };
                     let (margin, after) = bottom.unwrap_or((0.0, MarginSet::ZERO));
                     committed = run_top + lines.height - margin - trimmed;
+                    // Annotations under its last line, past the padding at this box's end.
+                    if lines.under > 0.0 {
+                        committed += (lines.under - if end == child_count { padding.bottom } else { 0.0 }).max(0.0);
+                    }
                     active = after;
                     static_y = committed + active.resolve();
                     // A run between blocks, inside columns: its anonymous block's extent, from its first line box's
@@ -8379,7 +8479,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let block_y = statics.map(|base| self.ws.statics[base + index]);
             let inline_x = statics
                 .and_then(|base| self.ws.static_xs.get(base + index).copied())
-                .filter(|x| x.is_finite());
+                .flatten()
+                .map(|place| place.moved(padding.left));
             let contains = if fixed { self.contains_fixed(parent) } else { contains };
             if !contains {
                 let children = self.ws.record_children.len() as u32;
@@ -8387,7 +8488,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     node: child,
                     children,
                     child_count: 0,
-                    x: inline_x.map_or(0.0, |x| parent_style.border.left + padding.left + x),
+                    x: inline_x.map_or(0.0, |place| parent_style.border.left + place.x),
                     y: block_y.unwrap_or(0.0),
                     width: 0.0,
                     height: 0.0,
@@ -8396,7 +8497,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     baseline: f64::NAN,
                     last: NONE,
                     collapse: NONE,
-                    flags: if inline_x.is_some() { PENDING | STATIC_X } else { PENDING },
+                    flags: PENDING | inline_x.map_or(0, LinePlace::flags),
                     columns: 0,
                 })?;
                 self.ws.results[result_base + index] = pending;
@@ -8408,7 +8509,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 width: cb_width - padding.horizontal(),
                 height: cb_height - padding.vertical(),
                 block_y: block_y.map(|y| y - parent_style.border.top),
-                inline_x: inline_x.map(|x| padding.left + x),
+                inline_x,
             };
             let (record, x, y, margins) =
                 self.absolute_box(child, depth, cb_width, cb_height, &parent_style, frame)?;
@@ -8493,7 +8594,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if let (true, Length::Stretch, None, None) = (stretches, style.width, left, right)
             && parent_style.text_direction == crate::flex::Direction::Ltr
         {
-            let from = frame.inline_x.unwrap_or(frame.x);
+            let from = frame.inline_x.map_or(frame.x, |place| place.x);
             forced_width = Some((cb_width - from - margins.horizontal()).max(0.0));
         }
         // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height. With one
@@ -8588,7 +8689,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             (Some(left), _) => left + margins.left,
             (None, Some(right)) => cb_width - right - laid_out.width - margins.right,
-            (None, None) if frame.inline_x.is_some() => frame.inline_x.unwrap_or(0.0) + margins.left,
+            (None, None) if frame.inline_x.is_some() => {
+                frame.inline_x.map_or(0.0, |place| place.border_start(laid_out.width, margins))
+            }
             (None, None) => safe_static_start(
                 parent_style,
                 style,
@@ -8761,8 +8864,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     // out-of-flow box's static position on its line whatever its containing block is:
                     // `inline/inline_layout_algorithm.cc`, `InlineLayoutAlgorithm::PlaceOutOfFlowObjects`; Edge 158,
                     // WPT CSS2 `vertical-align-baseline-004a`: an image after a 100 wide inline-block, 100 in).
-                    inline_x: (child_record.flags & STATIC_X != 0)
-                        .then_some(x + child_record.x - cb.left),
+                    inline_x: LinePlace::of(&child_record).map(|place| place.moved(x - cb.left)),
                 };
                 let (laid, box_x, box_y, margins) = self.absolute_box(
                     child_record.node,
@@ -8907,8 +9009,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if parent_style.display.is_block() {
             let (inline, block) = self.static_axes(laid.node, own);
             let child_style = self.style(laid.node);
-            if inline && child_style.inline && pending.flags & STATIC_X != 0 {
-                x = pending.x + margins.left;
+            if inline
+                && child_style.inline
+                && let Some(place) = LinePlace::of(pending)
+            {
+                x = place.border_start(width, margins);
             } else if inline {
                 let border = frame::logical_edges(parent_style.border, own);
                 let padding = frame::reframe(parent.padding, outer, own);
@@ -9427,7 +9532,7 @@ fn static_room(
     let width = (stretch([style.width, style.min_width, style.max_width])
         && automatic(style.inset.left, style.inset.right)
         && parent.text_direction == crate::flex::Direction::Ltr)
-        .then(|| (cb_width - frame.inline_x.unwrap_or(frame.x) - margins.horizontal()).max(0.0));
+        .then(|| (cb_width - frame.inline_x.map_or(frame.x, |place| place.x) - margins.horizontal()).max(0.0));
     let height = frame
         .block_y
         .filter(|_| {

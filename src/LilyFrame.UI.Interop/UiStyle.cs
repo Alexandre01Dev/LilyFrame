@@ -750,8 +750,10 @@ public enum UiTextFlags : uint
     UnicodeBidiBidiOverride = 3 << 4,
     /// <summary><c>unicode-bidi: isolate-override</c>: an isolate holding an override.</summary>
     UnicodeBidiIsolateOverride = 4 << 4,
-    /// <summary><c>unicode-bidi: plaintext</c>: an isolate here.</summary>
+    /// <summary><c>unicode-bidi: plaintext</c>: an isolate on an inline box; on a block container each paragraph has the direction of its first strong character.</summary>
     UnicodeBidiPlaintext = 5 << 4,
+    /// <summary><c>unicode-bidi: plaintext</c> on a block container whose <c>text-align</c> is <c>left</c> or <c>right</c>: its lines stay on that side.</summary>
+    UnicodeBidiPlaintextAligned = 6 << 4,
     /// <summary><c>text-wrap-style: balance</c> on a block container: lines as even as their count allows.</summary>
     WrapBalance = 1 << 19,
     /// <summary><c>text-wrap-style: pretty</c> on a block container: no lone short word on the last line.</summary>

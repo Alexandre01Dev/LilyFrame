@@ -152,8 +152,61 @@ pub fn shape(text: &str) -> Cow<'_, str> {
     Cow::Owned(shaped)
 }
 
+/// Of each letter's form, all four of it (isolated, final, initial, medial) and which it is.
+fn of_form(form: char) -> Option<([char; 4], usize)> {
+    static FORMS: std::sync::OnceLock<std::collections::HashMap<char, ([char; 4], usize)>> = std::sync::OnceLock::new();
+    let forms = FORMS.get_or_init(|| {
+        let letters = ('\u{0620}'..='\u{06FF}').filter_map(forms).map(|(isolated, fin, initial, medial)| [isolated, fin, initial, medial]);
+        let ligatures = ['آ', 'أ', 'إ', 'ا'].into_iter().filter_map(lam_alef).map(|(isolated, fin)| [isolated, fin, '\0', '\0']);
+        letters
+            .chain(ligatures)
+            .flat_map(|all| (0..4).filter(move |&at| all[at] != '\0').map(move |at| (all[at], (all, at))))
+            .collect()
+    });
+    forms.get(&form).copied()
+}
+
+/// Two texts one after the other, each in its letters' forms alone, with those at their meeting joined: `None` when they do
+/// not join there.
+pub fn join(before: &str, after: &str) -> Option<(String, String)> {
+    let (at, last) = before.char_indices().rev().find(|&(_, c)| !transparent(c))?;
+    let (to, first) = after.char_indices().find(|&(_, c)| !transparent(c))?;
+    let causes = |c: char| matches!(c, '\u{0640}' | '\u{200D}');
+    // Isolated to initial and final to medial; isolated to final and initial to medial.
+    let ahead = of_form(last).and_then(|(all, form)| all.get(form | 2).copied()).filter(|&c| c != '\0');
+    let back = of_form(first).and_then(|(all, form)| all.get(form | 1).copied()).filter(|&c| c != '\0');
+    if ahead.is_none() && !causes(last) || back.is_none() && !causes(first) {
+        return None;
+    }
+    let with = |text: &str, at: usize, old: char, new: Option<char>| match new {
+        Some(new) => format!("{}{new}{}", &text[..at], &text[at + old.len_utf8()..]),
+        None => text.to_string(),
+    };
+    Some((with(before, at, last, ahead), with(after, to, first, back)))
+}
+
 #[cfg(test)]
 mod tests {
+    /// A word parted anywhere has the forms of the whole one, ligatures but those parted.
+    #[test]
+    fn texts_join_where_they_meet() {
+        for word in ["مرحبا", "عليكم", "بَت", "پگی", "بـب"] {
+            for at in word.char_indices().map(|(at, _)| at).skip(1) {
+                let (before, after) = word.split_at(at);
+                let (before, after) = (shape(before).into_owned(), shape(after).into_owned());
+                let (before, after) = super::join(&before, &after).unwrap_or((before, after));
+                assert_eq!(before + &after, shape(word), "{word} at {at}");
+            }
+        }
+        // A letter in the middle joins on both sides, one after the other.
+        let (first, middle) = super::join(&shape("ع"), &shape("ل")).unwrap();
+        let (middle, last) = super::join(&middle, &shape("ي")).unwrap();
+        assert_eq!(first + &middle + &last, shape("علي"));
+        // Over no space, and not after a letter that joins none.
+        assert_eq!(super::join("ﺏ ", "ﺏ"), None);
+        assert_eq!(super::join(&shape("ا"), &shape("ب")), None);
+    }
+
     use super::shape;
 
     /// The C# ArabicShapingTests' cases.

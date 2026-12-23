@@ -109,6 +109,25 @@ fn bitmap_strikes(eblc: &[u8]) -> Vec<u8> {
 /// The families Blink asks no embedded bitmaps of (`bitmap_glyphs_block_list.cc`, Chromium 158, BSD).
 const BLOCKED_FAMILIES: &[&str] = &["Calibri", "Courier New"];
 
+/// The size macOS draws Apple Color Emoji at when it is asked for one, both in the screen's pixels: larger under 24, up to a
+/// quarter (CoreText's own advances, ascent and descent at 16 sizes from 8 to 48).
+pub fn emoji_size(size: f64) -> f64 {
+    if size <= 16.0 {
+        size * 1.25
+    } else if size < 24.0 {
+        12.0 + size / 2.0
+    } else {
+        size
+    }
+}
+
+/// The advance of `ems` of Apple Color Emoji at `size` CSS pixels: whole pixels of the screen, as Chromium has those of a
+/// font of pictures (at 16 px, 20 on a screen of one pixel a CSS pixel, 16 on one of two).
+pub fn emoji_advance(ems: f64, size: f64) -> f64 {
+    let scale = screen_scale();
+    (ems * emoji_size(size * scale)).round() / scale
+}
+
 /// The families whose ascent Blink raises on macOS by 15 % of their height, to stand as their Microsoft counterparts do
 /// (`FontMetrics::AscentDescentWithHacks`).
 const RAISED_FAMILIES: &[&str] = &["Times", "Helvetica", "Courier"];
@@ -214,8 +233,12 @@ struct Vertical {
     typo_descender: i32,
     typo_line_gap: i32,
     use_typo: bool,
+    /// It has vertical advances (`vhea`, `vmtx`).
+    advances: bool,
     /// One of `RAISED_FAMILIES`.
     raised: bool,
+    /// Apple Color Emoji, on macOS (`emoji_size`).
+    emoji: bool,
     /// Outlines other than CFF's: CoreText then has the metrics in 16.16 ems (`TrueType::mac_line_metrics`).
     fixed: bool,
 }
@@ -328,7 +351,7 @@ fn face_tables(file: &mut (impl std::io::Read + std::io::Seek), length: u64, fac
     }
     let header = part(at, 12)?;
     let records = part(at + 12, 16 * u64::from(u16_at(&header, 4)?))?;
-    let read: &[&[u8; 4]] = &[b"head", b"hhea", b"hmtx", b"OS/2", b"name", b"GPOS", b"kerx", b"kern", b"cmap", b"GSUB", b"morx", b"EBLC", b"gasp"];
+    let read: &[&[u8; 4]] = &[b"head", b"hhea", b"hmtx", b"OS/2", b"name", b"GPOS", b"kerx", b"kern", b"cmap", b"GSUB", b"morx", b"EBLC", b"gasp", b"vhea", b"vmtx"];
     let read = if classic { read } else { &read[..11] };
     // (Of two records of a name the last, as `parse_face` takes them; one past the file's end is a table it has not.)
     let tables: Vec<(&[u8], u64, u64)> = read
@@ -449,7 +472,9 @@ impl<M: Measure> TrueType<M> {
             vertical.win_ascent = u16_at(os2, 74)? as i32;
             vertical.win_descent = u16_at(os2, 76)? as i32;
         }
+        vertical.advances = table(b"vhea").is_some_and(|t| t.len() >= 36 && u16_at(t, 34).is_some_and(|count| count > 0)) && table(b"vmtx").is_some_and(|t| !t.is_empty());
         vertical.raised = table(b"name").is_some_and(|name| family_among(name, RAISED_FAMILIES));
+        vertical.emoji = cfg!(target_os = "macos") && table(b"sbix").is_some() && table(b"name").is_some_and(|name| family_among(name, &["Apple Color Emoji"]));
         // (sxHeight: in version 2 of the table and later. The glyph of x tells better: `measure_x`.)
         let x_height = table(b"OS/2").filter(|t| t.len() >= 88 && u16_at(t, 0).is_some_and(|v| v >= 2)).and_then(|t| i16_at(t, 86)).unwrap_or(0) as i16;
         let cap_height = table(b"OS/2").filter(|t| t.len() >= 90 && u16_at(t, 0).is_some_and(|v| v >= 2)).and_then(|t| i16_at(t, 88)).unwrap_or(0) as i16;
@@ -529,11 +554,22 @@ impl<M: Measure> TrueType<M> {
             return Some(0.0);
         }
         let advance = self.advances[glyph.min(self.advances.len() - 1)];
+        if self.vertical.emoji {
+            return Some(emoji_advance(advance as f64 / self.units_per_em as f64, size));
+        }
         if !M::GDI_CLASSIC {
             return Some(advance as f64 * size / self.units_per_em as f64);
         }
         let advance = advance as f64 / self.units_per_em as f64;
         Some(if self.gdi_classic(size) { (advance * size.round()).round() } else { advance * size })
+    }
+
+    /// The advance of a character no font has a glyph for, in the first font of its text: that of the box this font draws
+    /// for it (glyph 0), as Chromium shapes it. None for a character that shows nothing: white space, controls, the default
+    /// ignorables, the soft hyphen and the Hangul fillers.
+    pub fn box_advance(&self, c: u32, size: f64) -> Option<f64> {
+        let shows = !default_ignorable(c) && !matches!(c, 0x115F | 0x1160 | 0x3164 | 0xFFA0) && char::from_u32(c).is_some_and(|c| !c.is_whitespace() && !c.is_control() && c != '\u{AD}');
+        shows.then(|| self.advances[0] as f64 * size / self.units_per_em as f64)
     }
 
     /// The advance of a space character the font has no glyph for but its plain space, as HarfBuzz sets it with that glyph
@@ -607,9 +643,31 @@ impl<M: Measure> TrueType<M> {
         self.line_metrics_at(size, screen_scale())
     }
 
+    /// How much of an em is above the baseline at a size: an em parted as the typo metrics part theirs, or the line's
+    /// where a font has none (Blink's `SimpleFontData::NormalizedTypoAscentAndDescent`).
+    pub fn em_ascent(&self, size: f64) -> f64 {
+        let v = self.vertical;
+        let part = |ascent: f64, descent: f64| (ascent >= 0.0 && descent >= 0.0 && ascent + descent > 0.0).then(|| ascent / (ascent + descent) * size);
+        part(f64::from(v.typo_ascender), -f64::from(v.typo_descender)).unwrap_or_else(|| {
+            let (ascent, descent, _) = self.line_metrics(size);
+            part(ascent, descent).unwrap_or(size)
+        })
+    }
+
+    /// On a vertical line at a size, how far a character that stands upright takes it on, and how far down its baseline is
+    /// there (Chromium 152): an em and its part over the baseline in a font with vertical advances, else the height of its
+    /// lines and their ascent.
+    pub fn upright(&self, size: f64) -> (f64, f64) {
+        if self.vertical.advances {
+            return (size, self.em_ascent(size));
+        }
+        let (ascent, descent, _) = self.line_metrics(size);
+        (ascent + descent, ascent)
+    }
+
     /// `line_metrics` on a screen of `scale` pixels a CSS pixel: the font's at the size it has there.
     fn line_metrics_at(&self, size: f64, scale: f64) -> (f64, f64, f64) {
-        let size = size * scale;
+        let size = if self.vertical.emoji { emoji_size(size * scale) } else { size * scale };
         let (ascent, descent, gap) = if cfg!(target_os = "macos") { self.mac_line_metrics(size) } else { self.windows_line_metrics(size) };
         (ascent / scale, descent / scale, gap / scale)
     }

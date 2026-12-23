@@ -899,7 +899,8 @@ fn end_implied(dom: &Dom, open: &mut Vec<ElementId>, name: &str) {
         "dt" | "dd" => &["dt", "dd"],
         "option" => &["option"],
         "optgroup" => &["option", "optgroup"],
-        "rt" | "rp" => &["rt", "rp"],
+        "rt" | "rp" => &["rb", "rt", "rp"],
+        "rb" | "rtc" => &["rb", "rt", "rp", "rtc"],
         _ => return,
     };
     if !matches!(name, "li" | "dt" | "dd") {

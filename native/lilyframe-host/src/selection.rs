@@ -250,7 +250,7 @@ impl TextSelection {
             };
             let placed: Vec<core::PaintGlyph> = document.glyphs_of(command).to_vec();
             for glyph in placed {
-                let Some(ch) = char::from_u32(glyph.codepoint) else { continue };
+                let Some(ch) = glyph.character() else { continue };
                 let x = origin.0 + glyph.x;
                 if !characters.is_empty() && document.continues(&style, ch) {
                     // The letters after a ligature's first came with it.

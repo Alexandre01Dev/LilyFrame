@@ -345,6 +345,10 @@ pub struct RareComputed {
     pub backdrop_filter: Option<std::rc::Rc<crate::filter::Filter>>,
     /// Its mix-blend-mode (not inherited): 0 normal, else the bundle's BLEND byte (1 multiply … 15 luminosity).
     pub mix_blend: u8,
+    /// What `display` makes of the box in ruby layout: 0, or `compiler::ruby`'s CONTAINER or TEXT.
+    pub ruby: u8,
+    /// Whether its children are in a ruby's lines, where a box is an inline one (`compiler::finish`).
+    pub ruby_inside: bool,
     /// unicode-bidi (not inherited): its `text_flags` bits 4 to 6, sent on an inline box (document ABI 41).
     pub unicode_bidi: UiTextFlags,
     /// Multi-column layout (document ABI 44), none of it inherited: `column-count` (0 auto, at most 65535),
@@ -615,6 +619,8 @@ impl RareComputed {
             filter: None,
             backdrop_filter: None,
             mix_blend: 0,
+            ruby: 0,
+            ruby_inside: false,
             unicode_bidi: UiTextFlags::None,
             column_count: 0,
             column_width: 0.0,
@@ -686,6 +692,13 @@ impl std::ops::DerefMut for Computed {
 const ZOOMED_TEXT: [&str; 4] = ["word-spacing", "text-indent", "text-underline-offset", "text-decoration-thickness"];
 
 impl Computed {
+    /// Its letter spacing in pixels, the part given in percent of its own font size (CSS Text 4 §8.2: a percentage is
+    /// inherited as one).
+    pub fn letter_spacing(&self) -> f64 {
+        let share = self.text_other.get("letter-spacing").and_then(|share| share.parse::<f64>().ok());
+        self.letter_spacing + share.map_or(0.0, |share| share / 100.0 * self.font_size)
+    }
+
     /// Its inherited lengths times `r`: what an element inherits from a parent of another zoom, in its own (CSS
     /// Viewport 1 §5; Chromium scales them so: a 12px line height inherited under zoom: 2 is 24px).
     pub fn rezoom_inherited(&mut self, r: f64) {

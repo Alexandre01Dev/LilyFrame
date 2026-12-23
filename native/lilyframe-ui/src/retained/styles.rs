@@ -214,7 +214,7 @@ impl Fingerprint {
     }
 
     fn text(&mut self, style: &TextStyle) {
-        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, indent, kerning, wrap, bidi, orientation, combine_upright } = style;
+        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, justify, indent, kerning, wrap, bidi, orientation, combine_upright, autospace } = style;
         self.number(*font_size);
         self.variant(line_height);
         match *line_height {
@@ -226,6 +226,7 @@ impl Fingerprint {
         self.variant(white_space);
         self.variant(align);
         self.variant(align_last);
+        self.variant(justify);
         let TextIndent { value, percent } = *indent;
         self.number(value);
         self.word(percent.into());
@@ -241,7 +242,7 @@ impl Fingerprint {
         self.word((*line_break as u64) << 9 | pixels << 8 | u64::from(tab));
         self.variant(bidi);
         self.variant(orientation);
-        self.word(u64::from(*combine_upright));
+        self.word(u64::from(*combine_upright) | u64::from(*autospace) << 1);
     }
 
     fn layout(&mut self, layout: &flex::Style) {

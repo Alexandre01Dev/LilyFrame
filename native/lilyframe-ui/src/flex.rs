@@ -153,6 +153,8 @@ pub struct Strut {
     pub align: crate::text::TextAlign,
     /// `text-align-last`: the last line's alignment, and an empty line's.
     pub align_last: crate::text::TextAlignLast,
+    /// `text-justify`, and a ruby column's `ruby-align`: where a justified line takes its room.
+    pub justify: crate::text::TextJustify,
     /// `text-wrap-style`: how its lines are chosen.
     pub wrap_style: crate::text::WrapStyle,
     /// The font's content area (ascent above the baseline, descent below; zero without a font): an inline box's
@@ -164,6 +166,10 @@ pub struct Strut {
     pub x_height: f64,
     /// Its capitals' height (`text::cap_height`): `text-box-edge: cap` refers to it.
     pub cap_height: f64,
+    /// How much of its em is over the baseline (0: not known), and the height of its emphasis marks over and under it
+    /// (`text::FontTraits`).
+    pub em_ascent: f64,
+    pub marks: (f64, f64),
     /// The container's `text-indent` (its first line's).
     pub indent: crate::text::TextIndent,
     /// An inline box's `unicode-bidi` (document ABI 41).

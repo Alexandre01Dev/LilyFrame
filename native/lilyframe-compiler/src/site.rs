@@ -1914,6 +1914,19 @@ pub fn water_advance(face: &str) -> Option<f64> {
     font.has('水' as u32).then(|| font.advance('水' as u32, em)).flatten().map(|advance| advance / em)
 }
 
+/// A face's ascent and descent at a size, and how much of its em is above the baseline.
+pub fn em_box(face: &str, size: f64) -> Option<(f64, f64, f64)> {
+    let font = face_font(face)?;
+    let (ascent, descent, _) = font.line_metrics(size);
+    Some((ascent, descent, font.em_ascent(size)))
+}
+
+/// On a vertical line, how far a character of a face that stands upright takes it on at a size, and how far down its baseline
+/// is there.
+pub fn upright(face: &str, size: f64) -> Option<(f64, f64)> {
+    Some(face_font(face)?.upright(size))
+}
+
 /// A menu caption's intrinsic block size excludes the font's external leading.
 pub(crate) fn caption_height(face: &str, size: f64) -> Option<f64> {
     let font = face_font(face)?;
@@ -1981,7 +1994,7 @@ pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
     // By code point: an emoji, a Han character of plane 2 or a mathematical italic letter is one glyph, and a glyph
     // code point (U+100000 + n, a MathML glyph variant) names its glyph.
     for c in text.chars() {
-        width += font.advance(c as u32, size).unwrap_or(0.0);
+        width += font.advance(c as u32, size).or_else(|| font.box_advance(c as u32, size)).unwrap_or(0.0);
     }
     if units.len() > 1 {
         let kerning: HashMap<(u32, u32), f64> = font.kerning_pairs(&units, size).into_iter().map(|(l, r, a)| ((l, r), a)).collect();
@@ -1996,12 +2009,12 @@ pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
 /// English record, else the Macintosh one) in lower case, a closing " regular" dropped, with its index in the file (what
 /// "path#index" names: msgothic.ttc holds MS Gothic, MS UI Gothic and MS PGothic). Empty for a file that is not one.
 pub fn collection_faces(path: &str) -> Vec<(String, usize)> {
-    sfnt_faces(path).into_iter().filter_map(|(name, index)| Some((name, index?))).collect()
+    sfnt_faces(path).into_iter().filter_map(|(name, index, _)| Some((name, index?))).collect()
 }
 
 /// The full name of the face whose table directory starts at `start` in a font file of `length` bytes (`read` gives
 /// its bytes); None for another format, no name table, or one past the file.
-fn sfnt_face_name(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>, start: u64, length: u64) -> Option<String> {
+fn sfnt_face_name(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>, start: u64, length: u64) -> Option<(String, Vec<String>)> {
     let be32 = |b: &[u8], i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
     let be16 = |b: &[u8], i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as usize;
     let head = read(start, 12)?;
@@ -2020,14 +2033,18 @@ fn sfnt_face_name(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>, start: u6
         if size < 6 || offset + size as u64 > length {
             return None;
         }
-        return full_name(&read(offset, size)?);
+        let table = read(offset, size)?;
+        let (name, windows) = full_name(&table)?;
+        let mut others = if cfg!(target_os = "macos") { local_names(&table, &name) } else { Vec::new() };
+        others.extend(windows.filter(|windows| *windows != name));
+        return Some((name, others));
     }
     None
 }
 
 /// The faces of a font file, each named as [`collection_faces`] names them: a collection's with their index in it, a
 /// single TrueType or OpenType face's with None. Empty for a file that is neither.
-fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>)> {
+fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>, Vec<String>)> {
     use std::io::{Read, Seek, SeekFrom};
     let mut faces = Vec::new();
     let Ok(mut file) = std::fs::File::open(&*os_path(path)) else { return faces };
@@ -2049,19 +2066,20 @@ fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>)> {
         vec![(0, None)]
     };
     for (start, index) in starts {
-        if let Some(name) = sfnt_face_name(&mut read, start, length) {
-            faces.push((name, index));
+        if let Some((name, others)) = sfnt_face_name(&mut read, start, length) {
+            faces.push((name, index, others));
         }
     }
     faces
 }
 
 /// A name table's full name (name 4) as a face's name: the Windows English record, else the Macintosh one; lower case,
-/// a closing " regular" dropped; None when empty or hidden (a leading dot).
-fn full_name(table: &[u8]) -> Option<String> {
+/// a closing " regular" dropped; None when empty or hidden (a leading dot). And the Windows record's when it is not the one.
+fn full_name(table: &[u8]) -> Option<(String, Option<String>)> {
     let be16 = |i: usize| u16::from_be_bytes([table[i], table[i + 1]]) as usize;
     let (count, storage) = (be16(2), be16(4));
     let mut macintosh: Option<String> = None;
+    let (mut full, mut postscript): (Option<String>, Option<String>) = (None, None);
     for i in 0..count {
         let record = 6 + i * 12;
         if record + 12 > table.len() {
@@ -2069,19 +2087,63 @@ fn full_name(table: &[u8]) -> Option<String> {
         }
         let (platform, encoding, language, id) = (be16(record), be16(record + 2), be16(record + 4), be16(record + 6));
         let (size, start) = (be16(record + 8), storage + be16(record + 10));
-        if id != 4 || start + size > table.len() {
+        if !matches!(id, 4 | 6) || start + size > table.len() {
             continue;
         }
         let text = &table[start..start + size];
         if platform == 3 && (encoding == 0 || encoding == 1) && language == 0x409 {
             let wide: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-            return face_key(&String::from_utf16_lossy(&wide));
+            let of = if id == 4 { &mut full } else { &mut postscript };
+            of.get_or_insert_with(|| String::from_utf16_lossy(&wide));
+            continue;
+        }
+        if id != 4 {
+            continue;
         }
         if platform == 1 && encoding == 0 && language == 0 && macintosh.is_none() {
             macintosh = Some(text.iter().map(|&b| b as char).collect());
         }
     }
-    macintosh.and_then(|m| face_key(&m))
+    let full_key = full.as_deref().and_then(face_key);
+    match macintosh.as_deref().and_then(face_key) {
+        // (A full name that is the PostScript one, "HiraMinProN-W3", says no family: the Macintosh one does. The engine
+        // names the font it finds for a letter by the first.)
+        Some(macintosh) if full.is_none() || full == postscript => Some((macintosh, full_key)),
+        _ => full_key.map(|name| (name, None)),
+    }
+}
+
+/// What else macOS lets a page call the face named `face`: its family's names in other languages ("ヒラギノ角ゴ ProN"), each
+/// followed by the style the face's own name ends with.
+fn local_names(table: &[u8], face: &str) -> Vec<String> {
+    let be16 = |i: usize| u16::from_be_bytes([table[i], table[i + 1]]) as usize;
+    let (count, storage) = (be16(2), be16(4));
+    // Each language's family: its typographic one (name 16), else the plain one (name 1).
+    let mut families: Vec<(usize, usize, String)> = Vec::new();
+    for record in (0..count).map(|i| 6 + i * 12).take_while(|record| record + 12 <= table.len()) {
+        let (platform, encoding, language, id) = (be16(record), be16(record + 2), be16(record + 4), be16(record + 6));
+        let (size, start) = (be16(record + 8), storage + be16(record + 10));
+        if platform != 3 || encoding != 1 || !matches!(id, 1 | 16) || start + size > table.len() {
+            continue;
+        }
+        let wide: Vec<u16> = table[start..start + size].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let family = crate::compiler::lower_invariant(String::from_utf16_lossy(&wide).trim());
+        match families.iter_mut().find(|f| f.0 == language) {
+            Some(known) if known.1 < id => (known.1, known.2) = (id, family),
+            Some(_) => {}
+            None => families.push((language, id, family)),
+        }
+    }
+    let Some(own) = families.iter().find(|f| f.0 == 0x409).map(|f| f.2.clone()) else { return Vec::new() };
+    let Some(style) = face.strip_prefix(&own).filter(|style| style.is_empty() || style.starts_with(' ')) else { return Vec::new() };
+    let mut names: Vec<String> = families
+        .into_iter()
+        .filter(|(language, _, family)| *language != 0x409 && !family.is_empty() && !family.starts_with('.') && *family != own)
+        .map(|(_, _, family)| format!("{family}{style}"))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// A face's full name as the faces are looked up: lower case, without " regular"; None when empty or hidden (a name
@@ -2354,12 +2416,13 @@ pub fn add_font_file(path: &str, faces: &mut HashMap<String, String>) {
         }
         return;
     }
-    for (face, index) in sfnt_faces(path) {
+    for (face, index, others) in sfnt_faces(path) {
         let file = match index {
             Some(i) => format!("{path}#{i}"),
             None => path.to_string(),
         };
-        let mut names = vec![face.clone()];
+        let mut names = others;
+        names.push(face.clone());
         if face.contains(" oblique") {
             names.push(face.replace(" oblique", " italic"));
         }

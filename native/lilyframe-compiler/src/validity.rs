@@ -14,7 +14,7 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
         "display" => vec![
             "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "flow-root", "none",
             "contents", "table", "inline-table", "table-row", "table-cell", "table-row-group", "table-header-group",
-            "table-footer-group", "table-column", "table-column-group", "table-caption", "list-item", "ruby", "math",
+            "table-footer-group", "table-column", "table-column-group", "table-caption", "list-item", "ruby", "ruby-text", "math",
             "flow", "-webkit-box", "-webkit-inline-box",
         ],
         "position" => vec!["static", "relative", "absolute", "fixed", "sticky"],
@@ -24,6 +24,9 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
         "-webkit-font-smoothing" => vec!["auto", "none", "antialiased", "subpixel-antialiased"],
         "font-synthesis-style" => vec!["auto", "none", "oblique-only"],
         "transform-box" => vec!["content-box", "border-box", "fill-box", "stroke-box", "view-box"],
+        "ruby-align" => vec!["start", "center", "space-between", "space-around"],
+        "ruby-position" => vec!["over", "under"],
+        "ruby-overhang" => vec!["auto", "none", "spaces"],
         "box-sizing" => vec!["content-box", "border-box"],
         "margin-trim" => vec!["none", "block", "inline", "block-start", "block-end", "inline-start", "inline-end"],
         "flex-direction" => vec!["row", "row-reverse", "column", "column-reverse"],
@@ -40,11 +43,13 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
         // Inherited, one keyword (document ABI 48). match-parent is behind a flag that is off in Edge 158
         // (css_parser_fast_paths.cc, CSSTextAlignMatchParent).
         "text-align-last" => vec!["auto", "start", "end", "left", "right", "center", "justify"],
+        "text-autospace" => vec!["normal", "no-autospace"],
+        "text-justify" => vec!["auto", "none", "inter-word", "inter-character", "distribute"],
         "text-align" => vec![
             "start", "end", "left", "right", "center", "justify", "match-parent", "justify-all", "-webkit-left",
             "-webkit-right", "-webkit-center", "-webkit-match-parent",
         ],
-        "writing-mode" => vec!["horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"],
+        "writing-mode" => vec!["horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr", "lr", "lr-tb", "rl", "rl-tb", "tb", "tb-rl"],
         "float" => vec!["left", "right", "none", "inline-start", "inline-end"],
         "clear" => vec!["left", "right", "both", "none", "inline-start", "inline-end"],
         "border-style" | "border-left-style" | "border-top-style" | "border-right-style" | "border-bottom-style"
@@ -91,6 +96,7 @@ const OTHER_PROPERTIES: &[&str] = &[
     "animation-name", "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count",
     "animation-direction", "animation-fill-mode", "animation-play-state", "translate", "rotate", "scale", "perspective", "transform-origin", "-webkit-transform-origin", "word-wrap", "border-inline-start",
     "border-inline-end", "border-block-start", "border-block-end", "content", "unicode-bidi", "text-orientation",
+    "text-combine-upright", "-webkit-text-combine",
     "-webkit-line-clamp", "clip", "quotes", "tab-size",
     // Read with display: -webkit-box and -webkit-line-clamp (document ABI 32).
     "-webkit-box-orient",
@@ -288,6 +294,9 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if property == "font-variation-settings" {
         return value == "normal" || !crate::var_instance::variation_settings(value).is_empty();
     }
+    if property == "font-size-adjust" {
+        return value == "none" || crate::var_instance::size_adjust(value).is_some();
+    }
     if property == "font-size" && FONT_SIZE_KEYWORDS.contains(&value) {
         return true;
     }
@@ -341,16 +350,36 @@ pub fn white_space(value: &str) -> Option<&'static str> {
             return None;
         }
     }
-    Some(match (collapse, wrap) {
-        (None, None) => return None,
-        (None | Some("collapse"), Some("nowrap")) => "nowrap",
-        (Some("preserve"), Some("nowrap")) => "pre",
-        (Some("preserve"), _) => "pre-wrap",
+    if collapse.is_none() && wrap.is_none() {
+        return None;
+    }
+    Some(white_space_of(collapse.unwrap_or("collapse"), wrap == Some("nowrap")))
+}
+
+/// The keyword of `white-space` that says a `white-space-collapse` and whether lines do not wrap (`text-wrap-mode`).
+pub fn white_space_of(collapse: &str, unwrapped: bool) -> &'static str {
+    match (collapse, unwrapped) {
+        // (Where no line wraps, the spaces `break-spaces` keeps are laid out as `pre`'s.)
+        ("preserve" | "break-spaces", true) => "pre",
+        ("preserve", false) => "pre-wrap",
         // (Breaks kept without wrapping has no keyword of CSS 2: its breaks count for more.)
-        (Some("preserve-breaks"), _) => "pre-line",
-        (Some("break-spaces"), _) => "break-spaces",
+        ("preserve-breaks", _) => "pre-line",
+        ("break-spaces", false) => "break-spaces",
+        (_, true) => "nowrap",
         _ => "normal",
-    })
+    }
+}
+
+/// The `white-space-collapse` of a `white-space` keyword, and whether its lines do not wrap.
+pub fn white_space_parts(keyword: &str) -> (&'static str, bool) {
+    match keyword {
+        "nowrap" => ("collapse", true),
+        "pre" => ("preserve", true),
+        "pre-wrap" => ("preserve", false),
+        "pre-line" => ("preserve-breaks", false),
+        "break-spaces" => ("break-spaces", false),
+        _ => ("collapse", false),
+    }
 }
 
 /// A length property's value (`tokens`): one to four lengths it allows, or its keywords.

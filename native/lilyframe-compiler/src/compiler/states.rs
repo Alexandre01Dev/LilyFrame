@@ -637,6 +637,7 @@ impl Compilation {
         if let Some(pass) = self.pass.as_mut() {
             pass.first_line = FirstLine::No;
         }
+        self.said = self.node_of.get(&element).map_or(super::Said::Nothing, super::Said::Before);
         Some(self.build(element, &parent, is_root, hidden, &mut Vec::new()))
     }
 

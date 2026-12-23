@@ -1041,7 +1041,7 @@ impl Inspector {
                         .get(c.first_glyph as usize..(c.first_glyph as usize + c.glyph_count as usize))
                         .unwrap_or(&[])
                         .iter()
-                        .filter_map(|g| char::from_u32(g.codepoint))
+                        .filter_map(|g| g.character())
                         .take(40)
                         .collect();
                     fields.push(("text", s(text)));

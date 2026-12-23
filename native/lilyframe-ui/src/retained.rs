@@ -641,10 +641,12 @@ fn inline_content<'a>(
 fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
     let strut = style.strut?;
     let font = font_at(fonts, strut.font);
+    let traits = font.map_or(Default::default(), |font| text::scaled_traits(font, &strut.style));
     Some(flex::Strut {
         metrics: font.map(|font| text::line_metrics(font, &strut.style)),
         align: strut.style.align,
         align_last: strut.style.align_last,
+        justify: strut.style.justify,
         wrap_style: strut.style.wrap.style,
         area: font.map_or((0.0, 0.0), |font| text::content_area(font, &strut.style)),
         size: if font.is_some() {
@@ -654,6 +656,8 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
         },
         x_height: font.map_or(0.0, |font| text::x_height(font, &strut.style)),
         cap_height: font.map_or(0.0, |font| text::cap_height(font, &strut.style)),
+        em_ascent: traits.em_ascent,
+        marks: (traits.over, traits.under),
         indent: strut.style.indent,
         bidi: strut.style.bidi,
         sideways: strut.style.orientation == text::TextOrientation::Sideways,
@@ -1482,6 +1486,11 @@ fn multicol_container(style: &Style) -> bool {
     style.multicol.is_some_and(|multicol| multicol.is_container())
 }
 
+/// A ruby column on a line (`flex::contain::RUBY_COLUMN`).
+fn ruby_column(style: &Style) -> bool {
+    style.layout.contain & flex::contain::RUBY_COLUMN != 0
+}
+
 fn transformed(style: &Style) -> bool {
     style.transform.is_some() && !(style.layout.inline && style.layout.display == flex::Display::Block)
 }
@@ -1619,6 +1628,9 @@ pub struct UiDocument {
     /// Committed styles of multi-column containers (document ABI 44; removed nodes' included): none, and a box that
     /// starts or stops painting an outline or a transformation needs no layout (`paints_itself`).
     pub(crate) multicols: usize,
+    /// Committed styles of ruby columns (`flex::contain::RUBY_COLUMN`; removed nodes' included): none, and the painter
+    /// asks no line about them.
+    pub(crate) ruby_columns: usize,
     /// The arena: one copy, which a batch edits in place (`slot_journal` keeps what it changed).
     slots: Vec<Slot>,
     /// Each slot's style, beside the arena so that moving or re-placing a node copies a small node, not
@@ -1647,6 +1659,8 @@ pub struct UiDocument {
     grid_scratch: (String, crate::grid::AreaScratch),
     /// The fonts text leaves are set in, numbered from 1 (`None`: removed, its number in `free_fonts`).
     fonts: Vec<Option<Arc<Font>>>,
+    /// A font with emphasis marks was held: the painter looks for them.
+    pub(crate) marked_fonts: bool,
     /// Numbers of removed fonts, which `add_font` gives out again first.
     free_fonts: Vec<u32>,
 
@@ -1750,6 +1764,7 @@ impl UiDocument {
             run_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             hit_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,
+            ruby_columns: 0,
             slots: Vec::new(),
             styles: StyleTable::default(),
             free: Vec::new(),
@@ -1766,6 +1781,7 @@ impl UiDocument {
             grids: strings::SlotStrings::default(),
             grid_scratch: (String::new(), crate::grid::AreaScratch::default()),
             fonts: Vec::new(),
+            marked_fonts: false,
             free_fonts: Vec::new(),
             batch: 0,
             marks: Vec::new(),
@@ -1917,6 +1933,7 @@ impl UiDocument {
     pub fn add_font(&mut self, font: Arc<Font>) -> Result<u32, RetainedError> {
         // A new font has no users yet. Even a reused number was checked by
         // unused_font when freed. The patch adopting it invalidates its runs.
+        self.marked_fonts |= font.has_marks();
         if let Some(number) = self.free_fonts.pop() {
             self.fonts[number as usize - 1] = Some(font);
             return Ok(number);
@@ -1954,6 +1971,7 @@ impl UiDocument {
     /// nodes' layout would otherwise be stale). Between batches.
     pub fn replace_font(&mut self, font: u32, replacement: Arc<Font>) -> Result<(), RetainedError> {
         self.unused_font(font)?;
+        self.marked_fonts |= replacement.has_marks();
         self.fonts[font as usize - 1] = Some(replacement);
         Ok(())
     }
@@ -3172,7 +3190,8 @@ impl UiDocument {
             return Ok(None);
         }
         let first_child = node.first_child;
-        let layout_frame = flex::pass::frame::Frame::of(&self.styles[slot as usize].layout);
+        // (An inline box lays nothing out itself: what it holds is on its container's lines, in its container's frame.)
+        let layout_frame = if on_lines(layout) { frame } else { flex::pass::frame::Frame::of(layout) };
         let staged = self.node_mut(slot).map_err(Failure::of)?;
         staged.rect = Some(rect);
         staged.depth = depth;
@@ -3270,6 +3289,8 @@ impl UiDocument {
                     multicol_container(&self.styles[slot as usize]),
                 );
                 self.multicols = (self.multicols + usize::from(new)).saturating_sub(usize::from(old));
+                let (old, new) = (ruby_column(self.committed_style(slot)), ruby_column(&self.styles[slot as usize]));
+                self.ruby_columns = (self.ruby_columns + usize::from(new)).saturating_sub(usize::from(old));
             }
         }
     }
@@ -3285,6 +3306,7 @@ impl UiDocument {
                 self.outlined = (self.outlined + usize::from(default.outline)).saturating_sub(usize::from(old.outline));
                 self.multicols =
                     (self.multicols + usize::from(multicol_container(&default))).saturating_sub(usize::from(multicol_container(&old)));
+                self.ruby_columns = self.ruby_columns.saturating_sub(usize::from(ruby_column(&old)));
             }
         }
     }
@@ -3316,6 +3338,7 @@ impl UiDocument {
                     .count();
                 self.outlined += self.styles.iter_from(committed_len).filter(|style| style.outline).count();
                 self.multicols += self.styles.iter_from(committed_len).filter(|style| multicol_container(style)).count();
+                self.ruby_columns += self.styles.iter_from(committed_len).filter(|style| ruby_column(style)).count();
                 self.recount_restyled(committed_len);
                 self.release_removed_styles();
                 self.texts.commit();
@@ -3858,6 +3881,7 @@ impl UiDocument {
         assert_eq!(self.z_indexed, self.styles.iter().filter(|style| style.z_index.is_some()).count());
         assert_eq!(self.outlined, self.styles.iter().filter(|style| style.outline).count());
         assert_eq!(self.multicols, self.styles.iter().filter(|style| multicol_container(style)).count());
+        assert_eq!(self.ruby_columns, self.styles.iter().filter(|style| ruby_column(style)).count());
         assert!(self.slot_journal.is_empty() && self.style_journal.is_empty());
         self.texts.verify(self.slots.len());
         self.labels.verify(self.slots.len());
@@ -4464,6 +4488,11 @@ fn sticky_container(
         height: if scrolls_y { bottom - content.y } else { content.height },
         ..content
     }
+}
+
+/// An inline box whose content is on its container's lines (`Pass::inline_box`).
+fn on_lines(style: &flex::Style) -> bool {
+    inline_box(style) && style.float == flex::Float::None && !style.position.out_of_flow()
 }
 
 /// An inline box (`display: inline`: an inline-level box whose inner display is a block's, not an inline-block's):
