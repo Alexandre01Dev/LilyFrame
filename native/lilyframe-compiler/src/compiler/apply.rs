@@ -1718,6 +1718,14 @@ impl Compilation {
                     c.style.set_vertical_align(UiVerticalAlign::Length, shift + percent / 100.0 * line);
                     return true;
                 }
+                // (A `min()` or a `max()` of the two.)
+                if let Some(sum) = crate::values::calc_length(value)
+                    && let Some(line) = px(&self.resolve_units("1lh", c.font_size, self.root_font_size, c))
+                    && let Some(shift) = sum.resolve(line)
+                {
+                    c.style.set_vertical_align(UiVerticalAlign::Length, shift);
+                    return true;
+                }
                 false
             }
             // Inherited; auto and normal both kern (Edge 158), so only none is recorded (document ABI 39).
