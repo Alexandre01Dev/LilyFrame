@@ -14,8 +14,8 @@
 //! `block_layout_algorithm.cc` (breaking between children and lines) and `break_appeal.h`, same version, all BSD; the
 //! block-end border and padding of a split box (step 2c) after `fragmentation_utils.cc`'s `FinishFragmentation`.
 //!
-//! Not yet: lines of a run with an atomic inline (an inline-block, an image: painted from its own box, which would
-//! move line by line) or a float, a box with an outline or a transformation (it stays whole), `orphans` and `widows` other than 2 (`column-span: all` splits the columns into rows, `share_columns`, from a
+//! Not yet: lines of a run with an atomic inline inside an inline box (an inline-block, an image: painted from its own
+//! box, which would move line by line; one right in the run moves with its line) or a float, a box with an outline or a transformation (it stays whole), `orphans` and `widows` other than 2 (`column-span: all` splits the columns into rows, `share_columns`, from a
 //! container's own children or deeper in the blocks they split), floats with content beside them (they stay where the single
 //! column puts them; one alone in its band moves as a block), absolute boxes in rows of columns between spanners or with `column-height` (they move with the box that laid them out;
 //! in one row, `Pass::share_absolutes` breaks them on their own), columns in a vertical writing mode, a container whose content is inline-level (laid out as one column);
@@ -1533,15 +1533,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Whether the columns may break a run between its lines: every box of it (`placed`, the records of the run's
-    /// children, and the boxes below them) is a text run or an inline box, as `lines_of` asks of a block's run (an atomic
-    /// inline is painted from its own box, which would have to move with its line; an absolute box would stay where the
-    /// single column put it).
+    /// children, and the boxes below them) is a text run or an inline box, or among the run's children an atomic inline,
+    /// which moves with its line (`move_run_boxes`), as `lines_of` asks of a block's run (an atomic inline in an inline
+    /// box is painted from its own box, which would have to move with its line; an absolute box would stay where the
+    /// single column put it). A container of images: WPT css-viewport `zoom/iframe-zoom-nested`, four images in two
+    /// columns were all in the first.
     pub(super) fn run_breaks_between_lines(&self, placed: &[u32]) -> bool {
         let mut stack: Vec<u32> = Vec::new();
         if stack.try_reserve(placed.len()).is_err() {
             return false;
         }
-        stack.extend(placed.iter().copied().filter(|&record| record != NONE));
+        let atomic = |record: u32| {
+            let laid = &self.ws.records[record as usize];
+            laid.flags & PENDING == 0
+                && laid.node & VARIANT == 0
+                && matches!(self.inline_kind(laid.node), super::inline_run::InlineKind::Atomic)
+        };
+        stack.extend(placed.iter().copied().filter(|&record| record != NONE && !atomic(record)));
         let mut seen = 0usize;
         while let Some(child) = stack.pop() {
             seen += 1;
@@ -1714,9 +1722,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             // The lines it is on: the one its middle is on when its content area is no taller than a line and a half,
             // else from a quarter of a line inside its top to a quarter of a line inside its bottom (its content area
-            // may pass its line's edges).
+            // may pass its line's edges). An atomic inline is on one line, whatever its margins make it pass.
             let middle = line_at((inner_top + inner_bottom) / 2.0);
-            let (first, last) = if inner_bottom - inner_top <= lines[middle][1] * 1.5 {
+            let atomic = matches!(self.inline_kind(laid.node), super::inline_run::InlineKind::Atomic);
+            let (first, last) = if atomic || inner_bottom - inner_top <= lines[middle][1] * 1.5 {
                 (middle, middle)
             } else {
                 let first = line_at(inner_top + lines[line_at(inner_top)][1] / 4.0);

@@ -17584,6 +17584,32 @@ fn runs_between_blocks_are_drawn_in_their_columns() {
     }
 }
 
+/// A multi-column container whose own lines hold inline-blocks shares them out as text lines, each inline-block where
+/// its line went (`run_breaks_between_lines`, `move_run_boxes`; Chromium 152, probed; WPT css-viewport
+/// `zoom/iframe-zoom-nested`, images): four inline-blocks 100 × 28, one a line, in two columns 100 wide 12 apart are 2 +
+/// 2, the container 56 high. Before, they all stayed in the first column, 112 high.
+#[test]
+fn a_container_s_own_lines_of_inline_blocks_are_shared_out_between_its_columns() {
+    use crate::flex::{Multicol, contain};
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(212.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    let mut inline_block = static_block(100.0, 28.0);
+    inline_block.layout.display = Display::FlowRoot;
+    inline_block.layout.inline = true;
+    inline_block.layout.contain = contain::SIZE;
+    let mut operations = vec![insert(None, root), insert(Some(0), container)];
+    operations.extend((0..4).map(|_| insert(Some(1), inline_block.clone())));
+    let ids = apply(&mut document, &operations, "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 212.0, 56.0), "{rects:?}");
+    assert_eq!(rects[2..], [(0.0, 0.0, 100.0, 28.0), (0.0, 28.0, 100.0, 28.0), (112.0, 0.0, 100.0, 28.0), (112.0, 28.0, 100.0, 28.0)]);
+}
+
 /// A multi-column container whose own lines went to its columns has the baselines of its columns, not of its single
 /// column: its first baseline is the highest column's first line's, its last the lowest of the columns' last lines' (as
 /// Blink keeps the least first and the greatest last baseline of its column fragments, `PropagateBaselineFromChild`).
@@ -17753,8 +17779,8 @@ fn a_container_s_inline_boxes_are_on_their_content_s_lines() {
 /// The audit of 9c75922's mutants: a container's lines are shared out only when the lines may be cut. Lines with a
 /// block after them are a run between blocks, shared out line by line as Blink's anonymous block around them is (six
 /// lines and a block of 20 in three columns 92 wide: three lines a column, the block in the third, 60 high); a run
-/// with an atomic inline (painted from its own box, which would have to move with its line) stays one piece, in the
-/// first column.
+/// with an atomic inline in an inline box (painted from its own box, which would have to move line by line) stays one
+/// piece, in the first column. One right in the run is shared out with its line, and moves with it.
 #[test]
 fn a_container_s_lines_stay_whole_beside_a_block_or_an_atomic_inline() {
     // Mixed: six words, then a block.
@@ -17777,7 +17803,8 @@ fn a_container_s_lines_stay_whole_beside_a_block_or_an_atomic_inline() {
     assert_eq!((rects[3].0, rects[3].1, rects[3].2), (208.0, 0.0, 92.0), "{rects:?}");
     assert_eq!(rects[1].3, 60.0, "{rects:?}");
 
-    // An inline-block among the words: one piece in the first column.
+    // An inline-block among the words, right in the run: the lines shared out, the inline-block on the last line,
+    // in its column.
     let (document, ids) = lines_container(
         |_| {},
         |font, text| {
@@ -17789,6 +17816,25 @@ fn a_container_s_lines_stay_whole_beside_a_block_or_an_atomic_inline() {
         },
     );
     let lines = drawn_lines(&document, ids[2]);
+    let rects = rects_of(&document, &ids);
+    assert!(lines.len() >= 6 && lines.iter().any(|line| line.0 == 208.0), "{lines:?}");
+    assert!(rects[1].3 <= 60.0, "{rects:?}");
+    let last = lines[lines.len() - 1];
+    assert!(rects[3].0 >= 208.0 && rects[3].0 + rects[3].2 <= 300.0, "{rects:?} {lines:?}");
+    assert!(rects[3].1 >= last.1 - 20.0 && rects[3].1 + rects[3].3 <= last.1 + 40.0, "{rects:?} {lines:?}");
+
+    // In an inline box: one piece in the first column.
+    let (document, ids) = lines_container(
+        |_| {},
+        |font, text| {
+            let (span, leaf) = column_span(font, text, 6, 0.0);
+            let mut atomic = sized(10.0, 10.0);
+            atomic.layout.display = Display::FlowRoot;
+            atomic.layout.inline = true;
+            vec![(None, span), (Some(0), leaf), (Some(0), atomic)]
+        },
+    );
+    let lines = drawn_lines(&document, ids[3]);
     assert!(lines.len() >= 6 && lines.iter().all(|line| line.0 == 0.0), "{lines:?}");
     assert!(rects_of(&document, &ids)[1].3 >= 120.0);
 }
