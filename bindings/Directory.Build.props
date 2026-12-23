@@ -1,0 +1,2 @@
+<!-- MSBuild stops at the first file of this name above a project: the repository's own .NET settings end here. -->
+<Project />

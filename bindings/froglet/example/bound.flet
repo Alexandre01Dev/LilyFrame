@@ -1,0 +1,53 @@
+// Two pages bound to a Froglet program, without a window: ../../examples/hud.fletx (Froglet and MOSS) and menu.html (HTML, CSS
+// and JavaScript). ../check.sh runs it from its folder.
+import lilyframe.embed.{View, Picture, PageEvent};
+import bitmap.saveBitmap;
+
+extern "c" {
+    fun getenv(name: String): String?
+}
+
+fun saved(view: View, path: String) {
+    Picture picture = Picture();
+    view.pixels(picture);
+    saveBitmap(picture, path);
+    print("${path}: ${picture.width} by ${picture.height}");
+}
+
+String examples = "${getenv("PWD") ?? ""}/../../examples"; // (the library takes absolute paths)
+
+using var hud = View(292, 170, 2.0, true) {
+    hud.open("${examples}/hud.fletx");
+    hud.setInt("health", 73);
+    String healed = hud.call("heal", "[10]");
+    print("health is ${hud.get("health")}, said by heal: ${healed}");
+    hud.setStyle("color.accent", "#2f9e44");
+    hud.settle();
+    saved(hud, "out/hud.bmp");
+    try {
+        hud.setInt("helth", 1);
+    } catch (e: Error) {
+        print(e.message);
+    }
+}
+
+using var menu = View(300, 260, 2.0) {
+    menu.open("${examples}/menu.html");
+    menu.setText("name", "Zoé");
+    menu.settle();
+    menu.events(); // (what it said while it opened)
+    menu.click(189.0, 118.0); // -
+    menu.click(245.0, 170.0); // Save
+    menu.settle();
+    for (said in menu.events()) {
+        match (said) {
+            PageEvent.Value(name, json) => { if (name == "volume") { print("the volume is ${json}"); } },
+            PageEvent.Call(name, arguments, ask) => {
+                print("the menu calls ${name} ${arguments}");
+                if (ask != 0) { menu.answer(ask, "null"); }
+            },
+            _ => {}
+        }
+    }
+    saved(menu, "out/menu.bmp");
+}

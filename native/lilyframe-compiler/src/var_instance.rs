@@ -53,6 +53,51 @@ fn table<'a>(tables: &[([u8; 4], &'a [u8])], tag: &[u8; 4]) -> Option<&'a [u8]> 
     tables.iter().find(|(t, _)| t == tag).map(|(_, d)| *d)
 }
 
+/// The hash (`woff::fnv1a`) of a font file and its tables named in `wanted`, in one read of `file` a piece at a time. A
+/// system font weighs megabytes (macOS' SFNS.ttf 7.9) and a few kilobytes of it are asked for: read whole, its room stayed
+/// with the process, a third of what a small page takes. None without the table `present`, which is not kept (`gvar` is most
+/// of the file), and where `tables` gives none: a table past the file's end.
+fn read_tables(mut file: impl std::io::Read, wanted: &[[u8; 4]], present: &[u8; 4]) -> Option<(u64, Vec<([u8; 4], Vec<u8>)>)> {
+    use std::io::Read;
+    let mut piece = Vec::new();
+    file.by_ref().take(12).read_to_end(&mut piece).ok()?;
+    let directory = 16 * u16_at(&piece, 4)? as usize;
+    file.by_ref().take(directory as u64).read_to_end(&mut piece).ok()?;
+    let mut records: Vec<([u8; 4], u64, u64)> = Vec::with_capacity(directory / 16);
+    for record in piece.get(12..12 + directory)?.chunks_exact(16) {
+        let start = u32_at(record, 8)? as u64;
+        records.push((record[..4].try_into().ok()?, start, start + u32_at(record, 12)? as u64));
+    }
+    if !records.iter().any(|(tag, ..)| tag == present) {
+        return None;
+    }
+    // (The first of a tag, as `table` finds it.)
+    let mut kept: Vec<([u8; 4], u64, u64, Vec<u8>)> = Vec::new();
+    for &(tag, start, end) in records.iter().filter(|(tag, ..)| wanted.contains(tag)) {
+        if !kept.iter().any(|k| k.0 == tag) {
+            kept.push((tag, start, end, Vec::new()));
+        }
+    }
+    let (mut hash, mut at) = (crate::woff::fnv1a(&[]), 0u64);
+    while !piece.is_empty() {
+        hash = crate::woff::fnv1a_after(hash, &piece);
+        let next = at + piece.len() as u64;
+        for (_, start, end, data) in &mut kept {
+            let (from, to) = ((*start).max(at), (*end).min(next));
+            if from < to {
+                data.extend_from_slice(&piece[(from - at) as usize..(to - at) as usize]);
+            }
+        }
+        at = next;
+        piece.clear();
+        file.by_ref().take(64 << 10).read_to_end(&mut piece).ok()?;
+    }
+    if records.iter().any(|&(_, _, end)| end > at) {
+        return None;
+    }
+    Some((hash, kept.into_iter().map(|(tag, _, _, data)| (tag, data)).collect()))
+}
+
 /// The font's `wght` axis: (minimum, default, maximum); None for a font that is not variable in weight.
 pub fn weight_axis(sfnt: &[u8]) -> Option<(f64, f64, f64)> {
     let t = tables(sfnt)?;
@@ -1269,7 +1314,7 @@ fn plain_faces() -> &'static std::sync::Mutex<std::collections::HashSet<String>>
 fn has_opsz(face: &str) -> bool {
     let Some(file) = crate::site::face_file(face) else { return false };
     let variable = origins().lock().unwrap_or_else(|e| e.into_inner()).get(&file).map(|o| o.0.clone()).unwrap_or(file);
-    variable_info(&variable).is_some_and(|(info, _)| info.axis(b"opsz").is_some())
+    variable_info(&variable).is_some_and(|info| info.axis(b"opsz").is_some())
 }
 
 /// Enough to look up all sizes of a variable face without reading and hashing
@@ -1297,9 +1342,9 @@ pub fn prepare_ui_font() {
     }
 }
 
-/// On a cold lookup return the exact bytes just fingerprinted to the caller
-/// making an instance. Only the small descriptor goes into the shared cache.
-fn variable_info(path: &str) -> Option<(std::sync::Arc<VariableInfo>, Option<Vec<u8>>)> {
+/// What is known of the variable font at `path`, read again once the file changes. The bytes are not given: who makes an
+/// instance of them reads them then, and names it by those (`written`), so that a replaced file never takes another's name.
+fn variable_info(path: &str) -> Option<std::sync::Arc<VariableInfo>> {
     type Seen = std::collections::HashMap<String, (u64, std::time::SystemTime, Option<std::sync::Arc<VariableInfo>>)>;
     static INFO: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
     let seen = INFO.get_or_init(Default::default);
@@ -1308,21 +1353,20 @@ fn variable_info(path: &str) -> Option<(std::sync::Arc<VariableInfo>, Option<Vec
     if let Some((len, time, found)) = seen.lock().unwrap_or_else(|e| e.into_inner()).get(path)
         && *len == meta.len() && Some(*time) == stamp
     {
-        return found.clone().map(|info| (info, None));
+        return found.clone();
     }
-    let sfnt = std::fs::read(path).ok()?;
-    let info = tables(&sfnt).and_then(|t| {
-        table(&t, b"gvar")?;
+    let info = read_tables(std::fs::File::open(path).ok()?, &[*b"fvar", *b"trak", *b"head"], b"gvar").and_then(|(hash, t)| {
+        let t: Vec<_> = t.iter().map(|(tag, data)| (*tag, data.as_slice())).collect();
         let axes = axes(table(&t, b"fvar")?)?;
         let tracking = table(&t, b"trak").and_then(|trak| normal_track(trak, u16_at(table(&t, b"head")?, 18)?)).unwrap_or_default();
-        Some(std::sync::Arc::new(VariableInfo { hash: crate::woff::fnv1a(&sfnt), axes, tracking }))
+        Some(std::sync::Arc::new(VariableInfo { hash, axes, tracking }))
     });
     if let Some(time) = stamp {
         let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
         if seen.len() >= 64 { seen.clear(); }
         seen.insert(path.to_owned(), (meta.len(), time, info.clone()));
     }
-    info.map(|info| (info, Some(sfnt)))
+    info
 }
 
 /// The platform's face `face` at `weight` when its file is variable in weight and is the family's only one for it
@@ -1335,7 +1379,7 @@ pub fn platform_weight(face: &str, weight: i32) -> Option<String> {
     if !matches!(file.rsplit('/').next(), Some("SFNS.ttf" | "SFNSItalic.ttf")) {
         return None;
     }
-    let (info, _) = variable_info(&file)?;
+    let info = variable_info(&file)?;
     let (min, default, max) = info.axis(b"wght")?;
     let at = f64::from(weight).clamp(min, max);
     if (at - default).abs() < 0.5 {
@@ -1389,7 +1433,7 @@ pub fn tracking(face: &str, size: f64) -> f64 {
     let info = match tracks.get(&base) {
         Some(info) => info.clone(),
         None => {
-            let info = crate::site::platform_faces().get(&base).and_then(|file| variable_info(file)).map(|(info, _)| info).filter(|i| !i.tracking.is_empty());
+            let info = crate::site::platform_faces().get(&base).and_then(|file| variable_info(file)).filter(|i| !i.tracking.is_empty());
             tracks.insert(base, info.clone());
             info
         }
@@ -1996,7 +2040,7 @@ fn optical_made(face: &str, size: f64, auto: bool, settings: &str) -> Option<Str
         Some((variable, weight)) => (variable, Some(weight)),
         None => (file.clone(), None),
     };
-    let (info, source) = variable_info(&variable)?;
+    let info = variable_info(&variable)?;
     let mut values: Vec<([u8; 4], f64)> = Vec::new();
     if let Some(w) = weight {
         values.push((*b"wght", w));
@@ -2023,10 +2067,6 @@ fn optical_made(face: &str, size: f64, auto: bool, settings: &str) -> Option<Str
     let path = instance_path(&variable, info.hash, &suffix)?;
     let path = if cached(&path) {
         path
-    } else if let Some(sfnt) = source {
-        // A single read and fingerprint for this lookup. The key and outlines
-        // always describe the same snapshot, even if the file is replaced.
-        write_instance(&sfnt, path, &values)?
     } else {
         // The source may have changed between the lookup and the read.
         written(&variable, &std::fs::read(&variable).ok()?, &suffix, &values)?
@@ -2266,25 +2306,75 @@ mod tests {
     }
 
     #[test]
-    fn variable_lookup_returns_bytes_only_on_a_miss_and_refreshes_after_a_change() {
+    fn a_variable_font_is_read_once_and_again_after_a_change() {
         use std::io::Write;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let path = std::env::temp_dir().join(format!("lf-variable-{}-{stamp}.ttf", std::process::id()));
         let name = path.to_str().unwrap();
         let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&path).unwrap();
-        let font = test_font();
+        let mut font = test_font();
         file.write_all(&font).unwrap();
-        let (first, source) = super::variable_info(name).unwrap();
+        let first = super::variable_info(name).unwrap();
         assert_eq!(first.hash, crate::woff::fnv1a(&font));
-        assert_eq!(source.as_deref(), Some(font.as_slice()));
-        let (hit, source) = super::variable_info(name).unwrap();
-        assert!(source.is_none() && std::sync::Arc::ptr_eq(&first, &hit));
+        assert!(std::sync::Arc::ptr_eq(&first, &super::variable_info(name).unwrap()));
         file.write_all(&[1]).unwrap();
+        font.push(1);
         drop(file);
-        let (updated, source) = super::variable_info(name).unwrap();
-        assert_ne!(first.hash, updated.hash);
-        assert_eq!(updated.hash, crate::woff::fnv1a(&source.unwrap()));
+        assert_eq!(super::variable_info(name).unwrap().hash, crate::woff::fnv1a(&font));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Gives at most `most` bytes a read, and says the largest room it was given to read in.
+    struct Pieces<'a> {
+        left: &'a [u8],
+        most: usize,
+        room: &'a std::cell::Cell<usize>,
+    }
+
+    impl std::io::Read for Pieces<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            self.room.set(self.room.get().max(into.len()));
+            let count = into.len().min(self.most).min(self.left.len());
+            into[..count].copy_from_slice(&self.left[..count]);
+            self.left = &self.left[count..];
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn a_fonts_tables_are_read_a_piece_at_a_time_as_from_the_whole() {
+        // As a system font: megabytes after the tables asked for, then one of them past those, across two pieces.
+        let mut font = test_font();
+        let count = super::u16_at(&font, 4).unwrap() as usize;
+        let place = (0..count).map(|i| 12 + 16 * i).find(|&r| &font[r..r + 4] == b"head").unwrap();
+        let (offset, length) = (super::u32_at(&font, place + 8).unwrap() as usize, super::u32_at(&font, place + 12).unwrap() as usize);
+        let head = font[offset..offset + length].to_vec();
+        let far = (5 << 20) - length / 2;
+        font.resize(far, 7);
+        font.extend(&head);
+        font[place + 8..place + 12].copy_from_slice(&(far as u32).to_be_bytes());
+        let wanted = [*b"fvar", *b"head", *b"trak"];
+        let whole = super::tables(&font).unwrap();
+        for most in [1 << 20, 4093, 1000] {
+            let room = std::cell::Cell::new(0);
+            let (hash, read) = super::read_tables(Pieces { left: &font, most, room: &room }, &wanted, b"gvar").unwrap();
+            assert_eq!(hash, crate::woff::fnv1a(&font));
+            assert_eq!(read.len(), wanted.iter().filter(|tag| super::table(&whole, tag).is_some()).count());
+            assert!(read.iter().all(|(tag, data)| super::table(&whole, tag) == Some(data.as_slice())));
+            assert!(room.get() <= 128 << 10, "{} bytes asked at once", room.get());
+        }
+        let read = |font: &[u8], present| super::read_tables(font, &wanted, present);
+        assert!(read(&font, b"none").is_none());
+        // Cut anywhere: a directory or a table that is not whole.
+        for end in [0, 5, 11, 12 + 16 * count - 1, 12 + 16 * count, font.len() - 1] {
+            assert!(super::tables(&font[..end]).is_none() && read(&font[..end], b"gvar").is_none(), "{end}");
+        }
+        // A table that says four gigabytes, and one inside the directory itself.
+        font[place + 12..place + 16].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(read(&font, b"gvar").is_none());
+        font[place + 8..place + 16].copy_from_slice(&[0, 0, 0, 4, 0, 0, 0, 20]);
+        let (_, inside) = read(&font, b"gvar").unwrap();
+        assert_eq!(super::table(&super::tables(&font).unwrap(), b"head"), inside.iter().find(|(t, _)| t == b"head").map(|(_, d)| d.as_slice()));
     }
 
     #[test]

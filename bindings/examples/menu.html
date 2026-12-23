@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Settings</title>
+<link rel="stylesheet" href="menu.css">
+<!-- The same bindings for a page of HTML, CSS and JavaScript: values by data-value and data-show, functions of the
+     application by data-call, the page's own functions by lilyframe.provide. -->
+<main>
+    <h1>Settings</h1>
+    <label>Name <input data-value="name" maxlength="20"></label>
+    <div class="row"><span>Volume</span><button id="less">-</button><strong id="volume"></strong><button id="more">+</button></div>
+    <p data-show="muted">The sound is off.</p>
+    <footer><button data-call="quit">Quit</button><button class="main" data-call="save">Save</button></footer>
+</main>
+<script src="menu.js"></script>
+</html>

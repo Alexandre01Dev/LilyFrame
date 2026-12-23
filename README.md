@@ -23,6 +23,7 @@ The flow of a page: `lilyframe-compiler` turns HTML and CSS into nodes; `lilyfra
 | `native/lilyframe-html` | The HTML parser (tokenizer and tree construction, as Chromium's) the compiler and the scripts' DOM share, each making its own nodes | none (a library) |
 | `native/lilyframe-css-color` | The CSS colour reader (CSS Color 4 and 5, named and system colours) the compiler and the SVG engine share | none (a library) |
 | `native/lilyframe-webview` | The platform's web view, off screen | `lfwv_*` ([`lilyframe_webview.h`](native/lilyframe-webview/include/lilyframe_webview.h)) |
+| `native/lilyframe-embed` | A page in any application: pictures out, input and messages in, with [adapters](bindings/README.md) for languages, toolkits and engines | `lfe_*` ([`lilyframe_embed.h`](native/lilyframe-embed/include/lilyframe_embed.h)); see [docs/embedding.md](docs/embedding.md) |
 | `native/lilyframe-cronet` | Chromium's network stack, loaded at run time | see [docs/cronet.md](docs/cronet.md) |
 | `native/froglight` | The Rust application: a page in a FrogEngine window | none (an executable) |
 | `native/unbound-electron` | Electron compatibility, in JavaScript | none |

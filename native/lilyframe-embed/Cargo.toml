@@ -1,0 +1,20 @@
+[package]
+name = "lilyframe_embed"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A LilyFrame page inside any application: one small, stable C interface that gives the page as a finished picture (pixels in memory, a shared surface where the system has one) and takes its input, its size and its messages."
+
+# The static library is not made by default (it holds the whole engine, several hundred MB in debug):
+#   cargo rustc --release --lib --crate-type staticlib
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+lilyframe_host = { path = "../lilyframe-host", default-features = false }
+lilyframe_ui = { path = "../lilyframe-ui" }
+lilyframe_svg = { path = "../lilyframe-svg" }
+lilyframe_truetype = { path = "../lilyframe-truetype" }
+
+[profile.release]
+panic = "unwind"

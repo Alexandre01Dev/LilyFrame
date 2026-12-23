@@ -1,0 +1,6 @@
+<!-- As Directory.Build.props: each binding names the versions of the packages it needs, in its own project. -->
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>
