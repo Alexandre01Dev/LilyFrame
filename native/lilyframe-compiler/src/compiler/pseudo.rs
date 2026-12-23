@@ -1032,7 +1032,7 @@ impl Compilation {
     }
 
     /// The node with what is in it: that of an element kept as it is, given its stand-in (`states.rs`, `kept`).
-    fn built_node(&self, n: NodeId) -> NodeId {
+    pub(super) fn built_node(&self, n: NodeId) -> NodeId {
         self.pass.as_ref().and_then(|pass| pass.stand_ins.get(&n).copied()).unwrap_or(n)
     }
 

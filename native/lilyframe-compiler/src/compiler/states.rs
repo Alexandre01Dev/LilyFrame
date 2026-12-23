@@ -667,7 +667,7 @@ impl Compilation {
             for &(element, fresh) in tops.iter() {
                 if Some(element) != self.root_element
                     && self.tree[fresh].name.as_deref() != Some(KEPT_NAME)
-                    && (outer_kind(&self.tree[self.node_of.of(element)]) != outer_kind(&self.tree[fresh]) || self.beside.contains_key(&fresh))
+                    && (self.kind_in(self.node_of.of(element), self.node_of.of(element)) != self.kind_in(fresh, self.node_of.of(element)) || self.beside.contains_key(&fresh))
                     && let Some(p) = self.dom[element].parent
                     && let Some(parent) = self.with_node(p)
                     && !parents.contains(&parent)

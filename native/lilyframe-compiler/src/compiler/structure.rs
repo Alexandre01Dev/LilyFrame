@@ -1302,13 +1302,13 @@ impl Compilation {
             st.failed = Some("an element whose parent's values are not kept");
             return;
         };
-        let mut kind = super::states::outer_kind(&self.tree[self.node_of.of(top)]);
+        let mut kind = self.kind_in(self.node_of.of(top), self.node_of.of(top));
         self.build_and_reconcile(top, &parent, Some(top), st);
         // Its box now another thing to its parent's: the parent built again around it, as `parents_built_again` does for
         // a state's change (a block put in an inline box makes a block of those around it too).
         while st.failed.is_none()
             && Some(top) != self.root_element
-            && (super::states::outer_kind(&self.tree[self.node_of.of(top)]) != kind || !self.beside.is_empty())
+            && (self.kind_in(self.node_of.of(top), self.node_of.of(top)) != kind || !self.beside.is_empty())
             && let Some(around) = self.dom[top].parent.and_then(|p| self.with_node(p))
         {
             let around = self.line_owner(self.node_of.of(around)).unwrap_or(around);
@@ -1318,7 +1318,7 @@ impl Compilation {
             };
             self.beside.clear();
             top = around;
-            kind = super::states::outer_kind(&self.tree[self.node_of.of(top)]);
+            kind = self.kind_in(self.node_of.of(top), self.node_of.of(top));
             self.pass.as_mut().unwrap().restyled.insert(top);
             self.build_and_reconcile(top, &parent, Some(top), st);
         }

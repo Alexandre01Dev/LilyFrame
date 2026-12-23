@@ -30,6 +30,7 @@ mod small_caps;
 mod states;
 mod structure;
 mod text_case;
+mod text_items;
 
 pub use resolved::UsedBox;
 pub use structure::{DomChanges, Restructured, ASLEEP, REFUSED};

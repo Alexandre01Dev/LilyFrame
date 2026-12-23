@@ -1162,7 +1162,7 @@ impl Compilation {
     /// The element's own work once its children are built (see `build`).
     #[inline(never)]
     fn build_close(&mut self, open: Box<Open>, elements: &mut Vec<CompiledElement>) -> NodeId {
-        let Open { element, c, children_ids: _, mut children, inside, hidden: _, runs: _, flows: _, in_table, preserves, tag, after, after_counters, element_at, list_item, node, ordinal, mut own, throwaway_own: _ } = *open;
+        let Open { element, c, children_ids, mut children, inside, hidden, runs: _, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, node, ordinal, mut own, throwaway_own: _ } = *open;
         if list_item && !c.marker_inside() || self.has_first_letter(element) {
             self.line_starts.insert(element);
         } else {
@@ -1194,6 +1194,11 @@ impl Compilation {
         // blocks, their th still cells, and the core refused the page). The C# Build.
         let d = self.tree[node].style.display;
         anonymous_table_boxes(&mut self.tree, d, &mut children);
+        if !(flows || in_table || inside || hidden)
+            && matches!(d, UiDisplay::Flex | UiDisplay::InlineFlex | UiDisplay::Grid | UiDisplay::InlineGrid | UiDisplay::Contents)
+        {
+            self.text_items(node, &c, &children_ids, preserves, &mut children);
+        }
         // A <button>: its content in one anonymous block, centred in it from top to bottom.
         let d = self.tree[node].style.display;
         if !inside && tag == "button" && (d == UiDisplay::InlineBlock || d == UiDisplay::Block) {
