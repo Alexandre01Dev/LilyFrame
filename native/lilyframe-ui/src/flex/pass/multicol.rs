@@ -1949,6 +1949,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut entry: Option<usize> = None;
         let limit = definite.or(maximum);
         let remaining = |limit: Option<f64>, row_top: f64| limit.map(|limit| (limit - row_top).max(0.0));
+        // Balanced over absolute boxes, columns nested in another container's are no higher than the room of its
+        // columns (`outer_column_room`): Blink bounds them by the room left in the outer column, the absolute boxes'
+        // overflow going on in further columns (WPT css-break `out-of-flow-in-multicolumn-020`: in columns 100 high,
+        // nested ones holding 200 of content and absolute boxes 350 high are 100 high).
+        let nested_room = if self.columns_depth > 1 && !absolutes.is_empty() { self.outer_column_room(node) } else { None };
+        let bounded = |limit: Option<f64>, flows: &[AbsoluteFlow]| match (limit, nested_room) {
+            (Some(limit), Some(room)) if !flows.is_empty() => Some(limit.min(room)),
+            (None, room) if !flows.is_empty() => room,
+            (limit, _) => limit,
+        };
         let mut start = 0usize;
         // What the fills move each piece by in the single column, with parallel flows (`fill_flows`).
         let mut shifts: Vec<f64> = Vec::new();
@@ -1966,13 +1976,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         for &(at, spanner) in &breaks {
             let at = at as usize;
             // The row before it, balanced however its container fills (only the last row is filled in turn).
-            let row = (row_top, flow_top, remaining(limit, row_top));
             let own = absolute..absolute + absolutes[absolute..].partition_point(|&(index, _)| index < spanner);
             let mut flows_of_absolutes = if own.is_empty() {
                 Vec::new()
             } else {
                 self.absolute_flows(&boxes, &absolutes[own.clone()], content_top + flow_top, bound).map_err(|error| self.fail(node, error))?
             };
+            let row = (row_top, flow_top, bounded(remaining(limit, row_top), &flows_of_absolutes));
             if !absolutes.is_empty() {
                 row_absolutes.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
                 row_absolutes.push(own.start);
@@ -2011,7 +2021,6 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // the rows and spanners above leave (Edge 158).
         let spanned = !breaks.is_empty();
         let sequential = definite.filter(|_| multicol.fills_sequentially()).map(|definite| (definite - row_top).max(0.0));
-        let row = (row_top, flow_top, remaining(limit, row_top));
         let end = items.len();
         // The absolute boxes broken on their own take part in balancing the row they are in (`AbsoluteFlow`).
         if !absolutes.is_empty() {
@@ -2023,6 +2032,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         } else {
             Vec::new()
         };
+        let row = (row_top, flow_top, bounded(remaining(limit, row_top), &flows_of_absolutes));
         let lists = (&mut items[..], &mut placement[..], &mut tops);
         let flowing = (flows, (!shifts.is_empty()).then_some(&mut shifts[..]), &mut flows_of_absolutes[..]);
         let (plan, used) = self.share_row(node, lists, start..end, columns.count, row, sequential, flowing)?;
@@ -2219,16 +2229,35 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(Some((own_boxes, own_items, own_runs)))
     }
 
-    /// The absolute boxes broken on their own in a row of balanced columns (`Pass::share_absolutes`), as its balancing
-    /// reads them (`AbsoluteFlow`); not the ones they lay out (placed once they are). None in a container whose layout
-    /// is in another one's columns: Blink 158 bounds its columns by the room left in the outer column, which is not
-    /// known here, and balancing over its absolute boxes would make them taller than that room; they are balanced over
-    /// its in-flow content (WPT css-break `out-of-flow-in-multicolumn-020`: in columns 100 high, nested ones holding
-    /// 200 of content are 100 high, absolute boxes 350 high going on in further columns).
-    fn absolute_flows(&self, boxes: &[ColumnBox], absolutes: &[(u32, u32)], content_top: f64, bound: Option<f64>) -> Result<Vec<AbsoluteFlow>, FlexError> {
-        if self.columns_depth > 1 {
-            return Ok(Vec::new());
+    /// The room of the columns around a multi-column container nested in another one's: the nearest multi-column
+    /// ancestor's column height, or its definite height in points (its content box's); none when it is not known
+    /// before its columns are (an automatic height: they are as high as their content). The room left there below the
+    /// nested container's start is not counted.
+    fn outer_column_room(&self, node: u32) -> Option<f64> {
+        let mut at = self.source.parent(self.source_of(node));
+        for _ in 0..MAX_FLEX_DEPTH {
+            let parent = at?;
+            if let Some(multicol) = self.source.multicol(parent).filter(|multicol| multicol.is_container()) {
+                if multicol.height > 0.0 {
+                    return Some(multicol.height);
+                }
+                let style = self.source.style(parent);
+                let Length::Points(height) = style.height else {
+                    return None;
+                };
+                return Some(match style.box_sizing {
+                    BoxSizing::ContentBox => height,
+                    BoxSizing::BorderBox => (height - style.border.vertical() - style.padding.resolve(None).vertical()).max(0.0),
+                });
+            }
+            at = self.source.parent(parent);
         }
+        None
+    }
+
+    /// The absolute boxes broken on their own in a row of balanced columns (`Pass::share_absolutes`), as its balancing
+    /// reads them (`AbsoluteFlow`); not the ones they lay out (placed once they are).
+    fn absolute_flows(&self, boxes: &[ColumnBox], absolutes: &[(u32, u32)], content_top: f64, bound: Option<f64>) -> Result<Vec<AbsoluteFlow>, FlexError> {
         let mut flows: Vec<AbsoluteFlow> = Vec::new();
         flows.try_reserve(absolutes.len()).map_err(|_| FlexError::AllocationFailed)?;
         let mut inner: Vec<(u32, u32)> = Vec::new();
