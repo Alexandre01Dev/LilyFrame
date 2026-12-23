@@ -4929,6 +4929,33 @@ fn lines_come_up_to_the_shape_of_a_float() {
     assert_eq!(alone(&["aaaabbbbccc"], true), [(60.0 * (1.0 - 44.0 / 54.0), 45.0)]);
 }
 
+/// Beside a float wider than its container, the lines reach the end of its margin box above and below its shape too, not
+/// only beside it (Chromium 152, probed; WPT css-viewport `zoom/shape-outside-circle`).
+#[test]
+fn lines_above_the_shape_of_a_wide_float_have_the_room_of_those_beside_it() {
+    use crate::flex::{Float, Position};
+    use crate::retained::{Strut, grid_part};
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(100.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut float = sized(130.0, 60.0);
+    float.layout.display = Display::Block;
+    float.layout.float = Float::Left;
+    // (From 20 to 36 of its height, 10 wide.)
+    float.grid = grid_text(&mut text, &[(grid_part::SHAPE, "m 0 0 p 0 0 20 0 10 0 20 0 10 0 36 0 0 0 36 0")]);
+    let mut operations = vec![insert(None, block), insert(Some(0), float)];
+    for word in ["aaaa ", "bbbb ", "cccc ", "dddd ", "eeee"] {
+        operations.push(insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, word))));
+    }
+    let ids = apply(&mut document, &operations, &text);
+    let places: Vec<(f64, f64)> = rects_of(&document, &ids)[2..].iter().map(|rect| (rect.0, rect.1)).collect();
+    assert_eq!(places, [(0.0, 1.0), (36.0, 1.0), (72.0, 1.0), (10.0, 19.0), (46.0, 19.0)]);
+}
+
 /// `text-box-trim` and `text-box-edge` (CSS Inline 3 §5): lines of 18, their text from 1 to 17 with its baseline at 13. A
 /// block's first line starts, and its last ends, at the edge its own block says; through its first and last children, but
 /// not past a border; what comes after it follows, and its glyphs are where its lines are.
