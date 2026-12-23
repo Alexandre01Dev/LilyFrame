@@ -1,0 +1,11 @@
+{
+  "name": "lilyframe",
+  "version": "0.1.0",
+  "description": "LilyFrame pages in Node and Deno: laid out, run and drawn in memory",
+  "type": "module",
+  "exports": { "types": "./lilyframe.d.ts", "default": "./lilyframe.mjs" },
+  "types": "./lilyframe.d.ts",
+  "files": ["lilyframe.mjs", "lilyframe.d.ts"],
+  "engines": { "node": ">=26" },
+  "private": true
+}

@@ -7,8 +7,10 @@
 //!   lilyframe-wpt pages <results.json> [--failures]                        a line a page
 //!   lilyframe-wpt --before a.json --after b.json                           the pages won and lost
 //!   lilyframe-wpt page --wpt <checkout> --page <path> [--ahem <file>]      one page's boxes (what a pass runs)
+//!   lilyframe-wpt paint --wpt <checkout> --page <path> --out <file.ppm> [id=x,y …]   its boxes drawn (paint-compare.py)
 
 mod page;
+mod paint;
 mod painted;
 mod report;
 mod run;
@@ -147,6 +149,10 @@ fn main() {
     match command.as_str() {
         "worker" => page::workers(args.need("--wpt"), args.value("--ahem")),
         "page" => page::worker(args.need("--wpt"), args.need("--page"), args.value("--ahem")),
+        "paint" => {
+            let scrolls: Vec<String> = args.0.iter().skip(1).filter(|a| a.contains('=')).cloned().collect();
+            paint::paint(args.need("--wpt"), args.need("--page"), args.need("--out"), &scrolls);
+        }
         "list" => {
             let wpt = Path::new(args.need("--wpt"));
             for p in chosen(&args, wpt).iter().filter(|p| p.skipped.is_none() || args.flag("--all")) {

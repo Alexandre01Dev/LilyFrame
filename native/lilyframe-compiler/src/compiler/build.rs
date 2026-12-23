@@ -24,15 +24,16 @@ pub(super) fn paints_canvas(rgba: u32, background: Option<&Image>) -> bool {
 }
 
 /// The viewport's overflow, of the element's it comes from (CSS Overflow 3 §3.3): visible on the viewport is auto, clip
-/// is hidden, on each axis (document ABI 48: overflow-y in the word's bits 8 to 11).
-pub(super) fn viewport_overflow(from: UiOverflow) -> UiOverflow {
+/// is hidden, on each axis (document ABI 48: overflow-y in the word's bits 8 to 11). Its `scrollbar-gutter` is `html`'s,
+/// the root element's, never the body's (CSS Overflow 3 §3.3; WPT css-overflow `scrollbar-gutter-propagation-001`).
+pub(super) fn viewport_overflow(from: UiOverflow, html: UiOverflow) -> UiOverflow {
     let viewport = |axis: UiOverflow| match axis {
         UiOverflow::Visible => UiOverflow::Auto,
         UiOverflow::Clip => UiOverflow::Hidden,
         other => other,
     };
     let (x, y) = lot48::overflow_axes(from);
-    lot48::overflow_word(viewport(x), viewport(y))
+    UiOverflow(lot48::overflow_word(viewport(x), viewport(y)).0 | html.0 & (lot48::OVERFLOW_GUTTER_STABLE | lot48::OVERFLOW_GUTTER_BOTH_EDGES))
 }
 
 impl Compilation {
@@ -61,10 +62,10 @@ impl Compilation {
             elements.iter().find(|e| e.node == b).is_none_or(|e| self.body_propagates(elements[0].element, e.element))
         });
         let from = match body {
-            Some(b) if self.tree[html].style.overflow == UiOverflow::Visible => b,
+            Some(b) if lot48::overflow_visible(self.tree[html].style.overflow) => b,
             _ => html,
         };
-        let overflow = viewport_overflow(self.tree[from].style.overflow);
+        let overflow = viewport_overflow(self.tree[from].style.overflow, self.tree[html].style.overflow);
         self.tree[from].style.overflow = UiOverflow::Visible;
         self.moved_to_viewport.insert(from, (true, false));
         // The canvas: the root's background, or the body's when the root's is none (a transparent colour and no image;
@@ -311,6 +312,19 @@ impl Compilation {
         None
     }
 
+    /// Whether what an element holds is in an inline box: its own (`node`), or the one a `display: contents` element is in,
+    /// through others of that kind (Edge 159, WPT css-display `display-contents-whitespace-inside-inline`: a space alone
+    /// in one between two letters of a span is a space of its line).
+    fn in_inline_box(&self, element: ElementId, node: NodeId) -> bool {
+        let (mut at, mut display) = (element, self.tree[node].style.display);
+        while display == UiDisplay::Contents {
+            let Some(parent) = self.dom[at].parent else { return false };
+            let Some(holder) = self.built.get(&parent) else { return false };
+            (at, display) = (parent, self.tree[self.built_node(holder)].style.display);
+        }
+        display == UiDisplay::Inline
+    }
+
     /// A text child of the element being built (`build`): a run in its lines, or nothing.
     #[inline(never)]
     fn text_child(&mut self, open: &mut Open, k: usize, child: ElementId) {
@@ -418,6 +432,14 @@ impl Compilation {
         } else {
             self.finish(&mut c, parent, is_root, &tag, &mut own, best_effort)
         };
+        match super::finish::holds(&c, Some(element) == self.root_element) {
+            (true, fixed) => {
+                self.holders.insert(element, fixed);
+            }
+            _ => {
+                self.holders.remove(&element);
+            }
+        }
         if c.ruby != 0 && style.display == UiDisplay::Inline {
             self.annotation_line(&mut c);
         }
@@ -585,9 +607,18 @@ impl Compilation {
         // beside its `baseline-source`.
         style.baseline_flags.0 |= super::finish::baseline_flags_of(&self.dom, element, &c).0;
         // `position-area`: its insets and self-alignment in the area of its containing block its anchor cuts out.
-        let anchor = super::finish::position_area(&c, &mut style);
+        let tried = self.position_tries(element, &c, parent, &style);
+        let around = if c.anchor.is_some() { self.flow_around(element, c.is_fixed) } else { Default::default() };
+        let mut anchor = super::finish::position_area(&c, around, &mut style);
+        if let Some(anchor) = &mut anchor {
+            super::finish::position_fallbacks(std::rc::Rc::make_mut(anchor), around, &style, tried);
+        }
         if top_layer != 0 {
             super::finish::layered_insets(&mut style, anchor.as_deref());
+        }
+        // (An anchor out of sight hides the boxes anchored to it.)
+        if let Some(anchor) = anchor.as_mut().filter(|anchor| !anchor.names.is_empty() && !c.visible) {
+            std::rc::Rc::make_mut(anchor).visibility |= 4;
         }
         let mut node = Node::new(style);
         node.top_layer = top_layer;
@@ -637,7 +668,7 @@ impl Compilation {
             node.filter = if none { None } else { filter_of(&c) };
             // Its lines ellipsized where they pass its content edge: a block container that clips its overflow sideways.
             node.text_overflow = c.text_overflow_ellipsis
-                && node.style.overflow != UiOverflow::Visible
+                && !lot48::overflow_visible(node.style.overflow)
                 && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
             node.clip_path = if none { None } else { c.clip_path.as_deref().or_else(|| c.positioned_clip()).cloned().map(Box::new) };
             node.border_shape = if none { None } else { border_shape_of(&c, &mut node).or_else(|| corner_shape_of(&c, &mut node)) };
@@ -707,7 +738,7 @@ impl Compilation {
         let children_ids = self.dom[element].children.clone();
         let text_of_child = |dom: &crate::html::Dom, ch: ElementId| dom[ch].text.clone().unwrap_or_default();
         // (White space alone in an inline box is a space of the line around it: `a<span> </span>b`.)
-        let kept = preserves || self.tree[node].style.display == UiDisplay::Inline;
+        let kept = preserves || self.in_inline_box(element, node);
         let has_text = children_ids.iter().any(|&ch| {
             self.dom[ch].is_text() && {
                 let t = text_of_child(&self.dom, ch);
@@ -823,7 +854,9 @@ impl Compilation {
             let fits = c.field_sizing && !self.tree[node].children.is_empty();
             let rows = list_box_rows(&self.dom, element) as f64;
             let style = &mut self.tree[node].style;
-            let gutter = if lot48::overflow_axes(style.overflow).1 == UiOverflow::Scroll { style.scrollbar_width } else { 0.0 };
+            // (Its scrollbar's room is the core's to add to its intrinsic width, Edge 159, probed; a vertical one's is in the
+            // height written for it.)
+            let gutter = if is_turned(style) && lot48::overflow_axes(style.overflow).1 == UiOverflow::Scroll { style.scrollbar_width } else { 0.0 };
             intrinsic_size(style, if contained.has(UiContain::InlineSize) { 0.0 } else { width } + gutter, (!fits).then_some(rows * row));
             return Err(Opened::Done(node));
         }
@@ -1234,7 +1267,7 @@ impl Compilation {
             self.join_texts(&children, false);
         }
         if !preserves {
-            let inline = self.tree[node].style.display == UiDisplay::Inline;
+            let inline = self.in_inline_box(element, node);
             drop_blank_between_blocks(&self.tree, &mut children, inline);
         }
         // An editing host with nothing in it is as high as a line of its text, where the caret goes (Blink's
@@ -3028,6 +3061,11 @@ fn anonymous_part(tree: &Tree, node: NodeId, display: UiDisplay, name: &str) -> 
     part
 }
 
+/// An absolute or a fixed box: a block, whatever part of a table it asks to be (CSS 2.1 §9.7).
+fn out_of_flow(tree: &Tree, n: NodeId) -> bool {
+    tree[n].text.is_none() && matches!(tree[n].style.position, UiPosition::Absolute | UiPosition::Fixed)
+}
+
 /// A box shown as a part of a table: a row, a row group, a cell, a caption, a column or a column group.
 fn is_table_part(tree: &Tree, n: NodeId) -> bool {
     tree[n].text.is_none()
@@ -3048,13 +3086,13 @@ fn is_table_part(tree: &Tree, n: NodeId) -> bool {
 /// anonymous row when it is their last box, else to a new one; Edge 158 measured): a cell, or anything that is no part of
 /// a table (a text, a block, a float, an image), goes into the anonymous row open before it, else opens one; what `ends`
 /// it stands beside it: a row, and in a table a row group, a caption or a column. The core gives a row's content outside cells its anonymous cells. Hidden
-/// and absolute boxes open no row: between two that go into a row they go into it too, after the last one they stay
-/// outside it (an absolute box in an anonymous cell would take the cell's place as its own). A figure's image beside its
+/// boxes open no row: between two that go into a row they go into it too, after the last one they stay outside it. An
+/// absolute box is content like another (Edge 159, probed: alone between rows, it adds a row 0 high and its spacing). A figure's image beside its
 /// `display: table-caption` (Wikipedia's thumbnails): an anonymous row, not a box the table leaves out.
 fn anonymous_rows(tree: &mut Tree, node: NodeId, children: &mut Vec<NodeId>, ends: &dyn Fn(&Tree, NodeId) -> bool) {
     let mut out: Vec<NodeId> = Vec::with_capacity(children.len());
     let mut row: Vec<NodeId> = Vec::new();
-    // Hidden and absolute boxes met while a row is open.
+    // Hidden boxes met while a row is open.
     let mut hidden: Vec<NodeId> = Vec::new();
     let close = |tree: &mut Tree, out: &mut Vec<NodeId>, row: &mut Vec<NodeId>, hidden: &mut Vec<NodeId>| {
         if !row.is_empty() {
@@ -3069,9 +3107,7 @@ fn anonymous_rows(tree: &mut Tree, node: NodeId, children: &mut Vec<NodeId>, end
     };
     for &n in children.iter() {
         let node = &tree[n];
-        if node.text.is_none()
-            && (makes_no_box(tree, n) || matches!(node.style.position, UiPosition::Absolute | UiPosition::Fixed))
-        {
+        if node.text.is_none() && makes_no_box(tree, n) {
             if row.is_empty() {
                 out.push(n);
             } else {
@@ -3079,7 +3115,7 @@ fn anonymous_rows(tree: &mut Tree, node: NodeId, children: &mut Vec<NodeId>, end
             }
             continue;
         }
-        if ends(tree, n) {
+        if ends(tree, n) && !out_of_flow(tree, n) {
             close(tree, &mut out, &mut row, &mut hidden);
             out.push(n);
         } else {

@@ -17,7 +17,7 @@ pub mod emphasis;
 mod facts;
 mod finish;
 mod first_line;
-mod grid;
+pub(crate) mod grid;
 mod hints;
 mod joins;
 pub mod motion_path;
@@ -364,7 +364,7 @@ impl CompiledPage {
 }
 
 /// Properties that do not move a box: paint, interaction, and what only other layout modes read.
-pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "-webkit-text-decoration", "-webkit-text-decoration-line", "-webkit-text-decoration-color", "-webkit-text-decoration-style", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scrollbar-color", "scrollbar-gutter", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "overscroll-behavior-block", "overscroll-behavior-inline", "text-anchor", "text-underline-position", "font-variant-alternates", "text-decoration-skip-ink", "column-span", "-webkit-box-lines", "-webkit-box-flex-group"];
+pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "-webkit-text-decoration", "-webkit-text-decoration-line", "-webkit-text-decoration-color", "-webkit-text-decoration-style", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scrollbar-color", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "overscroll-behavior-block", "overscroll-behavior-inline", "text-anchor", "text-underline-position", "font-variant-alternates", "text-decoration-skip-ink", "column-span", "-webkit-box-lines", "-webkit-box-flex-group"];
 
 /// Inherited properties the compiler reads (`user-select` included because `ComputedStyle::inherit_from` propagates `selectable`).
 pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "text-align-last", "text-combine-upright", "text-justify", "text-autospace", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "text-orientation", "hyphens", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse", "font-stretch", "font-kerning", "math-depth", "math-style", "math-shift", "user-select", "-webkit-user-select", "text-underline-offset", "ruby-align", "ruby-position", "ruby-overhang", "text-emphasis-style", "text-emphasis-color", "text-emphasis-position", "font-optical-sizing", "font-variation-settings", "font-size-adjust", "font-synthesis", "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "quotes", "tab-size", "hyphenate-limit-chars", "-webkit-font-smoothing", "image-orientation"];
@@ -498,6 +498,9 @@ pub struct Compilation {
     /// parent's: which of them a new font draws (`drawn_in`).
     pub(super) own_fonts: HashMap<ElementId, (crate::atom::Atom, Option<crate::atom::Atom>)>,
     pub(crate) root_font_size: f64,
+    /// What the viewport's permanent scrollbars take of its width and height, which its units are less of
+    /// (`Compilation::permanent_bars`).
+    pub(crate) viewport_bars: (f64, f64),
     /// The root element's values, for the units of its font and line height (`rlh`, `rex`, `rch`, `rcap`, `ric`).
     pub(super) root_text: Option<Rc<Computed>>,
     pub(crate) tree: Tree,
@@ -524,6 +527,9 @@ pub struct Compilation {
     /// What the viewport was made from: the html element's and the body's overflow and background before it took them,
     /// their colour as the last change of the DOM left it (`structure.rs`, `keep_viewport_inputs`).
     pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32, Option<Box<crate::node::Image>>)>,
+    /// The viewport's overflow and the canvas's colour a restyle took again (`Compilation::take_viewport_again`), for the
+    /// page to put on its viewport (`CompiledPage::viewport_restyled`).
+    pub(crate) viewport_taken: (Option<crate::ui::UiOverflow>, Option<u32>),
     /// The root element's `overscroll-behavior` on the y axis, the viewport's (`CompiledViewport::overscroll_y`).
     pub(crate) root_overscroll_y: Overscroll,
     /// The root element's window border/radius preference (`CompiledViewport::window_border`).
@@ -601,6 +607,8 @@ pub struct Compilation {
     /// Whether the boxes asked about have a line in them (`Compilation::has_line`), while elements are built: a box built
     /// keeps what it holds until they are.
     pub(crate) lines: std::cell::RefCell<Option<HashMap<NodeId, bool>>>,
+    /// The elements whose boxes hold the absolute boxes in them, and whether the fixed ones too (`finish::holds`).
+    pub(crate) holders: std::collections::HashMap<ElementId, bool>,
     /// The elements being built, where a rule styles the parts of a scroll container (`scroll_parts`); the boxes to put
     /// beside a node just built; the elements that have such boxes.
     pub(crate) scroll_scopes: Vec<scroll_parts::Scope>,
@@ -803,6 +811,7 @@ impl Compilation {
             computed: Default::default(),
             own_fonts: Default::default(),
             root_font_size: 16.0,
+            viewport_bars: (0.0, 0.0),
             root_text: None,
             body_color: None,
             body_color_taken: false,
@@ -818,6 +827,7 @@ impl Compilation {
             hidden_elements: HashSet::new(),
             moved_to_viewport: HashMap::new(),
             viewport_inputs: HashMap::new(),
+            viewport_taken: (None, None),
             root_overscroll_y: Overscroll::Auto,
             root_window_border: WindowBorder::default(),
             root_dark: false,
@@ -851,6 +861,7 @@ impl Compilation {
             first_lines: Default::default(),
             taken: Default::default(),
             lines: Default::default(),
+            holders: Default::default(),
             scroll_scopes: Vec::new(),
             beside: HashMap::new(),
             beside_of: Default::default(),

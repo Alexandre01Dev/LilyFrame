@@ -17,13 +17,65 @@ fn top_of(css: &str) -> UiLength {
     compiled(css).tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a").style.inset.top
 }
 
+/// `start` and the percentages of `anchor()` are of the flow of the box's containing block, not of its parent: the nearest
+/// box that holds it, else the window, which takes the body's (Chromium 152, measured on each).
+#[test]
+fn an_edge_goes_along_the_containing_block_s_flow() {
+    let along = |body: &str, middle: &str, own: &str| {
+        let page = format!(
+            r#"<!DOCTYPE html><html style="direction: rtl"><body style="{body}"><div style="{middle}"><p style="direction: rtl"><i id="a" style="position: absolute; left: anchor(--a 20%); {own}">x</i></p></div>"#
+        );
+        let p = compile(&page, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, best_effort: true, states: true, ..CompileOptions::default() });
+        p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).unwrap().anchor.as_deref().unwrap().rules[0].along
+    };
+    assert_eq!(along("direction: ltr", "", ""), 0.2);
+    assert_eq!(along("", "", ""), 0.8);
+    assert_eq!(along("", "direction: ltr; position: relative", ""), 0.2);
+    assert_eq!(along("", "direction: ltr; position: relative", "position: fixed"), 0.8);
+    assert_eq!(along("", "direction: ltr; transform: translateX(0)", "position: fixed"), 0.2);
+    // (A line's box holds none by its transformation, nor by layout containment.)
+    for by in ["transform: translateX(0)", "contain: layout"] {
+        assert_eq!(along("", &format!("direction: ltr; {by}"), ""), 0.2, "{by}");
+        assert_eq!(along("", &format!("direction: ltr; display: inline; {by}"), ""), 0.8, "{by}");
+    }
+    assert_eq!(along("", "direction: ltr; display: inline; filter: blur(0)", ""), 0.2);
+    assert_eq!(along("direction: ltr", "position: relative; writing-mode: vertical-rl", ""), 0.8);
+}
+
+/// The CSS-wide keywords of anchor positioning's own properties: none is inherited, `inherit` takes the parent's (Chromium
+/// 152: a box with `position-anchor: initial` over a name is at its fallback, one with `inherit` at its parent's anchor).
+#[test]
+fn the_anchor_properties_take_the_css_wide_keywords() {
+    let own = "position-anchor: --a; anchor-name: --n; position-visibility: always; position-try-fallbacks: flip-block; left: anchor(right)";
+    let spec = |parent: &str, child: &str| {
+        let p = compiled(&format!("body {{ {parent} }} #a {{ position: absolute; {child} }}"));
+        p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).unwrap().anchor.as_deref().cloned().unwrap_or_default()
+    };
+    let set = spec("", own);
+    assert_eq!((set.names.len(), set.target.as_deref(), set.visibility, set.fallbacks.len()), (1, Some("--a"), 1, 1));
+    for wide in ["initial", "unset", "revert"] {
+        let reset = spec("", &format!("{own}; position-anchor: {wide}; anchor-name: {wide}; position-visibility: {wide}; position-try-fallbacks: {wide}"));
+        assert_eq!((reset.names.len(), reset.target, reset.visibility, reset.fallbacks.len()), (0, None, 0, 0), "{wide}");
+        assert_eq!(reset.rules.len(), 1);
+    }
+    let taken = spec(own, "position-anchor: inherit; position-visibility: inherit; left: 0");
+    assert_eq!((taken.names.len(), taken.target.as_deref(), taken.visibility), (0, Some("--a"), 1));
+}
+
 #[test]
 fn an_anchored_inset_compiles_its_fallback_and_keeps_its_rule() {
     assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(bottom) }"), UiLength::Auto);
     assert_eq!(top_of("#a { position: absolute; top: 10px; top: ANCHOR(--a bottom, 4px) }"), UiLength::Points(4.0));
-    // Malformed, or where no layout reads an anchor: dropped, the declaration before stays.
-    assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(left) }"), UiLength::Points(10.0));
-    assert_eq!(top_of("#a { position: absolute; top: 10px; top: calc(anchor(bottom) * 2) }"), UiLength::Points(10.0));
+    // An edge of the other axis is valid and reads none, a product is a formula: `auto` in the style. Measured in Chromium
+    // 152: in a 200px `position: relative` box after an anchor 30px high, `offsetTop` over `top: 10px` is 30 (its static
+    // position) for `anchor(left)`, 7 for `anchor(left, 7px)`, 60 for `calc(anchor(bottom) * 2)`, 10 for `anchor(bottom) 1px`;
+    // and `CSS.supports("top", ...)` is true for the first three.
+    assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(left) }"), UiLength::Auto);
+    assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(left, 7px) }"), UiLength::Auto);
+    assert_eq!(top_of("#a { position: absolute; top: 10px; top: calc(anchor(bottom) * 2) }"), UiLength::Auto);
+    // Malformed: dropped, the declaration before stays.
+    assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(bottom) 1px }"), UiLength::Points(10.0));
+    assert_eq!(top_of("#a { position: absolute; top: 10px; top: anchor(bottom, auto) }"), UiLength::Points(10.0));
     assert_eq!(top_of("#a { position: absolute; top: 10px; top: calc(20px + 2px) }"), UiLength::Points(22.0));
     let p = compiled("#a { position: absolute; anchor-name: --x; position-anchor: --b; top: calc(anchor(bottom) + 4px); width: anchor-size(width); position-try-fallbacks: flip-block }");
     let a = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a");
@@ -33,6 +85,32 @@ fn an_anchored_inset_compiles_its_fallback_and_keeps_its_rule() {
     // A later value of the property takes its rule away.
     let p = compiled("#a { position: absolute; top: anchor(--b bottom); top: 5px }");
     assert!(p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).unwrap().anchor.is_none());
+}
+
+/// `@position-try` (§5.3): a fallback naming one carries what the rule changes of the box, its whole anchor positioning and
+/// its flips. The last rule of a name counts, only the properties it accepts apply, never an important declaration of its
+/// own nor over one of the element's; a name without a rule is no option (Chromium 152 on each).
+#[test]
+fn a_position_try_rule_makes_an_option() {
+    use lilyframe_compiler::anchor::TRY;
+    let a = |css: &str| {
+        let p = compiled(css);
+        let n = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a");
+        n.anchor.as_deref().cloned().unwrap_or_default()
+    };
+    let spec = a("@position-try --t { left: 1px } @position-try --t { inset: auto auto anchor(top) 20%; width: 9px; margin-top: 3px; color: red; justify-self: end; right: 4px !important }\
+        #a { position: absolute; left: 300px; top: anchor(--b bottom); position-anchor: --b; position-try-fallbacks: --none, flip-block, --t flip-inline }");
+    assert_eq!(spec.fallbacks, vec![1, TRY | 2]);
+    assert_eq!(spec.rules.iter().map(|r| r.property).collect::<Vec<_>>(), vec![1]);
+    let [tried] = &spec.tries[..] else { panic!("{spec:?}") };
+    assert_eq!(tried.rules.iter().map(|r| (r.property, r.along)).collect::<Vec<_>>(), vec![(3, 0.0)]);
+    assert_eq!((tried.target.as_deref(), tried.alignment), (Some("--b"), [2, 0]));
+    assert_eq!(tried.lengths, vec![(0, Some([0.0, 20.0])), (4, Some([9.0, 0.0])), (7, Some([3.0, 0.0]))]);
+    // Over an important declaration of the element's: nothing.
+    let spec = a("@position-try --t { left: 1px; top: 2px } #a { position: absolute; left: 300px !important; position-try-fallbacks: --t }");
+    assert_eq!(spec.tries[0].lengths, vec![(1, Some([2.0, 0.0]))]);
+    // A box in flow has no options.
+    assert!(a("@position-try --t { left: 1px } #a { position-try-fallbacks: --t }").tries.is_empty());
 }
 
 /// `position-area` on an absolute box with a default anchor: its insets start at the area's edges, those on the anchor
@@ -108,7 +186,11 @@ fn supports_answers_as_anchor_positioning_is_kept() {
     for condition in ["(top: anchor(top))", "(width: anchor-size(width))", "(top: calc(anchor(top) + 4px))", "(anchor-name: --a)", "(position-anchor: --a)", "(position-try-fallbacks: flip-block)", "(position-area: top span-left)"] {
         assert!(supports(condition), "{condition}");
     }
-    for condition in ["(margin-top: anchor(top))", "(top: anchor(left))", "(anchor-name: a)"] {
+    // (Chromium 152's `CSS.supports` on each.)
+    for condition in ["(top: anchor(left))", "(top: min(anchor(top), 4px))", "(margin: anchor-size(width))", "(min-width: anchor-size(width))", "(left: anchor(left, 0))", "(left: anchor(left, 1em))", "(inset: anchor(top))", "(position-visibility: always)", "(position-visibility: no-overflow anchors-visible)"] {
+        assert!(supports(condition), "{condition}");
+    }
+    for condition in ["(margin-top: anchor(top))", "(width: anchor(left))", "(padding-left: anchor-size(width))", "(left: calc(anchor(left) + 1))", "(left: anchor(left, 1))", "(left: anchor(left, auto))", "(anchor-name: a)", "(position-visibility: anchors-valid)", "(position-visibility: always no-overflow)"] {
         assert!(!supports(condition), "{condition}");
     }
     // A keyword or a string that only names an anchor is no call to it.

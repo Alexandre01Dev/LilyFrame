@@ -140,6 +140,15 @@ pub(crate) trait LayoutSource {
     fn anchoring(&self, _node: u32) -> Option<&crate::flex::Anchoring> {
         None
     }
+    /// Where a node's transformation draws it and what is in it, its border box `width` by `height` (`anchor.rs` alone
+    /// reads it: it changes no other box's place).
+    fn drawing(&self, _node: u32, _width: f64, _height: f64) -> Option<anchor::Drawing> {
+        None
+    }
+    /// How far a scroll container has scrolled what is in it, for the anchors in it alone too.
+    fn scrolled(&self, _node: u32) -> (f64, f64) {
+        (0.0, 0.0)
+    }
     /// Whether a node's writing mode is not its parent's (the root's: not `horizontal-tb`): it is the root of a
     /// formatting context in its own (`frame.rs`).
     fn writing_root(&self, node: u32) -> bool {
@@ -185,6 +194,8 @@ pub(crate) struct BoxRecord {
     /// of `column-fill: auto` or of a height limit included, at most `u16::MAX`), 0 for any other box: the
     /// display list draws a rule in each gap between two of them (audit of 2026-11-25, A1). In the record's padding.
     pub columns: u16,
+    /// Its `position-visibility` hides it, with all it holds (`anchor.rs`): laid out, neither drawn nor hit.
+    pub unseen: bool,
 }
 
 impl BoxRecord {
@@ -201,7 +212,8 @@ pub(crate) const PENDING: u8 = 1;
 pub(crate) const ESCAPING: u8 = 2;
 /// A box without a collapse entry whose top and bottom margins adjoin (an empty block leaf).
 pub(crate) const THROUGH: u8 = 4;
-/// The box has a vertical scrollbar (its width is the style's `scrollbar_width`, taken from the box's width).
+/// The box has a vertical scrollbar, or the room it keeps for one (`scroll_gutter`): the style's `scrollbar_width`, taken
+/// from the box's width.
 pub(crate) const VERTICAL_BAR: u8 = 8;
 /// The box has a horizontal scrollbar (taken from its height).
 pub(crate) const HORIZONTAL_BAR: u8 = 16;
@@ -237,6 +249,9 @@ struct ContainingBlock {
     /// (`anchor::AnchorSite`); [`NONE`] for an inline box, whose content is not among results.
     scope: (u32, u32, u32),
     child: u32,
+    /// Its padding, and its padding box's size, for the anchored boxes in it (`anchor::AnchorSite`).
+    padding: Edges,
+    size: (f64, f64),
 }
 
 /// Whether a box of this style is an inline box: on its container's lines, and what it holds too.
@@ -376,6 +391,9 @@ pub(crate) struct Collapse {
     /// The box's bottom margin adjoins its last in-flow child's (`bottom` holds both): a block-end `margin-trim`
     /// of an ancestor reaches the margins inside it (`Pass::trim_nested_end`).
     pub adjoins_end: bool,
+    /// A table cell's laid out in its rows' height: where what it holds ends then, its bottom padding and border with it; 0
+    /// for any other box.
+    pub content: f64,
 }
 
 /// A failed pass: the error and the source node being laid out, when there is one.
@@ -729,6 +747,7 @@ struct CommittedEra {
     column_runs: Vec<multicol::ColumnRun>,
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
+    inline_blocks: Vec<inline_run::InlineBlock>,
     box_fragments: Vec<multicol::BoxFragments>,
     fragment_runs: Vec<multicol::FragmentRun>,
 }
@@ -830,7 +849,11 @@ pub(crate) struct Workspace {
     anchor_boxes: Vec<anchor::AnchorBox>,
     anchor_scopes: Vec<anchor::AnchorScope>,
     anchor_placed: Vec<anchor::PlacedAbsolute>,
-    anchor_walk: Vec<(u32, f64, f64)>,
+    anchor_walk: Vec<anchor::AnchorStep>,
+    /// The anchored boxes placed that a scroll moved (`ScrolledAbsolute`).
+    anchor_scrolled: Vec<anchor::ScrolledAbsolute>,
+    /// The maps of the transformed boxes the walk is in (`Drawing::content`), by the index its boxes have.
+    anchor_maps: Vec<[[f64; 4]; 4]>,
     /// How many anchored boxes are being laid out in their options, one inside another (`anchor::MAX_TRIED_NESTING`).
     anchor_trying: usize,
     /// The layouts of anchored boxes (`anchor::anchored_box`), counted for the tests of their cost.
@@ -893,6 +916,9 @@ pub(crate) struct Workspace {
     /// children, in their order): where the painter draws their rules.
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
+    /// The containing blocks inline boxes are for the absolute boxes in them (`inline_run::InlineBlock`, era-scoped, by
+    /// their record's children, in their order), for a host that reads them.
+    inline_blocks: Vec<inline_run::InlineBlock>,
     /// The boxes the columns placed in several fragments (`multicol::BoxFragments`, era-scoped, by their placed
     /// record's children, in their order) and their fragments, a run for each row of columns (`fragment_runs`): where
     /// the painter draws each fragment's background and border (step 2c).
@@ -914,6 +940,9 @@ pub(crate) struct Workspace {
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
+    /// The rows, groups and cells the last pass looked at to find those of its tables' children (`Pass::found_from`,
+    /// `Pass::loose_cell`): as many as there are, about.
+    table_steps: usize,
     /// How many boxes the last pass laid out, as often as it did.
     #[cfg(test)]
     laid_out: usize,
@@ -982,6 +1011,7 @@ impl Workspace {
             std::mem::swap(&mut self.column_runs, &mut committed.column_runs);
             std::mem::swap(&mut self.column_rows, &mut committed.column_rows);
             std::mem::swap(&mut self.row_boxes, &mut committed.row_boxes);
+            std::mem::swap(&mut self.inline_blocks, &mut committed.inline_blocks);
             std::mem::swap(&mut self.box_fragments, &mut committed.box_fragments);
             std::mem::swap(&mut self.fragment_runs, &mut committed.fragment_runs);
         }
@@ -996,6 +1026,7 @@ impl Workspace {
         self.column_runs.clear();
         self.column_rows.clear();
         self.row_boxes.clear();
+        self.inline_blocks.clear();
         self.box_fragments.clear();
         self.fragment_runs.clear();
         let kept = self.compact_measures();
@@ -1149,6 +1180,8 @@ impl Workspace {
         self.anchor_scopes = Vec::new();
         self.anchor_placed = Vec::new();
         self.anchor_walk = Vec::new();
+        self.anchor_scrolled = Vec::new();
+        self.anchor_maps = Vec::new();
         self.unfrozen = Vec::new();
         // (Made again whole by the next layout: no node is computed in its pass yet.)
         self.computed_stamp = Vec::new();
@@ -1205,6 +1238,7 @@ impl Workspace {
         fit(&mut self.column_runs);
         fit(&mut self.column_rows);
         fit(&mut self.row_boxes);
+        fit(&mut self.inline_blocks);
         fit(&mut self.box_fragments);
         fit(&mut self.fragment_runs);
     }
@@ -1308,11 +1342,37 @@ impl Workspace {
             }
             Ok(())
         }
+        // (In the order of their children, so found without a walk; the copy's are after every other's.)
+        let at = self.inline_blocks.partition_point(|of| of.children < from);
+        if let Some(&of) = self.inline_blocks.get(at).filter(|of| of.children == from) {
+            push(&mut self.inline_blocks, inline_run::InlineBlock { children: to, ..of })?;
+        }
         share(&mut self.float_lines, |of| of.children == from, |of| float::FloatLines { children: to, ..of })?;
         share(&mut self.column_lines, |of| of.children == from, |of| multicol::ColumnLines { children: to, ..of })?;
         share(&mut self.column_runs, |of| of.children == from, |of| multicol::ColumnRun { children: to, ..of })?;
         share(&mut self.column_rows, |of| of.children == from, |of| multicol::ColumnRows { children: to, ..of })?;
         share(&mut self.box_fragments, |of| of.children == from, |of| multicol::BoxFragments { children: to, ..of })
+    }
+
+    /// The containing block an inline box is for the absolute boxes in it, physical, from its border box's corner
+    /// (`Pass::inline_box_bounds`), by its record's children and their count (its layout identity, of `era`): None for
+    /// any other box.
+    pub(crate) fn inline_block(&self, era: u64, children: u32, child_count: u32) -> Option<[f64; 4]> {
+        let blocks = if era == self.era {
+            &self.inline_blocks
+        } else if self.committed.era == Some(era) {
+            &self.committed.inline_blocks
+        } else {
+            return None;
+        };
+        let at = blocks.partition_point(|of| of.children < children);
+        blocks.get(at).filter(|of| child_count > 0 && of.children == children && of.child_count == child_count).map(|of| of.rect)
+    }
+
+    /// How many containing blocks of inline boxes the era keeps (test instrumentation).
+    #[cfg(test)]
+    pub(crate) fn inline_block_count(&self) -> usize {
+        self.inline_blocks.len()
     }
 
     /// How many runs of fragments the era keeps (test instrumentation).
@@ -1389,6 +1449,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub(crate) fn table_steps(&self) -> usize {
+        self.table_steps
+    }
+
+    #[cfg(test)]
     pub(crate) fn content_walks(&self) -> usize {
         self.content_walks
     }
@@ -1432,6 +1497,7 @@ impl Workspace {
             clamp_run: 0,
             frame: frame::Frame::HORIZONTAL,
             uniform: !source.writing_modes(),
+            page: None,
             viewport: (available.width, available.height),
             icb: (available.width, available.height),
             fallbacks: 0,
@@ -1482,6 +1548,7 @@ impl Workspace {
         self.anchor_boxes.clear();
         self.anchor_scopes.clear();
         self.anchor_placed.clear();
+        self.anchor_scrolled.clear();
         self.anchor_trying = 0;
         self.nested_floats.clear();
         self.run_lines.clear();
@@ -1568,6 +1635,7 @@ impl Workspace {
         #[cfg(test)]
         {
             self.content_walks = 0;
+            self.table_steps = 0;
             self.laid_out = 0;
         }
         Ok(())
@@ -1774,6 +1842,15 @@ fn flex_reversed_axes(style: &Style) -> (bool, bool) {
     }
 }
 
+/// Whether the box's content goes on to the left, and up, of where it starts: the sides its overflow is scrolled to
+/// (CSS Overflow 3 §2.2; Chromium 152, probed: an axis scrolls to one side only, `direction: rtl` and `row-reverse` to
+/// the left, both together to the right, `vertical-rl` to the left, `column-reverse` and `wrap-reverse` up).
+pub(crate) fn scrolls_back(style: &Style) -> (bool, bool) {
+    let frame = frame::Frame::of(style);
+    let (flex_inline, flex_block) = flex_reversed_axes(style);
+    swapped_if(frame.is_vertical(), (frame.inline_reversed() != flex_inline, frame.block_reversed() != flex_block))
+}
+
 /// A width and height (or anything paired so), the other way round when `swap`.
 fn swapped_if<T>(swap: bool, (first, second): (T, T)) -> (T, T) {
     if swap { (second, first) } else { (first, second) }
@@ -1821,6 +1898,8 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     frame: frame::Frame,
     /// No node has a writing mode of its own: styles are read as they are.
     uniform: bool,
+    /// The page's block in the root element's terms, while an anchored box of it is laid out (`anchor::PageBlock`).
+    page: Option<anchor::PageBlock>,
     /// The available size the pass was given (physical): an orthogonal box's room where its containing block gives
     /// none.
     viewport: (Option<f64>, Option<f64>),
@@ -1998,7 +2077,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if fallback {
             self.fallbacks = self.fallbacks.wrapping_add(1);
         }
-        let laid = result?;
+        self.turned_record(result?, inner, outer)
+    }
+
+    /// A box laid out in the terms of `inner` as a record in those of `outer`.
+    fn turned_record(&mut self, laid: u32, inner: frame::Frame, outer: frame::Frame) -> Result<u32, PassError> {
+        let swap = outer.is_vertical() != inner.is_vertical();
+        let same_block = outer.mode == inner.mode;
         let record = self.ws.records[laid as usize];
         let (width, height) = swapped_if(swap, (record.width, record.height));
         if same_block {
@@ -2238,6 +2323,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 collapse: NONE,
                 flags: 0,
                 columns: 0,
+                unseen: false,
             },
             base,
             count,
@@ -2387,16 +2473,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// Whether an item of `node`, a row, asks for a share of its width: a percentage basis, width, limit, margin or
-    /// padding.
+    /// padding; or contributes another width to it than its hypothetical one, as `flex_contribution` tells: a basis of its
+    /// own (not its width's) in an item that grows or shrinks, or a content keyword as one beside a width (Edge 159,
+    /// probed: a floated row around `flex: 1 1 200px` with 100 of content is 100 wide, not 200; WPT css-flexbox
+    /// `flex-basis-min-content-dynamic-001`).
     fn items_share_width(&self, node: u32) -> bool {
         let source = self.source;
         let mut child = source.first_child(self.source_of(node));
         while let Some(index) = child {
             let style = self.style(index);
             let sides = [style.margin.left, style.margin.right, style.padding.left, style.padding.right];
-            if self.in_flow(index)
-                && [style.basis, style.width, style.min_width, style.max_width].into_iter().chain(sides).any(Length::has_percent)
-            {
+            let shares = [style.basis, style.width, style.min_width, style.max_width].into_iter().chain(sides).any(Length::has_percent);
+            let own_basis = match style.basis {
+                Length::Points(_) => style.grow != 0.0 || style.shrink != 0.0,
+                basis => basis.is_keyword() && !style.width.is_auto(),
+            };
+            if self.in_flow(index) && (shares || own_basis) {
                 return true;
             }
             child = source.next_sibling(index);
@@ -2919,6 +3011,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (cb_width, cb_height): (Option<f64>, Option<f64>),
         (extra_width, extra_height): (f64, f64),
         limit_width: Option<f64>,
+        keywords: Option<(Option<f64>, Option<f64>)>,
     ) -> Result<(Option<f64>, Option<f64>, bool), PassError> {
         // A box with a ratio that its content sizes (shrink-to-fit: a float, an absolute or inline-level box, the item
         // of a flex column or a grid that does not stretch it) has its fit-content width first, so that its automatic
@@ -2959,13 +3052,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         extra_height,
                         extra_width,
                     );
-                    width = Some(clamp_dimension(
-                        limits.clamp(value),
-                        &style,
-                        true,
-                        cb_width,
-                        extra_width,
-                    ));
+                    let limited = clamp_dimension(limits.clamp(value), &style, true, cb_width, extra_width);
+                    // (Its keyword limits last, before its height comes of it: a keyword minimum wins over a maximum.)
+                    width = Some(keywords.map_or(limited, |keywords| within(limited, keywords)));
                 }
                 (None, Some(value))
                     if self.flexed != node && dimension(style.height, cb_height, extra_height, &style).is_none() =>
@@ -3288,6 +3377,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (cb_width, cb_height),
             (extra_width, extra_height),
             limit_width,
+            limits,
         )?;
         if let Some(value) = width {
             width = Some(clamp_dimension(value, &style, true, cb_width, extra_width));
@@ -3312,10 +3402,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if style.display == Display::Grid && (forced_width.is_some() || forced_height.is_some()) {
             let subgridded = self.subgridded_axes(node);
             if subgridded[0] && forced_width.is_some() {
-                width = forced_width.map(|value| value.max(extra_width));
+                width = forced_width;
             }
             if subgridded[1] && forced_height.is_some() {
-                height = forced_height.map(|value| value.max(extra_height));
+                height = forced_height;
             }
         }
         // A `calc-size()` of the height its content gives it, or its ratio: what holds is of no definite height.
@@ -3397,10 +3487,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // horizontal one `overflow-x`; `hidden` never has one.
         let scrollbar = style.scrollbar_width;
         let (across, along) = (style.overflow_y(), style.overflow);
-        let mut gutters = (
-            if across == Overflow::Scroll { scrollbar } else { 0.0 },
-            if along == Overflow::Scroll { scrollbar } else { 0.0 },
-        );
+        let mut gutters = (scroll_gutter(&style), scroll_gutter_block(&style));
+        // (Room kept already: its vertical bar takes none of its own.)
+        let kept = gutters.0;
         if handed.is_some() {
             self.shared = handed;
         }
@@ -3468,7 +3557,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let wider = wider && laid.height - style.border.vertical() > EPSILON;
             let taller = taller && laid.width - style.border.horizontal() > EPSILON;
             let next = (
-                if taller && across == Overflow::Auto { scrollbar } else { gutter_width },
+                if taller && across == Overflow::Auto { scrollbar.max(kept) } else { gutter_width },
                 if wider && along == Overflow::Auto { scrollbar } else { gutter_height },
             );
             if next == gutters {
@@ -3476,6 +3565,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             gutters = next;
         };
+        // The room before its content: `both-edges`, as much as after it; and in a vertical writing mode, the bars being at
+        // the box's right and bottom whatever it is, that of one at the start of its lines or of its blocks (Edge 159,
+        // probed: an `overflow: scroll` `vertical-rl` box's first line is left of its bar).
+        let start = |reversed: bool, gutter: f64| self.frame.is_vertical() && reversed && gutter > 0.0;
+        let across = if kept > scrollbar || start(self.frame.inline_reversed(), gutters.0) { scrollbar } else { 0.0 };
+        let down = if start(self.frame.block_reversed(), gutters.1) { scrollbar } else { 0.0 };
+        let record = if (across, down) == (0.0, 0.0) { record } else { self.shifted_whole(record, across, down)? };
         // A flex or grid scroll container's baselines do not leave its border box either, nor those of one that its
         // containment made shorter (Chromium 152, WPT css-contain `contain-size-scrollbars-002`).
         if style.overflow_y().scrollable() && (style.contain & contain::BLOCK_SIZE != 0 || matches!(style.display, Display::Flex | Display::Grid)) {
@@ -3604,40 +3700,38 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if child_style.position.out_of_flow() {
                 continue;
             }
-            // The end padding goes after the in-flow children's bounds (Chromium 158 `box_fragment_builder.cc`,
-            // `BoxFragmentBuilder::AddChild`, the inflow bounds; `scrollable_overflow_calculator.cc`, `Result`): a
-            // child's box where it is before `position: relative` moves it, with its end margins, a negative one
-            // pulling the bounds in by the box's size at most. In the block axis the margin is the one its bottom
-            // margin collapses into, its last descendants' with it (Edge 158, WPT css-overflow
-            // `overflow-negative-margin`: a 100 high child with a -10 margin and 10 of padding after it fills a 100
-            // high scroller without a scrollbar; `overflow-negative-margin-dynamic`: so does one with a margin of 10
-            // around a 100 high child with a margin of -20). In the inline axis it is the block-level child's own
-            // (`scrollable-overflow-padding`).
-            let (moved_x, moved_y) = child_style.relative_offset(Some(inner_width), inner_height);
-            let collapse = self.collapse_of(&child);
-            let end = if child.collapse == NONE || collapse.through {
-                child.margins.bottom
-            } else {
-                collapse.bottom.resolve()
-            };
-            let side = if child_style.inline {
-                0.0
-            } else {
-                child_style.margin.resolve(Some(inner_width)).right
-            };
-            right = f64::max(
-                right,
-                child.x - moved_x + child.width + f64::max(side, -child.width) + padding.right,
-            );
-            bottom = f64::max(
-                bottom,
-                child.y - moved_y + child.height + f64::max(end, -child.height) + padding.bottom,
-            );
+            let (end_x, end_y) = self.in_flow_end(&child, (inner_width, inner_height), padding);
+            right = f64::max(right, end_x);
+            bottom = f64::max(bottom, end_y);
         }
         let (reverse_x, reverse_y) = flex_reversed_axes(style);
         (
             right > right_edge || ((reverse_x || from_right) && left < style.border.left - EPSILON),
             bottom > bottom_edge || (reverse_y && top < style.border.top - EPSILON),
+        )
+    }
+
+    /// What an in-flow child gives its container's scrollable overflow by its own box, right and bottom, in the container's
+    /// border box; the container's content box is `inner` wide and high (None when it is the content's).
+    ///
+    /// The end padding goes after the in-flow children's bounds (Chromium 158 `box_fragment_builder.cc`,
+    /// `BoxFragmentBuilder::AddChild`, the inflow bounds; `scrollable_overflow_calculator.cc`, `Result`): a
+    /// child's box where it is before `position: relative` moves it, with its end margins, a negative one
+    /// pulling the bounds in by the box's size at most. In the block axis the margin is the one its bottom
+    /// margin collapses into, its last descendants' with it (Edge 158, WPT css-overflow
+    /// `overflow-negative-margin`: a 100 high child with a -10 margin and 10 of padding after it fills a 100
+    /// high scroller without a scrollbar; `overflow-negative-margin-dynamic`: so does one with a margin of 10
+    /// around a 100 high child with a margin of -20). In the inline axis it is the block-level child's own
+    /// (`scrollable-overflow-padding`).
+    fn in_flow_end(&mut self, child: &BoxRecord, inner: (f64, Option<f64>), padding: Edges) -> (f64, f64) {
+        let style = self.style(child.node);
+        let (moved_x, moved_y) = style.relative_offset(Some(inner.0), inner.1);
+        let collapse = self.collapse_of(child);
+        let end = if child.collapse == NONE || collapse.through { child.margins.bottom } else { collapse.bottom.resolve() };
+        let side = if style.inline { 0.0 } else { style.margin.resolve(Some(inner.0)).right };
+        (
+            child.x - moved_x + child.width + f64::max(side, -child.width) + padding.right,
+            child.y - moved_y + child.height + f64::max(end, -child.height) + padding.bottom,
         )
     }
 
@@ -3876,10 +3970,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut content = self.measure(node, request)?;
         // The request the content was last measured with.
         let mut asked = request;
-        let measured_width = width.unwrap_or(content.width + inset_width);
+        let natural_width = content.width + inset_width;
         let mut measured_height = height.unwrap_or(content.height + inset_height);
+        // (A width given is within its limits already, the keyword ones too: `compute_core`.)
         let mut measured_width =
-            clamp_dimension(measured_width, style, true, cb_width, extra_width);
+            width.unwrap_or_else(|| clamp_dimension(natural_width, style, true, cb_width, extra_width));
         if let (Some(ratio), None, None) = (style.aspect_ratio, width, height) {
             let limits =
                 transferred_limits(style, true, ratio, cb_height, extra_height, extra_width);
@@ -4808,11 +4903,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             result = calculated(own, result, None, edges, &style);
         }
         result = clamp_dimension(result, &style, row, reference, edges);
-        // Not a compressible replaced box's min-content contribution: its keyword minimum is resolved as if its
-        // content were its borders and padding alone, and its maximum is not read (Chromium
-        // `ComputeMinAndMaxContentContributionForReplaced`, `layout/length_utils.cc`; Edge 158, WPT css-sizing
-        // `replaced-percent-min-width-max-content`: a canvas with `width: 50%; min-width: max-content` contributes 0).
-        if row && !compressible && (style.min_width.is_keyword() || style.max_width.is_keyword()) {
+        // A compressible replaced box's keyword minimum is its content's own width all the same (Edge 159, WPT css-sizing
+        // `replaced-percent-min-width-max-content`: a canvas with `width: 50%; min-width: max-content` contributes its
+        // 100; Edge 158 made it 0).
+        let keywords = !compressible || self.source.is_replaced(self.source_of(node));
+        if row && keywords && (style.min_width.is_keyword() || style.max_width.is_keyword()) {
             // Without a room, `fit-content` is min-content for the min-content contribution and max-content for
             // the max-content one (Chromium `ComputeMinAndMaxContentContributionInternal`,
             // `FitContentMode::kMinContribution`; Edge 158, WPT css-sizing
@@ -4859,6 +4954,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if !row
             || style.overflow_y() != Overflow::Auto
             || style.scrollbar_width <= 0.0
+            || style.scrollbar_gutter.stable
             || self.cells > 0
         {
             return Ok(0.0);
@@ -5040,6 +5136,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 &style,
             )
             .map(|other| clamp_dimension(other, &style, !row, other_reference, extra_other));
+            // (A replaced one's height within its content keyword limits too.)
+            let other = match other {
+                Some(height) if row => {
+                    let extra = extra_of(&style, true, self.edge_basis(node, cb_width));
+                    Some(self.replaced_keyword_height(node, &style, None, height, cb_width, (extra, extra_other))?)
+                }
+                other => other,
+            };
             // A block size is measured within the inline space the leaf has: its containing block's width, less
             // its margins and within its own maximum, as Chromium lays text out before sizing its container.
             let limit = if row {
@@ -6754,6 +6858,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_count,
                 (final_width, final_height),
                 (gutter_width, gutter_height),
+                padding,
                 None,
             )?;
         }
@@ -8896,6 +9001,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // A body that fills its room has a height.
                 && !(fill_room.is_some() && height > 0.0),
             adjoins_end: own_bottom,
+            content: 0.0,
         };
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
         // space, never above the content box (safe); distributed values fall back to start or center.
@@ -8905,6 +9011,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 trailing.resolve()
             });
+        // A cell given its height is aligned by what it holds in that height, its percentages known (`laid_cell`).
+        let collapse = match style.display {
+            Display::TableCell if sizes.given_height => Collapse { content: height - slack, ..collapse },
+            _ => collapse,
+        };
         // The run's absolute children are where their lines put them, not after the run.
         for at in run_statics..self.ws.run_statics.len() {
             let (index, y, x) = self.ws.run_statics[at];
@@ -8960,6 +9071,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_count,
                 (width, height),
                 (gutter_width, gutter_height),
+                padding,
                 None,
             )?;
         }
@@ -9209,6 +9321,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         (None, None) => PENDING,
                     },
                     columns: 0,
+                    unseen: false,
                 })?;
                 self.ws.results[result_base + index] = pending;
                 continue;
@@ -9228,20 +9341,29 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 count: child_count as u32,
                 child: index as u32,
                 origin: (parent_style.border.left, parent_style.border.top),
+                padding,
+                size: (cb_width, cb_height),
             };
-            let (record, x, y, margins) = match self.placing_anchoring(child) {
-                Some(anchoring) => self.anchored_box(child, depth, (cb_width, cb_height), &parent_style, frame, site, anchoring)?,
-                None => self.absolute_box(child, depth, cb_width, cb_height, &parent_style, frame)?,
+            let (record, x, y, margins, unseen) = match self.placing_anchoring(child) {
+                Some(anchoring) => {
+                    let (record, x, y, margins, _, unseen) = self.anchored_box(child, depth, (cb_width, cb_height), &parent_style, frame, site, anchoring)?;
+                    (record, x, y, margins, unseen)
+                }
+                None => {
+                    let (record, x, y, margins) = self.absolute_box(child, depth, cb_width, cb_height, &parent_style, frame)?;
+                    (record, x, y, margins, false)
+                }
             };
             let laid_out = self.ws.records[record as usize];
             let placed = self.push_record(BoxRecord {
                 x: x + parent_style.border.left,
                 y: y + parent_style.border.top,
                 margins,
+                unseen,
                 ..laid_out
             })?;
             self.ws.results[result_base + index] = placed;
-            self.note_anchor_box(site, placed, (0.0, 0.0), true)?;
+            self.note_anchor_box(site, placed, None, true)?;
         }
         // Without escaping boxes to resolve after these (`resolve_escaping`), its anchor boxes are done with.
         if !contains {
@@ -9279,6 +9401,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let style = self.style(child);
         let restyled = anchored.map(|values| values.restyled(&style));
         let style = restyled.as_ref().unwrap_or(&*style);
+        // (Minimums and maximums, and a size of its own that an option makes automatic, are read all through its layout: it is
+        // laid out as a variant that has them.)
+        let own = child;
+        let unsized_by = |values: &anchor::AnchorValues| {
+            let of = self.style(child);
+            values.values[4] == Some(None) && !of.width.is_auto() || values.values[5] == Some(None) && !of.height.is_auto()
+        };
+        let child = match anchored {
+            Some(values) if values.limits.iter().any(Option::is_some) || unsized_by(values) => self.restyled_node(child, style)?,
+            _ => child,
+        };
         let mut margins = style.margin.resolve(Some(cb_width));
         let left = style.inset.left.resolve(Some(cb_width));
         let right = style.inset.right.resolve(Some(cb_width));
@@ -9495,7 +9628,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 |start| start + margins.top,
             ),
         };
+        let record = if child == own { record } else { self.push_record(BoxRecord { node: own, ..self.ws.records[record as usize] })? };
         Ok((record, x, y, margins))
+    }
+
+    /// The node with another style, in the terms of the pass's frame, for one layout.
+    fn restyled_node(&mut self, node: u32, style: &Style) -> Result<u32, PassError> {
+        let index = self.ws.variants.len();
+        if index >= (VARIANT - 2) as usize {
+            return Err(allocation_failed());
+        }
+        let variant = VariantRecord { source: self.source_of(node), heads: Heads::EMPTY, style: *style, frame: self.frame, run: NO_RUN };
+        push(&mut self.ws.variants, variant)?;
+        Ok(VARIANT | index as u32)
     }
 
     /// A containing block (`node`, laid out `width` × `height`) lays out the absolute boxes its static
@@ -9510,6 +9655,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         count: usize,
         (width, height): (f64, f64),
         gutters: (f64, f64),
+        padding: Edges,
         grid: Option<grid::GridBlock<'s>>,
     ) -> Result<(), PassError> {
         let style = self.style(node);
@@ -9521,7 +9667,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             root: self.contains_fixed(node),
             scope: (node, result_base as u32, count as u32),
             child: 0,
+            padding,
+            size: (0.0, 0.0),
         };
+        cb.size = (cb.width, cb.height);
         let anchor_mark = self.anchor_mark();
         for index in 0..count {
             let child = self.ws.results[result_base + index];
@@ -9570,14 +9719,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let border = parent_style.border;
         let padding = parent.padding;
-        let bar = |flag: u8| {
-            if parent.flags & flag != 0 {
-                parent_style.scrollbar_width
-            } else {
-                0.0
-            }
-        };
-        let (gutter_width, gutter_height) = (bar(VERTICAL_BAR), bar(HORIZONTAL_BAR));
+        let bar = |flag: u8, kept: f64| if parent.flags & flag != 0 { parent_style.scrollbar_width.max(kept) } else { 0.0 };
+        let (gutter_width, gutter_height) = (bar(VERTICAL_BAR, scroll_gutter(&parent_style)), bar(HORIZONTAL_BAR, 0.0));
         for index in 0..count {
             let child = self.ws.results[base + index];
             let child_record = self.ws.records[child as usize];
@@ -9631,12 +9774,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     count: cb.scope.2,
                     child: cb.child,
                     origin: (cb.left, cb.top),
+                    padding: cb.padding,
+                    size: cb.size,
                 };
                 let anchored = if site.cb == NONE { None } else { self.placing_anchoring(child_record.node) };
+                let (mut statics, mut unseen) = (None, false);
                 let (laid, box_x, box_y, margins) = match anchored {
                     Some(anchoring) => {
                         let size = (cb.width, cb.height);
-                        self.anchored_box(child_record.node, depth, size, &parent_style, frame, site, anchoring)?
+                        let (record, x, y, margins, at_static, hidden) = self.anchored_box(child_record.node, depth, size, &parent_style, frame, site, anchoring)?;
+                        (statics, unseen) = (Some(at_static), hidden);
+                        (record, x, y, margins)
                     }
                     None => self.absolute_box(child_record.node, depth, cb.width, cb.height, &parent_style, frame)?,
                 };
@@ -9645,14 +9793,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     x: box_x + cb.left - x,
                     y: box_y + cb.top - y,
                     margins,
+                    unseen,
                     ..laid_out
                 };
                 let mut placed = self.push_record(match own {
-                    Some(own) => self.turned_absolute(in_cb, &parent, &child_record, own),
+                    Some(own) => self.turned_absolute(in_cb, &parent, &child_record, own, statics),
                     None => in_cb,
                 })?;
                 if site.cb != NONE {
-                    self.note_anchor_box(site, placed, (x, y), false)?;
+                    self.note_anchor_box(site, placed, Some([x, y, parent.width, parent.height]), false)?;
                 }
                 // At the root, the fixed boxes this box (laid out just now) left pending are laid out too.
                 if outer.root && laid_out.flags & ESCAPING != 0 {
@@ -9765,7 +9914,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     ) -> (f64, f64) {
         let place = |size: f64| {
             let laid = BoxRecord { x: 0.0, y: 0.0, width: size, height: size, margins: Edges::default(), ..*pending };
-            let (x, y, ..) = self.turned_child(parent, &self.turned_absolute(laid, parent, pending, own), own);
+            let (x, y, ..) = self.turned_child(parent, &self.turned_absolute(laid, parent, pending, own, None), own);
             (at.0 + x, at.1 + y)
         };
         let (point, other) = (place(0.0), place(1.0));
@@ -9786,8 +9935,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         parent: &BoxRecord,
         pending: &BoxRecord,
         own: frame::Frame,
+        statics: Option<(bool, bool)>,
     ) -> BoxRecord {
         let outer = self.frame;
+        // (An anchored box's insets are those its anchors give it: `anchored_box` tells, in the pass's frame.)
+        let static_axes = statics.map_or_else(
+            || self.static_axes(laid.node, own),
+            |statics| swapped_if(outer.is_vertical() != own.is_vertical(), statics),
+        );
         let (mut x, mut y, width, height) = frame::reframe_rect(
             (laid.x, laid.y, laid.width, laid.height),
             outer,
@@ -9797,7 +9952,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let margins = frame::reframe(laid.margins, outer, own);
         let parent_style = self.own_style(parent.node);
         if parent_style.display.is_block() {
-            let (inline, block) = self.static_axes(laid.node, own);
+            let (inline, block) = static_axes;
             let child_style = self.style(laid.node);
             let place = LinePlace::of(pending);
             if inline && let Some(place) = place {
@@ -9819,7 +9974,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // grid's frame, then turned into the containing block's; Edge 158, WPT css-grid
             // `abspos/grid-abspos-staticpos-justify-self-rtl-003`: `justify-self: start` in a right-to-left grid at its
             // right edge). `laid`'s static offsets are already the grid's logical ones: turning them mirrors them.
-            let (inline, block) = self.static_axes(laid.node, own);
+            let (inline, block) = static_axes;
             let border = frame::logical_edges(parent_style.border, own);
             let padding = frame::reframe(parent.padding, outer, own);
             let (parent_inline, parent_block) = swapped_if(own.is_vertical(), self.physical_size(parent));
@@ -10720,13 +10875,16 @@ fn justification(parent: &Style, child: &Style) -> JustifyAlign {
     }
 }
 
-/// The room a box always reserves in its width for its vertical scrollbar (`overflow-y: scroll`; `auto` depends on
-/// its content).
+/// The room a box always reserves in its width for its vertical scrollbar: `overflow-y: scroll`, and with
+/// `scrollbar-gutter: stable` any scroll container, `both-edges` twice (CSS Overflow 3 §3.3; Edge 159, probed); without
+/// it `auto` depends on its content.
 fn scroll_gutter(style: &Style) -> f64 {
-    if style.overflow_y() == Overflow::Scroll {
-        style.scrollbar_width
-    } else {
-        0.0
+    let gutter = style.scrollbar_gutter;
+    match style.overflow_y() {
+        Overflow::Visible | Overflow::Clip => 0.0,
+        _ if gutter.both_edges => 2.0 * style.scrollbar_width,
+        overflow if gutter.stable || overflow == Overflow::Scroll => style.scrollbar_width,
+        _ => 0.0,
     }
 }
 
@@ -11226,6 +11384,7 @@ impl Workspace {
                     + vec(&self.column_runs)
                     + vec(&self.column_rows)
                     + vec(&self.row_boxes)
+                    + vec(&self.inline_blocks)
                     + vec(&self.box_fragments)
                     + vec(&self.fragment_runs),
             ),
@@ -11238,6 +11397,7 @@ impl Workspace {
                     + vec(&self.committed.column_runs)
                     + vec(&self.committed.column_rows)
                     + vec(&self.committed.row_boxes)
+                    + vec(&self.committed.inline_blocks)
                     + vec(&self.committed.box_fragments)
                     + vec(&self.committed.fragment_runs),
             ),

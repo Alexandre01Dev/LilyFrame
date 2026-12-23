@@ -351,10 +351,17 @@ fn deep_page(css: &str) -> String {
 /// The audit of 2026-11-25, M-1's surviving mutants. X2: a :hover giving display: none to an element 150 deep must send
 /// what flattening put beside it hidden too (only #x's record was checked to go). X6: a script giving it a class of
 /// opacity: 0 must leave the page shown no more (no test made a script's change refused).
+/// The stack of a thread that takes a page as deep as may be: `release` bytes, what it is to fit in (in release on Windows
+/// both tests below pass on 1 MiB, measured). A Windows debug build, whose frames are not optimized, took more than 2 MiB
+/// and ended the whole test program: 4 MiB there.
+fn deep_stack(release: usize) -> usize {
+    if cfg!(all(windows, debug_assertions)) { 4 << 20 } else { release }
+}
+
 #[test]
 fn past_the_cores_depth_a_hidden_element_hides_what_flattening_put_beside_and_a_script_is_refused() {
-    // (On a thread of its own: a test's 2 MiB do not hold the core's depth on Windows, unoptimised; the window has 64.)
-    std::thread::Builder::new().stack_size(16 << 20).spawn(past_the_cores_depth).unwrap().join().unwrap();
+    let test = std::thread::Builder::new().stack_size(deep_stack(2 << 20)).spawn(past_the_cores_depth).unwrap();
+    test.join().unwrap();
 }
 
 fn past_the_cores_depth() {
@@ -424,8 +431,7 @@ fn a_script_nesting_thousands_deep_is_capped_and_never_overflows() {
     }
     assert_eq!(json::MAX_DEPTH, 512);
     std::thread::Builder::new()
-        // (Unoptimised, a level takes more of it: this test runs on Windows alone, where 1 MiB no longer held the 512.)
-        .stack_size(if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 })
+        .stack_size(deep_stack(1 << 20))
         .spawn(|| {
             let dir = std::env::temp_dir().join(format!("lilyframe-host-deep-script-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();

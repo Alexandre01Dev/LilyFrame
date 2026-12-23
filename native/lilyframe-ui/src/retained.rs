@@ -824,11 +824,13 @@ impl StylePatch {
             to.float = from.float;
             to.clear = from.clear;
         }
-        // The scrollbars' width goes with the overflow (document ABI 9).
+        // The scrollbars' width goes with the overflow (document ABI 9), and what its word's high bits say (ABI 50).
         if has(fields::OVERFLOW) {
             to.overflow = from.overflow;
             to.overflow_y = from.overflow_y;
             to.scrollbar_width = from.scrollbar_width;
+            to.scrollbar_gutter = from.scrollbar_gutter;
+            to.overflow_clip_margin = from.overflow_clip_margin;
         }
         if has(fields::BOX_SIZING) {
             to.box_sizing = from.box_sizing;
@@ -1228,13 +1230,15 @@ struct Node {
     /// The baseline it sits on in a line, from the top of `rect` (NaN when the box has none): an inline-block's
     /// last (CSS 2.1 §10.8.1), any other box's first. The painter sets a line of inline boxes again from it.
     baseline: f64,
-    /// A scroll container's end padding (right, bottom: its in-flow children's scrollable overflow reaches past them)
+    /// A scroll container's end padding (right, bottom, or left, top, `flex::pass::scrolls_back`: its in-flow children's scrollable overflow reaches past them)
     /// and the scrollbars the layout gave it (the vertical bar's width, the horizontal bar's height); zero for any
     /// other box. Single precision: padding and scrollbars in points, and nodes stay small.
     scroller: [f32; 4],
     /// A multi-column container's columns as its layout filled them (`BoxRecord::columns`), 0 for any other box: its
     /// rules go in the gaps between them (audit of 2026-11-25, A1).
     columns: u16,
+    /// Its `position-visibility` hides it, with all it holds (`BoxRecord::unseen`): neither drawn, hit nor told.
+    unseen: bool,
     /// A fixed box is below it: hit-testing does not prune it by its bounds or its clip.
     fixed_inside: bool,
     /// An absolute box is below it with none but static boxes between them (one with a transformation among them, which
@@ -1356,10 +1360,13 @@ struct StagedTree<'a> {
     annotated: bool,
     /// The nodes' anchor records, by slot (`UiDocument::set_anchors`).
     anchors: &'a [AnchorEntry],
+    /// What the host says of the boxes seen in depth (`space`).
+    depths: &'a strings::SlotStrings,
+    scrolls: &'a [scroll::ScrollOffset],
 }
 
 /// A node's anchor record (CSS Anchor Positioning 1, `UiDocument::set_anchors`), kept between batches by its slot.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct AnchorEntry {
     slot: u32,
     generation: u32,
@@ -1661,6 +1668,16 @@ impl LayoutSource for StagedTree<'_> {
     fn anchoring(&self, node: u32) -> Option<&flex::Anchoring> {
         anchoring_of(self.anchors, self.slots, node)
     }
+
+    fn drawing(&self, node: u32, width: f64, height: f64) -> Option<flex::pass::anchor::Drawing> {
+        self.slots[node as usize].node.as_ref()?;
+        space::drawing(&self.styles[node as usize], &self.depths[node as usize], self.parent(node).is_none(), width, height)
+    }
+
+    fn scrolled(&self, node: u32) -> (f64, f64) {
+        let live = |entry: &&scroll::ScrollOffset| entry.slot == node && self.slots[node as usize].node.is_some() && entry.generation == self.slots[node as usize].generation;
+        self.scrolls.iter().find(live).map_or((0.0, 0.0), |entry| (entry.x, entry.y))
+    }
 }
 
 /// Bounded retained document.
@@ -1707,7 +1724,7 @@ pub struct UiDocument {
     pub(crate) extents: std::cell::RefCell<paint::Extents>,
     /// How far the boxes asked about scroll (`scroll`), by slot, for one scene and document revision: a host asks at
     /// each frame, and each answer walks all the box holds.
-    scroll_rooms: std::cell::RefCell<(u64, u64, Vec<(u32, (f64, f64))>)>,
+    scroll_rooms: std::cell::RefCell<(u64, u64, Vec<(u32, scroll::Range)>)>,
     /// The painter's inline runs of each block container as it last drew them (`paint::CachedRuns`): drawn again from
     /// here while the block's layout, content box and place are the same and no node in it was touched since.
     pub(crate) run_cache: std::cell::RefCell<std::collections::HashMap<u32, paint::CachedRuns>>,
@@ -2004,6 +2021,22 @@ impl UiDocument {
             scene_revision: self.scene_revision,
             rects,
         }
+    }
+
+    /// Whether `slot` is laid out but not shown by its `position-visibility`; what it holds is not either.
+    pub(crate) fn unseen(&self, slot: u32) -> bool {
+        self.slots.get(slot as usize).and_then(|entry| entry.node.as_ref()).is_some_and(|node| node.unseen)
+    }
+
+    /// The slots of the boxes not shown (`unseen`): only a box with an anchor record is one.
+    pub(crate) fn unseen_slots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.anchors.iter().map(|entry| entry.slot).filter(|&slot| self.unseen(slot))
+    }
+
+    /// Whether `slot` is one of the boxes not shown, or in one.
+    pub(crate) fn in_unseen(&self, slot: u32) -> bool {
+        let up = |&at: &u32| self.slots.get(at as usize).and_then(|entry| entry.node.as_ref()).and_then(|node| node.parent);
+        std::iter::successors(Some(slot), up).take(MAX_DEPTH as usize + 1).any(|at| self.unseen(at))
     }
 
     /// The committed scene in painter (pre)order, read directly from the committed arena.
@@ -2514,6 +2547,8 @@ impl UiDocument {
                         || (transformed(&old) != transformed(&style)
                             && style.layout.position == flex::Position::Static
                             && self.slots[slot as usize].node.is_some_and(|node| node.absolute_inside))
+                        // An anchor is where its transformation and those around it draw it (`flex::pass::anchor`).
+                        || (old.transform != style.transform && self.holds_anchor(slot))
                     {
                         self.invalidate_ancestry(slot)?;
                     }
@@ -2807,6 +2842,9 @@ impl UiDocument {
         }
         self.touch(slot)?;
         self.depths.set(slot, source).map_err(|_| RetainedError::AllocationFailed)?;
+        if self.holds_anchor(slot) {
+            self.invalidate_ancestry(slot)?;
+        }
         self.moves_out(slot)
     }
 
@@ -2886,13 +2924,13 @@ impl UiDocument {
             return Err(AnchorError::StaleId);
         }
         let entry = AnchorEntry { slot: node.slot, generation: node.generation, order: 0, anchoring };
-        let same = |had: &AnchorEntry| had.slot == node.slot && had.generation == node.generation && had.anchoring == anchoring;
+        let same = |had: &AnchorEntry| had.slot == node.slot && had.generation == node.generation && had.anchoring == entry.anchoring;
         // The record it has: its last change, or (none given since the batch) its committed one.
         let unchanged = match self.anchor_changes.last() {
             Some(last) => same(last),
             None => match self.anchors.binary_search_by_key(&node.slot, |entry| entry.slot) {
                 Ok(at) => same(&self.anchors[at]),
-                Err(_) => anchoring == flex::Anchoring::default(),
+                Err(_) => entry.anchoring == flex::Anchoring::default(),
             },
         };
         if unchanged {
@@ -2942,18 +2980,18 @@ impl UiDocument {
             });
             match (self.anchors.get(old), change) {
                 (Some(had), Some(last)) if had.slot < changes[last].slot => {
-                    merged.push(*had);
+                    merged.push(had.clone());
                     old += 1;
                 }
                 (had, Some(last)) => {
                     old += had.is_some_and(|had| had.slot == changes[last].slot) as usize;
                     if changes[last].anchoring != empty {
-                        merged.push(changes[last]);
+                        merged.push(changes[last].clone());
                     }
                     new = last + 1;
                 }
                 (Some(had), None) => {
-                    merged.push(*had);
+                    merged.push(had.clone());
                     old += 1;
                 }
                 (None, None) => break,
@@ -2975,6 +3013,23 @@ impl UiDocument {
             }
         }
         Ok(!self.anchor_dirty.is_empty())
+    }
+
+    /// Whether `slot` or a node in it is an anchor by some name: up from each anchor of the document, none for a
+    /// document without any.
+    fn holds_anchor(&self, slot: u32) -> bool {
+        self.anchors.iter().filter(|entry| !entry.anchoring.names().is_empty()).any(|entry| {
+            let mut at = Some(entry.slot);
+            // Bounded even on a corrupted arena, as `invalidate_ancestry`.
+            for _ in 0..=self.slots.len() {
+                match at {
+                    Some(index) if index == slot => return true,
+                    Some(index) => at = self.slots[index as usize].node.as_ref().and_then(|node| node.parent),
+                    None => return false,
+                }
+            }
+            false
+        })
     }
 
     /// A slot's anchor record, when it holds a live node and has one (`set_anchors`; the verifier's oracle).
@@ -3112,6 +3167,8 @@ impl UiDocument {
             writing_modes: self.writing_modes,
             annotated: self.annotated(),
             anchors: &self.anchors,
+            depths: &self.depths,
+            scrolls: &self.scrolls,
         };
         let mut measuring = Measuring {
             slots: &self.slots,
@@ -3341,6 +3398,9 @@ impl UiDocument {
         if let Some(node) = self.slots[slot as usize].node.as_ref() {
             let [_, _, bar_x, bar_y] = node.scroller.map(f64::from);
             view.width = (view.width - bar_x).max(0.0);
+            if self.styles[slot as usize].layout.bar_on_left() {
+                view.x += bar_x;
+            }
             view.height = (view.height - bar_y).max(0.0);
         }
         view
@@ -3366,6 +3426,7 @@ impl UiDocument {
             staged.baseline = f64::NAN;
             staged.scroller = [0.0; 4];
             staged.columns = 0;
+            staged.unseen = false;
         }
         Ok(Placement {
             slot,
@@ -3473,6 +3534,7 @@ impl UiDocument {
             && node.baseline.to_bits() == baseline.to_bits()
             && node.scroller == scroller
             && node.columns == laid_out.columns
+            && node.unseen == laid_out.unseen
             && node.record_index == record_index
         {
             return Ok(None);
@@ -3487,6 +3549,7 @@ impl UiDocument {
         staged.baseline = baseline;
         staged.scroller = scroller;
         staged.columns = laid_out.columns;
+        staged.unseen = laid_out.unseen;
         staged.record_index = record_index;
         Ok(Some(Placement {
             slot,
@@ -3512,7 +3575,7 @@ impl UiDocument {
             let Some(node) = self.slots[slot as usize].node.as_ref() else {
                 continue;
             };
-            let (rect, rgba) = (node.rect, self.styles[slot as usize].rgba);
+            let (rect, rgba, unseen) = (node.rect, self.styles[slot as usize].rgba, node.unseen);
             // (Not placed yet: its update comes with the layout it waits for.)
             if rect.is_none() && self.held {
                 continue;
@@ -3527,6 +3590,7 @@ impl UiDocument {
                 same_paint(self.committed_style(slot), &self.styles[slot as usize])
                     && !self.depths.journaled(slot)
                     && old.rect.is_some_and(|old| old.same_bits(rect))
+                    && old.unseen == unseen
             });
             if !unchanged {
                 self.push_command(SceneCommand::Update {
@@ -3911,6 +3975,7 @@ impl UiDocument {
             baseline: f64::NAN,
             scroller: [0.0; 4],
             columns: 0,
+            unseen: false,
             fixed_inside: false,
             absolute_inside: false,
             record_index: 0,
@@ -4304,7 +4369,17 @@ impl UiDocument {
                 tree.set_unbreakable(id).unwrap();
             }
             if let (Some(anchoring), Some(tree)) = (self.anchoring(slot), tree.as_mut()) {
-                tree.set_anchoring(id, *anchoring).unwrap();
+                tree.set_anchoring(id, anchoring.clone()).unwrap();
+            }
+            if let Some(rect) = self.slots[slot as usize].node.and_then(|node| node.rect)
+                && let Some(drawing) = space::drawing(&self.styles[slot as usize], &self.depths[slot as usize], self.boxes().parent(slot).is_none(), rect.width, rect.height)
+            {
+                tree.as_mut().unwrap().set_drawing(id, drawing).unwrap();
+            }
+            if let (Some(tree), scrolled) = (tree.as_mut(), self.scroll_of(slot))
+                && scrolled != (0.0, 0.0)
+            {
+                tree.set_scrolled(id, scrolled).unwrap();
             }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {
@@ -4576,7 +4651,7 @@ impl Iterator for CommittedScene<'_> {
 }
 
 /// What a scroll container keeps for its scrollable overflow, from its box as laid out in `frame`: its end padding
-/// (right, bottom) and its scrollbars (vertical, horizontal). Zeros for any other box.
+/// (right, bottom; left, top where its content goes that way: `scrolls_back`) and its scrollbars (vertical, horizontal). Zeros for any other box.
 fn scroller_room(layout: &flex::Style, laid_out: &flex::pass::BoxRecord, frame: flex::pass::frame::Frame) -> [f32; 4] {
     if !layout.scroll_container() {
         return [0.0; 4];
@@ -4589,9 +4664,10 @@ fn scroller_room(layout: &flex::Style, laid_out: &flex::pass::BoxRecord, frame: 
         }
     };
     let padding = flex::pass::frame::physical_edges(laid_out.padding, frame);
+    let (left, up) = flex::pass::scrolls_back(layout);
     [
-        padding.right as f32,
-        padding.bottom as f32,
+        if left { padding.left } else { padding.right } as f32,
+        if up { padding.top } else { padding.bottom } as f32,
         bar(crate::flex::pass::VERTICAL_BAR),
         bar(crate::flex::pass::HORIZONTAL_BAR),
     ]

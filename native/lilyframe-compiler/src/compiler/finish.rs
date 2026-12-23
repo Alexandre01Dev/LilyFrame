@@ -167,17 +167,22 @@ pub(super) fn legacy_box(c: &mut Computed) {
 /// Display, position, borders, overflow: what decides the core's style.
 pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
     legacy_box(c);
-    // (Its children's own `-webkit-box-*`, in place of `flex-grow`, `flex-shrink` and `order`: those do nothing there,
-    // nor does `align-self`; Chromium 152, WPT css-flexbox `flexbox-safe-overflow-position-006`.)
+    // (Its children's own `-webkit-box-*`, in place of `flex-grow`, `flex-shrink` and `order`: those do nothing there, nor
+    // does `align-self`: Edge 159, probed; WPT css-flexbox `flexbox-safe-overflow-position-006`.)
     if parent.legacy_box.as_ref().is_some_and(|l| l.display.is_some() && !l.clamps()) {
         let (flex, group) = c.legacy_box.as_ref().map_or((0.0, 1), |l| (l.flex, l.group));
         c.style.grow = flex;
         c.style.shrink = flex;
         c.style.order = group;
-        c.style.align_self = UiAlign::Auto;
-        c.safe &= !(crate::computed::SAFE_SELF | crate::computed::UNSAFE_SELF);
-        c.set_logical(LOGICAL_SELF, false);
-        c.self_sides &= !ALIGN_SELF_SIDE;
+        // (But for an absolute box between its two insets, which aligns itself in its containing block.)
+        let inset = c.style.inset;
+        let between = inset.top != UiLength::Auto && inset.bottom != UiLength::Auto;
+        if !(between && matches!(c.position.as_ref() as &str, "absolute" | "fixed")) {
+            c.style.align_self = UiAlign::Auto;
+            c.safe &= !(crate::computed::SAFE_SELF | crate::computed::UNSAFE_SELF);
+            c.set_logical(LOGICAL_SELF, false);
+            c.self_sides &= !ALIGN_SELF_SIDE;
+        }
     }
     // A copy taken first, as the C# does: what follows changes `c.style.float` alone for the blockification test. The
     // bits of document ABI 48 that this function adds are taken off first (it may finish a style twice).
@@ -452,7 +457,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         "clip" => UiOverflow::Clip,
         _ => UiOverflow::Visible,
     };
-    s.overflow = lot48::overflow_word(axis(&x), axis(&y));
+    s.overflow = UiOverflow(lot48::overflow_word(axis(&x), axis(&y)).0 | c.scrollbar_gutter);
     // An svg's picture is cut at its box as it is drawn: hidden, as the browser's sheet has it, the core only sizes it as
     // what scrolls, whose automatic minimum is 0 (an icon in a row too narrow for it; Chromium 152, WPT css-overflow
     // `display-flex-svg-overflow-default`), and cuts what round corners take.
@@ -614,17 +619,23 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
 
 /// The insets of a box of the top layer: an axis with none of its own (nor any its `anchor` gives it) at the page's
 /// start, where Blink's static position of such a box is, not after the page's last box.
-/// `position-area` (CSS Anchor Positioning 1 §3) on an absolutely positioned box with a default anchor, in a
-/// horizontal-tb containing block: the area of its containing block the anchor's edges cut out is where its insets
+/// `position-area` (CSS Anchor Positioning 1 §3) on an absolutely positioned box with a default anchor: the area of its containing block the anchor's edges cut out is where its insets
 /// start from, an `auto` one 0, each edge on the anchor a rule (`anchor::AnchorRule`), and its `normal` self-alignment
 /// goes toward the anchor: `end` in the tracks before it, `start` in those after it, `center` in its own; across all
 /// three it is centered on the anchor (between two rules at its center when its size is definite).
 /// As Chromium 158 (WPT css-anchor-position `position-area-align-justify`: in a 300 square, an anchor at 100 to 200
 /// on both axes and insets 10 15 20 25, a box 10 square at `top span-left` is at 175, 70). An axis whose insets read an
 /// anchor already keeps them. Returns the element's spec, its area made rules.
-pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc<crate::anchor::AnchorSpec>> {
+/// `around`: its containing block's flow (`Compilation::flow_around`).
+pub(super) fn position_area(c: &Computed, around: crate::anchor::Flow, s: &mut UiStyle) -> Option<std::rc::Rc<crate::anchor::AnchorSpec>> {
     let mut spec = c.anchor.clone()?;
-    let applies = matches!(c.position.as_str(), "absolute" | "fixed") && spec.target.is_some() && c.writing_mode == "horizontal-tb";
+    let own_flow = crate::anchor::Flow::of(&c.writing_mode, &c.direction);
+    if !spec.rules.is_empty() || !spec.formulas.is_empty() {
+        let spec = std::rc::Rc::make_mut(&mut spec);
+        spec.rules.iter_mut().for_each(|rule| rule.resolve(around, own_flow));
+        spec.formulas.iter_mut().for_each(|formula| formula.resolve(around, own_flow));
+    }
+    let applies = matches!(c.position.as_str(), "absolute" | "fixed") && spec.target.is_some();
     let Some(value) = spec.area.clone() else {
         if applies && c.self_sides & (ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER) != 0 {
             anchor_center(c, std::rc::Rc::make_mut(&mut spec));
@@ -632,17 +643,23 @@ pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc
         return Some(spec);
     };
     let rtl = c.direction == "rtl";
-    let tracks = crate::anchor::area(&value, rtl).filter(|_| applies);
+    let tracks = crate::anchor::area(&value, around, own_flow).filter(|_| applies);
     let own = std::rc::Rc::make_mut(&mut spec);
     own.area = None;
     let Some(tracks) = tracks else { return Some(spec) };
     let px = |length: UiLength| if length.unit == UiLengthUnit::Points { length.value } else { 0.0 };
+    // (What the page wrote, for the core: it lays the box out in the area itself.)
+    let insets = [s.inset.left, s.inset.top, s.inset.right, s.inset.bottom];
+    let autos = insets.iter().enumerate().map(|(at, inset)| u8::from(inset.unit == UiLengthUnit::Auto) << at).sum();
+    let normal = [matches!(UiJustify(s.justify_self.0 & 0xff), UiJustify::Auto | UiJustify::Normal), matches!(s.align_self, UiAlign::Auto | UiAlign::Normal)];
+    let mut zone = crate::anchor::AnchorZone { tracks, autos, ways: u8::from(normal[0]) | u8::from(normal[1]) << 1 };
     for (axis, mask) in tracks.into_iter().enumerate() {
         // Rule properties: 0 left, 1 top, 2 right, 3 bottom.
         let (start, end) = (axis as u8, axis as u8 + 2);
-        if own.rules.iter().any(|rule| rule.property == start || rule.property == end) {
+        if own.anchors(&[start, end]) {
             continue;
         }
+        zone.ways |= 4 << axis;
         let insets = &mut s.inset;
         let (start_inset, end_inset) = if axis == 0 { (&mut insets.left, &mut insets.right) } else { (&mut insets.top, &mut insets.bottom) };
         let definite = (if axis == 0 { s.width } else { s.height }).unit == UiLengthUnit::Points;
@@ -691,8 +708,128 @@ pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc
     }
     if c.self_sides & (ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER) != 0 {
         anchor_center(c, own);
+        // (Centered on the anchor over the three tracks already, as `normal` is there.)
+        for (axis, bit) in [(0, JUSTIFY_ANCHOR_CENTER), (1, ALIGN_ANCHOR_CENTER)] {
+            zone.ways |= u8::from(c.self_sides & bit != 0 && !own.rules.iter().any(|rule| rule.property == axis + 6)) << axis;
+        }
     }
+    own.zone = Some(zone);
     Some(spec)
+}
+
+impl super::Compilation {
+    /// The flow of the containing block of an absolute or fixed element: the nearest box around it that holds it, else the
+    /// window, whose flow is the body's (CSS Writing Modes 4 §8.1; Chromium 152, measured).
+    pub(super) fn flow_around(&self, element: crate::html::ElementId, fixed: bool) -> crate::anchor::Flow {
+        let flow = |c: &Computed| crate::anchor::Flow::of(&c.writing_mode, &c.direction);
+        let (mut at, mut body, mut top) = (self.dom[element].parent, None, None);
+        while let Some(e) = at {
+            if let Some(c) = self.computed.get(&e) {
+                if self.holders.get(&e).is_some_and(|&holds_fixed| holds_fixed || !fixed) {
+                    return flow(c);
+                }
+                (body, top) = (top, Some(flow(c)));
+            }
+            at = self.dom[e].parent;
+        }
+        body.or(top).unwrap_or_default()
+    }
+
+    /// The computed values and the style of an element under each @position-try rule its `position-try-fallbacks` names,
+    /// in their order: its own with the rule's declarations over them (CSS Anchor Positioning 1 §5.3: only insets, margins,
+    /// sizes, self-alignment and what anchors it). None for a name without a rule, which is no option.
+    pub(super) fn position_tries(&mut self, element: crate::html::ElementId, c: &Computed, parent: &Computed, style: &UiStyle) -> Vec<Option<(Computed, UiStyle)>> {
+        let Some(anchor) = c.anchor.as_deref().filter(|a| a.declared.iter().any(|d| d.0.is_some())) else { return Vec::new() };
+        if !matches!(c.position.as_str(), "absolute" | "fixed") {
+            return Vec::new();
+        }
+        let accepted = |p: &str| {
+            ["inset", "margin", "min-", "max-"].iter().any(|start| p.starts_with(start))
+                || matches!(p, "left" | "top" | "right" | "bottom" | "width" | "height" | "inline-size" | "block-size")
+                || matches!(p, "align-self" | "justify-self" | "place-self" | "position-anchor" | "position-area")
+        };
+        // (An important declaration of the element's own is over the rule's.)
+        let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
+        let own = self.cascade.cascade_shared(&self.dom, element, inline).0;
+        let important: Vec<_> = own.iter().map(|d| d.declaration.clone()).filter(|d| d.important && accepted(&d.property)).collect();
+        let mut out = Vec::new();
+        for (name, _) in &anchor.declared {
+            let rule = name.as_ref().and_then(|name| self.cascade.position_tries.iter().find(|(key, _)| key == name)).map(|(_, d)| d.clone());
+            out.push(rule.map(|declarations| {
+                let mut tried = c.clone();
+                let (mut sink, mut not_drawn) = Default::default();
+                for d in declarations.iter().filter(|d| accepted(&d.property) && !d.important).chain(important.iter().map(|d| &**d)) {
+                    self.apply(&mut tried, parent, d, &mut sink, &mut not_drawn, false);
+                }
+                // (What the build made of the element's own values stays where the rule changes none.)
+                let mut of = style.clone();
+                let (own, new) = (&c.style, &tried.style);
+                macro_rules! take {
+                    ($($field:ident),*) => { $(if own.$field != new.$field { of.$field = new.$field; })* };
+                }
+                take!(inset, margin, width, height, min_width, min_height, max_width, max_height, align_self, justify_self);
+                (tried, of)
+            }));
+        }
+        out
+    }
+}
+
+/// An element's fallbacks as its record holds them: its flips, and each @position-try rule as what it changes of `style`,
+/// the element's own (`Compilation::position_tries`).
+pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, around: crate::anchor::Flow, style: &UiStyle, tried: Vec<Option<(Computed, UiStyle)>>) {
+    use crate::anchor::{AnchorTry, TRY};
+    let mut tried = tried.into_iter();
+    for (name, flips) in std::mem::take(&mut spec.declared) {
+        let found = tried.next().flatten();
+        if name.is_none() {
+            spec.fallbacks.push(flips);
+        }
+        let Some((c, mut of)) = found else { continue };
+        let own = position_area(&c, around, &mut of).map(|own| (*own).clone()).unwrap_or_default();
+        let pairs = [
+            (style.inset.left, of.inset.left),
+            (style.inset.top, of.inset.top),
+            (style.inset.right, of.inset.right),
+            (style.inset.bottom, of.inset.bottom),
+            (style.width, of.width),
+            (style.height, of.height),
+            (style.margin.left, of.margin.left),
+            (style.margin.top, of.margin.top),
+            (style.margin.right, of.margin.right),
+            (style.margin.bottom, of.margin.bottom),
+            (style.min_width, of.min_width),
+            (style.min_height, of.min_height),
+            (style.max_width, of.max_width),
+            (style.max_height, of.max_height),
+        ];
+        // (A size by its content, `min-content` and its like, is not told: the element's own stays.)
+        let length = |l: UiLength| match l.unit {
+            UiLengthUnit::Auto => Some(None),
+            UiLengthUnit::Points => Some(Some([l.value, 0.0])),
+            UiLengthUnit::Percent => Some(Some([0.0, l.value])),
+            UiLengthUnit::Calc => Some(Some([l.value, f32::from_bits(l.reserved) as f64])),
+            _ => None,
+        };
+        let lengths = pairs.iter().enumerate().filter(|(_, (a, b))| a != b).filter_map(|(at, (_, b))| Some((at as u8, length(*b)?))).collect();
+        let justify = match UiJustify(of.justify_self.0 & 0xff) {
+            UiJustify::Start => 1,
+            UiJustify::End => 2,
+            UiJustify::Center => 3,
+            UiJustify::Stretch => 4,
+            _ => 5,
+        };
+        let align = match of.align_self {
+            UiAlign::FlexStart => 1,
+            UiAlign::FlexEnd => 2,
+            UiAlign::Center => 3,
+            UiAlign::Stretch => 4,
+            _ => 5,
+        };
+        let alignment = [if of.justify_self == style.justify_self { 0 } else { justify }, if of.align_self == style.align_self { 0 } else { align }];
+        spec.fallbacks.push(TRY | flips);
+        spec.tries.push(AnchorTry { target: own.target, rules: own.rules, formulas: own.formulas, lengths, alignment, zone: own.zone });
+    }
 }
 
 /// `anchor-center` (CSS Anchor Positioning 1 §4.1) on an absolutely positioned box with a default anchor, in a
@@ -711,7 +848,7 @@ fn anchor_center(c: &Computed, own: &mut crate::anchor::AnchorSpec) {
 }
 
 pub(super) fn layered_insets(s: &mut UiStyle, anchor: Option<&crate::anchor::AnchorSpec>) {
-    let anchored = |axis: [u8; 2]| anchor.is_some_and(|a| a.rules.iter().any(|r| axis.contains(&r.property)));
+    let anchored = |axis: [u8; 2]| anchor.is_some_and(|a| a.anchors(&axis));
     if s.inset.left == UiLength::Auto && s.inset.right == UiLength::Auto && !anchored([0, 2]) {
         s.inset.left = UiLength::Zero;
     }
@@ -784,6 +921,18 @@ pub(super) fn held_by(c: &Computed, s: &UiStyle, root: bool) -> UiContain {
         held |= UiContain::HoldsAbsolutes;
     }
     held
+}
+
+/// Whether a box is the containing block of the absolute boxes in it, and of the fixed ones (`root`: the root element's).
+/// Of values with their style made (`finish`): some hold none on an inline box.
+pub(super) fn holds(c: &Computed, root: bool) -> (bool, bool) {
+    if c.display == "contents" {
+        return (false, false);
+    }
+    let transformed = transformable(&c.style) && c.motion.as_ref().is_some_and(|m| m.transform.is_some() || m.translate.is_some() || m.rotate.is_some() || m.scale.is_some());
+    let held = held_by(c, &c.style, root);
+    let fixed = transformed || held.has(UiContain::HoldsFixed);
+    (fixed || held.has(UiContain::HoldsAbsolutes) || c.position != "static", fixed)
 }
 
 /// Whether a box is a stacking context for a reason the core does not see (document ABI 45,

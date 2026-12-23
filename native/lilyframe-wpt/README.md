@@ -6,6 +6,7 @@ site), `open_bundle`, the core's layout in a 1000×1000 window. Every element un
 box, compared with Edge's (tolerance 0.5 px; a page whose every box is Edge's within 0.002 px is *exact*).
 
 It measures boxes. It does not judge a reftest's reference, a testharness assertion, paint or text raster.
+(`paint-compare.py` compares the colours of the boxes some pages paint with Chromium's; what it leaves out is at its top.)
 
 ## The three steps
 

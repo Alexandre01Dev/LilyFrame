@@ -637,6 +637,8 @@ fn scroll_offsets_round_trip_through_the_abi() {
         y: 50.0,
         max_x: 0.0,
         max_y: 200.0,
+        min_x: 0.0,
+        min_y: 0.0,
     };
     let still = RawScroll {
         node: first,

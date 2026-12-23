@@ -226,6 +226,34 @@ pub(super) fn valid(source: &str) -> bool {
     Seen::read(source).is_some()
 }
 
+/// Where `style`'s transformation, and what a host says of its box in `source` (empty for nothing), draw that box and what is
+/// in it (`flex::pass::anchor`); none when they draw them as laid out. As `UiDocument::drawn_in_depth` finds it, from above.
+pub(super) fn drawing(style: &super::Style, source: &str, root: bool, width: f64, height: f64) -> Option<crate::flex::pass::anchor::Drawing> {
+    let layout = &style.layout;
+    let seen = if source.is_empty() { None } else { Seen::read(source) };
+    if seen.is_none() && style.transform.is_none() || layout.inline && layout.display == Display::Block {
+        return None;
+    }
+    let own = match (seen.as_ref().filter(|seen| !seen.factors.is_empty()), style.transform) {
+        (Some(seen), _) => seen.map(width, height),
+        (None, Some(transform)) => Map4::flat(transform.absolute(0.0, 0.0, width, height)),
+        (None, None) => Map4::IDENTITY,
+    };
+    // (What a box no element made is in reaches what is in it: `THROUGH`.)
+    let through = seen.as_ref().is_some_and(|seen| seen.through);
+    let preserves = seen.as_ref().is_some_and(|seen| seen.preserves) && (style.transform.is_some() || style.stacking_context || root);
+    let mut content = own;
+    if !(through || preserves) {
+        content.0.iter_mut().for_each(|row| row[2] = 0.0);
+    }
+    if let Some(eye) = seen.as_ref().and_then(|seen| seen.eye.as_ref()).filter(|_| !through) {
+        // (Its own flat, the eye sees the depth of what is in it: the eye first, then that depth gone.)
+        let map = UiDocument::eye_map(eye, Rect { x: 0.0, y: 0.0, width, height });
+        content = content.after(&map);
+    }
+    Some(crate::flex::pass::anchor::Drawing { own: own.0, content: content.0 })
+}
+
 /// The boxes a document says something of, by slot, and the planes of each context in paint order.
 #[derive(Debug, Default)]
 pub(super) struct Space {

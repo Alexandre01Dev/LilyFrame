@@ -763,6 +763,8 @@ pub struct Cascade {
     /// The page's @counter-style rules by name, in the order first met (the last of a name wins, in its place), their
     /// descriptors as written (the C# `CounterStyles`).
     pub counter_styles: Vec<(String, Vec<crate::css_parser::Declaration>)>,
+    /// The @position-try rules by name, the last of a name (CSS Anchor Positioning 1 §5.3).
+    pub position_tries: Vec<(String, Rc<Vec<crate::css_parser::Declaration>>)>,
     /// The style sheets' @font-face fonts: (face as the platform's are named, e.g. "codicon" or "inter bold italic",
     /// its sources' addresses in order, as the sheet wrote them, rebased to the site's root, its unicode-range). A face
     /// may have several rules, one per unicode-range subset (Google Fonts' latin, latin-ext, cyrillic...), in the
@@ -1733,6 +1735,7 @@ impl Cascade {
             rules_added: false,
             starting: Vec::new(),
             counter_styles: Vec::new(),
+            position_tries: Vec::new(),
             font_faces: Vec::new(),
         }
     }
@@ -2074,6 +2077,13 @@ impl Cascade {
                 Rule::At { .. } => {}
                 Rule::FontFace { declarations } => self.font_face(&declarations),
                 Rule::CounterStyle { name, descriptors } => self.add_counter_style(&name, &descriptors),
+                // (A shadow tree's are its own: not kept. Names are compared as the values naming them are kept.)
+                Rule::PositionTry { name, declarations } => {
+                    let name = name.trim().to_lowercase();
+                    if self.adding == DOCUMENT_SHEETS && name.starts_with("--") {
+                        self.add_other(reuse::Other::PositionTry(name, Rc::new(declarations)));
+                    }
+                }
             }
         }
     }

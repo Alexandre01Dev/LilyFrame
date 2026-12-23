@@ -25,7 +25,7 @@ Trois mots :
 | 7 | Code et canevas dans les deux sens | fait | La sélection est gardée. |
 | 8 | Annuler et rétablir | fait | Par opérations, avec un historique cliquable. C'est celui de l'éditeur (`core/history.flet`), et non l'`OperationLog` C# que nomme le critère (décision D4). |
 | 9 | Changer un jeton partout | fait | Clair et sombre, renommer partout, nombre d'usages. |
-| 10 | Points de rupture côte à côte | en partie | Les appareils (`@mobile`, `@tablet`, `@desktop`) et les systèmes (`@ios`, `@windows`…) sont côte à côte et se règlent chacun. Les blocs par largeur (`@medium`) ne sont pas dessinés : le `frog` compilé par lui-même les laisse tomber. |
+| 10 | Points de rupture côte à côte | en partie | Les appareils (`@mobile`, `@tablet`, `@desktop`) et les systèmes (`@ios`, `@windows`…) sont côte à côte et se règlent chacun. Les blocs par largeur (`@medium`) sont dessinés avec un `frog` fait du `main` de Froglet du 2026-12-22 ou d'après (vérifié le 2026-12-23) ; un `frog` plus ancien les laisse tomber, et le Studio le vérifie en démarrant. Ils ne se règlent pas encore côte à côte. |
 | 11 | Design, aperçu, navigateur | en partie | Design et aperçu marchent ; l'aperçu s'ouvre dans sa fenêtre du navigateur, servi par le lanceur du Studio. Il n'y a pas de troisième mode servi par `lilyframe serve`. |
 | 12 | Proposition de l'IA sur le canevas, morceau par morceau | fait | Dessinée par une vraie construction, gardée en tout ou partie, variantes à comparer, une seule annulation, attribuée au modèle. |
 | 13 | Lot invalide refusé entier | fait | Rien n'est écrit ; « Faire corriger » renvoie la réponse et la raison au modèle. |

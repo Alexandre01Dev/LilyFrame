@@ -217,7 +217,7 @@ pub const MULTICOL_FLAGS: u32 = 0b11_1111_1111;
 pub const MAX_ANCHOR_NAMES: usize = 8;
 pub const MAX_ANCHOR_FALLBACKS: usize = 16;
 /// `LF_UI_MAX_ANCHOR_RECORD`.
-pub const MAX_ANCHOR_RECORD: usize = 512;
+pub const MAX_ANCHOR_RECORD: usize = 8192;
 /// `LF_UI_MULTICOL_MAX_COUNT`.
 pub const MULTICOL_MAX_COUNT: u32 = 65535;
 /// `LF_UI_RULE_OUTSET`, the last rule style.
@@ -278,8 +278,12 @@ pub struct SceneItem {
     pub width: f64,
     pub height: f64,
     pub rgba: u32,
-    pub reserved: u32,
+    /// [`SCENE_UNSEEN`].
+    pub flags: u32,
 }
+
+/// The box is neither drawn nor hit (`position-visibility`): `LF_UI_SCENE_UNSEEN`.
+pub const SCENE_UNSEEN: u32 = 1;
 
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
@@ -462,6 +466,22 @@ pub struct Scroll {
     pub y: f64,
     pub max_x: f64,
     pub max_y: f64,
+    /// 0 or less: how far it scrolls left and up, where its content goes that way (`direction: rtl`).
+    pub min_x: f64,
+    pub min_y: f64,
+}
+
+impl Scroll {
+    /// Whether it scrolls across, or down.
+    pub fn moves(&self, across: bool) -> bool {
+        let (least, most) = self.range(across);
+        most > least
+    }
+
+    /// The least and the most offset along x or y.
+    pub fn range(&self, across: bool) -> (f64, f64) {
+        if across { (self.min_x, self.max_x) } else { (self.min_y, self.max_y) }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -599,7 +619,7 @@ const _: () = {
     assert!(size_of::<KeyInput>() == 40);
     assert!(size_of::<KeyEvent>() == 48);
     assert!(size_of::<PointerResult>() == 24);
-    assert!(size_of::<Scroll>() == 48);
+    assert!(size_of::<Scroll>() == 64);
     assert!(size_of::<LayoutBox>() == 264);
     assert!(size_of::<TreeNode>() == 48);
     assert!(size_of::<TreeInfo>() == 16);
@@ -699,6 +719,8 @@ unsafe extern "C" {
     pub fn lf_ui_document_want_scene(document: *mut Document, wanted: u32) -> u32;
     /// A node's anchor record (document ABI 52; `Document::sync_anchors` makes it).
     pub fn lf_ui_document_set_anchors(document: *mut Document, node: NodeId, record: *const u8, length: u32) -> u32;
+    /// The containing block an inline box is for the absolute boxes in it: x, y, width and height, written for `OK` alone.
+    pub fn lf_ui_document_inline_containing_block(document: *mut Document, node: NodeId, out: *mut f64) -> u32;
     pub fn lf_ui_document_add_font(document: *mut Document, font: *const TextFont, out: *mut u32) -> u32;
     pub fn lf_ui_document_key_events(
         document: *mut Document,

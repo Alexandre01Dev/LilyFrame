@@ -1,0 +1,25 @@
+// The rules of a fight, run by the game: `frog embed rules.flet`. A script shows nothing: it has values, functions, and
+// what the game gives it (Docs/froglet/embed.md).
+
+/// What one strike did.
+export record Hit { damage: Int, critical: Bool }
+
+/// The strength of the enemies, from 1.
+store var level: Int = 1;
+
+/// A number from 0 to `max`, `max` left out: the game's own, so that a replay gives the same fight.
+extern "app" fun random(max: Int): Int;
+
+/// The damage of a strike of this power against this armor. One strike in ten counts double.
+export fun strike(power: Int, armor: Int = 0): Hit {
+    const critical = random(10) == 0;
+    const damage = max(1, power * level - armor);
+    return Hit(damage: if (critical) damage * 2 else damage, critical: critical);
+}
+
+/// The next level, and what it is.
+export fun levelUp(): Int {
+    level += 1;
+    print("level ${level}");
+    return level;
+}

@@ -8,13 +8,27 @@ use super::{NodeId, Slot, UiDocument, committed_node};
 use crate::flex::{Display, Overflow, Position, Style};
 use crate::layout::MAX_DEPTH;
 
-/// A scroll container's scroll position and how far it scrolls (0 for a box that does not).
+/// A scroll container's scroll position and how far it scrolls (0 for a box that does not): from `min_x` to `max_x`, 0
+/// or less and 0 or more, one of them 0 (`flex::pass::scrolls_back`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollState {
     pub x: f64,
     pub y: f64,
     pub max_x: f64,
     pub max_y: f64,
+    pub min_x: f64,
+    pub min_y: f64,
+}
+
+/// How far a box scrolls, along x then y: the least and the most offset.
+pub(super) type Range = [(f64, f64); 2];
+
+/// Nothing: what a union starts from.
+const NOTHING: [f64; 4] = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+
+/// The left, top, right and bottom edges around two boxes.
+fn around(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
 /// Why scroll offsets were refused.
@@ -28,10 +42,10 @@ pub enum ScrollError {
 /// A node scrolled from its origin.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ScrollOffset {
-    slot: u32,
-    generation: u32,
-    x: f64,
-    y: f64,
+    pub(super) slot: u32,
+    pub(super) generation: u32,
+    pub(super) x: f64,
+    pub(super) y: f64,
 }
 
 /// An absolute box (a `display: contents` node has none).
@@ -55,13 +69,13 @@ impl UiDocument {
     pub fn scroll(&self, node: NodeId) -> Option<ScrollState> {
         committed_node(&self.slots, self.epoch, node)?;
         let (x, y) = self.scroll_of(node.slot);
-        let (max_x, max_y) = self.scroll_room(node.slot);
-        Some(ScrollState { x, y, max_x, max_y })
+        let [(min_x, max_x), (min_y, max_y)] = self.scroll_room(node.slot);
+        Some(ScrollState { x, y, max_x, max_y, min_x, min_y })
     }
 
-    /// `scroll_max` of the committed document, walked once for each scene and document revision (scrolling changes
+    /// `scroll_range` of the committed document, walked once for each scene and document revision (scrolling changes
     /// neither).
-    fn scroll_room(&self, slot: u32) -> (f64, f64) {
+    fn scroll_room(&self, slot: u32) -> Range {
         /// Past this many boxes asked about at once, the list is walked for longer than it saves.
         const KEPT: usize = 256;
         let mut rooms = self.scroll_rooms.borrow_mut();
@@ -72,7 +86,7 @@ impl UiDocument {
         if let Some(&(_, room)) = rooms.2.iter().find(|(s, _)| *s == slot) {
             return room;
         }
-        let room = self.scroll_max(slot);
+        let room = self.scroll_range(slot);
         if rooms.2.len() < KEPT {
             rooms.2.push((slot, room));
         }
@@ -86,7 +100,7 @@ impl UiDocument {
             .map_err(|_| ScrollError::AllocationFailed)
     }
 
-    /// Scroll a live node to (`x`, `y`), each clamped between 0 and how far it scrolls (a box that is not a scroll
+    /// Scroll a live node to (`x`, `y`), each clamped to how far it scrolls (a box that is not a scroll
     /// container stays at 0), and return its state; `None` for an identifier that names no live node (nothing
     /// changes). The offset holds until the host sets another, or a batch leaves it too far (it is clamped again),
     /// or the node is removed. The host draws the display list again.
@@ -102,12 +116,17 @@ impl UiDocument {
         if committed_node(&self.slots, self.epoch, node).is_none() {
             return Ok(None);
         }
-        let (max_x, max_y) = self.scroll_max(node.slot);
-        let (x, y) = (x.clamp(0.0, max_x), y.clamp(0.0, max_y));
+        let [(min_x, max_x), (min_y, max_y)] = self.scroll_range(node.slot);
+        let (x, y) = (x.clamp(min_x, max_x), y.clamp(min_y, max_y));
         let index = self
             .scrolls
             .iter()
             .position(|entry| entry.slot == node.slot);
+        // The boxes anchored to one it scrolls follow, at the next batch (`stage_anchors`).
+        if self.scroll_of(node.slot) != (x, y) && self.holds_anchor(node.slot) && !self.anchor_dirty.contains(&node.slot) {
+            self.anchor_dirty.try_reserve(1).map_err(|_| ScrollError::AllocationFailed)?;
+            self.anchor_dirty.push(node.slot);
+        }
         match (index, x == 0.0 && y == 0.0) {
             (Some(index), true) => {
                 self.scrolls.swap_remove(index);
@@ -131,7 +150,7 @@ impl UiDocument {
                 });
             }
         }
-        Ok(Some(ScrollState { x, y, max_x, max_y }))
+        Ok(Some(ScrollState { x, y, max_x, max_y, min_x, min_y }))
     }
 
     /// A committed slot's own scroll offset.
@@ -192,56 +211,65 @@ impl UiDocument {
     }
 
     /// How far a committed slot scrolls (CSS Overflow 3 §2.2, as Chromium): what its scrollable overflow reaches past
-    /// its scrollport (its padding box less its scrollbars), right and down. Its scrollable overflow is its children's
+    /// its scrollport (its padding box less its scrollbars), right and down, or left and up on an axis whose content goes
+    /// that way (`flex::pass::scrolls_back`: 0 at most then). Its scrollable overflow is its children's
     /// border boxes, the in-flow ones with its end padding after them, and what their descendants reach while no box
-    /// clips them; what overflows above or to the left cannot be scrolled to, and fixed boxes do not scroll, nor do the
+    /// clips them; what overflows the other side cannot be scrolled to, and fixed boxes do not scroll, nor do the
     /// absolute ones whose containing block is above it.
-    pub(super) fn scroll_max(&self, slot: u32) -> (f64, f64) {
+    pub(super) fn scroll_range(&self, slot: u32) -> Range {
+        const NONE: Range = [(0.0, 0.0); 2];
         let style = &self.styles[slot as usize].layout;
         let Some(node) = self.slots[slot as usize].node.as_ref() else {
-            return (0.0, 0.0);
+            return NONE;
         };
         let Some(rect) = node.rect else {
-            return (0.0, 0.0);
+            return NONE;
         };
         let (scrolls_x, scrolls_y) = (scrolls(style.overflow), scrolls(style.overflow_y()));
         if !(scrolls_x || scrolls_y) || style.display == Display::None {
-            return (0.0, 0.0);
+            return NONE;
         }
         let [end_x, end_y, bar_x, bar_y] = node.scroller.map(f64::from);
-        let port_right = rect.x + rect.width - style.border.right - bar_x;
-        let port_bottom = rect.y + rect.height - style.border.bottom - bar_y;
-        let (right, bottom) = self.children_overflow(slot, (port_right, port_bottom), (end_x, end_y));
-        let room = |reach: f64, edge: f64| {
-            let room = reach - edge;
-            if room > ROOM_EPSILON { room } else { 0.0 }
-        };
+        let (bar_left, bar_right) = if style.bar_on_left() { (bar_x, 0.0) } else { (0.0, bar_x) };
+        let port = [
+            rect.x + style.border.left + bar_left,
+            rect.y + style.border.top,
+            rect.x + rect.width - style.border.right - bar_right,
+            rect.y + rect.height - style.border.bottom - bar_y,
+        ];
+        let [x, y] = self.past(slot, port, (end_x, end_y));
         // An axis that does not scroll (`clip` beside a scrolling axis) has no room (Blink:
         // `PaintLayerScrollableArea::ScrollableAxes`, paint/paint_layer_scrollable_area.cc).
-        (
-            if scrolls_x { room(right, port_right) } else { 0.0 },
-            if scrolls_y { room(bottom, port_bottom) } else { 0.0 },
-        )
+        [if scrolls_x { x } else { NONE[0] }, if scrolls_y { y } else { NONE[1] }]
     }
 
-    /// How far what a box that is no scroll container holds goes past its client area, right and down (its `scrollWidth`
+    /// How far what a box that is no scroll container holds goes past its client area, across and down (its `scrollWidth`
     /// and `scrollHeight` count it, though nothing scrolls it there; without the end padding a scroll container adds:
     /// Blink's `LayoutBox::ScrollWidth`, core/layout/layout_box.cc).
-    pub(super) fn overflow_past(&self, slot: u32, client: (f64, f64)) -> (f64, f64) {
+    pub(super) fn overflow_past(&self, slot: u32, client: (f64, f64)) -> Range {
         let Some(rect) = self.slots[slot as usize].node.as_ref().and_then(|node| node.rect) else {
-            return (0.0, 0.0);
+            return [(0.0, 0.0); 2];
         };
         let border = &self.styles[slot as usize].layout.border;
-        let port = (rect.x + border.left + client.0, rect.y + border.top + client.1);
-        let (right, bottom) = self.children_overflow(slot, port, (0.0, 0.0));
-        let past = |reach: f64, edge: f64| if reach - edge > ROOM_EPSILON { reach - edge } else { 0.0 };
-        (past(right, port.0), past(bottom, port.1))
+        let (left, top) = (rect.x + border.left, rect.y + border.top);
+        self.past(slot, [left, top, left + client.0, top + client.1], (0.0, 0.0))
     }
 
-    /// The right and bottom edges, from `(right, bottom)` on, of the scrollable overflow of `slot`: its children, the
-    /// in-flow ones with its end padding (`end`) after them, and what their descendants reach while no box clips them;
-    /// fixed boxes do not scroll, nor do the absolute ones whose containing block is above it.
-    fn children_overflow(&self, slot: u32, (mut right, mut bottom): (f64, f64), (end_x, end_y): (f64, f64)) -> (f64, f64) {
+    /// How far a box's scrollable overflow goes past `port` on the side its content goes, on each axis.
+    fn past(&self, slot: u32, port: [f64; 4], end: (f64, f64)) -> Range {
+        let (left, up) = crate::flex::pass::scrolls_back(&self.styles[slot as usize].layout);
+        // (The end padding is on that side.)
+        let pad = |back: bool, end: f64| if back { (end, 0.0) } else { (0.0, end) };
+        let (x, y) = (pad(left, end.0), pad(up, end.1));
+        let reach = self.children_overflow(slot, port, [x.0, y.0, x.1, y.1]);
+        let room = |room: f64| if room > ROOM_EPSILON { room } else { 0.0 };
+        [(left, 0), (up, 1)].map(|(back, axis)| if back { (-room(port[axis] - reach[axis]), 0.0) } else { (0.0, room(reach[axis + 2] - port[axis + 2])) })
+    }
+
+    /// The edges, from `reach` on, of the scrollable overflow of `slot`: its children, the
+    /// in-flow ones with its end padding (`end`, on each side) around them, and what their descendants reach while no box
+    /// clips them; fixed boxes do not scroll, nor do the absolute ones whose containing block is above it.
+    fn children_overflow(&self, slot: u32, mut reach: [f64; 4], end: [f64; 4]) -> [f64; 4] {
         let absolutes = self.contains_absolute(slot);
         let mut child = self.slots[slot as usize].node.as_ref().and_then(|node| node.first_child);
         let mut steps = self.live_count;
@@ -250,14 +278,11 @@ impl UiDocument {
             if child_style.display != Display::None
                 && child_style.position != Position::Fixed
                 && (absolutes || !absolute(child_style))
-                && let Some(child_rect) = self.slots[current as usize].node.as_ref().and_then(|node| node.rect)
+                && let Some(rect) = self.slots[current as usize].node.as_ref().and_then(|node| node.rect)
             {
-                let (pad_x, pad_y) = if !child_style.position.out_of_flow() { (end_x, end_y) } else { (0.0, 0.0) };
-                right = right.max(child_rect.x + child_rect.width + pad_x);
-                bottom = bottom.max(child_rect.y + child_rect.height + pad_y);
-                let (reach_x, reach_y) = self.reach(current, 0, absolutes);
-                right = right.max(reach_x);
-                bottom = bottom.max(reach_y);
+                let [left, top, right, bottom] = if !child_style.position.out_of_flow() { end } else { [0.0; 4] };
+                reach = around(reach, [rect.x - left, rect.y - top, rect.x + rect.width + right, rect.y + rect.height + bottom]);
+                reach = around(reach, self.reach(current, 0, absolutes));
             }
             let Some(left) = steps.checked_sub(1) else {
                 break;
@@ -265,29 +290,25 @@ impl UiDocument {
             steps = left;
             child = self.slots[current as usize].node.as_ref().and_then(|node| node.next_sibling);
         }
-        (right, bottom)
+        reach
     }
 
-    /// The right and bottom edges of a box and of what its descendants reach while it does not clip them; `absolutes`:
+    /// The edges of a box and of what its descendants reach while it does not clip them; `absolutes`:
     /// the absolute boxes whose containing block is above it count.
-    fn reach(&self, slot: u32, depth: usize, absolutes: bool) -> (f64, f64) {
+    fn reach(&self, slot: u32, depth: usize, absolutes: bool) -> [f64; 4] {
         let Some(node) = self.slots[slot as usize].node.as_ref() else {
-            return (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            return NOTHING;
         };
         let Some(rect) = node.rect else {
-            return (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            return NOTHING;
         };
-        let (mut right, mut bottom) = (rect.x + rect.width, rect.y + rect.height);
+        let own = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+        let mut reach = own;
         // An axis it clips keeps its descendants within its own box on that axis only (`overflow-x: clip` beside
         // `overflow-y: visible`; Blink: `ScrollableOverflowCalculator::ScrollableOverflowForPropagation`,
         // core/layout/scrollable_overflow_calculator.cc).
         let (clips_x, clips_y) = self.styles[slot as usize].layout.clip_axes();
-        let own = (right, bottom);
-        let escaped = if absolutes && (clips_x || clips_y) {
-            self.escaped(slot, depth)
-        } else {
-            (f64::NEG_INFINITY, f64::NEG_INFINITY)
-        };
+        let escaped = if absolutes && (clips_x || clips_y) { self.escaped(slot, depth) } else { NOTHING };
         if depth < MAX_DEPTH as usize && !(clips_x && clips_y) {
             let absolutes = absolutes || self.contains_absolute(slot);
             let mut child = node.first_child;
@@ -298,9 +319,7 @@ impl UiDocument {
                     && layout.position != Position::Fixed
                     && (absolutes || !absolute(layout))
                 {
-                    let (reach_x, reach_y) = self.reach(current, depth + 1, absolutes);
-                    right = right.max(reach_x);
-                    bottom = bottom.max(reach_y);
+                    reach = around(reach, self.reach(current, depth + 1, absolutes));
                 }
                 let Some(left) = steps.checked_sub(1) else {
                     break;
@@ -313,34 +332,28 @@ impl UiDocument {
             }
         }
         if clips_x {
-            right = own.0;
+            (reach[0], reach[2]) = (own[0], own[2]);
         }
         if clips_y {
-            bottom = own.1;
+            (reach[1], reach[3]) = (own[1], own[3]);
         }
-        (right.max(escaped.0), bottom.max(escaped.1))
+        around(reach, escaped)
     }
 
-    /// The right and bottom edges of what the absolute boxes below a box reach that are out of its clip: it is no
+    /// The edges of what the absolute boxes below a box reach that are out of its clip: it is no
     /// containing block of theirs (`UiDocument::lets_absolute_out`).
     #[inline(never)]
-    fn escaped(&self, slot: u32, depth: usize) -> (f64, f64) {
-        let (mut right, mut bottom) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    fn escaped(&self, slot: u32, depth: usize) -> [f64; 4] {
+        let mut reach = NOTHING;
         if depth >= MAX_DEPTH as usize || !self.lets_absolute_out(slot) {
-            return (right, bottom);
+            return reach;
         }
         let mut child = self.slots[slot as usize].node.as_ref().and_then(|node| node.first_child);
         let mut steps = self.live_count;
         while let Some(current) = child {
             let layout = &self.styles[current as usize].layout;
             if layout.display != Display::None {
-                let (reach_x, reach_y) = if absolute(layout) {
-                    self.reach(current, depth + 1, true)
-                } else {
-                    self.escaped(current, depth + 1)
-                };
-                right = right.max(reach_x);
-                bottom = bottom.max(reach_y);
+                reach = around(reach, if absolute(layout) { self.reach(current, depth + 1, true) } else { self.escaped(current, depth + 1) });
             }
             let Some(left) = steps.checked_sub(1) else {
                 break;
@@ -348,7 +361,7 @@ impl UiDocument {
             steps = left;
             child = self.slots[current as usize].node.as_ref().and_then(|node| node.next_sibling);
         }
-        (right, bottom)
+        reach
     }
 
     /// After a batch: forget the offsets of removed nodes, and clamp the others to how far their nodes scroll now.
@@ -361,14 +374,14 @@ impl UiDocument {
                 .get(entry.slot as usize)
                 .is_some_and(|slot| slot.generation == entry.generation && slot.node.is_some());
             // (Held batches: the boxes it scrolls are not placed yet, and it is clamped once they are.)
-            let (max_x, max_y) = if live && self.layout_owed {
-                (f64::INFINITY, f64::INFINITY)
+            let [across, down] = if live && self.layout_owed {
+                [(f64::NEG_INFINITY, f64::INFINITY); 2]
             } else if live {
-                self.scroll_max(entry.slot)
+                self.scroll_range(entry.slot)
             } else {
-                (0.0, 0.0)
+                [(0.0, 0.0); 2]
             };
-            let (x, y) = (entry.x.min(max_x), entry.y.min(max_y));
+            let (x, y) = (entry.x.clamp(across.0, across.1), entry.y.clamp(down.0, down.1));
             if x == 0.0 && y == 0.0 {
                 self.scrolls.swap_remove(index);
             } else {

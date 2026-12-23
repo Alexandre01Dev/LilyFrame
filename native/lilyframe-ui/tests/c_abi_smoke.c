@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(sizeof(lf_ui_node) == 48 && _Alignof(lf_ui_node) == 8, "node size/alignment");
@@ -64,7 +65,7 @@ _Static_assert(sizeof(lf_ui_tree_info) == 16 && offsetof(lf_ui_tree_info, text_b
 _Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 52u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
 _Static_assert(offsetof(lf_ui_style, paint_flags) == 684 && LF_UI_PAINT_FLAG_OUTLINE == 1u && LF_UI_PAINT_OUTLINE == 9u, "outlines (document ABI 43)");
 _Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
-_Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
+_Static_assert(sizeof(lf_ui_scroll) == 64 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40 && offsetof(lf_ui_scroll, min_x) == 48 && offsetof(lf_ui_scroll, min_y) == 56, "scroll states (document ABI 18, 52)");
 _Static_assert(LF_UI_DISPLAY_INLINE == 4u && LF_UI_DISPLAY_INLINE_BLOCK == 5u && LF_UI_DISPLAY_INLINE_FLEX == 6u && LF_UI_CONTENT_BREAK == 3u, "inline formatting (document ABI 13)");
 _Static_assert(offsetof(lf_ui_style, vertical_align) == 588 && offsetof(lf_ui_style, vertical_align_value) == 592 && LF_UI_VERTICAL_ALIGN_MIDDLE == 5u && LF_UI_VERTICAL_ALIGN_PERCENT == 9u, "vertical-align (document ABI 14)");
 _Static_assert(LF_UI_WHITE_SPACE_PRE == 2u && LF_UI_WHITE_SPACE_PRE_WRAP == 3u && LF_UI_WHITE_SPACE_PRE_LINE == 4u && LF_UI_WHITE_SPACE_BREAK_SPACES == 5u, "white-space (document ABI 14)");
@@ -496,6 +497,43 @@ static int check_document(void *module)
     }
     uint8_t unknown[22];
     anchor_rule(unknown, 8);
+    /* A try (an @position-try rule): its flips, default anchor and alignment, one length (left: 3px), no rule, no area and no formula; cut
+     * anywhere it refuses the record; at most LF_UI_MAX_ANCHOR_FALLBACKS of them. */
+    uint8_t tried[33 * (LF_UI_MAX_ANCHOR_FALLBACKS + 1u)];
+    memset(tried, 0, sizeof tried);
+    for (uint32_t index = 0; index <= LF_UI_MAX_ANCHOR_FALLBACKS; index++) {
+        const double left = 3.0;
+        tried[33 * index] = 5;
+        tried[33 * index + 8] = 1;
+        tried[33 * index + 10] = 1;
+        memcpy(tried + 33 * index + 11, &left, sizeof left);
+    }
+    /* A position-area: right of the anchor and below it, every inset automatic, both alignments normal; one of no column. */
+    const uint8_t area[5] = {6, 4, 4, 15, 15};
+    const uint8_t no_area[5] = {6, 0, 4, 15, 15};
+    /* The window scrolled by 120 down, for a fixed box; not scrolled at all, which is no entry. */
+    uint8_t scrolled[17] = {7};
+    const uint8_t unscrolled[17] = {7};
+    const double down = 120.0;
+    memcpy(scrolled + 9, &down, sizeof down);
+    /* A formula: left: calc(anchor(left) * 2), of the anchor named 7; one that leaves no value. */
+    uint8_t formula[26] = {8, 0, 2, 1, 7};
+    const double twice = 2.0;
+    formula[16] = 0;
+    formula[17] = 5;
+    memcpy(formula + 18, &twice, sizeof twice);
+    const uint8_t no_value[4] = {8, 0, 1, 3};
+    int cut_tries_refused = set_anchors != NULL;
+    for (uint32_t length = 1; cut_tries_refused && length < 33; length++) {
+        /* In a buffer of its length, so that a read past it is one past the allocation. */
+        uint8_t *cut = malloc(length);
+        if (cut == NULL) {
+            goto done;
+        }
+        memcpy(cut, tried, length);
+        cut_tries_refused = set_anchors(document, text_id, cut, length) == LF_UI_MALFORMED_OPERATION;
+        free(cut);
+    }
     lf_ui_node_id stale = text_id;
     stale.generation += 1;
     const uint64_t revision = result.document_revision;
@@ -504,12 +542,53 @@ static int check_document(void *module)
         || set_anchors(document, text_id, ruled, 22u * LF_UI_MAX_ANCHOR_RULES) != LF_UI_OK
         || set_anchors(document, text_id, ruled, (uint32_t)ruled_length) != LF_UI_INVALID_COUNT
         || set_anchors(document, text_id, unknown, sizeof unknown) != LF_UI_MALFORMED_OPERATION
+        || !cut_tries_refused
+        || set_anchors(document, text_id, area, sizeof area) != LF_UI_OK
+        || set_anchors(document, text_id, area, sizeof area - 1u) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, no_area, sizeof no_area) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, formula, sizeof formula) != LF_UI_OK
+        || set_anchors(document, text_id, formula, sizeof formula - 1u) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, no_value, sizeof no_value) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, scrolled, sizeof scrolled) != LF_UI_OK
+        || set_anchors(document, text_id, scrolled, sizeof scrolled - 1u) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, unscrolled, sizeof unscrolled) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, tried, 33u * LF_UI_MAX_ANCHOR_FALLBACKS) != LF_UI_OK
+        || set_anchors(document, text_id, tried, sizeof tried) != LF_UI_INVALID_COUNT
         || set_anchors(document, text_id, named, LF_UI_MAX_ANCHOR_RECORD + 1u) != LF_UI_INVALID_COUNT
         || set_anchors(document, stale, named, 6) != LF_UI_STALE_ID
         || set_anchors(document, text_id, named, 6) != LF_UI_OK
         || apply(document, revision, NULL, 0, NULL, 0, NULL, 0, commands, 6, smoke_measure, &calls, &result) != LF_UI_OK
         || result.document_revision != revision + 1u || set_anchors(document, text_id, NULL, 0) != LF_UI_OK) {
         fputs("C11 smoke: anchor records were not checked whole\n", stderr);
+        goto done;
+    }
+    /* The containing block an inline box is: two boxes 10 wide, 2 of padding on each side, and an absolute box. */
+    __typeof__(&lf_ui_document_inline_containing_block) inline_block =
+        (__typeof__(&lf_ui_document_inline_containing_block))dlsym(module, "lf_ui_document_inline_containing_block");
+    lf_ui_op line[5] = { insert_op(none, 100, 100, 1u), insert_op(none, 0, 0, 2u), insert_op(none, 10, 10, 3u),
+        insert_op(none, 10, 10, 3u), insert_op(none, 1, 1, 4u) };
+    lf_ui_node_id line_ids[5];
+    line[0].style.display = LF_UI_DISPLAY_BLOCK;
+    line[0].parent = text.parent;
+    line[1].style.display = LF_UI_DISPLAY_INLINE;
+    line[1].style.width.unit = line[1].style.height.unit = LF_UI_LENGTH_AUTO;
+    line[1].style.padding.left.value = line[1].style.padding.right.value = 2;
+    line[2].style.display = line[3].style.display = LF_UI_DISPLAY_INLINE_BLOCK;
+    line[4].style.position = LF_UI_POSITION_ABSOLUTE;
+    for (uint32_t index = 1; index < 5; index++) {
+        line[index].parent.kind = LF_UI_REF_INSERTED;
+        line[index].parent.operation = index == 1 ? 0 : 1;
+    }
+    lf_ui_scene_command line_commands[32];
+    double block[4] = { -7, -7, -7, -7 };
+    if (inline_block == NULL
+        || apply(document, result.document_revision, line, 5, NULL, 0, line_ids, 5, line_commands, 32, smoke_measure,
+                 &calls, &result) != LF_UI_OK
+        || inline_block(document, line_ids[1], NULL) != LF_UI_INVALID_ARGUMENT
+        || inline_block(document, line_ids[0], block) != LF_UI_INVALID_REFERENCE
+        || inline_block(document, stale, block) != LF_UI_STALE_ID || block[2] != -7
+        || inline_block(document, line_ids[1], block) != LF_UI_OK || block[2] != 24) {
+        fputs("C11 smoke: unexpected containing block of an inline box\n", stderr);
         goto done;
     }
     status = 0;

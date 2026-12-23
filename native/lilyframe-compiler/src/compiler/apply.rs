@@ -440,6 +440,26 @@ impl Compilation {
         if property == "display" && (value == "-webkit-flex" || value == "-webkit-inline-flex") {
             value = value[8..].to_string();
         }
+        // The shorthand of the four insets or margins, each its own when one reads an anchor.
+        if matches!(property.as_str(), "inset" | "margin") && value.contains("anchor") {
+            let sides = crate::values::words(&value);
+            if (1..=4).contains(&sides.len()) {
+                let side = |at: usize| sides.get(at).or_else(|| sides.get(at.wrapping_sub(2))).unwrap_or(&sides[0]).to_string();
+                for (at, name) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
+                    let one = Declaration { property: if property == "margin" { format!("margin-{name}").into() } else { name.into() }, value: side(at), important: d.important };
+                    self.apply_unsure(c, parent, &one, None, sink, not_drawn, is_root_element);
+                }
+                return;
+            }
+        }
+        // (Its own properties' CSS-wide keywords: none of them is inherited. `revert`: no browser style sets one.)
+        if crate::anchor::names_one(&property) && WIDE_KEYWORDS.contains(&value.as_str()) {
+            let from = if value == "inherit" { parent.anchor.clone() } else { None };
+            if c.anchor.is_some() || from.is_some() {
+                crate::anchor::copy(&property, from.as_deref().unwrap_or(&crate::anchor::AnchorSpec::default()), Rc::make_mut(c.anchor.get_or_insert_default()));
+            }
+            return;
+        }
         // Anchor positioning: kept as the element's spec; an inset or size read from an anchor compiles its fallback.
         let anchored = if crate::anchor::names_one(&property)
             || (value.contains("anchor") && crate::anchor::anchored_property(&property).is_some())
@@ -458,7 +478,11 @@ impl Compilation {
                 return;
             }
             Some(crate::anchor::Anchored::Fallbacks(flips)) => {
-                Rc::make_mut(c.anchor.get_or_insert_default()).fallbacks = flips;
+                Rc::make_mut(c.anchor.get_or_insert_default()).declared = flips;
+                return;
+            }
+            Some(crate::anchor::Anchored::Visibility(visibility)) => {
+                Rc::make_mut(c.anchor.get_or_insert_default()).visibility = visibility;
                 return;
             }
             Some(crate::anchor::Anchored::Area(area)) => {
@@ -467,9 +491,27 @@ impl Compilation {
             }
             Some(crate::anchor::Anchored::Rule(rule, fallback)) => {
                 let spec = Rc::make_mut(c.anchor.get_or_insert_default());
-                spec.rules.retain(|r| r.property != rule.property);
+                spec.forget(&[rule.property]);
                 spec.rules.push(rule);
                 value = fallback;
+            }
+            Some(crate::anchor::Anchored::Formula(mut formula)) => {
+                // (Its lengths in pixels: those of the element's font, its zoom.)
+                let rem = if is_root_element { 16.0 } else { self.root_font_size };
+                let lengths = self.resolve_units_lh(&value, c.font_size, rem, c, c);
+                if lengths != value
+                    && let Some(crate::anchor::Anchored::Formula(resolved)) = crate::anchor::declaration(&property, &lengths)
+                {
+                    formula = resolved;
+                }
+                let spec = Rc::make_mut(c.anchor.get_or_insert_default());
+                spec.forget(&[formula.property]);
+                spec.formulas.push(formula);
+                value = crate::anchor::initial(&property).into();
+            }
+            Some(crate::anchor::Anchored::Invalid) => {
+                drop_anchor(c, &property);
+                value = crate::anchor::initial(&property).into();
             }
             None => drop_anchor(c, &property),
         }
@@ -517,7 +559,13 @@ impl Compilation {
             let reference = if property == "font-size" { parent.font_size } else { c.font_size };
             let rem = if is_root_element { 16.0 } else { self.root_font_size };
             let lined = if matches!(property, "font-size" | "line-height") { parent } else { &*c };
+            // (The root's font size is found before its scrollbars are: of the whole viewport. Edge 159, probed.)
+            let bars = self.viewport_bars;
+            if is_root_element && property == "font-size" {
+                self.viewport_bars = (0.0, 0.0);
+            }
             let lengths = self.resolve_units_lh(value, reference, rem, c, lined);
+            self.viewport_bars = bars;
             let math = if lengths.contains('%') && is_box_length(property) { resolve_box_math(&lengths) } else { resolve_math(&lengths) };
             // (Only what a math function gave: a negative length written as such is no valid declaration.)
             units = if math != lengths { crate::validity::clamp_resolved_math(property, &math).unwrap_or(math) } else { math };
@@ -844,6 +892,9 @@ impl Compilation {
         }
         let ahem = first_family(&c.font_family) == "ahem" && !c.text_other.contains_key("font-size-adjust");
         let (vw, vh) = (self.viewport_width, self.viewport_height);
+        // Less the viewport's permanent scrollbars (CSS Values 4 §6.1.2).
+        let (across, down) = self.viewport_bars;
+        let shown = move |(w, h): (f64, f64)| ((w - across).max(0.0), (h - down).max(0.0));
         let face = std::cell::OnceCell::new();
         let metrics = self.options.font_metrics.clone();
         let math_font = self.options.math_font.clone();
@@ -910,11 +961,11 @@ impl Compilation {
                     // CSS Values 4 §6.1.2: the small, large or dynamic viewport (`CompileOptions::small_viewport`), the
                     // UA-default units of the large one; i and b as horizontal-tb has them.
                     uses = true;
-                    let (w, h) = match unit.as_bytes()[0] {
+                    let (w, h) = shown(match unit.as_bytes()[0] {
                         b's' => self.options.small_viewport.unwrap_or((vw, vh)),
                         b'd' => (vw, vh),
                         _ => self.options.large_viewport.unwrap_or((vw, vh)),
-                    };
+                    });
                     let axis = unit.trim_start_matches(['s', 'l', 'd']);
                     Some(zoom * n / 100.0 * match axis {
                         "vw" | "vi" => w,
@@ -938,7 +989,7 @@ impl Compilation {
                 }
                 "vmin" | "vmax" => {
                     uses = true;
-                    let (w, h) = self.options.large_viewport.unwrap_or((vw, vh));
+                    let (w, h) = shown(self.options.large_viewport.unwrap_or((vw, vh)));
                     Some(zoom * n / 100.0 * if unit == "vmin" { w.min(h) } else { w.max(h) })
                 }
                 "in" => Some(zoom * n * 96.0),
@@ -1347,6 +1398,18 @@ impl Compilation {
                 c.scrollbar_keyword = value.into();
                 matches!(value, "auto" | "none" | "thin")
             }
+            "scrollbar-gutter" => {
+                // `both-edges` before or after `stable`, in any case.
+                let words: Vec<String> = value.split_whitespace().map(str::to_ascii_lowercase).collect();
+                let gutter = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    ["auto"] => 0,
+                    ["stable"] => lot48::OVERFLOW_GUTTER_STABLE,
+                    ["stable", "both-edges"] | ["both-edges", "stable"] => lot48::OVERFLOW_GUTTER_STABLE | lot48::OVERFLOW_GUTTER_BOTH_EDGES,
+                    _ => return false,
+                };
+                c.scrollbar_gutter = gutter;
+                true
+            }
             // font-size: math (MathML Core §4.5): the parent's scaled by the change of math-depth.
             "font-size" if value == "math" => {
                 c.font_size = parent.font_size * self.math_scale_between(parent, c);
@@ -1653,6 +1716,14 @@ impl Compilation {
                         LineHeightKind::Normal => self.list_line_height(c),
                     };
                     c.style.set_vertical_align(UiVerticalAlign::Length, shift + percent / 100.0 * line);
+                    return true;
+                }
+                // (A `min()` or a `max()` of the two.)
+                if let Some(sum) = crate::values::calc_length(value)
+                    && let Some(line) = px(&self.resolve_units("1lh", c.font_size, self.root_font_size, c))
+                    && let Some(shift) = sum.resolve(line)
+                {
+                    c.style.set_vertical_align(UiVerticalAlign::Length, shift);
                     return true;
                 }
                 false
@@ -2007,17 +2078,25 @@ fn is_box_length(property: &str) -> bool {
         || ["margin", "padding"].iter().any(|p| property.strip_prefix(p).is_some_and(|side| matches!(side, "" | "-left" | "-top" | "-right" | "-bottom")))
 }
 
-/// A font size's kind, from the value as written; a keyword's size in its family.
 /// A later value of a property: the anchor an earlier one of it read is gone.
 fn drop_anchor(c: &mut Computed, property: &str) {
-    if let Some(spec) = c.anchor.as_mut()
-        && let Some(p) = crate::anchor::anchored_property(property)
-        && spec.rules.iter().any(|r| r.property == p)
-    {
-        Rc::make_mut(spec).rules.retain(|r| r.property != p);
+    let Some(spec) = c.anchor.as_mut() else { return };
+    let one;
+    let properties: &[u8] = match property {
+        "inset" => &[0, 1, 2, 3],
+        "margin" => &[6, 7, 8, 9],
+        _ => {
+            let Some(p) = crate::anchor::anchored_property(property) else { return };
+            one = [p];
+            &one
+        }
+    };
+    if spec.anchors(properties) {
+        Rc::make_mut(spec).forget(properties);
     }
 }
 
+/// A font size's kind, from the value as written; a keyword's size in its family.
 fn font_size_kind(c: &mut Computed, value: &str) {
     if let Some(k) = FONT_SIZE_KEYWORDS.iter().position(|w| *w == value) {
         let keyword = k as i32 + 1;
@@ -2849,6 +2928,7 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "overflow" => (c.overflow_x, c.overflow_y) = (source.overflow_x.clone(), source.overflow_y.clone()),
         "overflow-x" => c.overflow_x = source.overflow_x.clone(),
         "scrollbar-width" => c.scrollbar_keyword = source.scrollbar_keyword.clone(),
+        "scrollbar-gutter" => c.scrollbar_gutter = source.scrollbar_gutter,
         "overflow-y" => c.overflow_y = source.overflow_y.clone(),
         "math-depth" => c.math_depth = source.math_depth,
         "math-style" => c.math_compact = source.math_compact,

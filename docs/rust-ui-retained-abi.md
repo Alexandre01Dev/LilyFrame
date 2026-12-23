@@ -840,11 +840,11 @@ asserts. Bench unchanged (Taffy 1404 of 1422, grid 533 of 539, WPT 571); Rust te
 ## Document ABI 18: scrolling
 
 No structure changes; two functions, with `lf_ui_scroll` (48 bytes, C# `UiScroll`): `node` (offset 0), `x`, `y`
-(16, 24), `max_x`, `max_y` (32, 40). The scroll position is the core's, so that every host (FrogEngine's C#,
+(16, 24), `max_x`, `max_y` (32, 40); 64 bytes since ABI 52, with `min_x`, `min_y` (48, 56, below). The scroll position is the core's, so that every host (FrogEngine's C#,
 FrogLight's Rust) hit-tests, routes events and draws scrolled boxes the same way.
 
 - `lf_ui_document_set_scroll(document, scrolls, count, states, capacity, result)` (C# `RustUiDocument.SetScroll`):
-  each entry scrolls its node to its `x` and `y` (`max_x`, `max_y` ignored), in order, each clamped between 0 and how
+  each entry scrolls its node to its `x` and `y` (`max_x`, `max_y` ignored), in order, each clamped to how
   far the node scrolls; one state per entry comes back (the node, where it is scrolled, how far it scrolls; all zero for
   an identifier naming no live node, which changes nothing). A non-finite offset is `LF_UI_MALFORMED_INPUT` at its entry
   (`error_input`) and changes nothing; buffers and statuses as for hit-testing (at most `LF_UI_MAX_POINTER_INPUTS`
@@ -1456,7 +1456,7 @@ inline-level box its baseline is read from, whatever its overflow; neither, its 
 
 ## Document ABI 52: boxes painted from a whole device pixel (no member changes)
 
-`LF_UI_CONTAIN_SETTLES` (bit 6 of the style's `contain` word) marks a box that Chromium paints apart: paint containment
+`LF_UI_CONTAIN_SETTLES` (bit 10 of the style's `contain` word) marks a box that Chromium paints apart: paint containment
 (`contain: paint`, `content`, `strict`), `content-visibility` other than `visible`, `will-change` naming `transform`, `rotate`,
 `scale`, `perspective` or `transform-style` (not `translate`, nor `offset-path`). Its border box's corner is rounded to a
 device pixel, a half down and right, and the box with all that is in it is painted, clipped and hit from there; one in
@@ -1464,13 +1464,21 @@ another rounds again, from where the first put it. The layout and the boxes read
 fractions, as `getBoundingClientRect` does. `lf_ui_document_set_paint_scale(document, scale)` says how many device pixels a
 point covers (1 in a new document); the next paint and hit tests follow it. A document without such a box looks for none.
 
+## Document ABI 52: scrolling to the left and up
+
+`lf_ui_scroll` (C# `UiScroll`) gains `min_x` and `min_y` at its end (offsets 48 and 56; 64 bytes), 0 or less: how far
+the node scrolls left and up, on an axis whose content goes that way (`direction: rtl`, `vertical-rl`, a reversed flex
+container). An axis scrolls to one side only, so one of its two limits is 0. `lf_ui_document_set_scroll` clamps to them
+and ignores the ones it is given; a node's scroll size is its client size and the whole range.
+
 ## Document ABI 52: anchor positioning in layout (no member changes)
 
 `lf_ui_document_set_anchors(document, node, record, length)` (C# `RustUiDocument.SetAnchors`) gives a node its anchor
 record (CSS Anchor Positioning 1): the names it is an anchor by (`anchor-name`, interned by the host as numbers), its
 default anchor (`position-anchor`), its rules (an inset or a size read from an anchor's box: the compiler's
-`AnchorSpec`) and its fallbacks (`position-try-fallbacks` flips). The record format is in `lilyframe_ui.h`; at most 8
-names, 6 rules (one per property) and 16 fallbacks. It is read whole before anything is kept: one cut short, with an
+`AnchorSpec`) and its fallbacks (`position-try-fallbacks`: flips, and `@position-try` rules, each with the lengths,
+alignment, default anchor and rules it gives). The record format is in `lilyframe_ui.h`; at most 8 names, 8 rules (one per
+property), 16 fallbacks of both kinds and 8192 bytes. It is read whole before anything is kept: one cut short, with an
 unknown tag or a value out of range is `LF_UI_MALFORMED_OPERATION`, one past the bounds `LF_UI_INVALID_COUNT`, and the node
 keeps the record it had; a stale identifier is `LF_UI_STALE_ID`. An empty record takes it away; a removed node's record
 goes with it at the commit that removes it. The next batch, even of no operation, lays the document out again.
@@ -1479,16 +1487,59 @@ The layout reads the records where a containing block lays out its absolute boxe
 are the boxes laid out in that containing block (CSS Anchor Positioning 1 §2.4: an acceptable anchor is a descendant of
 the box's containing block), found by one walk the first time one of its absolute boxes reads them, sorted by name; of
 two by one name, the last in tree order. An inset is from the containing block's padding box (a grid area's in a grid),
-a size the anchor's border box's, taken as the `width` or `height` property would be; a rule whose anchor is not found
+a size the anchor's border box's, taken as the `width` or `height` property would be; what no rule says (several anchors, `min()`, a percentage, a margin, a
+minimum or a maximum size) is a formula (entry 8, terms in postfix order), which the host's own resolution does not read; a rule whose anchor is not found
 keeps the style's value (the declaration's fallback). With fallbacks, the box is laid out in its own rules, then in
 each flip of them, until its margin box stays in its inset-modified containing block; with none that fits, in its own.
 Absolute boxes placed earlier in the same containing block are anchors for the later ones (chains in one layout).
+A box whose default anchor is found in a scroll container's padding box, or in the root's, has all the in-flow content as
+its containing block (`Pass::scrollable_block`). With a `position-area` (entry 6), its containing block is that area: its
+percentages, margins and insets are of it, `normal` aligns it toward its anchor, and a box larger than its area is moved
+back inside the block the area is in.
+A box is laid out as if nothing had scrolled, then moved, in the axes its default anchor places it in, by the scroll
+containers around that anchor, below the containing block (which option fits is read from where it is seen); without a
+default anchor it stays. On the side a scroll container scrolls to, no box is moved back inside it. `set_scroll` on one that
+holds an anchor forgets the cached layouts as a changed record does, and the next `apply` places the boxes. The window's own
+scroll is the host's: a fixed box's record holds it (entry 7), and is sent again when it changes.
+
+`position-visibility` (entry 9; without it, the initial `anchors-visible`): the layout tells a box that does not show
+(`BoxRecord::unseen`), which keeps its place but is, with all it holds, neither drawn, hit nor in the accessibility tree;
+`lf_ui_document_read_scene` flags them `LF_UI_SCENE_UNSEEN`. As Chromium 152 (probed): a box shows wherever its anchor is
+when it only reads that anchor's size; the window, the containing block's own clip, `overflow: clip` and `clip-path` hide no
+anchor. `contain: paint` does in Chromium and does not here, and scroll bars are not taken off what a scroll container
+shows. `anchors-valid`, which Chromium does not have, is invalid. Whether a box overflows, for `no-overflow` as for its
+fallbacks, is read where the scroll left it: the edges its insets set went with its anchor, those of its `auto` insets
+stay the containing block's. Chromium keeps the last fallback that fitted, and here the first that fits is taken at each layout.
+
+**C# not compiled.** This change renamed one member of the C# interop: `UiSceneItem.Reserved` is `UiSceneItem.Flags`, in
+`src/LilyFrame.UI.Interop/UiSceneCommand.cs` (same offset 52, same type, 56 bytes in all; `UiSceneCommand.Reserved` is
+unchanged). It was written on a Mac without the NuGet packages: whoever builds the C# side checks it first. A C# host that
+hit-tests from the scene has to skip the items with this flag; none of it does yet.
+
+A try (entry 5) ends with a count of formulas, 0 for none: a record written before formulas, without that byte, is refused
+whole. The core reads no anchor for a box whose containing block is an inline box: the host places it itself, with its rules
+alone, not its formulas, and it always shows.
+
+`lf_ui_document_inline_containing_block(document, node, out)` gives that host the block: x, y, width and height, in
+`lf_ui_document_read_boxes`' coordinates, of the containing block an inline box is for the absolute boxes in it (CSS 2.1
+§10.1). A new call alone (absent from older libraries of ABI 52); the C# interop does not have it. It is the block the layout
+itself used (`Pass::inline_box_bounds`), kept when the inline box's record is made, in an era-scoped table beside
+`column_rows`, for a positioned box (or one a filter makes hold such boxes) that has an absolute box in it; from the second layout on nothing is
+kept for another. `out` is written for `LF_UI_OK` alone: a null or overlapping pointer is `LF_UI_INVALID_ARGUMENT`; a node that is no
+such block, on no line, or without such a box in it `LF_UI_INVALID_REFERENCE`; `LF_UI_WRONG_DOCUMENT` or `LF_UI_STALE_ID` as
+elsewhere; and `LF_UI_STALE_REVISION` while committed changes wait for their layout. In Chromium 152 (probed through an
+absolute child with all its insets 0, 40 cases, all equal here: over one, two and three lines; left to right, right to left,
+`vertical-rl` and both; with borders and padding and without), it goes from the first fragment's start padding edge to the
+last one's end; when the last one ends before the first one starts, it is 0 wide at the first one's start, never negative.
 
 The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
 `stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is
 placed by its containing block, an ancestor of every anchor it may read, so a containing block answered from the cache is
 one below which nothing an anchor reads changed (`an_anchored_box_follows_its_anchor_through_the_layout_cache`).
 
-A pass with writing modes (a node `vertical-*` or right to left) leaves the anchored boxes' insets to the style, as a page
-without records does: there the host's own resolution after layout stands. A document without records reads none: one
+The compiler, which does not know the containing block, takes its flow from the parent for the logical keywords (`start`,
+`block-end`, `inline`): they are wrong where the containing block is further up and has another writing mode or direction.
+A record is in physical terms, whatever the writing modes, but for its alignments and its centers (rules 6 and 7), which are
+`justify-self`'s and `align-self`'s: the pass turns it into those of the containing block (`Anchoring::framed`). The page's own
+block goes the root element's way (`Pass::principal`). A document without records reads none: one
 test per absolute box. Document ABIs 1 to 51 are refused.

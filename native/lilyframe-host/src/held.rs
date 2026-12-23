@@ -210,6 +210,8 @@ impl View {
             && self.scrolls()
             && !self.pinch.magnified()
             && (self.scroll_x, self.stretch) == (0.0, 0.0)
+            // (Nor up from its first line: what it is held by counts down.)
+            && !self.page_goes_back()[1]
             && self.bounce.is_none()
             && !self.selecting
             && self.date_picker.is_none()
@@ -271,7 +273,7 @@ impl View {
     /// (a box's, an iframe's), was cancelled by a script, or is over.
     pub fn scroll_going_on(&self) -> Option<Scroll> {
         let recent = self.window_scrolled.is_some_and(|at| at.elapsed() < STILL_SCROLLING);
-        let plain = !self.nested && self.scrolls() && !self.pinch.magnified() && (self.scroll_x, self.stretch) == (0.0, 0.0) && self.bounce.is_none();
+        let plain = !self.nested && self.scrolls() && !self.pinch.magnified() && (self.scroll_x, self.stretch) == (0.0, 0.0) && !self.page_goes_back()[1] && self.bounce.is_none();
         (plain && (recent || self.motion.running) && self.max_scroll_y() > 0.0).then(|| Scroll {
             started: self.scroll_y,
             down: self.scrolled_down,

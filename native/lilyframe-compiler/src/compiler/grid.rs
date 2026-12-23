@@ -94,8 +94,29 @@ pub fn tracks(value: &str, auto_tracks: bool) -> Option<String> {
     track_list(&tokens, auto_tracks)
 }
 
+/// Whether a track list (not a subgrid's) has a size or a repeat, and one list of line names at most between two (CSS Grid 2
+/// §7.2: `[ <line-names>? <track-size> ]+ <line-names>?`; Edge 159 drops `[a] [b] 30px` and `[a]`).
+pub(crate) fn names_part_sizes(tokens: &[String]) -> bool {
+    let names = |token: &String| token.starts_with('[');
+    tokens.iter().any(|token| !names(token)) && !tokens.windows(2).any(|pair| names(&pair[0]) && names(&pair[1]))
+}
+
+/// [`names_part_sizes`] of a declared track list, and of the repeat()s in it; its sizes are not judged here. A subgrid's is
+/// line names alone.
+pub(crate) fn line_names_valid(value: &str) -> bool {
+    let Some(list) = tokens(value).filter(|list| !list.is_empty() && list[0] != "subgrid") else { return true };
+    names_part_sizes(&list)
+        && list.iter().filter(|token| token.starts_with("repeat(") && token.ends_with(')')).all(|token| {
+            let inner = &token["repeat(".len()..token.len() - 1];
+            top_level_comma(inner).and_then(|comma| tokens(&inner[comma + 1..])).is_none_or(|list| names_part_sizes(&list))
+        })
+}
+
 /// A track list's line names, repeat()s and sizes (an auto track list's sizes alone).
 fn track_list(tokens: &[String], auto_tracks: bool) -> Option<String> {
+    if !names_part_sizes(tokens) {
+        return None;
+    }
     let mut output = Vec::new();
     let (mut auto_repeat, mut all_fixed) = (false, true);
     for token in tokens {
@@ -182,7 +203,7 @@ fn repeat(token: &str, auto_repeat: &mut bool, all_fixed: &mut bool) -> Option<S
         return None;
     }
     let tracks = tokens(&inner[comma + 1..])?;
-    if tracks.is_empty() {
+    if tracks.is_empty() || !names_part_sizes(&tracks) {
         return None;
     }
     let mut output = Vec::new();
@@ -408,12 +429,15 @@ pub fn template(value: &str) -> Option<(Option<String>, Option<String>, Option<S
         return None;
     }
     let left = halves[0].trim();
+    let strings = left.contains('"') || left.contains('\'');
+    // (Either half may be `none`, but not the columns beside areas.)
+    let half = |half: &str| if half == "none" && !strings { Some(None) } else { tracks(half, false).map(Some) };
     let mut columns = None;
     if halves.len() == 2 {
-        columns = Some(tracks(halves[1].trim(), false)?);
+        columns = half(halves[1].trim())?;
     }
-    if !left.contains('"') && !left.contains('\'') {
-        return if halves.len() == 2 { tracks(left, false).map(|rows| (Some(rows), columns, None)) } else { None };
+    if !strings {
+        return if halves.len() == 2 { half(left).map(|rows| (rows, columns, None)) } else { None };
     }
     let (row_list, area_list) = areas_form(left)?;
     Some((Some(row_list), columns, Some(area_list)))

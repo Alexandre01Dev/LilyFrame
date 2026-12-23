@@ -990,12 +990,13 @@
     let left = typeof x === 'object' && x ? x.left : x;
     let top = typeof x === 'object' && x ? x.top : y;
     if (by) { left = windowScroll.x + finite(left); top = windowScroll.y + finite(top); }
-    const to = [left === undefined ? windowScroll.x : Math.max(0, finite(left)), top === undefined ? windowScroll.y : Math.max(0, finite(top))];
+    const to = [left === undefined ? windowScroll.x : finite(left), top === undefined ? windowScroll.y : finite(top)];
     // How far it scrolls is the layout's: what the page changed is laid out first (a script that adds content, then
     // scrolls to it).
     forceLayout();
     const r = hostJson('scroll', JSON.stringify([null, to[0], to[1]]));
-    const [sx, sy] = Array.isArray(r) ? r : to;
+    // (Below zero where the page goes on to the left or up, `direction: rtl`: the host says.)
+    const [sx, sy] = Array.isArray(r) ? r : to.map((v) => Math.max(0, v));
     windowScrolledTo(sx, sy, true);
   }
   // The window is at (x, y): scrollX and scrollY, and a scroll event on the document at the next frame when it moved
