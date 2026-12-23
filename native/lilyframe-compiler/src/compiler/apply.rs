@@ -574,7 +574,7 @@ impl Compilation {
         if self.apply_in_place {
             if self.apply_one_resolved(c, parent, property, resolved) {
                 if property == "font-size" {
-                    font_size_kind(c, value);
+                    font_size_kind(c, parent, value);
                 }
             } else {
                 self.apply_refused = true;
@@ -584,7 +584,7 @@ impl Compilation {
         let mut attempt = c.clone();
         if self.apply_one_resolved(&mut attempt, parent, property, resolved) {
             if property == "font-size" {
-                font_size_kind(&mut attempt, value);
+                font_size_kind(&mut attempt, parent, value);
             }
             *c = attempt;
         } else {
@@ -2088,8 +2088,10 @@ fn drop_anchor(c: &mut Computed, property: &str) {
     }
 }
 
-/// A font size's kind, from the value as written; a keyword's size in its family.
-fn font_size_kind(c: &mut Computed, value: &str) {
+/// A font size's kind, from the value as written; a keyword's size in its family. One relative to its parent's is given
+/// absolutely when that one is, a math function's always (Blink's `StyleBuilderConverterBase::ConvertFontSize`): `code
+/// { font-size: 90% }` in a page of 14 px is 12.6 px, not 13/16 of that.
+fn font_size_kind(c: &mut Computed, parent: &Computed, value: &str) {
     if let Some(k) = FONT_SIZE_KEYWORDS.iter().position(|w| *w == value) {
         let keyword = k as i32 + 1;
         c.font_size_keyword = keyword;
@@ -2097,9 +2099,9 @@ fn font_size_kind(c: &mut Computed, value: &str) {
         c.font_size = keyword_font_size(keyword, is_monospace(&c.font_family)) * c.zoom as f64;
         return;
     }
-    let relative = value == "smaller" || value == "larger" || value.contains('%') || has_relative_unit(value);
+    let relative = value == "smaller" || value == "larger" || !value.contains('(') && (value.contains('%') || has_relative_unit(value));
     c.font_size_keyword = 0;
-    c.font_size_absolute = !relative;
+    c.font_size_absolute = !relative || parent.font_size_absolute;
 }
 
 /// A change of generic family between monospace and another resizes what was not given absolutely, as Blink does.

@@ -48,6 +48,45 @@ fn a_float_of_no_width_takes_no_room() {
     );
 }
 
+/// A relative size of an absolute one is absolute: `monospace` alone does not make it smaller.
+#[test]
+fn a_relative_size_of_a_told_one_is_told() {
+    check(
+        "sizes",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root}b{display:block;height:1em;width:1em}.m{font-family:monospace}.p{font-size:12px}",
+        &[
+            ("<section><b id=a class=m></b><b id=b class=m style=font-size:150%></b><b id=c class=m style=font-size:15px></b><b id=d style='font:150% monospace'></b></section>", &[[0.0, 0.0, 16.0, 16.0], [0.0, 16.0, 24.0, 24.0], [0.0, 40.0, 15.0, 15.0], [0.0, 55.0, 24.0, 24.0]]),
+            ("<section><div id=a class=p><b id=b class=m></b><b id=c class=m style=font-size:150%></b><b id=d class=m style=font-size:1.5em></b><b id=e class=m style=font-size:larger></b><b id=f class=m style=font-size:90%></b></div></section>", &[[0.0, 0.0, 1000.0, 73.188], [0.0, 0.0, 12.0, 12.0], [0.0, 12.0, 18.0, 18.0], [0.0, 30.0, 18.0, 18.0], [0.0, 48.0, 14.391, 14.391], [0.0, 62.391, 10.797, 10.797]]),
+            ("<section><div id=a style=font-size:75%><b id=b class=m></b><b id=c class=m style=font-size:150%></b></div></section>", &[[0.0, 0.0, 1000.0, 30.0], [0.0, 0.0, 12.0, 12.0], [0.0, 12.0, 18.0, 18.0]]),
+            ("<section><div id=a style=font-size:small><b id=b class=m></b><b id=c class=m style=font-size:150%></b></div></section>", &[[0.0, 0.0, 1000.0, 27.844], [0.0, 0.0, 12.0, 12.0], [0.0, 12.0, 15.844, 15.844]]),
+            ("<section><div id=a class='p m'><b id=b style=font-family:serif></b><b id=c style='font:150% serif'></b><b id=d style=font-size:150%></b></div></section>", &[[0.0, 0.0, 1000.0, 48.0], [0.0, 0.0, 12.0, 12.0], [0.0, 12.0, 18.0, 18.0], [0.0, 30.0, 18.0, 18.0]]),
+            ("<section><div id=a class=m><b id=b style=font-family:serif></b><b id=c style='font:150% serif'></b><b id=d style=font-size:150%></b></div></section>", &[[0.0, 0.0, 1000.0, 64.0], [0.0, 0.0, 16.0, 16.0], [0.0, 16.0, 24.0, 24.0], [0.0, 40.0, 24.0, 24.0]]),
+            ("<section><div id=a class=p><div id=b style=font-size:150%><b id=c class=m></b><b id=d style='font:150% monospace'></b></div></div></section>", &[[0.0, 0.0, 1000.0, 45.0], [0.0, 0.0, 1000.0, 45.0], [0.0, 0.0, 18.0, 18.0], [0.0, 18.0, 27.0, 27.0]]),
+            ("<section><div id=a style=font-size:1rem><b id=b class=m></b></div></section>", &[[0.0, 0.0, 1000.0, 16.0], [0.0, 0.0, 16.0, 16.0]]),
+            ("<section><div id=a style='font-size:calc(1em + 2px)'><b id=b class=m></b></div></section>", &[[0.0, 0.0, 1000.0, 18.0], [0.0, 0.0, 18.0, 18.0]]),
+            ("<section><div id=a style='font-size:min(2em,30px)'><b id=b class=m></b></div></section>", &[[0.0, 0.0, 1000.0, 30.0], [0.0, 0.0, 30.0, 30.0]]),
+            ("<section><div id=a style=font-size:2vw><b id=b class=m></b></div></section>", &[[0.0, 0.0, 1000.0, 20.0], [0.0, 0.0, 20.0, 20.0]]),
+        ],
+    );
+    check(
+        "sizes1",
+        "body{margin:0}section{display:flow-root}b{display:block;height:1em;width:1em}.m{font-family:monospace}.p{font-size:12px}",
+        &[
+            ("<section><b id=a class=m></b><b id=b class=m style=font-size:150%></b><b id=c class=m style=font-size:15px></b><b id=d style='font:150% monospace'></b></section>", &[[0.0, 0.0, 13.0, 13.0], [0.0, 13.0, 19.5, 19.5], [0.0, 32.5, 15.0, 15.0], [0.0, 47.5, 19.5, 19.5]]),
+            ("<section><div id=a class=p><b id=b class=m></b><b id=c class=m style=font-size:150%></b><b id=d class=m style=font-size:1.5em></b><b id=e class=m style=font-size:larger></b><b id=f class=m style=font-size:90%></b></div></section>", &[[0.0, 0.0, 1000.0, 73.188], [0.0, 0.0, 12.0, 12.0], [0.0, 12.0, 18.0, 18.0], [0.0, 30.0, 18.0, 18.0], [0.0, 48.0, 14.391, 14.391], [0.0, 62.391, 10.797, 10.797]]),
+            ("<section><div id=a style=font-size:75%><b id=b class=m></b><b id=c class=m style=font-size:150%></b></div></section>", &[[0.0, 0.0, 1000.0, 24.375], [0.0, 0.0, 9.75, 9.75], [0.0, 9.75, 14.625, 14.625]]),
+            ("<section><div id=a style=font-size:small><b id=b class=m></b><b id=c class=m style=font-size:150%></b></div></section>", &[[0.0, 0.0, 1000.0, 27.844], [0.0, 0.0, 12.0, 12.0], [0.0, 12.0, 15.844, 15.844]]),
+            ("<section><div id=a class='p m'><b id=b style=font-family:serif></b><b id=c style='font:150% serif'></b><b id=d style=font-size:150%></b></div></section>", &[[0.0, 0.0, 1000.0, 48.0], [0.0, 0.0, 12.0, 12.0], [0.0, 12.0, 18.0, 18.0], [0.0, 30.0, 18.0, 18.0]]),
+            ("<section><div id=a class=m><b id=b style=font-family:serif></b><b id=c style='font:150% serif'></b><b id=d style=font-size:150%></b></div></section>", &[[0.0, 0.0, 1000.0, 59.5], [0.0, 0.0, 16.0, 16.0], [0.0, 16.0, 24.0, 24.0], [0.0, 40.0, 19.5, 19.5]]),
+            ("<section><div id=a class=p><div id=b style=font-size:150%><b id=c class=m></b><b id=d style='font:150% monospace'></b></div></div></section>", &[[0.0, 0.0, 1000.0, 45.0], [0.0, 0.0, 1000.0, 45.0], [0.0, 0.0, 18.0, 18.0], [0.0, 18.0, 27.0, 27.0]]),
+            ("<section><div id=a style=font-size:1rem><b id=b class=m></b></div></section>", &[[0.0, 0.0, 1000.0, 16.0], [0.0, 0.0, 16.0, 16.0]]),
+            ("<section><div id=a style='font-size:calc(1em + 2px)'><b id=b class=m></b></div></section>", &[[0.0, 0.0, 1000.0, 18.0], [0.0, 0.0, 18.0, 18.0]]),
+            ("<section><div id=a style='font-size:min(2em,30px)'><b id=b class=m></b></div></section>", &[[0.0, 0.0, 1000.0, 30.0], [0.0, 0.0, 30.0, 30.0]]),
+            ("<section><div id=a style=font-size:2vw><b id=b class=m></b></div></section>", &[[0.0, 0.0, 1000.0, 20.0], [0.0, 0.0, 20.0, 20.0]]),
+        ],
+    );
+}
+
 /// An absolute box after the space that ends a full line is on the next one.
 #[test]
 fn an_absolute_box_after_a_full_line_is_on_the_next() {
