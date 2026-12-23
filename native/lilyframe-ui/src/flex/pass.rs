@@ -730,6 +730,7 @@ struct CommittedEra {
     column_runs: Vec<multicol::ColumnRun>,
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
+    inline_blocks: Vec<inline_run::InlineBlock>,
     box_fragments: Vec<multicol::BoxFragments>,
     fragment_runs: Vec<multicol::FragmentRun>,
 }
@@ -890,6 +891,9 @@ pub(crate) struct Workspace {
     /// children, in their order): where the painter draws their rules.
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
+    /// The containing blocks inline boxes are for the absolute boxes in them (`inline_run::InlineBlock`, era-scoped, by
+    /// their record's children, in their order), for a host that reads them.
+    inline_blocks: Vec<inline_run::InlineBlock>,
     /// The boxes the columns placed in several fragments (`multicol::BoxFragments`, era-scoped, by their placed
     /// record's children, in their order) and their fragments, a run for each row of columns (`fragment_runs`): where
     /// the painter draws each fragment's background and border (step 2c).
@@ -975,6 +979,7 @@ impl Workspace {
             std::mem::swap(&mut self.column_runs, &mut committed.column_runs);
             std::mem::swap(&mut self.column_rows, &mut committed.column_rows);
             std::mem::swap(&mut self.row_boxes, &mut committed.row_boxes);
+            std::mem::swap(&mut self.inline_blocks, &mut committed.inline_blocks);
             std::mem::swap(&mut self.box_fragments, &mut committed.box_fragments);
             std::mem::swap(&mut self.fragment_runs, &mut committed.fragment_runs);
         }
@@ -989,6 +994,7 @@ impl Workspace {
         self.column_runs.clear();
         self.column_rows.clear();
         self.row_boxes.clear();
+        self.inline_blocks.clear();
         self.box_fragments.clear();
         self.fragment_runs.clear();
         let kept = self.compact_measures();
@@ -1199,6 +1205,7 @@ impl Workspace {
         fit(&mut self.column_runs);
         fit(&mut self.column_rows);
         fit(&mut self.row_boxes);
+        fit(&mut self.inline_blocks);
         fit(&mut self.box_fragments);
         fit(&mut self.fragment_runs);
     }
@@ -1301,11 +1308,37 @@ impl Workspace {
             }
             Ok(())
         }
+        // (In the order of their children, so found without a walk; the copy's are after every other's.)
+        let at = self.inline_blocks.partition_point(|of| of.children < from);
+        if let Some(&of) = self.inline_blocks.get(at).filter(|of| of.children == from) {
+            push(&mut self.inline_blocks, inline_run::InlineBlock { children: to, ..of })?;
+        }
         share(&mut self.float_lines, |of| of.children == from, |of| float::FloatLines { children: to, ..of })?;
         share(&mut self.column_lines, |of| of.children == from, |of| multicol::ColumnLines { children: to, ..of })?;
         share(&mut self.column_runs, |of| of.children == from, |of| multicol::ColumnRun { children: to, ..of })?;
         share(&mut self.column_rows, |of| of.children == from, |of| multicol::ColumnRows { children: to, ..of })?;
         share(&mut self.box_fragments, |of| of.children == from, |of| multicol::BoxFragments { children: to, ..of })
+    }
+
+    /// The containing block an inline box is for the absolute boxes in it, physical, from its border box's corner
+    /// (`Pass::inline_box_bounds`), by its record's children and their count (its layout identity, of `era`): None for
+    /// any other box.
+    pub(crate) fn inline_block(&self, era: u64, children: u32, child_count: u32) -> Option<[f64; 4]> {
+        let blocks = if era == self.era {
+            &self.inline_blocks
+        } else if self.committed.era == Some(era) {
+            &self.committed.inline_blocks
+        } else {
+            return None;
+        };
+        let at = blocks.partition_point(|of| of.children < children);
+        blocks.get(at).filter(|of| child_count > 0 && of.children == children && of.child_count == child_count).map(|of| of.rect)
+    }
+
+    /// How many containing blocks of inline boxes the era keeps (test instrumentation).
+    #[cfg(test)]
+    pub(crate) fn inline_block_count(&self) -> usize {
+        self.inline_blocks.len()
     }
 
     /// How many runs of fragments the era keeps (test instrumentation).
@@ -11131,6 +11164,7 @@ impl Workspace {
                     + vec(&self.column_runs)
                     + vec(&self.column_rows)
                     + vec(&self.row_boxes)
+                    + vec(&self.inline_blocks)
                     + vec(&self.box_fragments)
                     + vec(&self.fragment_runs),
             ),
@@ -11143,6 +11177,7 @@ impl Workspace {
                     + vec(&self.committed.column_runs)
                     + vec(&self.committed.column_rows)
                     + vec(&self.committed.row_boxes)
+                    + vec(&self.committed.inline_blocks)
                     + vec(&self.committed.box_fragments)
                     + vec(&self.committed.fragment_runs),
             ),

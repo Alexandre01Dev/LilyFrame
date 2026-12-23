@@ -24843,3 +24843,121 @@ fn a_contained_grid_is_as_large_as_its_tracks() {
         assert_eq!((rects[1].2, rects[1].3), expected, "{columns} / {rows}");
     }
 }
+
+/// The containing block an inline box is (`UiDocument::inline_containing_block`) is the one its own absolute child is laid
+/// out in: over one, two and three lines, from a first fragment right of the last one's end, split by a block, in the four
+/// frames, with borders and padding or none, moved by its insets, inside another one; after a change elsewhere (the layout
+/// answered from the cache) and after refused batches (its identity of an older era). Chromium 152 gives the same
+/// boxes (probed: the absolute child, 40 cases; a block that would be of negative width has none).
+#[test]
+fn the_block_an_inline_box_is_for_its_absolute_boxes_is_read() {
+    use crate::flex::{Direction, Position, WritingMode};
+    let widths: [(f64, &[f64]); 5] = [(10.0, &[30.0]), (60.0, &[30.0, 30.0]), (10.0, &[50.0, 50.0, 80.0]), (10.0, &[50.0, 90.0, 20.0]), (70.0, &[20.0, 10.0])];
+    let mut wrapped = 0;
+    for case in 0..widths.len() * 32 {
+        let (before, inside) = widths[case % widths.len()];
+        let bits = case / widths.len();
+        let (rtl, vertical, edges, split, nested) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0, bits & 16 != 0);
+        let framed = |mut style: Style| {
+            if rtl {
+                style.layout.text_direction = Direction::Rtl;
+            }
+            if vertical {
+                style.layout.writing_mode = WritingMode::VerticalRl;
+            }
+            style
+        };
+        let atom = |along: f64| {
+            let mut style = framed(if vertical { static_block(10.0, along) } else { static_block(along, 10.0) });
+            (style.layout.display, style.layout.inline) = (Display::FlowRoot, true);
+            style
+        };
+        let mut boxed = framed(inline_level(Style::default()));
+        boxed.layout.position = Position::Relative;
+        boxed.layout.inset.left = Length::Points(7.0);
+        if edges {
+            boxed.layout.border = Edges { left: 5.0, top: 2.0, right: 2.0, bottom: 2.0 };
+            boxed.layout.padding = EdgeLengths { left: Length::Points(6.0), top: Length::Points(3.0), right: Length::Points(4.0), bottom: Length::Points(1.0) };
+        }
+        let mut filling = Style::default();
+        (filling.layout.display, filling.layout.position) = (Display::Block, Position::Absolute);
+        filling.layout.inset = padding(Length::Points(0.0));
+        let mut root = framed(sized(300.0, 300.0));
+        root.layout.display = Display::Block;
+        let mut operations = vec![insert(None, root), insert(Some(0), static_block(20.0, 20.0)), insert(Some(0), framed(static_block(100.0, 100.0)))];
+        operations.push(insert(Some(2), atom(before)));
+        let mut parent = 2;
+        if nested {
+            operations.push(insert(Some(2), boxed));
+            parent = 4;
+        }
+        let at = operations.len();
+        operations.push(insert(Some(parent), boxed));
+        operations.push(insert(Some(at), filling));
+        operations.extend(inside.iter().map(|&along| insert(Some(at), atom(along))));
+        if split {
+            operations.push(insert(Some(at), framed(static_block(40.0, 40.0))));
+        }
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &operations, "");
+        let check = |document: &UiDocument, when: &str| {
+            let [x, y, width, height] = document.inline_containing_block(ids[at]).unwrap();
+            assert_eq!((x, y, width, height), rects_of(document, &ids[at + 1..])[0], "case {case}, {when}");
+        };
+        check(&document, "first");
+        wrapped += usize::from(rects_of(&document, &ids[at..])[0].3 > 25.0);
+        // The box before the paragraph 10 taller and wider: the paragraph moves, its layout is not made again.
+        apply(&mut document, &[patch(ids[1], fields::HEIGHT | fields::WIDTH, static_block(30.0, 30.0))], "");
+        check(&document, "moved");
+        for _ in 0..3 {
+            let revision = document.document_revision();
+            let refused = [patch(ids[1], fields::WIDTH, static_block(50.0, 30.0)), patch(ids[1], fields::WIDTH, static_block(f64::NAN, 30.0))];
+            assert!(document.apply_batch(revision, &refused).is_err());
+            check(&document, "refused");
+        }
+        for other in [0, 1, 2, 3, at + 1, at + 2] {
+            assert_eq!(document.inline_containing_block(ids[other]), None, "case {case}, node {other}");
+        }
+        // Not positioned, it holds none.
+        let mut still = boxed;
+        still.layout.position = Position::Static;
+        apply(&mut document, &[patch(ids[at], fields::POSITION, still)], "");
+        assert_eq!(document.inline_containing_block(ids[at]), None, "case {case}");
+    }
+    assert!(wrapped > 40, "{wrapped} of the boxes are on several lines");
+}
+
+/// The table of those blocks goes with its era: a page laid out again and again keeps no more of them after hours than after
+/// minutes; and an inline box with no absolute box in it has no entry once a layout knew it.
+#[test]
+fn the_blocks_of_inline_boxes_do_not_pile_up() {
+    use crate::flex::Position;
+    for holds in [true, false] {
+        let (mut document, _) = document();
+        document.verify_commits = false;
+        let mut root = sized(300.0, 300.0);
+        root.layout.display = Display::Block;
+        let mut boxed = inline_level(Style::default());
+        boxed.layout.position = Position::Relative;
+        let mut inside = static_block(10.0, 10.0);
+        (inside.layout.display, inside.layout.inline) = (Display::FlowRoot, true);
+        let mut absolute = static_block(5.0, 5.0);
+        absolute.layout.position = if holds { Position::Absolute } else { Position::Static };
+        let mut operations = vec![insert(None, root)];
+        for _ in 0..20 {
+            operations.push(insert(Some(0), boxed));
+            let at = operations.len() - 1;
+            operations.extend([insert(Some(at), inside), insert(Some(at), absolute)]);
+        }
+        let ids = apply(&mut document, &operations, "");
+        let mut most = [0usize; 2];
+        for turn in 0..4000usize {
+            let width = 100.0 + (turn % 97) as f64;
+            apply(&mut document, &[patch(ids[0], fields::WIDTH, sized(width, 300.0))], "");
+            most[turn / 2000] = most[turn / 2000].max(document.engine.inline_block_count());
+        }
+        assert!(most[1] <= most[0], "{most:?}");
+        assert_eq!(most[1] > 0, holds, "{most:?}");
+        assert_eq!(document.inline_containing_block(ids[1]).is_some(), holds);
+    }
+}

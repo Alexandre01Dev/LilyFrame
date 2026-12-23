@@ -560,6 +560,35 @@ static int check_document(void *module)
         fputs("C11 smoke: anchor records were not checked whole\n", stderr);
         goto done;
     }
+    /* The containing block an inline box is: two boxes 10 wide, 2 of padding on each side, and an absolute box. */
+    __typeof__(&lf_ui_document_inline_containing_block) inline_block =
+        (__typeof__(&lf_ui_document_inline_containing_block))dlsym(module, "lf_ui_document_inline_containing_block");
+    lf_ui_op line[5] = { insert_op(none, 100, 100, 1u), insert_op(none, 0, 0, 2u), insert_op(none, 10, 10, 3u),
+        insert_op(none, 10, 10, 3u), insert_op(none, 1, 1, 4u) };
+    lf_ui_node_id line_ids[5];
+    line[0].style.display = LF_UI_DISPLAY_BLOCK;
+    line[0].parent = text.parent;
+    line[1].style.display = LF_UI_DISPLAY_INLINE;
+    line[1].style.width.unit = line[1].style.height.unit = LF_UI_LENGTH_AUTO;
+    line[1].style.padding.left.value = line[1].style.padding.right.value = 2;
+    line[2].style.display = line[3].style.display = LF_UI_DISPLAY_INLINE_BLOCK;
+    line[4].style.position = LF_UI_POSITION_ABSOLUTE;
+    for (uint32_t index = 1; index < 5; index++) {
+        line[index].parent.kind = LF_UI_REF_INSERTED;
+        line[index].parent.operation = index == 1 ? 0 : 1;
+    }
+    lf_ui_scene_command line_commands[32];
+    double block[4] = { -7, -7, -7, -7 };
+    if (inline_block == NULL
+        || apply(document, result.document_revision, line, 5, NULL, 0, line_ids, 5, line_commands, 32, smoke_measure,
+                 &calls, &result) != LF_UI_OK
+        || inline_block(document, line_ids[1], NULL) != LF_UI_INVALID_ARGUMENT
+        || inline_block(document, line_ids[0], block) != LF_UI_INVALID_REFERENCE
+        || inline_block(document, stale, block) != LF_UI_STALE_ID || block[2] != -7
+        || inline_block(document, line_ids[1], block) != LF_UI_OK || block[2] != 24) {
+        fputs("C11 smoke: unexpected containing block of an inline box\n", stderr);
+        goto done;
+    }
     status = 0;
 done:
     destroy(document);

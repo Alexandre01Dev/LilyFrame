@@ -44,7 +44,9 @@ mod record;
 mod tree;
 pub use accessibility::lf_ui_document_read_accessibility;
 pub use tree::lf_ui_document_read_tree;
-pub use cssom::{lf_ui_document_read_boxes, lf_ui_document_read_places, lf_ui_document_read_styles};
+pub use cssom::{
+    lf_ui_document_inline_containing_block, lf_ui_document_read_boxes, lf_ui_document_read_places, lf_ui_document_read_styles,
+};
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
     lf_ui_document_cursor_at, lf_ui_document_hit_test, lf_ui_document_node_states,

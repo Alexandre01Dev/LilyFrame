@@ -1507,6 +1507,18 @@ A try (entry 5) ends with a count of formulas, 0 for none: a record written befo
 whole. The core reads no anchor for a box whose containing block is an inline box: the host places it itself, with its rules
 alone, not its formulas, and it always shows.
 
+`lf_ui_document_inline_containing_block(document, node, out)` gives that host the block: x, y, width and height, in
+`lf_ui_document_read_boxes`' coordinates, of the containing block an inline box is for the absolute boxes in it (CSS 2.1
+§10.1). A new call alone (absent from older libraries of ABI 52); the C# interop does not have it. It is the block the layout
+itself used (`Pass::inline_box_bounds`), kept when the inline box's record is made, in an era-scoped table beside
+`column_rows`, for a positioned box (or one a filter makes hold such boxes) that has an absolute box in it; from the second layout on nothing is
+kept for another. `out` is written for `LF_UI_OK` alone: a null or overlapping pointer is `LF_UI_INVALID_ARGUMENT`; a node that is no
+such block, on no line, or without such a box in it `LF_UI_INVALID_REFERENCE`; `LF_UI_WRONG_DOCUMENT` or `LF_UI_STALE_ID` as
+elsewhere; and `LF_UI_STALE_REVISION` while committed changes wait for their layout. In Chromium 152 (probed through an
+absolute child with all its insets 0, 40 cases, all equal here: over one, two and three lines; left to right, right to left,
+`vertical-rl` and both; with borders and padding and without), it goes from the first fragment's start padding edge to the
+last one's end; when the last one ends before the first one starts, it is 0 wide at the first one's start, never negative.
+
 The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
 `stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is
 placed by its containing block, an ancestor of every anchor it may read, so a containing block answered from the cache is

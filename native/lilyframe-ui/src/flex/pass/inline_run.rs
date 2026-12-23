@@ -2384,6 +2384,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         count,
                     )?;
                     self.ws.results.truncate(base);
+                    self.note_inline_block(index, record, (left, top), (inner_width, baselines))?;
                     record
                 }
                 InlineKind::Text => {
@@ -2644,5 +2645,44 @@ impl Rect4 {
             },
             placed: true,
         }
+    }
+}
+
+/// The containing block an inline box is for the absolute boxes in it (`Workspace::inline_block`): its record's children
+/// and their count (its layout identity), and that block, physical, from its border box's corner.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InlineBlock {
+    pub children: u32,
+    pub child_count: u32,
+    pub rect: [f64; 4],
+}
+
+impl<S: LayoutSource> Pass<'_, '_, '_, S> {
+    /// Keeps the containing block the inline box at entry `index` (its `record` just made, in the run laid out from
+    /// `(left, top)`) is for the absolute boxes in it, for a host that reads it; none when no such box is in it.
+    fn note_inline_block(
+        &mut self,
+        index: usize,
+        record: u32,
+        (left, top): (f64, f64),
+        (inner_width, baselines): (Option<f64>, &[f64]),
+    ) -> Result<(), PassError> {
+        let BoxRecord { node, children, child_count, width, height, .. } = self.ws.records[record as usize];
+        let style = self.own_style(node);
+        let holds = style.contain & crate::flex::contain::HOLDS_ABSOLUTES != 0 || style.position != crate::flex::Position::Static;
+        // (Whether a fixed box is below is not known: a box that would hold one is kept.)
+        let any = style.contain & crate::flex::contain::HOLDS_FIXED != 0 || self.source.may_hold_absolutes(self.ws.source_of(node));
+        if child_count == 0 || !holds || !any {
+            return Ok(());
+        }
+        let Some((start, end)) = self.inline_box_bounds(index, top, inner_width, baselines) else {
+            return Ok(());
+        };
+        let rect = self.ws.inline_rects[index];
+        // (One that ends before it starts, on a later line, has no width: Chromium 152, probed.)
+        let block = (left + start.0 - rect.x, top + start.1 - rect.y, (end.0 - start.0).max(0.0), (end.1 - start.1).max(0.0));
+        let size = if self.frame.is_vertical() { (height, width) } else { (width, height) };
+        let rect = super::frame::physical_rect(block, self.frame, size).into();
+        push(&mut self.ws.inline_blocks, InlineBlock { children, child_count, rect })
     }
 }

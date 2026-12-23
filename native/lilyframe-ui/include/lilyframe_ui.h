@@ -1662,6 +1662,18 @@ uint32_t lf_ui_document_read_places(lf_ui_document *document, const lf_ui_node_i
                                    uint32_t node_count, lf_ui_box *boxes, uint32_t box_capacity,
                                    lf_ui_pointer_result *out_result);
 
+/*
+ * The containing block an inline box is for the absolute boxes in it (CSS 2.1 10.1; additive to document ABI 52:
+ * absent from older libraries, resolve it explicitly): from the start padding edge of its first fragment to the end
+ * one of its last, a negative size taken as zero, in lf_ui_document_read_boxes' coordinates. out takes four values:
+ * x, y, width, height; it is written for LF_UI_OK alone. LF_UI_INVALID_ARGUMENT for a null or overlapping pointer;
+ * LF_UI_INVALID_REFERENCE for a node that is no such block (not an inline box; neither positioned nor made to hold
+ * absolute boxes; on no line; without such a box in it); LF_UI_WRONG_DOCUMENT or LF_UI_STALE_ID for an identifier
+ * that names no live node of the document; LF_UI_STALE_REVISION while changes wait for their layout
+ * (lf_ui_document_hold_layout).
+ */
+uint32_t lf_ui_document_inline_containing_block(lf_ui_document *document, lf_ui_node_id node, double *out);
+
 /* Each node's committed style as the host sent it (getComputedStyle's declared values; used sizes
  * and edges are read_boxes'), its string offsets zero (they named the batch's text; lengths are kept);
  * all zero for an identifier naming no live node. style_capacity must be at least node_count. */

@@ -2954,3 +2954,88 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
     assert_eq!(columns(0.0, multicol_flags::DECORATION_CLONE).unwrap().flags, multicol_flags::DECORATION_CLONE);
     assert!(columns(0.0, 1 << 10).is_none());
 }
+
+/// `lf_ui_document_inline_containing_block`: the block of an inline box over two lines, and each error, which leaves `out`
+/// as it was.
+#[test]
+fn an_inline_containing_block_is_read_or_its_error_said() {
+    let mut doc = Doc::new(0);
+    let display = |mut operation: RawOperation, display: Display, inline: bool| {
+        operation.style.display = DISPLAYS.iter().position(|&entry| entry == (display, inline)).unwrap() as u32;
+        operation
+    };
+    let mut boxed = display(insert_op(inserted_ref(0), 0.0, 0.0, ROW, 2), Display::Block, true);
+    boxed.style.width = RawLength::default();
+    boxed.style.height = RawLength::default();
+    let atom = |parent: u32| display(insert_op(inserted_ref(parent), 40.0, 10.0, ROW, 3), Display::FlowRoot, true);
+    let absolute = |parent: u32| {
+        let mut operation = insert_op(inserted_ref(parent), 1.0, 1.0, ROW, 4);
+        operation.style.position = 1;
+        operation
+    };
+    let mut gone = boxed;
+    gone.style.display = 2; // display: none
+    doc.apply_ok(&[
+        display(insert_op(RawNodeRef::default(), 100.0, 100.0, ROW, 1), Display::Block, false),
+        boxed,
+        atom(1),
+        atom(1),
+        atom(1),
+        boxed,
+        gone,
+        atom(6),
+        boxed,
+        atom(8),
+        absolute(1),
+    ]);
+    let ids = doc.inserted[..11].to_vec();
+    let untouched = [-7.0f64; 4];
+    let read = |doc: &Doc, node: RawNodeId| {
+        let mut out = untouched;
+        // SAFETY: a live document and a writable array apart from it.
+        let status = unsafe { lf_ui_document_inline_containing_block(doc.handle, node, out.as_mut_ptr()) };
+        (status, out)
+    };
+    // (Three boxes 40 wide in 100: from the first line's start to the second one's 40.)
+    let (status, block) = read(&doc, ids[1]);
+    assert_eq!((status, block), (OK, [0.0, 10.0, 40.0, 10.0]));
+    let failed = |status: u32| (status, untouched);
+    // SAFETY: null pointers are refused before any read or write.
+    unsafe {
+        assert_eq!(lf_ui_document_inline_containing_block(doc.handle, ids[1], null_mut()), INVALID_ARGUMENT);
+        let mut out = untouched;
+        assert_eq!(lf_ui_document_inline_containing_block(null_mut(), ids[1], out.as_mut_ptr()), INVALID_ARGUMENT);
+        assert_eq!(out, untouched);
+        let within = doc.handle.cast::<f64>();
+        assert_eq!(lf_ui_document_inline_containing_block(doc.handle, ids[1], within), INVALID_ARGUMENT);
+    }
+    assert_eq!(read(&doc, ids[0]), failed(INVALID_REFERENCE), "a block");
+    assert_eq!(read(&doc, ids[2]), failed(INVALID_REFERENCE), "an inline-block");
+    assert_eq!(read(&doc, ids[5]), failed(INVALID_REFERENCE), "an empty inline box");
+    assert_eq!(read(&doc, ids[8]), failed(INVALID_REFERENCE), "one without an absolute box");
+    assert_eq!(read(&doc, ids[6]), failed(INVALID_REFERENCE), "one not displayed");
+    let mut other = Doc::new(0);
+    assert_eq!(read(&other, ids[1]), failed(WRONG_DOCUMENT));
+    other.apply_ok(&[insert_op(RawNodeRef::default(), 1.0, 1.0, ROW, 1)]);
+    assert_eq!(read(&other, RawNodeId::default()), failed(WRONG_DOCUMENT));
+    // A change waiting for its layout, then laid out.
+    // SAFETY: the test owns the handle exclusively.
+    assert_eq!(unsafe { lf_ui_document_hold_layout(doc.handle, 1) }, OK);
+    doc.apply_ok(&[width_op(existing(ids[0]), 200.0)]);
+    assert_eq!(read(&doc, ids[1]), failed(STALE_REVISION));
+    // SAFETY: as above.
+    assert_eq!(unsafe { lf_ui_document_hold_layout(doc.handle, 0) }, OK);
+    doc.apply_ok(&[]);
+    let (status, block) = read(&doc, ids[1]);
+    assert_eq!((status, block[2]), (OK, 120.0), "one line of the three");
+    // After a panic.
+    // SAFETY: the test owns the handle exclusively.
+    unsafe { (*doc.handle).state_mut().panic_while_staging = true };
+    assert_eq!(doc.apply(&[color_op(existing(ids[0]), 2)]).0, PANIC);
+    assert_eq!(read(&doc, ids[1]), failed(DOCUMENT_POISONED));
+    let mut doc = Doc::new(0);
+    doc.apply_ok(&[insert_op(RawNodeRef::default(), 10.0, 10.0, ROW, 1), insert_op(inserted_ref(0), 1.0, 1.0, ROW, 1)]);
+    let removed = doc.inserted[1];
+    doc.apply_ok(&[remove_op(existing(removed))]);
+    assert_eq!(read(&doc, removed), failed(STALE_ID));
+}

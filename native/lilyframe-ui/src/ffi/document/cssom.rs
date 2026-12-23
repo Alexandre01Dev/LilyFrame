@@ -5,8 +5,9 @@ use std::slice;
 
 use super::pointer::{RawPointerResult, checked_call};
 use super::{
-    BUFFER_TOO_SMALL, DOCUMENT_POISONED, INVALID_COUNT, NO_OPERATION, OK, RawEdges, RawNodeId,
-    RawStyle, UiDocumentHandle, optional_range, raw_id, raw_style,
+    BUFFER_TOO_SMALL, DOCUMENT_POISONED, INVALID_ARGUMENT, INVALID_COUNT, INVALID_REFERENCE, NO_OPERATION, OK,
+    REENTRANT_CALL, RawEdges, RawNodeId, RawStyle, STALE_ID, STALE_REVISION, UiDocumentHandle, WRONG_DOCUMENT,
+    checked_range, enter, optional_range, overlaps, raw_id, raw_style,
 };
 use crate::flex::Edges;
 use crate::retained::{MAX_POINTER_INPUTS, NodeBoxes, NodeId, NodePlace, WaysUp};
@@ -288,4 +289,53 @@ fn sent_style(style: &crate::retained::Style) -> RawStyle {
         line.name_offset = 0;
     }
     raw
+}
+
+/// The containing block an inline box is for the absolute boxes in it (CSS 2.1 §10.1): from its first fragment's start
+/// padding edge to its last one's end one, a negative size taken as zero, where `lf_ui_document_read_boxes` has its
+/// border box; `out` is its x, y, width and height. Additive to document ABI 52.
+///
+/// `LF_UI_INVALID_REFERENCE` for a node that is no such block (not an inline box, one neither positioned nor made to hold
+/// absolute boxes, one on no line, one without such a box in it), `LF_UI_WRONG_DOCUMENT` or `LF_UI_STALE_ID` for an identifier
+/// naming no live node of the document, `LF_UI_STALE_REVISION` while changes wait for their layout
+/// (`lf_ui_document_hold_layout`): `out` is written for `LF_UI_OK` alone.
+///
+/// # Safety
+/// `document` is a live handle from `lf_ui_document_create`, `out` four writable doubles apart from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_inline_containing_block(
+    document: *mut UiDocumentHandle,
+    node: RawNodeId,
+    out: *mut f64,
+) -> u32 {
+    let (Some(document_range), Some(range)) = (checked_range(document, 1), checked_range(out.cast_const(), 4)) else {
+        return INVALID_ARGUMENT;
+    };
+    if overlaps(&document_range, &range) {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked; the caller guarantees exclusive use for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    if handle.poisoned {
+        return DOCUMENT_POISONED;
+    }
+    let document = &handle.document;
+    let id = NodeId::from_parts(node.document, node.slot, node.generation);
+    if id.document() != document.epoch() {
+        return WRONG_DOCUMENT;
+    }
+    if !document.is_live(id) {
+        return STALE_ID;
+    }
+    if document.owes_layout() {
+        return STALE_REVISION;
+    }
+    let Some(block) = document.inline_containing_block(id) else {
+        return INVALID_REFERENCE;
+    };
+    // SAFETY: shape-checked writable range, disjoint from the document.
+    unsafe { out.cast::<[f64; 4]>().write(block) };
+    OK
 }

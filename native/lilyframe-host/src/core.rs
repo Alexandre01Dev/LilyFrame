@@ -713,6 +713,8 @@ unsafe extern "C" {
     pub fn lf_ui_document_want_scene(document: *mut Document, wanted: u32) -> u32;
     /// A node's anchor record (document ABI 52; `Document::sync_anchors` makes it).
     pub fn lf_ui_document_set_anchors(document: *mut Document, node: NodeId, record: *const u8, length: u32) -> u32;
+    /// The containing block an inline box is for the absolute boxes in it: x, y, width and height, written for `OK` alone.
+    pub fn lf_ui_document_inline_containing_block(document: *mut Document, node: NodeId, out: *mut f64) -> u32;
     pub fn lf_ui_document_add_font(document: *mut Document, font: *const TextFont, out: *mut u32) -> u32;
     pub fn lf_ui_document_key_events(
         document: *mut Document,

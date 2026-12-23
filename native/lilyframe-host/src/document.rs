@@ -2218,6 +2218,16 @@ impl Document {
         Some((b, parent))
     }
 
+    /// The containing block an inline box is for the absolute boxes in it, from its first line's start to its last one's
+    /// end, where `read_box` has its box: x, y, width and height. None for a node that is no such block.
+    pub fn read_inline_containing_block(&self, n: usize) -> Option<(f64, f64, f64, f64)> {
+        let id = *self.ids.get(n)?;
+        let mut block = [0.0f64; 4];
+        // SAFETY: a live document, and four values to fill.
+        let status = unsafe { core::lf_ui_document_inline_containing_block(self.doc, id, block.as_mut_ptr()) };
+        (status == core::OK).then(|| block.into())
+    }
+
     /// Where nodes' boxes are: `read_box`'s records with the flags, the border and drawn boxes, the border widths and
     /// the client size alone, which cost no walk of a node's children. One for each node, given to `each` in order: None
     /// for a node without a box.

@@ -3884,13 +3884,11 @@ impl View {
                 let mut found = None;
                 while let Some(p) = at {
                     if self.page.nodes[p].style.position() != 2 {
-                        // (An inline box has no client size, CSSOM View §6: its padding box is what its borders leave.)
+                        // (An inline box goes from its first line's start to its last one's end, CSS 2.1 §10.1.)
                         let inline = self.page.nodes[p].style.display() == crate::style::DISPLAY_INLINE;
-                        found = self.doc.read_box(p).map(|(b, _)| {
-                            let [left, top, right, bottom] = b.border;
-                            let inner = ((b.width - left - right).max(0.0), (b.height - top - bottom).max(0.0));
-                            let (width, height) = if inline { inner } else { (b.client_width, b.client_height) };
-                            (b.x + left, b.y + top, width, height)
+                        let block = if inline { self.doc.read_inline_containing_block(p) } else { None };
+                        found = block.or_else(|| {
+                            self.doc.read_box(p).map(|(b, _)| (b.x + b.border[0], b.y + b.border[1], b.client_width, b.client_height))
                         });
                         break;
                     }
@@ -9154,6 +9152,40 @@ mod anchor_tests {
         let asked = super::HOLDERS_ASKED.with(|asked| asked.get());
         // (Once for each anchor in each round of each of a few layouts.)
         assert!(asked > 0 && asked < count * 40, "{asked}");
+    }
+
+    /// A box anchored in an inline box over several lines: its containing block goes from the first line's start padding edge
+    /// to the last one's end (Chromium 152, measured on each; three boxes of 60 in a row 200 wide, one before the inline box).
+    #[test]
+    fn a_box_is_anchored_in_an_inline_box_over_several_lines() {
+        // (The paragraph's style, how many boxes are in the inline box, the anchored box's style; where it is and its width.)
+        let cases = [
+            ("", 2, "left: anchor(right); right: 0; top: 0", [95.0, 9.0, 100.0]),
+            ("", 2, "left: 0; width: 50%; bottom: anchor(top)", [65.0, 8.0, 65.0]),
+            ("", 4, "left: anchor(right); right: 0; top: 0", [95.0, 9.0, 29.0]),
+            ("", 4, "right: anchor(left); width: 9px; bottom: 0", [76.0, 28.0, 9.0]),
+            ("direction: rtl", 4, "left: anchor(right); right: 0; top: 0", [104.0, 9.0, 34.0]),
+            ("direction: rtl", 4, "left: 0; width: 50%; bottom: anchor(top)", [74.0, 8.0, 32.0]),
+        ];
+        for (index, (block, count, style, expected)) in cases.into_iter().enumerate() {
+            let boxes = "<i></i>".repeat(count);
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} .d {{ width: 200px; height: 200px; line-height: 20px; font-size: 0 }}\
+                 .c {{ position: relative; border: 2px solid; border-left-width: 5px; padding: 1px 4px 3px 6px }}\
+                 i {{ display: inline-block; width: 60px; height: 20px; vertical-align: top }} .c > b {{ position: absolute; height: 5px }}\
+                 .a {{ left: 20px; top: 4px; width: 10px; height: 6px !important; anchor-name: --a }} #t {{ position-anchor: --a }}</style></head><body>\
+                 <div class=d style='{block}'><i></i><span class=c>{boxes}<b class=a></b><b id=t style='{style}'></b></span></div></body></html>"
+            );
+            let dir = std::env::temp_dir().join(format!("lf-inline-lines-{}-{index}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
+            std::fs::remove_dir_all(&dir).ok();
+            view.lay_out_as_shown(800.0, 600.0).unwrap();
+            let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
+            let t = view.doc.read_box(t).unwrap().0;
+            assert_eq!([t.x, t.y, t.width], expected, "{block}, {count}: {style}");
+        }
     }
 
     /// An anchored box in a grid area is moved back inside the whole padding box of its grid, not its area (Chromium 152,
