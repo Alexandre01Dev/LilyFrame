@@ -393,6 +393,13 @@ const DARK_RESIZE_GRIP: u32 = 0x171717FF;
 const DARK_RESIZE_GRIP_EDGE: u32 = 0xB0B0B0FF;
 const CONTROL_RADIUS: f32 = 2.0;
 /// Keep the default control frame only when the page has not styled the control's box.
+/// `LILYFRAME_CORE_ANCHORS=0`: the view resolves every anchored box after layout and the core none, as before it placed
+/// them (a comparison's switch).
+fn core_anchors() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LILYFRAME_CORE_ANCHORS").map_or(true, |value| value != "0"))
+}
+
 fn uses_page_frame(node: &crate::page::Node) -> bool {
     matches!(node.control, Control::Select | Control::ListBox | Control::ColorWell)
         && (node.page_look
@@ -721,6 +728,9 @@ pub struct View {
     subtrees_version: u64,
     /// The nodes whose places are by anchors (`resolve_anchors`), as found at that `subtrees_version`.
     anchored: Option<(u64, Vec<usize>)>,
+    /// The core places the absolute anchored boxes (`Document::sync_anchors`; `LILYFRAME_CORE_ANCHORS=0`: the view
+    /// resolves them all after layout, as before).
+    pub(crate) core_anchors: bool,
     /// Those on an offset path of their containing blocks (`resolve_motion_paths`), found with them.
     on_paths: Vec<usize>,
     /// position: sticky against the window's scroll: the sticky boxes not inside another scroll container (found again
@@ -1414,6 +1424,7 @@ impl View {
             height_for: None,
             subtrees_version: 0,
             anchored: None,
+            core_anchors: core_anchors(),
             on_paths: Vec::new(),
             sticky_for: (u64::MAX, u64::MAX),
             sticky_boxes: Vec::new(),
@@ -3438,7 +3449,8 @@ impl View {
     /// each inset from its containing block's padding box (the viewport for a fixed box), each size the anchor's;
     /// with fallbacks, the first of the element's own rules and their flips that keeps it inside its containing
     /// block. The anchor a name points to is the last element in tree order by that name, outside the anchored
-    /// one. Returns whether a style changed (the page is laid out again).
+    /// one. The absolute ones the core places itself (`core_anchors`): their records are sent instead. Returns whether
+    /// a style or a record changed (the page is laid out again).
     /// Lays the page out as a frame does, without drawing it: then again with the insets and sizes its anchored
     /// elements read from their anchors (`resolve_anchors`), its boxes at their places along their offset paths
     /// (`resolve_motion_paths`). What a page's boxes are once it is shown.
@@ -3516,6 +3528,18 @@ impl View {
 
     pub(crate) fn resolve_anchors(&mut self, viewport_w: f64, viewport_h: f64) -> bool {
         use crate::style::{field, Length};
+        // The core places an absolute box by its anchors where its containing block lays it out (`flex::pass::anchor`),
+        // in a document without writing modes (`Document::frames_sent`): its record is sent, and the page laid out again
+        // when one changed. A fixed box stays the view's: the window's scroll moves it against its anchor.
+        let core = self.core_anchors && !self.doc.frames_sent();
+        let mut sent = false;
+        if self.core_anchors && !self.doc.anchors_current(self.subtrees_version) {
+            let records: Vec<(usize, bool)> = (0..self.page.nodes.len())
+                .filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.names.is_empty() || !a.rules.is_empty()))
+                .map(|n| (n, core && self.page.nodes[n].style.position() == crate::style::POSITION_ABSOLUTE))
+                .collect();
+            sent = self.doc.sync_anchors(&self.page, &records, self.subtrees_version);
+        }
         // Found once, and again only when nodes moved or changed by more than colours: every frame comes through here, and
         // most pages have none (reading every node's record took 13 % of an animated page's frames).
         if self.anchored.as_ref().is_none_or(|(version, _)| *version != self.subtrees_version) {
@@ -3527,7 +3551,7 @@ impl View {
         }
         let anchored = match &self.anchored {
             Some((_, found)) if !found.is_empty() => found.clone(),
-            _ => return false,
+            _ => return sent,
         };
         let mut named: HashMap<String, Vec<usize>> = HashMap::new();
         for (n, node) in self.page.nodes.iter().enumerate() {
@@ -3544,14 +3568,16 @@ impl View {
                 None => return false,
             }
         };
-        let mut changed = false;
+        let mut changed = sent;
         for n in anchored {
-            let spec = self.page.nodes[n].anchor.as_deref().cloned().unwrap_or_default();
-            let Some((own, _)) = self.doc.read_box(n) else { continue };
             let position = self.page.nodes[n].style.position();
-            if position != crate::style::POSITION_ABSOLUTE && position != crate::style::POSITION_FIXED {
+            if position != crate::style::POSITION_ABSOLUTE && position != crate::style::POSITION_FIXED
+                || core && position == crate::style::POSITION_ABSOLUTE
+            {
                 continue;
             }
+            let spec = self.page.nodes[n].anchor.as_deref().cloned().unwrap_or_default();
+            let Some((own, _)) = self.doc.read_box(n) else { continue };
             // The containing block's padding box.
             let cb = if position == crate::style::POSITION_FIXED {
                 Some((self.scroll_x as f64, self.scroll_y as f64, viewport_w, viewport_h))
@@ -8418,6 +8444,8 @@ mod anchor_tests {
         let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         let view = &mut opened.view;
+        // (The view's own resolution: its list is what this reads; the core's records would change the page each time.)
+        view.core_anchors = false;
         let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
         let (b, t) = (named(view, "b"), named(view, "t"));
         let media = view.page.state().media;
@@ -8512,6 +8540,50 @@ mod anchor_tests {
         view.doc.restyle(&view.page, o, crate::style::field::WIDTH, 0);
         view.lay_out_as_shown(400.0, 300.0).unwrap();
         assert_eq!(drawn(view, "r").0, 310.0);
+    }
+
+    /// The core places an absolute anchored box (`Document::sync_anchors`: its record sent, the page laid out again),
+    /// the view a fixed one (the window's scroll moves it against its anchor), and all of them in a page whose styles
+    /// have a direction or a writing mode (`Document::frames_sent`: the core leaves them to their styles there). An
+    /// anchor moved by a restyle moves the box the core places.
+    #[test]
+    fn the_core_places_absolute_anchored_boxes_and_the_view_the_others() {
+        let lay_out = |rtl: bool| {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} {}\
+                 #b {{ position: absolute; left: 40px; top: 30px; width: 100px; height: 20px; anchor-name: --btn }}\
+                 #t {{ position: absolute; position-anchor: --btn; top: anchor(bottom); left: anchor(right); width: 10px; height: 10px }}\
+                 #f {{ position: fixed; top: anchor(--btn bottom); left: anchor(--btn left); width: 10px; height: 10px }}\
+                 </style></head><body><div id=b></div><div id=t></div><div id=f></div></body></html>",
+                if rtl { "html { direction: rtl }" } else { "" }
+            );
+            let dir = std::env::temp_dir().join(format!("lf-anchor-core-{}-{rtl}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+            std::fs::remove_dir_all(&dir).ok();
+            let mut view = opened.view;
+            assert!(view.core_anchors);
+            view.lay_out_as_shown(400.0, 300.0).unwrap();
+            let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            let at = |view: &mut super::View, id: &str| {
+                let (laid, _) = view.doc.read_box(named(view, id)).unwrap();
+                (laid.x, laid.y)
+            };
+            let boxes = (at(&mut view, "t"), at(&mut view, "f"), view.doc.frames_sent());
+            (view, boxes)
+        };
+        let (mut view, boxes) = lay_out(false);
+        assert_eq!(boxes, ((140.0, 50.0), (40.0, 50.0), false));
+        assert_eq!(lay_out(true).1, ((140.0, 50.0), (40.0, 50.0), true));
+        // The anchor 20 lower: the box the core places with it, the page laid out as shown once more.
+        let b = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("b")).unwrap();
+        view.page.nodes[b].style.set_length(360, crate::style::Length::Points(50.0));
+        view.doc.restyle(&view.page, b, crate::style::field::INSET, 0);
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
+        let (laid, _) = view.doc.read_box(t).unwrap();
+        assert_eq!((laid.x, laid.y), (140.0, 70.0));
     }
 
     /// A page laid out as shown (`lay_out_as_shown`, what the WPT runner reads): its anchored box against its anchor
