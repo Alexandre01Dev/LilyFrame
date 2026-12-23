@@ -716,6 +716,8 @@ pub struct Compilation {
     /// The faces `face_of` found, by family list, then language, weight and slant; for the site's faces and the
     /// installed families as they were counted (both only grow: once either has, the memo starts again).
     pub(crate) face_memo: FaceMemo,
+    /// Whether a text's list began with a family without the space, passed over for its first font (`family_of`).
+    pub(crate) spaceless: std::cell::Cell<bool>,
     /// By a platform face: the characters past ASCII known to stay in it (`engine_runs`).
     pub(crate) own_characters: std::cell::RefCell<HashMap<String, HashSet<char>>>,
     /// How many nodes the tree's top reaches, when known: kept by `structure::rebuild_reconciling`, forgotten by a
@@ -880,6 +882,7 @@ impl Compilation {
             around: Vec::new(),
             around_mark: 0,
             face_memo: Default::default(),
+            spaceless: Default::default(),
             own_characters: Default::default(),
             live_nodes: None,
         }

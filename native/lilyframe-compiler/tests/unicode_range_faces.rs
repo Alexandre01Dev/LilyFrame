@@ -17,6 +17,42 @@ fn unicode_range_reads_ranges_single_code_points_and_wildcards() {
     assert!(range_covers(&[(0, 0xFF)], 'a' as u32) && !range_covers(&[(0x400, 0x45F)], 'a' as u32));
 }
 
+/// A family whose ranges leave out the space draws its characters and is not its list's first font, whose face the texts
+/// and the lines have (WPT css-fonts `font-face-unicode-range-2`).
+#[test]
+fn a_family_without_the_space_is_not_the_first_font() {
+    let fonts = std::path::Path::new("/System/Library/Fonts/Supplemental");
+    let folder = std::env::temp_dir().join(format!("lilyframe-spaceless-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    for (from, to) in [("Times New Roman.ttf", "base.ttf"), ("Courier New.ttf", "marks.ttf")] {
+        if std::fs::copy(fonts.join(from), folder.join(to)).is_err() {
+            eprintln!("no {from} on this machine: not tested");
+            return;
+        }
+    }
+    let html = "<!DOCTYPE html><style>@font-face { font-family: Base; src: url(base.ttf) } @font-face { font-family: Marks; src: url(marks.ttf); unicode-range: U+26, U+30-39 }\n\
+        @font-face { font-family: Spaced; src: url(marks.ttf); unicode-range: U+20-39 } p { font-family: Marks, Base } #c { font-family: Spaced, Base } #d { font-family: Marks }</style>\n\
+        <p id=a>R &amp;22 D</p><p id=b>RD</p><p id=c>R 2</p><p id=d>2 R</p>";
+    std::fs::write(folder.join("index.html"), html).unwrap();
+    let page = compile_site(&folder.to_string_lossy(), "index.html", desktop_options(800.0, 600.0)).unwrap();
+    let runs = |id: &str| -> Vec<(String, String)> {
+        let node = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).expect(id);
+        let texts = page.tree.descendants_and_self(node).into_iter().filter(|&n| page.tree[n].text.is_some());
+        texts.map(|n| (page.tree[n].text.clone().unwrap(), page.tree[n].text_style.face.clone().unwrap_or_default())).collect()
+    };
+    let strut = |id: &str| page.tree.nodes.iter().find(|n| n.name.as_deref() == Some(id)).and_then(|n| n.strut.as_ref()).map(|s| s.face.clone().unwrap_or_default());
+    let of = |all: &[(&str, &str)]| all.iter().map(|&(t, f)| (t.to_string(), f.to_string())).collect::<Vec<_>>();
+    assert_eq!(runs("a"), of(&[("R ", "base"), ("&22", "marks"), (" D", "base")]));
+    assert_eq!(runs("b"), of(&[("RD", "base")]));
+    assert_eq!(runs("c"), of(&[("R", "base"), (" 2", "spaced")]));
+    // (With no other family, the standard font.)
+    let d = runs("d");
+    assert_eq!((d.len(), d[0].1.as_str(), d[1].0.as_str()), (2, "marks", " R"));
+    assert!(d[1].1 != "marks", "{d:?}");
+    assert_eq!((strut("a").as_deref(), strut("c").as_deref()), (Some("base"), Some("spaced")));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// A font of this machine with no Latin `a` and a character Arial lacks, and that character: what a subset without
 /// Latin stands for. None on a machine without one (the test then passes, saying so).
 fn font_without_latin(arial: &TrueType) -> Option<(String, char)> {

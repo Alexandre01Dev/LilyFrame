@@ -1540,11 +1540,36 @@ impl Compilation {
         order.first().copied().unwrap_or(0)
     }
 
-    /// Whether a family the host is told of draws `c`'s text: not one of the page's own whose font for it no source gives,
-    /// which a browser passes over for the list's next.
-    fn family_draws(&self, family: &str, c: &Computed) -> bool {
-        !self.cascade.font_faces.iter().any(|r| r.family == family)
-            || crate::site::face_reads(&self.matched_face(family, c.font_weight, c.font_style != "normal").0)
+    /// How a family the host is told of draws `c`'s text: None for one of the page's own whose font for it no source gives,
+    /// which a browser passes over for the list's next; Some(false) for one whose rules' ranges leave out the space: its
+    /// characters are drawn in it, but it is never the list's first font, whose metrics lines take (CSS Fonts 4 §5.2;
+    /// Blink's `FontFallbackList::DeterminePrimarySimpleFontData`).
+    fn family_draws(&self, family: &str, c: &Computed) -> Option<bool> {
+        if !self.cascade.font_faces.iter().any(|r| r.family == family) {
+            return Some(true);
+        }
+        let face = self.matched_face(family, c.font_weight, c.font_style != "normal").0;
+        let spaced = || crate::site::face_segments(&face).is_none_or(|all| all.iter().any(|s| crate::cascade::range_covers(&s.ranges, 0x20)));
+        crate::site::face_reads(&face).then(spaced)
+    }
+
+    /// The families without the space (`family_draws`) that come in a text's list before the one it is set in.
+    fn spaceless_families(&self, c: &Computed) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(installed) = self.options.installed_families.as_ref().filter(|_| self.spaceless.get()) else { return out };
+        let script = crate::fallback::script_of(c.lang.as_deref());
+        for listed in c.font_family.split(',') {
+            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
+            if self.generic_family(&name, script).is_some() {
+                break;
+            }
+            match installed.contains(&name).then(|| self.family_draws(&name, c)).flatten() {
+                Some(true) => break,
+                Some(false) => out.push(name),
+                None => {}
+            }
+        }
+        out
     }
 
     /// A generic family's font for a script (`fallback::generic`); on a page compiled for macOS (`Platform::platforms`
@@ -1577,8 +1602,10 @@ impl Compilation {
             if let Some(g) = generic {
                 return g.to_string();
             }
-            if installed.contains(&name) && self.family_draws(&name, c) {
-                return name;
+            match installed.contains(&name).then(|| self.family_draws(&name, c)).flatten() {
+                Some(true) => return name,
+                Some(false) => self.spaceless.set(true),
+                None => {}
             }
         }
         crate::fallback::standard(script).to_string()
@@ -1588,6 +1615,7 @@ impl Compilation {
     pub(super) fn families_of(&self, c: &Computed) -> Vec<String> {
         let mut all = self.font_group(c).0;
         all.push(self.family_of(c));
+        all.extend(self.spaceless_families(c));
         all
     }
 
@@ -1633,6 +1661,35 @@ impl Compilation {
     /// character is drawn in the first of its rules (the last declared first) whose range holds it and whose file has
     /// it; the characters none of them has go on to the font group and the system's fallback, as a face's own.
     pub(crate) fn fallback_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
+        let before: Vec<_> = self.spaceless_families(c).iter().filter_map(|f| crate::site::face_segments(&self.fallback_face(f, c)?)).collect();
+        if before.is_empty() {
+            return self.face_runs(text, face, c);
+        }
+        // The characters of the families passed over for the first font are drawn in them; the text between, as it is.
+        let mut parts: Vec<(String, Option<String>)> = Vec::new();
+        let mut from = 0;
+        let between = |parts: &mut Vec<_>, text: &str| {
+            if !text.is_empty() {
+                parts.extend(self.face_runs(text, face, c).unwrap_or_else(|| vec![(text.to_string(), None)]));
+            }
+        };
+        for (at, ch) in text.char_indices() {
+            let code = ch as u32;
+            let drawn_in = before.iter().flat_map(|all| all.iter()).find(|s| crate::cascade::range_covers(&s.ranges, code) && s.font().is_some_and(|f| f.has(code)));
+            let Some(segment) = drawn_in else { continue };
+            between(&mut parts, &text[from..at]);
+            match parts.last_mut() {
+                Some(last) if from == at && last.1.as_deref() == Some(segment.face.as_str()) => last.0.push(ch),
+                _ => parts.push((ch.to_string(), Some(segment.face.clone()))),
+            }
+            from = at + ch.len_utf8();
+        }
+        between(&mut parts, &text[from..]);
+        parts.iter().any(|p| p.1.is_some()).then_some(parts)
+    }
+
+    /// The runs of a text (`fallback_runs`) from the family its face is of.
+    fn face_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
         let Some(segments) = crate::site::face_segments(face) else { return self.engine_runs(text, face, c) };
         // (What no rule's range holds is the next family's, though the file of the face's own rule may have it.)
         let next = std::cell::OnceCell::new();
