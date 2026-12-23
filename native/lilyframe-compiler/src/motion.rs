@@ -135,16 +135,14 @@ fn is_ident(token: &str) -> bool {
     token.chars().next().is_some_and(|c| c.is_alphabetic() || c == '-' || c == '_')
 }
 
-/// A CSS time in milliseconds (`s` or `ms`); None when it is not one.
+/// A CSS time in milliseconds (`s` or `ms`); None when it is not one: a time has a unit, 0 too (CSS Values 4 §7.2; in
+/// `animation: a 1s both 0` the 0 is how many times it runs).
 pub fn time(value: &str) -> Option<f64> {
     let value = value.trim().to_lowercase();
-    if let Some(ms) = value.strip_suffix("ms").and_then(number) {
-        return Some(ms);
+    match value.strip_suffix("ms") {
+        Some(ms) => number(ms),
+        None => value.strip_suffix('s').and_then(number).map(|seconds| seconds * 1000.0),
     }
-    if let Some(s) = value.strip_suffix('s').and_then(number) {
-        return Some(s * 1000.0);
-    }
-    (value == "0").then_some(0.0)
 }
 
 /// steps()'s jump positions (CSS Easing 1 §3.1).
