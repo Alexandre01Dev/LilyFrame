@@ -73,6 +73,12 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | columns and their breaks, anchors, absolute boxes, right-to-left columns (`14be8ef3`; 334 won, 11 lost) | 29,166 | 94.6 % |
 | security and private pages, no change of layout (`55eb1441`) | 29,166 | 94.6 % |
 | line clamps, scroll snapping, initial letters, first lines, translated boxes in columns (`c232859f`) | 29,340 | 95.2 % |
+| lines of atomic inlines and of `nowrap`, `text-fit`, ruby, one HTML parser (`4c37df91`; 0.3.15 is the row before) | 29,510 | 95.7 % |
+| anchors read in `calc()`, their percentages and their scrolling, by a second Mac | 29,597 | 96.0 % |
+| flex and grid alignment, `sibling-index()`, scroll bars' room, by a Windows PC | 29,614 | 96.1 % |
+| CSS 2: list markers, `<details>`, tables, cascade layers, calculations; empty boxes at a line's end (59 won, 19 lost, of which 17 are mended in the last row) | 29,654 | 96.2 % |
+| nested columns with spanners and absolute boxes (`3ffe26ed`; 19 won, none lost) | 29,673 | 96.3 % |
+| namespaces in selectors, vertical captions, zoomed pages, font features (`eb4bb7dc`; 22 won, 3 lost) | 29,692 | 96.3 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
 row before: the last won 39 pages and lost none.
@@ -87,7 +93,8 @@ Three things about the measure itself, found on the way and mended:
 
 Pages counted as lost because Chromium 152, the reference, does not do what newer browsers do (Edge 159 was asked): 11 of
 `flow-start` and `flow-end`, 6 of `css-viewport/zoom/shape-outside-*`, 4 of `*-single-axis-scroll-container`, 2 of
-`intrinsic-percent-replaced`. We follow the newer ones and the share pays for it.
+`intrinsic-percent-replaced`, 1 of `css-sizing/replaced-percent-min-width-max-content`, and `border-spacing-014`, `-036`
+and `-047` of CSS 2. We follow the newer ones and the share pays for it: 27 pages.
 
 The runner shapes scripts that join or stack their letters (Arabic, Indic) as the browser itself does since the row of
 27,912: before, it compared pages of these scripts with letters laid one by one.
@@ -530,6 +537,43 @@ yet**: only group opacity and filters are). A text is in subpixels unless it is 
 
 macOS draws every text in gray: nothing is to change there.
 
+- **`border-spacing`**: Chromium 152 cuts it to whole pixels of the screen (`1cm` spaces cells 37 px apart), Edge 159 keeps
+  the fraction to 1/64 px (37.78). We follow Edge 159.
+- **Where a line of `white-space: nowrap` and atomic inlines breaks** (about 960 lines of our own laid out by both): in a
+  `nowrap` box there is no break between two atomic inlines, also when the box has no text; one in a `nowrap` parent gives
+  none after it, the end of a `nowrap` box in a wrapping parent does. The trailing space of a `nowrap` box joins what follows
+  it, with no break there, unless a space that wraps comes next. Between two texts, or a text and an atomic inline, the
+  wrapping of the one before decides, and then Unicode's line breaking (an atomic inline is U+FFFC there).
+- **Inline boxes with nothing in them** (or white space alone) that come after the break stay at the end of the line that
+  breaks, however wide their padding, after the text's end without the collapsed space; the narrowest width of a text counts
+  them with the piece before. One that holds only an absolute box is not empty: it goes to the next line with it.
+- **An absolute box in a line** is where the next thing would be: right after some content it stays on that line, right
+  after an empty box it is at the start of the next, unless the text that follows begins with an ideograph.
+- **`:first-line` with a smaller font** does not make the first line lower: the block's own strut keeps its font (16 px of
+  text, 10 px on its first line: 18 px high).
+- **Columns filled in turn, nested in others**: as high as what is in their flow, not as their absolute boxes; these are
+  broken in columns as high as the room left in the outer column.
+
+| Rows of our own that differ from Chromium 152 | rows | before (`c232859f`) | CSS 2 lot alone | now |
+|---|---|---|---|---|
+| `nowrap` and atomic inlines, third set | 210 | 134 | 22 | 22 |
+| fourth set | 121 | 38 | 9 | 2 |
+| fifth set | 390 | 232 | 72 | 42 |
+| sixth set | 108 | not run | 15 | 7 |
+| empty boxes at a line's end | 50 | not run | 5 | 0 |
+
+What is left there: after an atomic inline that wraps, a `nowrap` box that starts with a space (3 rows); `<wbr>` has a box of
+no width with us and none in Chromium; `<b> </b>` after a collapsed space has a rectangle of zeros there. The others were not
+looked at one by one.
+
+### Tests that proved nothing
+
+On 23 December 2026, 37 tests of the host's `css2_boxes.rs`, 2 of `outside_markers.rs` and 1 of `blocks_in_inline_boxes.rs`
+were found to compare two empty lists: they opened a page, never laid it out, and passed. They lay it out now and say so
+when a list is empty. Laid out, 22 of 35 tests of the first file failed. Each of its rows was then put beside
+Chromium 152: in some the expectation was wrong, in others the engine is. A test is now run once without its mend, and must
+fail, before it is taken.
+
 ## Equal to itself
 
 Several shortcuts are only allowed because a test shows that they change nothing:
@@ -562,6 +606,32 @@ lay out the ones they hold in rows (`MAX_BAND_LEVELS`): 40 levels cut at each on
 with a float first, 89 for 83. What stays 2^k is a box that holds columns and is asked for two sizes: with
 `min-height: min-content`, 4, 8, 16 and 32 layouts for one to four levels, then 16 a level (608 for 40 levels, 42
 without columns).
+### Pages of tens of thousands of siblings
+
+A search among a box's siblings costs nothing on a page of the tests and hangs on one of 40,000 children. Eleven such pages
+are timed at each lot (`page` command of the WPT runner, which is not optimised: compare the columns, never quote them as
+the browser's speed). Processor time, seconds:
+
+| Page (40,000 children, but for the last lines) | before | `3ffe26ed` |
+|---|---|---|
+| absolute boxes in a split inline box, the first ones | 46.2 | 2.9 |
+| the same, the last ones | 166.1 | 2.9 |
+| floats in one inline box | 27.4 | **23.6** |
+| blocks and absolute boxes in inline boxes | | 6.0 |
+| split inline boxes in each other | | 6.6 |
+| empty inline boxes, between breaks, nested | | 2.3 to 3.1 |
+| 4,000 empty boxes, each followed by a space | 32.1 | 0.5 |
+
+The floats are still quadratic: each room asked reads every float again. Known, not mended.
+
+### The stack
+
+A program that takes the engine in may give it a thread of 2 MiB (FrogLight's own has 64). Every kind of box nested down to
+the deepest level (128) lays out in less, in a release build on an M1: 1,094 KiB for absolute boxes, 1,020 for inline
+blocks, 990 for writing modes in turn, 871 for grids, 782 for floats, 707 for blocks, 604 for tables, 545 for flex
+containers (`every_kind_of_box_at_the_deepest_level_lays_out_on_a_thread_s_stack`). A debug build takes more, up to 4 MiB:
+one test had to be given a larger stack for it.
+
 ## What an image a script adds costs
 
 **Method.** One test, `cost_of_rows_cloned_from_a_template` (`native/lilyframe-jsbridge/src/tests.rs`, ignored by the
