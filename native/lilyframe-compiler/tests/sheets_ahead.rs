@@ -51,7 +51,7 @@ fn a_page_from_the_webs_sheets_and_scripts_are_asked_at_once() {
             "ahead https://app.test/c.css",
             "ahead https://app.test/first.js",
             "ahead https://cdn.test/d.js",
-            "ahead https://app.test/m.js"
+            "ahead module\nhttps://app.test/m.js"
         ],
         "all of them asked, the sheets first, before any sheet is read: {asked:?}"
     );

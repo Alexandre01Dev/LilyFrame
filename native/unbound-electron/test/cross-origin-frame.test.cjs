@@ -6,7 +6,7 @@
 //   `did-frame-finish-load`), `mainFrame.framesInSubtree`, and webRequest's `subFrame`;
 // - each realm's origin, and HTML's cross-origin WindowProxy both ways (contentDocument null, SecurityError);
 // - postMessage both ways with event.origin and event.source;
-// - each origin's cookies, kept apart;
+// - each origin's cookies, kept apart, the frame's only those that say SameSite=None (another site's);
 // - a classic script of the other origin in the page.
 // It runs in a window, in a WebContentsView, and in a WebContentsView drawn in its window's process
 // (UNBOUND_ELECTRON_VIEWS=inprocess). It is skipped when FrogLight, the engine or the JS bridge is not built. Only

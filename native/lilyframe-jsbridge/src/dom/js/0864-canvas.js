@@ -7,20 +7,62 @@
   // end of the call to show in its canvas's box (09-host.js); toDataURL, toBlob and convertToBlob encode it natively
   // (src/image: PNG, JPEG). A bitmap an image of another origin was drawn into is tainted: reading it back throws a
   // SecurityError, as in a browser. The pixels and the taint live behind WeakMaps whose methods are taken as the DOM
-  // starts; a page that replaces other built-ins may still see a bitmap's pixels on their way (README, Canvas). ----
+  // starts, and no built-in a page may replace is handed a bitmap's pixels (pixels, below). ----
   // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
   /* global attributeSteps:writable */
   const CANVAS_MAX_SIDE = 32767;
   const CANVAS_MAX_AREA = 2 ** 28;
   const SVG_NS_ID = 2;
   // (Pixels written four bytes at a time where the machine is little-endian: every one the bridge is built for.)
-  const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
-  const pixelWords = (px) => new Uint32Array(px.buffer, px.byteOffset, px.length >> 2);
+  const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1; // (pixels: none yet, the DOM starts)
   // The canvas's slots (an ImageData's, a context's, a bitmap's pixels and taint), each kept in a WeakMap reached through
   // its methods as they were when the DOM started (the check of lily/wasm-canvas, N2: a page that replaced
-  // WeakMap.prototype.get was handed a tainted bitmap's slots, its pixels and its flag). (Other built-ins a page replaces
-  // still see a canvas's pixels on their way: see the README, Canvas.)
+  // WeakMap.prototype.get was handed a tainted bitmap's slots, its pixels and its flag).
   const slotApply = Reflect.apply, slotGet = WeakMap.prototype.get, slotSet = WeakMap.prototype.set;
+  // ---- Pixels. A bitmap's are an array of the page's realm, and may be another site's picture, one its user is signed in
+  // for: a page that replaced a built-in the array is handed to has it, and one that has a clean canvas's has what is drawn
+  // there later. So, of everything that carries pixels (its name ends in `px`, or in `px32` for words):
+  // - it is made, copied, filled and seen as words by the functions here alone, from built-ins taken as the DOM starts; its
+  //   length is its bitmap's (4 * w * h), never asked of it; for the rest it is read and written by index, which no page
+  //   comes between, or given to a native function. (No `slice` nor `subarray`, taken or not: they ask the page's
+  //   prototypes for a constructor. Nor a typed array made from another: Bellard's QuickJS asks as much of its buffer.)
+  // - an object that holds it has no prototype, and says all it may be asked for: an accessor a page puts on
+  //   Object.prototype under a name an object lacks is handed the object. It is in no array nor Map a page's methods see.
+  // - no code of the page's runs between the moment a bitmap is known to be clean and the one its pixels are taken: what
+  //   converts the page's arguments, or calls a built-in, comes before; and drawing, which goes on for long, has it that
+  //   nothing else is drawn meanwhile (`drawing`).
+  // src/tests/pixel_sources.rs reads the files of the bridge for the first two; lilyframe-host's tests/foreign_answers.rs
+  // tries them, on a page whose built-ins all look at what they are given. ----
+  const PX = Object.freeze({
+    __proto__: null, U8C: Uint8ClampedArray, U32: Uint32Array, protoOf: Object.getPrototypeOf,
+    buffer: Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer').get,
+    offset: Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'byteOffset').get,
+    byteLength: Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength').get,
+    set: Object.getPrototypeOf(Uint8Array.prototype).set, fill: Object.getPrototypeOf(Uint8Array.prototype).fill,
+  });
+  // Pixels for `n` bytes, transparent black (throws what the engine does when it has no room).
+  const newPixels = (n) => new PX.U8C(n);
+  // The same pixels in an array of this realm's own (`n` bytes).
+  function copyPixels(px, n) {
+    const out = new PX.U8C(n);
+    slotApply(PX.set, out, [px]);
+    return out;
+  }
+  // The pixels as words, four bytes each, from the array's start (one that has its buffer to itself).
+  const pixelWords = (px) => new PX.U32(slotApply(PX.buffer, px, []));
+  const fillWords = (px32, word, from, to) => { slotApply(PX.fill, px32, [word, from, to]); };
+  // `h` rows of `n` bytes copied: from `from` in `px`, `stride` further each row; to `to` in `out`, `outStride` further.
+  function copyRows(px, from, stride, out, to, outStride, n, h) {
+    const buffer = slotApply(PX.buffer, px, []);
+    from += slotApply(PX.offset, px, []);
+    if (n === stride && n === outStride && h > 1) { n *= h; h = 1; }
+    for (let y = 0; y < h; y++, from += stride, to += outStride) slotApply(PX.set, out, [new PX.U8C(buffer, from, n), to]);
+  }
+  // Whether something is being drawn (one for all the realms of the page: an iframe's functions draw on its canvases).
+  const drawing = shared.drawing || (shared.drawing = { __proto__: null, now: false });
+  // What an image gives a canvas (imageSource): its pixels, or null; whether they may be read back; whether they change
+  // after (`live`), or are the asker's own to keep (`own`).
+  const sourceOf = (px, w, h, clean, opaque, live, own) => ({ __proto__: null, px, w, h, clean, opaque, live, own });
   // An iframe of the page's origin has a realm of its own, a DOM and canvas slots with it, and objects pass between the
   // two: a page draws its bitmap in an iframe's canvas, or calls its own canvas with the functions of an iframe it put in
   // for them (krunker.io's loader: 28 bitmaps refused as no image, and its canvases never shown). So what a realm's slots
@@ -105,7 +147,7 @@
   function pixelArray(w, h, what) {
     if (w * h > CANVAS_MAX_AREA) throw new RangeError(`${what}: Out of memory at ImageData creation.`);
     try {
-      return new Uint8ClampedArray(w * h * 4);
+      return newPixels(w * h * 4);
     } catch {
       throw new RangeError(`${what}: Out of memory at ImageData creation.`);
     }
@@ -379,18 +421,20 @@
     s.made = true;
     if (!w || !h || w > CANVAS_MAX_SIDE || h > CANVAS_MAX_SIDE || w * h > CANVAS_MAX_AREA) return null;
     try {
-      s.px = new Uint8ClampedArray(w * h * 4);
+      s.px = newPixels(w * h * 4);
     } catch {
       return (s.px = null);
     }
     // An opaque context starts opaque black.
     if (!s.alpha) {
-      if (LITTLE_ENDIAN) pixelWords(s.px).fill(0xFF000000);
-      else for (let i = 3; i < s.px.length; i += 4) s.px[i] = 255;
+      if (LITTLE_ENDIAN) fillWords(pixelWords(s.px), 0xFF000000, 0, w * h);
+      else for (let i = 3; i < w * h * 4; i += 4) s.px[i] = 255;
     }
     return s.px;
   }
   // The bitmap reset (its size set again): cleared, the drawing state back to its defaults; a tainted one stays so.
+  // (On purpose: Chromium calls a canvas clean again once it is reset. Here a page's own code may run while a picture is
+  // drawn, between the taint and the copy, and would reset the canvas there: foreign_answers.rs, 'a canvas reset...'.)
   function resetContext(s) {
     if (s.gl) { s.gl.resize(); return; }
     if (s.home !== canvasHome) { s.home.resetContext(s); return; }
@@ -405,9 +449,11 @@
   function makeContext(proto, element, offscreen, options) {
     const ctx = Object.create(proto);
     const alpha = !(options && typeof options === 'object' && 'alpha' in options) || !!options.alpha;
-    contexts.set(ctx, { home: canvasHome, element, offscreen, alpha, state: defaultState(), stack: [], px: null, w: 0, h: 0, made: false, clean: true });
+    contexts.set(ctx, newSlots(element, offscreen, alpha, defaultState(), false));
     return ctx;
   }
+  const newSlots = (element, offscreen, alpha, state, made) => ({ __proto__: null, home: canvasHome, element, offscreen, alpha, state, stack: [],
+    path: null, gl: null, px: null, w: 0, h: 0, made, clean: true });
   // The element a context's pixels show in (its canvas, or the placeholder of its OffscreenCanvas), or null.
   function shownBy(s) {
     if (s.element) return placeholders.has(s.element) ? null : s.element;
@@ -418,9 +464,9 @@
   // that realm instead, as a frame (postFrame): its size, its pixels (copied natively) and whether it may be read back,
   // from this realm's own slots. (A worker's realm takes them after each turn of its event loop.) A frame ports.rs refuses
   // (past the 64 MiB a world's messages may wait in, a pixel byte of 128 or more counting two) is lost, and the console
-  // says so (the check of lily/wasm-canvas, N4): the canvas element keeps showing the frame before.
-  const takeCanvases = () => {
-    const out = [];
+  // says so (the check of lily/wasm-canvas, N4): the canvas element keeps showing the frame before. (Each given to `show`,
+  // null for nobody: a list of them would go through the page's Array.prototype.)
+  const takeCanvases = (show) => {
     // WebGL's contexts drawn into give their pixels to their slots first (cleared after a frame, as a browser's are once
     // composited, unless preserveDrawingBuffer): a frame ran since the last time when 07-window.js's lastFrame moved.
     if (webglApi) {
@@ -439,10 +485,9 @@
         continue;
       }
       const element = shownBy(s);
-      if (element) out.push({ element, px: s.px, w: s.w, h: s.h });
+      if (element && show !== null) show(element, s.px, s.w, s.h);
     }
     dirtyCanvases.clear();
-    return out;
   };
   // A frame of an OffscreenCanvas drawn in another realm, for the canvas element of this realm it shows in (`record`,
   // the placeholder's: 0865-workers.js checked its size and pixels): the placeholder's bitmap from now on, which the host
@@ -484,7 +529,7 @@
       try {
         webglApi = setup({
           native: N.webgl, fail, changed, imageSource, sizeOf: canvasSizeOf, queueTask, fireEvent, Event, eventInterface,
-          imageDataOf: (v) => { const d = imageDataSlots.get(v); return d ? { px: d.data, w: d.width, h: d.height } : null; },
+          imageDataOf: (v) => { const d = imageDataSlots.get(v); return d ? { __proto__: null, px: d.data, w: d.width, h: d.height } : null; },
           isBitmap: (o) => bitmapSlots.has(o),
         });
       } catch (e) {
@@ -519,7 +564,7 @@
     }
     const api = webgl();
     if (!api) return null;
-    const s = { home: canvasHome, element, offscreen: null, alpha: true, gl: null, px: null, w: 0, h: 0, made: true, clean: true };
+    const s = newSlots(element, null, true, null, true);
     const gl = api.create(s, element, version, options);
     if (!gl) return null;
     contexts.set(gl, s);
@@ -536,7 +581,7 @@
     }
     const api = webgl();
     if (!api) return null;
-    const s = { home: canvasHome, element: null, offscreen: r, alpha: true, gl: null, px: null, w: 0, h: 0, made: true, clean: true };
+    const s = newSlots(null, r, true, null, true);
     const gl = api.create(s, o, version, options);
     if (!gl) return null;
     contexts.set(gl, s);
@@ -544,6 +589,8 @@
     return gl;
   }
 
+  // (A picture is not drawn while another is: only a page that replaced a built-in the drawing calls gets here.)
+  const busyDrawing = (what) => fail('InvalidStateError', `${what}: Another image is being drawn.`);
   // Straight-alpha source-over of one pixel.
   function blend(px, i, r, g, b, a) {
     if (a <= 0) return;
@@ -598,8 +645,9 @@
       if (x1 <= x0 || y1 <= y0) return;
       if (LITTLE_ENDIAN && (!rgba || alpha >= 1)) {
         const word = !rgba ? (s.alpha ? 0 : 0xFF000000) : (0xFF000000 | (rgba[2] << 16) | (rgba[1] << 8) | rgba[0]) >>> 0;
-        const u32 = pixelWords(px);
-        for (let y = y0; y < y1; y++) u32.fill(word, y * s.w + x0, y * s.w + x1);
+        const px32 = pixelWords(px);
+        if (x0 === 0 && x1 === s.w) { fillWords(px32, word, y0 * s.w, y1 * s.w); return; }
+        for (let y = y0; y < y1; y++) fillWords(px32, word, y * s.w + x0, y * s.w + x1);
         return;
       }
       for (let y = y0; y < y1; y++) {
@@ -616,8 +664,11 @@
   }
 
   // The rectangle filled with a pattern: each device pixel the image's pixel under it in user space, the image tiled
-  // from the origin across and down as it repeats (nearest pixel).
+  // from the origin across and down as it repeats (nearest pixel). (Whose the image is, is said again here: the page's
+  // Array.prototype.pop may restore a state it made, with a pattern no `fillStyle` was given.)
   function fillPattern(s, x, y, w, h, p) {
+    if (drawing.now) throw busyDrawing("Failed to execute 'fillRect' on 'CanvasRenderingContext2D'");
+    if (!p.clean) s.clean = false;
     const px = bitmapOf(s);
     if (!px || !p.px) return;
     [x, y, w, h] = normRect(x, y, w, h);
@@ -726,15 +777,15 @@
       else return null;
     }
     weight = weight || 400;
-    let px;
-    if (size in FONT_KEYWORD_SIZES) px = FONT_KEYWORD_SIZES[size];
-    else if (size === 'larger') px = em * 1.2;
-    else if (size === 'smaller') px = em / 1.2;
+    let points;
+    if (size in FONT_KEYWORD_SIZES) points = FONT_KEYWORD_SIZES[size];
+    else if (size === 'larger') points = em * 1.2;
+    else if (size === 'smaller') points = em / 1.2;
     else {
       const unit = /[a-z%]+$/.exec(size)[0], n = parseFloat(size);
-      px = unit === 'em' || unit === 'rem' ? n * em : unit === '%' ? (n * em) / 100 : unit === 'ex' || unit === 'ch' ? (n * em) / 2 : n * FONT_UNITS[unit];
+      points = unit === 'em' || unit === 'rem' ? n * em : unit === '%' ? (n * em) / 100 : unit === 'ex' || unit === 'ch' ? (n * em) / 2 : n * FONT_UNITS[unit];
     }
-    if (!Number.isFinite(px) || px < 0) return null;
+    if (!Number.isFinite(points) || points < 0) return null;
     const families = [];
     FONT_FAMILY.lastIndex = 0;
     rest = rest.trim();
@@ -753,8 +804,8 @@
     const n = (x) => String(+x.toPrecision(6));
     // (oblique is drawn and given back as italic, as Chromium does)
     const css = (style ? 'italic ' : '') + (weight === 700 ? 'bold ' : weight !== 400 ? n(Math.round(weight)) + ' ' : '') +
-      (variant ? 'small-caps ' : '') + n(px) + 'px ' + families.map((f) => (/\s/.test(f) ? '"' + f + '"' : f)).join(', ');
-    return { css, size: px, weight, italic: !!style, families };
+      (variant ? 'small-caps ' : '') + n(points) + 'px ' + families.map((f) => (/\s/.test(f) ? '"' + f + '"' : f)).join(', ');
+    return { css, size: points, weight, italic: !!style, families };
   }
   // (what em and % are of: a canvas element in the document, the medium size it inherits; else, as Chromium, the
   // default font's 10px)
@@ -864,7 +915,7 @@
   // entries are reached through Map methods taken as the DOM starts (a page replacing Map.prototype.get is not handed an
   // image's pixels, which may be another origin's).
   const cacheGet = Map.prototype.get, cacheSet = Map.prototype.set, cacheDelete = Map.prototype.delete, cacheClear = Map.prototype.clear;
-  const decodedImages = new Map(); // absolute URL -> { url, rec, px, w, h, older, newer }
+  const decodedImages = new Map(); // absolute URL -> { url, rec, px, w, h, foreign (imageBytesOf's), older, newer }
   const DECODED_IMAGES_MAX = 32 * 1024 * 1024;
   let decodedBytes = 0, decodedOldest = null, decodedNewest = null, decodedWarned = false;
   function unlinkDecoded(e) {
@@ -881,7 +932,7 @@
   function dropDecoded(e) {
     unlinkDecoded(e);
     slotApply(cacheDelete, decodedImages, [e.url]);
-    decodedBytes -= e.px.length;
+    decodedBytes -= e.w * e.h * 4;
   }
   function clearDecoded() {
     slotApply(cacheClear, decodedImages, []);
@@ -892,7 +943,7 @@
     const room = typeof N.imageRoom === 'function' ? N.imageRoom() : -1;
     return room < 0 ? DECODED_IMAGES_MAX : Math.min(DECODED_IMAGES_MAX, (decodedBytes + room) / 4);
   }
-  // The pixels of a record of a raster image ({ px, w, h }), or null (no bytes to be had, not decoded, no memory).
+  // The pixels of a record of a raster image ({ px, w, h, foreign }), or null (no bytes to be had, not decoded, no memory).
   function imagePixelsOf(rec) {
     if (!rec || rec.kind !== 'raster' || rec.undecodable || !rec.w || !rec.h) return null;
     const known = slotApply(cacheGet, decodedImages, [rec.url]);
@@ -902,15 +953,16 @@
       return known;
     }
     if (known) dropDecoded(known);
-    const bytes = imageBytesOf(rec);
+    const { bytes, foreign } = imageBytesOf(rec);
     if (bytes === null || bytes === undefined) return null;
+    const w = rec.w, h = rec.h, size = w * h * 4;
     let px = null;
-    try { px = pixelArray(rec.w, rec.h, 'decode'); } catch { clearDecoded(); }
-    if (!px) try { px = pixelArray(rec.w, rec.h, 'decode'); } catch { px = null; }
+    try { px = pixelArray(w, h, 'decode'); } catch { clearDecoded(); }
+    if (!px) try { px = pixelArray(w, h, 'decode'); } catch { px = null; }
     if (!px) {
       if (!decodedWarned) {
         decodedWarned = true;
-        hostCall('console', '[' + hostStringify('warn') + ',' + hostStringify(`An image of ${rec.w} x ${rec.h} pixels was not drawn into a canvas: the page's memory refused its pixels.`) + ']');
+        hostCall('console', '[' + hostStringify('warn') + ',' + hostStringify(`An image of ${w} x ${h} pixels was not drawn into a canvas: the page's memory refused its pixels.`) + ']');
       }
       return null;
     }
@@ -919,11 +971,11 @@
       return null;
     }
     const budget = decodedBudget();
-    while (decodedOldest && decodedBytes + px.length > budget) dropDecoded(decodedOldest);
-    const e = { url: rec.url, rec, px, w: rec.w, h: rec.h, older: null, newer: null };
-    slotApply(cacheSet, decodedImages, [rec.url, e]);
+    while (decodedOldest && decodedBytes + size > budget) dropDecoded(decodedOldest);
+    const e = { __proto__: null, url: rec.url, rec, px, w, h, foreign, older: null, newer: null };
+    slotApply(cacheSet, decodedImages, [e.url, e]);
     linkDecoded(e);
-    decodedBytes += px.length;
+    decodedBytes += size;
     return e;
   }
   const canvasImageTypes = "'(HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'";
@@ -945,7 +997,7 @@
         const s = ctx && contexts.get(ctx);
         // (Its iframe removed: a blank one, as Blink's context is lost with its document; its bitmaps and patterns stay.)
         const gone = shared.deadDocs !== undefined && shared.deadDocs.has(N.owner(id));
-        return { px: s && !gone ? bitmapOf(s) : null, w, h, clean: s ? s.clean : true, opaque: s && !gone ? !s.alpha : false, live: true };
+        return sourceOf(s && !gone ? bitmapOf(s) : null, w, h, s ? s.clean : true, s && !gone ? !s.alpha : false, true, false);
       }
       if (isHtml(id, 'img')) {
         // Not yet loaded, or nothing asked for (no src, an empty or unparsable URL): nothing is drawn. Broken (its
@@ -965,34 +1017,35 @@
         if (urls.length === 0) return null;
         const pixels = imagePixelsOf(rec);
         // (`tainted`: they are another origin's that CORS did not let through, whatever its src and the page's <base> say
-        // by now.)
+        // by now. `foreign`: the same, said with the pixels themselves, which a page that changed the record on its way
+        // through a Map of its own does not change.)
         const clean = !rec.tainted && ((rec.cors === true && getA(id, 'crossorigin') !== null) || urls.every((u) => urlOriginClean(u, id)));
-        return { px: pixels ? pixels.px : null, w: rec.w, h: rec.h, clean, opaque: false };
+        return pixels ? sourceOf(pixels.px, pixels.w, pixels.h, clean && !pixels.foreign, false, false, false) : sourceOf(null, rec.w, rec.h, clean, false, false, false);
       }
       if (isHtml(id, 'video')) {
         const shown = mediaApi ? mediaApi.picture(image) : null;
-        if (shown) return shown;
+        if (shown) return sourceOf(shown.px, shown.w, shown.h, shown.clean, true, false, false);
         const urls = [getA(id, 'src'), ...N.elements(id, 1, 'source').map((sid) => getA(sid, 'src'))].filter((u) => u !== null && u !== '');
         if (urls.length === 0) return null;
-        return { px: null, w: 0, h: 0, clean: urls.every((u) => urlOriginClean(u, id)) };
+        return sourceOf(null, 0, 0, urls.every((u) => urlOriginClean(u, id)), false, false, false);
       }
       if (N.ns(id) === SVG_NS_ID && N.string(id, 0) === 'image') {
         const href = N.getAttrNS(id, '', 'href') ?? N.getAttrNS(id, 'http://www.w3.org/1999/xlink', 'href');
         if (href === null || href === '') return null;
-        return { px: null, w: 0, h: 0, clean: urlOriginClean(href, id) };
+        return sourceOf(null, 0, 0, urlOriginClean(href, id), false, false, false);
       }
     }
     const bitmap = bitmapSlots.get(image);
     if (bitmap) {
       if (!bitmap.px) throw fail('InvalidStateError', `${what}: The image source is detached.`);
-      return { px: bitmap.px, w: bitmap.w, h: bitmap.h, clean: bitmap.clean, opaque: false };
+      return sourceOf(bitmap.px, bitmap.w, bitmap.h, bitmap.clean, false, false, false);
     }
     const record = offscreenSlots.get(image);
     if (record) {
       if (record.detached) throw fail('InvalidStateError', `${what}: The image source is detached.`);
       if (!record.width || !record.height) throw fail('InvalidStateError', `${what}: The image argument is an OffscreenCanvas element with a width or height of 0.`);
       const s = record.context && contexts.get(record.context);
-      return { px: s ? bitmapOf(s) : null, w: record.width, h: record.height, clean: s ? s.clean : true, opaque: s ? !s.alpha : false, live: true };
+      return sourceOf(s ? bitmapOf(s) : null, record.width, record.height, s ? s.clean : true, s ? !s.alpha : false, true, false);
     }
     throw new TypeError(`${what}: The provided value is not of type ${canvasImageTypes}.`);
   }
@@ -1192,18 +1245,19 @@
       ctxSlots(this);
       const what = "Failed to execute 'createPattern' on 'CanvasRenderingContext2D'";
       if (arguments.length < 2) throw new TypeError(`${what}: 2 arguments required, but only ${arguments.length} present.`);
-      const src = imageSource(image, what);
       const mode = repetition === null ? '' : String(repetition);
       if (!['', 'repeat', 'repeat-x', 'repeat-y', 'no-repeat'].includes(mode)) {
         throw fail('SyntaxError', `${what}: The provided type ('${mode}') is not one of 'repeat', 'no-repeat', 'repeat-x', or 'repeat-y'.`);
       }
-      if (!src) return null;
       const pattern = new CanvasPattern();
-      patternClean.set(pattern, src.clean);
       const across = mode === '' || mode === 'repeat' || mode === 'repeat-x', down = mode === '' || mode === 'repeat' || mode === 'repeat-y';
+      // (Read last: nothing of the page's runs from here on.)
+      const src = imageSource(image, what);
+      if (!src) return null;
       // (Its own copy of pixels that may change, or that another realm made: they would keep an iframe's realm.)
-      const copied = src.live || !(src.px instanceof Uint8ClampedArray);
-      patternImages.set(pattern, { px: src.px && src.w && src.h ? (copied ? new Uint8ClampedArray(src.px) : src.px) : null, w: src.w, h: src.h, x: across, y: down });
+      const spx = src.w && src.h ? src.px : null, copied = spx !== null && (src.live || PX.protoOf(spx) !== PX.U8C.prototype);
+      patternClean.set(pattern, src.clean);
+      patternImages.set(pattern, { __proto__: null, px: copied ? copyPixels(spx, src.w * src.h * 4) : spx, w: src.w, h: src.h, x: across, y: down, clean: src.clean });
       return pattern;
     },
     createImageData(a, b) {
@@ -1231,9 +1285,9 @@
       if (!px) return out;
       const data = imageDataSlots.get(out).data;
       const x0 = Math.max(0, sx), x1 = Math.min(s.w, sx + sw), y0 = Math.max(0, sy), y1 = Math.min(s.h, sy + sh);
-      if (x1 > x0) {
-        for (let y = y0; y < y1; y++) data.set(px.subarray((y * s.w + x0) * 4, (y * s.w + x1) * 4), ((y - sy) * sw + (x0 - sx)) * 4);
-      }
+      // (Asked again: one of the calls above may be the page's, and have drawn.)
+      if (!s.clean) throw fail('SecurityError', `${what}: The canvas has been tainted by cross-origin data.`);
+      if (x1 > x0) copyRows(px, (y0 * s.w + x0) * 4, s.w * 4, data, ((y0 - sy) * sw + (x0 - sx)) * 4, sw * 4, (x1 - x0) * 4, y1 - y0);
       return out;
     },
     putImageData(imagedata, dx, dy, dirtyX, dirtyY, dirtyWidth, dirtyHeight) {
@@ -1242,7 +1296,7 @@
       if (arguments.length !== 3 && arguments.length !== 7) throw new TypeError(`${what}: Valid arities are: [3, 7], but ${arguments.length} arguments provided.`);
       const img = imageDataOf(imagedata, what);
       const data = img.data;
-      if (data.byteLength !== img.width * img.height * 4) throw fail('InvalidStateError', `${what}: The source data has been detached.`);
+      if (slotApply(PX.byteLength, data, []) !== img.width * img.height * 4) throw fail('InvalidStateError', `${what}: The source data has been detached.`);
       dx |= 0; dy |= 0;
       let [x, y, w, h] = arguments.length === 7 ? [dirtyX | 0, dirtyY | 0, dirtyWidth | 0, dirtyHeight | 0] : [0, 0, img.width, img.height];
       if (w < 0) { x += w; w = -w; }
@@ -1258,15 +1312,12 @@
       // The dirty rectangle where it lands in the bitmap, clipped to it.
       const tx0 = Math.max(0, dx + x), tx1 = Math.min(s.w, dx + x + w), ty0 = Math.max(0, dy + y), ty1 = Math.min(s.h, dy + y + h);
       if (tx1 <= tx0) return;
-      for (let ty = ty0; ty < ty1; ty++) {
-        const sy = ty - dy;
-        px.set(data.subarray((sy * img.width + (tx0 - dx)) * 4, (sy * img.width + (tx1 - dx)) * 4), (ty * s.w + tx0) * 4);
-      }
+      copyRows(data, ((ty0 - dy) * img.width + (tx0 - dx)) * 4, img.width * 4, px, (ty0 * s.w + tx0) * 4, s.w * 4, (tx1 - tx0) * 4, ty1 - ty0);
       if (!s.alpha) {
         if (LITTLE_ENDIAN) {
-          const u32 = pixelWords(px);
+          const px32 = pixelWords(px);
           for (let ty = ty0; ty < ty1; ty++) {
-            for (let i = ty * s.w + tx0, end = ty * s.w + tx1; i < end; i++) u32[i] |= 0xFF000000;
+            for (let i = ty * s.w + tx0, end = ty * s.w + tx1; i < end; i++) px32[i] |= 0xFF000000;
           }
         } else {
           for (let ty = ty0; ty < ty1; ty++) for (let tx = tx0; tx < tx1; tx++) px[(ty * s.w + tx) * 4 + 3] = 255;
@@ -1280,90 +1331,93 @@
       const s = ctxSlots(this);
       const what = "Failed to execute 'drawImage' on 'CanvasRenderingContext2D'";
       if (a.length !== 2 && a.length !== 4 && a.length !== 8) throw new TypeError(`${what}: Valid arities are: [3, 5, 9], but ${a.length + 1} arguments provided.`);
-      const src = imageSource(image, what);
-      if (!src) return;
-      if (!src.clean) s.clean = false;
+      // (The page's numbers first: one's valueOf may draw on the very canvas this one draws.)
       const n = a.map(Number);
-      if (!n.every(Number.isFinite)) return;
-      let [sx, sy, sw, sh, dx, dy, dw, dh] = n.length === 8 ? n : n.length === 4 ? [0, 0, src.w, src.h, ...n] : [0, 0, src.w, src.h, n[0], n[1], src.w, src.h];
-      if (!sw || !sh || !src.px) return;
-      [sx, sy, sw, sh] = normRect(sx, sy, sw, sh);
-      [dx, dy, dw, dh] = normRect(dx, dy, dw, dh);
-      if (!dw || !dh) return;
-      const px = bitmapOf(s);
-      if (!px) return;
-      const spx = src.px, galpha = s.state.globalAlpha;
-      // Smoothed when stretched or turned (imageSmoothingEnabled, bilinear), or another operator: natively (canvas2d.rs).
-      // An image drawn at its size by a whole-pixel translation: here, as before.
-      const [ma, mb, mc, md, me, mf] = s.state.m;
-      const plain = ma === 1 && mb === 0 && mc === 0 && md === 1 && sw === dw && sh === dh && Number.isInteger(me + dx - sx) && Number.isInteger(mf + dy - sy);
-      if (nativeCanvas() && (s.state.globalCompositeOperation !== 'source-over' || (s.state.imageSmoothingEnabled && !plain))) {
-        const op = OPS[s.state.globalCompositeOperation] ?? 0;
-        const spec = new Float64Array([op, galpha, s.state.imageSmoothingEnabled && !plain ? 1 : 0, ...s.state.m, sx, sy, sw, sh, dx, dy, dw, dh]);
-        N.canvasImage(px, s.w, spx === px ? spx.slice() : spx, src.w, spec);
-        changed(this);
-        return;
-      }
-      const r = axisRect(s, dx, dy, dw, dh);
-      if (r) {
-        // Each device pixel's centre mapped back to the source, row by row.
-        const [x0, x1, y0, y1] = r;
-        const [a, , , d, e, f] = s.state.m;
-        const rowW = x1 - x0;
-        if (rowW > 0 && y1 > y0 && a === 1 && d === 1 && sw === dw && sh === dh && galpha >= 1 && spx !== px) {
-          const sx0 = Math.floor(sx + (x0 + 0.5 - e) - dx);
-          const sy0 = Math.floor(sy + (y0 + 0.5 - f) - dy);
-          if (sx0 >= 0 && sy0 >= 0 && sx0 + rowW <= src.w && sy0 + (y1 - y0) <= src.h) {
-            if (src.opaque) {
-              for (let Y = y0; Y < y1; Y++) {
-                const syRow = sy0 + (Y - y0);
-                px.set(spx.subarray((syRow * src.w + sx0) * 4, (syRow * src.w + sx0 + rowW) * 4), (Y * s.w + x0) * 4);
-              }
-              changed(this);
-              return;
-            }
-            if (LITTLE_ENDIAN) {
-              const src32 = pixelWords(spx), dst32 = pixelWords(px);
-              for (let Y = y0; Y < y1; Y++) {
-                let si = (sy0 + (Y - y0)) * src.w + sx0, di = Y * s.w + x0;
-                for (let k = 0; k < rowW; k++, si++, di++) {
-                  const w = src32[si], sa = w >>> 24;
-                  if (sa === 0) continue;
-                  if (sa === 255) { dst32[di] = w; continue; }
-                  blend(px, di * 4, w & 255, (w >>> 8) & 255, (w >>> 16) & 255, sa / 255);
-                }
-              }
-              changed(this);
-              return;
-            }
-          }
-        }
-        const cols = new Int32Array(Math.max(0, rowW));
-        for (let X = x0; X < x1; X++) cols[X - x0] = Math.floor(sx + ((X + 0.5 - e) / a - dx) / dw * sw);
-        for (let Y = y0; Y < y1; Y++) {
-          const y = Math.floor(sy + ((Y + 0.5 - f) / d - dy) / dh * sh);
-          if (y < 0 || y >= src.h) continue;
-          for (let X = x0; X < x1; X++) {
-            const x = cols[X - x0];
-            if (x < 0 || x >= src.w) continue;
-            const k = (y * src.w + x) * 4;
-            blend(px, (Y * s.w + X) * 4, spx[k], spx[k + 1], spx[k + 2], (spx[k + 3] / 255) * galpha);
-          }
-        }
-        changed(this);
-        return;
-      }
-      eachPixel(s, dx, dy, dw, dh, (i, u, v) => {
-        const x = Math.floor(sx + (u / dw) * sw), y = Math.floor(sy + (v / dh) * sh);
-        if (x < 0 || y < 0 || x >= src.w || y >= src.h) return;
-        const k = (y * src.w + x) * 4;
-        blend(px, i, spx[k], spx[k + 1], spx[k + 2], (spx[k + 3] / 255) * galpha);
-      });
-      changed(this);
+      if (drawing.now) throw busyDrawing(what);
+      drawing.now = true;
+      try { drawSource(this, s, imageSource(image, what), n); } finally { drawing.now = false; }
     },
     getContextAttributes() { return { alpha: ctxSlots(this).alpha, colorSpace: 'srgb', desynchronized: false, willReadFrequently: false }; },
     isContextLost() { return false; },
   };
+  // drawImage's pixels: a source's (imageSource; null, nothing) drawn as `n`, its two, four or eight numbers, say.
+  function drawSource(ctx, s, src, n) {
+    if (!src) return;
+    if (!src.clean) s.clean = false;
+    if (!n.every(Number.isFinite)) return;
+    let [sx, sy, sw, sh, dx, dy, dw, dh] = n.length === 8 ? n : n.length === 4 ? [0, 0, src.w, src.h, ...n] : [0, 0, src.w, src.h, n[0], n[1], src.w, src.h];
+    if (!sw || !sh || !src.px) return;
+    [sx, sy, sw, sh] = normRect(sx, sy, sw, sh);
+    [dx, dy, dw, dh] = normRect(dx, dy, dw, dh);
+    if (!dw || !dh) return;
+    const px = bitmapOf(s);
+    if (!px) return;
+    const spx = src.px, galpha = s.state.globalAlpha;
+    // Smoothed when stretched or turned (imageSmoothingEnabled, bilinear), or another operator: natively (canvas2d.rs).
+    // An image drawn at its size by a whole-pixel translation: here, as before.
+    const [ma, mb, mc, md, me, mf] = s.state.m;
+    const plain = ma === 1 && mb === 0 && mc === 0 && md === 1 && sw === dw && sh === dh && Number.isInteger(me + dx - sx) && Number.isInteger(mf + dy - sy);
+    if (nativeCanvas() && (s.state.globalCompositeOperation !== 'source-over' || (s.state.imageSmoothingEnabled && !plain))) {
+      const op = OPS[s.state.globalCompositeOperation] ?? 0;
+      const spec = new Float64Array([op, galpha, s.state.imageSmoothingEnabled && !plain ? 1 : 0, ...s.state.m, sx, sy, sw, sh, dx, dy, dw, dh]);
+      N.canvasImage(px, s.w, spx === px ? copyPixels(spx, src.w * src.h * 4) : spx, src.w, spec);
+      changed(ctx);
+      return;
+    }
+    const r = axisRect(s, dx, dy, dw, dh);
+    if (r) {
+      // Each device pixel's centre mapped back to the source, row by row.
+      const [x0, x1, y0, y1] = r;
+      const [a, , , d, e, f] = s.state.m;
+      const rowW = x1 - x0;
+      if (rowW > 0 && y1 > y0 && a === 1 && d === 1 && sw === dw && sh === dh && galpha >= 1 && spx !== px) {
+        const sx0 = Math.floor(sx + (x0 + 0.5 - e) - dx);
+        const sy0 = Math.floor(sy + (y0 + 0.5 - f) - dy);
+        if (sx0 >= 0 && sy0 >= 0 && sx0 + rowW <= src.w && sy0 + (y1 - y0) <= src.h) {
+          if (src.opaque) {
+            copyRows(spx, (sy0 * src.w + sx0) * 4, src.w * 4, px, (y0 * s.w + x0) * 4, s.w * 4, rowW * 4, y1 - y0);
+            changed(ctx);
+            return;
+          }
+          if (LITTLE_ENDIAN) {
+            const spx32 = pixelWords(spx), px32 = pixelWords(px);
+            for (let Y = y0; Y < y1; Y++) {
+              let si = (sy0 + (Y - y0)) * src.w + sx0, di = Y * s.w + x0;
+              for (let k = 0; k < rowW; k++, si++, di++) {
+                const w = spx32[si], sa = w >>> 24;
+                if (sa === 0) continue;
+                if (sa === 255) { px32[di] = w; continue; }
+                blend(px, di * 4, w & 255, (w >>> 8) & 255, (w >>> 16) & 255, sa / 255);
+              }
+            }
+            changed(ctx);
+            return;
+          }
+        }
+      }
+      const cols = new Int32Array(Math.max(0, rowW));
+      for (let X = x0; X < x1; X++) cols[X - x0] = Math.floor(sx + ((X + 0.5 - e) / a - dx) / dw * sw);
+      for (let Y = y0; Y < y1; Y++) {
+        const y = Math.floor(sy + ((Y + 0.5 - f) / d - dy) / dh * sh);
+        if (y < 0 || y >= src.h) continue;
+        for (let X = x0; X < x1; X++) {
+          const x = cols[X - x0];
+          if (x < 0 || x >= src.w) continue;
+          const k = (y * src.w + x) * 4;
+          blend(px, (Y * s.w + X) * 4, spx[k], spx[k + 1], spx[k + 2], (spx[k + 3] / 255) * galpha);
+        }
+      }
+      changed(ctx);
+      return;
+    }
+    eachPixel(s, dx, dy, dw, dh, (i, u, v) => {
+      const x = Math.floor(sx + (u / dw) * sw), y = Math.floor(sy + (v / dh) * sh);
+      if (x < 0 || y < 0 || x >= src.w || y >= src.h) return;
+      const k = (y * src.w + x) * 4;
+      blend(px, i, spx[k], spx[k + 1], spx[k + 2], (spx[k + 3] / 255) * galpha);
+    });
+    changed(ctx);
+  }
   // (The context's path: through its transform as each piece is added.)
   Object.assign(context2D, canvasPathMethods((ctx) => {
     const s = ctxSlots(ctx);
@@ -1400,16 +1454,16 @@
   // The kind __dom.image encodes for a MIME type: 1 for JPEG, 0 (PNG) for every other, as the HTML Standard allows.
   const imageKind = (type) => (String(type).toLowerCase() === 'image/jpeg' ? 1 : 0);
   const imageQuality = (q) => (typeof q === 'number' && q >= 0 && q <= 1 ? q : -1);
-  // A bitmap's file: [bytes or base64 string, MIME type], or null when it has no pixels (a side of 0 or too big).
-  function encodeBitmap(px, w, h, type, quality, base64, what) {
+  // A bitmap's file: [bytes or base64 string, MIME type], or null when it has no pixels (a side of 0 or too big). `kind`
+  // and `quality`: read before (imageKind, imageQuality), the page's own toString before the bitmap is known to be clean.
+  function encodeBitmap(px, w, h, kind, quality, base64, what) {
     if (!w || !h) return null;
     if (!px) {
       if (w > CANVAS_MAX_SIDE || h > CANVAS_MAX_SIDE || w * h > CANVAS_MAX_AREA) return null;
       // A canvas never drawn into: transparent black.
-      try { px = new Uint8ClampedArray(w * h * 4); } catch { return null; }
+      try { px = newPixels(w * h * 4); } catch { return null; }
     }
-    const kind = imageKind(type);
-    const r = N.image(kind, px, w, h, imageQuality(quality), base64);
+    const r = N.image(kind, px, w, h, quality, base64);
     if (typeof r === 'string') {
       const colon = r.indexOf(':');
       if (r.startsWith('IndexSizeError:')) return null;
@@ -1424,7 +1478,8 @@
     const ctx = record ? record.context : elementContexts.get(element);
     const s = ctx && contexts.get(ctx);
     const [w, h] = record ? [record.width, record.height] : canvasSize(element);
-    return { s, px: s ? bitmapOf(s) : null, w, h };
+    const px = s ? bitmapOf(s) : null;
+    return { __proto__: null, px, w, h, clean: s ? s.clean : true };
   }
 
   // ---- OffscreenCanvas: its record (size, context, the placeholder canvas it shows in) moves to the new object when
@@ -1490,10 +1545,10 @@
       if (s.gl) {
         const [w, h] = canvasSizeOf(s);
         const px = s.gl.take();
-        return makeImageBitmap(px ? px.slice() : null, w, h, s.clean);
+        return makeImageBitmap(px ? copyPixels(px, w * h * 4) : null, w, h, s.clean);
       }
       const px = bitmapOf(s);
-      const bitmap = makeImageBitmap(px ? px.slice() : null, s.w, s.h, s.clean);
+      const bitmap = makeImageBitmap(px ? copyPixels(px, s.w * s.h * 4) : null, s.w, s.h, s.clean);
       // The canvas starts over from a transparent bitmap.
       if (px) { s.made = false; bitmapOf(s); }
       changed(r.context);
@@ -1505,10 +1560,11 @@
         const r = recordOf(this, what);
         if (r.detached) throw fail('InvalidStateError', `${what}: OffscreenCanvas object is detached.`);
         const s = r.context && contexts.get(r.context);
+        const o = options && typeof options === 'object' ? options : {};
+        const kind = imageKind(o.type === undefined ? 'image/png' : o.type), quality = imageQuality(o.quality), px = s ? bitmapOf(s) : null;
         if (s && !s.clean) throw fail('SecurityError', `${what}: Tainted OffscreenCanvas may not be exported.`);
         if (!r.width || !r.height) throw fail('IndexSizeError', `${what}: The size of the OffscreenCanvas is zero.`);
-        const o = options && typeof options === 'object' ? options : {};
-        const file = encodeBitmap(s ? bitmapOf(s) : null, r.width, r.height, o.type === undefined ? 'image/png' : o.type, o.quality, false, what);
+        const file = encodeBitmap(px, r.width, r.height, kind, quality, false, what);
         if (!file) throw fail('EncodingError', `${what}: Encoding of the OffscreenCanvas failed.`);
         resolve(new Blob([new Uint8Array(file[0])], { type: file[1] }));
         void reject;
@@ -1562,14 +1618,14 @@
   function makeImageBitmap(px, w, h, clean) {
     const b = Object.create(ImageBitmap.prototype);
     if (!px && w && h) px = pixelArray(w, h, 'ImageBitmap');
-    bitmapSlots.set(b, { px, w, h, clean });
+    bitmapSlots.set(b, { __proto__: null, px, w, h, clean });
     return b;
   }
   // An ImageBitmap for another realm: cloned (its pixels copied), or transferred (the old one closed).
   function cloneBitmap(b, transfer) {
     const s = bitmapSlots.get(b);
     if (!s.px) throw fail('DataCloneError', 'An ImageBitmap could not be cloned because it was detached.');
-    const out = makeImageBitmap(transfer ? s.px : s.px.slice(), s.w, s.h, s.clean);
+    const out = makeImageBitmap(transfer ? s.px : copyPixels(s.px, s.w * s.h * 4), s.w, s.h, s.clean);
     if (transfer) { s.px = null; s.w = 0; s.h = 0; }
     return out;
   }
@@ -1584,7 +1640,7 @@
     let px;
     try { px = pixelArray(info[0], info[1], what); } catch { throw fail('InvalidStateError', `${what}: The ImageBitmap could not be allocated.`); }
     if (!N.imageDecode(bytes, px)) throw fail('InvalidStateError', `${what}: The source image could not be decoded.`);
-    return { px, w: info[0], h: info[1], clean: true, own: true };
+    return sourceOf(px, info[0], info[1], true, false, false, true);
   }
   function createImageBitmap(image, ...rest) {
     const what = "Failed to execute 'createImageBitmap' on 'Window'";
@@ -1602,39 +1658,50 @@
         throw new TypeError(`${what}: Valid arities are: [1, 2, 5, 6], but ${arguments.length} arguments provided.`);
       }
       options = options && typeof options === 'object' ? options : {};
-      let src;
-      if (imageDataSlots.has(image)) {
-        const d = imageDataSlots.get(image);
-        if (d.data.byteLength !== d.width * d.height * 4) throw fail('InvalidStateError', `${what}: The source data has been detached.`);
-        src = { px: d.data, w: d.width, h: d.height, clean: true };
-      } else if (image instanceof Blob) {
-        src = blobImageSource(image, what);
-      } else {
-        src = imageSource(image, what);
-      }
-      if (!src || (!src.px && !src.w)) throw fail('InvalidStateError', `${what}: The source image could not be decoded.`);
-      let [cx, cy, cw, ch] = crop ? normRect(...crop) : [0, 0, src.w, src.h];
-      const rw = options.resizeWidth === undefined ? cw : enforceSize(options.resizeWidth, what);
-      const rh = options.resizeHeight === undefined ? ch : enforceSize(options.resizeHeight, what);
-      if (!rw || !rh) throw fail('InvalidStateError', `${what}: The resize width or height is 0.`);
+      // (The page's options read before the image: one's getter may draw on the very canvas asked for.)
+      const width = options.resizeWidth === undefined ? undefined : enforceSize(options.resizeWidth, what);
+      const height = options.resizeHeight === undefined ? undefined : enforceSize(options.resizeHeight, what);
       const flip = options.imageOrientation === 'flipY';
-      // (A Blob's pixels, decoded for this bitmap alone, are its own when nothing is cropped, scaled or flipped.)
-      if (src.own && !crop && rw === src.w && rh === src.h && !flip) return resolve(makeImageBitmap(src.px, rw, rh, true));
-      const out = pixelArray(rw, rh, what);
-      if (src.px) {
-        for (let y = 0; y < rh; y++) {
-          const sy = cy + Math.floor(((flip ? rh - 1 - y : y) + 0.5) * ch / rh);
-          if (sy < 0 || sy >= src.h) continue;
-          for (let x = 0; x < rw; x++) {
-            const sx = cx + Math.floor((x + 0.5) * cw / rw);
-            if (sx < 0 || sx >= src.w) continue;
-            const i = (y * rw + x) * 4, k = (sy * src.w + sx) * 4;
-            out[i] = src.px[k]; out[i + 1] = src.px[k + 1]; out[i + 2] = src.px[k + 2]; out[i + 3] = src.px[k + 3];
-          }
+      if (drawing.now) throw busyDrawing(what);
+      drawing.now = true;
+      let bitmap;
+      try { bitmap = croppedBitmap(image, crop, width, height, flip, what); } finally { drawing.now = false; }
+      resolve(bitmap);
+    });
+  }
+  // createImageBitmap's: the image's pixels in the rectangle `crop` ([x, y, w, h], null for all of it) at `width` by
+  // `height` (undefined, the rectangle's), each the nearest pixel's.
+  function croppedBitmap(image, crop, width, height, flip, what) {
+    let src;
+    if (imageDataSlots.has(image)) {
+      const d = imageDataSlots.get(image);
+      if (slotApply(PX.byteLength, d.data, []) !== d.width * d.height * 4) throw fail('InvalidStateError', `${what}: The source data has been detached.`);
+      src = sourceOf(d.data, d.width, d.height, true, false, true, false);
+    } else if (image instanceof Blob) {
+      src = blobImageSource(image, what);
+    } else {
+      src = imageSource(image, what);
+    }
+    if (!src || (!src.px && !src.w)) throw fail('InvalidStateError', `${what}: The source image could not be decoded.`);
+    const [cx, cy, cw, ch] = crop ? normRect(...crop) : [0, 0, src.w, src.h];
+    const rw = width === undefined ? cw : width, rh = height === undefined ? ch : height;
+    if (!rw || !rh) throw fail('InvalidStateError', `${what}: The resize width or height is 0.`);
+    // (A Blob's pixels, decoded for this bitmap alone, are its own when nothing is cropped, scaled or flipped.)
+    if (src.own && !crop && rw === src.w && rh === src.h && !flip) return makeImageBitmap(src.px, rw, rh, true);
+    const opx = pixelArray(rw, rh, what), spx = src.px;
+    if (spx) {
+      for (let y = 0; y < rh; y++) {
+        const sy = cy + Math.floor(((flip ? rh - 1 - y : y) + 0.5) * ch / rh);
+        if (sy < 0 || sy >= src.h) continue;
+        for (let x = 0; x < rw; x++) {
+          const sx = cx + Math.floor((x + 0.5) * cw / rw);
+          if (sx < 0 || sx >= src.w) continue;
+          const i = (y * rw + x) * 4, k = (sy * src.w + sx) * 4;
+          opx[i] = spx[k]; opx[i + 1] = spx[k + 1]; opx[i + 2] = spx[k + 2]; opx[i + 3] = spx[k + 3];
         }
       }
-      resolve(makeImageBitmap(out, rw, rh, src.clean));
-    });
+    }
+    return makeImageBitmap(opx, rw, rh, src.clean);
   }
 
   // ---- The canvas element. ----
@@ -1680,19 +1747,19 @@
     c.prototype.toDataURL = function toDataURL(type = 'image/png', quality) {
       const what = "Failed to execute 'toDataURL' on 'HTMLCanvasElement'";
       if (!isHtml(this[ID], 'canvas')) throw new TypeError('Illegal invocation');
-      const b = elementBitmap(this);
-      if (b.s && !b.s.clean) throw fail('SecurityError', `${what}: Tainted canvases may not be exported.`);
-      const file = encodeBitmap(b.px, b.w, b.h, type, quality, true, what);
+      const kind = imageKind(type), b = elementBitmap(this);
+      if (!b.clean) throw fail('SecurityError', `${what}: Tainted canvases may not be exported.`);
+      const file = encodeBitmap(b.px, b.w, b.h, kind, imageQuality(quality), true, what);
       return file ? `data:${file[1]};base64,${file[0]}` : 'data:,';
     };
     c.prototype.toBlob = function toBlob(callback, type = 'image/png', quality) {
       const what = "Failed to execute 'toBlob' on 'HTMLCanvasElement'";
       if (!isHtml(this[ID], 'canvas')) throw new TypeError('Illegal invocation');
       if (typeof callback !== 'function') throw new TypeError(`${what}: The callback provided as parameter 1 is not a function.`);
-      const b = elementBitmap(this);
-      if (b.s && !b.s.clean) throw fail('SecurityError', `${what}: Tainted canvases may not be exported.`);
+      const kind = imageKind(type), b = elementBitmap(this);
+      if (!b.clean) throw fail('SecurityError', `${what}: Tainted canvases may not be exported.`);
       // The bitmap as it is now (encoded at once), given in a task.
-      const file = encodeBitmap(b.px, b.w, b.h, type, quality, false, what);
+      const file = encodeBitmap(b.px, b.w, b.h, kind, imageQuality(quality), false, what);
       const blob = file ? new Blob([new Uint8Array(file[0])], { type: file[1] }) : null;
       queueTask(() => callback.call(undefined, blob));
     };

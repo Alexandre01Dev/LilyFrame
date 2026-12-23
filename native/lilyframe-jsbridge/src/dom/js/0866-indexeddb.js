@@ -26,13 +26,39 @@
   // The globals, until the page first reads one: what they will be, made then (WebIDL's data properties from then on).
   const idbLazy = new Map();
   for (const name of ['indexedDB', 'IDBFactory', 'IDBDatabase', 'IDBTransaction', 'IDBRequest', 'IDBOpenDBRequest', 'IDBObjectStore',
-    'IDBIndex', 'IDBCursor', 'IDBCursorWithValue', 'IDBKeyRange', 'IDBVersionChangeEvent', 'DOMStringList']) {
+    'IDBIndex', 'IDBCursor', 'IDBCursorWithValue', 'IDBKeyRange', 'IDBVersionChangeEvent']) {
     const get = () => { idbSetup(); return G[name]; };
     idbLazy.set(name, get);
     Object.defineProperty(G, name, {
       get, set(value) { Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false }); },
       configurable: true, enumerable: false,
     });
+  }
+
+  // HTML's DOMStringList: IndexedDB's lists of names, and location.ancestorOrigins, which needs none of the rest.
+  const stringLists = new WeakMap();
+  let stringListMade = false;
+  const stringsOf = (list) => {
+    const names = stringLists.get(list);
+    if (!names) throw new TypeError('Illegal invocation');
+    return names;
+  };
+  class DOMStringList {
+    constructor() { if (!stringListMade) throw new TypeError('Illegal constructor'); }
+    get length() { return stringsOf(this).length; }
+    item(index) { const n = stringsOf(this); index = Number(index) >>> 0; return index < n.length ? n[index] : null; }
+    contains(string) { return stringsOf(this).includes(String(string)); }
+    [Symbol.iterator]() { return stringsOf(this).values(); }
+  }
+  Object.defineProperty(DOMStringList.prototype, Symbol.toStringTag, { value: 'DOMStringList', configurable: true });
+  Object.defineProperty(G, 'DOMStringList', { value: DOMStringList, writable: true, configurable: true, enumerable: false });
+  function stringListOf(names) {
+    stringListMade = true;
+    let list;
+    try { list = new DOMStringList(); } finally { stringListMade = false; }
+    stringLists.set(list, names);
+    names.forEach((name, i) => Object.defineProperty(list, i, { value: name, enumerable: true, configurable: true }));
+    return list;
   }
 
   function idbCreate() {
@@ -443,18 +469,7 @@
       return r;
     };
 
-    class DOMStringList {
-      constructor() { if (!idbConstructing) throw illegal(); }
-      get length() { return rec(this, 'list').names.length; }
-      item(index) { const n = rec(this, 'list').names; index = Number(index) >>> 0; return index < n.length ? n[index] : null; }
-      contains(string) { return rec(this, 'list').names.includes(String(string)); }
-      [Symbol.iterator]() { return rec(this, 'list').names.values(); }
-    }
-    function stringList(names) {
-      const o = make(DOMStringList, { kind: 'list', names });
-      names.forEach((name, i) => Object.defineProperty(o, i, { value: name, enumerable: true, configurable: true }));
-      return o;
-    }
+    const stringList = stringListOf;
     const sortedNames = (names) => names.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
     // -- Key ranges. --
@@ -1507,7 +1522,7 @@
 
     const indexedDBObject = make(IDBFactory, { kind: 'factory' });
     const globals = { indexedDB: indexedDBObject, IDBFactory, IDBDatabase, IDBTransaction, IDBRequest, IDBOpenDBRequest, IDBObjectStore,
-      IDBIndex, IDBCursor, IDBCursorWithValue, IDBKeyRange, IDBVersionChangeEvent, DOMStringList };
+      IDBIndex, IDBCursor, IDBCursorWithValue, IDBKeyRange, IDBVersionChangeEvent };
     // (made after 09-host tagged the other interfaces: these say their names themselves)
     for (const [name, C] of Object.entries(globals)) {
       if (typeof C === 'function' && !Object.prototype.hasOwnProperty.call(C.prototype, Symbol.toStringTag))

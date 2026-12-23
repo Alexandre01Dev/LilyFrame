@@ -106,7 +106,7 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     if let Some(file) = ahem
         && html.contains("/fonts/ahem.css")
         && !std::path::Path::new(&*os_path(&format!("{root}\\fonts\\Ahem.ttf"))).is_file()
-        && let Some(sfnt) = lilyframe_compiler::woff::font_file(file)
+        && let Some(sfnt) = lilyframe_compiler::woff::font_file(&root, file)
     {
         lilyframe_compiler::site::register_site_face("ahem", &sfnt);
     }

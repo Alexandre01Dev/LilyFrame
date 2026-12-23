@@ -7,8 +7,10 @@
 // The rules are RFC 6265's as Chromium applies them: a cookie is the server's host's alone unless it names a Domain
 // the host is in, its Path defaults to the request's folder, Max-Age wins over Expires, a Secure cookie is set from
 // and sent to secure addresses only, an HttpOnly cookie is never read nor written by a page's script. A Domain is
-// checked against the public suffix list as Chromium checks it (cookieDomain). Not applied: SameSite (a cookie is sent
-// on cross-site requests whatever its SameSite; kept and given back as set), and the store's limits.
+// checked against the public suffix list as Chromium checks it (cookieDomain). SameSite says which requests a cookie goes
+// with, as net/cookies decides it for a cookie of any site: Strict, those of its own site; Lax, and a cookie that says
+// nothing, a page the user is taken to besides; None, all of them, and it must be Secure. Who asks is the caller's to
+// tell (protocol.cjs's `sameSiteOf`). Not applied: cookies partitioned by their page's site, and the store's limits.
 //
 // A persistent session's cookies that outlive the process (an Expires or a Max-Age) are kept in its folder of the
 // app's user data (`unbound-cookies.json`, Electron's `Cookies` database being Chromium's own), read when the store is
@@ -87,6 +89,24 @@ function parseURL(url) {
   }
 }
 
+/**
+ * How a request (or a page's script) stands to the site of the address it is for, the nearest last (CookieOptions'
+ * SameSiteCookieContext): `cross`; `lax-unsafe`, a window's page taken there from another site by a method that changes
+ * something (POST); `lax`, by one that does not; `strict`, of the site itself.
+ */
+const NEAR = ['cross', 'lax-unsafe', 'lax', 'strict'];
+/** How long a cookie that says no SameSite still goes with a `lax-unsafe` page (kLaxAllowUnsafeMaxAge: two minutes). */
+const LAX_UNSAFE_MS = 2 * 60 * 1000;
+
+/** Whether `cookie` goes with what stands so to its site (cookie_base.cc, IncludeForRequestURL). */
+function sentTo(cookie, site) {
+  const near = NEAR.indexOf(site);
+  if (cookie.sameSite === 'no_restriction') return cookie.secure;
+  if (cookie.sameSite === 'strict') return near === 3;
+  const young = cookie.sameSite === 'unspecified' && Date.now() - cookie.created <= LAX_UNSAFE_MS;
+  return near >= (young ? 1 : 2);
+}
+
 const SAME_SITE = { strict: 'strict', lax: 'lax', none: 'no_restriction' };
 
 class CookieStore extends EventEmitter {
@@ -162,7 +182,7 @@ class CookieStore extends EventEmitter {
   _saveNow(file) {
     if (!file || !this._cookies) return;
     this._unsaved = false;
-    const keep = this._cookies.filter((c) => !c.session).map(publicCookie);
+    const keep = this._cookies.filter((c) => !c.session).map((c) => ({ ...publicCookie(c), created: c.created }));
     try {
       if (!keep.length && !fs.existsSync(file)) return;
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -181,6 +201,7 @@ class CookieStore extends EventEmitter {
       const old = all[at];
       if (!http && old.httpOnly) return false;
       record.creation = old.creation;
+      if (old.value === record.value) record.created = old.created;
       all.splice(at, 1);
       this._changed(old, 'overwrite', true);
     } else {
@@ -199,23 +220,28 @@ class CookieStore extends EventEmitter {
 
   /**
    * A cookie line (a Set-Cookie header's value, or what a page's script assigns to document.cookie) for the address
-   * `url`, kept when RFC 6265 allows it; `http` false for a script's. Returns whether it was kept.
+   * `url`, kept when RFC 6265 allows it; `http` false for a script's; `site`: how what sets it stands to its site
+   * (NEAR). Returns whether it was kept.
    */
-  setFromHeader(url, line, { http = true } = {}) {
+  setFromHeader(url, line, { http = true, site = 'strict' } = {}) {
     const u = parseURL(url);
     if (!u) return false;
     const record = parseCookieLine(String(line), u, http);
-    return record ? this._put(record, http) : false;
+    // (Set by another site's request, only one that says None (cookie_base.cc, IsSetPermittedInContext).)
+    if (!record || (record.sameSite !== 'no_restriction' && NEAR.indexOf(site) < 2)) return false;
+    return this._put(record, http);
   }
 
   /**
    * The Cookie header for a request of `url`: the name=value pairs of the cookies sent to it, longest path first, then
-   * oldest; `http` false for document.cookie (no HttpOnly cookie). '' when none.
+   * oldest; `http` false for document.cookie (no HttpOnly cookie); `site`: how the request stands to its site (NEAR).
+   * '' when none.
    */
-  header(url, { http = true } = {}) {
+  header(url, { http = true, site = 'strict' } = {}) {
     const u = parseURL(url);
     if (!u) return '';
     return this._matching(u, http)
+      .filter((c) => sentTo(c, site))
       .map((c) => (c.name === '' ? c.value : `${c.name}=${c.value}`))
       .join('; ');
   }
@@ -268,10 +294,12 @@ class CookieStore extends EventEmitter {
       path: typeof details.path === 'string' && details.path.startsWith('/') ? details.path : defaultPath(u.pathname),
       secure,
       httpOnly: !!details.httpOnly,
+      created: Date.now(),
       session: !Number.isFinite(expiration),
       expirationDate: Number.isFinite(expiration) ? Math.min(expiration, Date.now() / 1000 + MAX_AGE_SECONDS) : undefined,
       sameSite: ['unspecified', 'no_restriction', 'lax', 'strict'].includes(details.sameSite) ? details.sameSite : 'lax',
     };
+    if (record.sameSite === 'no_restriction' && !secure) return Promise.reject(new Error('Failed to set cookie: SameSite=None asks for Secure'));
     if (/[;\x00-\x08\x0a-\x1f\x7f]/.test(record.name + record.value)) return Promise.reject(new Error('Failed to set cookie with an invalid name or value'));
     this._put(record, true);
     return Promise.resolve();
@@ -310,7 +338,7 @@ function publicCookie(c) {
 /**
  * A Set-Cookie line read as RFC 6265's storage model reads it, for the address `u`: the cookie to keep, or null when
  * it must be ignored (a Domain the host is not in, a Secure cookie from an insecure address, an HttpOnly one from a
- * script, a name or value with control characters).
+ * script, SameSite=None without Secure, a name or value with control characters).
  */
 function parseCookieLine(line, u, http) {
   const [pair, ...attributes] = line.split(';');
@@ -345,6 +373,7 @@ function parseCookieLine(line, u, http) {
   }
   if (httpOnly && !http) return null;
   if (secure && !secureURL(u)) return null;
+  if (sameSite === 'no_restriction' && !secure) return null;
   // (A Domain the host is not in, or a public suffix, is refused: cookieDomain.)
   const named = cookieDomain(u, domain || '');
   if (!named) return null;
@@ -354,7 +383,7 @@ function parseCookieLine(line, u, http) {
   else if (expires !== null) expirationDate = expires;
   const session = expirationDate === undefined;
   if (!session) expirationDate = Math.min(expirationDate, now + MAX_AGE_SECONDS);
-  return { name, value, domain: named.domain, hostOnly: named.hostOnly, path: cookiePath || defaultPath(u.pathname), secure, httpOnly, session, expirationDate, sameSite };
+  return { name, value, domain: named.domain, hostOnly: named.hostOnly, path: cookiePath || defaultPath(u.pathname), secure, httpOnly, created: Date.now(), session, expirationDate, sameSite };
 }
 
 module.exports = { CookieStore, parseCookieLine, domainMatch, pathMatch, defaultPath, secureURL };

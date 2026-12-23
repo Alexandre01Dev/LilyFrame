@@ -34,6 +34,9 @@ pub struct Document {
     pub base: String,
     /// Its file in that folder.
     pub page: String,
+    pub file: PathBuf,
+    /// Its answer may be kept.
+    pub kept: bool,
 }
 
 /// What FrogLight is started with to link to this library: `--electron <endpoint> --electron-window <window>`, the
@@ -171,6 +174,10 @@ pub fn keep_cookies_in(folder: &std::path::Path) {
     cookies::with(|jar| jar.keep_in(file, cookies::now()));
 }
 
+fn may_keep(headers: &[(String, String)]) -> bool {
+    crate::disk::may_keep(headers.iter().map(|(name, value)| (name.as_str(), value.as_str())))
+}
+
 /// The document at `url`, fetched and kept in the spool (on a thread of the caller's: this waits for the web).
 pub fn document(url: &str) -> Result<Document, String> {
     let host = host()?;
@@ -180,7 +187,7 @@ pub fn document(url: &str) -> Result<Document, String> {
     let file = scheme::file_of(&site, &ended).ok_or_else(|| format!("{}: the address leaves its site", fetched.url))?;
     keep(&file, &fetched.body)?;
     let page = scheme::page_name(&site, &file).ok_or("the page is not in its site")?;
-    Ok(Document { url: fetched.url, status: fetched.status, site, base, page })
+    Ok(Document { url: fetched.url, status: fetched.status, site, base, page, kept: may_keep(&fetched.headers), file })
 }
 
 /// A FrogLight for `browser`'s page `doc`, of `width` x `height`: its window known to the link, its INIT kept until it
@@ -198,6 +205,7 @@ pub fn launch(browser: &Arc<Inner>, browser_id: i32, doc: &Document, width: i32,
         // (The spool's folder stands for the page's origin: its other files are asked of this library.)
         "schemeSite": { "root": doc.site.to_string_lossy(), "base": doc.base },
         "network": true,
+        "disk": crate::disk::of(&doc.site, &doc.base, &host.spool.join(".pages").join(window.to_string()), &doc.file, doc.kept),
         "appName": "unbound-cef",
         // (navigator.userAgent: the one the page's requests carry.)
         "userAgent": crate::process::user_agent(),
@@ -444,7 +452,8 @@ fn protocol(url: &str) -> Result<Value, String> {
         return Err(format!("{} {}", fetched.status, fetched.reason));
     }
     keep(&file, &fetched.body)?;
-    Ok(json!({ "path": file.to_string_lossy() }))
+    // (Whether what it holds may stay on the disk past the page: a font decoded, a script's compiled code.)
+    Ok(json!({ "path": file.to_string_lossy(), "keep": may_keep(&fetched.headers) }))
 }
 
 /// A `protocol-fetch` request (`r`: url, method, headers, body), made from the page at `page`: its status, its

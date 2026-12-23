@@ -751,7 +751,7 @@ pub fn synthetic_face(family: &str, face: &str, bold: bool, italic: bool) -> Opt
         }
         let make = || {
             let sfnt = std::fs::read(&file).ok()?;
-            let path = instance_path(crate::woff::fnv1a(&sfnt), &format!("made-{}", mark.replace(' ', "-")))?;
+            let path = instance_path(&file, crate::woff::fnv1a(&sfnt), &format!("made-{}", mark.replace(' ', "-")))?;
             if cached(&path) { Some(path) } else { write_made(path, &synthesized(&sfnt, bold, italic)?) }
         };
         let path = make();
@@ -1056,28 +1056,30 @@ pub fn instance_file(file: &str, weight: i32) -> Option<String> {
         origins().lock().unwrap_or_else(|e| e.into_inner()).insert(file.to_string(), (file.to_string(), weight as f64));
         return Some(file.to_string());
     }
-    let path = written(&sfnt, &format!("wght{weight}"), &[(*b"wght", weight as f64)])?;
+    let path = written(file, &sfnt, &format!("wght{weight}"), &[(*b"wght", weight as f64)])?;
     origins().lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), (file.to_string(), weight as f64));
     Some(path)
 }
 
-/// The instance of `sfnt` at `values` in the font cache, named by the font's bytes and `suffix`: written once.
-fn written(sfnt: &[u8], suffix: &str, values: &[([u8; 4], f64)]) -> Option<String> {
-    let path = instance_path(crate::woff::fnv1a(sfnt), suffix)?;
+/// The instance of `sfnt`, the font of `file`, at `values` in the font cache, named by the font's bytes and `suffix`:
+/// written once.
+fn written(file: &str, sfnt: &[u8], suffix: &str, values: &[([u8; 4], f64)]) -> Option<String> {
+    let path = instance_path(file, crate::woff::fnv1a(sfnt), suffix)?;
     if cached(&path) {
         return Some(path);
     }
     write_instance(sfnt, path, values)
 }
 
-fn instance_path(hash: u64, suffix: &str) -> Option<String> {
+/// Where what is made of the font of `file` is (`keep::instance_place`), by its bytes' hash.
+fn instance_path(file: &str, hash: u64, suffix: &str) -> Option<String> {
     // The axis tags come from the font and CSS. Keep them inside one filename.
     if suffix.contains(['/', '\\', ':', '\0']) {
         return None;
     }
-    let folder = crate::woff::cache_folder()?;
+    let crate::keep::Place { folder, site } = crate::keep::instance_place(file)?;
     // (The 3: one more each time instances are made differently, for those already written to be made again.)
-    let name = format!("{hash:016x}-3-{suffix}.ttf");
+    let name = format!("{site}{hash:016x}-3-{suffix}.ttf");
     let path = if cfg!(windows) { crate::site::combine(&folder, &name) } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
     Some(path)
 }
@@ -1100,7 +1102,7 @@ pub fn with_metrics(file: &str, metrics: crate::cascade::FaceMetrics) -> Option<
     let sfnt = std::fs::read(file).ok()?;
     let part = |p: Option<f64>| p.map_or("n".to_string(), |p| format!("{:.0}", p * 1e4));
     let suffix = format!("fitted-{:.0}-{}-{}-{}", metrics.size * 1e4, part(metrics.ascent), part(metrics.descent), part(metrics.gap));
-    let path = instance_path(crate::woff::fnv1a(&sfnt), &suffix)?;
+    let path = instance_path(file, crate::woff::fnv1a(&sfnt), &suffix)?;
     if cached(&path) { Some(path) } else { write_made(path, &fitted(&sfnt, metrics)?) }
 }
 
@@ -1268,8 +1270,8 @@ pub fn platform_weight(face: &str, weight: i32) -> Option<String> {
         return Some(name);
     }
     let suffix = format!("wght{at}");
-    let path = instance_path(info.hash, &suffix)?;
-    let path = if cached(&path) { path } else { written(&std::fs::read(&file).ok()?, &suffix, &[(*b"wght", at)])? };
+    let path = instance_path(&file, info.hash, &suffix)?;
+    let path = if cached(&path) { path } else { written(&file, &std::fs::read(&file).ok()?, &suffix, &[(*b"wght", at)])? };
     // (`optical_face` sets the optical size of the variable font again, at this weight.)
     origins().lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), (file, at));
     crate::site::register_site_face(&name, &path);
@@ -1726,8 +1728,9 @@ pub fn featured_face(face: &str, numeric: &str, settings: &str) -> Option<String
     };
     let marked = suffix.replace(' ', "_");
     let file_of = move |face: &str| -> Option<String> {
-        let sfnt = std::fs::read(crate::site::site_face_file(face)?).ok()?;
-        let path = instance_path(crate::woff::fnv1a(&sfnt), &format!("features-{marked}"))?;
+        let file = crate::site::site_face_file(face)?;
+        let sfnt = std::fs::read(&file).ok()?;
+        let path = instance_path(&file, crate::woff::fnv1a(&sfnt), &format!("features-{marked}"))?;
         if cached(&path) { Some(path) } else { write_made(path, &featured(&sfnt, &features)?) }
     };
     let made = match crate::site::face_segments(face) {
@@ -1809,10 +1812,11 @@ pub fn adjusted_face(face: &str, basis: SizeBasis, part: f64) -> Option<String> 
         if (size - 1.0).abs() < 1e-4 {
             return None;
         }
-        let sfnt = one_face(&crate::site::face_file(face)?)?;
+        let file = crate::site::face_file(face)?;
+        let sfnt = one_face(&file)?;
         let (ascent, descent, gap) = crate::fallback::stand_in_lines(face).map_or((None, None, None), |l| (Some(l.0), Some(l.1), Some(l.2)));
         let metrics = crate::cascade::FaceMetrics { size, ascent, descent, gap };
-        let path = instance_path(crate::woff::fnv1a(&sfnt), &format!("size-{:.0}{}", size * 1e5, if ascent.is_some() { "-stand-in" } else { "" }))?;
+        let path = instance_path(&file, crate::woff::fnv1a(&sfnt), &format!("size-{:.0}{}", size * 1e5, if ascent.is_some() { "-stand-in" } else { "" }))?;
         if cached(&path) {
             return Some(path);
         }
@@ -1935,7 +1939,7 @@ fn optical_made(face: &str, size: f64, auto: bool, settings: &str) -> Option<Str
     }
     let suffix: Vec<String> = values.iter().map(|(t, v)| format!("{}{}", String::from_utf8_lossy(t), (v * 100.0).round() / 100.0)).collect();
     let suffix = suffix.join("-");
-    let path = instance_path(info.hash, &suffix)?;
+    let path = instance_path(&variable, info.hash, &suffix)?;
     let path = if cached(&path) {
         path
     } else if let Some(sfnt) = source {
@@ -1944,7 +1948,7 @@ fn optical_made(face: &str, size: f64, auto: bool, settings: &str) -> Option<Str
         write_instance(&sfnt, path, &values)?
     } else {
         // The source may have changed between the lookup and the read.
-        written(&std::fs::read(&variable).ok()?, &suffix, &values)?
+        written(&variable, &std::fs::read(&variable).ok()?, &suffix, &values)?
     };
     let name = format!("{face} @{suffix}");
     crate::site::register_site_face(&name, &path);
@@ -2049,7 +2053,7 @@ mod tests {
         bad = test_gvar();
         bad[23] = 8;
         assert!(super::glyph_deltas(&bad, 0, &[0.0], 4, None).is_none());
-        assert!(super::instance_path(0, "opsz17-/../1").is_none());
+        assert!(super::instance_path("a.ttf", 0, "opsz17-/../1").is_none());
     }
 
     #[test]

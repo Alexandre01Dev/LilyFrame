@@ -540,14 +540,18 @@ gradients keep their state and draw no pixels. What a script can read back is wh
   whether an image's CORS check passed, so a `crossorigin` image of another origin taints all the same; resizing a
   tainted canvas does not clean it. The pixels and the flag are kept behind WeakMaps whose methods are taken before the
   page's first script, and a message carries a bitmap's taint beside its text (ports.rs), so that a page cannot clean a
-  bitmap it sends nor one it receives by what it writes. But they are not out of reach of a page that replaces the
-  realm's built-ins: the bridge's canvas code still calls some on the pixels (typed arrays' methods, the constructors it
-  makes bitmaps with), and such a page can read, or change, what its own canvases hold (the check of lily/wasm-canvas,
-  N2, and the audit's F1). The only pixels of another origin the bridge decodes are those of an image downloaded over
-  `net`, which the page can read with `fetch()` all the same (`net`'s allow list stands in for CORS: a page reads
-  whatever origin the host lists, `src/net/mod.rs`); without `net`, another origin's image has no pixels in the bridge
-  at all (it loads, draws nothing, and taints). Were the bridge ever to hold pixels of another origin that the page
-  could not read otherwise, they and the taint would have to be held natively, behind an opaque handle.
+  bitmap it sends nor one it receives by what it writes.
+- What a page that replaces the realm's built-ins has of them: nothing. An `<img>` of another origin a page from the web
+  shows is decoded for the canvas that draws it, in an array of the page's realm. Those arrays are made, copied and
+  filled by built-ins taken before the page's first script, read by index for the rest or by native functions, held in
+  objects without a prototype and in no array or Map; the page's arguments are converted before the taint is asked, and
+  nothing else is drawn while an image is (`InvalidStateError`: only such a page meets it). The rules are the comment
+  "Pixels" of `src/dom/js/0864-canvas.js`. Two tests keep them: `src/tests/pixel_sources.rs` reads the sources for a line
+  that breaks one (`px.length`, `px.slice()`, an object with pixels and a prototype...; a line that must says why, in a
+  comment `(pixels: ...)`), and lilyframe-host's `tests/foreign_answers.rs` plays a page whose built-ins all look at what
+  they are given, then fourteen ways to have a picture's pixels from a canvas that says it is clean. This is care, not a
+  wall: pixels held natively behind a handle would be out of reach whatever the code does. A film's picture is not
+  covered yet: it comes as text (`media.picture`), which a replaced built-in may see.
 - Bounds: a bitmap of more than 32767 pixels a side or 2^28 pixels has none (drawing does nothing, `toDataURL` gives
   `data:,`); an ImageData past that, or that the world's memory refuses, is a `RangeError`; a data: URL is at most
   500,000,000 characters.

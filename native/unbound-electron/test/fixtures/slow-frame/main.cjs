@@ -5,8 +5,8 @@
 // documents are there, each message for an origin; a frame posts back what it was given. The main process prints one
 // `SLOW_FRAME {json}` line, what happened in the order it happened, and quits.
 const path = require('node:path');
-const http = require('node:http');
 const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron');
+const { onLoopbacks } = require('../loopbacks.cjs');
 
 const DELAY = 1200;
 const happened = [];
@@ -75,14 +75,7 @@ function answer(req, res) {
 }
 
 app.whenReady().then(async () => {
-  const listen = () => new Promise((done) => {
-    const server = http.createServer(answer);
-    server.listen(0, '::', () => {
-      server.unref();
-      done(server.address().port);
-    });
-  });
-  const [port, port2] = [await listen(), await listen()];
+  const [port, port2] = [await onLoopbacks(answer), await onLoopbacks(answer)];
   page = `http://127.0.0.1:${port}`;
   other = `http://localhost:${port}`;
   third = `http://localhost:${port2}`;

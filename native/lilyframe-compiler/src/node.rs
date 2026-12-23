@@ -796,6 +796,27 @@ pub struct Iframe {
     /// A `sandbox` attribute without the `allow-same-origin` token (flag 64, `OPAQUE_ORIGIN`): its page's origin is
     /// opaque, and it may learn nothing of the page around it (HTML §4.8.5, the sandboxed origin browsing context flag).
     pub opaque_origin: bool,
+    /// What its document's request says of the page it is in: its `referrerpolicy`, else its page's `<meta name=referrer>`,
+    /// as its place in `REFERRER_POLICIES` from 1 (flag 128 and a byte at the record's end); 0 when neither says.
+    pub referrer_policy: u8,
+}
+
+/// The policies of Referrer Policy, in the order `Iframe::referrer_policy` numbers them.
+pub const REFERRER_POLICIES: [&str; 8] = [
+    "no-referrer",
+    "no-referrer-when-downgrade",
+    "same-origin",
+    "origin",
+    "strict-origin",
+    "origin-when-cross-origin",
+    "strict-origin-when-cross-origin",
+    "unsafe-url",
+];
+
+/// The number `name` has in `REFERRER_POLICIES`, from 1; 0 for none of them.
+pub fn referrer_policy(name: &str) -> u8 {
+    let name = name.trim();
+    REFERRER_POLICIES.iter().position(|p| p.eq_ignore_ascii_case(name)).map_or(0, |i| i as u8 + 1)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
