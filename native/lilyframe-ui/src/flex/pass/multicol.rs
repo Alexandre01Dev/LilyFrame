@@ -2459,9 +2459,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 self.share_absolutes(node, &boxes, &absolutes[from..to], (&placement, &tops), rows[row], &placed)?;
             }
         }
-        // (In an automatic height, as high as its row: `share_row`.)
+        // (In an automatic height, as high as its row: `share_row`.) Filled in turn in another container's columns, as
+        // high as its own content in them: its absolute boxes are broken in columns as high as the room there, but
+        // make it no higher (Chromium 152, probed: wptfix/probe/oof/a1.html; WPT css-break
+        // `out-of-flow-in-multicolumn-021`: in columns 100 high, nested ones of no content around an absolute box 400
+        // high are 0 high), as they do when not nested.
         let height = match (sequential, definite) {
             (Some(_), Some(definite)) if !spanned => definite.max(0.0),
+            (Some(turn), None) if turn.is_infinite() && nested_room.is_some() && !flows_of_absolutes.is_empty() => {
+                let content = items[start..end].iter().map(ColumnItem::bottom).fold(0.0, f64::max);
+                row_top + content.min(plan.height)
+            }
             _ => row_top + plan.height,
         };
         // Its own runs' lines are broken again in its first column (`ColumnLines`, which its record completes).

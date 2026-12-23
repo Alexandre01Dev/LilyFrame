@@ -20190,6 +20190,48 @@ fn nest_columns(width: f64, height: Option<f64>, fill_auto: bool) -> Style {
     container
 }
 
+/// Columns filled in turn, of an automatic height, in another container's columns are as high as their own content:
+/// their absolute boxes are broken in columns as high as the room there but make them no higher, as Chromium 152 lays
+/// them out (probed 2026-12-23: wptfix/probe/oof/a1.html; WPT css-break `out-of-flow-in-multicolumn-021`), though not
+/// nested they do. In two columns 100 wide, no gap, filled in turn, two of their own 50 wide, filled in turn, around a
+/// relative block 30 high whose absolute box 25 wide and 150 high is broken in their two columns 100 high; around one of
+/// no height, whose absolute box is 50 high. Rects from the outer container's origin: the inner container, the relative
+/// block, the absolute box; alone: the container, 150 high.
+#[test]
+fn nested_columns_filled_in_turn_are_no_higher_for_their_absolute_boxes() {
+    use crate::flex::Position;
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let relative = |height: f64| {
+        let mut block = column_block(Some(height));
+        block.layout.position = Position::Relative;
+        block
+    };
+    let absolute = |height: f64| {
+        let mut absolute = sized(25.0, height);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inset.top = Length::Points(0.0);
+        absolute
+    };
+    let lay_out = |nested: bool, height: f64, tall: f64| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone())];
+        if nested {
+            operations.extend([insert(Some(0), nest_columns(100.0, Some(100.0), true)), insert(Some(1), nest_columns(50.0, None, true))]);
+        } else {
+            operations.push(insert(Some(0), nest_columns(100.0, None, true)));
+        }
+        let at = operations.len() - 1;
+        operations.extend([insert(Some(at), relative(height)), insert(Some(at + 1), absolute(tall))]);
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[at..].to_vec()
+    };
+    assert_eq!(lay_out(true, 30.0, 150.0), [(0.0, 0.0, 50.0, 30.0), (0.0, 0.0, 25.0, 30.0), (0.0, 0.0, 50.0, 100.0)]);
+    assert_eq!(lay_out(true, 0.0, 50.0), [(0.0, 0.0, 50.0, 0.0), (0.0, 0.0, 25.0, 0.0), (0.0, 0.0, 25.0, 50.0)]);
+    assert_eq!(lay_out(false, 0.0, 150.0)[0], (0.0, 0.0, 100.0, 150.0));
+}
+
 /// Columns nested in another container's go on in rows in its next columns, as Chromium 152 lays them out (probed
 /// 2026-12-23, WPT css-multicol `multicol-nested-*`): in two columns 100 high filled in turn, after a block 50 high,
 /// two columns of their own have a first row 50 high, then one as high as the outer columns in the next, the last
