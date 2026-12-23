@@ -19105,6 +19105,40 @@ fn a_box_of_a_definite_height_keeps_its_last_child_s_breaks_after_it() {
     assert_eq!(rects[2..], [(0.0, 0.0, 50.0, 50.0), (50.0, 0.0, 50.0, 50.0), (50.0, 0.0, 50.0, 50.0), (50.0, 50.0, 50.0, 50.0)]);
 }
 
+/// A flex line pushed on to the next column is at its top from its highest item, not from its first one, which its
+/// alignment may put lower (Chromium 152; WPT css-break `flexbox/multi-line-row-flex-fragmentation-030`): in two
+/// columns 50 wide and 100 high, a wrapping row container 50 wide whose first line is an item 50 × 60 and whose second,
+/// 60 down, holds an item 25 × 10 centered and an unbreakable one 25 × 50 that does not fit below it: the second line
+/// in the second column, the centered item 20 below its top, the other at it.
+#[test]
+fn a_flex_line_pushed_on_keeps_its_items_where_they_are_in_it() {
+    use crate::flex::{Align, Multicol, contain, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(100.0, 100.0);
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut row = column_block(None);
+    row.layout.display = Display::Flex;
+    row.layout.wrap = crate::flex::FlexWrap::Wrap;
+    let mut centered = static_block(25.0, 10.0);
+    centered.layout.align_self = Align::Center;
+    let mut unbreakable = static_block(25.0, 50.0);
+    unbreakable.layout.contain = contain::SIZE;
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), container),
+        insert(Some(1), row),
+        insert(Some(2), static_block(50.0, 60.0)),
+        insert(Some(2), centered),
+        insert(Some(2), unbreakable),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[4..], [(50.0, 20.0, 25.0, 10.0), (75.0, 0.0, 25.0, 50.0)], "{rects:?}");
+}
+
 /// A split box of no width is its last fragment, as Chromium's union of empty fragments keeps the last
 /// (`gfx::RectF::Union`; WPT css-break `flexbox/multi-line-row-flex-fragmentation-005`): a block of no width 400 high
 /// in four columns 25 wide and 100 high is at the fourth one's left, 100 high; one 10 wide is the union, 85 wide.

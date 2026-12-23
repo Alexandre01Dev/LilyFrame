@@ -925,7 +925,16 @@ impl Filling<'_, '_> {
         let mut pushed = false;
         if first > at.start && self.breaks_first(index, at, after) {
             pushed = true;
-            self.next_column(&mut at, first, parallel)?;
+            // The set at the next column's top from its highest flow, not from its first item, which its alignment may
+            // put lower in its line (Chromium 152, WPT css-break `flexbox/multi-line-row-flex-fragmentation-030`: a line
+            // pushed on whose first item is centered 20 below its top keeps it 20 below the column's top).
+            let starts = &self.flows.starts[set.flows as usize..(set.flows + set.count) as usize];
+            let highest = starts
+                .iter()
+                .map(|&start| start as usize - base)
+                .fold(first, |high, start| if self.items[start].top < self.items[high].top { start } else { high });
+            self.next_column(&mut at, highest, parallel)?;
+            (at.start, at.open) = (first, first);
         }
         let before = first > at.start;
         let (mut column, mut end, mut content) = (at.column, f64::NEG_INFINITY, f64::NEG_INFINITY);
