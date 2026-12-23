@@ -18537,6 +18537,63 @@ fn an_absolute_box_is_broken_between_columns_on_its_own() {
     }
 }
 
+/// The absolute boxes broken on their own take part in balancing the columns, as Blink balances over them (WPT
+/// css-break `out-of-flow-in-multicolumn-069`, `-094`, `-095`): one 25 by 400 in a relative block of no height makes
+/// four balanced columns 25 wide 100 high, in all four; one 100 high kept whole, its static position below two blocks
+/// 100 high kept whole, stretches two columns 100 wide to 200, the blocks in the first, the box at the second's top.
+/// It stays where it starts, not pushed on: one at the top of a relative block 100 high after a block 100 high is 100
+/// down the first column, with the box at the second's top that is at that block's end.
+#[test]
+fn absolute_boxes_take_part_in_balancing() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut holder = column_block(None);
+    holder.layout.position = Position::Relative;
+    let balanced = |width: f64, count: u32| {
+        let mut container = static_block(width, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(0.0);
+        container.multicol = Some(Multicol { count, ..Multicol::default() });
+        container
+    };
+    let mut absolute = static_block(25.0, 400.0);
+    absolute.layout.position = Position::Absolute;
+    let (mut page, _) = document();
+    let operations = [insert(None, root.clone()), insert(Some(0), balanced(100.0, 4)), insert(Some(1), holder.clone()), insert(Some(2), absolute)];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[1..], [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 25.0, 0.0), (0.0, 0.0, 100.0, 100.0)]);
+    // Kept whole: blocks that avoid breaks, absolute boxes that hide their overflow.
+    let mut whole = static_block(100.0, 100.0);
+    whole.multicol = Some(Multicol { flags: multicol_flags::AVOID_BREAK_INSIDE, ..Multicol::default() });
+    let mut absolute = static_block(100.0, 100.0);
+    absolute.layout.position = Position::Absolute;
+    absolute.layout.overflow = Overflow::Hidden;
+    let mut tall = column_block(Some(100.0));
+    tall.layout.position = Position::Relative;
+    for first in [whole.clone(), tall] {
+        let held = first.layout.position == Position::Relative;
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), balanced(200.0, 2)), insert(Some(1), whole.clone())];
+        operations.push(insert(Some(1), first));
+        if held {
+            operations.push(insert(Some(operations.len() - 1), absolute.clone()));
+        }
+        operations.push(insert(Some(1), holder.clone()));
+        operations.push(insert(Some(operations.len() - 1), absolute.clone()));
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        let (block, low) = ((0.0, 0.0, 100.0, 100.0), (0.0, 200.0, 100.0, 0.0));
+        let (second, pushed) = ((0.0, 100.0, 100.0, 100.0), (100.0, 0.0, 100.0, 100.0));
+        if held {
+            assert_eq!(rects[1..], [(0.0, 0.0, 200.0, 200.0), block, second, second, low, pushed]);
+        } else {
+            assert_eq!(rects[1..], [(0.0, 0.0, 200.0, 200.0), block, second, low, pushed]);
+        }
+    }
+}
+
 /// An absolute box whose containing block is the container or further up keeps the box it is in breakable: it goes
 /// with the column its static position is in, where its containing block lays it out once the columns are shared out,
 /// as Blink lays its static position out in the fragmentainer its parent's layout reached it in (Chromium 152, probed;
@@ -18725,6 +18782,81 @@ fn a_float_alone_in_its_band_moves_between_columns() {
         } else {
             assert_eq!(rects[2..], [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 100.0, 100.0), (50.0, 100.0, 50.0, 0.0), (50.0, 60.0, 50.0, 40.0)]);
         }
+    }
+}
+
+/// A box of no height around a float is broken with it, and is where its last fragment is, at the top of the column the
+/// float ends in (Blink's union of fragments skips empty ones but the last; WPT css-break
+/// `float-in-self-collapsing-block-000`): in two columns 50 wide and 100 high, after a block 50 high, a float 100 high
+/// in an empty block is in both columns, the block at the second's top, a block that clears the float below it there.
+/// A block beside the float, which the columns would put after it, keeps them in the first column (as before: Blink
+/// fills them in parallel).
+#[test]
+fn a_box_of_no_height_is_broken_with_its_float() {
+    use crate::flex::{Clear, Float, Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(100.0, 100.0);
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut float = static_block(50.0, 100.0);
+    float.layout.float = Float::Left;
+    let mut cleared = column_block(Some(50.0));
+    cleared.layout.clear = Clear::Both;
+    for clear in [true, false] {
+        let mut after = cleared.clone();
+        if !clear {
+            after.layout.clear = Clear::None;
+            after.layout.height = Length::Points(30.0);
+        }
+        let (mut page, _) = document();
+        let operations = [
+            insert(None, root.clone()),
+            insert(Some(0), container.clone()),
+            insert(Some(1), column_block(Some(50.0))),
+            insert(Some(1), column_block(None)),
+            insert(Some(3), float.clone()),
+            insert(Some(1), after),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        if clear {
+            assert_eq!(
+                rects[1..],
+                [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 50.0, 50.0), (50.0, 0.0, 50.0, 0.0), (0.0, 0.0, 100.0, 100.0), (50.0, 50.0, 50.0, 50.0)]
+            );
+        } else {
+            assert_eq!(rects[3..], [(0.0, 50.0, 50.0, 0.0), (0.0, 50.0, 50.0, 100.0), (0.0, 50.0, 50.0, 30.0)]);
+        }
+    }
+}
+
+/// A float kept whole fits in a column only with its block-end margin, which Blink 158 does not truncate at a break as a
+/// block's (WPT css-break `float-013`): in two columns 50 wide and 200 high, a float 100 high that avoids breaks, with
+/// a margin of 1 below it, after a block 100 high goes to the second column's top; without the margin it stays.
+#[test]
+fn a_float_fits_a_column_with_its_block_end_margin() {
+    use crate::flex::{Float, Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(100.0, 200.0);
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    for (margin, expected) in [(1.0, (50.0, 0.0)), (0.0, (0.0, 100.0))] {
+        let mut float = static_block(50.0, 100.0);
+        float.layout.float = Float::Left;
+        float.layout.margin.bottom = Length::Points(margin);
+        float.multicol = Some(Multicol { flags: multicol_flags::AVOID_BREAK_INSIDE, ..Multicol::default() });
+        let (mut page, _) = document();
+        let operations = [
+            insert(None, root.clone()),
+            insert(Some(0), container.clone()),
+            insert(Some(1), column_block(Some(100.0))),
+            insert(Some(1), float),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        assert_eq!(rects[3], (expected.0, expected.1, 50.0, 100.0), "{rects:?}");
     }
 }
 
