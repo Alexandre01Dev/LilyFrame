@@ -1740,6 +1740,12 @@ impl Compilation {
         // font, a subset without Latin) is asked about, as a face of the platform is about the rest.
         let site_font = crate::site::site_face_font(face);
         let site_face = site_font.is_some();
+        if text.contains(' ')
+            && site_font.as_ref().is_some_and(|font| !font.has(0x20))
+            && let Some(parts) = self.spaced_runs(text, face, c)
+        {
+            return Some(parts);
+        }
         if let Some(font) = &site_font
             && text.chars().all(|ch| ch.is_whitespace() || font.has(ch as u32))
         {
@@ -1798,6 +1804,31 @@ impl Compilation {
             parts.push((String::from_utf16_lossy(&units[at..]), None));
         }
         if parts.len() > 1 || parts[0].1.is_some() { Some(parts) } else { None }
+    }
+
+    /// The runs of a text whose face, a font of the page's own, has no space: its spaces are drawn in the first font after
+    /// it that has one, as Chromium draws what a font lacks (WPT css-fonts `font-variation-settings-descriptor-01`); they
+    /// had no width, the words run together. None without such a font.
+    fn spaced_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
+        let has_space = |face: &String| crate::site::face_font(face).is_some_and(|font| font.has(0x20));
+        let spaced = self.font_group(c).0.iter().find_map(|family| self.fallback_face(family, c).filter(has_space))?;
+        let mut parts: Vec<(String, Option<String>)> = Vec::new();
+        for piece in text.split_inclusive(' ') {
+            let word = piece.trim_end_matches(' ');
+            if !word.is_empty() {
+                match self.engine_runs(word, face, c) {
+                    Some(runs) => parts.extend(runs),
+                    None => parts.push((word.to_string(), None)),
+                }
+            }
+            if word.len() < piece.len() {
+                match parts.last_mut() {
+                    Some(last) if last.1.as_ref() == Some(&spaced) => last.0.push(' '),
+                    _ => parts.push((" ".to_string(), Some(spaced.clone()))),
+                }
+            }
+        }
+        Some(parts)
     }
 
     /// The runs of a text whose face lacks characters that a font of the page's own has, one of the families listed after

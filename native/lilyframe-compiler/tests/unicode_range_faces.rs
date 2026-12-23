@@ -53,6 +53,38 @@ fn a_family_without_the_space_is_not_the_first_font() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A font of the page's own without a space: its words are apart all the same, by the space of the next font that has one
+/// (Chromium 152, WPT css-fonts `font-variation-settings-descriptor-01`, whose subset of Inter has letters alone).
+#[test]
+fn a_font_without_a_space_takes_the_next_one_s() {
+    let Ok(mut font) = std::fs::read("/System/Library/Fonts/Supplemental/Courier New.ttf") else {
+        eprintln!("no Courier New on this machine: not tested");
+        return;
+    };
+    // Its character map made one of `a` to `z` alone (format 12, over the table's beginning).
+    let at = |font: &[u8], i: usize| u32::from_be_bytes(font[i..i + 4].try_into().unwrap()) as usize;
+    let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+    let map = (0..tables).map(|t| 12 + 16 * t).find(|&t| &font[t..t + 4] == b"cmap").map(|t| at(&font, t + 8)).unwrap();
+    let words: Vec<u16> = [[0, 1, 3, 10], [0, 12, 12, 0], [0, 28, 0, 0], [0, 1, 0, 0x61], [0, 0x7A, 0, 68]].concat();
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+    font[map..map + bytes.len()].copy_from_slice(&bytes);
+    let folder = std::env::temp_dir().join(format!("lilyframe-no-space-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("letters.ttf"), &font).unwrap();
+    let html = "<!DOCTYPE html><style>@font-face { font-family: Letters; src: url(letters.ttf) } p { font: 16px Letters, Arial }</style><p id=a>ab cd e</p><p id=b>ab</p>";
+    std::fs::write(folder.join("index.html"), html).unwrap();
+    let page = compile_site(&folder.to_string_lossy(), "index.html", desktop_options(800.0, 600.0)).unwrap();
+    let runs = |id: &str| -> Vec<(String, String)> {
+        let node = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).expect(id);
+        let texts = page.tree.descendants_and_self(node).into_iter().filter(|&n| page.tree[n].text.is_some());
+        texts.map(|n| (page.tree[n].text.clone().unwrap(), page.tree[n].text_style.face.clone().unwrap_or_default())).collect()
+    };
+    let of = |all: &[(&str, &str)]| all.iter().map(|&(t, f)| (t.to_string(), f.to_string())).collect::<Vec<_>>();
+    assert_eq!(runs("a"), of(&[("ab", "letters"), (" ", "arial"), ("cd", "letters"), (" ", "arial"), ("e", "letters")]));
+    assert_eq!(runs("b"), of(&[("ab", "letters")]));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// What a page's font lacks is drawn in the next of its list that has it, one of the page's own as well as one of the
 /// platform (WPT css-fonts `font-size-adjust-012`): in its subset, or in the size `font-size-adjust` gives it.
 #[test]
