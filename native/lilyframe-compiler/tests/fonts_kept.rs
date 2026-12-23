@@ -43,12 +43,14 @@ fn a_font_that_may_not_be_kept_is_decoded_in_its_pages_folder() {
         file.parent().unwrap().to_path_buf()
     };
     // A page of the disk: a font of its own bytes in the cache, as before.
-    let bytes = |root: &str, n: u8| woff::font_in(&font(n), keep::font_folder(root, None).unwrap());
+    let bytes = |root: &str, n: u8| woff::font_in(&font(n), &keep::font_place(root, None).unwrap());
     assert_eq!(decoded(bytes("", 1)), shared);
     // One of the web: each by its answer, and by none when nothing was said.
     site::web_page();
     let folder = Some(page.to_string_lossy().into_owned());
-    keep::set_page("site", keep::Page { private: false, folder: folder.clone() });
+    let site = keep::site_named(&"5a".repeat(16));
+    assert_eq!(site, Some([0x5a; 16]));
+    keep::set_page("site", keep::Page { private: false, folder: folder.clone(), site });
     assert_eq!(decoded(woff::font_file("site", &web("kept.ttf", 2, Some(true)))), shared);
     assert_eq!(keep::said("https://fonts.test/kept.ttf"), Some(true));
     assert_eq!(decoded(woff::font_file("site", &web("secret.ttf", 3, Some(false)))), own);
@@ -66,7 +68,7 @@ fn a_font_that_may_not_be_kept_is_decoded_in_its_pages_folder() {
         file
     };
     let root = site::full_path(&page.to_string_lossy());
-    keep::set_page(&root, keep::Page { private: false, folder: folder.clone() });
+    keep::set_page(&root, keep::Page { private: false, folder: folder.clone(), site });
     let options = site::page_options(&root, &root, Default::default());
     for (name, n, keeps, place) in [("kept.css", 7, Some(true), &shared), ("secret.css", 8, Some(false), &own), ("unsaid.css", 9, None, &own)] {
         on_disk(name, sheet(name, n), keeps);
@@ -78,12 +80,25 @@ fn a_font_that_may_not_be_kept_is_decoded_in_its_pages_folder() {
     assert_eq!(decoded(site::font_source(&root, &root, &data(10))), shared);
     assert_eq!(decoded(site::font_source(&root, &root, &data(11))), own);
     // What is made of a font is beside it; of the machine's, in the cache.
-    let made = |file: &Path| PathBuf::from(keep::instance_folder(&file.to_string_lossy()).unwrap());
+    let made = |file: &Path| PathBuf::from(keep::instance_place(&file.to_string_lossy()).unwrap().folder);
     assert_eq!((made(&own.join("a.ttf")), made(&shared.join("a.ttf")), made(Path::new("/Library/Fonts/a.ttf"))), (own.clone(), shared.clone(), shared.clone()));
-    // A private page, beside the other: nothing in the cache, whatever was said.
-    keep::set_page("private", keep::Page { private: true, folder });
+    // Another site's page finds none of these there, and has its own; what is made of each is its site's too.
+    let kept = web("kept.ttf", 2, Some(true));
+    let name = |file: Option<String>| Path::new(&file.unwrap()).file_name().unwrap().to_string_lossy().into_owned();
+    let first = name(woff::font_file("site", &kept));
+    assert!(first.starts_with(&"5a".repeat(16)), "{first}");
+    keep::set_page("other", keep::Page { private: false, folder: folder.clone(), site: Some([0x5b; 16]) });
+    let second = name(woff::font_file("other", &kept));
+    assert_eq!((&first[33..], &second[..33]), (&second[33..], format!("{}-", "5b".repeat(16)).as_str()));
+    let of = |file: &str| keep::instance_place(&shared.join(file).to_string_lossy()).unwrap().site;
+    assert_eq!((of(&second), of("0123456789abcdef-3-fit-1.ttf")), (second[..33].to_owned(), String::new()));
+    // One whose site was not said has none of the cache.
+    keep::set_page("unsaid", keep::Page { private: false, folder: folder.clone(), site: None });
+    assert_eq!(decoded(woff::font_file("unsaid", &kept)), own);
+    // A private page, beside the others: nothing in the cache, whatever was said.
+    keep::set_page("private", keep::Page { private: true, folder: folder.clone(), site });
     let before = files(&shared);
-    assert_eq!(before.len(), 4);
+    assert_eq!(before.len(), 5);
     let later = web("later.ttf", 6, Some(true));
     assert_eq!(decoded(woff::font_file("private", &later)), own);
     assert_eq!(decoded(bytes("private", 1)), own, "one that is in the cache already is not read there");

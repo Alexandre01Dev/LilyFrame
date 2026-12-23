@@ -1547,12 +1547,13 @@ class BrowserWindow extends EventEmitter {
   }
   /** What the page shown may leave on the disk: whether the caches all pages share are its too (`keeps`), and the folder
    *  removed with it, for what may not be in them (a page of the web's has one; made for another of a session that keeps
-   *  nothing). `file`: its document, when its answer may be kept. */
+   *  nothing). `file`: its document, when its answer may be kept; `site`: whose entries of them a page of the web's has. */
   _disk() {
     const { session, _documents: documents } = this.webContents;
     if (!documents.length && !session._keeps) documents.push(lazy.protocol.documentFolder());
-    const { site: root, file, noStore } = this._site || {};
-    return { root, folder: documents[0] || null, keeps: session._keeps, ...(session._keeps && !noStore ? { file } : {}) };
+    const { site: root, file, noStore, network } = this._site || {};
+    const site = network ? { site: lazy.protocol.cacheSite(this.webContents._url) } : {};
+    return { root, folder: documents[0] || null, keeps: session._keeps, ...site, ...(session._keeps && !noStore ? { file } : {}) };
   }
   _request(msg, answer) {
     const wc = this.webContents;
@@ -1687,7 +1688,7 @@ class BrowserWindow extends EventEmitter {
     }
     emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, false, frame.processId, frame.routingId);
     const keeps = wc.session._keeps;
-    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, disk: { root, folder: loaded.folder, keeps, ...(keeps && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
+    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, disk: { root, folder: loaded.folder, keeps, site: lazy.protocol.cacheSite(wc._url, loaded.url), ...(keeps && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
   }
   /**
    * The page of the web asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's

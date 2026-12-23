@@ -798,6 +798,13 @@ function siteOf(url, wc, resourceType, initiator, coming) {
   }
 }
 
+/** Whose entries of the caches all pages share (keep.rs) the page at `top` has, or the iframe at `own` in it: 32
+ *  hexadecimal digits of its site, or of both when they are not of one site, as Chromium keys its HTTP and code caches. */
+function cacheSite(top, own = top) {
+  const sites = new Set([top, own].map((url) => siteOf(url, null, 'mainFrame')));
+  return require('node:crypto').createHash('sha256').update([...sites].join('\n')).digest('hex').slice(0, 32);
+}
+
 /** An object of headers without the one named `name` (in any case). */
 function withoutHeader(headers, name) {
   const out = {};
@@ -1221,6 +1228,7 @@ module.exports = {
   privileged,
   schemesWith,
   spoolSite,
+  cacheSite,
   matchesPattern,
   respond,
   resolveToFile,

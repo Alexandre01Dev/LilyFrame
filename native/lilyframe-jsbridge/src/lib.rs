@@ -313,15 +313,17 @@ pub unsafe extern "C" fn lfjs_collect_soon(js: *mut Lfjs) {
     let _ = js;
 }
 
-/// Gives the bridge the host's rule for what a page's scripts may leave on the disk (code_cache.rs): `rule` is asked with
+/// Gives the bridge the host's rule for what a page's scripts may leave on the disk (code_cache.rs): `kept` is asked with
 /// the address a script is loaded by, or the name an inline one has, on the thread that compiles it; 0 has neither its
-/// compiled code nor its text kept, nor read there. For every world of the process, the first one given.
+/// compiled code nor its text kept, nor read there. `site` writes the 16 bytes that name whose entries the page running on
+/// the thread has (another's are never read for it; zeros: every page's) and returns 1, or 0 for none. For every world of
+/// the process, the first ones given.
 ///
 /// # Safety
-/// `rule` may be called from any thread until the process ends.
+/// Both may be called from any thread until the process ends.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfjs_keep_rule(rule: code_cache::KeepRule) {
-    code_cache::set_keep_rule(rule);
+pub unsafe extern "C" fn lfjs_keep_rule(kept: code_cache::KeptRule, site: code_cache::SiteRule) {
+    code_cache::set_keep_rule(kept, site);
 }
 
 /// What the world's JS engine holds, and its workers' (each on its thread, a JS engine of its own), as one JSON object

@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+use lilyframe_compiler::keep;
 use lilyframe_compiler::site::PictureAnswer;
 
 /// Frame kinds, main process to window.
@@ -349,7 +350,7 @@ fn loaded_frame(answer: &str) -> Result<LoadedFrame, String> {
     if let Some(files) = json.get("files").and_then(|v| v.str()) {
         lilyframe_compiler::site::set_scheme_site(files, &text("base")?);
     }
-    let frame = WebFrame { id, url: text("url")?, root: page_on_disk(json.get("disk")) };
+    let frame = WebFrame { id, url: text("url")?, root: page_on_disk(json.get("disk"), true) };
     Ok(LoadedFrame { frame, file: text("file")?, root: text("root")?, base: text("base")?, status })
 }
 
@@ -552,7 +553,6 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                         }
                     }
                 }
-                let root = page_on_disk(json.get("disk"));
                 // (Its document, of a private page or sent `no-store`: as `file_of`'s.)
                 if let Some(file) = json.get("hold").and_then(|h| h.str())
                     && crate::cold::hold(file)
@@ -569,6 +569,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                     crate::froglet::mark_network_page();
                     lilyframe_compiler::site::web_page();
                 }
+                let root = page_on_disk(json.get("disk"), network);
                 let no_web_security = json.get("noWebSecurity").and_then(|n| n.boolean()).unwrap_or(false);
                 let user_agent = json.get("userAgent").and_then(|u| u.str()).filter(|u| !u.trim().is_empty()).map(str::to_owned);
                 let locale = json.get("locale").and_then(|l| l.str()).and_then(crate::language::tag);
@@ -838,17 +839,17 @@ fn protocol_request(url: &str) -> String {
 }
 
 /// What a page may leave on the disk as the main process says it, INIT's or an iframe's answer's `disk`: `{root, folder,
-/// keeps, file}` (its site's folder; the one removed with it; whether its session keeps anything; its document's file, when
-/// that one's answer may be kept). Its root is given back.
-fn page_on_disk(disk: Option<&crate::json::Json>) -> String {
+/// keeps, site, file}` (its site's folder; the one removed with it; whether its session keeps anything; whose entries of the
+/// caches are its own; its document's file, when that one's answer may be kept). `web`: a page of the web, which has none
+/// when its site is not said. Its root is given back.
+fn page_on_disk(disk: Option<&crate::json::Json>, web: bool) -> String {
     let text = |key: &str| disk.and_then(|d| d.get(key)).and_then(|v| v.str()).filter(|v| !v.is_empty());
     let root = text("root").map(lilyframe_compiler::site::full_path).unwrap_or_default();
-    if let Some(disk) = disk {
-        let private = disk.get("keeps").and_then(|k| k.boolean()) == Some(false);
-        lilyframe_compiler::keep::set_page(&root, lilyframe_compiler::keep::Page { private, folder: text("folder").map(str::to_owned) });
-    }
+    let private = disk.and_then(|d| d.get("keeps")).and_then(|k| k.boolean()) == Some(false);
+    let site = text("site").map_or((!web).then_some(keep::EVERY), keep::site_named);
+    keep::set_page(&root, keep::Page { private, folder: text("folder").map(str::to_owned), site });
     if let Some(file) = text("file") {
-        lilyframe_compiler::keep::answered(file, file, true);
+        keep::answered(file, file, true);
     }
     root
 }
@@ -857,20 +858,22 @@ fn page_on_disk(disk: Option<&crate::json::Json>) -> String {
 /// kept is the answer's to say (`keep`, a boolean): not when it does not.
 fn file_for(link: &Link, url: &str, answer: &str) -> Option<String> {
     let file = file_of(link, "path", answer)?;
-    let keep = crate::json::parse(answer).and_then(|a| a.get("keep").and_then(|k| k.boolean())).unwrap_or(false);
-    lilyframe_compiler::keep::answered(url, &file, keep);
+    let may = crate::json::parse(answer).and_then(|a| a.get("keep").and_then(|k| k.boolean())).unwrap_or(false);
+    keep::answered(url, &file, may);
     Some(file)
 }
 
-/// Whether what the script of this name holds may be kept on the disk (the JS bridge's `lfjs_keep_rule`): `name` is the
-/// address it was asked by, or what an inline one is called. As the answer to it said; when nothing was said, for a page
-/// of this disk or of an app's scheme alone.
-pub fn keeps_script(name: &str) -> bool {
-    use lilyframe_compiler::{keep, site};
+/// Whose entries of the shared caches the scripts of the page, or of the iframe, this thread's calls are for have (the JS
+/// bridge's `lfjs_keep_rule`); None when they have none.
+pub fn scripts_site() -> Option<keep::Site> {
     let root = current_frame().map(|frame| frame.root).or_else(|| Some(link()?.init.root.clone())).unwrap_or_default();
-    if keep::page(&root).private {
-        return false;
-    }
+    let page = keep::page(&root);
+    page.site.filter(|_| !page.private)
+}
+
+/// Whether what the script of this name holds may be kept there: `name` is the address it was asked by, or what an inline
+/// one is called. As the answer to it said; when nothing was said, for a page of this disk or of an app's scheme alone.
+pub fn keeps_script(name: &str) -> bool {
     let name = name.trim();
     let said = match network_address(name) {
         // (Named by the page's own address, an inline module is no answer's.)
@@ -878,7 +881,7 @@ pub fn keeps_script(name: &str) -> bool {
         Some(address) => keep::said(&address),
         None => keep::said(name),
     };
-    said.unwrap_or(!network_page() && !site::is_web_page())
+    said.unwrap_or(!network_page() && !lilyframe_compiler::site::is_web_page())
 }
 
 /// The file the main process's answer names, by its member `key` (`path`: `protocol_request`'s); None for none. One it
@@ -2327,7 +2330,7 @@ mod tests {
         let (window_side, mut main) = UnixStream::pair().unwrap();
         let main = std::thread::spawn(move || {
             assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
-            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://kept.test/page","disk":{"root":"/spool/kept","folder":"/spool","keeps":true}}"#).unwrap();
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://kept.test/page","disk":{"root":"/spool/kept","folder":"/spool","keeps":true,"site":"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"}}"#).unwrap();
             main.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
             while let Ok(Some((_, body))) = read_frame(&mut main) {
                 let text = String::from_utf8(body[8..].to_vec()).unwrap();
@@ -2351,11 +2354,16 @@ mod tests {
             for name in ["https://kept.test/secret.js", "/secret.js", "/unsaid.js", "may.js", "<script>", "https://kept.test/page (inline script)", "https://kept.test/may.js#inline-module-1", "blob:https://kept.test/1"] {
                 assert!(!keeps_script(name), "{name}");
             }
-            // (An iframe's page by what is said of its own session's.)
-            let answer = r#"{"frame":3,"url":"https://kept.test/in","file":"/spool/in/a.html","root":"/spool/in","base":"https://kept.test","disk":{"root":"/spool/in","keeps":false}}"#;
-            let frame = loaded_frame(answer).unwrap().frame;
-            assert!(!in_frame(Some(&frame), || keeps_script("https://kept.test/may.js")));
-            assert!(keeps_script("https://kept.test/may.js"));
+            // Whose entries: its site's, an iframe's its own; none for one whose session keeps nothing, or not said.
+            assert_eq!(scripts_site(), Some([0x5a; 16]));
+            let frame = |disk: &str| {
+                let answer = format!(r#"{{"frame":3,"url":"https://in.test/","file":"/spool/in/a.html","root":"/spool/in","base":"https://in.test","disk":{disk}}}"#);
+                in_frame(Some(&loaded_frame(&answer).unwrap().frame), scripts_site)
+            };
+            assert_eq!(frame(r#"{"root":"/spool/in","keeps":true,"site":"5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"}"#), Some([0x5b; 16]));
+            assert_eq!(frame(r#"{"root":"/spool/in","keeps":false,"site":"5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"}"#), None);
+            assert_eq!((frame(r#"{"root":"/spool/in"}"#), frame("null")), (None, None));
+            assert_eq!(scripts_site(), Some([0x5a; 16]));
         });
         drop_page(9308);
         main.join().unwrap();

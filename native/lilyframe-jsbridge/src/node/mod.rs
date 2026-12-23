@@ -661,7 +661,7 @@ fn cache_file(key: Option<&[u8]>, module: bool, name: &str) -> Option<CacheFile>
         return None;
     }
     let tag = crate::v8world::engine_tag();
-    let path = code_cache::path(tag, key, module)?;
+    let path = code_cache::path(tag, key, module, code_cache::EVERY)?;
     let id = code_cache::source_id(&path, key)?;
     let data = code_cache::load(&path, tag, module, &id);
     Some(CacheFile { path, id, data })
@@ -789,13 +789,13 @@ fn file_source<'s>(scope: &mut v8::PinScope<'s, '_>, path: &str, function: bool)
         bytes[0] = b'/';
         bytes[1] = b'/';
     }
-    let (code, latin1) = crate::v8world::source_text(scope, &bytes, true);
+    let (code, latin1) = crate::v8world::source_text(scope, &bytes, Some(code_cache::EVERY));
     Ok((code, latin1.unwrap_or(bytes)))
 }
 
 fn text_source<'s>(scope: &mut v8::PinScope<'s, '_>, v: v8::Local<v8::Value>) -> (v8::Local<'s, v8::String>, Vec<u8>) {
     let text = v.to_rust_string_lossy(scope);
-    let (code, latin1) = crate::v8world::source_text(scope, text.as_bytes(), true);
+    let (code, latin1) = crate::v8world::source_text(scope, text.as_bytes(), Some(code_cache::EVERY));
     (code, latin1.unwrap_or_else(|| text.into_bytes()))
 }
 

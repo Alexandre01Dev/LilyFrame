@@ -28,6 +28,8 @@
 
 #![allow(clippy::type_complexity)]
 
+#[path = "../../unbound-webview2/src/disk.rs"]
+mod disk;
 pub mod link;
 pub mod scheme;
 
@@ -664,6 +666,10 @@ fn ask(protocols: &Protocols, name: &str, label: &str, request: http::Request<Ve
     rx.recv_timeout(HANDLER_TIMEOUT).map_err(|_| format!("the {name} protocol did not answer"))
 }
 
+fn may_keep(headers: &http::HeaderMap) -> bool {
+    disk::may_keep(headers.iter().filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?))))
+}
+
 /// The page asked of its protocol, kept in the spool, and its FrogLight started on it.
 fn start_window<T: UserEvent>(ctx: &Context<T>, id: u32, label: &str, url: &str, preload: String, protocols: &Protocols) -> std::result::Result<(), String> {
     let parsed = url::Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
@@ -697,6 +703,9 @@ fn start_window<T: UserEvent>(ctx: &Context<T>, id: u32, label: &str, url: &str,
             "secureSchemes": if web { vec![] } else { names.clone() },
             "appName": w.label,
         });
+        if web {
+            init["disk"] = disk::of(&site, &base, &ctx.shared.spool.join(".pages").join(id.to_string()), &file, may_keep(response.headers()));
+        }
         if let (Some(x), Some(y)) = (w.x, w.y) {
             init["x"] = json!(x);
             init["y"] = json!(y);
@@ -927,7 +936,7 @@ fn request<T: UserEvent>(ctx: &Context<T>, link: &Arc<Link>, request_id: u64, ms
                         json!({ "error": format!("{}", response.status()) })
                     } else {
                         match keep(&file, response.body()) {
-                            Ok(()) => json!({ "path": file.to_string_lossy() }),
+                            Ok(()) => json!({ "path": file.to_string_lossy(), "keep": may_keep(response.headers()) }),
                             Err(e) => json!({ "error": e }),
                         }
                     };

@@ -1071,15 +1071,15 @@ fn written(file: &str, sfnt: &[u8], suffix: &str, values: &[([u8; 4], f64)]) -> 
     write_instance(sfnt, path, values)
 }
 
-/// Where what is made of the font of `file` is (`keep::instance_folder`), by its bytes' hash.
+/// Where what is made of the font of `file` is (`keep::instance_place`), by its bytes' hash.
 fn instance_path(file: &str, hash: u64, suffix: &str) -> Option<String> {
     // The axis tags come from the font and CSS. Keep them inside one filename.
     if suffix.contains(['/', '\\', ':', '\0']) {
         return None;
     }
-    let folder = crate::keep::instance_folder(file)?;
+    let crate::keep::Place { folder, site } = crate::keep::instance_place(file)?;
     // (The 3: one more each time instances are made differently, for those already written to be made again.)
-    let name = format!("{hash:016x}-3-{suffix}.ttf");
+    let name = format!("{site}{hash:016x}-3-{suffix}.ttf");
     let path = if cfg!(windows) { crate::site::combine(&folder, &name) } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
     Some(path)
 }

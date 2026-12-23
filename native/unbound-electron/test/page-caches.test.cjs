@@ -22,6 +22,12 @@ test("a private page, and an answer's that says no-store, leave nothing in the s
     assert.ok(r.kept.fonts >= 1, 'and its font');
     assert.deepEqual([r.again.ran, r.again.js, r.again.texts, r.again.fonts], [ran(1), 0, 0, 0], 'and read back');
     assert.ok(r.again.touched >= 3, `${r.again.touched} files used again`);
+    // Another site has its own, and so has an iframe of the first one in it: neither is found there already.
+    for (const what of ['other', 'around']) {
+      const [first, again] = r[what];
+      assert.deepEqual([first.ran, first.js, first.texts, first.fonts >= 1, first.touched], [ran(1), 1, 1, true, 0], `${what}: its own`);
+      assert.deepEqual([again.js, again.texts, again.fonts, again.touched >= 3], [0, 0, 0, true], `${what}: and read back`);
+    }
     assert.deepEqual(r.noStore, { ran: ran(1), ...nothing }, 'a script and a font sent no-store');
     // (Its page's inline script is no answer of its own; its script and its font are.)
     assert.deepEqual([r.ofNoStorePage.ran, r.ofNoStorePage.js, r.ofNoStorePage.texts], [ran(2), 1, 1], 'a page sent no-store');
@@ -52,4 +58,14 @@ test('a session says whether its pages may use the caches', () => {
     ];`);
   assert.equal(out.error, undefined, out.error);
   assert.deepEqual(out, [true, true, false, false, true, false, false]);
+});
+
+test('the entries of the caches are named by the site, an iframe of another by both', () => {
+  const { cacheSite } = require('../lib/electron/protocol.cjs');
+  const a = cacheSite('https://www.a.co.uk/page');
+  assert.match(a, /^[0-9a-f]{32}$/);
+  assert.equal(cacheSite('https://a.co.uk/other?x#y'), a, 'one registrable domain');
+  assert.equal(cacheSite('https://a.co.uk/', 'https://cdn.a.co.uk/frame'), a, 'its own iframe');
+  const all = [a, cacheSite('http://a.co.uk/'), cacheSite('https://b.co.uk/'), cacheSite('https://a.co.uk/', 'https://b.co.uk/'), cacheSite('https://b.co.uk/', 'https://a.co.uk/')];
+  assert.equal(new Set(all).size, all.length);
 });

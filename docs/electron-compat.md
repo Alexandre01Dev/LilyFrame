@@ -1137,6 +1137,10 @@ its assets are streams, and an API proxy answers `POST`s. unbound-electron serve
   `Cache-Control` (`lilyframe-compiler`'s `keep.rs`; what it does not say counts as `no-store`). So a script sent
   `no-store` leaves nothing there, nor an inline one, whatever their page's own answer. A font given as a `data:` URL is
   kept as the file that holds it is, a sheet or the document; one a script writes in the page is not.
+  Each entry is one site's (its scheme and registrable domain, `cacheSite`; an iframe's its own site's in its page's), as
+  the HTTP cache's: a page cannot tell, by how fast a script compiles or a font shows, what another site loaded. The price
+  is a copy of a shared library a site. The other libraries (`unbound-cef`, `unbound-webview2`, `unbound-tauri`) have no
+  list of the public suffixes: there a site is a whole host. What is made of the machine's own fonts is every page's.
   A session that keeps nothing (in memory, `setHttpCache(null)` or `setRestFiles(false)`) neither writes nor reads them: its
   pages compile their scripts at each visit, read the big ones from a file without a name, and have their fonts decoded in
   the page's own folder.

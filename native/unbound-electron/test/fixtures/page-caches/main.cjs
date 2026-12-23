@@ -41,9 +41,12 @@ const server = http.createServer((req, res) => {
   else if (pathname.endsWith('.woff2')) send('font/woff2', fontOf(name));
   else if (pathname.endsWith('.css')) send('text/css', dataFont(name));
   else if (name.startsWith('data')) send('text/html', dataPage(name));
+  // (`around`: another site's page, in an iframe.)
+  else if (name === 'around') send('text/html', `<!doctype html><title>around</title><p id="p">around</p><script>var ran = 1;</script><iframe src="${base}/plain"></iframe>`);
   else send('text/html', page(name, name === 'closed'));
 });
 
+let base = '';
 // (What every page of this build uses, whatever it is: the DOM's own code, the caches' key.)
 let common = new Set();
 const listing = () => {
@@ -62,9 +65,9 @@ const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 app.whenReady().then(async () => {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  base = `http://127.0.0.1:${server.address().port}`;
   const win = new BrowserWindow({ width: 400, height: 300 });
-  const load = async (name, partition) => {
+  const load = async (name, partition, host = base) => {
     // (An entry read is marked as used once an hour at most.)
     const old = Date.now() / 1000 - 7200;
     for (const file of Object.keys(listing())) fs.utimesSync(path.join(caches, file), old, old);
@@ -72,7 +75,7 @@ app.whenReady().then(async () => {
     const view = new WebContentsView({ webPreferences: { partition } });
     win.contentView.addChildView(view);
     view.setBounds({ x: 0, y: 0, width: 400, height: 300 });
-    await view.webContents.loadURL(`${base}/${name}`);
+    await view.webContents.loadURL(`${host}/${name}`);
     // (A script's code is kept at its page's first rest.)
     await later(4000);
     const ran = await view.webContents.executeJavaScript(`[ran, document.fonts.check('20px F'), document.getElementById('p').getBoundingClientRect().height > 0]`);
@@ -92,6 +95,10 @@ app.whenReady().then(async () => {
   common = new Set(Object.keys(listing()));
   report.kept = await load('plain');
   report.again = await load('plain');
+  // (Another site: the same page by another host.)
+  const other = base.replace('127.0.0.1', 'localhost');
+  report.other = [await load('plain', undefined, other), await load('plain', undefined, other)];
+  report.around = [await load('around', undefined, other), await load('around', undefined, other)];
   report.noStore = await load('secret');
   report.ofNoStorePage = await load('closed');
   for (const name of ['data', 'datasecret', 'dataown', 'dataownsecret']) report[name] = [await load(name), await load(name)];

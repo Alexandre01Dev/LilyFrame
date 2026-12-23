@@ -333,8 +333,9 @@ fn open(path: &Path) -> Result<Api, String> {
     }
     // What a page's scripts leave on the disk: by what the main process said of each. (An older bridge asks nothing.)
     if let Some(keep_rule) = sym(b"lfjs_keep_rule\0") {
-        // SAFETY: the export's signature is the bridge's; the function given is this program's, called from any thread.
-        unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(unsafe extern "C" fn(*const u8, usize) -> i32)>(keep_rule)(keeps_script) };
+        type Rule = unsafe extern "C" fn(unsafe extern "C" fn(*const u8, usize) -> i32, unsafe extern "C" fn(*mut u8) -> i32);
+        // SAFETY: the export's signature is the bridge's; the functions given are this program's, called from any thread.
+        unsafe { std::mem::transmute::<*mut c_void, Rule>(keep_rule)(keeps_script, scripts_site) };
     }
     // One ANGLE for the pages in JavaScript and the pages in Froglet (std.webgl), which each have WebGL's code: the
     // host's. (An older bridge keeps one of its own.)
@@ -372,6 +373,17 @@ pub type ClipboardOp = fn(op: &str, arg: &str) -> Option<Option<String>>;
 struct Context {
     api: &'static Api,
     clipboard: Option<ClipboardOp>,
+}
+
+/// The bridge's `lfjs_keep_rule`: `electron::scripts_site`.
+///
+/// # Safety
+/// `site` has room for 16 bytes.
+unsafe extern "C" fn scripts_site(site: *mut u8) -> i32 {
+    let Some(of) = crate::electron::scripts_site() else { return 0 };
+    // SAFETY: per the caller.
+    unsafe { std::ptr::copy_nonoverlapping(of.as_ptr(), site, of.len()) };
+    1
 }
 
 /// The bridge's `lfjs_keep_rule`: `electron::keeps_script`.

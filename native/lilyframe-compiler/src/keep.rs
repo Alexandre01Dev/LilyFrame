@@ -5,17 +5,40 @@
 //! nothing of being no page of the web's to keep, and a font a sheet or a document holds in a `data:` URL as that file
 //! is (`fonts_of`). A page is known by its site's folder (`CompileOptions::site`'s root):
 //! a process may have several, an iframe's among them.
+//!
+//! What a page of the web leaves there is its site's alone (`Site`, in the names of the files): a site cannot tell, by how
+//! fast a script compiles or a font shows, what another one loaded. The machine's own fonts, and what is made of them, are
+//! every page's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::RwLock;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Whose entries of the caches a page has: a page of the web's its site's, an iframe's its own site's in the page around it
+/// (the main process says both, as Chromium keys them); every other page the same ones (`EVERY`).
+pub type Site = [u8; 16];
+pub const EVERY: Site = [0; 16];
+
+/// A site as the main process names it: 32 hexadecimal digits.
+pub fn site_named(name: &str) -> Option<Site> {
+    if name.len() == 32 { u128::from_str_radix(name, 16).ok().map(u128::to_be_bytes) } else { None }
+}
+
+/// Where a font is written: a folder, and what its file's name starts with (its site's, `-` after it; empty for every page's).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Place {
+    pub folder: String,
+    pub site: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
     /// Its session keeps nothing: no shared cache is written for it, nor read.
     pub private: bool,
     /// Its own folder, removed with it.
     pub folder: Option<String>,
+    /// None for a page of the web whose site was not said: it has none of the caches.
+    pub site: Option<Site>,
 }
 
 struct State {
@@ -43,7 +66,8 @@ pub fn set_page(root: &str, page: Page) {
 }
 
 pub fn page(root: &str) -> Page {
-    state().pages.get(root).cloned().unwrap_or_default()
+    let known = state().pages.get(root).cloned();
+    known.unwrap_or_else(|| Page { private: false, folder: None, site: (!crate::site::is_web_page()).then_some(EVERY) })
 }
 
 fn key(address: &str) -> &str {
@@ -107,30 +131,38 @@ pub fn font_said(address: AddressId) -> Option<bool> {
     state().fonts.contains(&address).then_some(true)
 }
 
-/// The folder what is made of a font of the page at `root` is written in, `kept` being what was said of the answer that
-/// brought it; None when it may be written nowhere. (A host that names no folder for its page and does not say it
-/// private has the cache.)
-pub fn font_folder(root: &str, kept: Option<bool>) -> Option<String> {
+/// Where what is made of a font of the page at `root` is written, `kept` being what was said of the answer that brought
+/// it; None when it may be written nowhere. (A host that names no folder for its page and does not say it private has
+/// the cache.)
+pub fn font_place(root: &str, kept: Option<bool>) -> Option<Place> {
     let page = page(root);
-    let kept = !page.private && kept.unwrap_or(!crate::site::is_web_page());
-    let own = if kept { None } else { page.folder.as_deref().map(own_fonts) };
-    own.or_else(|| if page.private { None } else { crate::woff::cache_folder() })
+    let cache = |site: Site| {
+        let site = if site == EVERY { String::new() } else { format!("{:032x}-", u128::from_be_bytes(site)) };
+        Some(Place { folder: crate::woff::cache_folder()?, site })
+    };
+    match page.site.filter(|_| !page.private && kept.unwrap_or(!crate::site::is_web_page())) {
+        Some(site) => cache(site),
+        None => page.folder.as_deref().map(own_fonts).or_else(|| if page.private { None } else { cache(page.site.unwrap_or(EVERY)) }),
+    }
 }
 
-/// The folder for what is made of a font already decoded, or of the machine's: beside the first, else in the cache, but
-/// in a process with a private page, whose own folder has it.
-pub fn instance_folder(file: &str) -> Option<String> {
+/// Where what is made of a font already decoded, or of the machine's, is written: beside the first and as its site's, the
+/// others in the cache, but in a process with a private page, whose own folder has it.
+pub fn instance_place(file: &str) -> Option<Place> {
     let state = state();
     let own = |page: &Page| page.folder.as_deref().map(own_fonts);
-    if let Some(folder) = state.pages.values().filter_map(own).find(|folder| Path::new(file).starts_with(folder)) {
-        return Some(folder);
+    if let Some(place) = state.pages.values().filter_map(own).find(|place| Path::new(file).starts_with(&place.folder)) {
+        return Some(place);
     }
-    match state.pages.values().find(|page| page.private) {
-        Some(page) => own(page),
-        None => crate::woff::cache_folder(),
+    if let Some(page) = state.pages.values().find(|page| page.private) {
+        return own(page);
     }
+    let folder = crate::woff::cache_folder()?;
+    let name = Path::new(file).strip_prefix(&folder).ok().and_then(Path::to_str).unwrap_or_default();
+    let site = name.split_once('-').map(|(site, _)| site).filter(|site| site_named(site).is_some());
+    Some(Place { folder, site: site.map(|site| format!("{site}-")).unwrap_or_default() })
 }
 
-fn own_fonts(folder: &str) -> String {
-    Path::new(folder).join(".fonts").to_string_lossy().into_owned()
+fn own_fonts(folder: &str) -> Place {
+    Place { folder: Path::new(folder).join(".fonts").to_string_lossy().into_owned(), site: String::new() }
 }

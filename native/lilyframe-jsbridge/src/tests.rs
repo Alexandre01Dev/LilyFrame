@@ -1613,13 +1613,19 @@ fn a_page_s_inline_scripts_and_timers_strings_get_no_cache_file() {
 /// name is judged by that address; another is kept, and read back.
 #[test]
 fn what_the_host_does_not_have_kept_leaves_nothing_in_the_cache() {
+    // (Its worker's thread asks too: it has no site of its own there.)
     unsafe extern "C" fn rule(name: *const u8, length: usize) -> c_int {
         // SAFETY: the bridge gives the name's bytes.
         let name = unsafe { std::slice::from_raw_parts(name, length) };
         c_int::from(!name.starts_with(b"https://unkept.test/") && name != b"/app/asked.js")
     }
-    // (One rule a process: the other tests' names are all kept.)
-    unsafe { lfjs_keep_rule(rule) };
+    unsafe extern "C" fn site(site: *mut u8) -> c_int {
+        // SAFETY: the bridge gives 16 bytes.
+        unsafe { std::ptr::write_bytes(site, SITE.get(), 16) };
+        1
+    }
+    // (One rule a process: the other tests' names are all kept, as every page's.)
+    unsafe { lfjs_keep_rule(rule, site) };
     let source = |what: &str| {
         let mut source = format!("var {what} = 0;\n");
         for i in 0..20000 {
@@ -1664,6 +1670,50 @@ fn what_the_host_does_not_have_kept_leaves_nothing_in_the_cache() {
     for file in cache_files_of(&kept, false) {
         let _ = std::fs::remove_file(file);
     }
+    #[cfg(feature = "v8")]
+    {
+        // Each site its own, its code and its text; a worker's its page's, on its own thread.
+        let of = |source: &str, end: &str| {
+            let hash = format!("{:016x}-{}-", crate::code_cache::fnv1a(source.as_bytes()), source.len());
+            let all = std::fs::read_dir(test_code_cache()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+            all.filter(|name| name.split_once(&hash).is_some_and(|(_, rest)| rest == end)).count()
+        };
+        let sites = source("sites");
+        for (site, already) in [(1, 0), (2, 1), (2, 2)] {
+            SITE.set(site);
+            run(&sites, c"https://kept.test/sites.js");
+            let files = [of(&sites, &format!("s.{}.bin", "01".repeat(16))), of(&sites, &format!("s.{}.bin", "02".repeat(16))), of(&sites, "s.bin")];
+            assert_eq!(files, [1, usize::from(site == 2), 0], "after {already}");
+            #[cfg(unix)]
+            assert_eq!([of(&sites, &format!("t.{}.bin", "01".repeat(16))), of(&sites, &format!("t.{}.bin", "02".repeat(16))), of(&sites, "t.bin")], files);
+        }
+        SITE.set(3);
+        let worker = source("worker") + "; postMessage(worker)";
+        let mut w = World::new();
+        w.host.web_scripts.insert("/app/worker.js".into(), (worker.clone(), false));
+        w.call("__lily_load", &PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1));
+        w.call("__lily_run", "");
+        w.eval("globalThis.out = null; const wk = new Worker('worker.js'); wk.onmessage = (e) => { out = e.data; }; wk.onerror = (e) => { out = e.message; }");
+        for _ in 0..400 {
+            w.call("__lily_pump", "1000");
+            if w.eval("String(out)") != "null" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(w.eval("String(out)"), "199990000");
+        drop(w);
+        SITE.set(0);
+        let ends: Vec<_> = std::fs::read_dir(test_code_cache()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(&"03".repeat(16))).collect();
+        #[cfg(unix)]
+        assert!(ends.iter().any(|name| name.starts_with("latin1-")), "{ends:?}");
+        assert!(!ends.is_empty());
+    }
+}
+
+thread_local! {
+    /// What the rule of the test above says this thread's page is: the site of 16 such bytes, every page's for 0.
+    static SITE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 #[test]

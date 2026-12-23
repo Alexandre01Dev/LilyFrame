@@ -993,14 +993,14 @@ fn is_data_url(address: &str) -> bool {
 }
 
 /// The font a data: URL of the page at `root` holds, as a file (`woff::font_in`), decoded once an address (kept by its
-/// length and hash: an address is the whole font) and a folder.
+/// length and hash: an address is the whole font) and a place.
 fn data_font(root: &str, address: &str) -> Option<String> {
-    type Seen = std::collections::HashMap<(String, crate::keep::AddressId), Option<String>>;
+    type Seen = std::collections::HashMap<(crate::keep::Place, crate::keep::AddressId), Option<String>>;
     static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
     let address = address.trim();
     let address_id = crate::keep::address_id(address);
-    let folder = crate::keep::font_folder(root, crate::keep::font_said(address_id))?;
-    let id = (folder.clone(), address_id);
+    let place = crate::keep::font_place(root, crate::keep::font_said(address_id))?;
+    let id = (place.clone(), address_id);
     let seen = SEEN.get_or_init(Default::default);
     let known = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
     if let Some(file) = known
@@ -1008,7 +1008,7 @@ fn data_font(root: &str, address: &str) -> Option<String> {
     {
         return file;
     }
-    let file = read_image(address).and_then(|bytes| crate::woff::font_in(&bytes, folder));
+    let file = read_image(address).and_then(|bytes| crate::woff::font_in(&bytes, &place));
     seen.lock().unwrap_or_else(|e| e.into_inner()).insert(id, file.clone());
     file
 }
