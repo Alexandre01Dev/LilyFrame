@@ -6999,3 +6999,27 @@ fn a_replaced_boxs_keyword_limits_are_its_contents() {
         assert_eq!(laid(outer, tall, (50.0, 50.0)), (50.0, 50.0, 50.0), "{display:?} max-height");
     }
 }
+
+/// A row that fits its content is as wide as its items' contributions, not as their flex bases (Edge 159, probed; WPT
+/// css-flexbox `flex-basis-min-content-dynamic-001`, `intrinsic-size/row-005`).
+#[test]
+fn a_floated_row_is_as_wide_as_its_items_contribute() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (grow, shrink, basis, width, expected) in [
+        (1.0, 1.0, p(200.0), Length::Auto, 100.0),
+        (1.0, 1.0, p(200.0), p(50.0), 50.0),
+        (0.0, 1.0, p(200.0), p(50.0), 50.0),
+        (1.0, 1.0, p(50.0), p(200.0), 200.0),
+        (1.0, 0.0, p(200.0), p(50.0), 200.0),
+        (0.0, 0.0, p(200.0), p(50.0), 200.0),
+        (0.0, 0.0, Length::MinContent, p(50.0), 50.0),
+        (0.0, 0.0, Length::MinContent, p(150.0), 150.0),
+    ] {
+        let mut tree = FlexTree::new(Style { width: p(1000.0), ..block });
+        let row = tree.add(NodeId::ROOT, Style { float: Float::Left, ..Style::default() }).unwrap();
+        let item = tree.add(row, Style { grow, shrink, basis, width, ..block }).unwrap();
+        tree.add(item, Style { width: p(100.0), height: p(10.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, row).width, expected, "{grow} {shrink} {basis:?} {width:?}");
+    }
+}

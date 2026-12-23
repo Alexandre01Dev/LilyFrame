@@ -2337,16 +2337,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// Whether an item of `node`, a row, asks for a share of its width: a percentage basis, width, limit, margin or
-    /// padding.
+    /// padding; or contributes another width to it than its hypothetical one, as `flex_contribution` tells: a basis of its
+    /// own (not its width's) in an item that grows or shrinks, or a content keyword as one beside a width (Edge 159,
+    /// probed: a floated row around `flex: 1 1 200px` with 100 of content is 100 wide, not 200; WPT css-flexbox
+    /// `flex-basis-min-content-dynamic-001`).
     fn items_share_width(&self, node: u32) -> bool {
         let source = self.source;
         let mut child = source.first_child(self.source_of(node));
         while let Some(index) = child {
             let style = self.style(index);
             let sides = [style.margin.left, style.margin.right, style.padding.left, style.padding.right];
-            if self.in_flow(index)
-                && [style.basis, style.width, style.min_width, style.max_width].into_iter().chain(sides).any(Length::has_percent)
-            {
+            let shares = [style.basis, style.width, style.min_width, style.max_width].into_iter().chain(sides).any(Length::has_percent);
+            let own_basis = match style.basis {
+                Length::Points(_) => style.grow != 0.0 || style.shrink != 0.0,
+                basis => basis.is_keyword() && !style.width.is_auto(),
+            };
+            if self.in_flow(index) && (shares || own_basis) {
                 return true;
             }
             child = source.next_sibling(index);
