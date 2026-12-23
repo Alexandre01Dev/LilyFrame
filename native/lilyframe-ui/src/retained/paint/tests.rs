@@ -19022,6 +19022,108 @@ fn a_split_box_s_own_height_runs_on_into_the_next_columns() {
     }
 }
 
+/// A box of a definite height that its content fills does not grow when that content goes on in the next column
+/// (`multicol::end_piece`; Chromium 152, probed; WPT css-break `flexbox/multi-line-row-flex-fragmentation-011`): in two
+/// columns 50 wide and 100 high, a block 110 high holding two unbreakable blocks 80 and 30 high is 100 high in the first
+/// column and 10 in the second, where the second child is at the top, overflowing it; the block after it is 10 down
+/// there. A flex item as high in a wrapping row: the next row 10 down. Without a height of its own the block grows
+/// (130: its first fragment to the column's end), the block after it 30 down.
+#[test]
+fn a_box_of_a_definite_height_does_not_grow_when_its_content_moves_on() {
+    use crate::flex::{Multicol, contain, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(100.0, 100.0);
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let unbreakable = |height: f64| {
+        let mut block = column_block(Some(height));
+        block.layout.contain = contain::SIZE;
+        block
+    };
+    let lay_out = |own: Option<f64>, flex: bool| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), container.clone())];
+        let parent = if flex {
+            let mut row = column_block(None);
+            row.layout.display = Display::Flex;
+            row.layout.wrap = crate::flex::FlexWrap::Wrap;
+            operations.push(insert(Some(1), row));
+            2
+        } else {
+            1
+        };
+        let mut tall = column_block(own);
+        if flex {
+            tall.layout.width = Length::Points(50.0);
+        }
+        operations.push(insert(Some(parent), tall));
+        let tall = operations.len() - 1;
+        operations.push(insert(Some(tall), unbreakable(80.0)));
+        operations.push(insert(Some(tall), unbreakable(30.0)));
+        let mut after = column_block(Some(50.0));
+        if flex {
+            after.layout.width = Length::Points(25.0);
+        }
+        operations.push(insert(Some(parent), after));
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        let last = rects.len() - 1;
+        (rects[tall], rects[last - 1], rects[last])
+    };
+    assert_eq!(lay_out(Some(110.0), false), ((0.0, 0.0, 100.0, 100.0), (50.0, 0.0, 50.0, 30.0), (50.0, 10.0, 50.0, 50.0)));
+    assert_eq!(lay_out(Some(110.0), true).2, (50.0, 10.0, 25.0, 50.0));
+    assert_eq!(lay_out(None, false), ((0.0, 0.0, 100.0, 100.0), (50.0, 0.0, 50.0, 30.0), (50.0, 30.0, 50.0, 50.0)));
+}
+
+/// A box of a definite height that its content fills keeps the breaks after its last child after itself, as it did
+/// before its end had a piece of its own (`multicol::end_piece`; Chromium 152, probed; WPT css-break
+/// `flexbox/multi-line-column-flex-fragmentation-024`): in two columns 50 wide and 100 high, after a block 50 high, a
+/// block 50 high whose child as high has `break-after: avoid`, then a block 50 high, the second block goes to the second
+/// column, the third below it.
+#[test]
+fn a_box_of_a_definite_height_keeps_its_last_child_s_breaks_after_it() {
+    use crate::flex::{Multicol, multicol_flags};
+    let (mut page, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(100.0, 100.0);
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut avoiding = column_block(Some(50.0));
+    avoiding.multicol = Some(Multicol { flags: multicol_flags::AVOID_BREAK_AFTER, ..Multicol::default() });
+    let operations = [
+        insert(None, root),
+        insert(Some(0), container),
+        insert(Some(1), column_block(Some(50.0))),
+        insert(Some(1), column_block(Some(50.0))),
+        insert(Some(3), avoiding),
+        insert(Some(1), column_block(Some(50.0))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[2..], [(0.0, 0.0, 50.0, 50.0), (50.0, 0.0, 50.0, 50.0), (50.0, 0.0, 50.0, 50.0), (50.0, 50.0, 50.0, 50.0)]);
+}
+
+/// A split box of no width is its last fragment, as Chromium's union of empty fragments keeps the last
+/// (`gfx::RectF::Union`; WPT css-break `flexbox/multi-line-row-flex-fragmentation-005`): a block of no width 400 high
+/// in four columns 25 wide and 100 high is at the fourth one's left, 100 high; one 10 wide is the union, 85 wide.
+#[test]
+fn a_split_box_of_no_width_is_its_last_fragment() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(100.0, 100.0);
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 4, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    for (width, expected) in [(0.0, (75.0, 0.0, 0.0, 100.0)), (10.0, (0.0, 0.0, 85.0, 100.0))] {
+        let (mut page, _) = document();
+        let operations = [insert(None, root.clone()), insert(Some(0), container.clone()), insert(Some(1), static_block(width, 400.0))];
+        let ids = apply(&mut page, &operations, "");
+        assert_eq!(rects_of(&page, &ids)[2], expected);
+    }
+}
+
 /// A float alone in its band moves between columns as a block does (CSS Fragmentation 3; WPT css-break `float-000`,
 /// `float-001`): in two columns 50 wide and 150 high, a float 100 high that avoids breaks after a block 100 high goes to
 /// the second column's top and the empty float after it below it, its child pulled up 40 with it; in columns 100 high,
