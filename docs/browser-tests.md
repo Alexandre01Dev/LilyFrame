@@ -28,8 +28,11 @@ two of the four picture tests had been failing since `0c5955c7` (22 December), w
 the network brings them: such a picture was drawn, but told the page's scripts that it was 0 by 0. No installed version
 had it. It was found by running the same test on older commits, one after the other.
 
-Known: one V8 test fails now and then
-(`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests fail when the machine is busy.
+Known: one V8 test fails now and then on a busy machine
+(`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests too. The V8 one, run twelve at a
+time in turn on two versions (2026-12-23, 192 runs of each): 15 failures on `7d09b5a4`, 21 on `57bdcfaa`; alone, none in 6.
+The iframe's realm is freed every time. What fails is a bound on the bytes left after it: 5.1 or 6.7 MB there, of 6.3 to 7.5
+with the iframe and 3.4 before it. What V8 still holds then was not looked for.
 
 Two copies of the repository must not share a `CARGO_TARGET_DIR` for the QuickJS suite: its C library is made by
 `build.rs` in a folder both use, and one copy was linked with the other's. (It failed to link; no result was wrong.)
@@ -309,6 +312,98 @@ after how long the timer came (a hidden window, this machine under a load of abo
 | a deferred one | 700 ms, 700 ms | 0 ms, 709 ms | 700 ms, 718 ms | 700 ms, 718 ms |
 | the `load` event | 700 ms, 401 ms | 0 ms, 9 ms | 700 ms, 409 ms | 700 ms, 416 ms |
 
+## One HTML parser, Chromium's tree
+
+Until December 2026 LilyFrame read HTML twice, with two parsers of its own: the compiler's, for the page, and the one of
+the page's scripts, for `innerHTML` and `document.write`. They did not agree with each other, nor either with Chromium.
+There is one now, the crate `lilyframe-html`: the HTML Standard's tokenizer and tree construction, which makes its nodes
+through whoever asks (`Sink`), so that the page and its scripts have the same tree.
+
+**How the page's tree and its scripts' are matched.** The page is parsed once, by the compiler. When a script needs the
+document, the host writes the compiler's tree down node for node, each with its number, and the bridge makes its own from
+that: nothing is matched by guessing, and no wrong element was ever changed. What a different tree cost was elsewhere:
+scripts ran on a tree Chromium does not have. Two faults of that hand-over were mended with it: `<svg>` and `<math>`
+elements reached the scripts without their namespace, and the doctype and its mode did not reach them at all.
+
+**Method.** The same bytes are given to Chromium 152.0.7977.30 (headless, `innerHTML`, `DOMParser` or a file), to the
+compiler's parser and to the bridge's; the three trees are written in the notation of html5lib's suite and compared as
+text. The pages are of three kinds: 909 written by hand, one rule each; random ones, made of the tags, attributes and
+broken markup that move nodes about; and html5lib's own suite (commit 9329e64). Where Chromium and the suite differ,
+Chromium wins, and the case is in a list with its reason (`tests/data/html5lib-exceptions.txt`); a listed case that
+agrees again fails the test.
+
+| Trees equal to Chromium's | the compiler's, before | the scripts', before | both, now |
+| --- | --- | --- | --- |
+| pages written by hand | 398 of 863 | 893 of 909 | 909 of 909 |
+| random pages | 1,151 of 4,422 | 4,939 of 5,000 | all of 205,000 |
+| html5lib's suite, scripting on and off | not run | not run | 1,782 of 1,792, the 10 others as Chromium has them |
+
+- The compiler's column has fewer cases: a page's parser has no fragments (`innerHTML` of a `<tr>`…).
+- In 55 of the 4,422 random pages the old compiler also had the wrong mode, quirks or standards.
+- 1,203 random cases and all the written ones are in the repository with Chromium's answer, and run with the crate's tests.
+- The first long random run found three fragments of 206,000 that differed (a `<noscript>` in a template's context):
+  mended, and among the cases kept.
+
+**Names in quirks mode.** In a page without a doctype `.Foo` matches `class=foo`. The compiler keeps such names in lower
+case next to the attribute, and lowers the selectors' once as it reads them, on those pages only; 28 elements whose
+colours tell which rule matched give Chromium's answer in both modes (`tests/any_case_names.rs`).
+
+**Speed and memory of a parse.** Nine saved pages, each parsed 30 times by a program that does nothing else (release
+build). Instructions of one parse (`/usr/bin/time -l`, the program's start taken off) and peak memory of a program that
+parses once: medians of 3 runs. Time: the best of them. Apple M1 Pro, 16 GB, macOS 27.0, rustc 1.98.1, 23 December 2026,
+with other programs running (load average 50 to 60), so the instructions are the figure to trust.
+
+| Page | Size | the compiler's parser: instructions | peak | time | the scripts' parser: instructions | peak | time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fr.wikipedia.org, France | 2,951 KB | 350.0 to 234.4 M (-33 %) | 20.1 to 19.8 MB | 20.95 to 12.31 ms | 915.3 to 261.2 M (-71 %) | 24.5 to 13.3 MB | 68.06 to 19.41 ms |
+| en.wikipedia.org, Frog | 1,294 KB | 136.2 to 87.9 M (-35 %) | 8.1 to 7.8 MB | 8.45 to 4.60 ms | 400.1 to 98.5 M (-75 %) | 10.6 to 5.9 MB | 30.85 to 7.81 ms |
+| github.com/react/react | 325 KB | 28.5 to 17.5 M (-38 %) | 1.8 to 1.7 MB | 1.84 to 1.01 ms | 100.8 to 18.9 M (-81 %) | 2.8 to 1.3 MB | 8.08 to 1.55 ms |
+| developer.mozilla.org | 121 KB | 11.8 to 7.3 M (-38 %) | 1.0 to 1.0 MB | 0.73 to 0.41 ms | 50.9 to 7.7 M (-85 %) | 1.4 to 0.7 MB | 3.87 to 0.55 ms |
+| lemonde.fr | 949 KB | 80.1 to 51.6 M (-36 %) | 5.2 to 5.3 MB | 4.77 to 2.64 ms | 209.9 to 48.8 M (-77 %) | 7.2 to 3.2 MB | 14.52 to 3.33 ms |
+| apple.com | 253 KB | 17.1 to 10.0 M (-42 %) | 1.3 to 1.3 MB | 1.01 to 0.54 ms | 85.6 to 9.7 M (-89 %) | 2.2 to 1.1 MB | 5.46 to 0.66 ms |
+| react.dev | 254 KB | 19.9 to 12.2 M (-39 %) | 1.4 to 1.4 MB | 1.24 to 0.65 ms | 52.0 to 12.9 M (-75 %) | 2.2 to 1.1 MB | 3.64 to 0.95 ms |
+| news.ycombinator.com | 32 KB | 6.4 to 4.6 M (-27 %) | 0.5 to 0.5 MB | 0.36 to 0.23 ms | 12.9 to 4.5 M (-65 %) | 0.6 to 0.3 MB | 0.91 to 0.28 ms |
+| youtube.com | 955 KB | 25.6 to 4.7 M (-82 %) | 1.1 to 1.2 MB | 1.11 to 0.25 ms | 476.5 to 4.9 M (-99 %) | 5.0 to 1.1 MB | 24.14 to 0.29 ms |
+
+No page got slower. The compiler's peak is the same within the runs' spread; the scripts' is about half. A first run was thrown
+away: both columns of the compiler gave the new parser's figures, its old program having been linked to it. The two are now
+built in folders of their own, and the measure stops if the old program has a function of the new parser's.
+
+**A page opened whole.** What a visitor gains is small, a parse being a small part of an opening. FrogLight and its bridge
+built twice from the same commit (`51664ba5`), with the old parsers and with the new; the saved pages opened without network
+nor window, 5 processes of each in turn, medians of each one's second to sixth opening:
+
+| Page | instructions to open | time to open |
+| --- | --- | --- |
+| fr.wikipedia.org, France | 2,881 to 2,787 M (-3 %) | 304.9 to 299.9 ms |
+| en.wikipedia.org, Frog | 1,169 to 1,127 M (-4 %) | 122.4 to 119.5 ms |
+| github.com/react/react | 200 to 190 M (-5 %) | 21.7 to 20.6 ms |
+| news.ycombinator.com | 76 to 74 M (-3 %) | 8.2 to 8.5 ms |
+
+The layout after it takes the same instructions, within 1 %. The times differ by less than they vary here (load average 26 to
+47): Hacker News' is higher by 0.3 ms with fewer instructions.
+
+**Hostile input.** The time is in proportion to the input: no tag's question walks the open elements, and the work that
+misnested formatting asks for without writing anything is counted (65,536 steps, then 4 for each byte read). Past that
+budget formatting elements are no longer made again: the text is all there, some of its bold or italic is not. Every page
+of the tests takes less than a quarter of the first 65,536 (`tests/bounds.rs`). No element is deeper than the
+513th from `<html>`, as in Chromium (its own dump of 510, 511, 512, 513 and 1,000 nested `<div>`).
+
+**What still differs from Chromium.**
+
+- Past 512 open elements, a table's row with no `<tbody>`, and misnested formatting, end up elsewhere.
+- Chromium cuts a text node every 65,536 characters as it parses; ours is one.
+- The option copied into `<selectedcontent>` is not.
+- The compiler has no processing instructions (scripts have them); the name of a doctype cut by the page's very end is lost.
+
+**A template's contents.** They belong to a document of their own, without a window, as the standard says: nothing in
+them runs or loads. Before, an `<img onerror>` that a script put into one, to look at it before trusting it, asked for its
+picture and ran. The tests hold what Chromium answered to the same scripts: eleven ways into a template, with the
+requests counted by a server, thirteen moves of nodes with their events, and a video's or an audio's states and events
+there (31 lines). In the page's own tree they are apart too: a sheet, an id or a picture written in a `<template>` was
+the page's until then. Twelve elements whose colours tell what the selectors found have Chromium's
+(`tests/template_contents.rs`).
+
 ## Equal to itself
 
 Several shortcuts are only allowed because a test shows that they change nothing:
@@ -419,6 +514,7 @@ These have tests that must fail if the protection goes:
 - A page process has only the network rights of the page it is given, and leaves when its browser does.
 - `flet://` pages never run native code, never reach files, the environment or other programs.
 - A script cannot read the clipboard without the user's own paste.
+- Markup a script puts in a `<template>`, or parses with `DOMParser`, neither runs nor loads anything.
 
 ### Faults of safety found and mended
 
