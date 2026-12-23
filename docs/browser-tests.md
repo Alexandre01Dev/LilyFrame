@@ -157,7 +157,7 @@ Several shortcuts are only allowed because a test shows that they change nothing
 suites): 1,000 rows of 10 elements put in a page by a script, 20 rounds, the bridge alone, V8, release build. The figure is
 the instructions of one round (`/usr/bin/time -l`, the program's start taken off), the median of 3 to 5 runs. Apple M1 Pro,
 16 GB, macOS 27.0, rustc 1.98.1, 22 and 23 December 2026. Instructions are given rather than times because other programs
-were running (load average 17 to 86).
+were running (load average 17 to 102).
 
 **A correction that made rows dearer.** An image cloned out of a `<template>` was never asked for: Chromium asks for it and
 fires its `load` event. Since `702597b7` we do too.
@@ -170,8 +170,9 @@ fires its `load` event. Since `702597b7` we do too.
 | `innerHTML`, an image each | 762.3 M | 767.9 M |
 | `new Image()` | 350.5 M | 351.0 M |
 
-An earlier run of this measure gave 349.6 to 613.5 M for the cloned image (+75 %). In both the picture was missing. In a real window (FrogLight 0.3.10), 1,000 rows without an image take 14 ms before and after (best of the
-runs); with one each, 14 to 16 ms before and 22 to 25 ms after.
+An earlier run of this measure gave 349.6 to 613.5 M for the cloned image (+75 %). In both the picture was missing.
+In a real window (FrogLight 0.3.10), 1,000 rows without an image take 14 ms before and after (best of the runs); with one
+each, 14 to 16 ms before and 22 to 25 ms after.
 
 **Where the instructions go**, for one image that is found, about 200,000 in all: the path its event follows 75,500; the
 `img` object made for the event 33,500; its address 31,200; its attributes and the choice of a source 13,900; the task
@@ -179,26 +180,30 @@ runs); with one each, 14 to 16 ms before and 22 to 25 ms after.
 forgetting it 4,400.
 
 **Three cuts**, for every page: no `load` or `error` event is made when nobody can hear it; the document's `<base>` is looked
-for only when one came or went; an address is read without making a `URL` object.
+for only when one came or went; an address is read without making a `URL` object. Four commits built the same way, medians of
+5 runs taken in turn; the runs of one figure are within 8 M of each other, 14 M for the link's `href`. The last column has
+the commits that followed too (a moved image asked for again, an iframe's origin).
 
-| 1,000 rows | `55eb1441` | first two cuts |
-|---|---|---|
-| cloned, an image each | 595.6 M | 477.6 M (-20 %) |
-| `innerHTML`, an image each | 700.2 M | 618.1 M (-12 %) |
-| `new Image()` | 343.6 M | 309.8 M (-10 %) |
-| cloned, no image | 402.6 M | 403.2 M |
-| an `onload` on each image | 667.7 M | 669.2 M |
-| a listener capturing `load` | 596.5 M | 597.5 M |
-| a `<base>` without `href`, 250 rows | 220.5 M | 142.1 M (-36 %) |
-| the same, 1,000 rows | 952.5 M | 477.9 M (-50 %) |
-| the same, 2,000 rows | 2,579.3 M | 905.8 M (-65 %) |
-| a `<base href>`, an image each | 623.6 M | 479.9 M (-23 %) |
-| a `<base href>`, a link's `href` read after each | 470.2 M | 445.6 M (-5 %) |
+| 1,000 rows | `55eb1441` | two cuts, `1d201b12` | three, `fcee06cb` | all, `52683057` |
+|---|---|---|---|---|
+| cloned, an image each | 593.2 M | 474.2 M | 458.4 M | 461.8 M (-22 %) |
+| `innerHTML`, an image each | 697.9 M | 614.8 M | 599.3 M | 599.6 M (-14 %) |
+| `new Image()` | 343.2 M | 306.6 M | 297.6 M | 283.4 M (-17 %) |
+| a `<base href>`, an image each | 621.9 M | 478.4 M | 464.6 M | 468.2 M (-25 %) |
+| a `<base href>`, a link's `href` read after each | 467.7 M | 445.7 M | 449.1 M | 448.5 M (-4 %) |
+| an `onload` on each image | 666.6 M | 666.6 M | 656.2 M | 658.5 M (-1 %) |
+| a listener capturing `load` | 594.9 M | 596.2 M | 587.0 M | 587.7 M (-1 %) |
+| cloned, no image | 400.7 M | 402.1 M | 403.4 M | 403.4 M |
 
-The third cut, measured on a trial of it: 477.5 M to 462.6 M, 14,900 instructions less an image.
+The third cut takes 15,800 instructions off an image. It does nothing for the link's `href`: what it shows there is less than
+the runs differ by.
 
-**What stays.** A row with an image costs about 19 % more than one without. An `onload` on each image, or a listener that
-captures `load`, pays the whole price, as before. These figures are the bridge's alone: no layout, no drawing.
+The search for `<base>` grew with the page, which its cut ends. A `<base>` without `href`, an earlier run, the first two cuts
+only: 250 rows 220.5 to 142.1 M (-36 %), 1,000 rows 952.5 to 477.9 M (-50 %), 2,000 rows 2,579.3 to 905.8 M (-65 %).
+
+**What stays.** A row with an image costs 14 % more than one without; it cost 48 % more before the cuts. An `onload` on each
+image, or a listener that captures `load`, still pays for its events. These figures are the bridge's alone: no layout, no
+drawing.
 
 **What is checked.** Which events are heard, by whom and in which order (19 cases, `tests/load_listeners.js`), which `<base>`
 counts (12, `tests/base_element.js`), and what an image moved from a document to another asks for (13,
