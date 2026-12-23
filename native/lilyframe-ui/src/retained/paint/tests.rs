@@ -11218,6 +11218,31 @@ fn a_scroll_container_s_baseline_stays_in_its_box() {
     }
 }
 
+/// So a flex or a grid box's that size containment makes shorter than its lines (WPT css-contain
+/// `contain-size-scrollbars-002`): 10 high, borders alone, it stands on its line's baseline, 13 down.
+#[test]
+fn a_contained_scroll_container_stands_on_its_line() {
+    use crate::retained::Strut;
+    for display in [Display::Flex, Display::Grid, Display::FlowRoot] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut line = sized(200.0, 0.0);
+        line.layout.display = Display::Block;
+        line.layout.height = Length::Auto;
+        line.strut = Some(Strut { font, style: SET });
+        let mut scroller = inline_level(Style::default());
+        scroller.layout.display = display;
+        scroller.layout.overflow = Overflow::Hidden;
+        scroller.layout.border = edges(5.0);
+        scroller.layout.contain = flex::contain::SIZE;
+        scroller.strut = Some(Strut { font, style: SET });
+        let mut leaf = text_leaf(Style::default(), font, &mut text, "cd");
+        leaf.layout.inline = display == Display::FlowRoot;
+        let ids = apply(&mut document, &[insert(None, line), insert(Some(0), scroller), insert(Some(1), leaf)], &text);
+        assert_eq!(rects_of(&document, &ids)[1], (0.0, 3.0, 10.0, 10.0), "{display:?}");
+    }
+}
+
 /// `calc()` lengths (document ABI 41) lay out as Chromium evaluates them: in a 300 wide block, `width: calc(50% -
 /// 20px)` is 130 and `margin-left: calc(10% - 100px)` -70; `padding-left` of the same is 0, never negative; a flex
 /// item's `flex-basis: calc(25% + 5px)` is 80.

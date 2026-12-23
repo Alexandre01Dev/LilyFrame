@@ -3317,6 +3317,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             record
         };
+        // A flex or grid scroll container's baselines do not leave its border box either, nor those of one that its
+        // containment made shorter (Chromium 152, WPT css-contain `contain-size-scrollbars-002`).
+        if style.overflow_y().scrollable() && (style.contain & contain::BLOCK_SIZE != 0 || matches!(style.display, Display::Flex | Display::Grid)) {
+            self.clamp_baselines(record)?;
+        }
         // Layout containment: it has no baseline, its container takes one from its edges.
         if style.contain & contain::NO_BASELINE != 0 {
             let laid = &mut self.ws.records[record as usize];
@@ -4736,12 +4741,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     ) -> Result<f64, PassError> {
         let content =
             self.intrinsic_content_of(node, depth, row, minimum, cb_width, cb_height, known_height)?;
-        Ok(match (row, self.multicol_of(node)) {
-            (true, Some(multicol)) => {
-                multicol::intrinsic_width(&multicol, &self.style(node), content, minimum)
-            }
-            _ => content,
-        })
+        let Some(multicol) = self.multicol_of(node).filter(|_| row) else { return Ok(content) };
+        let style = self.style(node);
+        // (A `contain-intrinsic-width` is the columns' and their gaps', WPT css-sizing `contain-intrinsic-size-031`.)
+        if style.contain & contain::INLINE_SIZE != 0 && matches!(style.contain_intrinsic_width, Length::Points(_)) {
+            return Ok(content);
+        }
+        Ok(multicol::intrinsic_width(&multicol, &style, content, minimum))
     }
 
     /// [`Self::intrinsic_content`] of the box's content as one column.
@@ -8744,6 +8750,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         self.floats = outer_space;
         Ok(record)
+    }
+
+    /// [`Self::scroll_container_baselines`] of a box laid out.
+    #[inline(never)]
+    fn clamp_baselines(&mut self, record: u32) -> Result<(), PassError> {
+        let laid = &self.ws.records[record as usize];
+        let own = (laid.first_baseline(), self.ws.last_baseline(laid));
+        let (first, last) = self.scroll_container_baselines(record, own.0, own.1);
+        if (first, last) != own {
+            self.ws.records[record as usize].baseline = first.unwrap_or(f64::NAN);
+            self.set_last_baseline(record, last)?;
+        }
+        Ok(())
     }
 
     /// A block scroll container's baselines do not leave its border box (Chromium clamps them; Edge 158, WPT css-flexbox
