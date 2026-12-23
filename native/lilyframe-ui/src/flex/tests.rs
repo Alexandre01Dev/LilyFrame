@@ -7624,3 +7624,27 @@ fn a_blocks_unsafe_content_goes_out_above_it() {
         assert_eq!(bounds(&layout, still).y, expected + tall, "{align:?} {spills} {tall}: a static position moves with it");
     }
 }
+
+/// The percentages in a box whose lines cross its container's are of the width its content has within its room, in the size
+/// it contributes as in its layout (Edge 159, probed; WPT css-sizing `ortho-writing-mode-001`): `margin-right: 50%` in a
+/// vertical box 20 high is 10, not half the window.
+#[test]
+fn percentages_in_an_orthogonal_box_are_of_its_own_width() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    let half = |edge: &str| {
+        let edges = EdgeLengths { left: p(0.0), right: Length::Percent(50.0), top: p(0.0), bottom: p(0.0) };
+        if edge == "margin" { Style { margin: edges, ..block } } else { Style { padding: edges, ..block } }
+    };
+    for mode in [WritingMode::VerticalRl, WritingMode::VerticalLr] {
+        for edge in ["margin", "padding"] {
+            for outer in [Style { width: Length::MinContent, ..block }, Style { width: Length::MaxContent, ..block }, Style { float: Float::Left, ..block }] {
+                let mut tree = FlexTree::new(Style { width: p(1000.0), height: p(1000.0), ..block });
+                let outer = tree.add(NodeId::ROOT, outer).unwrap();
+                let across = tree.add(outer, Style { writing_mode: mode, ..block }).unwrap();
+                tree.add(across, Style { width: p(50.0), height: p(20.0), writing_mode: mode, ..half(edge) }).unwrap();
+                let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+                assert_eq!((bounds(&layout, outer).width, bounds(&layout, across).height), (60.0, 20.0), "{mode:?} {edge}");
+            }
+        }
+    }
+}
