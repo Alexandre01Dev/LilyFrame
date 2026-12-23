@@ -32,6 +32,7 @@ mod small_caps;
 pub mod spatial;
 mod states;
 mod structure;
+mod taken;
 mod text_case;
 mod text_items;
 
@@ -594,6 +595,7 @@ pub struct Compilation {
     /// (`first_line.rs`).
     pub(crate) first_lined: std::collections::HashSet<ElementId>,
     pub(crate) first_lines: first_line::FirstLines,
+    pub(crate) taken: taken::Taken,
     /// Whether the boxes asked about have a line in them (`Compilation::has_line`), while elements are built: a box built
     /// keeps what it holds until they are.
     pub(crate) lines: std::cell::RefCell<Option<HashMap<NodeId, bool>>>,
@@ -841,6 +843,7 @@ impl Compilation {
             columns: Default::default(),
             first_lined: Default::default(),
             first_lines: Default::default(),
+            taken: Default::default(),
             lines: Default::default(),
             scroll_scopes: Vec::new(),
             beside: HashMap::new(),

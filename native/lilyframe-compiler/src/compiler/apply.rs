@@ -226,7 +226,11 @@ impl Compilation {
         // The writing mode before anything (the logical properties map in it), MathML's math-style, math-shift and
         // math-depth (font-size: math reads the depth), the family before the size, the size's change with the generic
         // family, then the line height.
-        let present = facts.iter().fold(0, |all, f| all | f.turn.bit());
+        let present = facts.iter().fold(0, |all, f| all | f.bits);
+        if present & super::facts::TAKES != 0 {
+            c.takes = true;
+            self.note_taken(list, &facts);
+        }
         macro_rules! apply_turn {
             ($turn:expr) => {
                 if present & $turn.bit() != 0 {

@@ -27,6 +27,9 @@ pub struct RestylePass {
     /// What the @container queries asked of their new sizes took to read (`Cascade::container_flips`).
     pub(super) queries_read: usize,
     pub(super) before: HashMap<ElementId, Computed>,
+    /// Whether an element computed again gives its children other values of what they take by name
+    /// (`Compilation::takes_otherwise`).
+    pub(super) gives_otherwise: HashMap<ElementId, bool>,
     /// The element each fresh node was built for (a structural change adopts some: `structure.rs`).
     pub(super) fresh: HashMap<NodeId, ElementId>,
     /// Each stand-in and the node it stands for.
@@ -163,7 +166,7 @@ impl Compilation {
         // (`counts_otherwise` last: an element it keeps is counted.)
         // (A stand-in has no children: the table's parts a `display: contents` box holds are its parent's to place.)
         let parts = old.is_some_and(|n| self.tree[n].table_parts != TableParts::None);
-        if again || parts || in_line(self) || self.makes_scroll_parts(element) || self.pass.as_ref().unwrap().counting && self.counts_otherwise(element) {
+        if again || !built && self.takes_otherwise(element, parent) || parts || in_line(self) || self.makes_scroll_parts(element) || self.pass.as_ref().unwrap().counting && self.counts_otherwise(element) {
             let pass = self.pass.as_mut().unwrap();
             pass.visited.insert(element);
             if let Some(before) = self.computed.remove(&element) {
@@ -843,6 +846,7 @@ impl Compilation {
             }
             // (Its parent's are kept: it has a child that is an element.)
             let Some(c) = self.computed.remove(&e) else { continue };
+            self.taken.keep(e, c.takes);
             let parent = self.dom[e].parent.and_then(|p| self.computed.get(&p));
             if parent.is_some_and(|p| p.font_family == c.font_family && p.lang == c.lang) {
                 self.own_fonts.remove(&e);

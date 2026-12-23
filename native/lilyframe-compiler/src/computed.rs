@@ -628,6 +628,8 @@ pub struct Computed {
     /// Inside an element whose background is clipped to its text (background-clip: text, its own or an ancestor's): its
     /// transparent text still goes to the core, which paints no transparent text, as the mask.
     pub in_text_clip: bool,
+    /// It takes values of its parent's by name that are not inherited (`padding: inherit`, `Compilation::taken`).
+    pub takes: bool,
     /// What few elements have (`RareComputed`; read as the style's own members).
     pub rare: Apart<RareComputed>,
 }
@@ -1013,6 +1015,7 @@ impl Computed {
             list_style_image: None,
             text_fill_color: None,
             in_text_clip: false,
+            takes: false,
             rare: Apart::default(),
         }
     }
