@@ -542,7 +542,13 @@
     else wrappers.set(id, object);
     return object;
   }
-  if (!shared.realms) shared.realms = new Map(); // document id -> that realm's wrapper maker
+  if (!shared.realms) {
+    const realms = shared.realms = new Map(); // document id -> that realm's wrapper maker
+    // The same asked with functions no page may have replaced, for a realm that starts (04-document.js). They are those of
+    // the realm that made the Map: with another realm's, QuickJS finds nothing (each of its contexts hashes its own way).
+    const get = Map.prototype.get, apply = Reflect.apply;
+    shared.makerOf = (doc) => apply(get, realms, [doc]);
+  }
   // (`inert`: the document of a template's contents that `id` is or is in, of one of this realm's.)
   const makeWrapper = (id, inert = 0) => {
     if (inert && !documents.has(inert)) inertDocumentMet(inert);
@@ -1197,7 +1203,7 @@
     const copy = N.clone(id, deep ? 1 : 0, owner);
     if (k === 9) {
       const d = documents.get(id) || { kind: 'html', type: 'text/html', url: 'about:blank' };
-      documents.set(copy, { ...d });
+      documents.set(copy, { ...d, base: undefined });
       N.setHtmlDocument(copy, d.kind !== 'xml');
       N.setQuirks(copy, N.quirks(id));
     }

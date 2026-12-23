@@ -148,6 +148,8 @@ struct HostState {
     later: Vec<(u64, String)>,
     /// How many tickets `fetch.later` gave.
     later_given: u64,
+    /// What `fetch.later` was asked, whole.
+    later_asked: Vec<String>,
     /// A page from the web's scripts by their address, and whether each is still on its way (`script.coming`, as
     /// lilyframe-host answers it). Empty: the host has no such operation.
     web_scripts: std::collections::HashMap<String, (String, bool)>,
@@ -332,9 +334,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         // A page from the web's request of a picture of the web, sent to its network and answered at the next
         // `fetch.answers` (lilyframe-host's `fetch.later`, scripts.rs); None for an address it does not have.
         "fetch.later" if !state.web_pictures.is_empty() => {
-            let url = state.web_pictures.keys().find(|u| arg.contains(&format!("\"url\":\"{u}\""))).cloned();
+            let url = state.web_pictures.keys().find(|u| arg.contains(&format!("\"url\":\"{u}\"")) || arg.contains(&format!("\"url\":\"{u}?"))).cloned();
             url.map(|url| {
                 state.later_given += 1;
+                state.later_asked.push(arg.to_string());
                 let ticket = state.later_given;
                 state.later.push((ticket, url));
                 format!("{{\"ticket\":{ticket}}}")
@@ -690,12 +693,17 @@ fn security_the_handler_attributes_of_inert_nodes_are_not_compiled() {
 /// The cases of a script of `src/tests/` (`{ parts, cases }`), each on a page of its own whose iframes run scripts, held to
 /// what Chromium 152 answered: a line a case, its name first.
 fn cases_as_chromium(script: &str, chromium: &str) {
+    cases_on_page(PAGE, script, chromium);
+}
+
+fn cases_on_page(page: &str, script: &str, chromium: &str) {
     let mut differing = Vec::new();
     for line in chromium.lines() {
         let (name, wanted) = line.split_once(": ").unwrap_or_else(|| (line.trim_end_matches(':'), ""));
         let w = World::new();
-        w.call("__lily_load", &PAGE.replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
+        w.call("__lily_load", &page.replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
         w.call("__lily_run", "");
+        w.eval("globalThis.other = 'https://other.test'");
         let all = script[script.find("({").unwrap()..].trim_end();
         let said = settle(&w, &format!("const all = {all}; const p = all.parts(); await all.cases.{name}(p); return p.log.join(' | ');"));
         let said = w.eval(&format!("JSON.parse({})", crate::json::quote(&said)));
@@ -723,6 +731,66 @@ fn addresses_are_read_against_the_first_base_with_an_href() {
 #[test]
 fn a_moved_image_asks_for_its_new_document() {
     cases_as_chromium(include_str!("tests/moved_images.js"), include_str!("tests/moved_images.txt"));
+}
+
+/// What an iframe's about:blank or about:srcdoc page takes from the page that made it: its origin, whatever its `<base>`
+/// names (another site's images, drawn in a canvas, were read back from it), and its base URL as it was then.
+#[test]
+fn security_a_frames_page_has_its_makers_origin_whatever_its_base_names() {
+    let page = PAGE.replace("file:///site/page.html", "https://site.test/page.html");
+    cases_on_page(&page, include_str!("tests/frame_origin.js"), include_str!("tests/frame_origin.txt"));
+}
+
+/// What such a page asks of the site its `<base>` names is asked as another site's: with CORS where Chromium has it (an
+/// image's `crossorigin`, `fetch`, `XMLHttpRequest`, a font), and an image without it as one the page cannot read.
+#[test]
+fn security_a_frames_page_asks_the_site_its_base_names_as_another() {
+    let mut w = World::new();
+    w.host.web_pictures.insert("https://other.test/a.png".into(), Vec::new());
+    w.call("__lily_load", &PAGE.replace("file:///site/page.html", "https://site.test/page.html").replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
+    w.call("__lily_run", "");
+    settle(
+        &w,
+        "const f = document.createElement('iframe'); f.srcdoc = '<base href=\"https://other.test/\"><p>x'; document.body.append(f); await new Promise((r) => setTimeout(r, 60));
+         const W = f.contentWindow, wait = () => new Promise((r) => setTimeout(r, 200));
+         new W.Image().src = 'a.png?plain'; await wait(); const i = new W.Image(); i.crossOrigin = 'anonymous'; i.src = 'a.png?cors'; await wait();
+         W.fetch('a.png?fetch').catch(() => {}); await wait(); const x = new W.XMLHttpRequest(); x.open('GET', 'a.png?xhr'); x.send(); await wait();
+         new W.FontFace('f', 'url(a.png?font)').load().catch(() => {}); await wait(); return 1;",
+    );
+    let part = |asked: &str, name: &str| asked.split_once(&format!("\"{name}\":\"")).map_or("", |(_, rest)| rest.split('"').next().unwrap()).to_string();
+    let asked: Vec<String> = w.host.later_asked.iter().map(|a| format!("{} {} {}", part(a, "url"), part(a, "mode"), part(a, "credentials"))).collect();
+    assert_eq!(
+        asked,
+        [
+            "https://other.test/a.png?plain no-cors include",
+            "https://other.test/a.png?cors cors same-origin",
+            "https://other.test/a.png?fetch cors same-origin",
+            "https://other.test/a.png?xhr cors same-origin",
+            "https://other.test/a.png?font cors same-origin"
+        ]
+    );
+}
+
+/// The same in a page of a world of its own, whose origin is the host's word: none for a sandbox without allow-same-origin
+/// (Chromium's answer, for a srcdoc whose `<base>` names another site and for a page of the site), else the one around it.
+#[test]
+fn security_a_sandboxed_page_reads_back_no_sites_images() {
+    let ask = |href: &str, opaque: bool, base: &str| {
+        let told = format!("\"name\":\"frame\",\"frame\":true,\"crossOrigin\":{opaque},\"opaque\":{opaque},\"ancestors\":[\"https://site.test\"]");
+        let w = World::new();
+        w.call("__lily_load", &PAGE.replace("file:///site/page.html", href).replace("\"name\":\"frame\"", &told));
+        w.call("__lily_run", "");
+        w.eval(&format!("document.head.innerHTML = '{base}'"));
+        let script = include_str!("tests/sandbox_origin.js");
+        settle(&w, &format!("return await {}('https://site.test', 'https://other.test');", script[script.find("(async").unwrap()..].trim_end()))
+    };
+    const SANDBOXED: &str = r#""other: SecurityError | a.png: SecurityError | site: SecurityError | data: read | blob: read | blob:null/id | to any from null""#;
+    assert_eq!(ask("about:srcdoc", true, r#"<base href="https://other.test/">"#), SANDBOXED);
+    assert_eq!(ask("https://site.test/inner.html", true, ""), SANDBOXED);
+    assert_eq!(
+        ask("about:srcdoc", false, r#"<base href="https://other.test/">"#),
+        r#""other: SecurityError | a.png: SecurityError | site: read | data: read | blob: read | blob:site/id | to site from site | to any from site""#
+    );
 }
 
 /// A template the page's own markup has: its contents, made from what the host gives, are as inert.

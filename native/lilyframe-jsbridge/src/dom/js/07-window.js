@@ -534,7 +534,7 @@
       postMessageArity(arguments.length, 'BroadcastChannel');
       if (this._closed) throw fail('InvalidStateError', 'The channel is closed.');
       const data = structuredCloneValue(message);
-      for (const c of broadcastChannels) if (c !== this && c._name === this._name && !c._closed) queueTask(() => fireEvent(c, postedMessage('message', { data, origin: G.location.origin })));
+      for (const c of broadcastChannels) if (c !== this && c._name === this._name && !c._closed) queueTask(() => fireEvent(c, postedMessage('message', { data, origin: ownOrigin() })));
     }
     close() { this._closed = true; broadcastChannels.delete(this); }
     get onmessage() { return handlerOf(this, 'message'); }
@@ -553,11 +553,11 @@
     postMessageArity(arguments.length, 'Window');
     const options = typeof targetOrigin === 'object' && targetOrigin !== null ? targetOrigin : { targetOrigin, transfer };
     const origin = options.targetOrigin === undefined ? '/' : String(options.targetOrigin);
-    if (origin !== '*' && origin !== '/' && origin !== G.location.origin) {
-      try { if (new URL(origin).origin !== G.location.origin) return; } catch { throw fail('SyntaxError', `'${origin}' is not a valid origin.`); }
+    if (origin !== '*' && origin !== '/' && origin !== ownOrigin()) {
+      try { if (new URL(origin).origin !== ownOrigin()) return; } catch { throw fail('SyntaxError', `'${origin}' is not a valid origin.`); }
     }
     const { data, ports } = messageInto(message, options.transfer);
-    const task = () => fireEvent(G, postedMessage('message', { data, origin: G.location.origin, source: G, ports }));
+    const task = () => fireEvent(G, postedMessage('message', { data, origin: ownOrigin(), source: G, ports }));
     task.lilyMessage = true;
     queueTask(task);
     hostCall('post', JSON.stringify(typeof data === 'string' ? data : (() => { try { return JSON.stringify(data); } catch { return String(data); } })()));
@@ -875,6 +875,24 @@
     const record = lastBase.record && parseURL(text, lastBase.record);
     return record ? serializeURL(record) : null;
   }
+  // An address's origin, 'null' when it has none of its own.
+  function recordOrigin(u) {
+    // A blob: URL's is the origin of the URL it wraps, parsed once: a blob: inside a blob: has none (nothing unwound, as
+    // trustworthyURL in 076-crypto.js: a million nested blob: once exhausted the stack here).
+    if (u.scheme === 'blob:') {
+      u = parseURL(typeof u.path === 'string' ? u.path : u.path.join('/'), null);
+      if (u === null || u.scheme === 'blob:') return 'null';
+    }
+    if (['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(u.scheme) || (standardSchemes.has(u.scheme) && u.host !== null && u.host !== '')) {
+      return u.scheme + '//' + u.host + (u.port !== null ? ':' + u.port : '');
+    }
+    return 'null';
+  }
+  // The same of an address as text, null when it is none: with no URL object, whose getters a page may replace.
+  function originOfAddress(url) {
+    const record = parseURL(url, null);
+    return record === null ? null : recordOrigin(record);
+  }
   const urlRecords = new WeakMap();
   const blobURLs = new Map();
   class URL {
@@ -893,7 +911,7 @@
     static createObjectURL(blob) {
       const media = mediaApi ? mediaApi.objectURL(blob) : undefined;
       if (media) return media;
-      const id = 'blob:' + G.location.origin + '/' + systemUUID();
+      const id = 'blob:' + ownOrigin() + '/' + systemUUID();
       blobURLs.set(id, blob);
       // (An image's bytes go to the host at once, for a style that names the URL: 03-html.js's putBlobImage.)
       putBlobImage(id, blobData.get(blob));
@@ -908,21 +926,7 @@
       const p = searchParamsOf.get(this);
       if (p) paramsList.set(p, parseQuery(r.query ?? ''));
     }
-    get origin() {
-      const u = urlRecords.get(this);
-      // A blob: URL's is the origin of the URL it wraps, parsed once: a blob: inside a blob: has none (nothing unwound,
-      // as trustworthyURL in 076-crypto.js: a million nested blob: once exhausted the stack through this getter).
-      if (u.scheme === 'blob:') {
-        try {
-          const inner = new URL(typeof u.path === 'string' ? u.path : u.path.join('/'));
-          return urlRecords.get(inner).scheme === 'blob:' ? 'null' : inner.origin;
-        } catch { return 'null'; }
-      }
-      if (['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(u.scheme) || (standardSchemes.has(u.scheme) && u.host !== null && u.host !== '')) {
-        return u.scheme + '//' + u.host + (u.port !== null ? ':' + u.port : '');
-      }
-      return 'null';
-    }
+    get origin() { return recordOrigin(urlRecords.get(this)); }
     get protocol() { return urlRecords.get(this).scheme; }
     set protocol(v) {
       const u = urlRecords.get(this);

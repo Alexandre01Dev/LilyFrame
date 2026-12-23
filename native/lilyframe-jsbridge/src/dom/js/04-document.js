@@ -25,11 +25,17 @@
     }
     return baseAddress.url;
   }
+  const isAbout = (url) => url === 'about:blank' || url === 'about:srcdoc';
   function fallbackBaseURL(doc) {
-    const url = documentURL(doc), own = documents.get(doc)?.base;
-    if (own) return own;
-    return (url === 'about:blank' || url === 'about:srcdoc') && isFrameDocument(doc) ? documentBaseURL(N.main()) : url;
+    const url = documentURL(doc);
+    return (isAbout(url) && (doc === N.main() ? madeBy.base : documents.get(doc)?.base)) || url;
   }
+  // What an iframe's about:blank or about:srcdoc page takes from the page that made it, as in Chromium: its origin (never
+  // what its own markup says, a `<base>` least of all), and its base URL as it was then, which no `<base>` there changes
+  // later. Its realm asks the one that made it as it starts: the document's wrapper maker is still the other's, and no page
+  // has reached the functions used here.
+  makeWrapper.pageMade = (doc) => ({ __proto__: null, base: documents.get(doc)?.base, origin: ownOrigin(), opaque: ofNoOrigin() });
+  const madeBy = (realmParent && shared.makerOf(N.main())?.pageMade?.(N.main())) || { __proto__: null, base: undefined, origin: null, opaque: false };
   function documentElementOf(doc) {
     for (let c = N.first(doc); c; c = N.next(c)) if (N.kind(c) === 1) return c;
     return 0;
@@ -49,10 +55,12 @@
     const html = documentElementOf(doc);
     return html && isHtml(html, 'html') ? htmlChild(html, 'head') : 0;
   };
-  function newDocument(kind, type, url) {
+  // (`alone`: a script's own document, in no iframe, whose about:blank is no page's.)
+  function newDocument(kind, type, url, alone = false) {
     const doc = N.createDocument();
     ownDocument(doc);
-    documents.set(doc, { kind, type, url: url ?? documentURL(currentDocumentId()) });
+    const base = !alone && isAbout(url) ? documentBaseURL(N.main()) : undefined;
+    documents.set(doc, { kind, type, url: url ?? documentURL(currentDocumentId()), base });
     N.setHtmlDocument(doc, kind === 'html');
     return doc;
   }
@@ -222,7 +230,7 @@
     constructor() {
       allowConstruct++;
       try { super(); } finally { allowConstruct--; }
-      bind(this, newDocument('xml', 'application/xml', 'about:blank'));
+      bind(this, newDocument('xml', 'application/xml', 'about:blank', true));
       documents.get(this[ID]).flavor = 'plain';
     }
     get implementation() {
@@ -509,7 +517,7 @@
       if (doctype !== null && doctype !== undefined && !(doctype instanceof DocumentType)) throw new TypeError("Failed to execute 'createDocument': parameter 3 is not of type 'DocumentType'.");
       namespace = namespace === undefined || namespace === null || namespace === '' ? null : String(namespace);
       const type = namespace === HTML_NS ? 'application/xhtml+xml' : namespace === SVG_NS ? 'image/svg+xml' : 'application/xml';
-      const doc = newDocument('xml', type, 'about:blank');
+      const doc = newDocument('xml', type, 'about:blank', true);
       let element = 0;
       qualifiedName = qualifiedName === null ? '' : String(qualifiedName);
       if (qualifiedName !== '') {
@@ -521,7 +529,7 @@
       return wrap(doc);
     }
     createHTMLDocument(title) {
-      const doc = newDocument('html', 'text/html', 'about:blank');
+      const doc = newDocument('html', 'text/html', 'about:blank', true);
       N.insert(doc, N.createDoctype(doc, 'html', '', ''), 0);
       const html = N.createElement(doc, HTML_NS, 'html');
       N.insert(doc, html, 0);
@@ -553,14 +561,14 @@
       type = String(type);
       const url = urlOf();
       if (type === 'text/html') {
-        const doc = newDocument('html', 'text/html', url);
+        const doc = newDocument('html', 'text/html', url, true);
         N.parseDocument(doc, string, 1);
         for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
         return wrap(doc);
       }
       if (!['text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(type))
         throw new TypeError(`'${type}' is not a supported type.`);
-      const doc = newDocument('xml', type, url);
+      const doc = newDocument('xml', type, url, true);
       documents.get(doc).flavor = 'plain';
       parseXml(doc, string);
       // XML scripting support disabled: its scripts never run, wherever they go.

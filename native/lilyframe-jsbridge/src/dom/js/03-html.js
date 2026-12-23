@@ -1625,8 +1625,8 @@
       return null;
     }
     // Another origin's, without 'net': the host's, when it fetches the web for the page (otherOriginImage).
-    let origin;
-    try { origin = new URL(href).origin; } catch { return null; }
+    const origin = originOfAddress(href);
+    if (origin === null) return null;
     if (origin !== ownOrigin()) return otherOriginImage(href, raw, crossOrigin);
     // A file of the site, an app's or a granted folder's: its size as it shows, the host's answer ("[w,h]", "[w,h,1]"
     // for an SVG, "0": no file, or no image).
@@ -1681,9 +1681,7 @@
   // once (imageRecordAt then asks it).
   function otherOriginImageLater(href, raw, crossOrigin, done) {
     if (!/^https?:/i.test(href) || imageResources.has(href)) return false;
-    let origin;
-    try { origin = new URL(href).origin; } catch { return false; }
-    if (origin === ownOrigin()) return false;
+    if ((originOfAddress(href) ?? ownOrigin()) === ownOrigin()) return false;
     // (`keep`: the host keeps the image's bytes, drawn by the address as written, and tells its size, `kept`: they never
     // come through the realm. One CORS let through that it does not keep comes as bytes; any other is broken.)
     const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin), raw: true, keep: raw };
@@ -1717,11 +1715,19 @@
     if (!m[2]) return percentDecodeBytes(m[3]);
     return m[3].includes('%') ? bytesToBinary(percentDecodeBytes(m[3])) : m[3];
   }
-  // The page's own origin: its address's. (Never its base URL's: a page whose <base> named another site had that site's
-  // images as its own, and read them back from a canvas.)
-  function ownOrigin() {
-    const url = documentURL(N.main());
-    try { return new URL(url === 'about:blank' || url === 'about:srcdoc' ? documentBaseURL(N.main()) : url).origin; } catch { return 'null'; }
+  // The page's own origin, as the host gave it: none ('null') where it says so (a sandbox without allow-same-origin, a
+  // data: page), its address's, or, for an about:blank or about:srcdoc page, that of the page that made it. Never its base
+  // URL's nor anything its markup says: a page whose <base> named another site had that site's images as its own, and read
+  // them back from a canvas; a srcdoc's still did.
+  let ownAddress = null, ownAddressOrigin = 'null';
+  const ofNoOrigin = () => opaqueOrigin || madeBy.opaque;
+  function ownOrigin() { return ofNoOrigin() ? 'null' : addressOrigin(); }
+  // (The same whatever the sandbox: what is around the page or serves it, never what it may read.)
+  function addressOrigin() {
+    const url = S.apply(S.mapGet, documents, [N.main()]).url;
+    if (isAbout(url)) return madeBy.origin ?? pageAncestors[0] ?? 'null';
+    if (url !== ownAddress) { ownAddressOrigin = originOfAddress(url); ownAddress = url; }
+    return ownAddressOrigin;
   }
   // The host's answer for a file's bytes: { source: its base64 (or its text's bytes), type, response: the answer's type
   // ('basic', 'cors', 'opaque'), url: the address it ended at (after redirects; null when the host does not say) }, null
@@ -1743,9 +1749,14 @@
     const source = body !== undefined ? body : typeof r.body64 === 'string' ? r.body64 : new TextEncoderImpl().encode(String(r.body ?? ''));
     return { source, given: body !== undefined, type, response: typeof r.type === 'string' ? r.type : 'basic', url: typeof r.url === 'string' ? r.url : null, kept: r.kept };
   }
-  // Whether `url` is of the page's origin (an address that is no URL is not).
-  function sameOriginAsPage(url) {
-    try { return new URL(url).origin === ownOrigin(); } catch { return false; }
+  // Whether the page may read what is at `url`, an absolute address: it is of its origin (a page of none has its data: and
+  // blob: addresses alone, and no realm loads another's blob:; to a file, every file is the host's own). An address that is
+  // no URL is not.
+  function readableByPage(url) {
+    const record = parseURL(url, null);
+    if (record === null) return false;
+    if (record.scheme === 'data:') return true;
+    return ofNoOrigin() ? record.scheme === 'blob:' : recordOrigin(record) === ownOrigin();
   }
   // An image's bytes when a canvas first draws it (src/dom/js/0864-canvas.js), as N.imageDecode takes them; null when
   // they are not to be had (the host let its copy go, or never kept one).
@@ -1770,7 +1781,7 @@
       case 'fetch': {
         const f = imageFetch(rec.url, { picture: true, ...otherOriginRequest(null) });
         if (!f) { if (shared.network) rec.tainted = true; return ownBytes(null); }
-        const foreign = f.response === 'opaque' || (f.url !== null && !sameOriginAsPage(f.url));
+        const foreign = f.response === 'opaque' || !readableByPage(f.url ?? rec.url);
         if (foreign) rec.tainted = true;
         if (f.response === 'opaque') return keptBytes(rec.url + '\nno-cors');
         return { __proto__: null, bytes: f.source, foreign };
@@ -2252,7 +2263,7 @@
       hostOf: (id) => (inDocument(id) === mainDocument ? N.hostId(id) : 0),
       // Whether its document is a page's or a frame's: one without a window (a template's contents, a parser's) loads nothing.
       windowed: (id) => { const doc = N.owner(id); return doc === N.main() || isFrameDocument(doc); },
-      newObjectURL: () => 'blob:' + G.location.origin + '/' + systemUUID(),
+      newObjectURL: () => 'blob:' + ownOrigin() + '/' + systemUUID(),
       matches: (query) => matchMedia(query).matches,
       bytesOf: (base64) => base64ToBytes(base64),
       networkPage: () => networkPage, activated: () => hasBeenActive, activate: noteActivation,

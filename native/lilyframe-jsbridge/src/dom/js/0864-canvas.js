@@ -893,15 +893,13 @@
     changed(ctx);
   }
 
-  // Whether an image at this address may be read back once drawn: data: URLs and the page's own origin (a site's
-  // files: file: to file: is the host's own); another origin taints, with or without CORS (the host does not say
-  // whether an image's CORS check passed, so none is taken as passed).
+  // Whether an image at this address may be read back once drawn (03-html.js's readableByPage: data: URLs and the page's
+  // own origin); another origin taints, with or without CORS (the host does not say whether an image's CORS check passed,
+  // so none is taken as passed).
   function urlOriginClean(raw, id) {
     if (raw === null || raw === undefined || String(raw).trim() === '') return true;
-    let u;
-    try { u = new URL(String(raw), documentBaseURL(N.owner(id))); } catch { return true; }
-    if (u.protocol === 'data:') return true;
-    return u.origin === ownOrigin();
+    const url = addressIn(N.owner(id), String(raw));
+    return url === null || readableByPage(url);
   }
   const srcsetURLs = (v) => (v === null ? [] : String(v).split(',').map((c) => c.trim().split(/\s+/)[0]).filter(Boolean));
   // An image's pixels for a canvas (03-html.js keeps its record: imageResources), as Chromium draws them (turned by its
@@ -1002,8 +1000,8 @@
       if (isHtml(id, 'img')) {
         // Not yet loaded, or nothing asked for (no src, an empty or unparsable URL): nothing is drawn. Broken (its
         // fetch failed, or what came is no image): an InvalidStateError (image_element_base.cc, the usability check).
-        // (Whether it may be read back: every URL its src and srcset name of the page's origin, whichever was chosen; or,
-        // asked with a crossorigin attribute, an image CORS let through (its record's `cors`: 03-html.js), as Blink's
+        // (Whether it may be read back: the address it came from, and every one its src and srcset name now, of the page's
+        // origin, whichever was chosen; or, asked with a crossorigin attribute, an image CORS let through (its record's `cors`: 03-html.js), as Blink's
         // CORS-same-origin image.)
         const images = imagesOf(id), state = images.states.get(id);
         if (images.requests.has(id)) return null;
@@ -1019,7 +1017,7 @@
         // (`tainted`: they are another origin's that CORS did not let through, whatever its src and the page's <base> say
         // by now. `foreign`: the same, said with the pixels themselves, which a page that changed the record on its way
         // through a Map of its own does not change.)
-        const clean = !rec.tainted && ((rec.cors === true && getA(id, 'crossorigin') !== null) || urls.every((u) => urlOriginClean(u, id)));
+        const clean = !rec.tainted && ((rec.cors === true && getA(id, 'crossorigin') !== null) || (readableByPage(rec.url) && urls.every((u) => urlOriginClean(u, id))));
         return pixels ? sourceOf(pixels.px, pixels.w, pixels.h, clean && !pixels.foreign, false, false, false) : sourceOf(null, rec.w, rec.h, clean, false, false, false);
       }
       if (isHtml(id, 'video')) {
