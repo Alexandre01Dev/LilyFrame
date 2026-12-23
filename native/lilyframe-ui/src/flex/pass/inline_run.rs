@@ -2108,6 +2108,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             left: left + start.0,
             top: top + start.1,
             root: self.contains_fixed(self.ws.inline_entries[at].node),
+            // (Its anchors are the host's to resolve, as for the inline box's own children: `absolute_in_inline_box`.)
+            scope: (NONE, 0, 0),
+            child: 0,
         };
         self.resolve_below(record, depth, cb, rect.x, rect.y, None, None)
     }

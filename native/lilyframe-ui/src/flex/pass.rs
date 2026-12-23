@@ -231,7 +231,7 @@ struct ContainingBlock {
     /// It lays out the fixed boxes too: the root, or a box with a transformation (`contains_fixed`).
     root: bool,
     /// Its node, the base of its children's results and how many, and the child being resolved, for its anchors
-    /// (`anchor::AnchorSite`).
+    /// (`anchor::AnchorSite`); [`NONE`] for an inline box, whose content is not among results.
     scope: (u32, u32, u32),
     child: u32,
 }
@@ -9402,7 +9402,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     child: cb.child,
                     origin: (cb.left, cb.top),
                 };
-                let (laid, box_x, box_y, margins) = match self.placing_anchoring(child_record.node) {
+                let anchored = if site.cb == NONE { None } else { self.placing_anchoring(child_record.node) };
+                let (laid, box_x, box_y, margins) = match anchored {
                     Some(anchoring) => {
                         let size = (cb.width, cb.height);
                         self.anchored_box(child_record.node, depth, size, &parent_style, frame, site, anchoring)?
@@ -9420,7 +9421,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     Some(own) => self.turned_absolute(in_cb, &parent, &child_record, own),
                     None => in_cb,
                 })?;
-                self.note_anchor_box(site, placed, (x, y), false)?;
+                if site.cb != NONE {
+                    self.note_anchor_box(site, placed, (x, y), false)?;
+                }
                 // At the root, the fixed boxes this box (laid out just now) left pending are laid out too.
                 if outer.root && laid_out.flags & ESCAPING != 0 {
                     let (box_left, box_top) = (box_x + cb.left, box_y + cb.top);
