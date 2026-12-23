@@ -1066,7 +1066,7 @@ impl<'t> Words<'_, 't> {
             (Some((_, left)), Some((_, right))) if left == right => left,
             _ => self.right_to_left,
         };
-        let with = |side: Option<(u32, bool)>| side.is_none_or(|(_, side)| side == turned);
+        let with = |side: Option<(u8, bool)>| side.is_none_or(|(_, side)| side == turned);
         let one_script = left.is_none() || right.is_none() || left.map(|(script, _)| script) == right.map(|(script, _)| script);
         (if with(left) { before } else { 0.0 }) + if with(right) && one_script { after } else { 0.0 }
     }
