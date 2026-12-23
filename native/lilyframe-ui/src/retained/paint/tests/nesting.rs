@@ -25,7 +25,8 @@ const SCROLL: Level = 1 << 16;
 const LINES: Level = 1 << 17;
 const MIN_HEIGHT: Level = 1 << 18;
 const RUBY: Level = 1 << 19;
-const NAMES: [(Level, &str); 20] = [
+const SHORT: Level = 1 << 20;
+const NAMES: [(Level, &str); 21] = [
     (SPAN, "in an inline box"),
     (MARGINS, "margins"),
     (CLAMP, "one clamp around them all"),
@@ -46,6 +47,7 @@ const NAMES: [(Level, &str); 20] = [
     (LINES, "a line before and after"),
     (MIN_HEIGHT, "min-height: min-content"),
     (RUBY, "a ruby annotation over its first line"),
+    (SHORT, "a clamp of one line around them all"),
 ];
 
 fn name(level: Level) -> String {
@@ -75,7 +77,7 @@ fn laid_out(depth: usize, level: Level) -> (usize, usize) {
     root.layout.display = Display::Block;
     operations.push(insert(None, root));
     let mut outer = block(level & MARGINS != 0);
-    outer.layout.line_clamp = if level & CLAMP != 0 { 1000 } else { 0 };
+    outer.layout.line_clamp = if level & SHORT != 0 { 1 } else if level & CLAMP != 0 { 1000 } else { 0 };
     outer.layout.text_box = if level & TRIMS != 0 { text_box::BOTH } else { 0 };
     operations.push(insert(Some(0), outer));
     let mut at = 1;
