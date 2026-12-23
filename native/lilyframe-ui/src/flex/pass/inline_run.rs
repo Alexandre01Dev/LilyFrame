@@ -253,8 +253,8 @@ fn first_line_reach(entries: &[InlineEntry], index: usize) -> (f64, f64) {
 /// An inline box as the line breaker reads it.
 fn inline_box(entry: &InlineEntry) -> Item<'static> {
     Item::Inline {
-        start: entry.margins.left + entry.inset.left,
-        end: entry.inset.right + entry.margins.right,
+        start: inline::edge([entry.margins.left, entry.inset.left, 0.0]),
+        end: inline::edge([entry.inset.right, entry.margins.right, 0.0]),
         strut: entry.strut,
         em: entry.strut.map(|_| Em {
             size: entry.size,

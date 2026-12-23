@@ -2878,6 +2878,13 @@ fn continues<S: Source>(cursor: &Cursor<'_, S>) -> bool {
     }
 }
 
+/// The width of an inline box's edge, of its margin, border and padding there. One of parts that make up for one another
+/// still holds its line open (CSS 2.1 §9.4.2; Chromium 152, WPT CSS2 `margin-right-114`): it is not 0.
+pub(crate) fn edge(parts: [f64; 3]) -> f64 {
+    let width = parts[0] + parts[1] + parts[2];
+    if width == 0.0 && parts != [0.0; 3] { f64::MIN_POSITIVE } else { width }
+}
+
 /// Read `piece` ahead.
 fn queue<'s>(queued: &mut Queue<'s>, piece: Piece<'s>) {
     if let Some(slot) = queued.iter_mut().find(|slot| slot.is_none()) {
@@ -3270,8 +3277,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                 crest = crest.max(at.width);
             }
             at.extent = at.extent.join(extent);
-            // An edge takes room when it has a width (a word or an atomic inline always holds something).
-            at.content |= width > 0.0;
+            // An edge holds the line open when it has a width, backwards too (a word or an atomic inline always does).
+            at.content |= width != 0.0;
             at.pieces += 1;
         }
         let (measure, after) = match opened {

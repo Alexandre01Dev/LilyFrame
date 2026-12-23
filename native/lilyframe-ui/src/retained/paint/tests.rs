@@ -22939,6 +22939,27 @@ fn white_space_collapses_after_a_marker() {
     }
 }
 
+/// An empty inline box whose border and margin make up for one another holds a line open (Chromium 152, WPT CSS2
+/// `margin-right-114`); one with no edge at all does not.
+#[test]
+fn an_edge_and_a_margin_that_make_up_for_one_another_hold_a_line_open() {
+    for (border, margin, height) in [(0.0, 0.0, 0.0), (5.0, 0.0, 40.0), (5.0, -5.0, 40.0), (0.0, -5.0, 40.0)] {
+        for end in [false, true] {
+            let (mut document, font) = document();
+            let mut block = sized(100.0, 0.0);
+            block.layout.display = Display::Block;
+            block.layout.height = Length::Auto;
+            let mut empty = inline_level(Style::default());
+            empty.strut = Some(crate::retained::Strut { font, style: TextStyle { line_height: crate::text::LineHeight::Length(40.0), ..SET } });
+            let (side, room) = if end { (&mut empty.layout.border.right, &mut empty.layout.margin.right) } else { (&mut empty.layout.border.left, &mut empty.layout.margin.left) };
+            *side = border;
+            *room = Length::Points(margin);
+            apply(&mut document, &[insert(None, block), insert(Some(0), empty)], "");
+            assert_eq!(document.snapshot().rects[0].height, height, "{border} {margin} {end}");
+        }
+    }
+}
+
 /// A list item's first word, wider than its lines, is beside its marker (Chromium 152, WPT CSS2 `overflow-applies-to-010`):
 /// the marker outside takes no room and offers no break. After another atomic inline the line breaks.
 #[test]

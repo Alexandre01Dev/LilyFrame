@@ -1894,8 +1894,8 @@ impl PaintSource<'_> {
         let margins = layout.margin.resolve(Some(self.containing));
         let padding = layout.padding.resolve(Some(self.containing));
         Item::Inline {
-            start: margins.left + layout.border.left + padding.left,
-            end: padding.right + layout.border.right + margins.right,
+            start: crate::inline::edge([margins.left, layout.border.left, padding.left]),
+            end: crate::inline::edge([padding.right, layout.border.right, margins.right]),
             strut: self.document.inline_font(node).0,
             em: self.document.em(node),
         }
