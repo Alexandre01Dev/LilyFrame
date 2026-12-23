@@ -183,7 +183,8 @@ pub(crate) fn tokenize(src: &str) -> Vec<Token> {
             while i < n {
                 let ch = src[i..].chars().next().unwrap();
                 if ch == '\\' {
-                    i += 2;
+                    // (The character after it, of any length: `a\é` is not JavaScript, and must not end the program.)
+                    i += 1 + src[i + 1..].chars().next().map_or(0, char::len_utf8);
                     continue;
                 }
                 if !is_id_part(ch) {
@@ -237,9 +238,13 @@ pub(crate) fn tokenize(src: &str) -> Vec<Token> {
     out
 }
 
-/// A string literal's value (the module specifiers and export names it may hold: escapes of the common kinds).
+/// A string literal's value (the module specifiers and export names it may hold: escapes of the common kinds). One not
+/// closed ends with its line or the source; a token that is no string is itself.
 fn string_value(lit: &str) -> String {
-    let inner = &lit[1..lit.len().saturating_sub(1).max(1)];
+    let inner = match lit.strip_prefix(['"', '\'', '`']) {
+        Some(inner) => inner.strip_suffix(['"', '\'', '`', '\n']).unwrap_or(inner),
+        None => lit,
+    };
     let mut out = String::new();
     let mut chars = inner.chars();
     while let Some(c) = chars.next() {
@@ -695,5 +700,19 @@ mod tests {
         assert!(s.contains("[0])"), "{s}");
         assert!(s.contains("\"b\": function () { return __lily_ns[1]; }"), "{s}");
         assert!(s.contains("\"d\": function () { return __lily_ns[0][\"c\"]; }"), "{s}");
+    }
+
+    /// What is not JavaScript is read to its end all the same, whatever its characters: the script then says its error.
+    #[test]
+    fn no_character_is_cut() {
+        assert_eq!(rewrite("import 'é", "m").specifiers, vec!["é"]);
+        assert_eq!(rewrite("import '画\nvar a;", "m").specifiers, vec!["画"]);
+        assert_eq!(rewrite("import '", "m").specifiers, vec![""]);
+        assert_eq!(rewrite("import '\\é.js';", "m").specifiers, vec!["é.js"]);
+        for source in ["var a\\é = 1; export { a };", "a\\画", "a\\", "#\\é", "import a from é;", "export * from 画", "export { a } from é", "'\\é", "`\\é", "/\\é", "/[é", "1é", "é\\"] {
+            for end in source.char_indices().map(|(i, _)| i).chain([source.len()]) {
+                rewrite(&source[..end], "é");
+            }
+        }
     }
 }
