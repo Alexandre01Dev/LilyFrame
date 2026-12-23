@@ -1321,7 +1321,13 @@ impl Engine {
                         }
                     }
                 }
-                Pull::End => self.pulled[VIDEO].done = true,
+                Pull::End => {
+                    self.pulled[VIDEO].done = true;
+                    // (A decoder that keeps some, to give them in the order they are shown in, has no reason to now.)
+                    if let Some((_, _, d)) = self.decoder.as_mut().filter(|_| self.settled) {
+                        d.flush();
+                    }
+                }
                 Pull::Wait => return false,
             }
         }
