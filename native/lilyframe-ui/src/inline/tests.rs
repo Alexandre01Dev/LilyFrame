@@ -2043,12 +2043,15 @@ fn a_first_line_of_its_own_style_ends_where_its_own_words_do() {
     assert_eq!(collect.words.iter().map(|w| w.0).collect::<Vec<_>>(), [first_there, first_there, first_there, second_there]);
     // Its widest piece that does not break: a word of the first line ("aa", 32), wider than those of the next.
     assert_eq!(first_line_breaker(&source, 0.0).widest_segment(), 32.0);
-    // The container's own line box counts on the first line too: 28 above the baseline, where that line's font has 26 above
-    // and 10 below.
-    let mut collect = Collect::default();
-    let own = LineMetrics { height: 30.0, baseline: 28.0 };
-    Breaker { strut: Some(own), ..first_line_breaker(&source, 75.0) }.lay_out(&mut collect);
-    assert_eq!(collect.lines, [(0.0, 38.0, 28.0), (38.0, 33.0, 66.0)]);
+    // The container's own line box is the first line's too when it is higher than that line's own, 36 high with its baseline
+    // at 26 (Chromium 152); the text in it counts as ever.
+    let lines_in = |own: LineMetrics| {
+        let mut collect = Collect::default();
+        Breaker { strut: Some(own), ..first_line_breaker(&source, 75.0) }.lay_out(&mut collect);
+        collect.lines
+    };
+    assert_eq!(lines_in(LineMetrics { height: 30.0, baseline: 28.0 }), [(0.0, 36.0, 26.0), (36.0, 33.0, 64.0)]);
+    assert_eq!(lines_in(LineMetrics { height: 40.0, baseline: 28.0 }), [(0.0, 40.0, 28.0), (40.0, 40.0, 68.0)]);
 }
 
 /// A word the first line cuts goes on in the text itself at the letter it was cut at; a break ends the first line, what is

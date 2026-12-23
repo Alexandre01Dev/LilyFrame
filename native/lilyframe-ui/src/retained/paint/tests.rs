@@ -25182,6 +25182,43 @@ fn a_word_too_wide_stays_beside_a_marker() {
     }
 }
 
+/// On a first line of its own style a block's line box is that style's, its baseline with it, unless the block's own is
+/// higher (Chromium 152: `font: 100px/1 Ahem` whose first line is in a font of another ascent is no higher than 100).
+#[test]
+fn a_first_line_s_own_line_box_takes_the_block_s_place() {
+    use crate::retained::Strut;
+    use crate::text::LineHeight;
+    // The fonts' lines: three quarters of an em over the baseline and one under it, or the other way around.
+    let lay_out = |own: (f64, f64), first: (f64, f64)| {
+        let (mut document, high) = document();
+        let metrics = FontMetrics { ascent: 4.0, descent: -12.0, ..font().metrics() };
+        let low = document.add_font(Arc::new(Font::new(metrics, &[(97, 8.0)]).unwrap())).unwrap();
+        let mut text = String::new();
+        let style = |(size, line): (f64, f64)| TextStyle { font_size: size, line_height: LineHeight::Number(line), ..SET };
+        let mut block = sized(110.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font: high, style: style(own) });
+        let mut line = Style::default();
+        line.layout.display = Display::None;
+        line.layout.contain = flex::contain::FIRST_LINE;
+        line.strut = Some(Strut { font: low, style: style(first) });
+        let atomic = || {
+            let mut atomic = inline_level(sized(5.0, 0.0));
+            atomic.layout.display = Display::FlowRoot;
+            atomic
+        };
+        let ids = apply(&mut document, &[insert(None, block), insert(Some(0), line), insert(Some(0), atomic())], &mut text);
+        let rects = rects_of(&document, &ids);
+        (rects[0].3, rects[2].1)
+    };
+    // As high as the block's: the first line's.
+    assert_eq!(lay_out((16.0, 1.0), (16.0, 1.0)), (16.0, 4.0));
+    assert_eq!(lay_out((16.0, 1.0), (16.0, 2.5)), (40.0, 16.0));
+    // The block's own, higher.
+    assert_eq!(lay_out((16.0, 2.5), (16.0, 1.0)), (40.0, 24.0));
+}
+
 /// A paragraph whose first line has a style (`contain::FIRST_LINE`): its text there from the leaf after it, in its font
 /// and colour; the text's own box around both lines; an inline box's edges and content area as they are on each line; the
 /// line's own background behind them, as wide as what it holds.
