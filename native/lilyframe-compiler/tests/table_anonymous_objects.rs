@@ -185,3 +185,43 @@ fn columns_and_captions_outside_a_table_share_the_anonymous_table_of_its_rows() 
     assert_eq!(table("s").0, UiDisplay::InlineTable);
     assert_eq!(table("s2"), (UiDisplay::InlineTable, "g5 r5".to_string()));
 }
+
+/// A node's children, every anonymous box with its own in brackets.
+fn nested(p: &CompiledPage, n: NodeId) -> String {
+    let one = |&c: &NodeId| match (&p.tree[c].text, p.tree[c].name.as_deref()) {
+        (Some(t), _) => format!("{t:?}"),
+        (None, Some(name)) if name.starts_with('#') => format!("{}[{}]", &name[1..], nested(p, c)),
+        (None, name) => name.unwrap_or("?").to_string(),
+    };
+    p.tree[n].children.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_part_out_of_place_in_a_row_group_is_a_table_of_its_own_in_a_row() {
+    // CSS2 table-anonymous-objects-105 to -114 (Chromium 152): a caption, a column or a row group in a row group.
+    let p = page(
+        r#"<div class="t"><div id="g" class="g"><i id="c" class="cap">x</i><i id="r" class="r"></i><i id="h" class="g"></i></div></div>"#,
+    );
+    assert_eq!(nested(&p, named(&p, "g")), "anonymous-row[anonymous-table[c]] r anonymous-row[anonymous-table[h]]");
+    // Beside a text or a cell, in the same row.
+    let p = page(r#"<div class="t"><div id="g" class="g"><i id="a" class="c">a</i><i id="h" class="g"></i>x</div></div>"#);
+    assert_eq!(nested(&p, named(&p, "g")), r#"anonymous-row[a anonymous-table[h] "x"]"#);
+}
+
+#[test]
+fn nothing_in_a_column_has_a_box() {
+    // Chromium 152 (`LayoutTableCol::IsChildAllowed`): a text there made the core refuse the page.
+    let p = page(
+        r#"<div class="t"><i id="g" style="display:table-column-group">x<b id="c" style="display:table-column">y<u id="u">z</u></b><b id="b">w</b></i></div>"#,
+    );
+    let display = |id: &str| p.tree[named(&p, id)].style.display;
+    assert_eq!((nested(&p, named(&p, "g")), nested(&p, named(&p, "c"))), ("c b".to_string(), "u".to_string()));
+    assert_eq!((display("c"), display("u"), display("b")), (UiDisplay::TableColumn, UiDisplay::None, UiDisplay::None));
+}
+
+#[test]
+fn a_space_between_hidden_elements_stays_on_its_line() {
+    // CSS2 table-anonymous-objects-205: what makes no box is not beside the space.
+    let p = page(r#"<div id="d">a<script>x</script> <script>y</script>b</div>"#);
+    assert_eq!(nested(&p, named(&p, "d")), r#""a" script " " script "b""#);
+}

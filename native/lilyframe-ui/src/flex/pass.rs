@@ -4386,7 +4386,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             )
             .clamp(result);
         }
-        result = clamp_dimension(result, &style, row, reference, extra);
+        let edges = if row && extra > 0.0 && style.display == Display::Table && style.table.collapse {
+            self.collapsing_table_edges(node, depth, extra)?
+        } else {
+            extra
+        };
+        result = clamp_dimension(result, &style, row, reference, edges);
         // Not a compressible replaced box's min-content contribution: its keyword minimum is resolved as if its
         // content were its borders and padding alone, and its maximum is not read (Chromium
         // `ComputeMinAndMaxContentContributionForReplaced`, `layout/length_utils.cc`; Edge 158, WPT css-sizing

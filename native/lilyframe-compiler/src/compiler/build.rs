@@ -2502,9 +2502,14 @@ fn drop_blank_between_blocks(tree: &Tree, children: &mut Vec<NodeId>, inline: bo
     while i > 0 {
         i -= 1;
         let blank = tree[children[i]].text.as_deref().is_some_and(is_collapsible);
-        let before = if i > 0 { in_line(tree, children[i - 1]) } else { inline };
-        let after = children.get(i + 1).map_or(inline, |&next| in_line(tree, next));
-        if blank && (!before && !after || inline && block_level_before(tree, children, i)) {
+        if !blank {
+            continue;
+        }
+        // (What makes no box is not beside it: `x<script></script> <script></script>y` keeps its space.)
+        let shown = |n: &&NodeId| tree[**n].text.is_some() || tree[**n].style.display != UiDisplay::None;
+        let before = children[..i].iter().rev().find(shown).map_or(inline, |&n| in_line(tree, n));
+        let after = children[i + 1..].iter().find(shown).map_or(inline, |&n| in_line(tree, n));
+        if !before && !after || inline && block_level_before(tree, children, i) {
             children.remove(i);
         }
     }
@@ -2700,10 +2705,25 @@ pub(super) fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children
     // `table-layout-applies-to-001`).
     let table = if parent == UiDisplay::Inline { UiDisplay::InlineTable } else { UiDisplay::Table };
     match parent {
+        // Nothing in a column has a box, nor in a column group but its columns (Blink's `LayoutTableCol::IsChildAllowed`).
+        UiDisplay::TableColumn | UiDisplay::TableColumnGroup => {
+            children.retain(|&n| tree[n].text.is_none());
+            for &n in children.iter() {
+                if parent == UiDisplay::TableColumn || tree[n].style.display != UiDisplay::TableColumn {
+                    tree[n].style.display = UiDisplay::None;
+                }
+            }
+        }
         // A table that holds no part of a table keeps its content: the core gives it one anonymous cell.
-        UiDisplay::Table | UiDisplay::InlineTable if children.iter().any(|&n| is_table_part(tree, n)) => anonymous_rows(tree, children),
+        UiDisplay::Table | UiDisplay::InlineTable if children.iter().any(|&n| is_table_part(tree, n)) => {
+            anonymous_rows(tree, children, &|tree, n| is_table_part(tree, n) && tree[n].style.display != UiDisplay::TableCell);
+        }
         UiDisplay::Table | UiDisplay::InlineTable => {}
-        UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup => anonymous_rows(tree, children),
+        // (In a row group a row alone is no content of an anonymous one: a caption, a column or a row group there is a table
+        // of its own in a cell; Blink's `LayoutTableSection::AddChild`, Chromium 152, WPT CSS2 `table-anonymous-objects-105`.)
+        UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup => {
+            anonymous_rows(tree, children, &|tree, n| tree[n].text.is_none() && tree[n].style.display == UiDisplay::TableRow);
+        }
         UiDisplay::TableRow => wrap(tree, children, &proper, table, "#anonymous-table"),
         _ => {
             wrap(tree, children, &cell, UiDisplay::TableRow, "#anonymous-row");
@@ -2730,12 +2750,12 @@ fn is_table_part(tree: &Tree, n: NodeId) -> bool {
 
 /// A table's or a row group's children as Blink lays them out (LayoutTable and LayoutTableSection add a child to the last
 /// anonymous row when it is their last box, else to a new one; Edge 158 measured): a cell, or anything that is no part of
-/// a table (a text, a block, a float, an image), goes into the anonymous row open before it, else opens one; a row, a row
-/// group, a caption or a column ends it. The core gives a row's content outside cells its anonymous cells. Hidden
+/// a table (a text, a block, a float, an image), goes into the anonymous row open before it, else opens one; what `ends`
+/// it stands beside it: a row, and in a table a row group, a caption or a column. The core gives a row's content outside cells its anonymous cells. Hidden
 /// and absolute boxes open no row: between two that go into a row they go into it too, after the last one they stay
 /// outside it (an absolute box in an anonymous cell would take the cell's place as its own). A figure's image beside its
 /// `display: table-caption` (Wikipedia's thumbnails): an anonymous row, not a box the table leaves out.
-fn anonymous_rows(tree: &mut Tree, children: &mut Vec<NodeId>) {
+fn anonymous_rows(tree: &mut Tree, children: &mut Vec<NodeId>, ends: &dyn Fn(&Tree, NodeId) -> bool) {
     let mut out: Vec<NodeId> = Vec::with_capacity(children.len());
     let mut row: Vec<NodeId> = Vec::new();
     // Hidden and absolute boxes met while a row is open.
@@ -2745,6 +2765,7 @@ fn anonymous_rows(tree: &mut Tree, children: &mut Vec<NodeId>) {
             let mut b = Node::new(UiStyle { display: UiDisplay::TableRow, ..anonymous_style() });
             b.name = Some(shared_name("#anonymous-row"));
             let b = tree.add_node(b);
+            anonymous_table_boxes(tree, UiDisplay::TableRow, row);
             tree.add(b, row);
             out.push(b);
             row.clear();
@@ -2763,18 +2784,7 @@ fn anonymous_rows(tree: &mut Tree, children: &mut Vec<NodeId>) {
             }
             continue;
         }
-        let ends = node.text.is_none()
-            && matches!(
-                node.style.display,
-                UiDisplay::TableRow
-                    | UiDisplay::TableRowGroup
-                    | UiDisplay::TableHeaderGroup
-                    | UiDisplay::TableFooterGroup
-                    | UiDisplay::TableCaption
-                    | UiDisplay::TableColumn
-                    | UiDisplay::TableColumnGroup
-            );
-        if ends {
+        if ends(tree, n) {
             close(tree, &mut out, &mut row, &mut hidden);
             out.push(n);
         } else {

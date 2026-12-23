@@ -5682,3 +5682,51 @@ fn a_button_without_a_line_is_aligned_by_its_content_box() {
         assert_eq!(bounds(&layout, tall).y + 60.0 - bounds(&layout, button).y, wanted, "{anonymous}");
     }
 }
+
+/// Rows that collapse take no spacing in their group, which keeps the one before it (Chromium 152, a `border-spacing` of
+/// 3: two groups of a collapsed row each make a table 9 high, one group of two makes it 6; WPT CSS2
+/// `row-visibility-002`).
+#[test]
+fn a_group_of_collapsed_rows_keeps_its_spacing() {
+    for (groups, height, last) in [(2, 9.0, 6.0), (1, 6.0, 3.0)] {
+        let mut tree = FlexTree::new(Style { display: Display::Block, width: p(200.0), ..Style::default() });
+        let spacing = TableStyle { spacing_x: 3.0, spacing_y: 3.0, ..TableStyle::default() };
+        let table = tree.add(NodeId::ROOT, Style { display: Display::Table, table: spacing, ..Style::default() }).unwrap();
+        let (mut group, mut bottom) = (table, table);
+        for index in 0..2 {
+            if index < groups {
+                group = tree.add(table, Style { display: Display::TableRowGroup, ..Style::default() }).unwrap();
+            }
+            let track = TableStyle { track_collapsed: true, ..TableStyle::default() };
+            bottom = tree.add(group, Style { display: Display::TableRow, table: track, ..Style::default() }).unwrap();
+            let cell = tree.add(bottom, Style { display: Display::TableCell, ..Style::default() }).unwrap();
+            tree.add(cell, block(Style { width: p(60.0), height: p(50.0), ..Style::default() })).unwrap();
+        }
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, table).height, height, "{groups}");
+        let top = if group == table { 0.0 } else { bounds(&layout, group).y };
+        assert_eq!((top + bounds(&layout, bottom).y, bounds(&layout, bottom).height), (last, 0.0), "{groups}");
+    }
+}
+
+/// A collapsing table has no padding, for what holds it as for itself (Chromium 152, WPT CSS2
+/// `collapsing-border-model-013`: a float around an empty one with a padding of 100 is as wide as its `width`, 100).
+#[test]
+fn a_collapsing_table_s_padding_makes_no_room() {
+    for (width, wanted) in [(p(100.0), 100.0), (Length::Auto, 0.0)] {
+        let mut tree = FlexTree::new(Style { display: Display::Block, width: p(500.0), ..Style::default() });
+        let float = tree.add(NodeId::ROOT, Style { display: Display::Block, float: Float::Left, ..Style::default() }).unwrap();
+        let table = tree
+            .add(float, Style {
+                display: Display::Table,
+                width,
+                height: p(100.0),
+                padding: EdgeLengths::all(p(100.0)),
+                table: TableStyle { collapse: true, ..TableStyle::default() },
+                ..Style::default()
+            })
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!((bounds(&layout, float).width, bounds(&layout, table).width), (wanted, wanted), "{width:?}");
+    }
+}

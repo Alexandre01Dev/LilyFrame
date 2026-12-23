@@ -228,9 +228,13 @@ impl Compilation {
             return drawn;
         }
         if let Some(shown) = super::build::shown_by_content(&self.dom, &self.options, element, c) {
-            let (width, height) = self.content_image_size(shown, c);
-            // (Its natural size out of the zoom, as any: `build_open` scales it.)
-            self.natural(s, width / c.zoom as f64, height / c.zoom as f64);
+            let density = self.densities.get(shown).copied().unwrap_or(1.0);
+            match self.natural_of(shown, density) {
+                Some(Natural { stretched, .. }) if stretched > 0.0 => self.svg_natural(s, None, None, stretched),
+                Some(Natural { width, height, ratio: true, .. }) => self.natural(s, width, height),
+                Some(Natural { width, height, .. }) => self.natural = Some((width, height)),
+                None => self.natural = Some((0.0, 0.0)),
+            }
             let mut image = Image::new(&self.options.resolve_image.as_ref().and_then(|r| r(shown))?);
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
@@ -779,18 +783,10 @@ impl Compilation {
     /// An image's natural size: its file's (its address, `image_source`), else its width and height attributes'.
     pub(crate) fn natural_size(&mut self, element: ElementId) -> Option<Natural> {
         // A srcset candidate's file at its density: a 1900w file shown for 1000 CSS px is 1000 wide (HTML §4.8.4.3.6).
-        if let Some((src, density)) = self.image_choice(element) {
-            match self.size_of_file(&src) {
-                Some(((w, h), stretched)) => {
-                    // (An SVG's side may be 0, and is then its natural one.)
-                    return Some(Natural { width: w / density, height: h / density, ratio: w > 0.0 && h > 0.0, stretched });
-                }
-                None => {
-                    if let Some((width, height)) = self.unsized_svg(&src) {
-                        return Some(Natural { width, height, ratio: false, stretched: 0.0 });
-                    }
-                }
-            }
+        if let Some((src, density)) = self.image_choice(element)
+            && let Some(natural) = self.natural_of(&src, density)
+        {
+            return Some(natural);
         }
         let sized_by = self.sized_by(element);
         let e = &self.dom[sized_by];
@@ -798,6 +794,15 @@ impl Compilation {
         match (parse_double(w), parse_double(h)) {
             (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some(Natural { width: aw, height: ah, ratio: true, stretched: 0.0 }),
             _ => None,
+        }
+    }
+
+    /// The natural size of the picture at an address, at its density; None where there is none.
+    fn natural_of(&mut self, source: &str, density: f64) -> Option<Natural> {
+        match self.size_of_file(source) {
+            // (An SVG's side may be 0, and is then its natural one.)
+            Some(((w, h), stretched)) => Some(Natural { width: w / density, height: h / density, ratio: w > 0.0 && h > 0.0, stretched }),
+            None => self.unsized_svg(source).map(|(width, height)| Natural { width, height, ratio: false, stretched: 0.0 }),
         }
     }
 
@@ -2279,6 +2284,9 @@ impl Compilation {
     fn unsized_svg(&self, source: &str) -> Option<(f64, f64)> {
         let address = self.options.site.as_ref().and(self.options.resolve_image.as_ref()).and_then(|r| r(source))?;
         let sides = crate::site::svg_sides(&address)?;
+        if sides.stretched {
+            return Some(DEFAULT_OBJECT_SIZE);
+        }
         Some((sides.width.unwrap_or(DEFAULT_OBJECT_SIZE.0), sides.height.unwrap_or(DEFAULT_OBJECT_SIZE.1)))
     }
 
@@ -2286,7 +2294,7 @@ impl Compilation {
     fn view_box_alone(&self, source: &str) -> Option<f64> {
         let address = self.options.site.as_ref().and(self.options.resolve_image.as_ref()).and_then(|r| r(source))?;
         let sides = crate::site::svg_sides(&address)?;
-        sides.ratio.filter(|_| sides.width.is_none() && sides.height.is_none())
+        sides.ratio.filter(|_| sides.width.is_none() && sides.height.is_none() && !sides.stretched)
     }
 
     /// The size `content` shows the picture at `source` at: its file's at its density, in the zoom of `c`; none where it

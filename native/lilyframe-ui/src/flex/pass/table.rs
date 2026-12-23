@@ -1692,11 +1692,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             } else {
                 value
             };
-            let value = match grid.collapsed {
-                Some(border) => value + border.horizontal() - style_extra,
-                None => value,
-            };
-            return Ok(value.max(grid.captions - style_extra).max(0.0));
+            // (Under nothing where its collapsed border is less than the style's: that is still to be added.)
+            return Ok(match grid.collapsed {
+                Some(border) => (value + border.horizontal()).max(grid.captions) - style_extra,
+                None => value.max(grid.captions - style_extra).max(0.0),
+            });
         }
         let style = self.style(node);
         let record = self.compute(
@@ -1716,6 +1716,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.end_grid(grid);
         let extra = grid.collapsed.map_or(extra, |border| border.horizontal());
         Ok((grid.min + extra).max(grid.captions))
+    }
+
+    /// A collapsing table's border alone, across: it has no padding (CSS 2.1 §17.6.2; Chromium 152, WPT CSS2
+    /// `collapsing-border-model-013`: a float around an empty one 100 wide with a padding of 100 is 100 wide).
+    pub(super) fn collapsing_table_edges(&mut self, node: u32, depth: usize, extra: f64) -> Result<f64, PassError> {
+        let grid = self.table_grid(node, depth)?;
+        self.end_grid(grid);
+        Ok(grid.collapsed.map_or(extra, |border| border.horizontal()))
     }
 
     /// A collapsing table's own width as a border box: its `width` with its collapsed border and no padding (CSS 2.1
@@ -2168,23 +2176,35 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 clamped
             }
         };
-        // Collapsed rows are 0 high once the heights are dealt, take no spacing, and the grid box is shorter by them
+        // Collapsed rows are 0 high once the heights are dealt, take no spacing in their row group (which keeps its own
+        // before it, all its rows collapsed or not: Chromium 152, two groups of a row each under `visibility: collapse`
+        // with a spacing of 3 make a table 9 high), and the grid box is shorter by them
         // and their spacing (as Blink: `ComputeRows`, `table_layout_algorithm.cc` @158.0.8127.100, and the sections'
         // `is_first_non_collapsed_row`; Edge 158, WPT CSS2 `row-visibility-001`: two rows of 100, the first collapsed,
         // make a table 100 high whose second row is at its top).
         let mut box_height = box_height;
-        let (mut removed, mut visible, mut shown) = (0.0, 0usize, 0.0);
-        for row in &mut self.ws.table_rows[grid.rows..grid.rows + row_count] {
-            if row.sizing.collapsed {
-                removed += row.height + if row_count > 1 { spacing_y } else { 0.0 };
-                row.height = 0.0;
-            } else {
-                visible += 1;
-                shown += row.height;
+        let (mut removed, mut hidden, mut gaps, mut shown) = (0.0, false, 0usize, 0.0);
+        for group in grid.groups..grid.groups + grid.group_count {
+            let Group { first_row, row_count, .. } = self.ws.table_groups[group];
+            let mut visible = 0usize;
+            for row in &mut self.ws.table_rows[first_row as usize..(first_row + row_count) as usize] {
+                if row.sizing.collapsed {
+                    removed += row.height;
+                    row.height = 0.0;
+                    hidden = true;
+                } else {
+                    visible += 1;
+                    shown += row.height;
+                }
+            }
+            if row_count > 0 {
+                let kept = visible.max(1);
+                removed += spacing_y * (row_count as usize - kept) as f64;
+                gaps += kept;
             }
         }
-        if visible < row_count {
-            let content = shown + spacing_y * (visible + 1) as f64;
+        if hidden {
+            let content = shown + spacing_y * (gaps + 1) as f64;
             box_height = (box_height - removed).max(content + extra_height + gutter_height);
         }
         // The collapsed columns, their cells measured, are 0 wide where they were placed.
@@ -2203,29 +2223,35 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // `tentative/table-rows-with-zero-columns`).
         let no_columns = column_count == 0;
         let (place_x, place_y) = if no_columns { (0.0, 0.0) } else { (spacing_x, spacing_y) };
-        // The spacing goes before each row that does not collapse but the first; a collapsed row is where the next one
-        // would be without it (Blink's `TableSectionLayoutAlgorithm::Layout`, `table_section_layout_algorithm.cc`
+        // The spacing goes before each group but the first and, in it, before each row that does not collapse but its
+        // first; a collapsed row is where the next one would be without it (Blink's `TableSectionLayoutAlgorithm::Layout`, `table_section_layout_algorithm.cc`
         // @158.0.8127.100; Edge 158, WPT CSS2 `row-visibility-003`: a collapsed last row at its previous row's bottom).
         let mut y = grid_top + place_y;
-        let mut placed = false;
-        for row in grid.rows..grid.rows + row_count {
-            let row = &mut self.ws.table_rows[row];
-            if row.sizing.collapsed {
-                row.y = y;
+        let mut group_before = false;
+        for group in grid.groups..grid.groups + grid.group_count {
+            let Group { first_row, row_count, .. } = self.ws.table_groups[group];
+            if row_count == 0 {
                 continue;
             }
-            if placed {
+            if group_before {
                 y += place_y;
             }
-            row.y = y;
-            y += row.height;
-            placed = true;
+            group_before = true;
+            let mut placed = false;
+            for row in &mut self.ws.table_rows[first_row as usize..(first_row + row_count) as usize] {
+                if row.sizing.collapsed {
+                    row.y = y;
+                    continue;
+                }
+                if placed {
+                    y += place_y;
+                }
+                row.y = y;
+                y += row.height;
+                placed = true;
+            }
         }
-        let rows_bottom = if placed {
-            y
-        } else {
-            grid_top
-        };
+        let rows_bottom = if group_before { y } else { grid_top };
         // The records: captions, columns, row groups and rows in the table's child order.
         let result_base = self.ws.results.len();
         for _ in 0..child_count {
@@ -3171,6 +3197,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let inner_span = inner_style.table.column_span.max(1) as usize;
                 let (inner_left, inner_width) = bounds(self, column, inner_span).unwrap_or((left, 0.0));
                 self.note_computed(inner);
+                // (What it holds is not laid out.)
+                let (held_base, held_count) = self.push_children(inner)?;
+                let held = self.ws.results.len();
+                for _ in 0..held_count {
+                    push(&mut self.ws.results, NONE)?;
+                }
+                self.finish(depth + 2, held_base, held_count, held)?;
                 let record = self.new_box(
                     inner,
                     Size {
@@ -3179,9 +3212,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     },
                     Edges::default(),
                     Edges::default(),
-                    self.ws.results.len(),
-                    0,
+                    held,
+                    held_count,
                 )?;
+                self.ws.results.truncate(held);
+                self.ws.children.truncate(held_base);
                 // A collapsed column inside a group that keeps its room stays at the group's top (Edge 158, WPT
                 // css-tables `visibility-collapse-colspan-003`: bare `<col>`s sit in an anonymous group).
                 self.ws.results[base + index] =

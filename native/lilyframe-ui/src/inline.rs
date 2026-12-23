@@ -2782,6 +2782,11 @@ impl Extent {
 /// they are and whether they take room.
 struct Segment<'s, S: Source> {
     width: f64,
+    /// How far its texts reach past `width`: an end edge after one goes back (a negative margin). A text has to fit on
+    /// its line by itself, an atomic inline with the edges after it (Blink's `LineBreaker::HandleText` against
+    /// `HandleAtomicInline`; Chromium 152, WPT CSS2 `negative-margin-inline-002`: `dog.` goes to the next line though
+    /// the margin after it would bring it back on this one).
+    past: f64,
     extent: Extent,
     after: Cursor<'s, S>,
     pieces: usize,
@@ -2933,9 +2938,12 @@ impl<'s, S: Source> Breaker<'s, S> {
         // The text its last word is of, when that ends with a soft hyphen.
         let mut soft: Option<u32> = None;
         let mut gap = 0.0;
+        // Where its texts end, the farthest.
+        let mut crest = f64::NEG_INFINITY;
         loop {
             let mark = cursor.mark();
             let piece = cursor.next();
+            let wording = matches!(piece, Some(Piece::Word { .. }));
             // Its width, extent, whether it is a start edge, and the text it is of.
             let (width, extent, opening, owner) = match piece {
                 Some(Piece::Open {
@@ -3021,6 +3029,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                 opened = Some((at, before));
             }
             at.width += at.snap.before(owner, width) + width;
+            if wording {
+                crest = crest.max(at.width);
+            }
             at.extent = at.extent.join(extent);
             // An edge takes room when it has a width (a word or an atomic inline always holds something).
             at.content |= width > 0.0;
@@ -3032,6 +3043,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         };
         Segment {
             width: measure.width,
+            past: (crest - measure.width).max(0.0),
             extent: measure.extent,
             after,
             pieces: measure.pieces,
@@ -3077,6 +3089,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut ending = 0.0;
         let mut hangs = false;
         let mut placed = false;
+        let mut spent = false;
         // A word, an atomic inline or a kept space is on the line: a collapsible space after it takes room. One after
         // edges alone is still at the line's start and goes, whatever the edges' padding (CSS Text 3 §4.1.2; Chromium
         // 158 drops it when it builds the items, `inline/inline_items_builder.cc`, and skips a line's leading spaces
@@ -3286,6 +3299,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     };
                     let Segment {
                         width: segment,
+                        past,
                         extent: piece_extent,
                         after,
                         pieces,
@@ -3327,6 +3341,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     let segment = segment - trim;
                     // A line's first segment that does not fit breaks its first word where it overflows, when its
                     // text allows it (`overflow-wrap`, CSS Text 3 §5.5): the start on this line, the rest on the next.
+                    let reach = reach + past;
                     if !placed
                         && reach > line_width + text::UNIT + FIT_EPSILON
                         && let Some(cut) = self.cut_overflowing(&before, line_width - (width + edges_gap), false)
@@ -3335,7 +3350,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         continue;
                     }
                     // Up to one layout unit past the room still fits (`text::UNIT`).
-                    if placed && !glued && reach > line_width + text::UNIT + FIT_EPSILON {
+                    if placed && !glued && (spent || reach > line_width + text::UNIT + FIT_EPSILON) {
                         // From the first edge waiting after the space, if any.
                         let from = deferred.take().map_or(before, |(from, _)| from);
                         // Kept spaces hang there with their width, inside their boxes: the edges come after them
@@ -3397,6 +3412,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                     spaces += usize::from(spaced);
                     extent = extent.join(piece_extent);
                     placed = true;
+                    // (A text past the line ends it, though the edges after it come back.)
+                    spent |= past > 0.0 && reach > line_width + text::UNIT + FIT_EPSILON;
                     inked |= segment_inked;
                     pending = None;
                     glued = false;

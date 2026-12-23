@@ -1593,7 +1593,11 @@ fn view_box_ratio(view_box: &str) -> Option<f64> {
 pub struct SvgSides {
     pub width: Option<f64>,
     pub height: Option<f64>,
+    /// Its sides', or its view box's.
     pub ratio: Option<f64>,
+    /// `preserveAspectRatio="none"`: a picture of it that does not say both its sides has the default object size and no
+    /// ratio (Chromium 152, WPT CSS2 `replaced-elements-all-auto`); an object that shows it keeps what it says.
+    pub stretched: bool,
 }
 
 /// The natural sides of the SVG at an address (an object's or an embed's document); None for another kind of file.
@@ -1607,7 +1611,7 @@ pub fn svg_sides(address: &str) -> Option<SvgSides> {
 }
 
 /// What an SVG's root says of its size: its width and height when they are lengths (a percentage is none), and its view
-/// box's ratio unless its preserveAspectRatio is none (Blink's SVGSVGElement, `IntrinsicSizingInfo`).
+/// box's ratio (Blink's SVGSVGElement, `IntrinsicSizingInfo`).
 fn sides_of(svg: &str) -> Option<SvgSides> {
     // <svg\b([^>]*)>, ignoring case.
     let attributes = svg_root_attributes(svg)?;
@@ -1630,22 +1634,22 @@ fn sides_of(svg: &str) -> Option<SvgSides> {
         };
         crate::number::parse_double(&v[..end]).map(|n| n * unit)
     };
-    let scaled = svg_attribute(attributes, "preserveAspectRatio").is_none_or(|p| !p.trim().starts_with("none"));
+    let stretched = svg_attribute(attributes, "preserveAspectRatio").is_some_and(|p| p.trim().starts_with("none"));
     let (width, height) = (length("width"), length("height"));
     let ratio = match (width, height) {
         (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
-        _ => svg_attribute(attributes, "viewBox").filter(|_| scaled).and_then(view_box_ratio),
+        _ => svg_attribute(attributes, "viewBox").and_then(view_box_ratio),
     };
-    Some(SvgSides { width, height, ratio })
+    Some(SvgSides { width, height, ratio, stretched })
 }
 
 /// An SVG image's natural size; None for one that gives neither both its sides nor a ratio (`Unsized::Svg`).
 fn svg_size(svg: &str) -> Option<(f64, f64)> {
-    let SvgSides { width, height, ratio } = sides_of(svg)?;
+    let SvgSides { width, height, ratio, stretched } = sides_of(svg)?;
     if let (Some(w), Some(h)) = (width, height) {
         return Some((w, h));
     }
-    let r = ratio?;
+    let r = ratio.filter(|_| !stretched)?;
     if let Some(w) = width {
         return Some((w, w / r));
     }

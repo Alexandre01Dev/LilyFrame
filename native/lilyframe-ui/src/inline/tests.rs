@@ -763,6 +763,25 @@ fn inline_box_edges_take_room_glued_to_their_content() {
     assert_eq!(breaker.widest_segment(), 44.0);
 }
 
+/// A text fits on its line by itself: a negative margin after it does not bring it back, nor what follows when it is
+/// alone past the line (Chromium 152, WPT CSS2 `negative-margin-inline-002`).
+#[test]
+fn a_text_past_its_line_is_not_brought_back_by_a_negative_margin() {
+    let mut tree = Tree::new();
+    let boxed = tree.add(0, Node::Boxed(0.0, -16.0));
+    let words = tree.add(boxed, Node::Text("ab cd", STYLE));
+    let ef = tree.add(0, Node::Text(" ef", STYLE));
+    // "ab cd" is 36 wide, 20 with the margin: at 30 "cd" goes to the next line, where "ef" has room beside it.
+    let (_, collect) = lay_out(&tree, 30.0, None, TextAlign::Start);
+    assert_eq!(collect.words, [word(words, "ab", 0.0, 13.0), word(words, "cd", 0.0, 31.0), word(ef, "ef", 4.0, 31.0)]);
+    // At 40 both fit, and "ef" after the margin.
+    let (_, collect) = lay_out(&tree, 40.0, None, TextAlign::Start);
+    assert_eq!(collect.words, [word(words, "ab", 0.0, 13.0), word(words, "cd", 20.0, 13.0), word(ef, "ef", 24.0, 13.0)]);
+    // A first word past its line stays there and ends it.
+    let (_, collect) = lay_out(&tree, 12.0, None, TextAlign::Start);
+    assert_eq!(collect.words, [word(words, "ab", 0.0, 13.0), word(words, "cd", 0.0, 31.0), word(ef, "ef", 0.0, 49.0)]);
+}
+
 /// The end edges right after the space a line breaks at end that line, past its width if need be, and count with the
 /// word before the space in the min-content width (as Edge 158: `<span style="padding-right: 10px">ab cd </span><span
 /// style="padding-left: 20px">ef</span>` at 40).
