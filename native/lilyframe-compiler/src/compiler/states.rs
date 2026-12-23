@@ -679,7 +679,19 @@ impl Compilation {
             pass.first_line = FirstLine::No;
         }
         self.said = self.node_of.get(&element).map_or(super::Said::Nothing, super::Said::Before);
-        Some(self.build(element, &parent, is_root, hidden, &mut Vec::new()))
+        Some(self.build_alone(element, &parent, is_root, hidden))
+    }
+
+    /// The first <summary> of a <details> is now another thing to it: what else the <details> holds goes in a block of its
+    /// own, or out of it (`details_content`), so all of that is built again with the <details>.
+    pub(super) fn restyle_beside_summary(&mut self, element: ElementId) {
+        if self.dom[element].tag == "summary"
+            && let Some(details) = self.dom[element].parent.filter(|&parent| self.dom[parent].tag == "details")
+            && !self.in_details_content(element)
+        {
+            let held: Vec<ElementId> = self.dom.descendants_and_self(details).into_iter().filter(|&e| !self.dom[e].is_text()).collect();
+            self.pass.as_mut().unwrap().restyled.extend(held);
+        }
     }
 
     /// The elements built whose box is now another thing to their parent's (`outer_kind`): the parent built again with
@@ -689,19 +701,27 @@ impl Compilation {
     fn parents_built_again(&mut self, tops: &mut Vec<(ElementId, NodeId)>) {
         for _ in 0..16 {
             let mut parents: Vec<ElementId> = Vec::new();
+            let mut held: Vec<ElementId> = Vec::new();
             for &(element, fresh) in tops.iter() {
                 if Some(element) != self.root_element
                     && self.tree[fresh].name.as_deref() != Some(KEPT_NAME)
                     && (self.kind_in(self.node_of.of(element), self.node_of.of(element)) != self.kind_in(fresh, self.node_of.of(element)) || self.beside.contains_key(&fresh))
                     && let Some(p) = self.dom[element].parent
                     && let Some(parent) = self.with_node(p)
-                    && !parents.contains(&parent)
                 {
-                    parents.push(parent);
+                    if self.dom[element].tag == "summary" {
+                        held.push(element);
+                    }
+                    if !parents.contains(&parent) {
+                        parents.push(parent);
+                    }
                 }
             }
             if parents.is_empty() {
                 return;
+            }
+            for element in held {
+                self.restyle_beside_summary(element);
             }
             let ordered = self.document_order(&parents.iter().copied().collect());
             for parent in ordered {

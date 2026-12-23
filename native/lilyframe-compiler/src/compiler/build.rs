@@ -140,6 +140,18 @@ impl Compilation {
         node
     }
 
+    /// An element built again by itself, not among its parent's children: what a <details> that is not open holds, but its
+    /// summary, is not rendered (`leave_child`).
+    pub(super) fn build_alone(&mut self, element: ElementId, parent: &Computed, is_root: bool, hidden: bool) -> NodeId {
+        let closed = |parent: ElementId| self.dom[parent].tag == "details" && !self.dom[parent].has_attr("open");
+        let unrendered = self.dom[element].parent.is_some_and(closed) && self.in_details_content(element);
+        let built = self.build(element, parent, is_root, hidden, &mut Vec::new());
+        if unrendered {
+            self.tree[built].style.display = UiDisplay::None;
+        }
+        built
+    }
+
     /// Notes the pictures to come asked since the last call as `element`'s (`Compilation::coming`).
     fn note_coming(&mut self, element: ElementId) {
         let addresses = crate::site::take_coming();
@@ -1419,9 +1431,21 @@ impl Compilation {
     }
 
     /// Whether an element is in the block of what a <details> holds: a child of it, not its summary.
-    pub(super) fn in_details_content(&self, element: ElementId) -> bool {
-        let details = self.dom[element].parent.filter(|&parent| self.dom[parent].tag == "details");
-        details.is_some_and(|details| self.dom.elements(details).find(|&child| self.dom[child].tag == "summary") != Some(element))
+    pub(super) fn in_details_content(&mut self, element: ElementId) -> bool {
+        let Some(details) = self.dom[element].parent.filter(|&parent| self.dom[parent].tag == "details") else {
+            return false;
+        };
+        if self.dom[element].tag != "summary" {
+            return true;
+        }
+        // (Its first one looked for once in a pass, however many it holds.)
+        let dom = &self.dom;
+        let find = || dom.elements(details).find(|&child| dom[child].tag == "summary");
+        let first = match self.matched.as_mut() {
+            Some(matched) => *matched.summaries.entry(details).or_insert_with(find),
+            None => find(),
+        };
+        first != Some(element)
     }
 
     /// HTML rendering, the fieldset and legend elements. The legend reserves
