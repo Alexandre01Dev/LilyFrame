@@ -702,6 +702,46 @@ fn security_a_templates_contents_have_a_document_of_their_own() {
     as_chromium(include_str!("tests/template_document.js"), include_str!("tests/template_document.txt"));
 }
 
+/// The scripts that the page's own markup has in a template are no scripts of the page: none is asked for, waited for nor
+/// run as the page is read, and an import map in there maps nothing. Put in the page, copied or moved, they run: one that
+/// was read as a script the parser runs was asked for at once, the page waiting for it, and no copy of it ever ran.
+#[test]
+fn a_templates_scripts_run_once_put_in_the_page() {
+    const PAGE: &str = r##"{"href":"HREF"FLAG,"viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[
+      {"i":22,"t":"script","a":{},"r":"globalThis.ran = [];"},
+      {"i":4,"t":"template","a":{"id":"t"},"c":[
+       {"i":11,"t":"script","a":{},"r":"ran.push('inline ' + (document.currentScript ? 'current' : 'none'));"},
+       {"i":12,"t":"script","a":{"src":"a.js"},"c":[]},
+       {"i":13,"t":"script","a":{"type":"module"},"r":"ran.push('module');"},
+       {"i":14,"t":"script","a":{"type":"module","src":"m.js"},"c":[]},
+       {"i":15,"t":"script","a":{"async":"","src":"b.js"},"c":[]},
+       {"i":16,"t":"script","a":{"defer":"","src":"c.js"},"c":[]},
+       {"i":17,"t":"script","a":{"nomodule":""},"r":"ran.push('nomodule');"},
+       {"i":18,"t":"script","a":{"type":"importmap"},"r":"{\"imports\":{\"mapped\":\"./lib.js\"}}"},
+       {"i":21,"t":"template","a":{},"c":[{"i":19,"t":"script","a":{},"r":"ran.push('inner');"},{"i":20,"t":"script","a":{"src":"d.js"},"c":[]}]}
+      ]},
+      {"i":23,"t":"script","a":{},"r":"ran.push('page');"}]}]}]}}"##;
+    let script = include_str!("tests/template_scripts.js");
+    let script = script[script.find("(async").unwrap()..].trim_end();
+    for (href, flag) in [("https://net.test/app/page", r#","network":true"#), ("file:///site/page.html", "")] {
+        let mut w = World::new();
+        for name in ["a.js", "b.js", "c.js", "d.js", "m.js"] {
+            for address in [name.to_owned(), format!("/site/{name}"), format!("/app/{name}"), format!("https://net.test/app/{name}")] {
+                w.host.web_scripts.insert(address, (format!("globalThis.ran.push('{name}');"), false));
+            }
+        }
+        w.call("__lily_load", &PAGE.replace("HREF", href).replace("FLAG", flag));
+        w.call("__lily_run", "");
+        w.call("__lily_pump", "1");
+        let asked: Vec<_> = w.host.asked.iter().filter(|(op, _)| op.starts_with("script.")).cloned().collect();
+        let said = settle(&w, &format!("return await {script};"));
+        let said = w.eval(&format!("JSON.parse({})", crate::json::quote(&said)));
+        let chromium = include_str!("tests/template_scripts.txt");
+        let differing: Vec<_> = chromium.lines().zip(said.lines()).filter(|(want, got)| want != got).map(|(want, got)| format!("Chromium {want}\n    here {got}")).collect();
+        assert!(asked.is_empty() && differing.is_empty() && said.lines().count() == chromium.lines().count(), "{href}: asked as the page was read: {asked:?}\n{}\n{:?}", differing.join("\n"), w.host.console);
+    }
+}
+
 /// A handler attribute (`onclick`) is a text until its element is in a document with a window.
 #[test]
 fn security_the_handler_attributes_of_inert_nodes_are_not_compiled() {

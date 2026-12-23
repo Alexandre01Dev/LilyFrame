@@ -1696,6 +1696,9 @@
         if (isHtml(id, 'link')) elementAhead(id);
         if (isHtml(id, 'link')) linkInserted(id);
         if (isHtml(id, 'script')) {
+          // (What a template holds is no script of the page, and stays as new: the parser prepares only one that is
+          // connected, as Chromium's does. It runs once a script puts it in the page, itself or a copy.)
+          if (inDocument(id) !== mainDocument) continue;
           parserInserted.add(id);
           const kind = scriptKind(id);
           if (kind === 'importmap') { addImportMap(N.string(id, 4)); continue; }
