@@ -47,6 +47,17 @@ const WEIGHT_NAMES: &[(&str, i32)] = &[
     ("w900", 900),
 ];
 
+/// A box on the baseline of its line put so that its content box's bottom less `above` is there, not its margin box's. (On
+/// a turned line it is left as it is.)
+fn stand_on_content(s: &mut UiStyle, above: f64) {
+    if s.vertical_align == UiVerticalAlign::Baseline && !super::build::is_turned(s) {
+        let below = super::build::points(s.margin.bottom) + s.border.bottom + super::build::points(s.padding.bottom) + above;
+        if below != 0.0 {
+            s.set_vertical_align(UiVerticalAlign::Length, -below);
+        }
+    }
+}
+
 /// A combining mark of the accents' block.
 fn is_accent(c: char) -> bool {
     ('\u{300}'..='\u{36F}').contains(&c)
@@ -213,10 +224,7 @@ impl Compilation {
         if input.as_deref() == Some("color") {
             // Its baseline is its swatch wrapper's content bottom: 4 px above its own content box's (Edge 158); on a turned
             // line it has none, and its middle stands for it.
-            if s.vertical_align == UiVerticalAlign::Baseline && !super::build::is_turned(s) {
-                let below = super::build::points(s.margin.bottom) + s.border.bottom + super::build::points(s.padding.bottom) + 4.0;
-                s.set_vertical_align(UiVerticalAlign::Length, -below);
-            }
+            stand_on_content(s, 4.0);
             return None;
         }
         if is_toggle(&self.dom, element).is_some() {
@@ -810,6 +818,13 @@ impl Compilation {
             width || height
         };
         if replaced {
+            // Its baseline is the bottom of its content box, where the box of its alternative text stands (Chromium 152, WPT
+            // css-inline `alignment-baseline-horizontal-003`); a picture's is the bottom of its margin box, and so is that of
+            // an image no address was asked for.
+            let asked = e.attr("src").is_some() || e.attr("srcset").is_some();
+            if asked && width && style.height.unit == UiLengthUnit::Points && matches!(style.display, UiDisplay::Inline | UiDisplay::InlineBlock) {
+                stand_on_content(style, 0.0);
+            }
             return None;
         }
         // ImageRepresentsNothing: alt (else title) empty, or none without a src.
