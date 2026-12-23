@@ -16537,6 +16537,64 @@ fn an_anchored_box_follows_its_anchor_through_the_layout_cache() {
     assert_eq!(document.set_anchors(ids[2], &record), Err(AnchorError::StaleId));
 }
 
+/// The records given between two batches are put in place by the next, all at once (`UiDocument::merge_anchors`: one
+/// put in a sorted list at a time moved those after it): given in any order, the last of a node's kept, an empty one
+/// taking its record away; past as many changes as slots, those given are put in place before the batch.
+#[test]
+fn anchor_records_given_between_batches_are_put_in_place_together() {
+    use crate::flex::Anchoring;
+    let (mut document, _) = document();
+    let mut root = sized(200.0, 200.0);
+    root.layout.display = Display::Block;
+    let mut operations = vec![insert(None, root)];
+    operations.extend((0..100).map(|_| insert(Some(0), static_block(10.0, 1.0))));
+    let ids = apply(&mut document, &operations, "");
+    let named = |name: u32| {
+        let mut anchoring = Anchoring::default();
+        assert!(anchoring.add_name(name));
+        anchoring
+    };
+    let held = |document: &UiDocument| (1..=100).map(|at| document.anchoring(ids[at].slot).copied()).collect::<Vec<_>>();
+    // From the last node to the first.
+    for at in (1..=100).rev() {
+        document.set_anchors(ids[at], &named(at as u32).to_record()).unwrap();
+    }
+    assert_eq!(held(&document), vec![None; 100], "kept for the next batch");
+    apply(&mut document, &[], "");
+    let mut expected: Vec<Option<Anchoring>> = (1..=100).map(|at| Some(named(at))).collect();
+    assert_eq!(held(&document), expected);
+    // The even ones taken away from the first; every third given 1000 + its index, then 2000 + it; the fifth ones taken
+    // away, then given 3000 + it.
+    for at in (2..=100).step_by(2) {
+        document.set_anchors(ids[at], &[]).unwrap();
+        expected[at - 1] = None;
+    }
+    for at in (3..=100).step_by(3) {
+        document.set_anchors(ids[at], &named(1000 + at as u32).to_record()).unwrap();
+        document.set_anchors(ids[at], &named(2000 + at as u32).to_record()).unwrap();
+        expected[at - 1] = Some(named(2000 + at as u32));
+    }
+    for at in (5..=100).step_by(5) {
+        document.set_anchors(ids[at], &[]).unwrap();
+        document.set_anchors(ids[at], &named(3000 + at as u32).to_record()).unwrap();
+        expected[at - 1] = Some(named(3000 + at as u32));
+    }
+    apply(&mut document, &[], "");
+    assert_eq!(held(&document), expected);
+    assert_eq!(document.anchors.len(), expected.iter().flatten().count());
+    assert!(document.anchors.windows(2).all(|pair| pair[0].slot < pair[1].slot));
+    // Five changes of each node, more than there are slots: the first ones put in place before the batch.
+    for round in 0..5 {
+        for at in 1..=100 {
+            document.set_anchors(ids[at], &named(10_000 * (round + 1) + at as u32).to_record()).unwrap();
+        }
+    }
+    assert!(document.anchor_changes.len() < 500);
+    apply(&mut document, &[], "");
+    assert_eq!(held(&document), (1..=100).map(|at| Some(named(50_000 + at))).collect::<Vec<_>>());
+    assert!(document.anchor_changes.is_empty());
+}
+
 /// A multi-column container (document ABI 44) lays its children out at the width of a column and shares them out,
 /// balanced, as Edge 158 does (probed, `column-count: 3; column-gap: 12px` 300 wide): six blocks 20 high with 10 below
 /// each make three columns 92 wide at 0, 104 and 208, two blocks in each, the container 60 high (180 / 3).

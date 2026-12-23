@@ -1344,6 +1344,8 @@ struct StagedTree<'a> {
 struct AnchorEntry {
     slot: u32,
     generation: u32,
+    /// Its place among the changes given since the last batch (`UiDocument::merge_anchors`).
+    order: u32,
     anchoring: flex::Anchoring,
 }
 
@@ -1395,7 +1397,7 @@ impl UiDocument {
             ("labels", self.labels.heap_bytes()),
             ("grids", self.grids.heap_bytes()),
             ("depths", self.depths.heap_bytes()),
-            ("anchors", vec(&self.anchors) + vec(&self.anchor_dirty)),
+            ("anchors", vec(&self.anchors) + vec(&self.anchor_dirty) + vec(&self.anchor_changes)),
             (
                 "marks",
                 vec(&self.marks) + vec(&self.touched) + vec(&self.restyled),
@@ -1796,6 +1798,10 @@ pub struct UiDocument {
     /// next forgets their layouts and their ancestors' (`stage_anchors`).
     anchors: Vec<AnchorEntry>,
     anchor_dirty: Vec<u32>,
+    /// The records given since the last batch, in the order given (an empty one takes a node's away): put among
+    /// `anchors` by the next (`merge_anchors`), all at once (one put in a sorted list at a time moves those after it:
+    /// ten thousand taken away from the first are fifty million moves).
+    anchor_changes: Vec<AnchorEntry>,
     /// The verifier's measurer for measured leaves: a pure function of the content key, as the
     /// test's own measurer must be.
     #[cfg(test)]
@@ -1867,6 +1873,7 @@ impl UiDocument {
             walk: Vec::new(),
             anchors: Vec::new(),
             anchor_dirty: Vec::new(),
+            anchor_changes: Vec::new(),
             snapshot_cache: OnceCell::new(),
             inserted_by_op: Vec::new(),
             inserted: Vec::new(),
@@ -2846,39 +2853,89 @@ impl UiDocument {
         if committed_node(&self.slots, self.epoch, node).is_none() {
             return Err(AnchorError::StaleId);
         }
-        let entry = AnchorEntry { slot: node.slot, generation: node.generation, anchoring };
-        let empty = anchoring == flex::Anchoring::default();
-        match (self.anchors.binary_search_by_key(&node.slot, |entry| entry.slot), empty) {
-            (Ok(at), _) if self.anchors[at].generation == node.generation && self.anchors[at].anchoring == anchoring => {
-                return Ok(());
-            }
-            (Err(_), true) => return Ok(()),
-            _ => {}
+        let entry = AnchorEntry { slot: node.slot, generation: node.generation, order: 0, anchoring };
+        let same = |had: &AnchorEntry| had.slot == node.slot && had.generation == node.generation && had.anchoring == anchoring;
+        // The record it has: its last change, or (none given since the batch) its committed one.
+        let unchanged = match self.anchor_changes.last() {
+            Some(last) => same(last),
+            None => match self.anchors.binary_search_by_key(&node.slot, |entry| entry.slot) {
+                Ok(at) => same(&self.anchors[at]),
+                Err(_) => anchoring == flex::Anchoring::default(),
+            },
+        };
+        if unchanged {
+            return Ok(());
         }
-        // (Room first: nothing changes when there is none.)
+        // (Room first: nothing changes when there is none. Past as many changes as slots, they are put in place.)
         let failed = |_| AnchorError::AllocationFailed;
         if self.anchor_dirty.len() >= self.slots.len() {
             self.anchor_dirty.sort_unstable();
             self.anchor_dirty.dedup();
         }
+        if self.anchor_changes.len() >= self.slots.len().max(64) {
+            self.merge_anchors().map_err(|_| AnchorError::AllocationFailed)?;
+        }
         self.anchor_dirty.try_reserve(1).map_err(failed)?;
-        match (self.anchors.binary_search_by_key(&node.slot, |entry| entry.slot), empty) {
-            (Ok(at), true) => {
-                self.anchors.remove(at);
-            }
-            (Ok(at), false) => self.anchors[at] = entry,
-            (Err(at), _) => {
-                self.anchors.try_reserve(1).map_err(failed)?;
-                self.anchors.insert(at, entry);
+        self.anchor_changes.try_reserve(1).map_err(failed)?;
+        self.anchor_changes.push(entry);
+        self.anchor_dirty.push(node.slot);
+        Ok(())
+    }
+
+    /// Puts the records given since the last batch (`anchor_changes`) among the others, sorted by slot: of a slot's,
+    /// the last given, an empty one taking the slot's away. One sort of the changes, one walk of both lists.
+    fn merge_anchors(&mut self) -> Result<(), RetainedError> {
+        if self.anchor_changes.is_empty() {
+            return Ok(());
+        }
+        let mut merged = Vec::new();
+        merged
+            .try_reserve(self.anchors.len() + self.anchor_changes.len())
+            .map_err(|_| RetainedError::AllocationFailed)?;
+        // (Their order kept among one slot's changes: the last of a run is the last given.)
+        let changes = &mut self.anchor_changes;
+        for (at, change) in changes.iter_mut().enumerate() {
+            change.order = at as u32;
+        }
+        changes.sort_unstable_by_key(|change| (change.slot, change.order));
+        let empty = flex::Anchoring::default();
+        let (mut old, mut new) = (0, 0);
+        loop {
+            let change = (new < changes.len()).then(|| {
+                let mut last = new;
+                while last + 1 < changes.len() && changes[last + 1].slot == changes[new].slot {
+                    last += 1;
+                }
+                last
+            });
+            match (self.anchors.get(old), change) {
+                (Some(had), Some(last)) if had.slot < changes[last].slot => {
+                    merged.push(*had);
+                    old += 1;
+                }
+                (had, Some(last)) => {
+                    old += had.is_some_and(|had| had.slot == changes[last].slot) as usize;
+                    if changes[last].anchoring != empty {
+                        merged.push(changes[last]);
+                    }
+                    new = last + 1;
+                }
+                (Some(had), None) => {
+                    merged.push(*had);
+                    old += 1;
+                }
+                (None, None) => break,
             }
         }
-        self.anchor_dirty.push(node.slot);
+        changes.clear();
+        self.anchors = merged;
         Ok(())
     }
 
     /// The nodes whose anchor record changed since the last batch (`set_anchors`): their layouts and their ancestors'
     /// forgotten, before the batch's operations (the tree as committed). Whether there were any.
     fn stage_anchors(&mut self) -> Result<bool, RetainedError> {
+        self.merge_anchors()?;
         for at in 0..self.anchor_dirty.len() {
             let slot = self.anchor_dirty[at];
             if self.slots.get(slot as usize).is_some_and(|own| own.node.is_some()) {
