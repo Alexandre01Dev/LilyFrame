@@ -768,6 +768,47 @@ fn shown_at(store: &mut ImageStore, address: &str, width: f32, made: &mut u32, d
     }
 }
 
+/// Past what a page's textures may hold, the pictures scrolled out of sight give their place, the oldest first, and are
+/// shown again when they come back; with all of them on screen, the one too many is not shown.
+#[test]
+fn pictures_out_of_sight_give_their_place_to_those_shown() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-site-images-many-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(dir.to_string_lossy().into_owned()));
+    store.most_raster_pixels = 4 * 64 * 64;
+    let address: Vec<String> = (0..10)
+        .map(|n| {
+            let file = dir.join(format!("{n}.png"));
+            std::fs::write(&file, large_png(64)).unwrap();
+            file.to_string_lossy().into_owned()
+        })
+        .collect();
+    let (mut made, mut dropped) = (0u32, Vec::new());
+    // Scrolled through one by one, then back to the first.
+    for a in address.iter().chain(&address[..1]) {
+        shown_at(&mut store, a, 64.0, &mut made, &mut dropped);
+        assert!(store.raster_texture_pixels <= store.most_raster_pixels);
+    }
+    assert_eq!((made, dropped), (11, (1..=7).collect()), "the oldest first, each once");
+    // Five in one frame, where four fit: four are shown at every frame, none of them let go.
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(dir.to_string_lossy().into_owned()));
+    store.most_raster_pixels = 4 * 64 * 64;
+    let started = std::time::Instant::now();
+    let (mut made, mut shown) = (0u32, 0);
+    while shown < 4 || store.pending_count() > 0 {
+        assert!(started.elapsed().as_secs() < 120);
+        store.begin_frame();
+        shown = address[..5].iter().filter(|a| store.image(a, None, (64.0, 64.0), &mut |_, _, _, _| { made += 1; made }).is_some()).count();
+        assert_eq!(store.take_dropped(), Vec::<u32>::new());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!((shown, made), (4, 4));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// N5 of the check of 2a70c60: a texture drawn in the frame being made is never given back in it. The probe's
 /// sequence: an image shown at 300 px; a decode at 500 px started, then ended; in one frame, 300 px drawn (its texture
 /// found), then 700 px asked for the first time (the ended decode's pixels given to it in that call, its `asked` now).
