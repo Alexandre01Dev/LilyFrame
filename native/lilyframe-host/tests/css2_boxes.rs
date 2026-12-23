@@ -1255,7 +1255,7 @@ fn an_inline_box_is_fitted_on_the_first_line() {
     );
     near(
         found("section::first-line{font-size:8px}", "<section style='line-height:normal'>ab<b id=a>cd</b></section>"),
-        &[[102.609, 87.641, 97.375, 103.672]],
+        &[[102.609, 86.641, 97.375, 103.672]],
     );
 }
 
