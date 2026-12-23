@@ -121,9 +121,29 @@ pub fn hints(dom: &Dom, element: ElementId, sized_by: ElementId) -> Vec<Declarat
                 add(&mut out, "border-spacing", format!("{spacing}px"));
             }
             let border = border_of(dom, element);
-            if border > 0 {
+            if e.has_attr("border") {
                 add(&mut out, "border-width", format!("{border}px"));
-                add(&mut out, "border-style", "outset".into());
+            }
+            let color = attribute(element, "bordercolor").and_then(|c| attribute_color(&c));
+            if let Some(color) = &color {
+                add(&mut out, "border-color", color.clone());
+            }
+            let rules = Rules::of(dom, element);
+            if rules.is_some() {
+                add(&mut out, "border-collapse", "collapse".into());
+            }
+            if let Some(sides) = attribute(element, "frame").and_then(|f| frame_sides(&f)) {
+                add(&mut out, "border-width", "thin".into());
+                add(&mut out, "border-style", sides.map(|shown| if shown { "solid" } else { "hidden" }).join(" "));
+            }
+            // (`hidden` wins over its cells' borders where they meet.)
+            let style = if border > 0 || color.is_some() {
+                Some(if color.is_some() { "solid" } else { "outset" })
+            } else {
+                rules.map(|_| "hidden")
+            };
+            if let Some(style) = style.filter(|_| !e.has_attr("frame")) {
+                add(&mut out, "border-style", style.into());
             }
             match attribute(element, "align").map(|a| super::lower_invariant(&a)).as_deref() {
                 Some("center") => {
@@ -150,19 +170,43 @@ pub fn hints(dom: &Dom, element: ElementId, sized_by: ElementId) -> Vec<Declarat
                 if let Some(padding) = pixels(attribute(table, "cellpadding").as_deref()) {
                     add(&mut out, "padding", format!("{padding}px"));
                 }
-                if border_of(dom, table) > 0 {
-                    add(&mut out, "border-width", "1px".into());
-                    add(&mut out, "border-style", "inset".into());
+                // (Blink's `HTMLTableElement::GetCellBorders`.)
+                let (width, style) = match Rules::of(dom, table) {
+                    Some(Rules::None | Rules::Groups) => ("", ""),
+                    Some(Rules::All) => ("1px", "solid"),
+                    Some(Rules::Columns) => BESIDE,
+                    Some(Rules::Rows) => OVER_AND_UNDER,
+                    None if border_of(dom, table) == 0 => ("", ""),
+                    None if dom[table].attr("bordercolor").is_some_and(|c| !c.is_empty()) => ("1px", "solid"),
+                    None => ("1px", "inset"),
+                };
+                if !width.is_empty() {
+                    add(&mut out, "border-width", width.into());
+                    add(&mut out, "border-style", style.into());
                     add(&mut out, "border-color", "inherit".into());
                 }
+            }
+            if let Some(color) = attribute(element, "bordercolor").and_then(|c| attribute_color(&c)) {
+                add(&mut out, "border-color", color);
             }
         }
         "tr" | "tbody" | "thead" | "tfoot" => {
             size(&mut out, "height", "height");
             colour(&mut out);
             aligns(&mut out);
+            if e.tag != "tr" {
+                group_border(dom, element, OVER_AND_UNDER, &mut out);
+            }
+            if let Some(color) = attribute(element, "bordercolor").and_then(|c| attribute_color(&c)) {
+                add(&mut out, "border-color", color);
+            }
         }
-        "col" | "colgroup" => size(&mut out, "width", "width"),
+        "col" | "colgroup" => {
+            size(&mut out, "width", "width");
+            if e.tag == "colgroup" {
+                group_border(dom, element, BESIDE, &mut out);
+            }
+        }
         "iframe" => {
             // Chromium: width and height as lengths, and frameborder="0" (or anything that does not start with a
             // non-zero number) takes its border away.
@@ -274,6 +318,57 @@ fn text_hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
         }
     }
     out
+}
+
+/// A table's `rules` attribute: where it has borders between its cells (Blink's `ParseRulesAttribute`).
+#[derive(Clone, Copy, PartialEq)]
+enum Rules {
+    None,
+    Groups,
+    Rows,
+    Columns,
+    All,
+}
+
+impl Rules {
+    fn of(dom: &Dom, table: ElementId) -> Option<Rules> {
+        Some(match super::lower_invariant(dom[table].attr("rules")?).as_str() {
+            "none" => Rules::None,
+            "groups" => Rules::Groups,
+            "rows" => Rules::Rows,
+            "cols" => Rules::Columns,
+            "all" => Rules::All,
+            _ => return None,
+        })
+    }
+}
+
+/// The widths and the styles of borders over and under a box, and beside it.
+const OVER_AND_UNDER: (&str, &str) = ("thin medium", "solid none");
+const BESIDE: (&str, &str) = ("medium thin", "none solid");
+
+/// The borders `rules="groups"` gives the group `element`.
+fn group_border(dom: &Dom, element: ElementId, (width, style): (&str, &str), out: &mut Vec<Declaration>) {
+    let table = dom[element].parent.filter(|&t| dom[t].tag == "table");
+    if table.is_some_and(|t| Rules::of(dom, t) == Some(Rules::Groups)) {
+        add(out, "border-width", width.into());
+        add(out, "border-style", style.into());
+    }
+}
+
+/// The sides a table's `frame` attribute draws: top, right, bottom, left (Blink's `GetBordersFromFrameAttributeValue`).
+fn frame_sides(frame: &str) -> Option<[bool; 4]> {
+    Some(match super::lower_invariant(frame).as_str() {
+        "void" => [false; 4],
+        "above" => [true, false, false, false],
+        "below" => [false, false, true, false],
+        "hsides" => [true, false, true, false],
+        "vsides" => [false, true, false, true],
+        "lhs" => [false, false, false, true],
+        "rhs" => [false, true, false, false],
+        "box" | "border" => [true; 4],
+        _ => return None,
+    })
 }
 
 /// A table's `border` attribute: its pixels, 1 when it is there without a number; 0 without it.
