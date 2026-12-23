@@ -17361,6 +17361,60 @@ fn an_outlined_block_stays_whole_and_its_outline_lays_columns_out_again() {
     }
 }
 
+/// The columns split a translated box as any other (a translation moves each fragment as it moves the whole box; WPT
+/// css-break `transform-000`, Chromium 152) and keep whole a scaled one (drawn once), laying out again when it goes from
+/// one to the other: the block of the outline test above, translated by (10, 5), is split (the container 40 high), its
+/// background drawn in its three fragments, each moved by the translation, and the box read moved (`drawn_box`); scaled
+/// by 2 from its corner, it is whole (90 high), drawn once at twice its size.
+#[test]
+fn a_translated_block_is_split_by_columns_and_a_scaled_one_stays_whole() {
+    use crate::flex::Multicol;
+    use crate::retained::Transform;
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let mut outer = static_block(0.0, 0.0);
+    (outer.layout.width, outer.layout.height) = (Length::Auto, Length::Auto);
+    let translated = Transform { e: 10.0, f: 5.0, ..Transform::IDENTITY };
+    (outer.rgba, outer.transform) = (0x3366_99ff, Some(translated));
+    let mut operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), outer.clone())];
+    for _ in 0..3 {
+        let mut inner = static_block(0.0, 30.0);
+        inner.layout.width = Length::Auto;
+        operations.push(insert(Some(2), inner));
+    }
+    let mut last = static_block(0.0, 30.0);
+    last.layout.width = Length::Auto;
+    operations.push(insert(Some(1), last));
+    let ids = apply(&mut document, &operations, "");
+    let scaled = Transform { a: 2.0, d: 2.0, ..Transform::IDENTITY };
+    let moved = [(10.0, 5.0, 92.0, 40.0), (114.0, 5.0, 92.0, 40.0), (218.0, 5.0, 92.0, 10.0)];
+    for (transform, height, fills) in [(translated, 40.0, &moved[..]), (scaled, 90.0, &[(0.0, 0.0, 184.0, 180.0)][..]), (translated, 40.0, &moved[..])] {
+        // (The transformation goes with the position: `fields::POSITION`.)
+        apply(&mut document, &[patch(ids[2], fields::POSITION, Style { transform: Some(transform), ..outer.clone() })], "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, height, "{transform:?}");
+        let painted: Vec<(f64, f64, f64, f64)> = document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, rect, .. } if node == ids[2] => Some((rect.x, rect.y, rect.width, rect.height)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(painted, fills, "{transform:?}");
+        if transform == translated {
+            let drawn = document.node_boxes(ids[2]).unwrap().drawn_box;
+            assert_eq!((drawn.x, drawn.y, drawn.width, drawn.height), (10.0, 5.0, 300.0, 40.0));
+        }
+    }
+}
+
 /// Paragraphs of 20 px lines for the multicol line tests: each word `aaaaaaaaaa` (80 wide in the test font) alone on
 /// its line in a column 92 or 144 wide.
 fn column_paragraph(font: u32, text: &mut String, lines: usize) -> (Style, Style) {
