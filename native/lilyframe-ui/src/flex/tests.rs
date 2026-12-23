@@ -7625,6 +7625,36 @@ fn a_blocks_unsafe_content_goes_out_above_it() {
     }
 }
 
+/// An item stretched across a row or in its grid area is no higher than a content keyword as its maximum height says, nor
+/// lower than one as its minimum (Edge 159, probed on 336 cases; WPT css-sizing `keyword-sizes-on-flex-item-001`).
+#[test]
+fn a_stretched_items_height_keeps_within_its_content_keywords() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for display in [Display::Flex, Display::Grid] {
+        for (limits, expected) in [
+            (Style { ..block }, 100.0),
+            (Style { max_height: Length::MinContent, ..block }, 16.0),
+            (Style { max_height: Length::MaxContent, ..block }, 16.0),
+            (Style { max_height: Length::FitContent, ..block }, 16.0),
+            (Style { min_height: p(30.0), max_height: Length::MinContent, ..block }, 36.0),
+        ] {
+            let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+            let parent = tree.add(NodeId::ROOT, Style { display, width: p(100.0), height: p(100.0), ..Style::default() }).unwrap();
+            let item = tree.add(parent, Style { border: Edges::all(3.0), ..limits }).unwrap();
+            tree.add(item, Style { width: p(10.0), height: p(10.0), ..block }).unwrap();
+            let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+            assert_eq!(bounds(&layout, item).height, expected, "{display:?} {:?} {:?}", limits.min_height, limits.max_height);
+        }
+        // In a container of 8, its content of 16 with its borders.
+        let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+        let parent = tree.add(NodeId::ROOT, Style { display, width: p(100.0), height: p(8.0), ..Style::default() }).unwrap();
+        let item = tree.add(parent, Style { border: Edges::all(3.0), min_height: Length::MaxContent, ..block }).unwrap();
+        tree.add(item, Style { width: p(10.0), height: p(10.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, item).height, 16.0, "{display:?}");
+    }
+}
+
 /// The percentages in a box whose lines cross its container's are of the width its content has within its room, in the size
 /// it contributes as in its layout (Edge 159, probed; WPT css-sizing `ortho-writing-mode-001`): `margin-right: 50%` in a
 /// vertical box 20 high is 10, not half the window.

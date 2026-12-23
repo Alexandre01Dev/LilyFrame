@@ -3446,8 +3446,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             height = Some(forced);
         }
+        // An item stretched across a row, or in its grid area, is no higher either (Edge 159, probed: 16 high in a row of 100;
+        // WPT css-sizing `keyword-sizes-on-flex-item-001`). (Along a column, its flexing has bounded it.)
+        let stretched = forced_height.is_some()
+            && (content_keyword(style.max_height) || content_keyword(style.min_height))
+            && !(style.display == Display::Grid && self.subgridded_axes(node)[1])
+            && self.source.parent(self.source_of(node)).is_some_and(|parent| {
+                let parent = self.style(parent);
+                parent.display == Display::Grid || parent.display == Display::Flex && is_row(&parent)
+            });
         if let Some(value) = height
-            && (forced_height.is_none() || style.position.out_of_flow())
+            && (forced_height.is_none() || stretched || style.position.out_of_flow())
             && (content_keyword(style.min_height) || content_keyword(style.max_height))
             && style.display != Display::Table
             && self.measuring != node
