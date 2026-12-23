@@ -621,6 +621,43 @@ fn the_pictures_a_decoder_keeps_are_shown_at_the_end() {
     }
 }
 
+/// A page that goes while a time is sought leaves the way to it there: the pictures from the last that stands alone were
+/// all decoded, for nobody.
+#[test]
+fn a_player_let_go_while_it_seeks_decodes_no_more() {
+    struct Slow(Arc<Mutex<Log>>);
+    struct SlowDecoder(FakeDecoder);
+    impl Decoder for SlowDecoder {
+        fn decode(&mut self, s: &Sample, show: bool) -> Result<(), String> {
+            std::thread::sleep(Duration::from_millis(20));
+            self.0.decode(s, show)
+        }
+        fn flush(&mut self) {}
+    }
+    impl Platform for Slow {
+        fn decodes(&self, _: Codec) -> bool {
+            true
+        }
+        fn decoder(&self, _: &Track, sink: Arc<dyn Sink>) -> Result<Box<dyn Decoder>, String> {
+            Ok(Box::new(SlowDecoder(FakeDecoder(sink, self.0.clone()))))
+        }
+        fn output(&self) -> Result<Box<dyn Output>, String> {
+            Err("none".into())
+        }
+    }
+    let log = Arc::new(Mutex::new(Log::default()));
+    let p = Player::new(Arc::new(Slow(log.clone())), From::Disk(fixture("film.mp4")), true, Arc::new(|| {})).unwrap();
+    wait("its first picture", &p, |s| s.ready == 4);
+    log.lock().unwrap().decoded.clear();
+    // (Twenty-one pictures after the one that stands alone at 2 s.)
+    p.seek(from_seconds(2.9));
+    wait("the way there", &p, |_| log.lock().unwrap().decoded.len() >= 3);
+    drop(p);
+    std::thread::sleep(Duration::from_millis(700));
+    let decoded = log.lock().unwrap().decoded.len();
+    assert!(decoded < 15, "{decoded}");
+}
+
 /// A film none of whose pictures its decoder gives back is told as one not decoded, not waited for.
 #[test]
 fn a_film_that_is_not_decoded_says_so() {
