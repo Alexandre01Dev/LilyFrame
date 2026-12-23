@@ -929,8 +929,7 @@ impl Document {
     fn style_of(&mut self, page: &Page, n: usize) -> Style {
         let node: &Node = &page.nodes[n];
         let mut style: Style = (*node.style).clone();
-        // (Its direction, the word at 636, and writing mode, at 772: `frames_sent`.)
-        self.frames_sent |= style.u32_at(636) != 0 || style.u32_at(772) != 0;
+        self.note_frame(&style);
         style.set_u32(752, node.cursor.keyword as u32 + 1);
         let image = if node.cursor.images.is_empty() { 0 } else { self.cursor_image_id(&node.cursor.clone()) };
         let node = &page.nodes[n];
@@ -1597,6 +1596,12 @@ impl Document {
         Ok(())
     }
 
+    /// A style sent to the core (all of it or some of its fields): `frames_sent` once it has a direction (the word at
+    /// 636) or a writing mode (at 772) of its own.
+    fn note_frame(&mut self, style: &Style) {
+        self.frames_sent |= style.u32_at(636) != 0 || style.u32_at(772) != 0;
+    }
+
     /// Whether the core reads styles in frames (a style it was given had a writing mode or a direction of its own): it
     /// then leaves anchored boxes to their styles (`frames_sent`).
     pub(crate) fn frames_sent(&self) -> bool {
@@ -1732,6 +1737,7 @@ impl Document {
         } else {
             (*page.nodes[n].style).clone()
         };
+        self.note_frame(&style);
         if let Some(rgba) = p.rgba {
             style.set_rgba(rgba);
         }

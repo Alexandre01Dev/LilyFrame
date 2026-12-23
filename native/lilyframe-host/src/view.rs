@@ -726,8 +726,10 @@ pub struct View {
     height_for: Option<(u64, u64)>,
     /// Bumped each time what is fixed and clipped is looked for again.
     subtrees_version: u64,
-    /// The nodes whose places are by anchors (`resolve_anchors`), as found at that `subtrees_version`.
+    /// The nodes whose places are by anchors (`resolve_anchors`), as found at that `subtrees_version`; with those that
+    /// are anchors, all the nodes with an anchor spec.
     anchored: Option<(u64, Vec<usize>)>,
+    anchor_nodes: Vec<usize>,
     /// The core places the absolute anchored boxes (`Document::sync_anchors`; `LILYFRAME_CORE_ANCHORS=0`: the view
     /// resolves them all after layout, as before).
     pub(crate) core_anchors: bool,
@@ -1424,6 +1426,7 @@ impl View {
             height_for: None,
             subtrees_version: 0,
             anchored: None,
+            anchor_nodes: Vec::new(),
             core_anchors: core_anchors(),
             on_paths: Vec::new(),
             sticky_for: (u64::MAX, u64::MAX),
@@ -3445,12 +3448,6 @@ impl View {
     /// One frame: the page laid out at `bounds` with its states, drawn into `list`.
     /// The page laid out now as it is, at the size it has (a script asking where something is after changing it: a
     /// forced reflow); its text's lines read again too when `lines`.
-    /// Resolves the anchored elements' rules (CSS Anchor Positioning 1) against their anchors' boxes as last laid out:
-    /// each inset from its containing block's padding box (the viewport for a fixed box), each size the anchor's;
-    /// with fallbacks, the first of the element's own rules and their flips that keeps it inside its containing
-    /// block. The anchor a name points to is the last element in tree order by that name, outside the anchored
-    /// one. The absolute ones the core places itself (`core_anchors`): their records are sent instead. Returns whether
-    /// a style or a record changed (the page is laid out again).
     /// Lays the page out as a frame does, without drawing it: then again with the insets and sizes its anchored
     /// elements read from their anchors (`resolve_anchors`), its boxes at their places along their offset paths
     /// (`resolve_motion_paths`). What a page's boxes are once it is shown.
@@ -3526,28 +3523,37 @@ impl View {
         Ok(())
     }
 
+    /// Resolves the anchored elements' rules (CSS Anchor Positioning 1) against their anchors' boxes as last laid out:
+    /// each inset from its containing block's padding box (the viewport for a fixed box), each size the anchor's;
+    /// with fallbacks, the first of the element's own rules and their flips that keeps it inside its containing
+    /// block. The anchor a name points to is the last element in tree order by that name, outside the anchored
+    /// one. The absolute ones the core places itself (`core_anchors`): their records are sent instead. Returns whether
+    /// a style or a record changed (the page is laid out again).
     pub(crate) fn resolve_anchors(&mut self, viewport_w: f64, viewport_h: f64) -> bool {
         use crate::style::{field, Length};
         // The core places an absolute box by its anchors where its containing block lays it out (`flex::pass::anchor`),
         // in a document without writing modes (`Document::frames_sent`): its record is sent, and the page laid out again
         // when one changed. A fixed box stays the view's: the window's scroll moves it against its anchor.
         let core = self.core_anchors && !self.doc.frames_sent();
-        let mut sent = false;
-        if self.core_anchors && !self.doc.anchors_current(self.subtrees_version) {
-            let records: Vec<(usize, bool)> = (0..self.page.nodes.len())
-                .filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.names.is_empty() || !a.rules.is_empty()))
-                .map(|n| (n, core && self.page.nodes[n].style.position() == crate::style::POSITION_ABSOLUTE))
-                .collect();
-            sent = self.doc.sync_anchors(&self.page, &records, self.subtrees_version);
-        }
         // Found once, and again only when nodes moved or changed by more than colours: every frame comes through here, and
         // most pages have none (reading every node's record took 13 % of an animated page's frames).
         if self.anchored.as_ref().is_none_or(|(version, _)| *version != self.subtrees_version) {
-            let found = (0..self.page.nodes.len())
-                .filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.rules.is_empty()))
+            let anchors: Vec<usize> = (0..self.page.nodes.len())
+                .filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.names.is_empty() || !a.rules.is_empty()))
                 .collect();
+            let found = anchors.iter().copied().filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.rules.is_empty())).collect();
             self.anchored = Some((self.subtrees_version, found));
+            self.anchor_nodes = anchors;
             self.on_paths = (0..self.page.nodes.len()).filter(|&n| self.page.nodes[n].on_containing_path()).collect();
+        }
+        let mut sent = false;
+        if self.core_anchors && !self.doc.anchors_current(self.subtrees_version) {
+            let records: Vec<(usize, bool)> = self
+                .anchor_nodes
+                .iter()
+                .map(|&n| (n, core && self.page.nodes[n].style.position() == crate::style::POSITION_ABSOLUTE))
+                .collect();
+            sent = self.doc.sync_anchors(&self.page, &records, self.subtrees_version);
         }
         let anchored = match &self.anchored {
             Some((_, found)) if !found.is_empty() => found.clone(),
