@@ -2555,10 +2555,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut budget = FLOAT_BAND_BUDGET.saturating_add(children.len().saturating_mul(4));
         // (Absolute boxes an ancestor lays out: none of its content, `placeholder`.)
         let mut placeholders = 0usize;
+        // (Children not rendered, `display: none`: nothing to break, among blocks; WPT css-align `blocks/align-content-block-002`:
+        // a `script` after the blocks of a body in columns kept it whole.)
+        let mut hidden = 0usize;
         for &index in &self.ws.record_children[children.clone()] {
             let child = &self.ws.records[index as usize];
             if self.placeholder(child) {
                 placeholders += 1;
+                continue;
+            }
+            if self.not_rendered(child) {
+                hidden += 1;
                 continue;
             }
             if holds_absolutes && self.laid_absolute(child) {
@@ -2584,10 +2591,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             inline += usize::from(self.inline_level(child.node));
         }
         if let Some(lines) = parallel {
-            return if inline == 0 && !empty { Fragmentation::Parallel(lines) } else { Fragmentation::Whole };
+            return if inline == 0 && hidden == 0 && !empty { Fragmentation::Parallel(lines) } else { Fragmentation::Whole };
         }
         match inline {
             0 => Fragmentation::Split,
+            // (Lines with a hidden child among them: kept whole, as before.)
+            _ if hidden > 0 => Fragmentation::Whole,
             _ if empty => Fragmentation::Whole,
             // (Lines and absolute boxes among them: kept whole, as before they were broken on their own.)
             _ if holds_absolutes => Fragmentation::Whole,
@@ -2823,6 +2832,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// absolute child's containing block is the root is broken in two columns, not kept whole).
     fn placeholder(&self, record: &BoxRecord) -> bool {
         record.flags & (PENDING | STATIC_X) == PENDING
+    }
+
+    /// A box not rendered (`display: none`): no piece, nothing drawn.
+    fn not_rendered(&self, record: &BoxRecord) -> bool {
+        self.own_style(record.node).display == Display::None
     }
 
     /// The line boxes a block whose content is one run kept inside columns (`keep_lines`; at least two, or one in a
@@ -3417,8 +3431,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 });
                 return Ok(());
             }
-            // An absolute box an ancestor lays out: no piece either, placed with the column its static position is in.
-            if parent != NONE && pass.placeholder(&laid) {
+            // An absolute box an ancestor lays out: no piece either, placed with the column its static position is in;
+            // nor a box not rendered.
+            if parent != NONE && (pass.placeholder(&laid) || pass.not_rendered(&laid)) {
                 boxes.push(ColumnBox {
                     record,
                     parent,

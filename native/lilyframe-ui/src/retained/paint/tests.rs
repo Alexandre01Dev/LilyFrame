@@ -18718,6 +18718,33 @@ fn absolute_boxes_take_part_in_balancing() {
     assert_eq!(rects[2..4], [(0.0, 0.0, 50.0, 100.0); 2], "{rects:?}");
 }
 
+/// A child not rendered (`display: none`: a `script` after a body's blocks) does not keep its parent whole in columns
+/// (WPT css-align `blocks/align-content-block-002`): four blocks 50 high and a hidden one in a block, in two balanced
+/// columns, are two in each, the block the union of its fragments.
+#[test]
+fn a_hidden_child_does_not_keep_its_parent_whole_in_columns() {
+    use crate::flex::Multicol;
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(200.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    let mut hidden = static_block(100.0, 10.0);
+    hidden.layout.display = Display::None;
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), column_block(None))];
+    for _ in 0..4 {
+        operations.push(insert(Some(2), static_block(100.0, 50.0)));
+    }
+    operations.push(insert(Some(2), hidden));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let (first, second) = ((0.0, 0.0, 100.0, 50.0), (0.0, 50.0, 100.0, 50.0));
+    let (third, fourth) = ((100.0, 0.0, 100.0, 50.0), (100.0, 50.0, 100.0, 50.0));
+    assert_eq!(rects[1..7], [(0.0, 0.0, 200.0, 100.0), (0.0, 0.0, 200.0, 100.0), first, second, third, fourth]);
+}
+
 /// With spanners, an absolute box broken on its own goes to the row of columns it is in and takes part in balancing it
 /// (WPT css-break `out-of-flow-in-multicolumn-015`; Chromium 152, probed): in two columns 50 wide, 100 high filled in
 /// turn, one 160 high in a relative block 100 high before a spanner 20 high makes the row 80 high, in both columns;
