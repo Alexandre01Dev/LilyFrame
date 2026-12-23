@@ -3535,6 +3535,20 @@ impl View {
         // in a document without writing modes (`Document::frames_sent`): its record is sent, and the page laid out again
         // when one changed. A fixed box stays the view's: the window's scroll moves it against its anchor.
         let core = self.core_anchors && !self.doc.frames_sent();
+        // (Not one whose containing block is an inline box: the core lays that out on its lines, where it reads no
+        // anchors.)
+        let core_places = |page: &Page, n: usize| {
+            use crate::style::{DISPLAY_INLINE, POSITION_ABSOLUTE, POSITION_STATIC};
+            let mut at = page.nodes[n].parent;
+            core && page.nodes[n].style.position() == POSITION_ABSOLUTE
+                && loop {
+                    match at {
+                        Some(p) if page.nodes[p].style.position() == POSITION_STATIC => at = page.nodes[p].parent,
+                        Some(p) => break page.nodes[p].style.display() != DISPLAY_INLINE,
+                        None => break true,
+                    }
+                }
+        };
         // Found once, and again only when nodes moved or changed by more than colours: every frame comes through here, and
         // most pages have none (reading every node's record took 13 % of an animated page's frames).
         if self.anchored.as_ref().is_none_or(|(version, _)| *version != self.subtrees_version) {
@@ -3551,7 +3565,7 @@ impl View {
             let records: Vec<(usize, bool)> = self
                 .anchor_nodes
                 .iter()
-                .map(|&n| (n, core && self.page.nodes[n].style.position() == crate::style::POSITION_ABSOLUTE))
+                .map(|&n| (n, core_places(&self.page, n)))
                 .collect();
             sent = self.doc.sync_anchors(&self.page, &records, self.subtrees_version);
         }
@@ -3578,7 +3592,7 @@ impl View {
         for n in anchored {
             let position = self.page.nodes[n].style.position();
             if position != crate::style::POSITION_ABSOLUTE && position != crate::style::POSITION_FIXED
-                || core && position == crate::style::POSITION_ABSOLUTE
+                || core_places(&self.page, n)
             {
                 continue;
             }
