@@ -1035,10 +1035,10 @@ impl Compilation {
     /// A date input's field around its text `leaf`: 1 px around its text, its focus highlight's box (Edge's shadow tree),
     /// the line 1 px above and below.
     fn date_field_box(&mut self, leaf: NodeId, shown: &Computed) -> NodeId {
-        let px = UiLength::Points;
+        let around = UiLength::Points(shown.zoom as f64);
         let mut field = Node::new(UiStyle {
             display: UiDisplay::InlineBlock,
-            padding: UiEdgeLengths::new(px(1.0), px(1.0), px(1.0), px(1.0)),
+            padding: UiEdgeLengths::new(around, around, around, around),
             writing_mode: super::finish::writing_mode_of(&shown.writing_mode),
             ..UiStyle::initial()
         });
@@ -1049,19 +1049,20 @@ impl Compilation {
         field
     }
 
-    /// A date input's picker indicator (Edge 158's shadow tree, at 10, 13.33, 20 and 26.67 px): a calendar's content box
-    /// 1em, a clock's 1.2em and 8 px from the fields, both 2 px of padding; its Fluent icon drawn in a square of whole
-    /// pixels at its content box's corner, floor(1em) for a calendar, round(1.2em) for a clock; none when disabled.
-    fn picker_indicator(&mut self, clock: bool, em: f64, disabled: bool, dark: bool, mode: UiWritingMode) -> NodeId {
+    /// A date input's picker indicator (Chromium 152, from 8 to 60 px): a calendar's content box 1em, a clock's 1.05em and
+    /// 2 px and 8 px from the fields, both 2 px of padding, all zoomed; its Fluent icon drawn in a square of whole pixels at
+    /// its content box's corner, a calendar's rounded down, a clock's rounded; none when disabled.
+    fn picker_indicator(&mut self, clock: bool, c: &Computed, disabled: bool, dark: bool) -> NodeId {
         let px = UiLength::Points;
-        let (size, gap) = (if clock { 1.2 * em } else { em }, if clock { 8.0 } else { 0.0 });
-        let square = if clock { (1.2 * em + 0.5).floor() } else { em.floor() };
+        let (em, zoom, mode) = (c.font_size, c.zoom as f64, super::finish::writing_mode_of(&c.writing_mode));
+        let (size, gap, around) = (if clock { 1.05 * em + 2.0 * zoom } else { em }, if clock { 8.0 * zoom } else { 0.0 }, px(2.0 * zoom));
+        let square = if clock { (size + 0.5).floor() } else { em.floor() };
         let mut indicator = Node::new(UiStyle {
             display: UiDisplay::Block,
             shrink: 0.0,
             width: px(size),
             height: px(size),
-            padding: UiEdgeLengths::new(px(2.0), px(2.0), px(2.0), px(2.0)),
+            padding: UiEdgeLengths::new(around, around, around, around),
             margin: match mode {
                 UiWritingMode::HorizontalTb => UiEdgeLengths::new(px(gap), px(0.0), px(0.0), px(0.0)),
                 UiWritingMode::SidewaysLr => UiEdgeLengths::new(px(0.0), px(0.0), px(0.0), px(gap)),
@@ -1161,7 +1162,7 @@ impl Compilation {
         if disabled && self.native_field_look(c) {
             self.tree[node].style.rgba = if self.used_dark(c) { 0x3B3B3BFF } else { 0xF8F8F8FF };
         }
-        let indicator = self.picker_indicator(date_type == "time", em, disabled, self.used_dark(c), super::finish::writing_mode_of(&c.writing_mode));
+        let indicator = self.picker_indicator(date_type == "time", c, disabled, self.used_dark(c));
         self.tree.add(node, &[edit, indicator]);
         // Its fields as Chromium edits them, and its value as they make it.
         let mut date = crate::dates::DateInput {

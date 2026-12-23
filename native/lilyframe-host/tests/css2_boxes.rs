@@ -1082,3 +1082,24 @@ fn what_a_details_holds_is_in_a_block_under_its_summary() {
         ],
     );
 }
+
+/// A time field's clock is 1.05em and 2 px, a date field's calendar 1em, with their padding and the fields', all zoomed.
+#[test]
+fn date_and_time_fields_are_zoomed() {
+    check(
+        "dates",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:900px;border-top:1px solid}input{vertical-align:top}",
+        &[
+            ("<section><input id=a type=time></section>", &[[0.0, 1.0, 104.0, 24.0]]),
+            ("<section><input id=a type=time style='font-size:10px'></section>", &[[0.0, 1.0, 84.5, 20.5]]),
+            ("<section><input id=a type=time style='font-size:20px'></section>", &[[0.0, 1.0, 143.0, 31.0]]),
+            ("<section><input id=a type=time style='font-size:40px;line-height:1'></section>", &[[0.0, 1.0, 260.0, 52.0]]),
+            ("<section><input id=a type=time style='zoom:2'></section>", &[[0.0, 1.0, 201.0, 48.0]]),
+            ("<section><input id=a type=time style='zoom:.5'></section>", &[[0.0, 1.0, 55.5, 12.0]]),
+            ("<section><input id=a type=time style='zoom:2;writing-mode:vertical-rl'></section>", &[[0.0, 1.0, 48.0, 201.0]]),
+            ("<section><input id=a type=date style='font-size:20px'></section>", &[[0.0, 1.0, 180.0, 30.0]]),
+            ("<section><input id=a type=date style='zoom:2'></section>", &[[0.0, 1.0, 243.656, 43.0]]),
+            ("<section><input id=a type=datetime-local style='padding:5px;zoom:3'></section>", &[[0.0, 1.0, 636.0, 94.0]]),
+        ],
+    );
+}
