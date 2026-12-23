@@ -3359,6 +3359,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 limit_height,
                 collapse,
             )?;
+            // Size containment: an automatic block size is the contained content's, known before what overflows it asks for
+            // scrollbars (Edge 159, probed: `overflow: auto` around 100 x 100 in a contained inline-block is 0 x 0 inside,
+            // with none; WPT css-contain `contain-size-block-003`).
+            let record = if style.contain & contain::BLOCK_SIZE != 0 && height.is_none() {
+                self.contain_height(node, record, &style, cb_height, (extra_height, gutter_height))?
+            } else {
+                record
+            };
             if (along != Overflow::Auto && across != Overflow::Auto) || scrollbar == 0.0 {
                 break record;
             }
@@ -3378,12 +3386,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 break record;
             }
             gutters = next;
-        };
-        // Size containment: an automatic block size is the contained content's.
-        let record = if style.contain & contain::BLOCK_SIZE != 0 && height.is_none() {
-            self.contain_height(node, record, &style, cb_height, extra_height + gutters.1)?
-        } else {
-            record
         };
         // A flex or grid scroll container's baselines do not leave its border box either, nor those of one that its
         // containment made shorter (Chromium 152, WPT css-contain `contain-size-scrollbars-002`).
@@ -4024,14 +4026,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         record: u32,
         style: &Style,
         cb_height: Option<f64>,
-        extra: f64,
+        (extra, gutter): (f64, f64),
     ) -> Result<u32, PassError> {
         // (A grid was laid out in its own already: `grid_without_items`.)
         if self.is_measured(node) || style.display == Display::Grid {
             return Ok(record);
         }
         let laid = self.ws.records[record as usize];
-        let content = contained(style, false).unwrap_or(0.0);
+        let content = contained(style, false).unwrap_or(0.0) + gutter;
         let height = clamp_dimension(content + extra, style, false, cb_height, extra);
         if height == laid.height {
             return Ok(record);

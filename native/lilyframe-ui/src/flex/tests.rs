@@ -6940,3 +6940,32 @@ fn a_tables_minimum_height_widens_it_through_its_ratio() {
         assert_eq!((bounds(&layout, table).width, bounds(&layout, table).height), (expected, 100.0), "{max_width:?}");
     }
 }
+
+/// A size-contained box decides its automatic scrollbars at its contained height, and its limits bound its scrollbar with
+/// its content (Edge 159, probed around 100 x 100 with bars of 15; WPT css-contain `contain-size-block-002`, `-003`).
+#[test]
+fn a_contained_scrollers_bars_go_by_its_contained_size() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (overflow, intrinsic, min_height, expected) in [
+        (Overflow::Auto, Length::Auto, Length::Auto, (0.0, 0.0)),
+        (Overflow::Auto, p(30.0), Length::Auto, (45.0, 45.0)),
+        (Overflow::Scroll, Length::Auto, Length::Auto, (15.0, 15.0)),
+        (Overflow::Scroll, Length::Auto, p(30.0), (15.0, 30.0)),
+    ] {
+        let mut tree = FlexTree::new(Style { width: p(500.0), ..block });
+        let scroller = Style {
+            float: Float::Left,
+            overflow,
+            scrollbar_width: 15.0,
+            contain: contain::INLINE_SIZE | contain::BLOCK_SIZE,
+            contain_intrinsic_width: intrinsic,
+            contain_intrinsic_height: intrinsic,
+            min_height,
+            ..block
+        };
+        let boxed = tree.add(NodeId::ROOT, scroller).unwrap();
+        tree.add(boxed, Style { width: p(100.0), height: p(100.0), ..block }).unwrap();
+        let laid = bounds(&compute_layout(&tree, Constraints::default(), None).unwrap(), boxed);
+        assert_eq!((laid.width, laid.height), expected, "{overflow:?} {intrinsic:?} {min_height:?}");
+    }
+}
