@@ -484,7 +484,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (inner_width, inner_height): (f64, Option<f64>),
         content_left: f64,
         top: f64,
-    ) -> Result<(u32, f64), PassError> {
+    ) -> Result<(u32, [f64; 2]), PassError> {
         let style = self.style(child);
         let strut = self.measurer.as_deref().and_then(|measurer| measurer.strut(NodeId(self.source_of(container))));
         let line = strut.and_then(|strut| strut.metrics).map_or(0.0, |metrics| metrics.height);
@@ -503,7 +503,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
         }
         // (No longer than Blink's lengths, which saturate: a page with a vast letter is laid out all the same.)
-        Ok((placed, below + (raised.max(0.0) * line).min(crate::flex::style::LAYOUT_UNIT_MAX)))
+        Ok((placed, [below, (raised.max(0.0) * line).min(crate::flex::style::LAYOUT_UNIT_MAX)]))
     }
 
     /// A float of a run at `run_top` (in the container), after content that ends at `anchor` (its line's top and

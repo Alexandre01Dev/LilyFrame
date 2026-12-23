@@ -12931,6 +12931,16 @@ fn an_initial_letter_lowers_and_indents_its_lines() {
     assert_eq!(list, document.display_list());
     let first = |character: char| list.glyphs.iter().find(|glyph| glyph.character == character).unwrap().x;
     assert_eq!((first('a'), first('c'), first('e'), first('k')), (64.0, 60.0, 40.0, 0.0));
+    // In a trimmed block (a pixel over the text) the raised letter goes over it with its line, which is a pixel over its top;
+    // the lines after go around where it was.
+    let mut trimmed = paragraph(0.0);
+    trimmed.layout.text_box = crate::flex::text_box::START;
+    let mut lines = vec![insert(None, static_block(400.0, 200.0)), insert(Some(0), trimmed), insert(Some(1), letter(1, Float::Left))];
+    lines.extend(ops[3..6].iter().cloned());
+    let (mut document, _) = self::document();
+    let ids = apply(&mut document, &lines, &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].3, rects[2].1, rects[3].1, rects[5].0), (35.0, 2.0 - 37.0, 0.0, 40.0));
 }
 
 /// What follows an `initial-letter` higher than its block's lines: a float of its side goes below it, one of the other side
