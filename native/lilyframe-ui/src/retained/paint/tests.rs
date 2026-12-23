@@ -20232,6 +20232,36 @@ fn nested_columns_filled_in_turn_are_no_higher_for_their_absolute_boxes() {
     assert_eq!(lay_out(false, 0.0, 150.0)[0], (0.0, 0.0, 100.0, 150.0));
 }
 
+/// An absolute box whose top is past the columns its container's content fills starts in the column it is on, at the
+/// start of one on its start, as Chromium 152 counts those columns past the last (probed 2026-12-23:
+/// wptfix/probe/oof/a4.html; WPT css-break `out-of-flow-in-multicolumn-025`). In two columns 100 wide in all, 100 high,
+/// no gap, filled in turn, around a relative block (of no height, or 100 high), an absolute box 50 wide of no height:
+/// 200 down, at the third column's top; 300 down after 100 of content, at the fourth's; 250 down, 50 down the third;
+/// 100 down a block of no height, at the first's end, as on the end of the last column the content fills.
+#[test]
+fn absolute_boxes_past_the_columns_start_on_the_column_they_are_on() {
+    use crate::flex::Position;
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let lay_out = |content: f64, top: f64| {
+        let mut relative = column_block(Some(content));
+        relative.layout.position = Position::Relative;
+        let mut absolute = sized(50.0, 0.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inset.top = Length::Points(top);
+        let (mut page, _) = document();
+        let operations =
+            [insert(None, root.clone()), insert(Some(0), nest_columns(100.0, Some(100.0), true)), insert(Some(1), relative), insert(Some(2), absolute)];
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[3]
+    };
+    assert_eq!(lay_out(0.0, 200.0), (100.0, 0.0, 50.0, 0.0));
+    assert_eq!(lay_out(100.0, 300.0), (150.0, 0.0, 50.0, 0.0));
+    assert_eq!(lay_out(0.0, 250.0), (100.0, 50.0, 50.0, 0.0));
+    assert_eq!(lay_out(0.0, 100.0), (0.0, 100.0, 50.0, 0.0));
+}
+
 /// The absolute boxes broken in columns nested in another container's, filled in turn, are broken in the room left in
 /// its column below what is before them, as Chromium 152 lays them out (probed 2026-12-23: wptfix/probe/oof/a1.html U):
 /// in two columns 100 wide, 100 high, no gap, filled in turn, after a block 10 high, two of their own 50 wide around a
