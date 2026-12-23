@@ -272,7 +272,7 @@ impl Compilation {
         // Fixed in the window, as an element's: without it the host scrolled a `body::before { position: fixed }` band
         // (a status bar's backdrop under a safe-area inset) away with the page instead of keeping it at the top.
         node.fixed = p.is_fixed;
-        node.strut = Some(self.strut_of(p).into());
+        self.own_line(&mut node, p);
         node.cursor = p.cursor.clone().unwrap_or_default();
         node.selectable = false;
         node.no_pointer = p.out_of_reach();
@@ -845,7 +845,7 @@ impl Compilation {
             ..UiStyle::initial()
         });
         node.name = Some(shared_name("::marker"));
-        node.strut = Some(self.strut_of(p).into());
+        self.own_line(&mut node, p);
         node.selectable = false;
         let node = self.tree.add_node(node);
         self.add_generated_content(node, text, images, "marker", p, sink);
@@ -872,7 +872,7 @@ impl Compilation {
         };
         let mut node = Node::new(style);
         node.name = Some(shared_name("::marker"));
-        node.strut = Some(self.strut_of(p).into());
+        self.own_line(&mut node, p);
         node.selectable = false;
         let node = self.tree.add_node(node);
         let mut from = 0;
@@ -1279,7 +1279,7 @@ impl Compilation {
         node.background = backdrop.map(Box::new);
         node.radii_percent = crate::node::boxed_corners(p.radii_percent);
         node.radii_y_percent = crate::node::boxed_corners(p.radii_y_percent);
-        node.strut = Some(self.strut_of(&p).into());
+        self.own_line(&mut node, &p);
         let boxed = self.tree.add_node(node);
         let letter = self.text_leaf(letter, &p);
         self.tree.add(boxed, &[letter]);

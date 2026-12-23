@@ -5,6 +5,9 @@ use lilyframe_compiler::node::Node;
 use lilyframe_compiler::ui::*;
 use std::rc::Rc;
 
+#[path = "support/in_place.rs"]
+mod in_place;
+
 fn page(html: &str) -> CompiledPage {
     compile(
         html,
@@ -116,4 +119,86 @@ fn an_image_of_nothing_is_not_stretched_by_a_grid() {
     assert_ne!(of("<img id=a src=''>", ""), (UiAlign::FlexStart, UiJustify::Start));
     assert_ne!(of("<img id=a>", "align-items: stretch").0, UiAlign::FlexStart);
     assert_eq!(of("<img id=a style='align-self: stretch'>", "").0, UiAlign::Stretch);
+}
+
+/// A shorthand's `inherit`, `initial` and `unset` are its longhands'.
+#[test]
+fn the_alignment_and_grid_shorthands_take_the_css_wide_keywords() {
+    let of = |parent: &str, own: &str| {
+        let p = page(&format!("<!DOCTYPE html><html><body><div style='{parent}'><div id=a style='{own}'></div></div></body></html>"));
+        node(&p, "a").clone()
+    };
+    let items = |own: &str| {
+        let s = of("place-items: end center; place-content: center end; gap: 3px 5px", own).style;
+        (s.align_items, s.justify_items, s.align_content, s.justify_content, s.row_gap, s.column_gap)
+    };
+    let points = UiLength::Points;
+    let parents = (UiAlign::FlexEnd, UiJustify::Center, UiAlignContent::Center, UiJustifyContent::FlexEnd, points(3.0), points(5.0));
+    assert_eq!(items("place-items: inherit; place-content: inherit; gap: inherit"), parents);
+    assert_eq!(items("place-items: start; place-items: inherit; place-content: inherit; grid-gap: inherit"), parents);
+    assert_eq!(items("place-items: inherit; place-items: unset; place-content: initial; gap: unset"), items(""));
+    let lines = |own: &str| format!("{:?}", of("display: grid", own).grid_placement.clone().unwrap_or_default());
+    assert_ne!(lines("grid-area: 2 / 3 / 4 / 5"), lines(""));
+    assert_eq!(lines("grid-area: 2 / 3 / 4 / 5; grid-row: initial; grid-column: unset"), lines(""));
+    assert_eq!(lines("grid-area: 2 / 3 / 4 / 5; grid-area: initial"), lines(""));
+}
+
+/// `self-start` and `self-end` said by a container of its items are each item's own sides (CSS Box Alignment 3 §4.1),
+/// along a column's lines too, and keep the container's `safe`; so when the container changes in place.
+#[test]
+fn a_container_s_self_sides_are_each_item_s_own() {
+    let style = |container: &str, item: &str| {
+        let p = page(&format!("<!DOCTYPE html><html><body><div style='{container}'><div id=a style='{item}'></div></div></body></html>"));
+        let style = &node(&p, "a").style;
+        (style.align_self, style.justify_self)
+    };
+    let rtl = "direction: rtl";
+    let grid = "display: grid; justify-items: ";
+    assert_eq!(style(&format!("{grid}self-start"), rtl).1, UiJustify::End);
+    assert_eq!(style(&format!("{grid}self-end"), rtl).1, UiJustify::Start);
+    assert_eq!(style(&format!("{grid}self-start"), "").1, UiJustify::Auto);
+    assert_eq!(style(&format!("{grid}start"), rtl).1, UiJustify::Auto);
+    assert_eq!(style(&format!("{grid}self-start"), "direction: rtl; justify-self: center").1, UiJustify::Center);
+    // Across a row an item of another direction has the same sides; across a column it has not.
+    let flex = "display: flex; align-items: self-start; flex-direction: ";
+    assert_eq!(style(&format!("{flex}row"), rtl).0, UiAlign::Auto);
+    assert_eq!(style(&format!("{flex}column"), rtl).0, UiAlign::FlexEnd);
+    assert_eq!(style(&format!("{flex}column; align-items: safe self-end"), rtl).0, UiAlign(UiAlign::FlexStart.0 | UiAlign::Safe.0));
+    assert_eq!(style(&format!("{flex}column; flex-wrap: wrap-reverse"), rtl).0, UiAlign::FlexStart);
+    assert_eq!(style("display: flex; flex-direction: column", "direction: rtl; align-self: self-start").0, UiAlign::FlexEnd);
+
+    use lilyframe_compiler::compiler::{compile_dom, DomChanges};
+    use lilyframe_compiler::html;
+    for (from, to) in [
+        ("display: grid; justify-items: start", "display: grid; justify-items: self-start"),
+        ("display: grid; justify-items: self-start", "display: grid; justify-items: self-end"),
+        ("display: flex; flex-direction: row", "display: flex; flex-direction: column"),
+    ] {
+        let source = format!("<!DOCTYPE html><html><head><style>i:hover {{ color: red }}</style></head><body><div id=b style='{from}'><div style='direction: rtl; align-self: self-end'>x</div><div style='{rtl}'>y</div></div></body></html>");
+        let mut changed = compile_dom(html::parse_with(&source, false, true), in_place::options());
+        let container = in_place::id(&changed.dom, "b");
+        let mut changes = DomChanges::default();
+        changes.note_previous(container, "style", changed.dom[container].attr("style"));
+        changes.attributes.insert(container);
+        changed.dom[container].set_attr("style", to.into());
+        if let Err(why) = changed.restructure(&changes) {
+            panic!("{from} to {to}: {why}");
+        }
+        let whole = compile_dom(changed.dom.clone(), in_place::options());
+        assert!(in_place::records(&changed) == in_place::records(&whole), "{from} to {to}");
+    }
+}
+
+/// The anonymous boxes that hold a control's or a fieldset's content take its line height as it was written: 0 is no
+/// `normal`.
+#[test]
+fn the_boxes_made_around_a_content_keep_a_line_height_of_zero() {
+    for (html, name) in [("<fieldset style='line-height: 0'><legend>l</legend>x</fieldset>", "#fieldset-content"), ("<button style='line-height: 0; display: block'>x<b>y</b></button>", "#button-content")] {
+        let p = page(&format!("<!DOCTYPE html><html><body>{html}</body></html>"));
+        let made: Vec<_> = p.tree.nodes.iter().filter(|n| n.name.as_deref() == Some(name)).collect();
+        assert!(!made.is_empty(), "{name}");
+        for node in made {
+            assert_eq!((node.style.line_height, node.style.line_height_unit), (0.0, UiLineHeightUnit::Number), "{name}");
+        }
+    }
 }

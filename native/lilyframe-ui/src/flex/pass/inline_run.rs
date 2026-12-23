@@ -2053,6 +2053,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             height: 0.0,
             block_y: Some(rect.y - start.1),
             inline_x: Some(super::LinePlace { x: rect.x - start.0, ..place }),
+            rooms: None,
         };
         let outer_style = self.style(outer);
         let (record, box_x, box_y, margins) = self.absolute_box(

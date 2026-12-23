@@ -223,6 +223,8 @@ impl Eq for CustomProperties {}
 /// `Computed::self_sides`' bits.
 pub const ALIGN_SELF_SIDE: u8 = 1;
 pub const JUSTIFY_SELF_SIDE: u8 = 2;
+pub const ALIGN_ITEMS_SIDE: u8 = 4;
+pub const JUSTIFY_ITEMS_SIDE: u8 = 8;
 
 /// transform, translate, rotate, scale, transform-origin as computed (folded in finish), the animation-* lists (None:
 /// none) and the transition-* lists (None: initial), apart: most elements have none of them.
@@ -397,7 +399,8 @@ pub struct RareComputed {
     pub justify_items_side: Option<&'static str>,
     pub justify_self_side: Option<&'static str>,
     /// `align-self` (`ALIGN_SELF_SIDE`) or `justify-self` (`JUSTIFY_SELF_SIDE`) is self-start or self-end: the box's own
-    /// side, not its container's.
+    /// side, not its container's. The same of its `align-items` and `justify-items` (`ALIGN_ITEMS_SIDE`,
+    /// `JUSTIFY_ITEMS_SIDE`): each item's own side.
     pub self_sides: u8,
     pub clip_empty: bool,
     /// clip: rect() of some area, as the clip-path rect() of its edges (not inherited): drawn on an absolutely
@@ -809,6 +812,11 @@ impl Computed {
 
     pub fn set_logical(&mut self, flag: i32, on: bool) {
         self.logical = if on { self.logical | flag } else { self.logical & !flag };
+    }
+
+    /// One of `self_sides`' bits.
+    pub fn set_side(&mut self, side: u8, on: bool) {
+        self.self_sides = if on { self.self_sides | side } else { self.self_sides & !side };
     }
 
     /// CSS's initial values (the browser's defaults: Times New Roman at 16 px).

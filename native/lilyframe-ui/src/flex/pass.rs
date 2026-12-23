@@ -278,6 +278,8 @@ struct StaticFrame {
     block_y: Option<f64>,
     /// An inline-level box's static position on its line, in the containing block's coordinates.
     inline_x: Option<LinePlace>,
+    /// The room along each axis (`static_axis_room`) of a box whose parent's frame is not its containing block's.
+    rooms: Option<(f64, f64)>,
 }
 
 /// Adjoining vertical margins: they collapse into the largest positive one plus the most negative one.
@@ -8660,6 +8662,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 height: cb_height - padding.vertical(),
                 block_y: block_y.map(|y| y - parent_style.border.top),
                 inline_x,
+                rooms: None,
             };
             let (record, x, y, margins) =
                 self.absolute_box(child, depth, cb_width, cb_height, &parent_style, frame)?;
@@ -8720,12 +8723,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // WPT css-grid `alignment/grid-baseline-align-001`: `align-self: baseline` between `top: 24px; bottom: 0`
         // keeps its 30 of content).
         let (inline_alignment, block_alignment) = abspos_alignments(style);
-        if let (true, true, AbsAlign::Fill, Some(left), Some(right)) =
+        if let (true, true, AbsAlign::Fill | AbsAlign::Stretch, Some(left), Some(right)) =
             (inline_stretches, style.width.is_auto(), inline_alignment.0, left, right)
         {
             forced_width = Some((cb_width - left - right - margins.horizontal()).max(0.0));
         }
-        if let (true, true, AbsAlign::Fill, Some(top), Some(bottom)) =
+        if let (true, true, AbsAlign::Fill | AbsAlign::Stretch, Some(top), Some(bottom)) =
             (block_stretches, style.height.is_auto(), block_alignment.0, top, bottom)
         {
             forced_height = Some((cb_height - top - bottom - margins.vertical()).max(0.0));
@@ -8746,21 +8749,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height. With one
         // size given, the ratio gives the other, whatever the insets (Edge 158: a 100 wide box with a 1/1 ratio
-        // between a top and a bottom inset 500 apart is 100 high, WPT css-sizing `aspect-ratio/abspos-005`).
+        // between a top and a bottom inset 500 apart is 100 high, WPT css-sizing `aspect-ratio/abspos-005`). A written
+        // `stretch` goes before all that (Chromium 152: both written, the ratio gives nothing).
         let orthogonal = !style.replaced && self.orthogonal(child);
         if style.aspect_ratio.is_some() {
+            let written = |alignment: (AbsAlign, AbsOverflow)| alignment.0 == AbsAlign::Stretch;
+            let (wide, high) = (written(inline_alignment), written(block_alignment));
             // (The size across the box's own lines is the ratio's: the width of a vertical box.)
-            if forced_width.is_some() && forced_height.is_some() {
-                if orthogonal && style.height.is_auto() {
+            if forced_width.is_some() && forced_height.is_some() && !(wide && high) {
+                if high || !wide && orthogonal && style.height.is_auto() {
                     forced_width = None;
-                } else if style.width.is_auto() {
+                } else if wide || style.width.is_auto() {
                     forced_height = None;
                 }
             }
-            if style.width.is_auto() && !style.height.is_auto() {
+            if style.width.is_auto() && !style.height.is_auto() && !wide {
                 forced_width = None;
             }
-            if style.height.is_auto() && !style.width.is_auto() {
+            if style.height.is_auto() && !style.width.is_auto() && !high {
                 forced_height = None;
             }
         }
@@ -9015,6 +9021,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     // `inline/inline_layout_algorithm.cc`, `InlineLayoutAlgorithm::PlaceOutOfFlowObjects`; Edge 158,
                     // WPT CSS2 `vertical-align-baseline-004a`: an image after a 100 wide inline-block, 100 in).
                     inline_x: LinePlace::of(&child_record).map(|place| place.moved(x - cb.left)),
+                    rooms: own.filter(|_| parent_style.display.is_block() || parent_style.display == Display::Grid).map(|own| {
+                        let (x, y) = (x - cb.left, y - cb.top);
+                        self.turned_rooms(&parent, &child_record, own, (x, y), (cb.width, cb.height))
+                    }),
                 };
                 let (laid, box_x, box_y, margins) = self.absolute_box(
                     child_record.node,
@@ -9130,6 +9140,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             (horizontal, vertical)
         }
+    }
+
+    /// The room at the static position of `pending`, a child of `parent` (its border box at `at` in its containing block,
+    /// `room` there), along each axis of the pass's frame: its parent's frame `own` tells which way it grows (Chromium
+    /// 152, WPT css-align `abspos/justify-self-static-position-auto-width`: at the right edge of a right-to-left parent
+    /// 200 into a left-to-right block, a box is at most 200 wide).
+    fn turned_rooms(
+        &self,
+        parent: &BoxRecord,
+        pending: &BoxRecord,
+        own: frame::Frame,
+        at: (f64, f64),
+        room: (f64, f64),
+    ) -> (f64, f64) {
+        let place = |size: f64| {
+            let laid = BoxRecord { x: 0.0, y: 0.0, width: size, height: size, margins: Edges::default(), ..*pending };
+            let (x, y, ..) = self.turned_child(parent, &self.turned_absolute(laid, parent, pending, own), own);
+            (at.0 + x, at.1 + y)
+        };
+        let (point, other) = (place(0.0), place(1.0));
+        (room_from(point.0, point.0 - other.0, room.0), room_from(point.1, point.1 - other.1, room.1))
     }
 
     /// An absolute box laid out in its containing block's frame, the pass's (`laid`, from the border box of its
@@ -9694,12 +9725,13 @@ fn static_room(
     (child, width, height)
 }
 
-/// How an absolute box with both insets in one axis takes the room they leave: `Fill` (`normal`, its `auto`, and
-/// `stretch`: an auto size fills it, a definite one starts at the start inset), else where an auto size fitting its
-/// content goes in it.
+/// How an absolute box with both insets in one axis takes the room they leave: `Fill` (`normal`, its `auto`): an auto size
+/// fills it, a definite one starts at the start inset; `Stretch` (`stretch` written): the same whatever its ratio, and moved
+/// back when it overflows, as by the others, which say where an auto size fitting its content goes in it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum AbsAlign {
     Fill,
+    Stretch,
     Start,
     Center,
     End,
@@ -9719,13 +9751,15 @@ enum AbsOverflow {
 /// absolute_utils.cc `ComputeAlignment`); baselines go to their group's edge (`GetAlignmentInsetBias`).
 fn abspos_alignments(style: &Style) -> ((AbsAlign, AbsOverflow), (AbsAlign, AbsOverflow)) {
     let inline = match style.justify_self.value {
-        Justify::Auto | Justify::Normal | Justify::Stretch => AbsAlign::Fill,
+        Justify::Auto | Justify::Normal => AbsAlign::Fill,
+        Justify::Stretch => AbsAlign::Stretch,
         Justify::Start | Justify::Baseline => AbsAlign::Start,
         Justify::Center => AbsAlign::Center,
         Justify::End | Justify::LastBaseline => AbsAlign::End,
     };
     let block = match style.align_self {
-        Align::Auto | Align::Normal | Align::Stretch => AbsAlign::Fill,
+        Align::Auto | Align::Normal => AbsAlign::Fill,
+        Align::Stretch => AbsAlign::Stretch,
         Align::FlexStart | Align::Baseline => AbsAlign::Start,
         Align::Center => AbsAlign::Center,
         Align::FlexEnd | Align::LastBaseline => AbsAlign::End,
@@ -9759,7 +9793,7 @@ fn abspos_aligned_start(
     }
     let mut from = start
         + match alignment {
-            AbsAlign::Fill | AbsAlign::Start => 0.0,
+            AbsAlign::Fill | AbsAlign::Stretch | AbsAlign::Start => 0.0,
             AbsAlign::Center => free / 2.0,
             AbsAlign::End => free,
         };
@@ -9958,6 +9992,9 @@ fn block_static_shift(child: &Style, height: f64, margins: Edges, place: Option<
 /// block, a box whose static position is 50 in is at most 50 wide; a vertical one 30 down has lines at most 70 long).
 /// Its place at two sizes tells which.
 fn static_axis_room(parent: &Style, child: &Style, frame: StaticFrame, row: bool, size: f64) -> f64 {
+    if let Some((width, height)) = frame.rooms {
+        return if row { width } else { height };
+    }
     let length = if row { frame.width } else { frame.height };
     let place = |size: f64| match (row, frame.inline_x, frame.block_y) {
         (true, Some(place), _) => place.border_start(child, size, Edges::default()),
@@ -9967,7 +10004,12 @@ fn static_axis_room(parent: &Style, child: &Style, frame: StaticFrame, row: bool
     };
     // (Sizes the frame has room for: what overflows it may be placed otherwise.)
     let probe = f64::max(1.0, length / 2.0).min(f64::max(1.0, length));
-    let (point, moved) = (place(0.0), (place(0.0) - place(probe)) / probe);
+    room_from(place(0.0), (place(0.0) - place(probe)) / probe, size)
+}
+
+/// `static_axis_room` from the static position `point` in a containing block of `size`, a box `moved` back there by this
+/// much of its size.
+fn room_from(point: f64, moved: f64, size: f64) -> f64 {
     let room = if moved < 0.25 {
         size - point
     } else if moved > 0.75 {

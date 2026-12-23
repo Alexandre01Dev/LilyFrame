@@ -914,7 +914,7 @@ impl Compilation {
         face.name = Some(shared_name("::file-selector-button"));
         face.background = backdrop.map(Box::new);
         face.shadows = shadows_of(&label);
-        face.strut = Some(self.strut_of(&label).into());
+        self.own_line(&mut face, &label);
         face.cursor = label.cursor.clone().unwrap_or_default();
         let face = self.tree.add_node(face);
         label.text_align = "center".into();
@@ -940,7 +940,7 @@ impl Compilation {
             ..UiStyle::initial()
         });
         field.name = Some(shared_name("::-webkit-datetime-edit-field"));
-        field.strut = Some(self.strut_of(shown).into());
+        self.own_line(&mut field, shown);
         let field = self.tree.add_node(field);
         self.tree.add(field, &[leaf]);
         field
@@ -1011,7 +1011,7 @@ impl Compilation {
             ..UiStyle::initial()
         });
         edit.name = Some(shared_name("::-webkit-datetime-edit"));
-        edit.strut = Some(self.strut_of(&shown).into());
+        self.own_line(&mut edit, &shown);
         let edit = self.tree.add_node(edit);
         // As wide as Chromium makes it (DateTimeEditElement): its parts' maximum widths (a field's widest text and 1 px
         // each side, a year's maximum 275760 as wide as six digits) added and rounded up, whatever it shows.
@@ -1301,6 +1301,7 @@ impl Compilation {
             body.style.padding.top = s.padding.top;
         }
         body.strut = self.tree[node].strut.clone();
+        body.style.line_height_unit = self.tree[node].style.line_height_unit;
         body.grid = self.tree[node].grid.take();
         body.multicol = self.tree[node].multicol.take();
         let s = &mut self.tree[node].style;
@@ -1339,7 +1340,7 @@ impl Compilation {
         let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: text_align_of(c), shrink: 0.0, writing_mode, ..anonymous_style() });
         content.style.contain |= UiContain::Anonymous;
         content.name = Some(shared_name("#button-content"));
-        content.strut = Some(self.strut_of(c).into());
+        self.own_line(&mut content, c);
         // An empty button has no line box: Blink's HTMLButtonElement::AdjustStyle puts its baseline at the bottom of
         // its content box (InlineBlockBaselineEdge kContentBox). Its empty content fills that box, whose bottom is the
         // baseline the flex box synthesizes from it.
@@ -1503,7 +1504,7 @@ impl Compilation {
             wrapper.name = Some(shared_name("#text-runs"));
             // (A line of an old page that holds a text of the box takes the box's own font too.)
             if self.line_quirk {
-                wrapper.strut = Some(self.strut_of(c).into());
+                self.own_line(&mut wrapper, c);
             }
             wrapper.selectable = c.selectable && !c.inert;
             wrapper.no_pointer = c.out_of_reach();
@@ -1771,6 +1772,12 @@ impl Compilation {
         field.focus = Some(focus);
         field.native_look = native;
         Some(field)
+    }
+
+    /// Gives an anonymous box the strut of `c`'s font, and how its line height is to be read: 0 is `normal`'s without it.
+    pub(super) fn own_line(&self, node: &mut Node, c: &Computed) {
+        node.strut = Some(self.strut_of(c).into());
+        node.style.line_height_unit = line_height_unit(c.line_height_kind);
     }
 
     /// A box's own font: its face, size and line height, as its text would have them (its lines' strut).

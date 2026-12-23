@@ -1117,6 +1117,7 @@ impl Compilation {
                 let (safe, value) = overflow_position(value);
                 c.safe = if safe { c.safe | SAFE_ITEMS } else { c.safe & !SAFE_ITEMS };
                 c.set_logical(LOGICAL_ITEMS, matches!(value, "start" | "end" | "self-start" | "self-end"));
+                c.set_side(crate::computed::ALIGN_ITEMS_SIDE, matches!(value, "self-start" | "self-end"));
                 set!(c.style.align_items, align(value, false))
             }
             "align-self" => {
@@ -1127,7 +1128,7 @@ impl Compilation {
                     | if safe { SAFE_SELF } else { 0 }
                     | if stays { crate::computed::UNSAFE_SELF } else { 0 };
                 c.set_logical(LOGICAL_SELF, matches!(value, "start" | "end" | "self-start" | "self-end"));
-                c.self_sides = c.self_sides & !crate::computed::ALIGN_SELF_SIDE | if matches!(value, "self-start" | "self-end") { crate::computed::ALIGN_SELF_SIDE } else { 0 };
+                c.set_side(crate::computed::ALIGN_SELF_SIDE, matches!(value, "self-start" | "self-end"));
                 set!(c.style.align_self, align(value, true))
             }
             "align-content" => {
@@ -1172,11 +1173,12 @@ impl Compilation {
             }
             "justify-items" => {
                 c.justify_items_side = side_of(value);
+                c.set_side(crate::computed::JUSTIFY_ITEMS_SIDE, value.ends_with("self-start") || value.ends_with("self-end"));
                 set!(c.style.justify_items, justify(value, false))
             }
             "justify-self" => {
                 c.justify_self_side = side_of(value);
-                c.self_sides = c.self_sides & !crate::computed::JUSTIFY_SELF_SIDE | if value.ends_with("self-start") || value.ends_with("self-end") { crate::computed::JUSTIFY_SELF_SIDE } else { 0 };
+                c.set_side(crate::computed::JUSTIFY_SELF_SIDE, value.ends_with("self-start") || value.ends_with("self-end"));
                 set!(c.style.justify_self, justify(value, true))
             }
             "order" => set!(c.style.order, signed_int(value)),
@@ -2467,6 +2469,24 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         let (start, end) = (side("start"), side("end"));
         return copy(c, source, &start) && copy(c, source, &end);
     }
+    let longhands: &[&str] = match property {
+        "place-content" => &["align-content", "justify-content"],
+        "place-items" => &["align-items", "justify-items"],
+        "place-self" => &["align-self", "justify-self"],
+        "grid-row" => &["grid-row-start", "grid-row-end"],
+        "grid-column" => &["grid-column-start", "grid-column-end"],
+        "grid-area" => &["grid-row-start", "grid-row-end", "grid-column-start", "grid-column-end"],
+        "grid-template" => &["grid-template-rows", "grid-template-columns", "grid-template-areas"],
+        "grid" => &["grid-template", "grid-auto-rows", "grid-auto-columns", "grid-auto-flow"],
+        "grid-gap" => &["gap"],
+        "grid-row-gap" => &["row-gap"],
+        "grid-column-gap" => &["column-gap"],
+        "contain-intrinsic-size" => &["contain-intrinsic-width", "contain-intrinsic-height"],
+        _ => &[],
+    };
+    if !longhands.is_empty() {
+        return longhands.iter().all(|longhand| copy(c, source, longhand));
+    }
     let from = *source.style;
     let s = &mut c.style;
     match property {
@@ -2494,11 +2514,13 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "align-items" => {
             s.align_items = from.align_items;
             c.set_logical(LOGICAL_ITEMS, source.has(LOGICAL_ITEMS));
+            c.set_side(crate::computed::ALIGN_ITEMS_SIDE, source.self_sides & crate::computed::ALIGN_ITEMS_SIDE != 0);
             c.safe = (c.safe & !SAFE_ITEMS) | (source.safe & SAFE_ITEMS);
         }
         "align-self" => {
             s.align_self = from.align_self;
             c.set_logical(LOGICAL_SELF, source.has(LOGICAL_SELF));
+            c.set_side(crate::computed::ALIGN_SELF_SIDE, source.self_sides & crate::computed::ALIGN_SELF_SIDE != 0);
             let of_self = SAFE_SELF | crate::computed::UNSAFE_SELF;
             c.safe = (c.safe & !of_self) | (source.safe & of_self);
         }
@@ -2510,11 +2532,17 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "justify-items" => {
             s.justify_items = from.justify_items;
             c.justify_items_side = source.justify_items_side;
+            c.set_side(crate::computed::JUSTIFY_ITEMS_SIDE, source.self_sides & crate::computed::JUSTIFY_ITEMS_SIDE != 0);
         }
         "justify-self" => {
             s.justify_self = from.justify_self;
             c.justify_self_side = source.justify_self_side;
+            c.set_side(crate::computed::JUSTIFY_SELF_SIDE, source.self_sides & crate::computed::JUSTIFY_SELF_SIDE != 0);
         }
+        "contain-intrinsic-width" => s.contain_intrinsic_width = from.contain_intrinsic_width,
+        "contain-intrinsic-height" => s.contain_intrinsic_height = from.contain_intrinsic_height,
+        "-webkit-line-clamp" => c.line_clamp = source.line_clamp,
+        "-webkit-box-orient" => c.box_vertical = source.box_vertical,
         "order" => s.order = from.order,
         "flex-grow" => s.grow = from.grow,
         "flex-shrink" => s.shrink = from.shrink,
@@ -2678,7 +2706,7 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "user-select" | "-webkit-user-select" => c.selectable = source.selectable,
         "font-synthesis" => return copy(c, source, "font-synthesis-weight") && copy(c, source, "font-synthesis-style"),
         _ => {
-            if INHERITED.contains(&property) {
+            if INHERITED.contains(&property) || property == "text-decoration-thickness" {
                 let v = source.text_other.get(property).cloned();
                 let map = Rc::make_mut(&mut c.text_other);
                 match v {

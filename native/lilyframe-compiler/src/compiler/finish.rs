@@ -1,7 +1,7 @@
 //! The style the core lays out, once every declaration is in (the C# `Finish` and `LogicalAlignment`).
 
 use super::Compilation;
-use crate::computed::{ALIGN_SELF_SIDE, JUSTIFY_SELF_SIDE, Computed, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
+use crate::computed::{ALIGN_ITEMS_SIDE, ALIGN_SELF_SIDE, JUSTIFY_ITEMS_SIDE, JUSTIFY_SELF_SIDE, Computed, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
 use crate::ui::*;
 use std::collections::HashSet;
 
@@ -822,15 +822,31 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
     }
     // self-start and self-end are the box's own sides (CSS Box Alignment 3 §4.1): its container's other one where their
     // writing modes start that axis on opposite sides.
-    if c.self_sides != 0 && (c.writing_mode != parent.writing_mode || c.direction != parent.direction) {
+    let of_items = parent.self_sides & (ALIGN_ITEMS_SIDE | JUSTIFY_ITEMS_SIDE);
+    if (c.self_sides | of_items) != 0 && (c.writing_mode != parent.writing_mode || c.direction != parent.direction) {
         let block_axis_vertical = parent.writing_mode == "horizontal-tb";
+        // (The cross axis of a flex container's columns is its inline one.)
+        let columns = matches!(parent.style.direction, UiFlexDirection::Column | UiFlexDirection::ColumnReverse)
+            && matches!(parent.style.display, UiDisplay::Flex | UiDisplay::InlineFlex);
+        let align_vertical = block_axis_vertical != columns;
         let opposite = |vertical: bool| starts_low(c, vertical) != starts_low(parent, vertical);
-        if c.self_sides & ALIGN_SELF_SIDE != 0 && opposite(block_axis_vertical) {
+        if c.self_sides & ALIGN_SELF_SIDE != 0 && opposite(align_vertical) {
             s.align_self = flipped(s.align_self);
         }
         if c.self_sides & JUSTIFY_SELF_SIDE != 0 && opposite(!block_axis_vertical) {
             let end = s.justify_self.0 & !overflow == UiJustify::End.0;
             s.justify_self = UiJustify((if end { UiJustify::Start } else { UiJustify::End }).0 | (s.justify_self.0 & overflow));
+        }
+        // Said by its container of all its items, they are each item's own too.
+        if of_items & ALIGN_ITEMS_SIDE != 0 && s.align_self == UiAlign::Auto && opposite(align_vertical) {
+            // (The parent's as finished: on its reversed lines already.)
+            let items = parent.style.align_items;
+            s.align_self = UiAlign(flipped(UiAlign(items.0 & 0xff)).0 | (items.0 & UiAlign::Safe.0));
+        }
+        if of_items & JUSTIFY_ITEMS_SIDE != 0 && s.justify_self == UiJustify::Auto && opposite(!block_axis_vertical) {
+            let items = parent.style.justify_items;
+            let end = items.0 & !overflow == UiJustify::End.0;
+            s.justify_self = UiJustify((if end { UiJustify::Start } else { UiJustify::End }).0 | (items.0 & overflow));
         }
     }
 }

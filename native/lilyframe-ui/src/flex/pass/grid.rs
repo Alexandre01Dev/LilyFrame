@@ -704,6 +704,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             ..
         } = sizes;
         let style = self.style(node);
+        let synthesized = self.synthesized_part(node);
         let (inset_width, inset_height) =
             (extra_width + gutter_width, extra_height + gutter_height);
         // Its width: given, else fit-content within the line it is in.
@@ -924,7 +925,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 } else {
                     placed.first_baseline()
                 };
-                let baseline = placed.y + own.unwrap_or(placed.height);
+                let baseline = placed.y + own.unwrap_or(placed.height * synthesized);
                 let major = entry.group[1] == 1;
                 let slots = [
                     (major && entry.lines[1].0 == first_row, 0),
@@ -941,13 +942,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if entry.lines[1].0 == first_row
                 && first.is_none_or(|(column, _)| entry.lines[0].0 < column)
             {
-                let baseline = placed.y + placed.first_baseline().unwrap_or(placed.height);
+                let baseline = placed.y + placed.first_baseline().unwrap_or(placed.height * synthesized);
                 first = Some((entry.lines[0].0, baseline));
             }
             if entry.lines[1].1 == last_row
                 && last.is_none_or(|(column, _)| entry.lines[0].0 >= column)
             {
-                let baseline = placed.y + self.ws.last_baseline(&placed).unwrap_or(placed.height);
+                let baseline = placed.y + self.ws.last_baseline(&placed).unwrap_or(placed.height * synthesized);
                 last = Some((entry.lines[0].0, baseline));
             }
         }
@@ -3779,14 +3780,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let kind = if minimum == Length::MinContent { 1 } else { 2 };
             return self.raw_contribution(frame, item, axis, kind, gaps, depth);
         }
+        let extra = extra_of(style, axis == 0, reference);
         if !minimum.is_auto() {
             // A percentage has nothing to resolve against yet: none, the padding and border stay (same page:
             // `min-width: 50%` with 41 of padding and border and 24 of margins makes the column 65).
-            let extra = extra_of(style, axis == 0, reference);
             return Ok(dimension(minimum, None, extra, style).unwrap_or(extra) + outer);
         }
+        // An automatic minimum of nothing is of the content: the padding and border stay (Chromium 152).
         if scroll_container(style) {
-            return Ok(outer);
+            return Ok(outer + extra);
         }
         let runs = self.runs_of(frame, axis, &entry);
         let tracks = &self.ws.grid_tracks[runs.0..runs.1];
@@ -3794,13 +3796,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let spans_flex = tracks.iter().any(|track| track.flex().is_some());
         let lines = entry.lines[axis];
         if !spans_auto || (lines.1 - lines.0 > 1 && spans_flex) {
-            return Ok(outer);
+            return Ok(outer + extra);
         }
         // Its content-based minimum, within the fixed maximums it spans (§6.6), never below its own padding and
         // border (clamped by `contribution`, after any shim).
         if let Some(limit) = self.fixed_limit(runs, gaps[axis]) {
-            let floor = outer + extra_of(style, axis == 0, reference);
-            self.ws.grid_items[item].clamp[axis] = (limit, floor);
+            self.ws.grid_items[item].clamp[axis] = (limit, outer + extra);
         }
         self.raw_contribution(frame, item, axis, 1, gaps, depth)
     }
@@ -3970,6 +3971,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 height: area[1].1,
                 block_y: None,
                 inline_x: None,
+                rooms: None,
             };
             let (record, x, y, margins) =
                 self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;

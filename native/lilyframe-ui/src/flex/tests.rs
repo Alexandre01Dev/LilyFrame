@@ -4587,6 +4587,79 @@ fn an_absolute_box_fits_the_room_from_its_static_position() {
     }
 }
 
+/// In a parent of another direction than its containing block's, that room is on the side the parent's own direction
+/// gives (Chromium 152, WPT css-align `abspos/justify-self-static-position-auto-width`): from a right-to-left parent's
+/// right edge, 60 into a 100 wide block, a box is at most 60 wide.
+#[test]
+fn an_absolute_box_fits_the_room_on_its_parent_s_side() {
+    for (value, expected) in [(Justify::Start, (0.0, 60.0)), (Justify::Center, (0.0, 100.0)), (Justify::End, (40.0, 60.0)), (Justify::Auto, (0.0, 60.0))] {
+        let mut tree = FlexTree::new(Style { display: Display::Block, position: Position::Relative, ..container(100.0, 60.0) });
+        let inner = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    position: Position::Static,
+                    width: p(20.0),
+                    margin: EdgeLengths { left: p(40.0), ..EdgeLengths::ZERO },
+                    text_direction: Direction::Rtl,
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let absolute = tree
+            .add(
+                inner,
+                Style {
+                    display: Display::Flex,
+                    position: Position::Absolute,
+                    wrap: FlexWrap::Wrap,
+                    text_direction: Direction::Rtl,
+                    justify_self: JustifyAlign { value, safe: false },
+                    ..Style::default()
+                },
+            )
+            .unwrap();
+        for _ in 0..10 {
+            tree.add(absolute, leaf(10.0, 10.0, Style { shrink: 0.0, ..Style::default() })).unwrap();
+        }
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let (own, placed) = (bounds(&layout, inner).x, bounds(&layout, absolute));
+        assert_eq!((own + placed.x, placed.width), expected, "{value:?}");
+    }
+}
+
+/// Between two pairs of insets, a written `stretch` goes before a ratio: the other axis is the ratio's, none when both
+/// are written (Chromium 152, WPT css-align `abspos/stretch-intrinsic-size-htb-htb`).
+#[test]
+fn a_written_stretch_goes_before_an_absolute_box_s_ratio() {
+    use Justify::{Auto, Start, Stretch};
+    for (inline, block_axis, expected) in [
+        (Auto, Align::Auto, (40.0, 40.0)),
+        (Stretch, Align::Auto, (40.0, 40.0)),
+        (Auto, Align::Stretch, (50.0, 50.0)),
+        (Stretch, Align::Stretch, (40.0, 50.0)),
+        (Start, Align::Stretch, (50.0, 50.0)),
+        (Stretch, Align::FlexStart, (40.0, 40.0)),
+    ] {
+        let mut tree = FlexTree::new(Style { display: Display::Block, position: Position::Relative, ..container(60.0, 60.0) });
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    position: Position::Absolute,
+                    inset: EdgeLengths { left: p(10.0), right: p(10.0), top: p(5.0), bottom: p(5.0) },
+                    aspect_ratio: Some(1.0),
+                    justify_self: JustifyAlign { value: inline, safe: false },
+                    align_self: block_axis,
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let placed = bounds(&compute_layout(&tree, Constraints::default(), None).unwrap(), absolute);
+        assert_eq!((placed.width, placed.height), expected, "{inline:?} {block_axis:?}");
+    }
+}
+
 /// The content of a cell centered in its row moves with its static positions; an absolute box that a block inset places
 /// in the cell stays there, below a box in the flow too (Chromium 152, WPT css-position
 /// `position-absolute-dynamic-static-position-table-cell`).

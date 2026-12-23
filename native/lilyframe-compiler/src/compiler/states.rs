@@ -10,7 +10,7 @@ use crate::computed::Computed;
 use crate::html::ElementId;
 use crate::node::{Node, NodeId, TableParts};
 use crate::selector::{self, MatchState};
-use crate::ui::{UiDisplay, UiPosition, UiStyle};
+use crate::ui::{UiAlign, UiDisplay, UiJustify, UiPosition, UiStyle};
 use std::collections::{HashMap, HashSet};
 
 /// One change of state being applied: what it restyles, and what it found on the way.
@@ -1285,6 +1285,16 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.display == b.display
         && a.style.display == b.style.display
         && a.style.wrap == b.style.wrap
+        && a.style.direction == b.style.direction
+        && of_items(a) == of_items(b)
+}
+
+/// What an item's own alignment takes from its container's `align-items` and `justify-items`: their self-start and
+/// self-end, which are the item's sides.
+fn of_items(c: &Computed) -> Option<(u8, UiAlign, UiJustify)> {
+    use crate::computed::{ALIGN_ITEMS_SIDE, JUSTIFY_ITEMS_SIDE};
+    let sides = c.self_sides & (ALIGN_ITEMS_SIDE | JUSTIFY_ITEMS_SIDE);
+    (sides != 0).then_some((sides, c.style.align_items, c.style.justify_items))
 }
 
 const FIELD_DISPLAY: u32 = 1 << 0;
