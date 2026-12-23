@@ -714,11 +714,16 @@ fn a_removed_iframe_whose_template_was_read_is_freed() {
          one.contentDocument.body.innerHTML = '<template><p></p></template>';
          { const t = one.contentDocument.body.firstChild; void [t.content.firstChild, t.content.ownerDocument.body]; }",
     );
-    let (_, bytes_with) = realms_and_bytes(&w);
+    let (contexts_with, bytes_with) = realms_and_bytes(&w);
     w.eval("one.remove(); one = null;");
     let (contexts_after, bytes_after) = realms_and_bytes(&w);
-    assert_eq!(contexts_after, contexts, "its realm freed");
-    assert!(bytes_after < bytes + (bytes_with - bytes) / 2, "its realm freed: {bytes} bytes, {bytes_with} with it, {bytes_after} after");
+    // (V8 says how many realms it has. Its bytes do not: with the realm freed each time, its heap rested at 3.1 or 4.8 MB,
+    // as it kept or not a second copy of the bridge's own source, a mapped file of 1.5 MB. QuickJS counts no realm.)
+    if cfg!(feature = "v8") {
+        assert_eq!((contexts_with, contexts_after), (contexts + 1.0, contexts), "its realm made, then freed");
+    } else {
+        assert!(bytes_after < bytes + (bytes_with - bytes) / 2, "its realm freed: {bytes} bytes, {bytes_with} with it, {bytes_after} after");
+    }
 }
 
 /// A noscript's content is text where scripts run and elements where they do not: in what is parsed into a template or its
