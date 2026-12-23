@@ -31,6 +31,8 @@ pub struct Laid {
     pub boxes: Vec<Option<[f64; 4]>>,
     /// What the compiler approximated (best effort) for this page.
     pub unsupported: Vec<String>,
+    /// What is not painted where it is laid out (`painted.rs`), when it is asked for.
+    pub misplaced: Option<Vec<String>>,
 }
 
 /// The elements Edge's walk does not enter (ChromeLayout's runner): an svg's picture, a media element's fallback, a
@@ -143,6 +145,9 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     opened.view.doc.refresh_scene().map_err(|e| format!("the core gave no scene: {}", e.0))?;
 
     lap("laid out");
+    if std::env::var_os("LILYFRAME_WPT_PAINTED").is_some() {
+        laid.misplaced = Some(crate::painted::misplaced(&mut opened.view.doc)?);
+    }
     let dom = live.dom();
     let Some(body) = dom.find(DOCUMENT, "body") else {
         return Err("the page has no body".into());
@@ -195,14 +200,15 @@ pub fn to_json(page: &str, result: &Result<Laid, String>, status_on_error: &str)
     match result {
         Err(reason) => format!("{{\"page\":{},\"status\":{},\"reason\":{}}}", quote(page), quote(status_on_error), quote(reason)),
         Ok(l) => format!(
-            "{{\"page\":{},\"status\":\"laid\",\"tags\":{},\"names\":{},\"parents\":[{}],\"displays\":{},\"boxes\":[{}],\"unsupported\":{}}}",
+            "{{\"page\":{},\"status\":\"laid\",\"tags\":{},\"names\":{},\"parents\":[{}],\"displays\":{},\"boxes\":[{}],\"unsupported\":{}{}}}",
             quote(page),
             strings(&l.tags),
             strings(&l.names),
             l.parents.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","),
             strings(&l.displays),
             l.boxes.iter().map(box_json).collect::<Vec<_>>().join(","),
-            strings(&l.unsupported)
+            strings(&l.unsupported),
+            l.misplaced.as_ref().map(|m| format!(",\"misplaced\":{}", strings(m))).unwrap_or_default()
         ),
     }
 }
