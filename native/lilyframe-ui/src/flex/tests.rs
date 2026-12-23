@@ -7164,6 +7164,30 @@ fn a_compressible_field_keeps_the_length_beside_its_percentage() {
     }
 }
 
+/// The page zoomed: its lengths are cut to 64ths of the screen's pixels, as Edge 159 gives them back (a box at 8 px is at
+/// 7.986 at 90 % and 7.997 at 110 %, a line of 19.5 px 19.489 high at 110 %), a length so cut is cut to itself, and at 100 %
+/// all is as without a zoom.
+#[test]
+fn a_zoomed_page_is_laid_out_in_the_units_of_its_zoom() {
+    use super::style::{in_units, layout_unit, of_units, percent_unit};
+    let still: Vec<f64> = [8.0, 33.999, 19.5, 0.3].map(layout_unit).to_vec();
+    assert_eq!(still, [8.0, 33.984375, 19.5, 0.296875]);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.0006, "{a}, not {b}");
+    for (zoom, eight, line) in [(0.9, 7.986, 19.497), (1.1, 7.997, 19.489), (1.25, 8.0, 19.5), (1.5, 8.0, 19.5), (2.0, 8.0, 19.5)] {
+        crate::text::set_zoom(f64::from(zoom as f32));
+        near(layout_unit(8.0), eight);
+        near(layout_unit(19.5), line);
+        for units in (0..200_000).step_by(37) {
+            let length = of_units(f64::from(units));
+            assert_eq!(in_units(length), f64::from(units), "at {zoom}");
+            assert_eq!(layout_unit(length), length, "{units} at {zoom}");
+            assert_eq!(percent_unit(length, 100.0), length);
+        }
+    }
+    crate::text::set_zoom(1.0);
+    assert_eq!([8.0, 33.999, 19.5, 0.3].map(layout_unit).to_vec(), still);
+}
+
 /// `flex-wrap: wrap-reverse balance`: the lines of `balance`, the first at the bottom (Edge 159, WPT css-flexbox
 /// `balance/balance-003`: four 25 px items 10 apart in 100 are two lines of two).
 #[test]

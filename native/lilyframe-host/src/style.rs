@@ -370,6 +370,11 @@ impl Style {
         self.u32_at(784) & 3 != 0
     }
 
+    /// Whether it is painted from a whole device pixel, with all that is in it (`LF_UI_CONTAIN_SETTLES`).
+    pub fn settles(&self) -> bool {
+        self.u32_at(784) & crate::core::CONTAIN_SETTLES != 0
+    }
+
     /// Whether the node is for its block's first line only (`LF_UI_CONTAIN_FIRST_LINE`): no box of its own.
     pub fn first_line(&self) -> bool {
         self.display() == DISPLAY_NONE && self.u32_at(784) & crate::core::CONTAIN_FIRST_LINE != 0

@@ -1,0 +1,5 @@
+<!doctype html><title>page</title><style>body { margin: 0; height: 3000px } #m { color: rgb(0, 0, 0) }
+@media (min-resolution: 1.4dppx) { #m { color: rgb(255, 0, 0) } } @media (max-width: 300px) { #m { font-weight: 700 } }</style>
+<p id="m" style="margin:0">m</p>
+<button id="press" style="position:absolute;left:40px;top:60px;width:80px;height:40px;border:1px solid">Press</button>
+<script>window.heard = []; addEventListener('click', (e) => heard.push([e.target.id, Math.round(e.clientX), Math.round(e.clientY)]));</script>

@@ -387,6 +387,7 @@ pub fn mark_platform(dom: &mut Dom, options: &CompileOptions) {
 
 /// Compiles a document already read (or changed since: scripts change it, and it is compiled again).
 pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
+    let _measured = options.pixel_ratio.map(crate::device::Measured::at);
     mark_platform(&mut dom, &options);
     // An HTML page's declarative shadow roots (`<template shadowrootmode>`): compiled as its flat tree, as its scripts
     // give it once they attached them (a host that gives the scripts the page's DOM keeps the one it read: `html::flat_tree`).

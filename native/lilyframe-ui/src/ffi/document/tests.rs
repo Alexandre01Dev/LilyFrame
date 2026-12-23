@@ -1911,7 +1911,7 @@ fn the_compressible_flag_round_trips_through_the_abi() {
         assert_eq!((style.layout.contain, style.layout.compressible), (bits, compressible), "{word:#x}");
         assert_eq!(raw_style(&style).contain, word);
     }
-    for word in [0x400, CONTAIN_COMPRESSIBLE | 0x400, 1 << 31, u32::MAX] {
+    for word in [0x800, CONTAIN_COMPRESSIBLE | 0x800, 1 << 31, u32::MAX] {
         let raw = RawStyle { contain: word, ..base };
         assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none(), "{word:#x}");
     }
@@ -1925,12 +1925,18 @@ fn the_compressible_flag_round_trips_through_the_abi() {
 fn the_anonymous_flag_round_trips_through_the_abi() {
     assert_eq!(CONTAIN_ANONYMOUS, 0x200);
     let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
-    for (word, anonymous, compressible) in
-        [(0, false, false), (CONTAIN_ANONYMOUS, true, false), (CONTAIN_ANONYMOUS | CONTAIN_COMPRESSIBLE | 1, true, true)]
-    {
+    for (word, anonymous, compressible) in [
+        (0, false, false),
+        (CONTAIN_ANONYMOUS, true, false),
+        (CONTAIN_ANONYMOUS | CONTAIN_COMPRESSIBLE | 1, true, true),
+        // And a box painted from a whole device pixel.
+        (CONTAIN_SETTLES, false, false),
+        (CONTAIN_SETTLES | CONTAIN_ANONYMOUS | 0xFF, true, false),
+    ] {
         let raw = RawStyle { contain: word, ..base };
         let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
         assert_eq!((style.layout.anonymous, style.layout.compressible), (anonymous, compressible), "{word:#x}");
+        assert_eq!(style.layout.settles, word & 0x400 != 0, "{word:#x}");
         assert_eq!(raw_style(&style).contain, word);
     }
 }

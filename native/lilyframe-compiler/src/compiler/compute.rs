@@ -159,9 +159,10 @@ impl Compilation {
                     _ => UiLength::Points(extra + super::build::points(v)),
                 };
                 let z = c.zoom as f64;
+                let (before, after, over) = self.menu_room(z);
                 // (At its line's start and end, whichever way the line goes.)
-                let (mut start, mut end) = if (c.direction == "rtl") != (s.writing_mode == UiWritingMode::SidewaysLr) { (16.0 * z, 4.0 * z) } else { (4.0 * z, 16.0 * z) };
-                let (mut above, mut below) = (z, z);
+                let (mut start, mut end) = if (c.direction == "rtl") != (s.writing_mode == UiWritingMode::SidewaysLr) { (after, before) } else { (before, after) };
+                let (mut above, mut below) = (over, over);
                 let turned = super::build::is_turned(s);
                 // (A `contain-intrinsic-size` is of all that is inside the author's padding, this room too: Chromium 152.)
                 let axes = [
@@ -194,9 +195,10 @@ impl Compilation {
             };
             // The native control is one line of its font high, whatever its caption.
             let line = (c.appearance != "none").then(|| crate::site::caption_height(&face, c.font_size).unwrap_or_else(|| self.list_line_height(c)));
+            let scale = lilyframe_truetype::screen_scale();
             // (`field-sizing: content`: as wide as the option it shows, its caption's text.)
             let contained = s.contain;
-            super::build::intrinsic_size(s, widest.ceil(), line);
+            super::build::intrinsic_size(s, (widest * scale - 1e-4).ceil() / scale, line);
             if c.field_sizing && !contained.has(UiContain::InlineSize) && !super::build::is_turned(s) {
                 s.contain = UiContain(s.contain.0 & !UiContain::InlineSize.0);
             }
@@ -3295,7 +3297,7 @@ impl MatchedCache {
 fn content_box(c: &Computed, cw: f64, ch: f64, sized: bool) -> (f64, f64) {
     let s = &c.style;
     let edge = |l: UiLength| l.resolve(cw).unwrap_or(0.0);
-    let border = |styled: bool, w: f64| if styled { w } else { 0.0 };
+    let border = |styled: bool, w: f64| if styled { super::build::line_width(w) } else { 0.0 };
     let across = edge(s.padding.left) + edge(s.padding.right) + border(c.styled_left, c.border_left) + border(c.styled_right, c.border_right);
     let down = edge(s.padding.top) + edge(s.padding.bottom) + border(c.styled_top, c.border_top) + border(c.styled_bottom, c.border_bottom);
     let border_box = s.box_sizing == UiBoxSizing::BorderBox;

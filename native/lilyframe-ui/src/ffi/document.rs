@@ -1806,6 +1806,24 @@ pub unsafe extern "C" fn lf_ui_document_set_paint_window(
     OK
 }
 
+/// The device pixels a point covers from now on (1 in a new document): `UiDocument::set_paint_scale`. One that is not
+/// finite or not above 0 is `LF_UI_INVALID_ARGUMENT` and changes nothing. Added in version 52, no member changes.
+///
+/// # Safety
+/// `document` is a live handle from `lf_ui_document_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_set_paint_scale(document: *mut UiDocumentHandle, scale: f64) -> u32 {
+    if checked_range(document, 1).is_none() || !(scale.is_finite() && scale > 0.0) {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked; the caller guarantees exclusive use for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    handle.document.set_paint_scale(scale);
+    OK
+}
+
 /// Whether the next batches leave their layout to the first after them that does not (`held` 1, then 0):
 /// `UiDocument::hold_layout`. A change made of several batches is laid out once, by the last one or, `held` back to 0,
 /// by an empty one; until then the new nodes have no box, and the boxes and the paint are not to be read.
@@ -2241,6 +2259,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             layout.contain = contain_bits(raw.contain)?;
             layout.compressible = raw.contain & CONTAIN_COMPRESSIBLE != 0;
             layout.anonymous = raw.contain & CONTAIN_ANONYMOUS != 0;
+            layout.settles = raw.contain & CONTAIN_SETTLES != 0;
             layout.contain_intrinsic_width = intrinsic_size(&raw.contain_intrinsic_width)?;
             layout.contain_intrinsic_height = intrinsic_size(&raw.contain_intrinsic_height)?;
             layout.line_clamp = raw.line_clamp;
@@ -3681,7 +3700,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         ),
         contain: u32::from(layout.contain)
             | if layout.compressible { CONTAIN_COMPRESSIBLE } else { 0 }
-            | if layout.anonymous { CONTAIN_ANONYMOUS } else { 0 },
+            | if layout.anonymous { CONTAIN_ANONYMOUS } else { 0 }
+            | if layout.settles { CONTAIN_SETTLES } else { 0 },
         line_clamp: layout.line_clamp,
         contain_intrinsic_width: length(layout.contain_intrinsic_width),
         contain_intrinsic_height: length(layout.contain_intrinsic_height),
@@ -3745,7 +3765,7 @@ fn paint_flags(raw: u32) -> Option<(bool, bool)> {
 
 /// `LF_UI_CONTAIN_*` bits: any of the two, and of the six of document ABI 52.
 fn contain_bits(raw: u32) -> Option<u8> {
-    let raw = raw & !(CONTAIN_COMPRESSIBLE | CONTAIN_ANONYMOUS);
+    let raw = raw & !(CONTAIN_COMPRESSIBLE | CONTAIN_ANONYMOUS | CONTAIN_SETTLES);
     (raw & !u32::from(crate::flex::contain::ALL) == 0).then_some(raw as u8)
 }
 
@@ -3755,6 +3775,9 @@ pub(crate) const CONTAIN_COMPRESSIBLE: u32 = 1 << 8;
 /// The same word's `LF_UI_CONTAIN_ANONYMOUS` (document ABI 51 with it): an anonymous block, which percentage heights
 /// pass through (`flex::Style::anonymous`).
 pub(crate) const CONTAIN_ANONYMOUS: u32 = 1 << 9;
+/// The same word's `LF_UI_CONTAIN_SETTLES` (document ABI 52, added to it): a box painted from a whole device pixel
+/// (`flex::Style::settles`).
+pub(crate) const CONTAIN_SETTLES: u32 = 1 << 10;
 
 /// A `contain-intrinsic-size`: a finite nonnegative length in points, or auto for none.
 fn intrinsic_size(raw: &RawLength) -> Option<Length> {

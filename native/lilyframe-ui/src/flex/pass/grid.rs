@@ -2568,8 +2568,8 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
     let fixed = measure.others + (measure.other_count - 1.0) * gap;
     let most = (strings::MAX_GRID_LINE / measure.repeated_count).max(1);
     let count = match (available, minimum) {
-        (Some(available), _) if per > 0.0 => ((available - fixed) / per).floor(),
-        (None, Some(minimum)) if per > 0.0 => ((minimum - fixed) / per).ceil(),
+        (Some(available), _) if per > 0.0 => ((available - fixed) / per + 1e-9).floor(),
+        (None, Some(minimum)) if per > 0.0 => ((minimum - fixed) / per - 1e-9).ceil(),
         _ => 1.0,
     };
     (count.max(1.0) as u32).min(most)
@@ -3318,7 +3318,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         track.base += share;
                     }
                 }
-                let left = ((free - share * autos) * 64.0).round();
+                let left = crate::flex::in_units(free - share * autos).round();
                 if left >= 1.0 {
                     self.stretch_last_autos(frame, axis, left as u64);
                 }
@@ -3347,7 +3347,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 let track = &mut self.ws.grid_tracks[runs + (offset % range.period) as usize];
                 if track.max == Breadth::Auto && !track.collapsed {
-                    track.base += 1.0 / 64.0 / track.tracks();
+                    track.base += crate::text::unit() / track.tracks();
                     left -= 1;
                 }
             }
@@ -3362,7 +3362,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let room = |track: &GridTrack| track.limit - track.base;
         let open = |track: &GridTrack| !track.collapsed && room(track) > EPSILON;
         self.rank_tracks(span, |track| open(track).then(|| room(track) * track.tracks()));
-        let extra = if free.is_finite() { (free * 64.0).round() as i64 } else { 0 };
+        let extra = if free.is_finite() { crate::flex::in_units(free).round() as i64 } else { 0 };
         self.deal(span, extra, true, |track| {
             open(track).then(|| (track.tracks(), room(track) * track.tracks()))
         });
@@ -3621,7 +3621,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.rank_tracks(span, |track| {
                 affected(track).then(|| if equal { room(track) * track.tracks() } else { 0.0 })
             });
-            let extra = if space.is_finite() { (space * 64.0).round() as i64 } else { 0 };
+            let extra = if space.is_finite() { crate::flex::in_units(space).round() as i64 } else { 0 };
             let extra = self.deal(span, extra, true, |track| {
                 (affected(track) && room(track) > EPSILON && weight(track) > 0.0)
                     .then(|| (weight(track) * track.tracks(), room(track) * track.tracks()))
@@ -3710,13 +3710,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 (extra as f64 * ratio / sum) as i64
             };
             if room.is_finite() {
-                share = share.min((room * 64.0).round() as i64);
+                share = share.min(crate::flex::in_units(room).round() as i64);
             }
             let share = share.max(0);
             extra -= share;
             sum -= ratio;
             let track = &mut self.ws.grid_tracks[span.0 + offset];
-            track.increase += share as f64 / 64.0 / track.tracks();
+            track.increase += crate::flex::of_units(share as f64) / track.tracks();
         }
         extra
     }
@@ -5260,13 +5260,13 @@ fn hold_in_subgrid(lines: &mut [(i32, i32); 2], automatic: [bool; 2], subgrid: [
 /// it leaves over: (size, leftover), or none for a track that keeps its base size `base`. In 64ths, in floats, as
 /// Chromium carries it: `LayoutUnit::FromRawValue(fr_share + kFloatEpsilon)`, then the leftover floored at 0.
 fn fr_share(fraction: f64, factor: f64, tracks: f64, base: f64, leftover: f32) -> Option<(f64, f32)> {
-    let fr = (fraction * 64.0) as f32;
+    let fr = crate::flex::in_units(fraction) as f32;
     let share = fr * (factor * tracks) as f32 + leftover;
     if !share.is_finite() {
         return None;
     }
     let raw = (share + f32::EPSILON).trunc();
-    let size = f64::from(raw) / 64.0;
+    let size = crate::flex::of_units(f64::from(raw));
     (size >= base * tracks).then_some((size, (share - raw).max(0.0)))
 }
 
@@ -5314,5 +5314,5 @@ fn has_own_height(style: &Style, rows_sized: bool) -> bool {
 }
 
 fn track_percent(basis: f64, value: f64) -> f64 {
-    crate::flex::style::layout_unit(f64::from(basis as f32 * value as f32 / 100.0))
+    crate::flex::style::percent_unit(basis, value)
 }

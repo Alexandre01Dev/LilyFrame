@@ -4,7 +4,7 @@
 // before it as it was; one that dies meanwhile is started again. In real FrogLight processes, counted by the system.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { probe, built } = require('./helpers.cjs');
+const { probe, built, noPageHosts } = require('./helpers.cjs');
 
 const PAGES = `
   const http = require('node:http');
@@ -31,7 +31,7 @@ const PAGES = `
   await win.loadURL('about:blank').catch(() => {});
 `;
 
-test('a navigation starts its page host while the server answers, and shows its page in it', { skip: !built && 'FrogLight is not built', timeout: 90000 }, () => {
+test('a navigation starts its page host while the server answers, and shows its page in it', { skip: noPageHosts || !built && 'FrogLight is not built', timeout: 90000 }, () => {
   const out = probe(
     `${PAGES}
     await wc.loadURL(base + '/one?q=1#h');
@@ -56,7 +56,7 @@ test('a navigation starts its page host while the server answers, and shows its 
   assert.deepEqual(out.after, ['/slow', '/slow ran', 640, 400]);
 });
 
-test('a navigation that shows no page leaves no host; one whose host died is shown all the same', { skip: !built && 'FrogLight is not built', timeout: 90000 }, () => {
+test('a navigation that shows no page leaves no host; one whose host died is shown all the same', { skip: noPageHosts || !built && 'FrogLight is not built', timeout: 90000 }, () => {
   const out = probe(
     `${PAGES}
     await wc.loadURL(base + '/one');
@@ -92,7 +92,7 @@ test('a navigation that shows no page leaves no host; one whose host died is sho
   assert.deepEqual(out.afterDead, [2, '/slow2 ran']);
 });
 
-test('a navigation expected: its host is there before it, taken by it, or ended when none comes', { skip: !built && 'FrogLight is not built', timeout: 90000 }, () => {
+test('a navigation expected: its host is there before it, taken by it, or ended when none comes', { skip: noPageHosts || !built && 'FrogLight is not built', timeout: 90000 }, () => {
   const out = probe(
     `${PAGES}
     await wc.loadURL(base + '/one');
@@ -137,7 +137,7 @@ test('a navigation expected: its host is there before it, taken by it, or ended 
   assert.deepEqual([out.beside, out.end, out.closed], [3, 2, 1]);
 });
 
-test('a host started ahead with other arguments than its page is given is not used', { skip: !built && 'FrogLight is not built', timeout: 90000 }, () => {
+test('a host started ahead with other arguments than its page is given is not used', { skip: noPageHosts || !built && 'FrogLight is not built', timeout: 90000 }, () => {
   const out = probe(
     `${PAGES}
     const net = (local) => (process.env.UNBOUND_ELECTRON_VIEW_ARGS = JSON.stringify(['--net', '*,localNetwork=' + local]));

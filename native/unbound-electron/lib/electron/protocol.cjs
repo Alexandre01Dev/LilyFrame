@@ -312,6 +312,17 @@ function spoolSite(url, within = null) {
 }
 
 /**
+ * A name of an address as a file's. A page is named to its window with its query and its fragment after it: a `?` and a `#`
+ * that are the name's own (`/a%23b`) are written otherwise, or the window looked for `/a` and closed. So is, on Windows, what
+ * it refuses in a name: it takes none of `< > : " | ? * \\`, no control character, and drops a
+ * last dot or space. Each is at its place in U+F000 to U+F07F, as Cygwin and WSL write them. The window reads the address
+ * back (lilyframe-compiler's site.rs, `scheme_site_address`). `/wiki/File:a.png` was the stream `a.png` of a file `File`:
+ * its window closed; `/a|b` was a page whose `location` was another.
+ */
+const REFUSED = process.platform === 'win32' ? /[<>:"|?*#\\\x01-\x1f]|[. ]$/g : /[?#]/g;
+const fileName = (name) => name.replace(REFUSED, (c) => String.fromCharCode(0xf000 + c.charCodeAt(0)));
+
+/**
  * The bytes a handler answered for `url`, written where the spool mirrors it (a path ending in `/`: its index.html);
  * where that cannot be (a file where a folder is needed, or the reverse), under its site's .other folder. With
  * `options.query`, an address with a query has a file of its own beside the one its path names (`image~<hash>` for
@@ -330,7 +341,7 @@ function spool(url, bytes, options = {}) {
     rel = site.pathname;
   }
   if (rel === '' || rel.endsWith('/')) rel += 'index.html';
-  const names = rel.split('/').filter((p) => p && p !== '.' && p !== '..');
+  const names = rel.split('/').filter((p) => p && p !== '.' && p !== '..').map(fileName);
   // (Before, `/image?id=1` and `/image?id=2` were one file, the one written last: a page's two pictures drawn alike,
   // the host's store keeping the first one's decoded under that path.)
   if (options.query && site.search && names.length) {

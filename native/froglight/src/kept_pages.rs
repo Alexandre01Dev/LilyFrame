@@ -108,7 +108,10 @@ impl Page {
 
     /// Used again now: not the next to be removed.
     pub fn touch(&self) {
-        let _ = std::fs::File::open(self.folder.join(&self.file)).and_then(|f| f.set_modified(SystemTime::now()));
+        // (Windows refuses a file's times to a handle that only reads it: the page used last was the first removed.)
+        let mut how = std::fs::File::options();
+        how.read(cfg!(not(windows))).write(cfg!(windows));
+        let _ = how.open(self.folder.join(&self.file)).and_then(|f| f.set_modified(SystemTime::now()));
     }
 }
 
@@ -208,8 +211,10 @@ mod tests {
 
     #[test]
     fn the_option_names_a_folder_and_a_page() {
-        let page = Page::parse(r#"{"folder":"/profile/compiled","name":"00ff00ff00ff00ff","max":1000,"again":true}"#).unwrap();
-        assert_eq!(page, Page { folder: "/profile/compiled".into(), file: "00ff00ff00ff00ff.lfk".into(), max: 1000, again: true, pictures: false });
+        // (A full path has a drive on Windows.)
+        let rooted = |text: &str| if cfg!(windows) { text.replace("/profile", "C:/profile") } else { text.to_owned() };
+        let page = Page::parse(&rooted(r#"{"folder":"/profile/compiled","name":"00ff00ff00ff00ff","max":1000,"again":true}"#)).unwrap();
+        assert_eq!(page, Page { folder: rooted("/profile/compiled").into(), file: "00ff00ff00ff00ff.lfk".into(), max: 1000, again: true, pictures: false });
         assert_eq!(page.picture(), None, "none unless asked for");
         for bad in [
             "",
@@ -219,7 +224,7 @@ mod tests {
             r#"{"folder":"/profile","name":"00FF00ff00ff00ff"}"#,
             r#"{"folder":"/profile","name":"00ff"}"#,
         ] {
-            assert!(Page::parse(bad).is_err(), "{bad}");
+            assert!(Page::parse(&rooted(bad)).is_err(), "{bad}");
         }
     }
 
@@ -287,7 +292,7 @@ mod tests {
         for i in 0..3 {
             named(i).save(7, &[i as u8; 1000]);
             let used = SystemTime::now() - Duration::from_secs(100 - i);
-            std::fs::File::open(page.folder.join(&named(i).file)).unwrap().set_modified(used).unwrap();
+            std::fs::File::options().write(true).open(page.folder.join(&named(i).file)).unwrap().set_modified(used).unwrap();
         }
         named(0).touch();
         named(3).save(7, &[3; 1000]);

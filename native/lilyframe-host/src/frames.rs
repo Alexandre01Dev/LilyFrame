@@ -662,14 +662,19 @@ impl View {
         let masks_left = list.mask_budget;
         let masks_lent = masks_left / 2;
         list.mask_budget = masks_lent;
+        let small_left = list.small_mask_budget;
+        list.small_mask_budget = small_left / 2;
         // And what it may measure of dashed corners.
         let corners_left = list.corner_budget;
         list.corner_budget = corners_left / 2;
         // (The iframes inside it are its own: loaded as its subframes, `Asker`.)
         let asker = view.asker.clone();
+        // (Zoomed as the page it is in.)
+        view.doc.set_zoom(self.doc.zoom());
         let drawn = crate::electron::asked_by(&asker, || view.frame(host, list, content, scale));
         list.dash_budget = left - (lent - list.dash_budget.min(lent));
         list.mask_budget = masks_left - (masks_lent - list.mask_budget.min(masks_lent));
+        list.small_mask_budget = small_left - (small_left / 2 - list.small_mask_budget.min(small_left / 2));
         list.corner_budget = corners_left - (corners_left / 2 - list.corner_budget.min(corners_left / 2));
         list.pop_clip();
         match drawn {
@@ -815,6 +820,7 @@ impl View {
             Ok(opened) => {
                 let mut view = opened.view;
                 view.nested = true;
+                view.doc.set_zoom(self.doc.zoom());
                 // Its origin: an opaque one in a sandbox without allow-same-origin (or when its record does not say) and
                 // for a data: URL's document; this page's for a srcdoc (about:), as a browser's; else its own address's
                 // (a file's: "null").

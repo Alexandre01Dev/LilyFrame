@@ -1696,22 +1696,23 @@ impl Compilation {
         // A size of 0 is sent as it is (document ABI 40): no advance but the letter and word spacing, lines of no
         // height when normal or a number. Its font is the face's 1 px one (the host's document keys it so).
         let (lines, decoration_style) = decoration_of(c);
+        let [underline, overline, line_through] = c.text_lines();
         let ts = TextStyle {
             font_size: size,
             rgba: color,
             line_height,
             letter_spacing: c.letter_spacing() + tracking,
             face,
-            underline: c.underline_own || c.underline_inherited,
-            overline: c.overline_own || c.overline_inherited,
-            line_through: c.line_through_own || c.line_through_inherited,
+            underline,
+            overline,
+            line_through,
             unsmoothed: unsmoothed(c),
             unligated: unligated(c) || self.unligated_by_rule(c),
             decoration_rgba: if lines == color { 0 } else { lines },
             shadow: text_shadow_of(c),
             decoration_style,
-            underline_offset: if c.underline_own || c.underline_inherited { underline_offset_of(c) } else { None },
-            decoration_thickness: if c.underline_own || c.underline_inherited || c.overline_own || c.overline_inherited || c.line_through_own || c.line_through_inherited { decoration_thickness_of(c) } else { None },
+            underline_offset: if underline { underline_offset_of(c) } else { None },
+            decoration_thickness: if underline || overline || line_through { decoration_thickness_of(c) } else { None },
             emphasis: self.emphasis_of(c),
         };
         let make = |part: &str, part_face: Option<String>, small: bool| -> Node {
@@ -1907,6 +1908,26 @@ impl Compilation {
         Some(face)
     }
 
+    /// Whether the page is compiled for a system (`Platform::platforms`).
+    pub(crate) fn is_on(&self, system: &str) -> bool {
+        self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == system))
+    }
+
+    /// What a drop-down list keeps before its caption, after it (its arrow) and over and under it, at a CSS zoom of `zoom`:
+    /// 4, 16 and 1 px, in whole pixels of the screen. What goes over and under is cut to them: nothing at 90 %, a pixel from
+    /// 100 to 150 %, two at 200 % (Edge 159, ten fonts and sizes). Before and after, both were measured together: 18, 20, 21,
+    /// 25, 30 and 40 pixels at 90, 100, 110, 125, 150 and 200 %; the one rounded and the other cut is a fit of those six
+    /// values, not a rule read or proven. macOS's were not measured, and stay as they were.
+    pub(crate) fn menu_room(&self, zoom: f64) -> (f64, f64, f64) {
+        let (before, after, over) = (4.0 * zoom, 16.0 * zoom, zoom);
+        if self.is_on("macos") {
+            return (before, after, over);
+        }
+        let scale = lilyframe_truetype::screen_scale();
+        let cut = |v: f64| (v * scale + 1e-5).floor() / scale;
+        ((before * scale).round() / scale, cut(after), cut(over))
+    }
+
     /// A field's average character width and the room it keeps for one wide character, as Blink takes them on macOS
     /// (`LayoutTextControl::GetAvgCharWidth`, `SimpleFontData::PlatformInit`): the advance of the face's `x`, rounded
     /// when that rounds it up (`max(x, roundf(x))`, as measured), and its rounded ascent. A family Blink does not trust
@@ -1917,7 +1938,7 @@ impl Compilation {
     /// columns, every width exact (`ceil(A × size + M − A)`, a text area `ceil(A × cols) + 16`). Not
     /// `system-ui`: San Francisco's widths change with its size in a way the face's file does not tell.
     fn mac_field_char_widths(&self, c: &Computed) -> Option<(f64, f64)> {
-        if !self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == "macos")) {
+        if !self.is_on("macos") {
             return None;
         }
         let measure = self.options.text_width.as_ref()?;
@@ -1939,13 +1960,14 @@ impl Compilation {
     /// layout_text_control.cc), and the width of the box every glyph of the face fits in (head's xMax - xMin), rounded
     /// (simple_font_data.cc). The field is `ceil(A × (size - 1) + M)` wide: measured in Edge 158 on Windows 11, 9 families
     /// (Segoe UI, Arial, Times New Roman, Georgia, Verdana, Tahoma, Consolas, Courier New, Calibri) at 10 to 20 px, sizes
-    /// 1, 10 and 30, all 162 exact. None on another platform, or when the face cannot be measured.
-    fn windows_field_char_widths(&self, c: &Computed) -> Option<(f64, f64)> {
-        if !self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == "windows")) {
+    /// 1, 10 and 30, all 162 exact. None on another platform, or when the face cannot be measured. In the screen's pixels,
+    /// `scale` a CSS pixel, as the page is zoomed (Edge 159 at 90, 110, 125, 150 and 200 %).
+    fn windows_field_char_widths(&self, c: &Computed, scale: f64) -> Option<(f64, f64)> {
+        if !self.is_on("windows") {
             return None;
         }
         let measure = self.options.text_width.as_ref()?;
-        let (face, size) = (self.face_of(c), c.font_size);
+        let (face, size) = (self.face_of(c), c.font_size * scale);
         let x = measure(&face, size, "x")?;
         let widest = crate::site::font_box_width(&face, size)?;
         (x > 0.0 && widest > 0.0).then(|| (x.max(x.round()), widest.round()))
@@ -1964,14 +1986,25 @@ impl Compilation {
         // A number field of a known range is as wide as its longest number, its two buttons beside it.
         let digits = if area { None } else { number_field_digits(e) };
         let size = digits.filter(|&n| n > 0).unwrap_or_else(|| number("size", 20));
-        let windows = if area { None } else { self.windows_field_char_widths(c) };
+        let scale = lilyframe_truetype::screen_scale();
+        let windows = self.windows_field_char_widths(c, scale);
+        // (A zoom is a single's, a hair over 1.1: 121 pixels are not 122.)
+        let up = |v: f64| (v - 1e-4).ceil();
         // Its scrollbar's room, but where it cannot have one (Blink's TextAreaIntrinsicInlineSize).
         let bars = lot48::overflow_axes(s.overflow).1;
         let bar = |width: f64| if matches!(bars, UiOverflow::Hidden | UiOverflow::Clip) || c.scrollbar_keyword == "none" { 0.0 } else { width };
         let content = match self.mac_field_char_widths(c) {
+            // A text area's: `cols` average characters, the whole rounded up, and the room of the system's bar, whatever bar the
+            // page is drawn with: its pixels are the screen's, whatever the page's zoom (Edge 159: 15 at 90 to 200 %, 19 and 23
+            // on a screen of 125 and 150 %; 10 for a thin one).
+            _ if area && let Some((average, _)) = windows => {
+                let system = if c.scrollbar_keyword == "thin" { WINDOWS_THIN_SCROLLBAR } else { WINDOWS_SCROLLBAR };
+                let room = (system * crate::device::get().pixel_ratio).round() / scale;
+                up(average * number("cols", 20) as f64) / scale + bar(room)
+            }
             _ if windows.is_some() => {
                 let (average, widest) = windows.unwrap_or_default();
-                (average * (size - 1) as f64 + widest).ceil()
+                up(average * (size - 1) as f64 + widest) / scale
             }
             // Blink's: `cols` average characters and its scrollbar's room for a text area, `size` average characters and
             // room for one wide character for a field, the whole rounded up (measured in Brave on macOS).
@@ -1979,16 +2012,15 @@ impl Compilation {
             Some((average, widest)) if widest > average => (average * size as f64 + widest - average).ceil(),
             Some((average, _)) => (average * size as f64).ceil(),
             // Elsewhere (and a face that cannot be measured), the fixed proportions of a 13.333 px Arial field.
-            None if area => (number("cols", 20) as f64 * font_size * 0.55).ceil() + bar(self.options.scrollbar_width),
+            None if area => (number("cols", 20) as f64 * font_size * 0.55 * scale).ceil() / scale + bar(self.options.scrollbar_width),
             None => (round(font_size * 0.525) * size as f64).ceil() + round(font_size * 2.7) - round(font_size * 0.525),
         } + if digits.is_some() { (SPIN_BUTTON_WIDTH * c.zoom as f64).ceil() } else { 0.0 };
         let line = match c.line_height_kind {
             LineHeightKind::Number if area => c.line_height * font_size,
             LineHeightKind::Length if area => c.line_height,
-            _ => field_line(c).unwrap_or_else(|| {
-                // Its font's own line, as its text is set (macOS's Menlo at 13.333 px: 15, and 15.5 on a Retina screen).
-                if cfg!(target_os = "macos") { self.list_line_height(c) } else { round(font_size * 1.125) }
-            }),
+            // Its font's own line, as its text is set (macOS's Menlo at 13.333 px: 15, and 15.5 on a Retina screen; Edge 159
+            // on Windows: Segoe UI at 15 px, 20, Consolas at 20 px, 23).
+            _ => field_line(c).unwrap_or_else(|| self.list_line_height(c)),
         };
         // (A field is as high as its text, but where it is size-contained.)
         let height = if area {
@@ -2796,9 +2828,8 @@ pub(super) fn ui_white_space(white_space: &str) -> UiWhiteSpace {
 /// A text's decoration lines: their colour (its element's own lines', else those its ancestors give it; 0 when there
 /// are none) and their style the same way (solid when none is named: 0; 1 double, 2 dotted, 3 dashed, 4 wavy).
 fn decoration_of(c: &Computed) -> (u32, u8) {
-    let own_lines = c.underline_own || c.overline_own || c.line_through_own;
-    let any_lines = own_lines || c.underline_inherited || c.overline_inherited || c.line_through_inherited;
-    if !any_lines {
+    let own_lines = c.own_lines() != [false; 3];
+    if c.text_lines() == [false; 3] {
         return (0, 0);
     }
     let lines = fade(if own_lines { c.decoration_color.unwrap_or(c.color) } else { c.decoration_inherited_rgba }, if c.shows_contents() { c.group_opacity() } else { 0.0 });
@@ -3269,7 +3300,7 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
     // Its offset and width within the core's coordinates (LF_UI_MAX_COORDINATE; security audit E1 of the hosts at
     // ABI 41/43: an offset of 1e8 px drew a ring of 400 million dots). The C# `OutlineOf` does the same.
     const MAX_COORDINATE: f64 = 1e9;
-    let mut offset = c.outline_offset.clamp(-MAX_COORDINATE, MAX_COORDINATE);
+    let mut offset = line_offset(c.outline_offset.clamp(-MAX_COORDINATE, MAX_COORDINATE));
     if auto {
         let bordered = style.border.top > 0.0 || style.border.right > 0.0 || style.border.bottom > 0.0 || style.border.left > 0.0;
         offset -= 1.0 + if bordered { 1.0 } else { 0.0 };
@@ -3287,9 +3318,22 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
 
 /// A line's width as Blink keeps it (StyleBuilderConverter's ClampLineWidth, core/css/resolver/style_builder_converter.cc
 /// @158.0.8127.100; read, not copied): under a pixel but above none, a pixel; otherwise whole pixels, rounded down
-/// (security audit N2: an outline 1e-30 px wide was dotted at that pitch). The C# `LineWidth`.
+/// (security audit N2: an outline 1e-30 px wide was dotted at that pitch). The C# `LineWidth`. The pixels are the screen's,
+/// the page zoomed as it is: a border, an outline and a column's rule of 1, 1.5, 1.7, 2 and 3 px are of 0.8, 0.8, 1.6, 1.6
+/// and 2.4 px in Edge 159 at 125 %, a screen's scale or a page's zoom, and of 1.11, 1.11, 1.11, 1.11 and 2.22 px at 90 %
+/// (tests/line_widths.rs). An underline's thickness is not one: it keeps its own.
 pub(crate) fn line_width(width: f64) -> f64 {
-    if width > 0.0 && width < 1.0 { 1.0 } else { width.floor() }
+    if !(width > 0.0) {
+        return 0.0;
+    }
+    let scale = lilyframe_truetype::screen_scale();
+    // (A zoom is a single's: 1.2 a hair under it.)
+    (width * scale + 1e-5).floor().max(1.0) / scale
+}
+
+/// An outline's offset, whole pixels as a line's width is, towards the box from either side (measured as it is).
+pub(crate) fn line_offset(offset: f64) -> f64 {
+    line_width(offset.abs()).copysign(offset)
 }
 
 /// A date or time input's type (date, time, datetime-local, month, week); None for anything else.
@@ -4296,6 +4340,10 @@ const INVALID_AVERAGE_WIDTH_FAMILIES: [&str; 34] = [
 /// The room a text area keeps for its scrollbar in its intrinsic width on macOS: 16, though overlay scrollbars take
 /// none (Brave, Chromium 158: a 20-column text area of 8 px characters is 176 wide, its client width as much).
 const MAC_TEXT_AREA_SCROLLBAR: f64 = 16.0;
+
+/// Windows' own scrollbar and a thin one, which a text area keeps room for (`size_field`).
+const WINDOWS_SCROLLBAR: f64 = 15.0;
+const WINDOWS_THIN_SCROLLBAR: f64 = 10.0;
 
 /// An element's border-shape as drawn (`clip_path::BorderShape`): its shape, stroked by its first side that has a style
 /// (top, left, bottom, right: CSS Borders 4 §7.6's block-start, inline-start, block-end, inline-end in horizontal-tb,

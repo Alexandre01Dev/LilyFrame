@@ -505,8 +505,11 @@
   Object.defineProperty(G, 'origin', { get: () => new URL(currentURL()).origin, configurable: true });
   Object.defineProperty(G, 'length', { get: () => N.elements(mainDocument, 1, 'iframe').length, configurable: true });
   Object.defineProperty(G, 'event', { get: () => currentEvent, set(v) { Object.defineProperty(G, 'event', { value: v, writable: true, configurable: true }); }, configurable: true });
+  // A window's inner size is whole, as Edge 159 has a zoomed page's: to the nearest, but truncated where a CSS pixel is
+  // smaller than the screen's.
+  const wholeSize = (size) => (viewport[2] < 1 ? Math.trunc(size) : Math.round(size));
   for (const [name, index] of [['innerWidth', 0], ['innerHeight', 1], ['outerWidth', 0], ['outerHeight', 1], ['devicePixelRatio', 2]])
-    Object.defineProperty(G, name, { get: () => viewport[index], set(v) { Object.defineProperty(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
+    Object.defineProperty(G, name, { get: () => (name[0] === 'i' ? wholeSize(viewport[index]) : viewport[index]), set(v) { Object.defineProperty(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
   Object.defineProperty(G, 'name', { get: () => frameName, set: (v) => { frameName = String(v); }, configurable: true });
   // An application's own: the computer's files, when the host gives them to this page (a site of this computer, as
   // VsCompiled's 'file' scheme uses them). Synchronous, as the host answers; an error has the code Node gives it

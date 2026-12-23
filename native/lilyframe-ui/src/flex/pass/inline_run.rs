@@ -128,7 +128,7 @@ impl LineMode {
         if !self.central {
             return size;
         }
-        let under = (size * 32.0).trunc() / 64.0;
+        let under = crate::flex::of_units((crate::flex::in_units(size) / 2.0).trunc());
         if under.is_finite() { size - under } else { size }
     }
 

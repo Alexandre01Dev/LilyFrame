@@ -834,6 +834,10 @@ void lf_ui_context_destroy(lf_ui_context *context);
 /* Nor this one (document ABI 51, added to it): an anonymous block a compiler puts around a box's content; percentage
  * heights in it refer to its own containing block's height. */
 #define LF_UI_CONTAIN_ANONYMOUS (1u << 9)
+/* Nor this one (document ABI 52, added to it): a box painted from a whole device pixel: its border box's corner is rounded
+ * there (lf_ui_document_set_paint_scale) and all that is in it is painted from the rounded one, as Chromium paints a box of
+ * paint containment, of content-visibility, or whose will-change names a transformation. Its layout does not change. */
+#define LF_UI_CONTAIN_SETTLES (1u << 10)
 #define LF_UI_TEXT_DIRECTION_LTR 0u
 #define LF_UI_TEXT_DIRECTION_RTL 1u
 #define LF_UI_WRITING_MODE_HORIZONTAL_TB 0u
@@ -2055,6 +2059,11 @@ uint32_t lf_ui_document_read_paint(lf_ui_document *document, lf_ui_paint_command
  * vertically bounds it. A band not finite, or upside down, paints everything. */
 uint32_t lf_ui_document_set_paint_window(lf_ui_document *document, uint32_t enabled, double top,
                                          double bottom);
+
+/* The device pixels a point covers (1 in a new document): where the boxes of LF_UI_CONTAIN_SETTLES are painted from, and
+ * hit, by the next lf_ui_document_read_paint and hit tests. INVALID_ARGUMENT, the scale unchanged, for one that is not
+ * finite or not above 0. Added in version 52, no member changes. */
+uint32_t lf_ui_document_set_paint_scale(lf_ui_document *document, double scale);
 
 /* Leaves the layout of the next batches to the first after them that does not (held 1, then 0): a change
  * made of several batches is laid out once, by the last one or, held back to 0, by an empty one. Until

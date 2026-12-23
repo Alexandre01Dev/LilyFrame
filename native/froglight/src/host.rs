@@ -17,6 +17,11 @@ const LINEAR: i32 = 1;
 /// The largest physical size whose ASCII is rasterized when its face is made (UIFontCache.PrecacheAsciiUpTo).
 const PRECACHE_ASCII_UP_TO: f32 = 48.0;
 
+/// The glyphs made at one scale: `EngineHost::glyphs`, `offset_glyphs` and `gray_glyphs`.
+type KeptGlyphs = (IdMap<(i32, u32), Option<Glyph>>, IdMap<(i32, u32, i32), Option<Glyph>>, IdMap<(i32, u32, i32), Option<Glyph>>);
+/// How many zooms' glyphs are kept beside those in use (`page_zoom`).
+const KEPT_ZOOMS: usize = 3;
+
 pub struct EngineHost<'a> {
     pub e: &'a Engine,
     pub window: i32,
@@ -33,6 +38,11 @@ pub struct EngineHost<'a> {
     pub offset_glyphs: IdMap<(i32, u32, i32), Option<Glyph>>,
     /// Grayscale glyphs (a filtered layer's text), by face, character and quarter-pixel offset.
     pub gray_glyphs: IdMap<(i32, u32, i32), Option<Glyph>>,
+    /// The scale without `page_zoom`, and the glyphs of the other zooms a window's pages were drawn at, by the scale they
+    /// were made for (`KEPT_ZOOMS` at most): a frame of a window at 100 % whose view is at 150 % goes from one to the other
+    /// and back, and each time forgot them all.
+    unzoomed: f32,
+    kept_glyphs: Vec<(u32, KeptGlyphs)>,
     /// The glyphs `text_ahead` was told of and that were never drawn: their fonts, codepoints, quarters and flags.
     ahead: (Vec<i32>, Vec<u32>, Vec<i32>, Vec<i32>),
     pub corrected: IdMap<i32, bool>,
@@ -244,6 +254,8 @@ impl<'a> EngineHost<'a> {
             glyphs: IdMap::default(),
             offset_glyphs: IdMap::default(),
             gray_glyphs: IdMap::default(),
+            unzoomed: scale,
+            kept_glyphs: Vec::new(),
             ahead: Default::default(),
             corrected: IdMap::default(),
             grayscale_surface: crate::win_polish::glass_requested() || crate::app::window_effect().is_some(),
@@ -310,6 +322,7 @@ impl<'a> EngineHost<'a> {
     /// Updates the device/raster scale, invalidating logical-scaled `Glyph` entries when the scale changes (e.g. moving a
     /// window between a 2x Retina display and a 1x external monitor, or changing pinch-zoom raster scale).
     pub fn set_scale(&mut self, scale: f32) {
+        self.unzoomed = scale;
         if scale.to_bits() != self.scale.to_bits() {
             self.scale = scale;
             self.last_font = None;
@@ -317,6 +330,7 @@ impl<'a> EngineHost<'a> {
             self.glyphs.clear();
             self.offset_glyphs.clear();
             self.gray_glyphs.clear();
+            self.kept_glyphs.clear();
         }
     }
 
@@ -771,6 +785,11 @@ impl EngineHost<'_> {
         self.glyphs.retain(|(font, _), _| live.contains(font));
         self.offset_glyphs.retain(|(font, _, _), _| live.contains(font));
         self.gray_glyphs.retain(|(font, _, _), _| live.contains(font));
+        for (_, (plain, offset, gray)) in &mut self.kept_glyphs {
+            plain.retain(|(font, _), _| live.contains(font));
+            offset.retain(|(font, _, _), _| live.contains(font));
+            gray.retain(|(font, _, _), _| live.contains(font));
+        }
     }
 
     /// What the glyphs rasterized hold in the engine's atlases, for the memory budget: the atlas pages they are on, each
@@ -833,6 +852,29 @@ impl EngineHost<'_> {
 }
 
 impl Host for EngineHost<'_> {
+    fn page_zoom(&mut self, zoom: f32) {
+        let scale = if zoom == 1.0 { self.unzoomed } else { self.unzoomed * zoom };
+        if scale.to_bits() == self.scale.to_bits() {
+            return;
+        }
+        let next = match self.kept_glyphs.iter().position(|(at, _)| *at == scale.to_bits()) {
+            Some(i) => self.kept_glyphs.remove(i).1,
+            None => Default::default(),
+        };
+        let (plain, offset, gray) = next;
+        let before = (
+            std::mem::replace(&mut self.glyphs, plain),
+            std::mem::replace(&mut self.offset_glyphs, offset),
+            std::mem::replace(&mut self.gray_glyphs, gray),
+        );
+        if self.kept_glyphs.len() >= KEPT_ZOOMS {
+            self.kept_glyphs.remove(0);
+        }
+        self.kept_glyphs.push((self.scale.to_bits(), before));
+        self.scale = scale;
+        self.last_font = None;
+    }
+
     fn fonts_in_use(&mut self, fonts: &[(String, f32)]) {
         let Some(unload) = self.e.optional.font_unload else { return };
         // The keys `font` makes for them.

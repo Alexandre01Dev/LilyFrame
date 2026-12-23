@@ -294,6 +294,7 @@ impl UiContain {
     pub const Spaced: Self = Self(128);
     pub const Compressible: Self = Self(256);
     pub const Anonymous: Self = Self(512);
+    pub const Settles: Self = Self(1024);
 }
 impl core::ops::BitOr for UiContain { type Output = Self; fn bitor(self, o: Self) -> Self { Self(self.0 | o.0) } }
 impl core::ops::BitOrAssign for UiContain { fn bitor_assign(&mut self, o: Self) { self.0 |= o.0; } }

@@ -1426,7 +1426,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let edge = |property: usize, own: Length, reference: f64, moved: f64| inset(property, own, reference).map_or(0.0, |inset| inset + moved);
         let (left, right) = (edge(0, style.inset.left, cb.0, -moved[0]), edge(2, style.inset.right, cb.0, moved[0]));
         let (top, bottom) = (edge(1, style.inset.top, cb.1, -moved[1]), edge(3, style.inset.bottom, cb.1, moved[1]));
-        let slack = 1.0 / 64.0;
+        let slack = crate::text::unit();
         // Both insets of an axis at their anchor's center (`position-area` over the three tracks of that axis, a box of a
         // definite size centered on its anchor: `compiler::finish::position_area`) leave it its whole containing block
         // there, the area's (WPT css-anchor-position `container-queries/anchored-fallback-color-change`: `position-area:

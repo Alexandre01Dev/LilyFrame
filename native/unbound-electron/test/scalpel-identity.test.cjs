@@ -46,7 +46,9 @@ test('the committed icons are what make-icon draws, at every size, with their co
     const { width, height, rgba } = readPng(file);
     assert.deepEqual([width, height], [size, size], `${path.basename(icon.ICONS[i])} is ${size} square`);
     assert.ok(rgba.equals(icon.draw(size)), `${path.basename(icon.ICONS[i])} is make-icon's drawing (run it again after a change)`);
-    assert.ok(icon.png(size, icon.draw(size)).equals(file), 'and its bytes, so the files only change with the picture');
+    // (Its compressed bytes are those of the zlib that wrote them, macOS's Node: another's may pack the same rows otherwise.)
+    assert.ok(readPng(icon.png(size, icon.draw(size))).rgba.equals(rgba), 'what it writes is that picture');
+    if (process.platform === 'darwin') assert.ok(icon.png(size, icon.draw(size)).equals(file), 'and its bytes, so the files only change with the picture');
     // The system's margin: the corners transparent, the middle opaque.
     assert.equal(rgba[3], 0, 'top-left corner transparent');
     assert.equal(rgba[(size * size - 1) * 4 + 3], 0, 'bottom-right corner transparent');
@@ -76,7 +78,7 @@ test("the app's name and the window's icon, as Electron takes them", () => {
   assert.equal(pkg.name, 'scalpel', 'the package keeps its name');
   const main = fs.readFileSync(path.join(WINDOW, 'main.cjs'), 'utf8');
   assert.match(main, /const ICON = path\.join\(__dirname, 'icons', 'scalpel-512\.png'\)/);
-  assert.match(main, /title: 'Scalpel',\n\s+icon: ICON,/);
+  assert.match(main, /title: 'Scalpel',\r?\n\s+icon: ICON,/);
   assert.match(main, /app\.dock\.setIcon\(ICON\)/);
 });
 

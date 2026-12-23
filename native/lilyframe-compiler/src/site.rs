@@ -126,6 +126,60 @@ pub fn components_within(root: &std::path::Path, path: &std::path::Path) -> bool
     p.len() >= r.len() && r.iter().zip(&p).all(|(a, b)| eq(a, b))
 }
 
+/// Whether `path` is one of the folders `refused`, which nothing may reach, or in one, whichever way each is written: with
+/// Windows' `\\?\` before a drive or a share, `/` for `\`, `.` and `..`, in a case of its own, with a final dot or space or a
+/// stream's name (what the system leaves out of a folder's). For a list of what is refused, where `components_within`, which
+/// takes `C:` and `\\?\C:` for two drives, would let through what it does not know. True for a path that says nothing by
+/// itself (a relative one, a device's, a `..` elsewhere than on Windows, which a link may lead anywhere), and for a folder of
+/// the list that does. Nothing is resolved here: links and short names are the caller's (`confine`, `resolve_deepest`).
+pub fn refused_within<'a>(refused: impl IntoIterator<Item = &'a std::path::PathBuf>, path: &std::path::Path) -> bool {
+    let Some(path) = plain_names(path) else { return true };
+    refused.into_iter().any(|folder| plain_names(folder).is_none_or(|folder| path.starts_with(&folder)))
+}
+
+/// An absolute path's names as `refused_within` compares them, its drive (`c:`), its volume or its share (`\\host\share`)
+/// first; None for any other path.
+fn plain_names(path: &std::path::Path) -> Option<Vec<String>> {
+    let text = path.to_string_lossy();
+    if !cfg!(windows) {
+        let names = text.strip_prefix('/')?.split('/').filter(|n| !matches!(*n, "" | "."));
+        return names.map(|n| (n != "..").then(|| n.to_owned())).collect();
+    }
+    let text = text.replace('/', "\\").lower_invariant();
+    let verbatim = text.strip_prefix(r"\\?\").or_else(|| text.strip_prefix(r"\??\"));
+    let share = match verbatim {
+        Some(v) => v.strip_prefix(r"unc\"),
+        None => text.strip_prefix(r"\\"),
+    };
+    let (root, rest) = if let Some(share) = share {
+        // (`\\.\x` is a device's.)
+        let (host, rest) = share.split_once('\\').filter(|(host, _)| !matches!(*host, "" | "." | "?"))?;
+        let (name, rest) = rest.split_once('\\').unwrap_or((rest, ""));
+        (format!(r"\\{host}\{name}"), rest)
+    } else {
+        let whole = verbatim.unwrap_or(&text);
+        let (drive, rest) = whole.split_once('\\')?;
+        let letter = drive.len() == 2 && drive.as_bytes()[0].is_ascii_alphabetic() && drive.ends_with(':');
+        if !letter && !(verbatim.is_some() && drive.starts_with("volume{")) {
+            return None;
+        }
+        (drive.to_owned(), rest)
+    };
+    let mut names = vec![root];
+    for name in rest.split('\\') {
+        if name == ".." {
+            names.truncate((names.len() - 1).max(1));
+            continue;
+        }
+        // (`x:stream` and `x::$INDEX_ALLOCATION` are the folder `x`'s; `.` is nothing.)
+        let plain = name.split(':').next().unwrap_or("").trim_end_matches(['.', ' ']);
+        if !plain.is_empty() {
+            names.push(plain.to_owned());
+        }
+    }
+    Some(names)
+}
+
 /// The most links a path may go through (Windows' and Linux's own limit).
 const MAX_LINKS: usize = 40;
 
@@ -843,9 +897,32 @@ pub fn scheme_site_address(full: &str) -> Option<String> {
     let sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
     sites.iter().find_map(|(root, base)| {
         let rest = if full == root { "" } else { full.strip_prefix(root.as_str())?.strip_prefix('\\')? };
-        let names: Vec<String> = rest.split('\\').map(escape_url_name).collect();
+        let names: Vec<String> = rest.split('\\').map(|name| escape_url_name(&address_name(name))).collect();
         Some(format!("{base}/{}", names.join("/")))
     })
+}
+
+/// A name of an address as a file's on Windows, which takes none of `< > : " | ? *`, no control character, and drops a last
+/// dot or space: each as its place in U+F000 to U+F07F, as Cygwin and WSL write them, and as unbound-electron writes a
+/// page's files (protocol.cjs's `fileName`). `.` and `..` are themselves.
+fn windows_name(name: &str) -> std::borrow::Cow<'_, str> {
+    let refused = |c: char| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\x01'..='\x1f');
+    if name == "." || name == ".." || !name.contains(refused) && !name.ends_with(['.', ' ']) {
+        return name.into();
+    }
+    let last = name.chars().count() - 1;
+    let place = |(i, c): (usize, char)| if refused(c) || i == last && matches!(c, '.' | ' ') { char::from_u32(0xF000 + c as u32).unwrap_or(c) } else { c };
+    name.chars().enumerate().map(place).collect::<String>().into()
+}
+
+/// The name of an address that `windows_name` or unbound-electron wrote: a `?` and a `#` on every system (a page is named
+/// with its query and its fragment after it), the others on Windows.
+fn address_name(name: &str) -> std::borrow::Cow<'_, str> {
+    let ours = |c: char| matches!(c, '\u{F023}' | '\u{F03F}') || cfg!(windows) && matches!(c, '\u{F001}'..='\u{F01F}' | '\u{F020}' | '\u{F022}' | '\u{F02A}' | '\u{F02E}' | '\u{F03A}' | '\u{F03C}' | '\u{F03E}' | '\u{F05C}' | '\u{F07C}');
+    if !name.contains(ours) {
+        return name.into();
+    }
+    name.chars().map(|c| if ours(c) { char::from_u32(c as u32 - 0xF000).unwrap_or(c) } else { c }).collect::<String>().into()
 }
 
 /// A name of a path as a segment of a URL's path: what is not unreserved, a sub-delimiter, `:` or `@` percent-escaped.
@@ -927,7 +1004,11 @@ fn resolve_to(root: &str, directory: &str, href: &str) -> Option<Resolved> {
         // (An application's own scheme, `vscode-file://…`, when its authority was installed: `scheme_file`.)
         return Some(Resolved::Address(href.to_string()));
     }
-    let path = unescape(path);
+    let mut path = unescape(path);
+    // (In a folder that stands for a scheme, a name Windows takes for no file's is the address's all the same.)
+    if cfg!(windows) && scheme_site_address(&full_path(directory)).is_some() {
+        path = path.split('/').map(windows_name).collect::<Vec<_>>().join("/");
+    }
     let full = full_path(&if let Some(rest) = path.strip_prefix('/') {
         combine(root, rest.trim_start_matches('/'))
     } else {
@@ -2893,6 +2974,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The names of an address that Windows takes for no file's: written so that it does, and read back as they were.
+    #[test]
+    fn a_scheme_s_names_are_files_on_windows_too() {
+        for name in ["File:a.png", "Spécial:Recherche", "a|b*c\"<d>?", "fin.", "espace ", "a.b", ".", "..", "..."] {
+            let file = windows_name(name);
+            assert!(!cfg!(windows) || address_name(&file) == name, "{file:?}");
+            assert!(name.starts_with('.') || !file.contains(['<', '>', ':', '"', '|', '?', '*']) && !file.ends_with(['.', ' ']), "{file:?}");
+        }
+        assert_eq!(windows_name("a.b"), "a.b");
+        set_scheme_files(test_authority);
+        let dir = std::env::temp_dir().join(format!("lf-site-names-{}", std::process::id()));
+        let spool = dir.join("https").join("names.test");
+        std::fs::create_dir_all(spool.join("wiki")).unwrap();
+        let root = full_path(&spool.to_string_lossy());
+        set_scheme_site(&root, "https://names.test");
+        let asked = |href: &str| match resolve_to(&root, &format!("{root}\\wiki"), href) {
+            Some(Resolved::Address(a)) => a,
+            _ => String::new(),
+        };
+        assert_eq!(asked("/s/a:b.css?v=1"), "https://names.test/s/a:b.css?v=1");
+        assert_eq!(asked("./File:a%7Cb.png"), "https://names.test/wiki/File:a%7Cb.png");
+        assert_eq!(asked("fin."), "https://names.test/wiki/fin.");
+        assert_eq!(asked("../../../outside:a"), "", "out of the site");
+        // A page's own file, as unbound-electron writes it.
+        let name = if cfg!(windows) { "File\u{F03A}a.png" } else { "File:a.png" };
+        assert_eq!(scheme_site_address(&format!("{root}\\wiki\\{name}")).as_deref(), Some("https://names.test/wiki/File:a.png"));
+        // A `?` and a `#` of a page's name, on every system.
+        assert_eq!(scheme_site_address(&format!("{root}\\a\u{F023}b\u{F03F}c")).as_deref(), Some("https://names.test/a%23b%3Fc"));
+        std::fs::write(spool.join("wiki").join(name), "<p>").unwrap();
+        assert!(within_root(&root, &format!("{root}\\wiki\\{name}")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A page from the web (its folder stands for `https://…`): an image of the web, a scheme-relative address and a
     /// style sheet of another origin are the authority's (an Electron app's main process, its network); the sheet's
     /// relative names are made whole from its own address. Without an authority answering, the web is offline.
@@ -2910,6 +3024,15 @@ mod tests {
         assert_eq!(image_address(&root, &docs, "https://elsewhere.test/a.png"), None, "what the authority does not answer");
         assert_eq!(resolve(&root, &docs, "//cdn.test/a.css?v=1"), Some(full_path("/web/a.css")));
         assert_eq!(sheet_address(&root, &docs, "//cdn.test/a.css", "/web/a.css").as_deref(), Some("https://cdn.test/a.css"));
+        // One in a folder whose name has a `:`, a `#` or a `?` of its own (kept under other characters on Windows): its address
+        // still, so that what it names beside it is asked for there.
+        if cfg!(windows) {
+            set_scheme_site(&root, "https://cdn.test");
+            let kept = format!("{root}\\wiki\\Aide\u{F03A}a\u{F023}b\u{F03F}c\\x.css");
+            let address = "https://cdn.test/wiki/Aide:a%23b%3Fc/x.css";
+            assert_eq!(sheet_address(&root, &docs, "//cdn.test/a.css", &kept).as_deref(), Some(address));
+            assert_eq!(rebase_urls_to_address("a{b:url(c.png)}", address), "a{b:url(https://cdn.test/wiki/Aide:a%23b%3Fc/c.png)}");
+        }
         let plain = full_path(&dir.to_string_lossy());
         assert_eq!(resolve(&plain, &plain, "//cdn.test/a.css"), None, "a folder that stands for no scheme: no scheme to take");
         let _ = std::fs::remove_dir_all(&dir);
@@ -3107,6 +3230,59 @@ mod tests {
             assert_eq!(load(&outside).as_deref(), Some(""), "{outside}");
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A folder refused is refused however it is named: with and without Windows' verbatim prefix, on a drive or a share,
+    /// in capitals, through `..`, and when the path says nothing.
+    #[test]
+    fn what_is_refused_is_refused_however_it_is_written() {
+        use super::refused_within;
+        use std::path::{Path, PathBuf};
+        let refused = |folder: &str, path: &str| refused_within(&[PathBuf::from(folder)], Path::new(path));
+        if cfg!(windows) {
+            let ways = [
+                r"C:\Users\me\LilyFrame",
+                r"\\?\C:\Users\me\LilyFrame",
+                r"\\?\c:\USERS\ME\LILYFRAME",
+                r"\??\C:\Users\me\LilyFrame",
+                "C:/Users/me/LilyFrame/",
+                "//?/C:/Users/me/LilyFrame",
+                r"C:\Users\me\other\..\LilyFrame",
+                r"C:\..\Users\.\me\\LilyFrame",
+                r"C:\Users\me\LilyFrame.",
+                r"C:\Users\me\LilyFrame ",
+                r"C:\Users\me\LilyFrame::$INDEX_ALLOCATION",
+            ];
+            for folder in ways {
+                for path in ways {
+                    assert!(refused(folder, path), "{path} in {folder}");
+                    assert!(refused(folder, &format!(r"{path}\js\key")), "in {path}, of {folder}");
+                }
+                for out in [r"C:\Users\me\LilyFrame2", r"\\?\C:\Users\me", r"D:\Users\me\LilyFrame", r"C:\Users\me\LilyFrame\..\x", r"\\C\Users\me\LilyFrame"] {
+                    assert!(!refused(folder, out), "{out} not in {folder}");
+                }
+            }
+            let shares = [r"\\host\share\LilyFrame", r"\\?\UNC\host\share\LilyFrame", r"\\?\unc\HOST\Share\lilyframe", "//host/share/x/../LilyFrame", r"\\host\share\..\LilyFrame"];
+            for folder in shares {
+                for path in shares {
+                    assert!(refused(folder, path), "{path} in {folder}");
+                }
+                assert!(!refused(folder, r"\\host\other\LilyFrame") && !refused(folder, r"\\other\share\LilyFrame") && !refused(folder, r"C:\share\LilyFrame"));
+            }
+            assert!(refused(r"\\?\Volume{1}\x", r"\\?\volume{1}\X\y") && !refused(r"\\?\Volume{1}\x", r"\\?\Volume{2}\x"));
+            for nothing in ["", "x", r"..\x", r"C:x", r"\x", r"\\.\C:\x", r"\\?\GLOBALROOT\Device\x", r"\\", r"\\host"] {
+                assert!(refused(r"C:\y", nothing), "{nothing:?} says nothing");
+                assert!(refused(nothing, r"C:\y"), "{nothing:?} in the list says nothing");
+            }
+        } else {
+            for path in ["/home/me/lilyframe", "/home/me/lilyframe/js/key", "/home//me/./lilyframe/", "/home/me/x/../lilyframe", "", "x", "../x"] {
+                assert!(refused("/home/me/lilyframe", path), "{path:?}");
+            }
+            for out in ["/home/me/lilyframe2", "/home/me", "/home/me/LilyFrame"] {
+                assert!(!refused("/home/me/lilyframe", out), "{out}");
+            }
+        }
+        assert!(!refused_within(&[], Path::new(if cfg!(windows) { r"C:\x" } else { "/x" })));
     }
 
     /// M2 and the video audit (2026-11-25): an address of the site stays in the site, by component: `site-secret` and

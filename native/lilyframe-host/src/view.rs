@@ -115,6 +115,10 @@ pub trait Host: Textures {
     fn snap(&self, v: f32) -> f32 {
         round(v)
     }
+    /// What is asked from now on is for a page drawn `zoom` times larger than the host's scale says (a view's page zoomed
+    /// apart from its window's, `view_pages`): its glyphs rasterized, and its places snapped, for the pixels it covers. 1
+    /// puts the scale back. Nothing by default: a host without a scale.
+    fn page_zoom(&mut self, _zoom: f32) {}
     /// Whether the engine draws this font's text corrected (FROG_TEXT_RENDERING=edge: one setting for every font of the
     /// process), at a size it is drawn at: turned text is then rasterized at twice its size, as Edge's weight.
     fn text_corrected(&mut self, _font_file: &str, _size: f32) -> bool {
@@ -802,8 +806,8 @@ pub struct View {
     /// The boxes the last frame drew as planes seen in depth.
     planes: crate::planes::Planes,
     /// The transformed boxes (`moved_boxes`), found once for the document's revision, its boxes' scrolling, the scene
-    /// and the number of nodes they were found at.
-    turned: std::cell::RefCell<((u64, u64, u64, usize), std::rc::Rc<TurnedBoxes>)>,
+    /// the number of nodes and the scale they were found at.
+    turned: std::cell::RefCell<((u64, u64, u64, usize, u64), std::rc::Rc<TurnedBoxes>)>,
     /// The window's bars' look over a dark background (`ScrollbarStyle::on_dark`), vertical and sideways: made at its
     /// first use, again once the look changes (`bar_style`).
     dark_bars: Option<(ScrollbarStyle, ScrollbarStyle)>,
@@ -1080,10 +1084,22 @@ struct Turned {
     back: Option<[f64; 6]>,
 }
 
-/// The page's transformed boxes in tree order, and the runs of the scene's items in the outermost ones.
+/// A box of the page painted from a whole device pixel (`Style::settles`): its node, the last node of its subtree, the
+/// nearest such box it is in (its place among them), and how much further than where it is laid out it is painted.
+#[derive(Debug, Clone, Copy)]
+struct Settled {
+    node: usize,
+    end: usize,
+    around: Option<usize>,
+    by: (f64, f64),
+}
+
+/// The page's transformed boxes in tree order, those on whole device pixels, and the runs of the scene's items in the
+/// outermost ones.
 #[derive(Debug, Default)]
 struct TurnedBoxes {
     boxes: Vec<Turned>,
+    settled: Vec<Settled>,
     runs: Vec<std::ops::Range<usize>>,
 }
 
@@ -1106,6 +1122,19 @@ impl Moved {
             at = t.around;
         }
         None
+    }
+
+    /// How much further than where it is laid out `n` is painted, for the boxes on whole device pixels it is or is in.
+    fn settled(&self, n: usize) -> (f64, f64) {
+        let boxes = &self.turned.settled;
+        let mut at = boxes.partition_point(|s| s.node <= n).checked_sub(1);
+        while let Some(s) = at.map(|i| &boxes[i]) {
+            if n <= s.end {
+                return s.by;
+            }
+            at = s.around;
+        }
+        (0.0, 0.0)
     }
 
     /// Whether the scene's item `i` is drawn where it is laid out, without a look at whose box it is.
@@ -2490,6 +2519,7 @@ impl View {
     /// Sets the page's zoom, within Chromium's levels' range (25 to 500 %).
     pub fn set_zoom(&mut self, zoom: f32) {
         self.zoom = zoom.clamp(Self::ZOOM_LEVELS[0], Self::ZOOM_LEVELS[16]);
+        self.doc.set_zoom(f64::from(self.zoom));
         self.apply_gutter();
     }
 
@@ -3023,7 +3053,7 @@ impl View {
     /// What draws the page's boxes elsewhere than where they are laid out, now.
     pub(crate) fn moved_boxes(&self) -> Moved {
         let scrolled = self.scrolled_boxes();
-        let key = (self.doc.revision(), self.doc.scroll_serial(), self.doc.scene_serial(), self.page.nodes.len());
+        let key = (self.doc.revision(), self.doc.scroll_serial(), self.doc.scene_serial(), self.page.nodes.len(), self.doc.paint_scale().to_bits());
         let mut kept = self.turned.borrow_mut();
         if kept.0 != key {
             *kept = (key, std::rc::Rc::new(self.turned_boxes(&scrolled)));
@@ -3033,7 +3063,27 @@ impl View {
 
     fn turned_boxes(&self, scrolled: &[Scrolled]) -> TurnedBoxes {
         let mut out = TurnedBoxes::default();
+        // (The scene is in tree order, as the page's nodes are.)
+        let run = |n: usize, end: usize| {
+            let start = self.doc.scene_position(n)?;
+            let inside = |item: &core::SceneItem| self.doc.node_of(item.id).is_some_and(|m| n <= m && m <= end);
+            Some(start..start + self.doc.scene[start..].iter().take_while(|item| inside(item)).count())
+        };
+        // The last node of the outermost box a run was made for.
+        let mut covered = None;
         for (n, node) in self.page.nodes.iter().enumerate() {
+            if node.style.settles() {
+                let (end, by) = (self.page.subtree_end(n), self.settled(n));
+                let mut around = out.settled.len().checked_sub(1);
+                while let Some(i) = around.filter(|&i| out.settled[i].end < n) {
+                    around = out.settled[i].around;
+                }
+                out.settled.push(Settled { node: n, end, around, by });
+                if by != (0.0, 0.0) && covered.is_none_or(|c| c < n) {
+                    out.runs.extend(run(n, end));
+                    covered = Some(end);
+                }
+            }
             // (An inline box is not: CSS Transforms 1 §2.)
             if !node.style.transformed() || node.style.display() == crate::style::DISPLAY_INLINE {
                 continue;
@@ -3049,6 +3099,9 @@ impl View {
             let back = || {
                 let [ua, ub, uc, ud, ue, uf] = outer.map_or(Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), |o| o.back)?;
                 let (dx, dy) = self.scrolled_by(n, outer.map(|o| o.node), scrolled);
+                // (What settles it is around its own map, but for what settles the box it is in.)
+                let (own, within) = (self.settled(n), outer.map_or((0.0, 0.0), |o| self.settled(o.node)));
+                let (dx, dy) = (dx - (own.0 - within.0), dy - (own.1 - within.1));
                 let [a, b2, c, d, e, f, ew, fw, eh, fh] = node.style.transform();
                 let area = a * d - b2 * c;
                 if area == 0.0 || !area.is_finite() {
@@ -3060,15 +3113,33 @@ impl View {
             };
             let (back, end) = (back(), self.page.subtree_end(n));
             out.boxes.push(Turned { node: n, end, around, back });
-            // (The scene is in tree order, as the page's nodes are.)
-            if around.is_none()
-                && let Some(start) = self.doc.scene_position(n)
-            {
-                let inside = |item: &core::SceneItem| self.doc.node_of(item.id).is_some_and(|m| n <= m && m <= end);
-                out.runs.push(start..start + self.doc.scene[start..].iter().take_while(|item| inside(item)).count());
+            if covered.is_none_or(|c| c < n) {
+                out.runs.extend(run(n, end));
+                covered = Some(end);
             }
         }
         out
+    }
+
+    /// How much further than where it is laid out a node's box is painted, for those on a whole device pixel that it is or
+    /// is in (`Style::settles`): the core's `UiDocument::settled`, from the outermost one in.
+    fn settled(&self, n: usize) -> (f64, f64) {
+        let nodes = &self.page.nodes;
+        let Some(at) = std::iter::successors(Some(n), |&p| nodes[p].parent).find(|&p| nodes[p].style.settles()) else {
+            return (0.0, 0.0);
+        };
+        let by = nodes[at].parent.map_or((0.0, 0.0), |p| self.settled(p));
+        let Some(b) = self.doc.box_of(at) else { return by };
+        let scale = self.doc.paint_scale();
+        let whole = |v: f64| f64::from(((v as f32) * scale as f32 + 0.5).floor()) / scale;
+        (whole(b.x + by.0) - b.x, whole(b.y + by.1) - b.y)
+    }
+
+    /// A node's box as `Document::box_of` gives it, but where it is painted when it is in one on a whole device pixel.
+    pub(crate) fn settled_box(&self, n: usize) -> Option<core::SceneItem> {
+        let b = self.doc.box_of(n)?;
+        let (x, y) = self.settled(n);
+        Some(core::SceneItem { x: b.x + x, y: b.y + y, ..b })
     }
 
     /// Where a point of the page (of the window, for what is fixed in it) is among the boxes as they are laid out, for
@@ -3084,7 +3155,12 @@ impl View {
             Some(None) => return (f64::INFINITY, f64::INFINITY),
         };
         let (dx, dy) = self.scrolled_by(n, turned.map(|t| t.node), &moved.scrolled);
-        (x + dx, y + dy)
+        let (x, y) = (x + dx, y + dy);
+        if moved.turned.settled.is_empty() {
+            return (x, y);
+        }
+        let (own, within) = (moved.settled(n), turned.map_or((0.0, 0.0), |t| moved.settled(t.node)));
+        (x - (own.0 - within.0), y - (own.1 - within.1))
     }
 
     /// How far up and left of where it is laid out a node is drawn: the offsets of the boxes that scroll it, up to
@@ -4399,13 +4475,21 @@ impl View {
         }
     }
 
+    /// The device pixels a CSS pixel covers as the page's styles are to know them: the screen's, its zoom (an iframe's its
+    /// page's) times them, as its scripts have it (`device_pixel_ratio`).
+    fn styled_ratio(&self) -> f64 {
+        let ratio = lilyframe_compiler::device::get().pixel_ratio;
+        let zoom = self.doc.zoom();
+        if zoom == 1.0 { ratio } else { (ratio * zoom * 10_000.0).round() / 10_000.0 }
+    }
+
     /// A page compiled in the process follows the window's size (its media queries and viewport units restyled before
     /// it is laid out, as LilyFrameView does); a bundle's, the width ranges it was compiled for.
     fn fit_states(&mut self, width: f32, height: f32) {
         if self.options.states && self.page.is_live() {
-            // The window went to a screen of another density: as a browser's page then (its `resolution` queries, its
-            // srcsets).
-            let ratio = lilyframe_compiler::device::get().pixel_ratio;
+            // The window went to a screen of another density, or the page was zoomed: as a browser's page then (its
+            // `resolution` queries, as its scripts' own answer already; its srcsets).
+            let ratio = self.styled_ratio();
             if self.states_ratio != ratio {
                 self.states_ratio = ratio;
                 self.wake_all_asleep();
@@ -4455,7 +4539,7 @@ impl View {
     /// Apply media changes now and let those writes share the next layout.
     pub(crate) fn prepare_viewport(&mut self, width: f64, height: f64) {
         let (w, h) = (width as f32, height as f32);
-        let same_screen = self.states_ratio == lilyframe_compiler::device::get().pixel_ratio;
+        let same_screen = self.states_ratio == self.styled_ratio();
         if !(w > 0.0 && h > 0.0) || (self.bounds.w, self.bounds.h) == (w, h) && same_screen {
             return;
         }
@@ -4495,6 +4579,7 @@ impl View {
         list.round_clips = host.round_clips();
         list.pixel_scale = if pixel_scale.is_finite() && pixel_scale > 0.0 { pixel_scale } else { 1.0 };
         self.pixel_ratio = list.pixel_scale;
+        self.doc.set_paint_scale(f64::from(self.pixel_ratio));
         // Magnified by a pinch: the part shown kept within a window that may have been resized since.
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;
@@ -4794,7 +4879,7 @@ impl View {
                     let node = &self.page.nodes[faded];
                     let (alpha, filter, blend) = (node.group_opacity.unwrap_or(1.0) as f32, node.filter.clone(), node.blend);
                     let (shape, backdrop, border_shape) = (node.clip_path.clone(), node.backdrop.clone(), node.border_shape.clone());
-                    let laid = self.doc.box_of(faded).map(|b| {
+                    let laid = self.settled_box(faded).map(|b| {
                         Rect::new(bounds.x + b.x as f32, bounds.y + b.y as f32 + self.shift(Some(faded)), b.width as f32, b.height as f32)
                     });
                     if traces_layers() {
@@ -5099,7 +5184,7 @@ impl View {
                 if node.field.is_none()
                     && node.control == Control::None
                     && node.outline.is_none()
-                    && let Some(b) = self.doc.box_of(f)
+                    && let Some(b) = self.settled_box(f)
                 {
                     const GAP: f32 = 2.0;
                     const WIDTH: f32 = 2.0;
@@ -5406,7 +5491,8 @@ impl View {
     /// transformations), as `box_of`'s are given: `(x, y, width, height)` from the view's origin, before its shift.
     fn drawn_offset(&mut self, n: usize) -> Option<(f32, f32, f32, f32)> {
         let (b, _) = self.doc.read_box(n)?;
-        Some((b.drawn_x as f32, b.drawn_y as f32, b.drawn_width as f32, b.drawn_height as f32))
+        let (x, y) = self.settled(n);
+        Some(((b.drawn_x + x) as f32, (b.drawn_y + y) as f32, b.drawn_width as f32, b.drawn_height as f32))
     }
 
     /// A box's backdrop-filter (`DrawList::add_backdrop`): what is under `under`, its border box as laid out, through the
@@ -6557,7 +6643,15 @@ impl View {
             let mut end_y = if repeat_y { clip.y + clip.h } else { start_y + h };
             // A small tile repeated many times is drawn by blocks of copies of it, made once: a page's dots every 4 px are
             // tens of images, not 88 000 (and there are at most `MOST_TILES` of them: the rest was left out).
-            let copies = if image.is_background || mask {
+            let turned = list.is_turned();
+            let copies = if turned && (repeat_x || repeat_y) {
+                // Turned, each tile has edges of its own, smoothed: the page showed between them. One picture of them all, as
+                // far as a texture goes.
+                let count = |repeated: bool, from: f32, to: f32, size: f32| if repeated { ((to - from) / size - 0.001).ceil().max(1.0) } else { 1.0 };
+                let natural = if gradient.is_some() { (1.0, 1.0) } else { (nw, nh) };
+                let of = |count: f32, natural: f32, drawn: f32| count.min((2048.0 / natural.max(drawn * density).ceil()).floor()).clamp(1.0, 256.0) as u32;
+                Some((of(count(repeat_x, start_x, end_x, w), natural.0, w), of(count(repeat_y, start_y, end_y, h), natural.1, h))).filter(|&n| n != (1, 1))
+            } else if image.is_background || mask {
                 let whole = |v: f32| (v - round(v)).abs() < 0.01 && round(v) >= 1.0;
                 let count = |repeated: bool, from: f32, to: f32, size: f32| if repeated { ((to - from) / size).ceil() } else { 1.0 };
                 let many = count(repeat_x, start_x, end_x, w) * count(repeat_y, start_y, end_y, h) > 64.0;
@@ -6586,7 +6680,8 @@ impl View {
                 let (mut pw, mut ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
                 let strip = if copies.is_some() { None } else { gradient.axis_aligned() };
                 let mut phase = String::new();
-                if let Some(place) = placement.filter(|_| gradient_dithers() && !mask) {
+                // (Not turned: its strip is drawn in runs, whose edges would show.)
+                if let Some(place) = placement.filter(|_| gradient_dithers() && !mask && !turned) {
                     use lilyframe_compiler::gradient::dither_phase;
                     let text = |(s, n, t): (i32, i32, i32)| format!("{s}.{n}.{t}");
                     // Dithered as Edge's GPU raster dithers it, at its place on the page's tiles; a background repeated
@@ -6727,6 +6822,13 @@ impl View {
             }
             let inner = if image.is_background || mask { 0.0 } else { (radius - (area.x - border.x).max(area.y - border.y)).max(0.0) };
             let shown = (w * density, h * density);
+            // A picture that is not its box (`object-fit`): the box's corners cut it where it reaches them, not its own.
+            // (An svg drawn past its box is cut by none.)
+            let own = clip == area;
+            let fills = |a: f32, b: f32| (a - b).abs() * density <= 1.01;
+            let cut = (own && inner > 0.5 && !(fills(x, area.x) && fills(y, area.y) && fills(x + w, area.x + area.w) && fills(y + h, area.y + area.h)))
+                .then_some((area, inner));
+            let inner = if own && cut.is_none() { inner } else { 0.0 };
             // A mask: its picture in white (the host's store keys it so), its raster tracked apart from a background's.
             let tracked = if mask { format!("{}|mask", image.address) } else { image.address.clone() };
             if let Some((across, down)) = copies {
@@ -6791,6 +6893,7 @@ impl View {
                     texture.width, texture.height, image.size, image.position
                 );
             }
+            let layered = cut.map(|(area, r)| painted::push_cut(list, area, r, scale));
             list.push_clip(clip);
             if let Some((across, down)) = copies {
                 (w, h) = (w * across as f32, h * down as f32);
@@ -6808,6 +6911,7 @@ impl View {
             }
             let mut picture = painted::DrawnPicture {
                 clip,
+                cut,
                 texture: texture.texture,
                 stays: stamp.unwrap_or(0),
                 alpha,
@@ -6824,7 +6928,7 @@ impl View {
                 let mut tx = start_x;
                 while tx < end_x && tiles < MOST_TILES {
                     let tile = Rect::new(tx, ty, w, h);
-                    painted::draw_tile(list, &picture, tile, place, density);
+                    painted::draw_tile(list, &picture, tile, clip, place, density);
                     if stays && painted::kept_tiles(picture.tiles.len() + 1) {
                         picture.tiles.push(tile);
                     }
@@ -6834,6 +6938,9 @@ impl View {
                 ty += h;
             }
             list.pop_clip();
+            if let Some(layered) = layered {
+                list.pop_rounded_clip(layered);
+            }
             stays &= picture.tiles.len() == tiles as usize;
             if stays {
                 drawn_as.push(picture);
@@ -7196,13 +7303,13 @@ impl View {
         let turned = list.is_turned();
         let (mtx, mty) = if !turned && list.has_matrix() { list.matrix_offset() } else { (0.0, 0.0) };
         let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
-        // On a whole pixel of the screen (`crate::set_screen_scale`), a half rounded up as Chromium rounds it: a label centred in a box of an odd height has its
-        // baseline on a half (VS Code's tabs, 31 px high), and halves to even put one line in two a pixel higher than
+        // On a whole pixel of the screen, the page zoomed as it is (`Document::screen`), a half rounded up as Chromium rounds
+        // it: a label centred in a box of an odd height has its baseline on a half (VS Code's tabs, 31 px high), and halves to even put one line in two a pixel higher than
         // Edge's (seen by superposing: 12.5 was 12, Edge's 13; 30.5 was 30, Edge's 31).
         let baseline = if turned {
             self.bounds.y + c.baseline + dy + field_dy
         } else {
-            crate::draw::round_half_up_on(self.bounds.y + c.baseline + dy + mty, lilyframe_truetype::screen_scale() as f32) - mty + field_dy
+            crate::draw::round_half_up_on(self.bounds.y + c.baseline + dy + mty, self.doc.screen() as f32) - mty + field_dy
         };
         let rgba = if mask { 0xFFFF_FFFF } else { self.doc.text_rgba(c) };
         if !mask && rgba & 0xFF == 1 && self.clip_text_only(owner) {
@@ -7490,7 +7597,7 @@ impl View {
             let baseline = y + down;
             let quad = if level {
                 host.place_glyph_variant(file, size, code, x + dx, list.in_filtered_layer()).map(|(g, x)| {
-                    let line = crate::draw::round_half_up_on(baseline + dy, lilyframe_truetype::screen_scale() as f32);
+                    let line = crate::draw::round_half_up_on(baseline + dy, self.doc.screen() as f32);
                     (g.texture, Rect::new(x - dx, host.snap(line - g.bearing_y) - dy, g.width, g.height), g.uv)
                 })
             } else {
@@ -7781,7 +7888,7 @@ impl View {
         }
         for i in 0..self.outlined.as_ref().map_or(0, Vec::len) {
             let n = self.outlined.as_ref().unwrap()[i];
-            let Some(b) = self.doc.box_of(n) else { continue };
+            let Some(b) = self.settled_box(n) else { continue };
             let border_box = Rect::new(self.bounds.x + b.x as f32, self.bounds.y + b.y as f32 + self.shift(Some(n)), b.width as f32, b.height as f32);
             self.mark_held(list, Some(n));
             self.paint_outline(list, n, border_box, scale, None);
@@ -8115,7 +8222,7 @@ impl View {
         let (content, padding) = (self.field_inner(n, true)?, self.field_inner(n, false)?);
         let clip = Rect::new(content.x, padding.y, content.w, padding.h);
         // Where the run is drawn against where the leaf was laid out: none, and the clip stays where it is.
-        let Some(laid) = self.doc.box_of(leaf) else { return Some(clip) };
+        let Some(laid) = self.settled_box(leaf) else { return Some(clip) };
         let (dx, dy) = (run.rect.x - laid.x as f32, run.rect.y - laid.y as f32);
         if dx.abs() <= 0.5 && dy.abs() <= 0.5 {
             return Some(clip);
@@ -8132,7 +8239,7 @@ impl View {
 
     /// A field's padding box (or only inside its border) in the window.
     pub(crate) fn field_inner(&self, n: usize, padding: bool) -> Option<Rect> {
-        let b = self.doc.box_of(n)?;
+        let b = self.settled_box(n)?;
         let s = &self.page.nodes[n].style;
         let border = s.border();
         let p = s.padding();
@@ -8165,7 +8272,7 @@ impl View {
         let leaf = field.spec.leaf?;
         let lines: Vec<crate::selection::Line> = self.selection.lines_of(leaf).into_iter().cloned().collect();
         if lines.is_empty() {
-            let b = self.doc.box_of(leaf)?;
+            let b = self.settled_box(leaf)?;
             let top = self.bounds.y + b.y as f32 + self.shift(Some(leaf)) + self.field_offset_y(Some(leaf));
             return Some((self.bounds.x + b.x as f32, top, top + b.height as f32));
         }
@@ -8359,7 +8466,7 @@ impl View {
             self.field_scroll_y.insert(n, scroll.clamp(0.0, max));
             return;
         }
-        let (Some(b), Some(caret)) = (self.doc.box_of(n), self.caret_place(n)) else { return };
+        let (Some(b), Some(caret)) = (self.settled_box(n), self.caret_place(n)) else { return };
         let s = &self.page.nodes[n].style;
         let (border, padding) = (s.border(), s.padding());
         let left = self.bounds.x + (b.x + border[0] + padding[0].points()) as f32;
@@ -9194,6 +9301,151 @@ mod anchor_tests {
         let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
         let (laid, _) = view.doc.read_box(t).unwrap();
         assert_eq!((laid.x, laid.y), (140.0, 70.0));
+    }
+
+    /// A zoomed page's lines are whole pixels of the screen high, their baselines on them, as Edge 159 lays it out at each of
+    /// these zooms (the three heights in the screen's pixels, measured there on Windows, the zoom its profile's); zoomed back,
+    /// they are what they were, and another page of the process keeps its own.
+    #[test]
+    fn a_zoomed_pages_lines_are_whole_pixels_of_the_screen() {
+        let page = "<!doctype html><html><head><style>body { margin: 0; font-family: Arial, sans-serif }</style></head><body>\
+            <div id=a style='font-size: 11px'>HE</div><div id=b style='font-size: 13px'>HE</div>\
+            <div id=c style='font: 16px Times New Roman, serif'>HE</div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-zoomed-lines-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let open = || crate::open_site(&dir.to_string_lossy(), "index.html", 600.0, 300.0, None).unwrap().view;
+        let (mut view, mut other) = (open(), open());
+        std::fs::remove_dir_all(&dir).ok();
+        let heights = |view: &mut super::View| -> Vec<f64> {
+            view.fit_screen();
+            view.lay_out_as_shown(600.0, 300.0).unwrap();
+            view.doc.refresh_paint().unwrap();
+            let screen = view.doc.screen();
+            // (Where the text is drawn: its line's place in the box, a whole pixel too.)
+            for c in view.doc.paint.iter().filter(|c| c.kind == super::core::PAINT_TEXT) {
+                let above = f64::from(c.baseline - c.rect.y) * screen;
+                assert!((above - above.round()).abs() < 1e-3, "a baseline {above} pixels down");
+            }
+            ["a", "b", "c"]
+                .map(|id| {
+                    let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+                    view.doc.read_box(n).unwrap().0.height * screen
+                })
+                .to_vec()
+        };
+        let still = heights(&mut view);
+        assert_eq!(heights(&mut other), still);
+        let edge = [(0.9, [11.0, 13.0, 17.0]), (1.1, [14.0, 16.0, 21.0]), (1.25, [15.0, 19.0, 23.0]), (1.5, [19.0, 23.0, 27.0]), (2.0, [26.0, 31.0, 37.0])];
+        for (zoom, edge) in edge {
+            view.set_zoom(zoom);
+            assert!(view.doc.for_another_screen());
+            let zoomed = heights(&mut view);
+            assert!(zoomed.iter().all(|h| (h - h.round()).abs() < 0.02), "{zoomed:?} at {zoom}");
+            if cfg!(windows) {
+                assert_eq!(zoomed.iter().map(|h| h.round()).collect::<Vec<_>>(), edge, "at {zoom}");
+            }
+            assert!(!other.doc.for_another_screen());
+            assert_eq!(heights(&mut other), still);
+        }
+        // Two pages of the thread, each of its own zoom, laid out one after the other.
+        view.set_zoom(1.5);
+        other.set_zoom(1.1);
+        let (at_150, at_110) = (heights(&mut view), heights(&mut other));
+        assert_ne!((&at_150, &at_110), (&still, &still));
+        for _ in 0..2 {
+            view.doc_afresh();
+            other.doc_afresh();
+            assert_eq!((heights(&mut other), heights(&mut view)), (at_110.clone(), at_150.clone()));
+        }
+        view.set_zoom(1.0);
+        assert_eq!(heights(&mut view), still);
+        assert_eq!(heights(&mut other), at_110);
+        assert_eq!(lilyframe_truetype::screen_scale(), 1.0, "the thread's as it was");
+    }
+
+    /// The zoom a call measures for is put back however it ends: an error returned, a panic, one in another.
+    #[test]
+    fn a_zoom_is_put_back_after_an_error_or_a_panic() {
+        let measure = || (lilyframe_truetype::screen_scale(), lilyframe_truetype::set_zoom(1.0), lilyframe_ui::text::set_zoom(1.0));
+        let outer = crate::Zoomed::new(1.25);
+        let failed = |zoom: f64| -> Result<(), ()> {
+            let _zoomed = crate::Zoomed::new(zoom);
+            assert_eq!(lilyframe_truetype::screen_scale(), zoom);
+            Err(())
+        };
+        assert_eq!(failed(1.5), Err(()));
+        assert_eq!(lilyframe_truetype::screen_scale(), 1.25);
+        let broken = std::panic::catch_unwind(|| {
+            let _zoomed = crate::Zoomed::new(2.0);
+            let _within = crate::Zoomed::new(0.5);
+            std::panic::resume_unwind(Box::new(lilyframe_truetype::screen_scale()));
+        });
+        assert_eq!(broken.unwrap_err().downcast_ref(), Some(&0.5f64));
+        assert_eq!(lilyframe_truetype::screen_scale(), 1.25);
+        drop(outer);
+        assert_eq!(measure(), (1.0, 1.0, 1.0));
+    }
+
+    /// An iframe's page compiled again asks the network as it did, and is in the sandbox it was in: it is no page of the
+    /// window's.
+    #[test]
+    fn a_page_compiled_again_asks_as_itself() {
+        let dir = std::env::temp_dir().join(format!("lf-asks-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><p>x</p>").unwrap();
+        let open = || crate::open_site(&dir.to_string_lossy(), "index.html", 200.0, 100.0, None).unwrap().view;
+        let (mut view, again) = (open(), open());
+        std::fs::remove_dir_all(&dir).ok();
+        let asker = crate::electron::Asker { apart: true, ..Default::default() };
+        let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true };
+        (view.asker, view.sandboxed, view.origin) = (asker.clone(), sandboxed, "https://other.example".into());
+        view.replace_page(again.page, &[]).unwrap();
+        assert_eq!((&view.asker, view.sandboxed, view.origin.as_str()), (&asker, sandboxed, "https://other.example"));
+    }
+
+    /// The pointer finds what is painted under it in boxes on whole device pixels (`Style::settles`), one in another, scrolled
+    /// or transformed: the view's own hit test (the hover's) as the core's (a click's), and each box's first and last rows
+    /// where its fill is. Their boxes keep their fractions.
+    #[test]
+    fn a_box_on_whole_device_pixels_is_found_where_it_is_painted() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } div { background: #fff }\
+            .p { position: absolute; width: 60px; padding-top: 3.3px } .s { contain: paint; margin-top: 3.45px; padding: 2.3px 0 }\
+            .r { height: 10.3px; margin-top: 4.2px }</style></head><body>\
+            <div class=p style='left: 0; top: 10.2px'><div class=s><div class=r id=a></div></div></div>\
+            <div class=p style='left: 100px; top: 10.6px'><div class=s><div class=s><div class=r id=b></div></div></div></div>\
+            <div class=p style='left: 200px; top: 10.45px; transform: translate(3.3px, 5.4px)'><div class=s><div class=r id=c></div></div></div>\
+            <div class=p style='left: 300px; top: 9.3px; will-change: transform; transform: scale(2); transform-origin: 0 0'><div class=s><div class=r id=d></div></div></div>\
+            <div class=p style='left: 0; top: 100.7px; height: 60px; overflow: hidden scroll' id=scroller><div class=s><div class=r id=e></div><div style='height: 200px'></div></div></div>\
+            </body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-settled-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 600.0, 300.0, None).unwrap().view;
+        std::fs::remove_dir_all(&dir).ok();
+        view.lay_out_as_shown(600.0, 300.0).unwrap();
+        view.doc.refresh_scene().unwrap();
+        (view.fixed, view.clipped) = (Some(Default::default()), Some(view.clipped_nodes()));
+        let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let laid = view.doc.box_of(named(&view, "a")).unwrap().y;
+        for (scale, scrolled) in [(1.0, 0.0), (2.0, 0.0), (1.25, 7.0)] {
+            view.doc.set_paint_scale(scale);
+            view.doc.scroll(named(&view, "scroller"), 0.0, scrolled);
+            view.doc.refresh_paint().unwrap();
+            for id in ["a", "b", "c", "d", "e"] {
+                let n = named(&view, id);
+                let fill = view.doc.paint.iter().find(|c| c.kind == super::core::PAINT_FILL && view.doc.node_of(c.node) == Some(n)).unwrap().rect;
+                let x = fill.x + 5.0;
+                let (first, last) = (fill.y, fill.y + fill.height);
+                for (y, on) in [(first + 0.01, true), (first - 0.01, false), (last - 0.01, true), (last + 0.01, false)] {
+                    let found = view.hit_test_page(x, y, &|_| true);
+                    assert_eq!(found == Some(n), on, "#{id} at {y} of {first} to {last}, scale {scale}");
+                    assert_eq!(found, view.doc.hit_test(f64::from(x), f64::from(y)), "#{id} at {y}, the core's, scale {scale}");
+                }
+            }
+            assert_eq!(view.doc.box_of(named(&view, "a")).unwrap().y, laid);
+        }
+        assert_ne!(laid.fract(), 0.0);
     }
 
     /// A box its `position-visibility` hides draws nothing of its own nor of what it holds, controls, shadows, pictures and

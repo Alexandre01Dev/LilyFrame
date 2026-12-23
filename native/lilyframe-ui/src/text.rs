@@ -36,6 +36,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::flex::{in_units, of_units};
 use crate::flex::{MeasureMode, MeasureRequest, Size};
 pub use justify::TextJustify;
 pub(crate) use justify::{Shares, ideograph, stretches};
@@ -44,10 +45,26 @@ pub(crate) use justify::{Shares, ideograph, stretches};
 /// `line_metrics` alone, for the half-leading: Chromium lays a page out in the screen's pixels.
 static SCREEN_SCALE: AtomicU64 = AtomicU64::new(1f64.to_bits());
 
+thread_local! {
+    /// The zoom of the page this thread lays out or paints (`set_zoom`).
+    static ZOOM: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+}
+
+/// The page this thread lays out or paints from now on is zoomed so much: a CSS pixel covers that many times the screen's
+/// pixels. The host's to say around each call, with the zoom it measures the page's fonts for; the one before is returned.
+pub fn set_zoom(zoom: f64) -> f64 {
+    ZOOM.replace(if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 })
+}
+
 /// The screen's pixels a CSS pixel covers from now on. The host's to say, with the scale it measures its fonts for
 /// (`lilyframe_host::set_screen_scale`): a document laid out before keeps its lines until it is made again.
 pub fn set_screen_scale(scale: f64) {
     SCREEN_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+}
+
+/// The screen's pixels a CSS pixel covers, the page zoomed as it is: Chromium lays a page out in them.
+pub fn screen() -> f64 {
+    f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed)) * ZOOM.get()
 }
 
 /// A line accepts another word while it stays within this much of the available width (rounding of sums).
@@ -56,13 +73,15 @@ const FIT_EPSILON: f64 = 1e-7;
 /// `value` rounded up to Chromium's layout unit, 1/64 px (`LayoutUnit::FromFloatCeil`), sums' rounding forgiven: a
 /// text's part on a line takes its width so rounded (`ShapeResult::SnappedWidth`).
 pub(crate) fn ceil_unit(value: f64) -> f64 {
-    (value * 64.0 - 1e-6).ceil() / 64.0
+    of_units((in_units(value) - 1e-6).ceil())
 }
 
 /// Chromium's layout unit, 1/64 px: a line holds what is up to one unit wider than its room (`AvailableWidthToFit`, the
 /// room plus `LayoutUnit::Epsilon`), so a text whose width rounds up past the room still fits (Edge 158 keeps an
 /// 18ch text, 197.9375 rounded, on an 18ch line truncated to 197.921875).
-pub(crate) const UNIT: f64 = 1.0 / 64.0;
+pub(crate) fn unit() -> f64 {
+    of_units(1.0)
+}
 
 /// A glyph advance as Chromium's shaper keeps it: a float truncated to 1/65536 px (HarfBuzz's 16.16 positions,
 /// `SkiaScalarToHarfBuzzPosition`). Edge 158 measures "abcde" at 25.6 px in Times New Roman 3820 64ths wide and
@@ -79,7 +98,7 @@ pub(crate) fn half_unit(room: f64) -> f64 {
     if !room.is_finite() {
         return room / 2.0;
     }
-    ((room * 64.0).round() / 2.0).trunc() / 64.0
+    of_units((in_units(room).round() / 2.0).trunc())
 }
 
 /// A font's line metrics at its pixel size, as FreeType reports them (FrogEngine's `font_get_metrics`).
@@ -893,7 +912,7 @@ pub fn line_metrics(font: &Font, style: &TextStyle) -> LineMetrics {
     let metrics = font.metrics;
     let scale = setter.scale();
     let content = (metrics.ascent - metrics.descent) * scale;
-    let screen = f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed));
+    let screen = screen();
     LineMetrics {
         height,
         baseline: half_leading(height - content, screen) + metrics.ascent * scale,
@@ -1816,11 +1835,12 @@ impl<'a> Setter<'a> {
             // (`MinimumValueForLength`). Edge 158: 1.2 at 16 px is 19.1875, 1.3 at 20 px 26, 2.5 at 20.8 px 51.984375
             // (of 20.796875); 19.2px is 19.203125.
             LineHeight::Number(multiple) => {
-                let size = (self.style.font_size as f32 * 64.0).round() / 64.0;
+                let screen = screen();
+                let size = ((self.style.font_size * screen) as f32 * 64.0).round() / 64.0;
                 let height = size * (multiple * 100.0) as f32 / 100.0;
-                (f64::from(height) * 64.0).trunc() / 64.0
+                (f64::from(height) * 64.0).trunc() / 64.0 / screen
             }
-            LineHeight::Length(length) => (length * 64.0).round() / 64.0,
+            LineHeight::Length(length) => of_units(in_units(length).round()),
         }
     }
 
@@ -1918,7 +1938,7 @@ impl<'a> Setter<'a> {
             // A first word too wide for the line breaks where it overflows: the rest starts the next line.
             let mut next = None;
             if breaks
-                && ceil_unit(indent + first.width) > limit + UNIT + FIT_EPSILON
+                && ceil_unit(indent + first.width) > limit + unit() + FIT_EPSILON
                 && let Some((head, rest)) = self.split_word(&first, limit - indent)
             {
                 (first, next) = (head, Some(rest));
@@ -1928,7 +1948,7 @@ impl<'a> Setter<'a> {
             let (mut width, mut count, mut spaces) = (indent + first.width, 0usize, 0usize);
             for word in words.by_ref().take(if next.is_some() { 0 } else { usize::MAX }) {
                 let joiner = self.joiner(&word, width);
-                if wraps && ceil_unit(width + joiner + word.width) > limit + UNIT + FIT_EPSILON {
+                if wraps && ceil_unit(width + joiner + word.width) > limit + unit() + FIT_EPSILON {
                     next = Some(word);
                     break;
                 }
@@ -2154,7 +2174,7 @@ impl<'a> Setter<'a> {
     /// keeps what the word's width has past its characters (the kerning with the next text). `None` when it cannot
     /// break.
     pub(crate) fn split_word<'t>(&self, word: &Word<'t>, room: f64) -> Option<(Word<'t>, Word<'t>)> {
-        let fits = |width: f64| ceil_unit(width) <= room + UNIT + FIT_EPSILON;
+        let fits = |width: f64| ceil_unit(width) <= room + unit() + FIT_EPSILON;
         let mut characters = word.text.char_indices();
         let (_, mut last) = characters.next()?;
         // The width of the start before `character`, and the last place a break may go whose start fits (the first
@@ -2264,7 +2284,7 @@ impl<'a> Setter<'a> {
             lines += 1;
             while let Some(word) = waiting.take().or_else(|| words.next()) {
                 match line {
-                    None if breaks && ceil_unit(start + word.width) > limit + UNIT + FIT_EPSILON => {
+                    None if breaks && ceil_unit(start + word.width) > limit + unit() + FIT_EPSILON => {
                         if let Some((head, rest)) = self.split_word(&word, limit - start) {
                             widest = widest.max(ceil_unit(start + head.width));
                             lines += 1;
@@ -2275,7 +2295,7 @@ impl<'a> Setter<'a> {
                         }
                     }
                     None => line = Some(start + word.width),
-                    Some(width) if ceil_unit(width + self.joiner(&word, width) + word.width) <= limit + UNIT + FIT_EPSILON => {
+                    Some(width) if ceil_unit(width + self.joiner(&word, width) + word.width) <= limit + unit() + FIT_EPSILON => {
                         line = Some(width + self.joiner(&word, width) + word.width);
                     }
                     Some(width) => {

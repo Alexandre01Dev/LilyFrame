@@ -1,0 +1,9 @@
+<!doctype html><title>page</title>
+<body style="margin:0;height:3000px"><button id="press" style="position:absolute;left:20px;top:30px;width:80px;height:40px">Press</button>
+<input id="field" style="position:absolute;left:20px;top:90px;width:160px;height:24px">
+<script>
+window.heard = [];
+for (const type of ['mousemove', 'mousedown', 'mouseup', 'click', 'wheel', 'keydown', 'keyup']) {
+  addEventListener(type, (e) => heard.push([type, e.target.id || e.target.nodeName, e.key || `${e.clientX},${e.clientY}`, e.isTrusted]), { capture: true, passive: true });
+}
+</script>

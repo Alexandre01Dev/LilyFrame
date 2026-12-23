@@ -8,6 +8,7 @@
 //! its own `truetype` module, with the `Measure` it measures by), so that a font from a page is parsed by one code
 //! whichever crate reads it. No dependency.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,18 +25,31 @@ use kept::{Kept, Map};
 /// descent are whole halves of a CSS pixel: an 11.5 px line was 11, and each row of a table a half pixel short.
 static SCREEN_SCALE: AtomicU64 = AtomicU64::new(1f64.to_bits());
 
+thread_local! {
+    /// The zoom of the page this thread measures for (`set_zoom`).
+    static ZOOM: Cell<f64> = const { Cell::new(1.0) };
+}
+
+/// The page this thread measures for from now on is zoomed so much (1 for 100 %; what is no zoom is 1): `screen_scale` is
+/// that many times the screen's, as Chromium lays a page out in the pixels its zoom gives it. The zoom before, to put back.
+/// A thread's own: the pages of a process each have theirs, a window's and its views'.
+pub fn set_zoom(zoom: f64) -> f64 {
+    ZOOM.replace(if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 })
+}
+
 /// The window's screen has this many pixels a CSS pixel from now on (`screen_scale`); 1 for a value that is no scale. One
 /// within a hundredth of the last is the same screen's (a window's pixels over its rounded size), whose lines stay.
 pub fn set_screen_scale(scale: f64) {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-    if (scale - screen_scale()).abs() >= 0.01 {
+    if (scale - f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed))).abs() >= 0.01 {
         SCREEN_SCALE.store(scale.to_bits(), Ordering::Relaxed);
     }
 }
 
-/// The screen's pixels a CSS pixel covers, as `set_screen_scale` last said.
+/// The screen's pixels a CSS pixel covers, as `set_screen_scale` last said, times the zoom of the page measured for
+/// (`set_zoom`).
 pub fn screen_scale() -> f64 {
-    f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed))
+    f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed)) * ZOOM.get()
 }
 
 /// What the crates that read fonts measure differently, a type of each: `Fractional` (the compiler, the SVG engine) and
@@ -1925,6 +1939,20 @@ mod tests {
         assert_eq!(font.line_metrics(20.0), font.line_metrics_at(20.0, 1.0));
         let (ascent, descent, _) = font.line_metrics_at(20.0, 1.5);
         assert_eq!((ascent * 1.5, descent * 1.5), (29.0, 7.0));
+    }
+
+    /// A page zoomed is measured in the pixels its zoom gives it, on its thread alone; put back, the lines are what they were.
+    #[test]
+    fn a_zoomed_pages_line_metrics_are_rounded_to_its_pixels() {
+        let font = vertical_font(2048, (2000, -500, 0), (true, 2000, -500, 0, 2000, 500));
+        let still = font.line_metrics(20.0);
+        let before = set_zoom(1.1);
+        assert_eq!((before, screen_scale()), (1.0, 1.1));
+        assert_eq!(font.line_metrics(20.0), font.line_metrics_at(20.0, 1.1));
+        assert_ne!(font.line_metrics(20.0), still);
+        assert_eq!(std::thread::spawn(screen_scale).join().unwrap(), 1.0);
+        assert_eq!((set_zoom(f64::NAN), screen_scale()), (1.1, 1.0), "no zoom");
+        assert_eq!(font.line_metrics(20.0), still);
     }
 
     /// An `EBLC` of strikes (ppem x, ppem y, first glyph, last glyph).

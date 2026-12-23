@@ -2566,7 +2566,8 @@ mod tests {
         const RED: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=";
         let folder = std::env::temp_dir().join(format!("lily-svg-images-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let folder = std::fs::canonicalize(&folder).unwrap();
+        // (Windows's canonical paths start with `\\?\`, which no page's address does.)
+        let folder = if cfg!(windows) { folder } else { std::fs::canonicalize(&folder).unwrap() };
         std::fs::write(folder.join("blue.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect width='2' height='2' fill='#00f'/></svg>").unwrap();
         let blue = folder.join("blue.svg").to_string_lossy().into_owned();
         let holder = |name: &str, right: &str| {
