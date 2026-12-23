@@ -182,6 +182,10 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         || tag == "html"
         || floats;
     let ruby = c.ruby;
+    // `math` on what is no element of MathML is `flow` (Blink's `StyleAdjuster`).
+    if c.display.ends_with("math") && !super::mathml::is_math(tag) {
+        c.display = if c.display == "block-math" { "block".into() } else { "inline".into() };
+    }
     let mut display = c.display.as_str();
     // display: contents: the root's is block; a replaced element's or a form control's is none.
     if display == "contents" {

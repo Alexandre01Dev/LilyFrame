@@ -26,7 +26,7 @@ pub fn hints(dom: &Dom, element: ElementId, sized_by: ElementId) -> Vec<Declarat
     let e = &dom[element];
     let attribute = |id: ElementId, name: &str| dom[id].attr(name).map(|v| v.trim().to_string());
     // MathML's attributes (MathML Core §2.1.3).
-    if super::mathml::MATH_TAGS.contains(&e.tag.as_str()) || matches!(e.tag.as_str(), "math" | "mtable" | "mtr" | "mtd") {
+    if super::mathml::is_math(&e.tag) {
         return super::mathml::math_hints(dom, element);
     }
     // An outer svg's width and height attributes are its CSS width and height too.

@@ -830,3 +830,21 @@ fn a_formula_hidden_by_a_pass_that_keeps_its_boxes_still_counts_what_they_hold()
         assert_eq!(budget.left(other), 0, "round {round}, shown again");
     }
 }
+
+/// `math` on what is no element of MathML is `flow` (MathML Core §3.1), an outer type beside it or not, on either side.
+#[test]
+fn a_math_display_outside_mathml_is_its_flow() {
+    let page = compile(
+        "<!DOCTYPE html><html><head><style>#p::before { content: 'b'; display: block math } #p::after { content: 'a'; display: math }</style></head><body>\
+         <div id=a style=\"display: math\"></div><div id=b style=\"display: math inline\"></div><div id=c style=\"display: math block\"></div>\
+         <div id=d style=\"display: grid inline\"></div><div id=e style=\"display: flow-root block\"></div><div id=f style=\"display: inline block\"></div>\
+         <p id=p></p></body></html>",
+        CompileOptions { best_effort: true, ..CompileOptions::default() },
+    );
+    let display = |name: &str| page.tree[id(&page, name)].style.display;
+    let shown: Vec<UiDisplay> = "abcdef".chars().map(|name| display(&name.to_string())).collect();
+    use UiDisplay as D;
+    assert_eq!(shown, [D::Inline, D::Inline, D::Block, D::InlineGrid, D::FlowRoot, D::Block]);
+    let made: Vec<UiDisplay> = page.tree[id(&page, "p")].children.iter().map(|&n| page.tree[n].style.display).collect();
+    assert_eq!(made, [D::Block, D::Inline]);
+}

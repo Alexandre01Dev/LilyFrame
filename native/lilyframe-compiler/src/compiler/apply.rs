@@ -993,6 +993,15 @@ impl Compilation {
                 } else {
                     value
                 };
+                // The outer type first, whichever way it is written (`grid inline`).
+                let turned;
+                let value = match parts[..] {
+                    [inner, outer @ ("block" | "inline")] if !list_item => {
+                        turned = format!("{outer} {inner}");
+                        &turned
+                    }
+                    _ => value,
+                };
                 let ok = matches!(
                     value,
                     "block" | "flex" | "none" | "inline" | "inline-block" | "inline-flex" | "list-item" | "flow-root" | "block flex"

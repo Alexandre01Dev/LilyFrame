@@ -25,6 +25,11 @@ pub(crate) const MATH_TAGS: &[&str] = &[
     "annotation", "annotation-xml",
 ];
 
+/// Whether an element of this tag is one of MathML's.
+pub(crate) fn is_math(tag: &str) -> bool {
+    MATH_TAGS.contains(&tag) || matches!(tag, "math" | "mtable" | "mtr" | "mtd")
+}
+
 /// What a MathML element built (the C# `mathBuilt`'s node and computed values): its node, what its computed values
 /// give its parent (its font size and math font), and its node's display and layout as they were left, so a parent
 /// built later reads them as the C# reads them through the node.
