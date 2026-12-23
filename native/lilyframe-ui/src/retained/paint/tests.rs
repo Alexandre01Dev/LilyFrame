@@ -23204,9 +23204,9 @@ fn columns_share_widths_as_blink_deals_them() {
 /// Edge 158, probed): a column that only spanning cells cross is 0 wide and takes no spacing: with a spacing of 10, a
 /// cell of 100 px across three columns over a cell in the first makes a table 120 wide and that cell 100 wide; a cell
 /// in the third column too leaves the second column open between two spacings (40, 0 and 40 wide). `border-spacing`
-/// is whole pixels (Blink keeps a `short`; WPT CSS2 `border-spacing-036`: `1cm` is 37 px).
+/// keeps its fraction (Edge 159: `1cm` is 37.78125 px; Edge 158 made it 37).
 #[test]
-fn mergeable_columns_take_no_room_and_spacing_is_whole_pixels() {
+fn mergeable_columns_take_no_room_and_spacing_keeps_its_fraction() {
     let (_, font) = document();
     let px = Length::Points;
     let mut tables = Tables::new(font, 900.0);
@@ -23242,8 +23242,37 @@ fn mergeable_columns_take_no_room_and_spacing_is_whole_pixels() {
     let cells = [tables.cell(row, "ab", 0, 0), tables.cell(row, "cd", 0, 0)];
     let (document, ids) = table_rects(&tables);
     let at = |index| rect_in(&document, &ids, index);
-    assert_eq!((at(table).2, at(table).3), (3.0 * 37.0 + 32.0, 2.0 * 37.0 + 18.0));
-    assert_eq!((at(cells[0]).0, at(cells[0]).1, at(cells[1]).0), (37.0, 37.0, 37.0 + 16.0 + 37.0));
+    let apart = 37.78125;
+    assert_eq!((at(table).2, at(table).3), (3.0 * apart + 32.0, 2.0 * apart + 18.0));
+    assert_eq!((at(cells[0]).0, at(cells[0]).1, at(cells[1]).0), (apart, apart, apart + 16.0 + apart));
+}
+
+/// How far a table's first cell is from its edge, in pixels of the screen, for a `border-spacing` of each length at each zoom
+/// of the page: Edge 159's (2026-12-23, Windows).
+#[test]
+fn border_spacing_is_edges_at_any_zoom() {
+    let (_, font) = document();
+    let asked = [0.4, 0.9, 1.0, 1.5, 2.0, 2.5, 3.7, 5.0];
+    for (zoom, edge) in [
+        (1.0, [0.3906, 0.8906, 1.0, 1.5, 2.0, 2.5, 3.6875, 5.0]),
+        (0.9, [0.3594, 0.7969, 0.8906, 1.3437, 1.7969, 2.25, 3.3281, 4.5]),
+        (1.1, [0.4375, 0.9844, 1.0937, 1.6406, 2.1875, 2.75, 4.0625, 5.5]),
+        (1.25, [0.5, 1.125, 1.25, 1.875, 2.5, 3.125, 4.625, 6.25]),
+        (1.5, [0.5938, 1.3438, 1.5, 2.25, 3.0, 3.75, 5.5469, 7.5]),
+        (2.0, [0.7969, 1.7969, 2.0, 3.0, 4.0, 5.0, 7.3906, 10.0]),
+    ] {
+        crate::text::set_zoom(f64::from(zoom as f32));
+        for (spacing, edge) in asked.into_iter().zip(edge) {
+            let mut tables = Tables::new(font, 900.0);
+            let table = tables.table(0, spacing);
+            let row = tables.part(table, Display::TableRow);
+            let cell = tables.cell(row, "ab", 0, 0);
+            let (document, ids) = table_rects(&tables);
+            let at = rect_in(&document, &ids, cell).0 * zoom;
+            assert!((at - edge).abs() < 2e-4, "{spacing} px at {zoom}: {at}, not {edge}");
+        }
+    }
+    crate::text::set_zoom(1.0);
 }
 
 /// wpt-tableaux, widths (Blink's `ColumnConstraintsBuilder::VisitCol`; WPT CSS2 `fixed-table-layout-013`, `-015`): a

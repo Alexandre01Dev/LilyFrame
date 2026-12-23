@@ -684,7 +684,12 @@ impl Compilation {
         put!("column-width", if c.column_width == 0.0 { "auto".into() } else { px(c.column_width) });
         put!("table-layout", if UiTableLayout(s.table_layout.0 & 0xff) == UiTableLayout::Fixed { "fixed" } else { "auto" }.into());
         put!("border-collapse", if c.border_collapse { "collapse" } else { "separate" }.into());
-        put!("border-spacing", pair(px(c.border_spacing_x), px(c.border_spacing_y)));
+        // (In 64ths of the screen's pixels, as it is used: Edge 159 says 0.390625px for 0.4px.)
+        let unit = |v: f64| {
+            let screen = lilyframe_truetype::screen_scale();
+            f64::from(((v * screen) as f32 * 64.0).trunc()) / 64.0 / screen
+        };
+        put!("border-spacing", pair(px(unit(c.border_spacing_x)), px(unit(c.border_spacing_y))));
         put!("caption-side", if c.caption_bottom { "bottom" } else { "top" }.into());
 
         // Transforms, transitions, animations.

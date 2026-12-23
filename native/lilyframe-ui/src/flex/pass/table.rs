@@ -430,7 +430,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let spacing = if style.table.collapse {
             0.0
         } else {
-            whole_spacing(style.table.spacing_x)
+            used_spacing(style.table.spacing_x)
         };
         let mut grid = Grid {
             groups: self.ws.table_groups.len(),
@@ -1903,7 +1903,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (spacing_x, spacing_y) = if grid.collapsed.is_some() {
             (0.0, 0.0)
         } else {
-            (whole_spacing(style.table.spacing_x), whole_spacing(style.table.spacing_y))
+            (used_spacing(style.table.spacing_x), used_spacing(style.table.spacing_y))
         };
         let (border, padding, extra_width, extra_height) = match grid.collapsed {
             Some(border) => (
@@ -3371,12 +3371,11 @@ fn cell_percentage_base(inner_width: f64, spacing_x: f64) -> f64 {
     (inner_width - 2.0 * spacing_x).max(0.0)
 }
 
-/// A table's `border-spacing` as Blink keeps it: whole pixels, the fraction dropped (`css_properties.json5`
-/// @158.0.8127.100, BSD: `HorizontalBorderSpacing` and `VerticalBorderSpacing` are `short`, converted by
-/// `ConvertComputedLength<short>`; Edge 158, WPT CSS2 `border-spacing-036`: `1cm` spaces cells 37 px apart).
-/// Edge 159 keeps the fraction, in its layout unit (1.5 px are 1.5): not followed yet. Zoomed, 2 px are 1.9965 at 90 % there.
-fn whole_spacing(spacing: f64) -> f64 {
-    crate::flex::style::layout_unit(spacing.trunc()).clamp(0.0, f64::from(i16::MAX))
+/// A table's `border-spacing` as Edge 159 uses it, and CSS 2 §17.6.1 has it: a length, its fraction kept to the layout unit
+/// (1.5 px are 1.5, `1cm` spaces cells 37.78125 px apart). Chromium 152 and Edge 158 kept whole pixels of the screen (a
+/// `short`: WPT CSS2 `border-spacing-036`, 37 px).
+fn used_spacing(spacing: f64) -> f64 {
+    crate::flex::style::layout_unit(spacing).clamp(0.0, f64::from(i16::MAX))
 }
 
 /// The spacing a table's columns take from its width: one before each column that is not mergeable and one after the

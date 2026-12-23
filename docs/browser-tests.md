@@ -208,7 +208,6 @@ the lines, with the borders and the fields, with the 64ths and what scripts add:
 
 Left to do:
 
-- `border-spacing` of a fraction: whole CSS pixels here, as Chromium 158; Edge 159 keeps the fraction;
 - `visualViewport`'s size, rounded where Edge's is not, and `outerWidth`, the page's where Edge has the window's;
 - list markers, ruby and emphasis marks are now rounded at the zoom as the rest, but were not measured one by one;
 - a real screen of 125 or 150 %: only its rule was measured, in Edge. FrogLight was not run on one.
