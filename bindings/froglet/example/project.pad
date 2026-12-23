@@ -1,0 +1,13 @@
+project lilyframe_example {
+    version = "0.1.0"
+    include std
+    native c
+    native lilyframe_embed {
+        osx-arm64 = "native/liblilyframe_embed.dylib"
+        linux-x64 = "native/liblilyframe_embed.so"
+        win-x64 = "native/lilyframe_embed.dll"
+    }
+    dependencies {
+        lilyframe.embed { path = "../package" }
+    }
+}

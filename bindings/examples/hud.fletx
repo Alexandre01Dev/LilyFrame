@@ -1,0 +1,54 @@
+// The head-up display of a game, shown by the game: `frog embed hud.fletx` makes the page and its description, and the
+// game sets `health` and `items`, calls `heal`, and gives `use` and `price` (Docs/froglet/embed.md).
+include std.dom;
+include "hud.moss" as s;
+
+export enum Rank { common, rare, epic }
+
+export record Item { name: String, count: Int, rank: Rank }
+
+store {
+    /// The player's health, from 0 to 100.
+    health: Int = 100
+    /// What the player carries, in the order the slots show it.
+    items: List<Item> = []
+}
+
+/// Uses one item of this name.
+extern "app" fun use(item: String);
+
+/// What the item is worth, in coins.
+extern "app" fun price(item: String): Int;
+
+/// Gives health back, up to 100, and answers what the player has then.
+export fun heal(amount: Int): Int {
+    setHealth(clamp(health() + amount, 0, 100));
+    return health();
+}
+
+fun Bar(value: Int): Node {
+    return <div class={s.bar}>
+        <div class={s.fill(low: value < 30)} style={{"width": "${value}%"}}></div>
+    </div>;
+}
+
+fun Slot(item: Item): Node {
+    return <li class={s.slot} title={"${price(item.name)} coins"} onClick={fun(e: Event): Void { use(item.name); }}>
+        <span class={s.name(rank: rankOf(item.rank))}>{item.name}</span>
+        <span class={s.count}>{item.count}</span>
+    </li>;
+}
+
+fun rankOf(rank: Rank): NameRank {
+    if (rank == Rank.rare) { return NameRank.rare; }
+    return if (rank == Rank.epic) NameRank.epic else NameRank.common;
+}
+
+export fun App(): Node {
+    return <main class={s.hud}>
+        <header class={s.head}><span>Health</span><strong>{health()}</strong></header>
+        <Bar value={health()} />
+        <ul class={s.items}>{for (it in items()) key(it.name) <Slot item={it} />}</ul>
+        {if (items().length == 0) <p class={s.empty}>Nothing in the bag</p>}
+    </main>;
+}

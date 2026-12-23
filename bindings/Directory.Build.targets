@@ -1,0 +1,2 @@
+<!-- As Directory.Build.props: nothing of the repository's own build reaches the bindings. -->
+<Project />

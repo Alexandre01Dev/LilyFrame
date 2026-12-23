@@ -1,0 +1,55 @@
+// A page as a texture of FrogEngine, for a game in Froglet.
+//
+//     const screen = PageTexture(View(1024, 640, 1.0), window);
+//     screen.view.loadHtml("<h1>Hello</h1>");
+//     // each frame, before the draw:
+//     screen.update();
+//     screen.bind(0);
+import lilyframe.embed.{View, Held};
+
+extern "engine" {
+    // The engine's `const unsigned char*`, given as the address the page library answers: no pixel passes through Froglet.
+    fun texture_create_from_pixels(pixels: UInt64, width: Int32, height: Int32, slot: Int32, format: Int32, filter: Int32, window: Int32): UInt32
+    fun texture_delete(texture: UInt32, window: Int32)
+    fun texture_bind(texture: UInt32, slot: Int32, window: Int32)
+}
+
+const GL_RGBA = 6408;
+const LINEAR = 1;
+
+export class PageTexture : Disposable {
+    var view: View;
+    var window: Int32;
+    var texture: UInt32 = 0;
+    var number: Int = 0;
+
+    init(view: View, window: Int32) {
+        this.view = view;
+        this.window = window;
+    }
+
+    /// The page's turn, and its new picture on the card when it has one: true then. The engine exports no function that
+    /// rewrites a texture's pixels, so a new picture is a new texture.
+    fun update(): Bool {
+        this.view.update();
+        Held? held = this.view.hold(this.number);
+        if (held == null) { return false; }
+        UInt32 fresh = texture_create_from_pixels(held.pixels, held.width, held.height, 0, GL_RGBA, LINEAR, this.window);
+        this.number = held.number;
+        held.release();
+        if (fresh == 0) { throw Error("PAGE_TEXTURE", "The engine refused a texture of the page's picture."); }
+        if (this.texture != 0) { texture_delete(this.texture, this.window); }
+        this.texture = fresh;
+        return true;
+    }
+
+    fun bind(slot: Int32) {
+        texture_bind(this.texture, slot, this.window);
+    }
+
+    fun dispose() {
+        if (this.texture != 0) { texture_delete(this.texture, this.window); }
+        this.texture = 0;
+        this.view.dispose();
+    }
+}

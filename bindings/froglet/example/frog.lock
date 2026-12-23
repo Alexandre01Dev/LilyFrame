@@ -1,0 +1,14 @@
+{
+  "formatVersion": 2,
+  "packages": {
+    "lilyframe.embed": {
+      "capabilities": ["ffi"],
+      "dependencies": {},
+      "path": "../package",
+      "version": "0.1.0"
+    }
+  },
+  "requires": {
+    "lilyframe.embed": "path:../package"
+  }
+}

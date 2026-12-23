@@ -1,0 +1,78 @@
+tokens {
+    color.accent: #e5484d
+    color.low: #f5a524
+    color.text: #f4f4f5
+    color.muted: #a1a1aa
+    color.panel: rgba(17, 17, 20, 0.86)
+    color.slot: rgba(255, 255, 255, 0.07)
+    color.rare: #52a9ff
+    color.epic: #bf7af0
+    space.md: 12px
+}
+
+style hud {
+    display: flex
+    direction: column
+    gap: space.md
+    width: 260px
+    padding: 16px
+    radius: 14px
+    background: color.panel
+    color: color.text
+    font-family: "Inter", system-ui, sans-serif
+    font-size: 14px
+}
+
+style head {
+    display: flex
+    justify: space-between
+    font-weight: 600
+}
+
+style bar {
+    height: 8px
+    radius: 4px
+    overflow: hidden
+    background: color.slot
+}
+
+style fill {
+    height: 8px
+    radius: 4px
+    background: color.accent
+    variant low { background: color.low }
+}
+
+style items {
+    display: flex
+    direction: column
+    gap: 6px
+    margin: 0
+    padding: 0
+    list-style: none
+}
+
+style slot {
+    display: flex
+    justify: space-between
+    padding: 8px 10px
+    radius: 8px
+    background: color.slot
+    cursor: pointer
+}
+
+style name {
+    variant rank: default common | rare | epic {
+        rare { color: color.rare }
+        epic { color: color.epic }
+    }
+}
+
+style count {
+    color: color.muted
+}
+
+style empty {
+    margin: 0
+    color: color.muted
+}

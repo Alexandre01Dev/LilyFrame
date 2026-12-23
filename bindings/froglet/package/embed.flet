@@ -1,0 +1,381 @@
+// A LilyFrame page inside a Froglet program: `View`, over the C API of lilyframe_embed.h (lilyframe_embed_raw.flet,
+// kept in step with the header). Froglet gives a structure to C as a list of UInt32, one a field of 4 bytes and two for one of 8,
+// the low half first: every structure of the header is made of such fields, at the offsets it documents.
+import lilyframe_embed_raw.*;
+
+const OPTIONS_WORDS = 22; // lfe_view_options, 88 bytes
+const FRAME_WORDS = 52;   // lfe_frame, 208 bytes
+const EVENT_WORDS = 8;    // lfe_event, 32 bytes
+const TWO_32 = 4294967296;
+
+/// What a page may reach beyond its folder, added together in `View`'s `grants`.
+export const GRANT_NETWORK = 1;
+export const GRANT_CLIPBOARD_WRITE = 2;
+export const GRANT_STORAGE = 4;
+export const GRANT_NATIVE_LOGIC = 8;
+
+/// What the page says: a title, a CSS cursor name, a JSON message, an address... as the variant's text.
+export enum PageEvent {
+    Frame(Bool),      // a picture is ready; true while the page moves on its own
+    Loaded(String),
+    LoadFailed(String),
+    Title(String),
+    Cursor(String),
+    Message(String),
+    Navigate(String),
+    Open(String),
+    Clipboard(String),
+    Caret(Bool, Float, Float, Float, Float), // shown, x, y, width, height
+    Console(Int, String),                    // 0 log, 1 warning, 2 error
+    Dead(String),
+    Value(String, String),                   // the page changed a value: its name and its JSON
+    Call(String, String, Int),               // the page calls the program: a name, the arguments' JSON, what `answer` takes
+    Diagnostic(Int, String)                  // what a page's build says: 1 warning, 2 error, and JSON with its file and line
+}
+
+/// One picture: `pixels[y * width + x]`, a pixel a UInt32 whose bytes in memory are R, G, B, A.
+export class Picture {
+    var number: Int = 0;
+    var width: Int = 0;
+    var height: Int = 0;
+    var pixels: List<UInt32> = [];
+}
+
+fun words(count: Int): List<UInt32> {
+    List<UInt32> list = [];
+    list.resize(count, 0);
+    return list;
+}
+
+/// Through a UInt32 parameter, so that the value is checked, and the native backend knows its width.
+fun put(to: List<UInt32>, at: Int, value: UInt32) {
+    to[at] = value;
+}
+
+fun long(from: List<UInt32>, at: Int): Int {
+    return from[at] + from[at + 1] * TWO_32;
+}
+
+/// The 32 bits of a positive float, for a structure's field.
+fun floatBits(value: Float): Int {
+    if (value <= 0.0) { return 0; }
+    Int exponent = 0;
+    Float mantissa = value;
+    while (mantissa >= 2.0) { mantissa = mantissa / 2.0; exponent = exponent + 1; }
+    while (mantissa < 1.0) { mantissa = mantissa * 2.0; exponent = exponent - 1; }
+    return (exponent + 127) * 8388608 + Int((mantissa - 1.0) * 8388608.0);
+}
+
+fun floatOf(bits: Int): Float {
+    Int rest = bits % 2147483648;
+    if (rest == 0) { return 0.0; }
+    Int exponent = rest / 8388608 - 127;
+    Float value = 1.0 + (rest % 8388608) / 8388608.0;
+    while (exponent > 0) { value = value * 2.0; exponent = exponent - 1; }
+    while (exponent < 0) { value = value / 2.0; exponent = exponent + 1; }
+    return if (bits >= 2147483648) -value else value;
+}
+
+/// The UTF-8 text of `length` bytes that C left in `from`.
+fun textOf(from: List<UInt32>, length: Int): String {
+    List<UInt8> bytes = [];
+    bytes.resize(length, 0);
+    for (i in 0..length) {
+        Int word = from[i / 4];
+        Int part = i % 4;
+        UInt8 byte = if (part == 0) word % 256 else if (part == 1) word / 256 % 256 else if (part == 2) word / 65536 % 256 else word / 16777216;
+        bytes[i] = byte;
+    }
+    return fromUtf8(bytes);
+}
+
+fun checked(status: Int, what: String): Int {
+    if (status == LFE_OK || status == LFE_NOTHING) { return status; }
+    List<UInt32> text = words(64);
+    List<UInt32> length = [0];
+    String why = lfe_status_text(status) ?? "status ${status}";
+    if (lfe_last_error(ref text, 256, ref length) == LFE_OK) {
+        why = textOf(text, if (length[0] > 255) 255 else length[0]);
+    }
+    throw Error("LILYFRAME", "${what}: ${why}");
+}
+
+export fun version(): String {
+    return lfe_version() ?? "";
+}
+
+/// A picture the library keeps for the application until `release`: `pixels` is its address, `stride` the bytes from a
+/// row to the next.
+export class Held {
+    var number: Int;
+    var width: Int;
+    var height: Int;
+    var stride: Int;
+    var pixels: Int;
+    var token: Int;
+
+    init(number: Int, width: Int, height: Int, stride: Int, pixels: Int, token: Int) {
+        this.number = number;
+        this.width = width;
+        this.height = height;
+        this.stride = stride;
+        this.pixels = pixels;
+        this.token = token;
+    }
+
+    fun release() {
+        if (this.token != 0) {
+            Int token = this.token;
+            this.token = 0;
+            lfe_view_release(token);
+        }
+    }
+}
+
+export class View : Disposable {
+    var id: Int = 0;
+    var frame: List<UInt32>;
+    var said: List<UInt32>;
+    var text: List<UInt32>;
+    var wake: List<Float>;
+
+    /// `watch`: development, what `open` opened is there again when its files are saved, its values kept.
+    init(width: Int, height: Int, scale: Float = 1.0, transparent: Bool = false, grants: Int = 0, watch: Bool = false) {
+        List<UInt32> options = words(OPTIONS_WORDS);
+        put(options, 0, OPTIONS_WORDS * 4);
+        put(options, 1, (if (transparent) LFE_VIEW_TRANSPARENT else 0) + (if (watch) LFE_VIEW_WATCH else 0));
+        put(options, 2, width);
+        put(options, 3, height);
+        put(options, 4, floatBits(scale));
+        put(options, 5, LFE_FORMAT_RGBA);
+        put(options, 6, grants);
+        List<UInt32> out = words(2);
+        checked(lfe_view_create(LFE_ABI_VERSION, ref options, ref out), "The view was not made");
+        this.id = long(out, 0);
+        this.frame = words(FRAME_WORDS);
+        this.said = words(EVENT_WORDS);
+        this.text = words(256);
+        this.wake = [0.0];
+    }
+
+    /// A page or a script of the program's own: hud.fletx, rules.flet, menu.html, or a folder. An absolute path.
+    fun open(path: String) {
+        checked(lfe_view_open(this.id, path), "The page was not taken");
+        checked(lfe_view_wait(this.id, LFE_WAIT_LOADED, 60000), "The page was not opened");
+    }
+
+    /// Gives the page a value, in JSON: a record is an object, an enum its name.
+    fun set(name: String, json: String) {
+        checked(lfe_view_set(this.id, name, json, json.utf8Length), "The value was not taken");
+    }
+
+    fun setInt(name: String, value: Int) {
+        checked(lfe_view_set_int(this.id, name, value), "The value was not taken");
+    }
+
+    fun setText(name: String, value: String) {
+        checked(lfe_view_set_text(this.id, name, value, value.utf8Length), "The value was not taken");
+    }
+
+    /// A value of the page's, in JSON.
+    fun get(name: String): String {
+        List<UInt32> length = [0];
+        Int status = lfe_view_get(this.id, name, ref this.text, this.text.length * 4, ref length);
+        if (status == LFE_BUFFER_TOO_SMALL) {
+            this.text = words(length[0] / 4 + 1);
+            status = lfe_view_get(this.id, name, ref this.text, this.text.length * 4, ref length);
+        }
+        checked(status, "The value could not be read");
+        return textOf(this.text, length[0]);
+    }
+
+    /// Calls a function of the page's, `arguments` a JSON array, and waits for its answer in JSON.
+    fun call(name: String, arguments: String = "[]"): String {
+        List<UInt32> call = [0];
+        List<UInt32> length = [0];
+        checked(lfe_view_call(this.id, name, arguments, arguments.utf8Length, ref call), "The page was not called");
+        Int status = lfe_view_result(this.id, call[0], 5000, ref this.text, this.text.length * 4, ref length);
+        if (status == LFE_BUFFER_TOO_SMALL) {
+            this.text = words(length[0] / 4 + 1);
+            status = lfe_view_result(this.id, call[0], 5000, ref this.text, this.text.length * 4, ref length);
+        }
+        checked(status, "The page's function failed");
+        return textOf(this.text, length[0]);
+    }
+
+    /// Answers a `PageEvent.Call` in JSON.
+    fun answer(ask: Int, json: String) {
+        checked(lfe_view_answer(this.id, ask, json, json.utf8Length, null), "The answer was not taken");
+    }
+
+    /// A MOSS token ("color.accent") or a CSS custom property ("--accent"), while the page runs.
+    fun setStyle(name: String, value: String) {
+        checked(lfe_view_style(this.id, name, value), "The style was not taken");
+    }
+
+    /// Its folder is the site: the page reads nothing above it.
+    fun loadFile(path: String) {
+        checked(lfe_view_load_file(this.id, path), "The page was not taken");
+    }
+
+    fun loadHtml(html: String) {
+        checked(lfe_view_load_html(this.id, html, html.utf8Length), "The page was not taken");
+    }
+
+    fun loadFolder(folder: String, page: String = "index.html") {
+        checked(lfe_view_load_folder(this.id, folder, page), "The page was not taken");
+    }
+
+    /// The page's turn. The seconds until it wants the next one: 0 at once, below 0 when only input changes it.
+    fun update(): Float {
+        checked(lfe_view_update(this.id, ref this.wake), "The page's turn failed");
+        return this.wake[0];
+    }
+
+    fun resize(width: Int, height: Int, scale: Float = 1.0) {
+        checked(lfe_view_resize(this.id, width, height, scale), "The size was not taken");
+    }
+
+    /// The keyboard is the page's, or not.
+    fun focus(focused: Bool) {
+        checked(lfe_view_focus(this.id, if (focused) 1 else 0), "The focus was not taken");
+    }
+
+    /// Hidden, a page draws nothing and its animations wait.
+    fun visible(shown: Bool) {
+        checked(lfe_view_visible(this.id, if (shown) 1 else 0), "The view was not hidden or shown");
+    }
+
+    fun move(x: Float, y: Float) {
+        checked(lfe_view_pointer(this.id, LFE_POINTER_MOVE, x, y, LFE_BUTTON_LEFT, 0), "The pointer was not taken");
+    }
+
+    fun click(x: Float, y: Float) {
+        checked(lfe_view_pointer(this.id, LFE_POINTER_DOWN, x, y, LFE_BUTTON_LEFT, 0), "The pointer was not taken");
+        checked(lfe_view_pointer(this.id, LFE_POINTER_UP, x, y, LFE_BUTTON_LEFT, 0), "The pointer was not taken");
+    }
+
+    /// A mouse wheel's notches: down when `dy` is above 0.
+    fun wheel(x: Float, y: Float, dy: Float) {
+        checked(lfe_view_wheel(this.id, x, y, 0.0, dy, LFE_WHEEL_NOTCHES, 0), "The wheel was not taken");
+    }
+
+    /// A key pressed and let go, by its name on the web ("KeyA", "Enter", "ArrowLeft"), and what it types.
+    fun key(name: String, mods: Int = 0, text: String = "") {
+        Int key = lfe_key_from_name(name);
+        checked(lfe_view_key(this.id, LFE_KEY_DOWN, key, mods, text), "The key was not taken");
+        checked(lfe_view_key(this.id, LFE_KEY_UP, key, mods, text), "The key was not taken");
+    }
+
+    /// Text typed without a key.
+    fun type(text: String) {
+        checked(lfe_view_text(this.id, text, text.utf8Length), "The text was not taken");
+    }
+
+    /// The text the next paste takes: given when the user asks to paste.
+    fun clipboard(text: String) {
+        checked(lfe_view_clipboard(this.id, text, text.utf8Length), "The text was not taken");
+    }
+
+    /// Runs the page here until nothing more is about to change its picture: for tests and captures. False: the time passed.
+    fun settle(milliseconds: Int = 5000): Bool {
+        Int status = lfe_view_wait(this.id, LFE_WAIT_IDLE, milliseconds);
+        if (status == LFE_TIMEOUT) { return false; }
+        checked(status, "The page was not shown");
+        return true;
+    }
+
+    fun post(json: String) {
+        checked(lfe_view_post(this.id, json, json.utf8Length), "The message was not taken");
+    }
+
+    /// What the page said since the last call, oldest first.
+    fun events(): List<PageEvent> {
+        List<PageEvent> all = [];
+        while (true) {
+            put(this.said, 0, EVENT_WORDS * 4);
+            Int status = lfe_view_poll(this.id, ref this.said, ref this.text, this.text.length * 4);
+            if (status == LFE_BUFFER_TOO_SMALL) {
+                this.text = words(this.said[7] / 4 + 1);
+                continue;
+            }
+            if (checked(status, "The events could not be read") == LFE_NOTHING) { return all; }
+            PageEvent? one = this.eventOf(this.said[1], this.said[2], textOf(this.text, this.said[7]));
+            if (one != null) { all.add(one); }
+        }
+        return all;
+    }
+
+    fun eventOf(kind: Int, value: Int, text: String): PageEvent? {
+        if (kind == LFE_EVENT_FRAME) { return PageEvent.Frame(value == 1); }
+        if (kind == LFE_EVENT_LOADED) { return PageEvent.Loaded(text); }
+        if (kind == LFE_EVENT_LOAD_FAILED) { return PageEvent.LoadFailed(text); }
+        if (kind == LFE_EVENT_TITLE) { return PageEvent.Title(text); }
+        if (kind == LFE_EVENT_CURSOR) { return PageEvent.Cursor(text); }
+        if (kind == LFE_EVENT_MESSAGE) { return PageEvent.Message(text); }
+        if (kind == LFE_EVENT_NAVIGATE) { return PageEvent.Navigate(text); }
+        if (kind == LFE_EVENT_OPEN) { return PageEvent.Open(text); }
+        if (kind == LFE_EVENT_CLIPBOARD) { return PageEvent.Clipboard(text); }
+        if (kind == LFE_EVENT_CONSOLE) { return PageEvent.Console(value, text); }
+        if (kind == LFE_EVENT_DEAD) { return PageEvent.Dead(text); }
+        if (kind == LFE_EVENT_DIAGNOSTIC) { return PageEvent.Diagnostic(value, text); }
+        if (kind == LFE_EVENT_VALUE || kind == LFE_EVENT_CALL) {
+            Int equals = text.indexOf("=");
+            String name = text.substring(0, equals);
+            String json = text.substring(equals + 1);
+            return if (kind == LFE_EVENT_VALUE) PageEvent.Value(name, json) else PageEvent.Call(name, json, value);
+        }
+        if (kind == LFE_EVENT_CARET) {
+            return PageEvent.Caret(value == 1, floatOf(this.said[3]), floatOf(this.said[4]), floatOf(this.said[5]), floatOf(this.said[6]));
+        }
+        return null;
+    }
+
+    fun askFrame(picture: Picture) {
+        for (i in 0..FRAME_WORDS) { put(this.frame, i, 0); }
+        put(this.frame, 0, FRAME_WORDS * 4);
+        put(this.frame, 2, picture.number % TWO_32);
+        put(this.frame, 3, picture.number / TWO_32);
+    }
+
+    /// The newest picture, into `picture`: false when it has it already. Asked first without memory: the frog written in
+    /// Froglet copies a whole list to C and back at each call, which a turn without a picture should not pay.
+    fun pixels(picture: Picture): Bool {
+        List<UInt32> none = [];
+        this.askFrame(picture);
+        Int status = lfe_view_copy_pixels(this.id, ref this.frame, ref none, 0);
+        if (status == LFE_NOTHING) { return false; }
+        if (status != LFE_BUFFER_TOO_SMALL) { checked(status, "The picture could not be read"); }
+        if (picture.width != this.frame[8] || picture.height != this.frame[9]) {
+            picture.width = this.frame[8];
+            picture.height = this.frame[9];
+            picture.number = 0;
+            picture.pixels.resize(picture.width * picture.height, 0);
+        }
+        Int bytes = picture.pixels.length * 4;
+        this.askFrame(picture);
+        if (checked(lfe_view_copy_pixels(this.id, ref this.frame, ref picture.pixels, bytes), "The picture could not be read") == LFE_NOTHING) { return false; }
+        picture.number = long(this.frame, 6);
+        return true;
+    }
+
+    /// The newest picture where the library keeps it, null when none is newer than number `since`: for a C function that
+    /// reads pixels at an address (an engine's texture). Nothing is copied; `release` it when that function is done.
+    fun hold(since: Int): Held? {
+        for (i in 0..FRAME_WORDS) { put(this.frame, i, 0); }
+        put(this.frame, 0, FRAME_WORDS * 4);
+        put(this.frame, 1, LFE_SURFACE_PIXELS);
+        put(this.frame, 2, since % TWO_32);
+        put(this.frame, 3, since / TWO_32);
+        if (checked(lfe_view_acquire(this.id, ref this.frame), "The picture could not be held") == LFE_NOTHING) { return null; }
+        return Held(long(this.frame, 6), this.frame[8], this.frame[9], this.frame[10], long(this.frame, 46), long(this.frame, 50));
+    }
+
+    fun dispose() {
+        if (this.id != 0) {
+            Int id = this.id;
+            this.id = 0;
+            lfe_view_destroy(id);
+        }
+    }
+}
