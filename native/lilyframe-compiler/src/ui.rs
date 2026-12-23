@@ -289,6 +289,11 @@ pub mod lot48 {
     pub const TEXT_JUSTIFY_SHIFT: u32 = 12;
     /// `overflow`'s bits 8 to 11: `overflow-y` plus one, 0 when it is `overflow-x` (`LF_UI_OVERFLOW_Y_SHIFT`).
     pub const OVERFLOW_Y_SHIFT: u32 = 8;
+    /// `overflow`'s low 12 bits: its two axes.
+    pub const OVERFLOW_AXES: u32 = 0xfff;
+    /// `overflow`'s bits 12 and 13: `scrollbar-gutter: stable` and, with it, `both-edges` (`LF_UI_OVERFLOW_GUTTER_*`).
+    pub const OVERFLOW_GUTTER_STABLE: u32 = 1 << 12;
+    pub const OVERFLOW_GUTTER_BOTH_EDGES: u32 = 1 << 13;
     /// `wrap`'s bits 16 to 31: `flex-line-count` (0 as 1; `LF_UI_FLEX_LINE_COUNT_SHIFT`).
     pub const FLEX_LINE_COUNT_SHIFT: u32 = 16;
     /// `float_side`'s bits 8 to 23 and 24 to 31: `initial-letter`'s size in 64ths of a line and its sink.
@@ -300,10 +305,15 @@ pub mod lot48 {
         if x == y { x } else { UiOverflow(x.0 | (y.0 + 1) << OVERFLOW_Y_SHIFT) }
     }
 
+    /// Whether an overflow word is visible on both axes, whatever its gutter.
+    pub fn overflow_visible(word: UiOverflow) -> bool {
+        word.0 & OVERFLOW_AXES == UiOverflow::Visible.0
+    }
+
     /// The two axes of an overflow word.
     pub fn overflow_axes(word: UiOverflow) -> (UiOverflow, UiOverflow) {
         let x = UiOverflow(word.0 & 0xff);
-        match word.0 >> OVERFLOW_Y_SHIFT {
+        match (word.0 & OVERFLOW_AXES) >> OVERFLOW_Y_SHIFT {
             0 => (x, x),
             y => (x, UiOverflow(y - 1)),
         }

@@ -233,7 +233,8 @@ pub(crate) const PENDING: u8 = 1;
 pub(crate) const ESCAPING: u8 = 2;
 /// A box without a collapse entry whose top and bottom margins adjoin (an empty block leaf).
 pub(crate) const THROUGH: u8 = 4;
-/// The box has a vertical scrollbar (its width is the style's `scrollbar_width`, taken from the box's width).
+/// The box has a vertical scrollbar, or the room it keeps for one (`scroll_gutter`): the style's `scrollbar_width`, taken
+/// from the box's width.
 pub(crate) const VERTICAL_BAR: u8 = 8;
 /// The box has a horizontal scrollbar (taken from its height).
 pub(crate) const HORIZONTAL_BAR: u8 = 16;
@@ -412,6 +413,9 @@ pub(crate) struct Collapse {
     /// The box's bottom margin adjoins its last in-flow child's (`bottom` holds both): a block-end `margin-trim`
     /// of an ancestor reaches the margins inside it (`Pass::trim_nested_end`).
     pub adjoins_end: bool,
+    /// A table cell's laid out in its rows' height: where what it holds ends then, its bottom padding and border with it; 0
+    /// for any other box.
+    pub content: f64,
 }
 
 /// A failed pass: the error and the source node being laid out, when there is one.
@@ -2523,16 +2527,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// Whether an item of `node`, a row, asks for a share of its width: a percentage basis, width, limit, margin or
-    /// padding.
+    /// padding; or contributes another width to it than its hypothetical one, as `flex_contribution` tells: a basis of its
+    /// own (not its width's) in an item that grows or shrinks, or a content keyword as one beside a width (Edge 159,
+    /// probed: a floated row around `flex: 1 1 200px` with 100 of content is 100 wide, not 200; WPT css-flexbox
+    /// `flex-basis-min-content-dynamic-001`).
     fn items_share_width(&self, node: u32) -> bool {
         let source = self.source;
         let mut child = source.first_child(self.source_of(node));
         while let Some(index) = child {
             let style = self.style(index);
             let sides = [style.margin.left, style.margin.right, style.padding.left, style.padding.right];
-            if self.in_flow(index)
-                && [style.basis, style.width, style.min_width, style.max_width].into_iter().chain(sides).any(Length::has_percent)
-            {
+            let shares = [style.basis, style.width, style.min_width, style.max_width].into_iter().chain(sides).any(Length::has_percent);
+            let own_basis = match style.basis {
+                Length::Points(_) => style.grow != 0.0 || style.shrink != 0.0,
+                basis => basis.is_keyword() && !style.width.is_auto(),
+            };
+            if self.in_flow(index) && (shares || own_basis) {
                 return true;
             }
             child = source.next_sibling(index);
@@ -3112,6 +3122,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (cb_width, cb_height): (Option<f64>, Option<f64>),
         (extra_width, extra_height): (f64, f64),
         limit_width: Option<f64>,
+        keywords: Option<(Option<f64>, Option<f64>)>,
     ) -> Result<(Option<f64>, Option<f64>, bool), PassError> {
         // A box with a ratio that its content sizes (shrink-to-fit: a float, an absolute or inline-level box, the item
         // of a flex column or a grid that does not stretch it) has its fit-content width first, so that its automatic
@@ -3152,13 +3163,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         extra_height,
                         extra_width,
                     );
-                    width = Some(clamp_dimension(
-                        limits.clamp(value),
-                        &style,
-                        true,
-                        cb_width,
-                        extra_width,
-                    ));
+                    let limited = clamp_dimension(limits.clamp(value), &style, true, cb_width, extra_width);
+                    // (Its keyword limits last, before its height comes of it: a keyword minimum wins over a maximum.)
+                    width = Some(keywords.map_or(limited, |keywords| within(limited, keywords)));
                 }
                 (None, Some(value))
                     if self.flexed != node && dimension(style.height, cb_height, extra_height, &style).is_none() =>
@@ -3481,6 +3488,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (cb_width, cb_height),
             (extra_width, extra_height),
             limit_width,
+            limits,
         )?;
         if let Some(value) = width {
             width = Some(clamp_dimension(value, &style, true, cb_width, extra_width));
@@ -3505,10 +3513,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if style.display == Display::Grid && (forced_width.is_some() || forced_height.is_some()) {
             let subgridded = self.subgridded_axes(node);
             if subgridded[0] && forced_width.is_some() {
-                width = forced_width.map(|value| value.max(extra_width));
+                width = forced_width;
             }
             if subgridded[1] && forced_height.is_some() {
-                height = forced_height.map(|value| value.max(extra_height));
+                height = forced_height;
             }
         }
         // A `calc-size()` of the height its content gives it, or its ratio: what holds is of no definite height.
@@ -3590,10 +3598,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // horizontal one `overflow-x`; `hidden` never has one.
         let scrollbar = style.scrollbar_width;
         let (across, along) = (style.overflow_y(), style.overflow);
-        let mut gutters = (
-            if across == Overflow::Scroll { scrollbar } else { 0.0 },
-            if along == Overflow::Scroll { scrollbar } else { 0.0 },
-        );
+        let mut gutters = (scroll_gutter(&style), scroll_gutter_block(&style));
+        // (Room kept already: its vertical bar takes none of its own.)
+        let kept = gutters.0;
         if handed.is_some() {
             self.shared = handed;
         }
@@ -3691,7 +3698,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let wider = wider && laid.height - style.border.vertical() > EPSILON;
             let taller = taller && laid.width - style.border.horizontal() > EPSILON;
             let next = (
-                if taller && across == Overflow::Auto { scrollbar } else { gutter_width },
+                if taller && across == Overflow::Auto { scrollbar.max(kept) } else { gutter_width },
                 if wider && along == Overflow::Auto { scrollbar } else { gutter_height },
             );
             if next == gutters {
@@ -3703,6 +3710,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if banded {
             self.ws.bands.retain(|band| band.outer != node);
         }
+        // The room before its content: `both-edges`, as much as after it; and in a vertical writing mode, the bars being at
+        // the box's right and bottom whatever it is, that of one at the start of its lines or of its blocks (Edge 159,
+        // probed: an `overflow: scroll` `vertical-rl` box's first line is left of its bar).
+        let start = |reversed: bool, gutter: f64| self.frame.is_vertical() && reversed && gutter > 0.0;
+        let across = if kept > scrollbar || start(self.frame.inline_reversed(), gutters.0) { scrollbar } else { 0.0 };
+        let down = if start(self.frame.block_reversed(), gutters.1) { scrollbar } else { 0.0 };
+        let record = if (across, down) == (0.0, 0.0) { record } else { self.shifted_whole(record, across, down)? };
         // A flex or grid scroll container's baselines do not leave its border box either, nor those of one that its
         // containment made shorter (Chromium 152, WPT css-contain `contain-size-scrollbars-002`).
         if style.overflow_y().scrollable() && (style.contain & contain::BLOCK_SIZE != 0 || matches!(style.display, Display::Flex | Display::Grid)) {
@@ -4101,10 +4115,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut content = self.measure(node, request)?;
         // The request the content was last measured with.
         let mut asked = request;
-        let measured_width = width.unwrap_or(content.width + inset_width);
+        let natural_width = content.width + inset_width;
         let mut measured_height = height.unwrap_or(content.height + inset_height);
+        // (A width given is within its limits already, the keyword ones too: `compute_core`.)
         let mut measured_width =
-            clamp_dimension(measured_width, style, true, cb_width, extra_width);
+            width.unwrap_or_else(|| clamp_dimension(natural_width, style, true, cb_width, extra_width));
         if let (Some(ratio), None, None) = (style.aspect_ratio, width, height) {
             let limits =
                 transferred_limits(style, true, ratio, cb_height, extra_height, extra_width);
@@ -5032,11 +5047,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             result = calculated(own, result, None, edges, &style);
         }
         result = clamp_dimension(result, &style, row, reference, edges);
-        // Not a compressible replaced box's min-content contribution: its keyword minimum is resolved as if its
-        // content were its borders and padding alone, and its maximum is not read (Chromium
-        // `ComputeMinAndMaxContentContributionForReplaced`, `layout/length_utils.cc`; Edge 158, WPT css-sizing
-        // `replaced-percent-min-width-max-content`: a canvas with `width: 50%; min-width: max-content` contributes 0).
-        if row && !compressible && (style.min_width.is_keyword() || style.max_width.is_keyword()) {
+        // A compressible replaced box's keyword minimum is its content's own width all the same (Edge 159, WPT css-sizing
+        // `replaced-percent-min-width-max-content`: a canvas with `width: 50%; min-width: max-content` contributes its
+        // 100; Edge 158 made it 0).
+        let keywords = !compressible || self.source.is_replaced(self.source_of(node));
+        if row && keywords && (style.min_width.is_keyword() || style.max_width.is_keyword()) {
             // Without a room, `fit-content` is min-content for the min-content contribution and max-content for
             // the max-content one (Chromium `ComputeMinAndMaxContentContributionInternal`,
             // `FitContentMode::kMinContribution`; Edge 158, WPT css-sizing
@@ -5083,6 +5098,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if !row
             || style.overflow_y() != Overflow::Auto
             || style.scrollbar_width <= 0.0
+            || style.scrollbar_gutter.stable
             || self.cells > 0
         {
             return Ok(0.0);
@@ -5264,6 +5280,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 &style,
             )
             .map(|other| clamp_dimension(other, &style, !row, other_reference, extra_other));
+            // (A replaced one's height within its content keyword limits too.)
+            let other = match other {
+                Some(height) if row => {
+                    let extra = extra_of(&style, true, self.edge_basis(node, cb_width));
+                    Some(self.replaced_keyword_height(node, &style, None, height, cb_width, (extra, extra_other))?)
+                }
+                other => other,
+            };
             // A block size is measured within the inline space the leaf has: its containing block's width, less
             // its margins and within its own maximum, as Chromium lays text out before sizing its container.
             let limit = if row {
@@ -9146,6 +9170,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // A body that fills its room has a height.
                 && !(fill_room.is_some() && height > 0.0),
             adjoins_end: own_bottom,
+            content: 0.0,
         };
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
         // space, never above the content box (safe); distributed values fall back to start or center.
@@ -9155,6 +9180,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 trailing.resolve()
             });
+        // A cell given its height is aligned by what it holds in that height, its percentages known (`laid_cell`).
+        let collapse = match style.display {
+            Display::TableCell if sizes.given_height => Collapse { content: height - slack, ..collapse },
+            _ => collapse,
+        };
         // The run's absolute children are where their lines put them, not after the run.
         for at in run_statics..self.ws.run_statics.len() {
             let (index, y, x) = self.ws.run_statics[at];
@@ -9858,14 +9888,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let border = parent_style.border;
         let padding = parent.padding;
-        let bar = |flag: u8| {
-            if parent.flags & flag != 0 {
-                parent_style.scrollbar_width
-            } else {
-                0.0
-            }
-        };
-        let (gutter_width, gutter_height) = (bar(VERTICAL_BAR), bar(HORIZONTAL_BAR));
+        let bar = |flag: u8, kept: f64| if parent.flags & flag != 0 { parent_style.scrollbar_width.max(kept) } else { 0.0 };
+        let (gutter_width, gutter_height) = (bar(VERTICAL_BAR, scroll_gutter(&parent_style)), bar(HORIZONTAL_BAR, 0.0));
         for index in 0..count {
             let child = self.ws.results[base + index];
             let child_record = self.ws.records[child as usize];
@@ -11029,13 +11053,16 @@ fn justification(parent: &Style, child: &Style) -> JustifyAlign {
     }
 }
 
-/// The room a box always reserves in its width for its vertical scrollbar (`overflow-y: scroll`; `auto` depends on
-/// its content).
+/// The room a box always reserves in its width for its vertical scrollbar: `overflow-y: scroll`, and with
+/// `scrollbar-gutter: stable` any scroll container, `both-edges` twice (CSS Overflow 3 §3.3; Edge 159, probed); without
+/// it `auto` depends on its content.
 fn scroll_gutter(style: &Style) -> f64 {
-    if style.overflow_y() == Overflow::Scroll {
-        style.scrollbar_width
-    } else {
-        0.0
+    let gutter = style.scrollbar_gutter;
+    match style.overflow_y() {
+        Overflow::Visible | Overflow::Clip => 0.0,
+        _ if gutter.both_edges => 2.0 * style.scrollbar_width,
+        overflow if gutter.stable || overflow == Overflow::Scroll => style.scrollbar_width,
+        _ => 0.0,
     }
 }
 

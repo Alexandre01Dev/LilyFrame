@@ -92,3 +92,18 @@ fn a_word_break_breaks_a_line_that_does_not_wrap() {
     assert_ne!(of("\u{200B}"), of("aaa"));
     assert_eq!(of("aaa"), of("bbb"));
 }
+
+#[test]
+fn its_children_are_aligned_by_the_box_alone() {
+    // Edge 159: `align-self` does nothing in one, safe or not; it does in a flex container.
+    for value in ["center", "safe center", "end", "self-end"] {
+        let (_, c) = styles(&format!("#b {{ display: -webkit-box; -webkit-box-align: end }} #c {{ align-self: {value} }}"));
+        assert_eq!(c.align_self, UiAlign::Auto, "{value}");
+        for kept in ["#b { display: flex }", "#b { display: -webkit-box } #c { position: absolute; inset: 0 }"] {
+            let (_, c) = styles(&format!("{kept} #c {{ align-self: {value} }}"));
+            assert_ne!(c.align_self, UiAlign::Auto, "{kept} {value}");
+        }
+        let (_, c) = styles(&format!("#b {{ display: -webkit-box }} #c {{ position: absolute; align-self: {value} }}"));
+        assert_eq!(c.align_self, UiAlign::Auto, "absolute {value}");
+    }
+}

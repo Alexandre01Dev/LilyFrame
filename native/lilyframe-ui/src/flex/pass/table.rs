@@ -40,6 +40,8 @@ pub(super) struct Group {
     node: u32,
     first_row: u32,
     row_count: u32,
+    /// Without rows beside groups that have some: where it is, and its height in 64ths.
+    empty: (f64, i64),
 }
 
 /// A row of the grid.
@@ -480,6 +482,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                                 node: NONE,
                                 first_row: self.ws.table_rows.len() as u32,
                                 row_count: 0,
+                                empty: (f64::NAN, 0),
                             },
                         )?;
                     }
@@ -526,6 +529,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     node: NONE,
                     first_row: self.ws.table_rows.len() as u32,
                     row_count: 1,
+                    empty: (f64::NAN, 0),
                 },
             )?;
             let row = self.anonymous_row()? as usize;
@@ -1299,6 +1303,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 node: group,
                 first_row: self.ws.table_rows.len() as u32,
                 row_count: 0,
+                empty: (f64::NAN, 0),
             },
         )?;
         let (child_base, child_count) = self.push_children(group)?;
@@ -1791,6 +1796,26 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         })
     }
 
+    /// `record` with all its children moved by `dx` and `dy`, the absolute ones too: a new record.
+    pub(super) fn shifted_whole(&mut self, record: u32, dx: f64, dy: f64) -> Result<u32, PassError> {
+        let laid = self.ws.records[record as usize];
+        let base = self.ws.results.len();
+        for index in 0..laid.child_count as usize {
+            let mut moved = self.ws.records[self.ws.record_children[laid.children as usize + index] as usize];
+            moved.x += dx;
+            moved.y += dy;
+            let moved = self.push_record(moved)?;
+            push(&mut self.ws.results, moved)?;
+        }
+        let shifted = self.with_children(BoxRecord { baseline: laid.baseline + dy, ..laid }, base, laid.child_count as usize)?;
+        if dy != 0.0 && laid.last != NONE {
+            let last = self.ws.last_baseline(&laid).map(|last| last + dy);
+            self.set_last_baseline(shifted, last)?;
+        }
+        self.ws.results.truncate(base);
+        Ok(shifted)
+    }
+
     /// `record` with its children moved down by `dy` (a cell's content aligned in its row): a new record. The absolute
     /// boxes a block inset places in the cell stay (Chromium 152: `top: 0` in a relative cell with `vertical-align:
     /// middle` is at the cell's top; WPT css-position `position-absolute-dynamic-static-position-table-cell`).
@@ -2060,7 +2085,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // A row collapses with its group (Blink's `ComputeRows`, `table_layout_utils.cc` @158.0.8127.100: the section's
         // `visibility: collapse` or the row's), an anonymous one too.
         for group in grid.groups..grid.groups + grid.group_count {
-            let Group { node, first_row, row_count } = self.ws.table_groups[group];
+            let Group { node, first_row, row_count, .. } = self.ws.table_groups[group];
             if node != NONE && self.style(node).table.track_collapsed {
                 for row in &mut self.ws.table_rows[first_row as usize..(first_row + row_count) as usize] {
                     row.sizing.collapsed = true;
@@ -2158,6 +2183,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 node,
                 first_row,
                 row_count,
+                ..
             } = self.ws.table_groups[group];
             let rows = first_row as usize..(first_row + row_count) as usize;
             let mut percents = 0.0f64;
@@ -2194,7 +2220,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .iter()
             .map(|row| row.height)
             .sum();
-        let spacing_rows = if row_count > 0 {
+        // (No spacing in a table without a column: Edge 159, WPT css-tables `tentative/tbody-height-redistribution`.)
+        let spacing_rows = if row_count > 0 && column_count > 0 {
             spacing_y * (row_count + 1) as f64
         } else {
             0.0
@@ -2217,6 +2244,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if row_count == 0 {
             for group in grid.groups..grid.groups + grid.group_count {
                 empty_groups += self.empty_group_height(self.ws.table_groups[group].node);
+            }
+        } else {
+            // Beside groups with rows it counts too, with no spacing of its own (Edge 159, probed: a `tbody` 20 high without
+            // rows after a row of 15, 10 apart, makes 55).
+            for group in grid.groups..grid.groups + grid.group_count {
+                let entry = self.ws.table_groups[group];
+                if entry.row_count == 0 {
+                    let own = self.empty_group_height(entry.node);
+                    self.ws.table_groups[group].empty.1 = units(own);
+                    empty_groups += own;
+                }
             }
         }
         let content = rows_height + spacing_rows + empty_groups;
@@ -2298,16 +2336,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // The spacing goes before each group but the first and, in it, before each row that does not collapse but its
         // first; a collapsed row is where the next one would be without it (Blink's `TableSectionLayoutAlgorithm::Layout`, `table_section_layout_algorithm.cc`
         // @158.0.8127.100; Edge 158, WPT CSS2 `row-visibility-003`: a collapsed last row at its previous row's bottom).
-        let mut y = grid_top + place_y;
+        let mut y = grid_top;
         let mut group_before = false;
         for group in grid.groups..grid.groups + grid.group_count {
-            let Group { first_row, row_count, .. } = self.ws.table_groups[group];
+            let Group { first_row, row_count, empty, .. } = self.ws.table_groups[group];
             if row_count == 0 {
+                self.ws.table_groups[group].empty.0 = y;
+                y += empty.1 as f64 / 64.0;
                 continue;
             }
-            if group_before {
-                y += place_y;
-            }
+            y += place_y;
             group_before = true;
             let mut placed = false;
             for row in &mut self.ws.table_rows[first_row as usize..(first_row + row_count) as usize] {
@@ -2697,11 +2735,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let Group {
             first_row,
             row_count,
+            empty,
             ..
         } = self.ws.table_groups[group];
         let rows = &self.ws.table_rows[first_row as usize..(first_row + row_count) as usize];
         match rows.first() {
-            None => 0,
+            None => empty.1,
             Some(first) if first.sizing.group >= 0 => first.sizing.group,
             Some(_) => rows
                 .iter()
@@ -2717,16 +2756,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// what each lacks; what is left goes to the bodies if there is one (a header and a footer keep their height:
     /// WPT css-tables `height-distribution/extra-height-given-to-all-row-groups-004`), else to all groups, and among
     /// them to those without a height of their own, else to those with a length, else to those with a percentage,
-    /// in proportion to their heights (evenly when they have none). A group without rows takes its share and shows
-    /// nothing. Linear in the groups and rows, no allocation.
+    /// in proportion to their heights (evenly when they have none). A group without rows takes its share, as high as that. Linear in the groups and rows, no allocation.
     fn distribute_groups(&mut self, grid: Grid, height: f64, spacing: f64) {
         let groups = grid.groups..grid.groups + grid.group_count;
         let gap = units(spacing);
-        let filled = groups
-            .clone()
-            .filter(|&group| self.ws.table_groups[group].row_count > 0)
-            .count() as i64;
-        let room = units(height).saturating_sub(gap.saturating_mul(filled + 1)).max(0);
+        // (A spacing beside each, those without rows too: Edge 159, probed.)
+        let room = units(height).saturating_sub(gap.saturating_mul(grid.group_count as i64 + 1)).max(0);
         let wanted = |percent: f64, size: i64| size.max(truncated(percent * (room as f64 / 64.0) / 100.0));
         // The groups by kind: without a height, with a length, with a percentage; then the bodies among each.
         let kind = |body: bool, percent: f64, constrained: bool| {
@@ -2762,6 +2797,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let entry = pass.ws.table_groups[group];
             if entry.row_count > 0 {
                 pass.ws.table_rows[entry.first_row as usize].sizing.group = size;
+            } else {
+                pass.ws.table_groups[group].empty.1 = size;
             }
         };
         if counts[2] > 0 && guess > least {
@@ -3113,10 +3150,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if self.ws.table_rows[cell_entry.row as usize].sizing.collapsed {
             self.ws.records[record as usize].height = 0.0;
         }
+        // What it holds, percentages of its height included: they were of nothing when its rows were measured (Edge 159,
+        // probed: `height: 100%` in a cell 100 high fills it, whatever its `vertical-align`; WPT css-tables
+        // `tentative/td-box-sizing-003`).
+        let content = match self.collapse_of(&self.ws.records[record as usize]).content {
+            content if (own || grown) && content > 0.0 => content,
+            _ => cell_entry.content,
+        };
         let offset = match cell_entry.align {
             CellAlign::Top => 0.0,
-            CellAlign::Middle => super::unit_div(height - cell_entry.content, 2),
-            CellAlign::Bottom => height - cell_entry.content,
+            CellAlign::Middle => super::unit_div(height - content, 2),
+            CellAlign::Bottom => height - content,
             // On its first row's baseline, a cell that spans rows too; a cell that holds nothing in the flow stays (an
             // absolute box's static position is not moved to the baseline: Blink's `FinalizeTableCellLayout`,
             // table_layout_utils.cc @158.0.8127.100; WPT css-tables `table-cell-baseline-static-position`).
@@ -3171,6 +3215,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let (first, last) = (self.ws.table_rows[first], self.ws.table_rows[last]);
                 (first.y, last.y + last.height)
             }
+            _ if grid.row_count > 0 && !entry.empty.0.is_nan() => (entry.empty.0, entry.empty.0 + entry.empty.1 as f64 / 64.0),
             _ => {
                 let top = self.empty_group_top(entry.node, entry.first_row as usize, &grid);
                 (top, top)

@@ -59,7 +59,6 @@ const OWN: &[(&[&str], &str)] = &[
     (&["scroll-snap-align"], "none"),
     (&["scroll-snap-stop"], "normal"),
     (&["overflow-anchor"], "auto"),
-    (&["scrollbar-gutter"], "auto"),
     (&["background-blend-mode"], "normal"),
     (&["view-transition-name"], "none"),
     (&["shape-outside"], "none"),
@@ -413,6 +412,11 @@ impl Compilation {
             _ => "normal",
         }.into());
         put!("scrollbar-width", c.scrollbar_keyword.to_string());
+        put!("scrollbar-gutter", match c.scrollbar_gutter {
+            0 => "auto",
+            lot48::OVERFLOW_GUTTER_STABLE => "stable",
+            _ => "stable both-edges",
+        }.into());
 
         // Colours, backgrounds, borders.
         put!("color", css_color(c.color));

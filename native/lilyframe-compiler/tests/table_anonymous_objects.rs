@@ -94,12 +94,33 @@ fn what_is_no_part_of_a_table_goes_into_the_anonymous_row_open_before_it() {
 }
 
 #[test]
-fn hidden_and_absolute_boxes_open_no_row_and_a_table_of_content_alone_keeps_it() {
+fn hidden_boxes_open_no_row_and_a_table_of_content_alone_keeps_it() {
     let p = page(r#"<span id="t" class="t" style="position: relative"><span id="ab" style="position: absolute">f</span><span id="a" class="c">a</span><span id="h" class="c" style="display: none">h</span><span id="d" class="c">d</span><span id="z" style="display: none"></span></span>"#);
-    assert_eq!(kids(&p, named(&p, "t")), "ab row[a h d] z");
+    assert_eq!(kids(&p, named(&p, "t")), "row[ab a h d] z");
     // No part of a table at all: the core gives the content one anonymous cell.
     let p = page(r#"<div id="t" class="t"><p id="x">x</p>y</div>"#);
     assert_eq!(kids(&p, named(&p, "t")), r#"x "y""#);
+}
+
+/// An absolute box is content of the anonymous row it is in, whatever part of a table it asks to be: alone, it opens one
+/// (CSS 2.1 §17.2.1 and §9.7; Edge 159, probed; WPT css-contain `contain-paint-ignored-cases-internal-table-001a`).
+#[test]
+fn an_absolute_box_in_a_table_is_in_an_anonymous_row() {
+    const PAGE: &str = r##"<!DOCTYPE html><html><head><style>
+      @media (max-width: 599px) { #c { position: absolute } }
+    </style></head><body><table id="t"><caption id="c">c</caption><tbody id="b"><tr><td>x</td></tr></tbody></table></body></html>"##;
+    assert_eq!(kids(&compiled(PAGE, 1000.0), named(&compiled(PAGE, 1000.0), "t")), "c b");
+    assert_eq!(kids(&compiled(PAGE, 500.0), named(&compiled(PAGE, 500.0), "t")), "row[c] b");
+    // Restructuring, the tree is the one compiled at each width.
+    let mut p = compiled(PAGE, 1000.0);
+    p.set_restructures(true);
+    for width in [500.0, 1000.0, 500.0] {
+        p.resize(width, 800.0);
+        assert_eq!(kids(&p, named(&p, "t")), kids(&compiled(PAGE, width), named(&compiled(PAGE, width), "t")), "at {width}");
+    }
+    // In a row group the same way; between two rows, in a row of its own.
+    let p = page(r#"<i id="g" class="g"><i id="r" class="r"></i><b id="a" style="position: fixed">x</b><i id="s" class="r"></i></i>"#);
+    assert_eq!(kids(&p, named(&p, "g")), "r row[a] s");
 }
 
 #[test]

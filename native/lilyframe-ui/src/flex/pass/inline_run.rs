@@ -2742,6 +2742,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         bounds
     }
 
+    /// Forgets what `known_box_bounds` keeps of the entries from `from` on.
+    fn forget_split_bounds(&mut self, from: usize) {
+        while self.ws.split_bounds.last().is_some_and(|known| known.0 >= from) {
+            self.ws.split_bounds.pop();
+        }
+    }
+
     /// The padding box of the inline box at entry `at` as a containing block, from the run's corner: from its first
     /// fragment's start padding edge to its last one's end padding edge. None when it is on no line (an empty box
     /// among collapsed white space: the absolute box stays at its static position, Edge 158, WPT css-position
@@ -2840,10 +2847,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // The floats not met yet: the run placed them in the order of its entries.
         let mut floats = self.ws.nested_floats.len();
         for index in (start..len).rev() {
-            // (What is known of a box is asked for within it alone: nothing is left of a run once its first entry is done.)
-            while self.ws.split_bounds.last().is_some_and(|known| known.0 >= index) {
-                self.ws.split_bounds.pop();
-            }
+            // (What is known of a box is asked for within it and by its own entry, which comes last.)
+            self.forget_split_bounds(index + 1);
             let entry = self.ws.inline_entries[index];
             let rect = self.ws.inline_rects[index];
             let (origin_x, origin_y) = if entry.parent == NONE {
@@ -2971,6 +2976,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             self.ws.inline_entries[index].record = record;
         }
+        self.forget_split_bounds(start);
         Ok(())
     }
 
@@ -3238,7 +3244,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if child_count == 0 || !holds || !any {
             return Ok(());
         }
-        let Some((start, end)) = self.inline_box_bounds(index, top, inner_width, baselines) else {
+        let Some((start, end)) = self.known_box_bounds(index, top, inner_width, baselines) else {
             return Ok(());
         };
         let rect = self.ws.inline_rects[index];

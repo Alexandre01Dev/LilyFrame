@@ -176,17 +176,22 @@ pub(super) fn legacy_box(c: &mut Computed) {
 /// Display, position, borders, overflow: what decides the core's style.
 pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sink: &mut HashSet<String>, best_effort: bool) -> UiStyle {
     legacy_box(c);
-    // (Its children's own `-webkit-box-*`, in place of `flex-grow`, `flex-shrink` and `order`: those do nothing there,
-    // nor does `align-self`; Chromium 152, WPT css-flexbox `flexbox-safe-overflow-position-006`.)
+    // (Its children's own `-webkit-box-*`, in place of `flex-grow`, `flex-shrink` and `order`: those do nothing there, nor
+    // does `align-self`: Edge 159, probed; WPT css-flexbox `flexbox-safe-overflow-position-006`.)
     if parent.legacy_box.as_ref().is_some_and(|l| l.display.is_some() && !l.clamps()) {
         let (flex, group) = c.legacy_box.as_ref().map_or((0.0, 1), |l| (l.flex, l.group));
         c.style.grow = flex;
         c.style.shrink = flex;
         c.style.order = group;
-        c.style.align_self = UiAlign::Auto;
-        c.safe &= !(crate::computed::SAFE_SELF | crate::computed::UNSAFE_SELF);
-        c.set_logical(LOGICAL_SELF, false);
-        c.self_sides &= !ALIGN_SELF_SIDE;
+        // (But for an absolute box between its two insets, which aligns itself in its containing block.)
+        let inset = c.style.inset;
+        let between = inset.top != UiLength::Auto && inset.bottom != UiLength::Auto;
+        if !(between && matches!(c.position.as_ref() as &str, "absolute" | "fixed")) {
+            c.style.align_self = UiAlign::Auto;
+            c.safe &= !(crate::computed::SAFE_SELF | crate::computed::UNSAFE_SELF);
+            c.set_logical(LOGICAL_SELF, false);
+            c.set_side(ALIGN_SELF_SIDE, false);
+        }
     }
     // A copy taken first, as the C# does: what follows changes `c.style.float` alone for the blockification test. The
     // bits of document ABI 48 that this function adds are taken off first (it may finish a style twice).
@@ -450,7 +455,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         "clip" => UiOverflow::Clip,
         _ => UiOverflow::Visible,
     };
-    s.overflow = lot48::overflow_word(axis(&x), axis(&y));
+    s.overflow = UiOverflow(lot48::overflow_word(axis(&x), axis(&y)).0 | c.scrollbar_gutter);
     // An svg's picture is cut at its box as it is drawn: hidden, as the browser's sheet has it, the core only sizes it as
     // what scrolls, whose automatic minimum is 0 (an icon in a row too narrow for it; Chromium 152, WPT css-overflow
     // `display-flex-svg-overflow-default`), and cuts what round corners take.

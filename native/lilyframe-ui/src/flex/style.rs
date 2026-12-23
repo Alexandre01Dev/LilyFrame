@@ -1076,8 +1076,9 @@ pub struct Style {
     /// other, CSS Overflow 3 §3.1). In a vertical frame's view of the style (`pass/frame.rs`) `overflow` is the
     /// inline axis's value and this the block axis's.
     pub overflow_y: Option<Overflow>,
-    /// CSS `scrollbar-gutter` and `overflow-clip-margin` (document ABI 50): decoded and kept, read by no layout yet.
+    /// CSS `scrollbar-gutter` (document ABI 50): the room a scroll container keeps beside its content.
     pub scrollbar_gutter: ScrollbarGutter,
+    /// CSS `overflow-clip-margin` (document ABI 50): decoded and kept, read by no layout yet.
     pub overflow_clip_margin: OverflowClipMargin,
     /// The width of the box's scrollbars: `overflow-y: scroll` reserves the vertical bar's from the width,
     /// `overflow-x: scroll` the horizontal bar's from the height, `auto` on an axis whose content overflows. Given sizes

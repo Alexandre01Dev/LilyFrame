@@ -1763,7 +1763,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn placed(id: u64, x: f32, w: f32) -> Placement {
         Placement { id, bounds: Rect::new(x, 0.0, w, 100.0), clip: Rect::new(x, 0.0, w, 100.0), radius: 0.0, transform: None, opacity: 1.0, visible: true, background: 0xFFFF_FFFF, plain: false, mirror: None }
     }

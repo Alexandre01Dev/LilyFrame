@@ -512,6 +512,8 @@ pub struct Computed {
     pub overflow_x: Atom,
     pub overflow_y: Atom,
     pub scrollbar_keyword: Atom,
+    /// `scrollbar-gutter`, as the overflow word has it (`lot48::OVERFLOW_GUTTER_STABLE`, `OVERFLOW_GUTTER_BOTH_EDGES`).
+    pub scrollbar_gutter: u32,
     pub logical: i32,
     // Inherited.
     /// The effective zoom (CSS Viewport 1 §5, inherited): the product of the element's zoom and its ancestors'. The
@@ -952,6 +954,7 @@ impl Computed {
             overflow_x: "visible".into(),
             overflow_y: "visible".into(),
             scrollbar_keyword: "auto".into(),
+            scrollbar_gutter: 0,
             logical: 0,
             zoom: 1.0,
             font_size: 16.0,
