@@ -34,6 +34,17 @@ fn text(page: &CompiledPage) -> String {
     page.tree.descendants_and_self(page.root.unwrap()).iter().filter_map(|&n| page.tree[n].text.clone()).collect()
 }
 
+/// WPT CSS2 `quotes-036`: the core takes no line break with children, and refused the page.
+#[test]
+fn a_line_break_generates_nothing() {
+    let p = page(
+        "* { quotes: '<' '>' '(' ')' } br::before, wbr::after, i::before { content: open-quote; counter-increment: n } i::after { content: counter(n) }",
+        "<p>a<br id=b>b<wbr>c<i>d</i></p>",
+    );
+    assert!(p.tree[node(&p, "b")].children.is_empty());
+    assert_eq!(text(&p).replace(['\n', '\u{200b}'], ""), "abc<d1");
+}
+
 #[test]
 fn an_attribute_is_substituted_in_any_property() {
     let of = |css: &str, attributes: &str| {

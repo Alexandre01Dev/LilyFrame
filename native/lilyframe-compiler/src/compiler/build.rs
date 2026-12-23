@@ -733,8 +733,9 @@ impl Compilation {
                 self.contain_counters(element);
             }
         }
-        // The boxes ::before and ::after generate, whose reasons are the element's.
-        let bare = inside || shown;
+        // The boxes ::before and ::after generate, whose reasons are the element's. (A line break, or where one may be, is a
+        // text to Blink, which has no children: its rules step no quote or counter either.)
+        let bare = inside || shown || matches!(tag.as_str(), "br" | "wbr");
         let before = if bare { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
         let after = if bare { None } else { self.generated(element, "after", &c, &mut own, &mut paint) };
         let after_counters = self.pending_after.take();
