@@ -10,7 +10,7 @@ mod combine;
 mod compute;
 #[doc(hidden)]
 pub use compute::{matched_hits, set_matched_cache};
-mod counter_styles;
+pub(crate) mod counter_styles;
 mod density;
 pub mod emphasis;
 mod facts;

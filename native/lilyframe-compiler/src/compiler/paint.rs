@@ -761,7 +761,9 @@ impl Compilation {
                         image = true;
                         c.list_style_image = url(&token, not_drawn);
                     } else if t != "none" || ty.is_none() {
-                        ty = Some(if token.starts_with(['"', '\'']) { token } else { t });
+                        // (A style of the page's keeps its case, by which it is told from others.)
+                        let cased = token.starts_with(['"', '\'']) || t != token && t != "none" && !super::counter_styles::is_predefined(&t);
+                        ty = Some(if cased { token } else { t });
                     }
                 }
                 c.list_style_type = ty.map(crate::atom::Atom::from).unwrap_or_else(|| "disc".into());

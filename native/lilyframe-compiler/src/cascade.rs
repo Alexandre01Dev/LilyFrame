@@ -2076,7 +2076,8 @@ impl Cascade {
         {
             return;
         }
-        self.add_other(reuse::Other::CounterStyle(name.to_string(), descriptors.to_vec()));
+        let name = if name != lower && crate::compiler::counter_styles::is_predefined(&lower) { lower } else { name.to_string() };
+        self.add_other(reuse::Other::CounterStyle(name, descriptors.to_vec()));
     }
 
     /// An @font-face rule: its family, weight and style named as the platform's faces are, and its first TrueType,

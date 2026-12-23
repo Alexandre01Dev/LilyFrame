@@ -29,10 +29,11 @@ impl Compilation {
         if depth > 8 {
             return Some(CounterRepresentation::new(n.to_string(), "", ". "));
         }
-        if let Some(descriptors) = self.counter_style_rule(style) {
+        let lower = lower_invariant(style);
+        let name = if lower != style && is_predefined(&lower) { &lower } else { style };
+        if let Some((_, descriptors)) = self.cascade.counter_styles.iter().find(|(key, _)| key == name) {
             return self.represent_custom(n, descriptors, depth);
         }
-        let lower = lower_invariant(style);
         if lower == "cjk-decimal" {
             // (From 0 on: a value below is written in decimal.)
             let text = numeric(i64::from(n), &CJK_DIGITS).unwrap_or_else(|| n.to_string());
@@ -45,16 +46,6 @@ impl Compilation {
         // A style nobody defines writes its numbers in decimal (CSS Counter Styles 3 §2, §3.1.7).
         let text = super::pseudo::counter_text(n, &lower).unwrap_or_else(|| n.to_string());
         Some(CounterRepresentation::new(text, "", suffix))
-    }
-
-    /// The page's @counter-style of that name: its exact name, else the same letters in another case (the type of a
-    /// list-style is read in lower case).
-    fn counter_style_rule(&self, name: &str) -> Option<&[Declaration]> {
-        let styles = &self.cascade.counter_styles;
-        if let Some((_, exact)) = styles.iter().find(|(key, _)| key == name) {
-            return Some(exact);
-        }
-        styles.iter().find(|(key, _)| equals_ignoring_case(key, name)).map(|(_, value)| value.as_slice())
     }
 
     fn represent_custom(&self, n: i32, rule: &[Declaration], depth: u32) -> Option<CounterRepresentation> {
@@ -151,16 +142,14 @@ fn system_text(kind: &str, value: i32, system: &str, symbols_list: &[String], ru
     }
 }
 
-/// .NET's OrdinalIgnoreCase: each character upper-cased alone (one to one).
-fn equals_ignoring_case(a: &str, b: &str) -> bool {
-    let upper = |c: char| {
-        let mut u = c.to_uppercase();
-        match (u.next(), u.next()) {
-            (Some(single), None) => single,
-            _ => c,
-        }
-    };
-    a.chars().count() == b.chars().count() && a.chars().zip(b.chars()).all(|(x, y)| x == y || upper(x) == upper(y))
+/// Whether `name` (lower case) is a counter style of CSS's: those are named in any case, the page's own in theirs (CSS
+/// Counter Styles 3 §3, Blink's `ConsumeCounterStyleName`).
+pub(crate) fn is_predefined(name: &str) -> bool {
+    name == "cjk-decimal"
+        || super::pseudo::counter_text(1, name).is_some()
+        || predefined(1, name).is_some()
+        // (The browser's sheet has the others.)
+        || crate::ua::CSS.contains(&format!("@counter-style {name} "))
 }
 
 /// Whether the value is outside the rule's range (auto: the system's own; CSS Counter Styles 3 §3.1.6).
@@ -320,7 +309,19 @@ fn unquote(token: &str) -> String {
         super::pseudo::read_string(token, 0, &mut text);
         return text;
     }
-    token.to_string()
+    if !token.contains('\\') {
+        return token.to_string();
+    }
+    let (mut text, mut i) = (String::new(), 0);
+    while let Some(c) = token[i..].chars().next() {
+        i += c.len_utf8();
+        if c == '\\' && i < token.len() {
+            i = super::pseudo::read_escape(token, i, &mut text);
+        } else {
+            text.push(c);
+        }
+    }
+    text
 }
 
 /// Tokens separated by spaces, a quoted string being one token whatever it holds.
@@ -357,7 +358,7 @@ fn string_end(value: &str, mut i: usize) -> usize {
     i
 }
 
-/// Where a word starting at `i` ends: at a space or a quote.
+/// Where a word starting at `i` ends: at a space or a quote, an escape's own space passed over.
 fn word_end(value: &str, mut i: usize) -> usize {
     while i < value.len() {
         let c = value[i..].chars().next().unwrap();
@@ -365,6 +366,9 @@ fn word_end(value: &str, mut i: usize) -> usize {
             break;
         }
         i += c.len_utf8();
+        if c == '\\' && i < value.len() {
+            i = super::pseudo::read_escape(value, i, &mut String::new());
+        }
     }
     i
 }

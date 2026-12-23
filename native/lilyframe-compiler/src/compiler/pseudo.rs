@@ -1417,7 +1417,7 @@ impl Compilation {
     fn counter_function(&self, token: &str) -> Option<String> {
         let (name, separator, style) = counter_reference(token)?;
         // (decimal when it names none.)
-        let style = lower_invariant(style.as_deref().unwrap_or("decimal"));
+        let style = style.as_deref().unwrap_or("decimal");
         let mut values: Vec<i32> = self.counters.iter().filter(|k| k.name == name).map(|k| k.value).collect();
         if values.is_empty() {
             values.push(0);
@@ -1427,7 +1427,7 @@ impl Compilation {
         }
         let mut texts = Vec::new();
         for v in values {
-            texts.push(self.represent(v, &style, 0)?.text);
+            texts.push(self.represent(v, style, 0)?.text);
         }
         Some(texts.join(&separator.unwrap_or_default()))
     }
@@ -1907,7 +1907,7 @@ fn collapses(leaf: &Node) -> bool {
     matches!(leaf.style.white_space, UiWhiteSpace::Normal | UiWhiteSpace::NoWrap | UiWhiteSpace::PreLine)
 }
 
-/// "name [integer]? ..." into its pairs (the integer defaulting to `fallback`).
+/// "name [integer]? ..." into its pairs (the integer defaulting to `fallback`, a math function rounded to one).
 fn counter_pairs(value: Option<&str>, fallback: i32) -> Vec<(String, i32)> {
     let Some(value) = value else { return Vec::new() };
     let tokens = super::paint::tokens(value);
@@ -1998,7 +1998,7 @@ pub fn read_string(value: &str, start: usize, text: &mut String) -> usize {
 
 /// A CSS escape after its backslash (at `i`, in the string) into `text`: an escaped line break (nothing), up to six hex
 /// digits and a white space after them, or the character itself; the index after it.
-fn read_escape(value: &str, i: usize, text: &mut String) -> usize {
+pub(super) fn read_escape(value: &str, i: usize, text: &mut String) -> usize {
     let b = value.as_bytes();
     if matches!(b[i], b'\n' | b'\r' | 0x0C) {
         return i + 1;

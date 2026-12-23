@@ -139,6 +139,26 @@ fn a_content_url_is_an_inline_block_of_the_images_natural_size_among_the_text() 
     assert!(page.elements.iter().any(|e| e.unsupported.iter().any(|r| r.starts_with("generated content: url("))));
 }
 
+/// CSS's own styles are named in any case, the page's in theirs (CSS Counter Styles 3 §3); a symbol is a name with its escapes.
+#[test]
+fn a_page_s_counter_style_is_named_in_its_case() {
+    let list = |style: &str| {
+        let sheet = "<style>@counter-style Tri { system: cyclic; symbols: \\2023; suffix: ' ' } @counter-style Lower-Greek { system: cyclic; symbols: a\\62 c } \
+             i { counter-reset: n 1 } i::before { content: counter(n, STYLE) }</style>";
+        let page = page(&format!("{}<ol style=\"list-style-type: {style}\"><li>x</li></ol><i id=i></i>", sheet.replace("STYLE", style)), options());
+        let i = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some("i")).unwrap();
+        (markers(&page).join("|"), text_under(&page, i))
+    };
+    let told = |marker: &str, text: &str| (marker.to_string(), text.to_string());
+    assert_eq!(list("Tri"), told("‣ ", "‣"));
+    assert_eq!(list("tri"), told("1. ", "1"));
+    assert_eq!(list("Upper-Roman"), told("I. ", "I"));
+    assert_eq!(list("HEBREW"), told("א. ", "א"));
+    // One of CSS's own defined again.
+    assert_eq!(list("lower-greek"), told("abc. ", "abc"));
+    assert_eq!(list("LOWER-GREEK"), told("abc. ", "abc"));
+}
+
 #[test]
 fn a_counter_steps_by_a_math_function_and_a_square_is_blink_s() {
     let page = page(
