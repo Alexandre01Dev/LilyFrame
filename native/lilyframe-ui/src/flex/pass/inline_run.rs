@@ -131,7 +131,8 @@ pub(super) struct InlineExtent {
     solid_last: u32,
     open: f64,
     close: f64,
-    /// An absolute box's: its end edge is where it is placed, not its start edge (`LinePlace`).
+    /// An absolute box's: its end edge is where it is placed, not its start edge (`LinePlace`; `high` is the height of
+    /// the line it is on).
     end_placed: bool,
     /// A line break's: of no height, on its baseline (`inline::Sink::line_break`).
     flat: bool,
@@ -797,7 +798,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         child.is_some() && child == run
     }
 
-    /// Where an inline-level absolute box (the entry `index` of a run that ends at `len`) has its static position on
+    /// Where an inline-level absolute box (before the entry `after` of a run that ends at `len`) has its static position on
     /// line `line`, the content before it ending at `reach`: where the content after it starts when that is on the
     /// same line, so after the space that separates them, which belongs to the text before the box (Chromium's line
     /// breaker keeps a space that content follows on the line and `InlineLayoutAlgorithm` places the box at the
@@ -807,11 +808,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// takes the out-of-flow item's own offset, `child.rect.offset.inline_offset`, which is the end of the text item
     /// before it, trailing space included; the open tag after it adds its margin, border and padding further on).
     /// Only the next few entries are looked at.
-    fn static_after_space(&self, index: usize, len: usize, line: u32, reach: f64) -> f64 {
+    fn static_after_space(&self, after: usize, len: usize, line: u32, reach: f64) -> f64 {
         const LOOKAHEAD: usize = 16;
         // The start edges of the inline boxes that open between the box and the next text.
         let mut edges = 0.0;
-        for next in index + 1..len.min(index + 1 + LOOKAHEAD) {
+        for next in after..len.min(after + LOOKAHEAD) {
             let entry = self.ws.inline_entries[next];
             let extent = self.ws.inline_extents[next];
             if entry.kind == InlineKind::Box {
@@ -847,8 +848,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let node = self.source_of(node);
         let places = &self.ws.run_places;
         let placed = places[places.binary_search_by_key(&node, |placed| placed.node).ok()?];
-        let &[top, ..] = self.ws.run_lines.get(placed.line as usize)?;
-        Some((super::LinePlace { x: placed.x, end: placed.right_to_left != self.frame.rtl }, top))
+        let &[top, height, _] = self.ws.run_lines.get(placed.line as usize)?;
+        Some((super::LinePlace { x: placed.x, end: placed.right_to_left != self.frame.rtl, height }, top))
     }
 
     /// The start edges an inline box opens with: its left margin, border and padding. `auto` is 0 on an inline box;
@@ -1763,10 +1764,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         let block_level = !self.own_style(entry.node).inline;
                         let line = |line: u32| self.ws.run_lines.get(line as usize).copied();
                         let placed = if block_level { None } else { self.on_a_line(entry.node) };
-                        let (x, y) = match before {
-                            _ if let Some((place, at)) = placed => (place.x, at),
-                            None => line(0).map_or((0.0, 0.0), |[line_top, _, start]| {
-                                (if block_level { 0.0 } else { start }, line_top)
+                        let (x, y, height) = match before {
+                            _ if let Some((place, at)) = placed => (place.x, at, place.height),
+                            None => line(0).map_or((0.0, 0.0, f64::NAN), |[line_top, height, start]| {
+                                (if block_level { 0.0 } else { start }, line_top, height)
                             }),
                             Some((at, reach, forced)) => {
                                 let [line_top, height, _] = line(at).unwrap_or([0.0; 3]);
@@ -1776,14 +1777,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                                     } else {
                                         line(at + 1).map_or(0.0, |[_, _, start]| start)
                                     };
-                                    (start, line(at + 1).map_or(line_top + height, |[next, ..]| next))
+                                    let next = line(at + 1);
+                                    let below = next.map_or(line_top + height, |[next, ..]| next);
+                                    // (After a break it is on the next line, which holds nothing else when there is none.)
+                                    (start, below, if forced { next.map_or(0.0, |[_, height, _]| height) } else { height })
                                 } else {
-                                    (self.static_after_space(index, len, at, reach), line_top)
+                                    (self.static_after_space(index + 1, len, at, reach), line_top, height)
                                 }
                             }
                         };
                         self.ws.inline_rects[index] = Rect4::at(left + x, top + y);
                         self.ws.inline_extents[index].end_placed = placed.is_some_and(|(place, _)| place.end);
+                        self.ws.inline_extents[index].high = height;
                     }
                     _ => {}
                 }
@@ -1871,10 +1876,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let line = |line: u32| self.ws.run_lines.get(line as usize).copied();
                     let bottom = |at: u32| line(at).map(|[top, height, _]| top + height);
                     let next_start = |at: u32| line(at + 1).map_or(0.0, |[_, _, start]| start);
+                    let high = |at: u32| line(at).map_or(0.0, |[_, height, _]| height);
                     let (y, x) = match (broken, anchor) {
-                        (Some((at, _)), _) => (bottom(at), next_start(at)),
+                        (Some((at, _)), _) => (bottom(at), if block_level { 0.0 } else { next_start(at) }),
                         (None, Some((at, _))) if block_level => (bottom(at), 0.0),
-                        (None, Some((at, reach))) => (line(at).map(|[top, ..]| top), reach),
+                        (None, Some((at, reach))) => (line(at).map(|[top, ..]| top), self.static_after_space(entry, len, at, reach)),
                         // No content before it: at the start of the first line, or of an empty one beside
                         // the floats when the run has none (its white space gone; WPT css-position
                         // `static-position/inline-level-absolute-in-block-level-context-001`: after a 50 wide
@@ -1882,6 +1888,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         (None, None) => (
                             Some(0.0),
                             match line(0) {
+                                _ if block_level => 0.0,
                                 Some([_, _, start]) => start,
                                 None => self.empty_line_start(
                                     (self.floats.x + left, self.floats.y + top),
@@ -1896,9 +1903,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // to the static position; Chromium `fragment_builder.cc`, `AddOutOfFlowInlineChildCandidate`
                     // swaps the static position's inline edge in a right-to-left container).
                     let placed = if block_level { None } else { self.on_a_line(child) };
+                    let height = match (broken, anchor) {
+                        (Some((at, _)), _) => high(at + 1),
+                        (None, Some((at, _))) => high(at),
+                        (None, None) => line(0).map_or(f64::NAN, |[_, height, _]| height),
+                    };
                     let (y, x) = match placed {
                         Some((place, y)) => (y, Some(place)),
-                        None => (y.unwrap_or(0.0), (!block_level).then_some(super::LinePlace::start(x))),
+                        None if block_level && height.is_nan() => (y.unwrap_or(0.0), None),
+                        None => (y.unwrap_or(0.0), Some(super::LinePlace { x, end: false, height })),
                     };
                     push(&mut self.ws.run_statics, (index as u32, y, x))?;
                 }
@@ -2003,7 +2016,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (inner_width, baselines): (Option<f64>, &[f64]),
     ) -> Result<u32, PassError> {
         let entry = self.ws.inline_entries[index];
-        let end = self.ws.inline_extents[index].end_placed;
+        let (end, height) = (self.ws.inline_extents[index].end_placed, self.ws.inline_extents[index].high);
         let geometry = self.inline_containing_block(index).and_then(|at| {
             let (start, end) = self.inline_box_bounds(at, top, inner_width, baselines)?;
             Some((
@@ -2012,7 +2025,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 (left + end.0, top + end.1),
             ))
         });
-        let place = super::LinePlace { x, end };
+        let place = super::LinePlace { x, end, height };
         let Some((outer, start, end)) = geometry else {
             let children = self.ws.record_children.len() as u32;
             return self.push_record(BoxRecord {
@@ -2025,7 +2038,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 height: 0.0,
                 padding: Edges::default(),
                 margins: Edges::default(),
-                baseline: f64::NAN,
+                baseline: height,
                 last: NONE,
                 collapse: NONE,
                 flags: super::PENDING | place.flags(),
@@ -2038,7 +2051,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             width: 0.0,
             height: 0.0,
             block_y: Some(rect.y - start.1),
-            inline_x: Some(super::LinePlace { x: rect.x - start.0, end: place.end }),
+            inline_x: Some(super::LinePlace { x: rect.x - start.0, ..place }),
         };
         let outer_style = self.style(outer);
         let (record, box_x, box_y, margins) = self.absolute_box(

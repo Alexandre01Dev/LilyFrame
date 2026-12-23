@@ -221,11 +221,15 @@ fn on_lines(style: &Style) -> bool {
 pub(super) struct LinePlace {
     pub(super) x: f64,
     pub(super) end: bool,
+    /// The height of the line it is on (of the line before a block-level box, which goes below it), 0 for a line that
+    /// holds nothing else; NaN among block-level boxes, where there is no line.
+    pub(super) height: f64,
 }
 
 impl LinePlace {
+    /// Where an empty line would start, among block-level boxes.
     pub(super) const fn start(x: f64) -> LinePlace {
-        LinePlace { x, end: false }
+        LinePlace { x, end: false, height: f64::NAN }
     }
 
     /// The place `by` further along.
@@ -233,9 +237,18 @@ impl LinePlace {
         LinePlace { x: self.x + by, ..self }
     }
 
-    /// Where a border box `width` wide with these margins starts.
-    fn border_start(self, width: f64, margins: Edges) -> f64 {
-        if self.end { self.x - margins.right - width } else { self.x + margins.left }
+    /// Where the border box of `child`, `width` wide with these margins, starts. Among lines the box's own
+    /// `justify-self` puts its margin box after, before or around the place, whatever its container's `justify-items`
+    /// (Chromium 152, probed: a 30 wide `end` box 20 in on its line is 10 before the line's start).
+    fn border_start(self, child: &Style, width: f64, margins: Edges) -> f64 {
+        let outer = width + margins.horizontal();
+        let back = match child.justify_self.value {
+            _ if self.height.is_nan() => 0.0,
+            Justify::End | Justify::LastBaseline => outer,
+            Justify::Center => unit_div(outer, 2),
+            _ => 0.0,
+        };
+        if self.end { self.x + back - margins.right - width } else { self.x - back + margins.left }
     }
 
     /// A pending record's flags for it.
@@ -245,7 +258,7 @@ impl LinePlace {
 
     /// A pending record's place, when its lines gave it one.
     fn of(record: &BoxRecord) -> Option<LinePlace> {
-        (record.flags & STATIC_X != 0).then_some(LinePlace { x: record.x, end: record.flags & STATIC_END != 0 })
+        (record.flags & STATIC_X != 0).then_some(LinePlace { x: record.x, end: record.flags & STATIC_END != 0, height: record.baseline })
     }
 }
 
@@ -2007,12 +2020,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 last = end;
             } else if !self.in_flow(child) {
                 end += 1;
-                // An inline-level absolute box after the run's last content is still on its last line: its static
+                // An absolute box after the run's last content is still on its last line: an inline-level one's static
                 // position is the end of that line's content, not the start of a line after it (Chromium:
                 // `inline/inline_layout_algorithm.cc`, `PlaceOutOfFlowObjects`, an inline-level one stays at its
-                // inline offset on the line; Edge 158, WPT css-writing-modes `abs-pos-non-replaced-vlr-003`).
+                // inline offset on the line; Edge 158, WPT css-writing-modes `abs-pos-non-replaced-vlr-003`); a
+                // block-level one's is below it, aligned in as much as that line's height.
                 let style = self.own_style(child);
-                if style.inline && style.position.out_of_flow() && style.display != Display::None {
+                if style.position.out_of_flow() && style.display != Display::None {
                     last = end;
                 }
             } else {
@@ -5238,8 +5252,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(total + columns.saturating_sub(1) as f64 * column_gap)
     }
 
-    /// The min-content and max-content widths of an absolute flex container whose insets make it `height` high: that
-    /// height is definite for its content, so a stretched item's ratio transfers it (CSS Flexbox §9.8; Chromium,
+    /// The min-content and max-content widths of an absolute box whose insets make it `height` high: that
+    /// height is definite for its content, so a stretched item's ratio transfers it, or that of a box with a percentage height (CSS Flexbox §9.8; Chromium,
     /// `ComputeOofInlineDimensions`'s `MinMaxSizesFunc`, absolute_utils.cc, measures with the block size the insets
     /// give as a stretching one; Edge 158, WPT css-flexbox `flex-abspos-inset-cross-size-001`: `top: 0; bottom: 0`
     /// in a 200 high block, around a 1 x 1 image, is 200 wide). Out of `absolute_box`'s frame.
@@ -7588,6 +7602,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 for entry in &mut self.ws.run_statics[statics_mark..] {
                     entry.1 += run_top;
                 }
+                // The absolute boxes right before its first content are on its first line too.
+                if let Some(&[line_top, height, start]) = self.ws.run_lines.first().filter(|_| lines.count > 0) {
+                    for at in (0..index).rev() {
+                        let child = self.ws.children[child_base + at];
+                        if self.in_flow(child) && !self.floating(child) {
+                            break;
+                        }
+                        let style = self.own_style(child);
+                        if style.position.out_of_flow() && style.display != Display::None {
+                            let x = if style.inline { start } else { 0.0 };
+                            push(&mut self.ws.run_statics, (at as u32, run_top + line_top, Some(LinePlace { x, end: false, height })))?;
+                        }
+                    }
+                }
                 for at in scratch..self.ws.float_children.len() {
                     let (member, placed) = self.ws.float_children[at];
                     self.ws.results[result_base + member as usize] = placed;
@@ -8511,7 +8539,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     height: 0.0,
                     padding: Edges::default(),
                     margins: Edges::default(),
-                    baseline: f64::NAN,
+                    // (A box left pending has no baseline: its line's height, `LinePlace::of`.)
+                    baseline: inline_x.map_or(f64::NAN, |place| place.height),
                     last: NONE,
                     collapse: NONE,
                     flags: PENDING | inline_x.map_or(0, LinePlace::flags),
@@ -8609,14 +8638,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // 158, WPT css-sizing `stretch/stretch-inline-size-001`: 50 where zero insets make 55, 5 of padding before
         // it).
         if let (true, Length::Stretch, None, None) = (stretches, style.width, left, right) {
-            forced_width = Some((static_inline_room(parent_style, style, frame, cb_width) - margins.horizontal()).max(0.0));
+            forced_width = Some((static_axis_room(parent_style, style, frame, true, cb_width) - margins.horizontal()).max(0.0));
         }
         // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height. With one
         // size given, the ratio gives the other, whatever the insets (Edge 158: a 100 wide box with a 1/1 ratio
         // between a top and a bottom inset 500 apart is 100 high, WPT css-sizing `aspect-ratio/abspos-005`).
+        let orthogonal = !style.replaced && self.orthogonal(child);
         if style.aspect_ratio.is_some() {
-            if style.width.is_auto() && forced_width.is_some() && forced_height.is_some() {
-                forced_height = None;
+            // (The size across the box's own lines is the ratio's: the width of a vertical box.)
+            if forced_width.is_some() && forced_height.is_some() {
+                if orthogonal && style.height.is_auto() {
+                    forced_width = None;
+                } else if style.width.is_auto() {
+                    forced_height = None;
+                }
             }
             if style.width.is_auto() && !style.height.is_auto() {
                 forced_width = None;
@@ -8627,14 +8662,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // Shrink-to-fit in the room its insets leave (a table too: never wider than that room, as Edge 158 sizes WPT
         // css-tables `absolute-tables-010`).
+        // An orthogonal box shrinks to fit along its own lines, the containing block's height here, and is as wide as
+        // that makes its content.
+        let limit_height = (orthogonal && forced_height.is_none()).then(|| {
+            let room = match (top, bottom) {
+                (None, None) => static_axis_room(parent_style, style, frame, false, cb_height),
+                _ => (cb_height - top.unwrap_or(0.0) - bottom.unwrap_or(0.0)).max(0.0),
+            };
+            (room - margins.vertical()).max(0.0)
+        });
         if !style.replaced
+            && !orthogonal
             && style.width.is_auto()
             && forced_width.is_none()
             && !(style.aspect_ratio.is_some()
                 && (forced_height.is_some() || !style.height.is_auto()))
         {
             let room = match (left, right) {
-                (None, None) => static_inline_room(parent_style, style, frame, cb_width),
+                (None, None) => static_axis_room(parent_style, style, frame, true, cb_width),
                 // (Never less than none before its margins, which may be negative: Chromium 152, WPT css-position
                 // `position-absolute-negative-sized-imcb-fit-content`.)
                 _ => (cb_width - left.unwrap_or(0.0) - right.unwrap_or(0.0)).max(0.0),
@@ -8645,28 +8690,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // a 100 wide block leaves a table 100).
             let room = if style.display == Display::Table { room.min(cb_width) } else { room };
             let available = (room - margins.horizontal()).max(0.0);
-            let minimum = self.intrinsic(
-                child,
-                depth + 1,
-                true,
-                true,
-                Some(cb_width),
-                Some(cb_height),
-            )?;
-            let maximum = self.intrinsic(
-                child,
-                depth + 1,
-                true,
-                false,
-                Some(cb_width),
-                Some(cb_height),
-            )?;
-            // A flex container whose insets give its height: its content's widths read that height.
+            // Insets that give its height: its content's widths read that height (a table's never do).
             let (minimum, maximum) = match forced_height {
-                Some(height) if style.display == Display::Flex => {
+                Some(height) if style.display != Display::Table => {
                     self.inset_height_widths(child, depth, (cb_width, cb_height), height)?
                 }
-                _ => (minimum, maximum),
+                _ => {
+                    let (width, height) = (Some(cb_width), Some(cb_height));
+                    (
+                        self.intrinsic(child, depth + 1, true, true, width, height)?,
+                        self.intrinsic(child, depth + 1, true, false, width, height)?,
+                    )
+                }
             };
             forced_width = Some(f64::min(maximum, f64::max(minimum, available)));
         }
@@ -8679,7 +8714,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             forced_width,
             forced_height,
             None,
-            None,
+            limit_height,
             false,
             false,
         )?;
@@ -8701,7 +8736,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (Some(left), _) => left + margins.left,
             (None, Some(right)) => cb_width - right - laid_out.width - margins.right,
             (None, None) if frame.inline_x.is_some() => {
-                frame.inline_x.map_or(0.0, |place| place.border_start(laid_out.width, margins))
+                frame.inline_x.map_or(0.0, |place| place.border_start(style, laid_out.width, margins))
             }
             (None, None) => safe_static_start(
                 parent_style,
@@ -8736,7 +8771,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // In a block container: where the box would have been in the flow, after the in-flow boxes before
             // it and the margins they leave pending.
             (None, None, Some(block_y)) => {
-                block_y + margins.top + block_static_shift(style, laid_out.height, margins)
+                block_y + margins.top + block_static_shift(style, laid_out.height, margins, frame.inline_x)
             }
             (None, None, None) => safe_static_start(
                 parent_style,
@@ -9020,11 +9055,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if parent_style.display.is_block() {
             let (inline, block) = self.static_axes(laid.node, own);
             let child_style = self.style(laid.node);
-            if inline
-                && child_style.inline
-                && let Some(place) = LinePlace::of(pending)
-            {
-                x = place.border_start(width, margins);
+            let place = LinePlace::of(pending);
+            if inline && let Some(place) = place {
+                x = place.border_start(&child_style, width, margins);
             } else if inline {
                 let border = frame::logical_edges(parent_style.border, own);
                 let padding = frame::reframe(parent.padding, outer, own);
@@ -9032,7 +9065,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 x = border.left + padding.left + static_position(&self.style(parent.node), &child_style, true, room, width, margins);
             }
             if block {
-                y = pending.y + margins.top + block_static_shift(&child_style, height, margins);
+                y = pending.y + margins.top + block_static_shift(&child_style, height, margins, place);
             }
         } else if parent_style.display == Display::Grid {
             // A grid's static position (its containing block outside it) is the box's own alignment in the grid's
@@ -9530,7 +9563,7 @@ fn initial_cross(
 /// `stretch` against; Edge 158, WPT css-sizing `stretch/stretch-max-block-size-001`: `block-size: 55px; max-block-size:
 /// stretch`, 5 below the top of a 60 high padding box with 5 of margins, is 50 high). Where the static position has
 /// no flow offset (`StaticFrame::block_y`), the room stays the containing block's in the block axis. In the inline
-/// axis `fit-content` fits it too (`static_inline_room`).
+/// axis `fit-content` fits it too (`static_axis_room`).
 fn static_room(
     child: u32,
     style: &Style,
@@ -9543,7 +9576,7 @@ fn static_room(
     let automatic = |start: Length, end: Length| start.is_auto() && end.is_auto();
     let widths = [style.width, style.min_width, style.max_width];
     let width = ((stretch(widths) || widths.contains(&Length::FitContent)) && automatic(style.inset.left, style.inset.right))
-        .then(|| (static_inline_room(parent, style, frame, cb_width) - margins.horizontal()).max(0.0));
+        .then(|| (static_axis_room(parent, style, frame, true, cb_width) - margins.horizontal()).max(0.0));
     let height = frame
         .block_y
         .filter(|_| {
@@ -9797,36 +9830,46 @@ fn static_position(
 /// `block_layout_algorithm_utils.cc` and `ComputeUnclampedIMCBInOneAxis` in `absolute_utils.cc`; Edge 158, WPT
 /// css-grid `grid-lanes/alignment/column-grid-lanes-alignment-positioned-items-001`: a 40 high `align-self: end`
 /// box whose static position is 10 down is at -30).
-fn block_static_shift(child: &Style, height: f64, margins: Edges) -> f64 {
-    if child.inline {
-        return 0.0;
-    }
-    let outer = height + margins.vertical();
+///
+/// Among lines (`place`) that rectangle is as tall as the line the box is on, a block-level box's too, from where the
+/// box would start (Chromium 152, probed; WPT css-align `abspos/align-self-static-position-003` to `-008`: in a 20 high
+/// line, an `end` box 40 high after "xx" is 20 above it, a block-level one, on the line below, ends with that line).
+fn block_static_shift(child: &Style, height: f64, margins: Edges, place: Option<LinePlace>) -> f64 {
+    let line = match place {
+        Some(place) if !place.height.is_nan() => place.height,
+        _ if child.inline => return 0.0,
+        _ => 0.0,
+    };
+    let free = line - height - margins.vertical();
     match child.align_self {
-        Align::FlexEnd | Align::LastBaseline => -outer,
-        Align::Center => -unit_div(outer, 2),
+        Align::FlexEnd | Align::LastBaseline => free,
+        Align::Center => unit_div(free, 2),
         _ => 0.0,
     }
 }
 
-/// The room an absolute box has across its containing block, `cb_width` wide, at its static position (both insets
-/// automatic): from there to the edge it grows to, twice the way to the nearer edge where it is centered there (CSS
-/// Position 3 §4.1; Chromium's `ComputeUnclampedIMCBInOneAxis`; Chromium 152, probed: in a 100 wide block, a box whose
-/// static position is 50 in is at most 50 wide). Its place at two sizes tells which.
-fn static_inline_room(parent: &Style, child: &Style, frame: StaticFrame, cb_width: f64) -> f64 {
-    let place = |size: f64| match frame.inline_x {
-        Some(place) => place.border_start(size, Edges::default()),
-        None => frame.x + static_position(parent, child, true, frame.width, size, Edges::default()),
+/// The room an absolute box has in an axis (`row`: the inline one) of its containing block, `size` there, at its static
+/// position (both insets automatic): from there to the edge it grows to, twice the way to the nearer edge where it is
+/// centered there (CSS Position 3 §4.1; Chromium's `ComputeUnclampedIMCBInOneAxis`; Chromium 152, probed: in a 100 wide
+/// block, a box whose static position is 50 in is at most 50 wide; a vertical one 30 down has lines at most 70 long).
+/// Its place at two sizes tells which.
+fn static_axis_room(parent: &Style, child: &Style, frame: StaticFrame, row: bool, size: f64) -> f64 {
+    let length = if row { frame.width } else { frame.height };
+    let place = |size: f64| match (row, frame.inline_x, frame.block_y) {
+        (true, Some(place), _) => place.border_start(child, size, Edges::default()),
+        (true, None, _) => frame.x + static_position(parent, child, true, length, size, Edges::default()),
+        (false, place, Some(y)) => y + block_static_shift(child, size, Edges::default(), place),
+        (false, _, None) => frame.y + static_position(parent, child, false, length, size, Edges::default()),
     };
     // (Sizes the frame has room for: what overflows it may be placed otherwise.)
-    let probe = f64::max(1.0, frame.width / 2.0).min(f64::max(1.0, frame.width));
+    let probe = f64::max(1.0, length / 2.0).min(f64::max(1.0, length));
     let (point, moved) = (place(0.0), (place(0.0) - place(probe)) / probe);
     let room = if moved < 0.25 {
-        cb_width - point
+        size - point
     } else if moved > 0.75 {
         point
     } else {
-        2.0 * f64::min(point, cb_width - point)
+        2.0 * f64::min(point, size - point)
     };
     room.max(0.0)
 }

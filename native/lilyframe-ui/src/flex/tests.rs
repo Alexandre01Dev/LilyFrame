@@ -4623,6 +4623,50 @@ fn an_absolute_box_with_a_block_inset_does_not_move_with_its_cell_s_content() {
     assert_eq!((y(top), y(still), y(content), y(below)), (0.0, 20.0, 20.0, 20.0), "the last one from its parent, 20 down");
 }
 
+/// Insets that give an absolute box its height give what it holds a definite one: a box half as high with a ratio makes it
+/// as wide as that (Chromium 152, probed; WPT css-align `abspos/stretch-intrinsic-size-htb-htb`). A box whose lines run the
+/// other way shrinks to fit along them, in the room its insets leave, and is as wide as its content makes it
+/// (`stretch-intrinsic-size-htb-vrl`).
+#[test]
+fn an_absolute_box_s_width_follows_the_height_its_insets_give() {
+    let inset = EdgeLengths { top: p(5.0), bottom: p(5.0), left: p(10.0), right: Length::Auto };
+    let absolute = |extra: Style| block(Style { position: Position::Absolute, inset, ..extra });
+    let still = |extra: Style| block(Style { position: Position::Static, ..extra });
+    let mut tree = FlexTree::new(Style { display: Display::Block, position: Position::Relative, ..container(60.0, 60.0) });
+    let outer = tree.add(NodeId::ROOT, absolute(Style::default())).unwrap();
+    tree.add(outer, still(Style { height: Length::Percent(50.0), aspect_ratio: Some(2.0), ..Style::default() })).unwrap();
+    let mode = crate::flex::WritingMode::VerticalRl;
+    let across = tree
+        .add(NodeId::ROOT, absolute(Style { writing_mode: mode, align_self: Align::FlexStart, ..Style::default() }))
+        .unwrap();
+    tree.add(across, still(leaf(20.0, 15.0, Style { writing_mode: mode, ..Style::default() }))).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let placed = |node| { let b = bounds(&layout, node); (b.x, b.y, b.width, b.height) };
+    assert_eq!((placed(outer), placed(across)), ((10.0, 5.0, 50.0, 50.0), (10.0, 5.0, 20.0, 15.0)));
+}
+
+/// The height of a cell of an old page counts its padding and borders, whatever its `box-sizing` (Quirks Mode §3.8;
+/// Chromium 152, probed).
+#[test]
+fn a_cell_of_an_old_page_counts_its_padding_in_its_height() {
+    for (margin_trim, expected) in [(0, 56.0), (margin_trim::WHOLE_HEIGHT, 40.0)] {
+        let mut tree = FlexTree::new(Style { display: Display::Block, ..container(200.0, 200.0) });
+        let table = tree.add(NodeId::ROOT, Style { display: Display::Table, ..Style::default() }).unwrap();
+        let cell = Style {
+            display: Display::TableCell,
+            height: p(40.0),
+            padding: vertical(5.0, 5.0),
+            border: Edges { top: 3.0, bottom: 3.0, ..Edges::default() },
+            margin_trim,
+            ..Style::default()
+        };
+        let cell = tree.add(table, cell).unwrap();
+        tree.add(cell, block(leaf(10.0, 10.0, Style { position: Position::Static, ..Style::default() }))).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, cell).height, expected);
+    }
+}
+
 /// A `stretch` height in a definite one is definite: a ratio gives the width from it (CSS Sizing 4 §5.1; Edge 158,
 /// WPT css-sizing `stretch/aspect-ratio-1`: `height: stretch; aspect-ratio: 2 / 1` in a 100 high block is 200 wide,
 /// not the 984 of its line), and its intrinsic widths are that width (`stretch/aspect-ratio-2`: with `width: 1px;

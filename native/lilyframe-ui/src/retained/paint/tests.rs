@@ -10661,6 +10661,82 @@ fn an_inline_box_split_by_a_block_holds_its_absolute_boxes() {
     }
 }
 
+/// Among lines, an absolute box's own `align-self` and `justify-self` align it in a rectangle without width at its static
+/// position, as tall as the line it is on (Chromium 152, probed; WPT css-align `abspos/align-self-static-position-003`):
+/// here after "ab", 16 in, on a line 18 high; a block-level one, below the line, by that height too.
+#[test]
+fn an_absolute_box_is_aligned_on_its_line() {
+    use crate::flex::{Align, Justify, JustifyAlign, Position};
+    use crate::retained::Strut;
+    for (align, justify, inline, expected) in [
+        (Align::Auto, Justify::Auto, true, (16.0, 0.0)),
+        (Align::FlexEnd, Justify::End, true, (-14.0, -22.0)),
+        (Align::Center, Justify::Center, true, (1.0, -11.0)),
+        (Align::Auto, Justify::Auto, false, (0.0, 18.0)),
+        (Align::FlexEnd, Justify::End, false, (-30.0, -4.0)),
+        (Align::Center, Justify::Center, false, (-15.0, 7.0)),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut container = sized(300.0, 100.0);
+        container.layout.display = Display::Block;
+        container.layout.position = Position::Relative;
+        container.strut = Some(Strut { font, style: SET });
+        let mut absolute = sized(30.0, 40.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        absolute.layout.align_self = align;
+        absolute.layout.justify_self = JustifyAlign { value: justify, safe: false };
+        let operations = [
+            insert(None, container),
+            insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+            insert(Some(0), absolute),
+        ];
+        let ids = apply(&mut document, &operations, &text);
+        let placed = rects_of(&document, &ids)[2];
+        assert_eq!((placed.0, placed.1), expected, "{align:?} {justify:?} inline: {inline}");
+    }
+}
+
+/// An absolute box alone after a forced break is on the line the break starts, which nothing else is on, in an inline
+/// box as in the block (Chromium 152, probed; WPT CSS2 `abspos/hypothetical-inline-alone-on-second-line`).
+#[test]
+fn an_absolute_box_alone_after_a_break_is_below_it() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for in_span in [false, true] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 100.0);
+        block.layout.display = Display::Block;
+        block.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.strut = Some(Strut { font, style: SET });
+        let mut line_break = inline_level(Style::default());
+        line_break.line_break = true;
+        let mut absolute = sized(30.0, 40.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = true;
+        let mut operations = vec![insert(None, block)];
+        let parent = if in_span {
+            operations.push(insert(Some(0), span));
+            1
+        } else {
+            0
+        };
+        operations.push(insert(Some(parent), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))));
+        operations.push(insert(Some(parent), line_break));
+        operations.push(insert(Some(parent), absolute));
+        let ids = apply(&mut document, &operations, &text);
+        let placed = *rects_of(&document, &ids).last().unwrap();
+        assert_eq!((placed.0, placed.1), (0.0, 18.0), "in an inline box: {in_span}");
+    }
+}
+
 /// A forced break has no side to widen its inline box to: right to left it is at the other end of its line from the
 /// box's text (Chromium 152, probed: `abc<span>de<br>fghi</span>` is as wide as its second line).
 #[test]
