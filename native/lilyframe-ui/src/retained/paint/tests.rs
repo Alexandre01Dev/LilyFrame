@@ -10596,6 +10596,36 @@ fn sticky_boxes_lay_out_as_edge_does() {
     pushed.layout.margin.left = Length::Auto;
     let mut percent_bottom = sticky(None, None, None, None);
     percent_bottom.layout.inset.bottom = Length::Percent(10.0);
+    let part = |display: Display, height: Option<f64>, bottom: Option<f64>| {
+        let mut style = block_of(None, height);
+        style.layout.display = display;
+        if bottom.is_some() {
+            style.layout.position = Position::Sticky;
+            style.layout.inset.bottom = length(bottom);
+        }
+        style
+    };
+    // A scroller holding 20 px, a table of two groups of one row of one cell (50 by 50 each), then 300 px; the second
+    // group's row and cell are `row` and `cell` where given.
+    let table_rows = |row: Option<Style>, cell: Option<Style>| {
+        let sized_cell = |mut style: Style| {
+            style.layout.width = Length::Points(50.0);
+            style.layout.height = Length::Points(50.0);
+            style
+        };
+        vec![
+            (None, scroller(200.0, 100.0)),
+            (c, block_of(None, Some(20.0))),
+            (c, part(Display::Table, None, None)),
+            (Some(2), part(Display::TableRowGroup, None, None)),
+            (Some(3), part(Display::TableRow, None, None)),
+            (Some(4), sized_cell(part(Display::TableCell, None, None))),
+            (Some(2), part(Display::TableRowGroup, None, None)),
+            (Some(6), row.unwrap_or_else(|| part(Display::TableRow, None, None))),
+            (Some(7), sized_cell(cell.unwrap_or_else(|| part(Display::TableCell, None, None)))),
+            (c, block_of(None, Some(300.0))),
+        ]
+    };
     type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
     let cases: Vec<Case> = vec![
         (
@@ -10706,6 +10736,40 @@ fn sticky_boxes_lay_out_as_edge_does() {
                 (c, sticky(None, Some(40.0), None, None)),
             ],
             vec![[0.0, 0.0, 1000.0, 300.0], [0.0, 40.0, 1000.0, 10.0]],
+        ),
+        // A row or a cell stays in its table's content box, not in its group's or its row's (Chromium 152, probed; WPT
+        // css-position `sticky/position-sticky-table-td-bottom`): both come up past the group before theirs.
+        (
+            "bottom on a cell of a table's second group",
+            table_rows(None, Some(part(Display::TableCell, None, Some(60.0)))),
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 185.0, 20.0],
+                [0.0, 20.0, 50.0, 100.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 70.0, 50.0, 50.0],
+                [0.0, 70.0, 50.0, 50.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 120.0, 185.0, 300.0],
+            ],
+        ),
+        (
+            "bottom on a row of a table's second group",
+            table_rows(Some(part(Display::TableRow, None, Some(20.0))), None),
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 185.0, 20.0],
+                [0.0, 20.0, 50.0, 100.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 20.0, 50.0, 50.0],
+                [0.0, 70.0, 50.0, 50.0],
+                [0.0, 30.0, 50.0, 50.0],
+                [0.0, 30.0, 50.0, 50.0],
+                [0.0, 120.0, 185.0, 300.0],
+            ],
         ),
         (
             "a margin on the sticky box",

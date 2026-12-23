@@ -3056,10 +3056,13 @@ impl UiDocument {
         rect: Rect,
         laid_out: &crate::flex::pass::BoxRecord,
     ) -> (f64, f64) {
-        // Its containing block: an inline box it is in is not one (Chromium `LayoutObject::ContainingBlock`).
-        let Some(parent) = self.placement.iter().rev().find(|placement| {
-            !placement.contents && !inline_box(&self.styles[placement.slot as usize].layout)
-        }) else {
+        let around = self
+            .placement
+            .iter()
+            .rev()
+            .filter(|placement| !placement.contents)
+            .map(|placement| (placement, &self.styles[placement.slot as usize].layout));
+        let Some(parent) = sticky_block(around) else {
             return (0.0, 0.0);
         };
         let children = self
@@ -4188,13 +4191,11 @@ impl UiDocument {
                 }
             };
             if self.styles[slot as usize].layout.position == flex::Position::Sticky
-                && let Some(mut parent) = self.boxes().parent(slot)
+                && let Some(parent) = sticky_block(
+                    std::iter::successors(self.boxes().parent(slot), |&above| self.boxes().parent(above))
+                        .map(|above| (above, &self.styles[above as usize].layout)),
+                )
             {
-                while inline_box(&self.styles[parent as usize].layout)
-                    && let Some(above) = self.boxes().parent(parent)
-                {
-                    parent = above;
-                }
                 let origin = absolute[parent as usize];
                 let boxes = self.boxes();
                 let children = std::iter::successors(boxes.first_child(parent), |&child| {
@@ -4546,8 +4547,40 @@ fn staged_id_is_live(slots: &[Slot], epoch: u64, id: NodeId) -> bool {
             .is_some_and(|slot| slot.generation == id.generation && slot.node.is_some())
 }
 
-/// The rectangle a sticky box stays in: its parent's content box (`content`), or, on an axis its parent scrolls, as far
-/// as the parent's children reach there, an in-flow child's end margin with it (the parent's scrollable overflow less
+/// The containing block of a sticky box, from the boxes it is in (`around`, the nearest first): an inline box is not one
+/// (Chromium `LayoutObject::ContainingBlock`), nor are the row and the row group of a table, whose cells and rows stay
+/// in the table (Chromium 152, probed: a cell of a second `tbody` with `bottom` comes up to the table's content edge;
+/// WPT css-position `sticky/position-sticky-table-td-bottom`). A row or a group outside a table is laid out as a block,
+/// and is one.
+fn sticky_block<'s, T>(around: impl Iterator<Item = (T, &'s flex::Style)>) -> Option<T> {
+    let mut part = None;
+    for (item, style) in around {
+        let in_table = matches!(
+            style.display,
+            flex::Display::TableRow
+                | flex::Display::TableRowGroup
+                | flex::Display::TableHeaderGroup
+                | flex::Display::TableFooterGroup
+        );
+        if part.is_none() {
+            if inline_box(style) {
+                continue;
+            }
+            if !in_table {
+                return Some(item);
+            }
+            part = Some(item);
+        } else if style.display == flex::Display::Table {
+            return Some(item);
+        } else if !in_table {
+            break;
+        }
+    }
+    part
+}
+
+/// The rectangle a sticky box stays in: its containing block's content box (`content`), or, on an axis that block
+/// scrolls, as far as its children reach there, an in-flow child's end margin with it (its scrollable overflow less
 /// its padding; Chromium 158 `LayoutBoxModelObject::ComputeStickyPositionConstraints`, layout_box_model_object.cc,
 /// takes the sticky container's `ScrollableOverflowRect` when it is the scroll container, whose in-flow bounds
 /// `BoxFragmentBuilder::AddChildInternal`, box_fragment_builder.cc, gives the children's margin boxes, end margins no

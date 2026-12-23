@@ -97,6 +97,30 @@ fn a_picture_moved_is_the_page_drawn_there() {
     assert!(!picture.move_to(500.0), "where it is");
 }
 
+/// A cell or a row that sticks stays in its table, not in its row or its group, and comes back to its own place.
+#[test]
+fn a_cell_and_a_row_stick_within_their_table() {
+    const TABLE: &str = "
+        <style>table { border-spacing: 0 } td { padding: 0; height: 100px }</style>
+        <div style='height: 200px'></div>
+        <table>
+          <tbody><tr><td>1</td></tr></tbody>
+          <tbody><tr><td>2</td></tr><tr KEPT_ROW><td KEPT_CELL>3</td></tr></tbody>
+          <tbody><tr><td>4</td></tr></tbody>
+        </table>
+        <div style='height: 1500px'></div>";
+    for (row, cell) in [("", "style='position: sticky; bottom: 0'"), ("style='position: sticky; bottom: 0'", "")] {
+        let page = TABLE.replace("KEPT_ROW", row).replace("KEPT_CELL", cell);
+        let (mut o, _folder) = opened("table", &page);
+        let v = &mut o.view;
+        frame(v);
+        let kept = v.sticky_boxes[0];
+        let table = v.page.nodes.iter().position(|n| n.style.display() == crate::style::DISPLAY_TABLE).unwrap();
+        let top = v.doc.box_of(table).unwrap().y as f32;
+        assert_eq!((kept.y - top, kept.container_top - top, kept.container_bottom - top), (200.0, 0.0, 400.0), "{row}{cell}");
+    }
+}
+
 #[test]
 fn a_picture_shows_no_further_than_it_was_drawn() {
     let (mut o, _folder) = opened("ends", PAGE);
