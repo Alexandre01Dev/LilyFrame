@@ -691,6 +691,35 @@ browser of Chromium 158 with its frame limit off, on power. The machine had othe
 figure is a low one. After 20 seconds of turning the page took 218 MiB and the drawing process 149: it does not grow.
 What the page draws in a frame fits four times in the 8.3 ms that 120 pictures a second leave.
 
+**The same scene as a `.flet` page** of our browser (`rate.flet`, opened by its address): the page's program is read as
+bytecode and never becomes native code, and each WebGL call is checked by the browser.
+
+| | Median [smallest to largest] |
+|---|---|
+| Pictures a second, on a screen of 120 | 64.5 [61.6 to 64.8] |
+| Processor time of the whole browser for one picture, ms | 7.53 [7.41 to 8.06] |
+| Longest wait between two pictures, ms | 27.8 [25.5 to 143.4] |
+| Memory of the whole browser, MiB | 157 [150 to 168] |
+
+Measured on 23 December 2026 at 09:57: 5 runs of 25 seconds, the same Mac, a window of 1280 by 776 (2560 by 1552
+pixels) that is not shown, the machine's load going from 21 to 6 of 8 cores. The runner is that of Froglet 1ae6b747.
+
+It does **not** reach 120 pictures a second. The work fits in the 8.3 ms, but the thread also waits for the card to finish
+the picture (about 3 ms) and copies it twice on its way to the window, so it misses every second refresh.
+
+One picture took 462 million instructions before that day's changes and takes 48 now (counted by the system over ten
+seconds, so the load of the machine does not change them):
+
+| Change | Million instructions a picture, 1280 by 776 | 320 by 200 |
+|---|---|---|
+| Before | 462 | 445 |
+| The page's garbage is looked for when enough of it waits, not after each call | 69.2 | 51.7 |
+| Willow does nothing twice for a picture | 48.4 | 31.2 |
+
+A page that draws nothing takes 0.7 million a picture, and a call as a click makes, in a page that keeps 20,000 rows, 1.4
+(37.1 before). At 08:13 the same day, on a loaded machine (from 60 down to 19), five runs had given 26.3 pictures a second
+[19.9 to 26.8] and 35.3 ms of processor each.
+
 ## A limit of `frog` today that matters here
 
 Checked on 2026-12-22 with the `frog` written in Froglet. Its web build does not write JavaScript from your code: it

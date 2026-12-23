@@ -81,6 +81,7 @@ The tests:
 | Shadows of lamps, of what is transparent, of instances | not written |
 | Reflections of the scene, physics, sound | not written |
 | Follow an address inside a `.glb` file | refused on purpose |
+| Reach 120 pictures a second in a `.flet` page | 64.5 a second in a window of 1280 by 776, 7.5 ms of processor each: scene, with `rate.flet`. The wait for the card and two copies of the picture are left |
 
 ## In a game
 
