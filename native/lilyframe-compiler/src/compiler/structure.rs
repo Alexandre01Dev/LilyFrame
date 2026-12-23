@@ -11,7 +11,7 @@ use crate::by_element::NumberOf;
 use crate::cascade::{Cascade, Invalidation, Names};
 use crate::html::{ElementId, DOCUMENT};
 use crate::node::{Node, NodeId};
-use crate::ui::UiOverflow;
+use crate::ui::{lot48, UiOverflow};
 use std::collections::{HashMap, HashSet};
 
 /// What scripts changed in a page's DOM since its tree was last compiled (elements by their ids in its DOM).
@@ -1619,7 +1619,7 @@ impl Compilation {
         }
         if st.viewport_overflow {
             let own = |c: &Self, n: NodeId| c.viewport_inputs[&n].0;
-            let from = body.filter(|_| own(self, html) == UiOverflow::Visible).unwrap_or(html);
+            let from = body.filter(|_| lot48::overflow_visible(own(self, html))).unwrap_or(html);
             for n in std::iter::once(html).chain(body) {
                 let takes = n == from;
                 let overflow = if takes { UiOverflow::Visible } else { own(self, n) };
@@ -1636,7 +1636,7 @@ impl Compilation {
                     self.moved_to_viewport.remove(&n);
                 }
             }
-            st.overflow = Some(super::build::viewport_overflow(own(self, from)));
+            st.overflow = Some(super::build::viewport_overflow(own(self, from), own(self, html)));
         }
         if !st.canvas_colour {
             return Ok(());

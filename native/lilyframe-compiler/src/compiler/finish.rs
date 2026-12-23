@@ -446,7 +446,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         "clip" => UiOverflow::Clip,
         _ => UiOverflow::Visible,
     };
-    s.overflow = lot48::overflow_word(axis(&x), axis(&y));
+    s.overflow = UiOverflow(lot48::overflow_word(axis(&x), axis(&y)).0 | c.scrollbar_gutter);
     // An svg's picture is cut at its box as it is drawn: hidden, as the browser's sheet has it, the core only sizes it as
     // what scrolls, whose automatic minimum is 0 (an icon in a row too narrow for it; Chromium 152, WPT css-overflow
     // `display-flex-svg-overflow-default`), and cuts what round corners take.

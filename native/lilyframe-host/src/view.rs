@@ -2593,13 +2593,14 @@ impl View {
     }
 
     /// The room the vertical bar takes beside the page: its gutter while the page is taller than its view (or always,
-    /// with overflow: scroll); none when it fits, where the core lays the page out over the whole width (a classic bar is
+    /// with overflow: scroll or `scrollbar-gutter: stable`, on both sides with `both-edges`); none when it fits, where the core lays the page out over the whole width (a classic bar is
     /// not shown then, as in Edge), so that a page as wide as its window does not scroll sideways by the bar's width (the
     /// C# host's 49435a85).
     fn vertical_gutter(&self) -> f32 {
         let root = &self.page.nodes[self.page.root()].style;
-        if root.overflow_y() == crate::style::OVERFLOW_SCROLL || self.content_height > self.bounds.h {
-            root.scrollbar_width() as f32
+        let kept = root.kept_gutters();
+        if kept > 0 || root.overflow_y() == crate::style::OVERFLOW_SCROLL || self.content_height > self.bounds.h {
+            root.scrollbar_width() as f32 * kept.max(1) as f32
         } else {
             0.0
         }

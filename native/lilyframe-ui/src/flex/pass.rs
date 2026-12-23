@@ -198,7 +198,8 @@ pub(crate) const PENDING: u8 = 1;
 pub(crate) const ESCAPING: u8 = 2;
 /// A box without a collapse entry whose top and bottom margins adjoin (an empty block leaf).
 pub(crate) const THROUGH: u8 = 4;
-/// The box has a vertical scrollbar (its width is the style's `scrollbar_width`, taken from the box's width).
+/// The box has a vertical scrollbar, or the room it keeps for one (`scroll_gutter`): the style's `scrollbar_width`, taken
+/// from the box's width.
 pub(crate) const VERTICAL_BAR: u8 = 8;
 /// The box has a horizontal scrollbar (taken from its height).
 pub(crate) const HORIZONTAL_BAR: u8 = 16;
@@ -3315,10 +3316,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // horizontal one `overflow-x`; `hidden` never has one.
         let scrollbar = style.scrollbar_width;
         let (across, along) = (style.overflow_y(), style.overflow);
-        let mut gutters = (
-            if across == Overflow::Scroll { scrollbar } else { 0.0 },
-            if along == Overflow::Scroll { scrollbar } else { 0.0 },
-        );
+        let mut gutters = (scroll_gutter(&style), scroll_gutter_block(&style));
+        // (Room kept already: its vertical bar takes none of its own.)
+        let kept = gutters.0;
         if handed.is_some() {
             self.shared = handed;
         }
@@ -3386,7 +3386,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let wider = wider && laid.height - style.border.vertical() > EPSILON;
             let taller = taller && laid.width - style.border.horizontal() > EPSILON;
             let next = (
-                if taller && across == Overflow::Auto { scrollbar } else { gutter_width },
+                if taller && across == Overflow::Auto { scrollbar.max(kept) } else { gutter_width },
                 if wider && along == Overflow::Auto { scrollbar } else { gutter_height },
             );
             if next == gutters {
@@ -3394,6 +3394,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             gutters = next;
         };
+        // `both-edges`: as much room before its content as after it.
+        let record = if kept > scrollbar { self.shifted_across(record, scrollbar)? } else { record };
         // A flex or grid scroll container's baselines do not leave its border box either, nor those of one that its
         // containment made shorter (Chromium 152, WPT css-contain `contain-size-scrollbars-002`).
         if style.overflow_y().scrollable() && (style.contain & contain::BLOCK_SIZE != 0 || matches!(style.display, Display::Flex | Display::Grid)) {
@@ -4755,6 +4757,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if !row
             || style.overflow_y() != Overflow::Auto
             || style.scrollbar_width <= 0.0
+            || style.scrollbar_gutter.stable
             || self.cells > 0
         {
             return Ok(0.0);
@@ -9422,14 +9425,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let border = parent_style.border;
         let padding = parent.padding;
-        let bar = |flag: u8| {
-            if parent.flags & flag != 0 {
-                parent_style.scrollbar_width
-            } else {
-                0.0
-            }
-        };
-        let (gutter_width, gutter_height) = (bar(VERTICAL_BAR), bar(HORIZONTAL_BAR));
+        let bar = |flag: u8, kept: f64| if parent.flags & flag != 0 { parent_style.scrollbar_width.max(kept) } else { 0.0 };
+        let (gutter_width, gutter_height) = (bar(VERTICAL_BAR, scroll_gutter(&parent_style)), bar(HORIZONTAL_BAR, 0.0));
         for index in 0..count {
             let child = self.ws.results[base + index];
             let child_record = self.ws.records[child as usize];
@@ -10572,13 +10569,16 @@ fn justification(parent: &Style, child: &Style) -> JustifyAlign {
     }
 }
 
-/// The room a box always reserves in its width for its vertical scrollbar (`overflow-y: scroll`; `auto` depends on
-/// its content).
+/// The room a box always reserves in its width for its vertical scrollbar: `overflow-y: scroll`, and with
+/// `scrollbar-gutter: stable` any scroll container, `both-edges` twice (CSS Overflow 3 §3.3; Edge 159, probed); without
+/// it `auto` depends on its content.
 fn scroll_gutter(style: &Style) -> f64 {
-    if style.overflow_y() == Overflow::Scroll {
-        style.scrollbar_width
-    } else {
-        0.0
+    let gutter = style.scrollbar_gutter;
+    match style.overflow_y() {
+        Overflow::Visible | Overflow::Clip => 0.0,
+        _ if gutter.both_edges => 2.0 * style.scrollbar_width,
+        overflow if gutter.stable || overflow == Overflow::Scroll => style.scrollbar_width,
+        _ => 0.0,
     }
 }
 

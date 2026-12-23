@@ -24,15 +24,16 @@ pub(super) fn paints_canvas(rgba: u32, background: Option<&Image>) -> bool {
 }
 
 /// The viewport's overflow, of the element's it comes from (CSS Overflow 3 §3.3): visible on the viewport is auto, clip
-/// is hidden, on each axis (document ABI 48: overflow-y in the word's bits 8 to 11).
-pub(super) fn viewport_overflow(from: UiOverflow) -> UiOverflow {
+/// is hidden, on each axis (document ABI 48: overflow-y in the word's bits 8 to 11). Its `scrollbar-gutter` is `html`'s,
+/// the root element's, never the body's (CSS Overflow 3 §3.3; WPT css-overflow `scrollbar-gutter-propagation-001`).
+pub(super) fn viewport_overflow(from: UiOverflow, html: UiOverflow) -> UiOverflow {
     let viewport = |axis: UiOverflow| match axis {
         UiOverflow::Visible => UiOverflow::Auto,
         UiOverflow::Clip => UiOverflow::Hidden,
         other => other,
     };
     let (x, y) = lot48::overflow_axes(from);
-    lot48::overflow_word(viewport(x), viewport(y))
+    UiOverflow(lot48::overflow_word(viewport(x), viewport(y)).0 | html.0 & (lot48::OVERFLOW_GUTTER_STABLE | lot48::OVERFLOW_GUTTER_BOTH_EDGES))
 }
 
 impl Compilation {
@@ -61,10 +62,10 @@ impl Compilation {
             elements.iter().find(|e| e.node == b).is_none_or(|e| self.body_propagates(elements[0].element, e.element))
         });
         let from = match body {
-            Some(b) if self.tree[html].style.overflow == UiOverflow::Visible => b,
+            Some(b) if lot48::overflow_visible(self.tree[html].style.overflow) => b,
             _ => html,
         };
-        let overflow = viewport_overflow(self.tree[from].style.overflow);
+        let overflow = viewport_overflow(self.tree[from].style.overflow, self.tree[html].style.overflow);
         self.tree[from].style.overflow = UiOverflow::Visible;
         self.moved_to_viewport.insert(from, (true, false));
         // The canvas: the root's background, or the body's when the root's is none (a transparent colour and no image;
@@ -638,7 +639,7 @@ impl Compilation {
             node.filter = if none { None } else { filter_of(&c) };
             // Its lines ellipsized where they pass its content edge: a block container that clips its overflow sideways.
             node.text_overflow = c.text_overflow_ellipsis
-                && node.style.overflow != UiOverflow::Visible
+                && !lot48::overflow_visible(node.style.overflow)
                 && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
             node.clip_path = if none { None } else { c.clip_path.as_deref().or_else(|| c.positioned_clip()).cloned().map(Box::new) };
             node.border_shape = if none { None } else { border_shape_of(&c, &mut node).or_else(|| corner_shape_of(&c, &mut node)) };

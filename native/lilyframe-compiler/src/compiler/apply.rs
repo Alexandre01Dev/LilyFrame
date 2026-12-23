@@ -1329,6 +1329,18 @@ impl Compilation {
                 c.scrollbar_keyword = value.into();
                 matches!(value, "auto" | "none" | "thin")
             }
+            "scrollbar-gutter" => {
+                // `both-edges` before or after `stable`, in any case.
+                let words: Vec<String> = value.split_whitespace().map(str::to_ascii_lowercase).collect();
+                let gutter = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    ["auto"] => 0,
+                    ["stable"] => lot48::OVERFLOW_GUTTER_STABLE,
+                    ["stable", "both-edges"] | ["both-edges", "stable"] => lot48::OVERFLOW_GUTTER_STABLE | lot48::OVERFLOW_GUTTER_BOTH_EDGES,
+                    _ => return false,
+                };
+                c.scrollbar_gutter = gutter;
+                true
+            }
             // font-size: math (MathML Core §4.5): the parent's scaled by the change of math-depth.
             "font-size" if value == "math" => {
                 c.font_size = parent.font_size * self.math_scale_between(parent, c);
@@ -2771,6 +2783,7 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "overflow" => (c.overflow_x, c.overflow_y) = (source.overflow_x.clone(), source.overflow_y.clone()),
         "overflow-x" => c.overflow_x = source.overflow_x.clone(),
         "scrollbar-width" => c.scrollbar_keyword = source.scrollbar_keyword.clone(),
+        "scrollbar-gutter" => c.scrollbar_gutter = source.scrollbar_gutter,
         "overflow-y" => c.overflow_y = source.overflow_y.clone(),
         "font-size" => (c.font_size, c.font_size_keyword, c.font_size_absolute) = (source.font_size, source.font_size_keyword, source.font_size_absolute),
         "line-height" => (c.line_height_kind, c.line_height) = (source.line_height_kind, source.line_height),

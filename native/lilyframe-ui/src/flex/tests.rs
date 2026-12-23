@@ -7104,3 +7104,42 @@ fn nested_rows_that_fit_their_content_are_not_laid_out_exponentially() {
         }
     }
 }
+
+/// `scrollbar-gutter: stable` keeps a scrollbar's room in a scroll container without one, `both-edges` as much before its
+/// content; a box that does not scroll keeps none (Edge 159, probed on 218 cases; WPT css-overflow `scrollbar-gutter-*`).
+#[test]
+fn a_stable_gutter_keeps_a_scrollbars_room() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    let (none, stable) = (ScrollbarGutter::default(), ScrollbarGutter { stable: true, both_edges: false });
+    let both = ScrollbarGutter { stable: true, both_edges: true };
+    for (overflow, gutter, tall, expected) in [
+        (Overflow::Auto, none, 10.0, (0.0, 100.0)),
+        (Overflow::Auto, stable, 10.0, (0.0, 85.0)),
+        (Overflow::Auto, stable, 200.0, (0.0, 85.0)),
+        (Overflow::Hidden, stable, 10.0, (0.0, 85.0)),
+        (Overflow::Scroll, stable, 10.0, (0.0, 85.0)),
+        (Overflow::Auto, both, 10.0, (15.0, 70.0)),
+        (Overflow::Auto, both, 200.0, (15.0, 70.0)),
+        (Overflow::Visible, both, 10.0, (0.0, 100.0)),
+        (Overflow::Clip, both, 10.0, (0.0, 100.0)),
+    ] {
+        let mut tree = FlexTree::new(Style { width: p(500.0), ..block });
+        let scroller = Style { width: p(100.0), height: p(60.0), overflow, scrollbar_width: 15.0, scrollbar_gutter: gutter, position: Position::Relative, ..block };
+        let scroller = tree.add(NodeId::ROOT, scroller).unwrap();
+        let content = tree.add(scroller, Style { height: p(tall), ..block }).unwrap();
+        let zero = Length::Points(0.0);
+        let absolute = tree
+            .add(scroller, Style { position: Position::Absolute, inset: EdgeLengths { left: zero, right: zero, top: zero, bottom: Length::Auto }, height: p(5.0), ..block })
+            .unwrap();
+        // Around its content, one that fits it is wider by them.
+        let fitted = tree.add(NodeId::ROOT, Style { float: Float::Left, overflow, scrollbar_width: 15.0, scrollbar_gutter: gutter, ..block }).unwrap();
+        tree.add(fitted, Style { width: p(20.0), height: p(10.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        for node in [content, absolute] {
+            assert_eq!((bounds(&layout, node).x, bounds(&layout, node).width), expected, "{overflow:?} {gutter:?} {tall}");
+        }
+        if overflow != Overflow::Scroll {
+            assert_eq!(bounds(&layout, fitted).width, 120.0 - expected.1, "{overflow:?} {gutter:?}");
+        }
+    }
+}

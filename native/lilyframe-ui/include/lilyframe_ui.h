@@ -842,7 +842,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_OVERFLOW_Y_SHIFT 8u
 /* Document ABI 50, overflow's bits 12 to 31: scrollbar-gutter (STABLE, BOTH_EDGES with STABLE only), overflow-clip-margin's
  * box (bits 14 and 15: padding-box, content-box, border-box; 3 is malformed) and length in 64ths of a pixel (bits 16
- * to 31; a compiler clamps a longer one). Decoded and kept. */
+ * to 31; a compiler clamps a longer one). The layout reads scrollbar-gutter; the margin is decoded and kept. */
 #define LF_UI_OVERFLOW_GUTTER_STABLE (1u << 12)
 #define LF_UI_OVERFLOW_GUTTER_BOTH_EDGES (1u << 13)
 #define LF_UI_OVERFLOW_CLIP_MARGIN_CONTENT_BOX (1u << 14)

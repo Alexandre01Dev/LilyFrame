@@ -1796,6 +1796,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         })
     }
 
+    /// `record` with all its children moved right by `dx`, the absolute ones too: a new record.
+    pub(super) fn shifted_across(&mut self, record: u32, dx: f64) -> Result<u32, PassError> {
+        let laid = self.ws.records[record as usize];
+        let base = self.ws.results.len();
+        for index in 0..laid.child_count as usize {
+            let mut moved = self.ws.records[self.ws.record_children[laid.children as usize + index] as usize];
+            moved.x += dx;
+            let moved = self.push_record(moved)?;
+            push(&mut self.ws.results, moved)?;
+        }
+        let shifted = self.with_children(laid, base, laid.child_count as usize)?;
+        self.ws.results.truncate(base);
+        Ok(shifted)
+    }
+
     /// `record` with its children moved down by `dy` (a cell's content aligned in its row): a new record. The absolute
     /// boxes a block inset places in the cell stay (Chromium 152: `top: 0` in a relative cell with `vertical-align:
     /// middle` is at the cell's top; WPT css-position `position-absolute-dynamic-static-position-table-cell`).
