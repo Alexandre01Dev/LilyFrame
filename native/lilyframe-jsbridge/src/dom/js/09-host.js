@@ -1311,7 +1311,11 @@
   function iconMoved(id) {
     if (readyState !== 'loading' && /(^|\s)icon(\s|$)/i.test(N.getAttr(id, 'rel') || '') && inDocument(id) === mainDocument) reportIcons();
   }
-  function runScriptElement(id, module, errorNow) {
+  // `nested`: run from a script of the page (one it inserts, its text in it), which goes on after it: what it promised
+  // waits for the outermost one's end. Any other ends with its microtask checkpoint, still `document.currentScript`, and
+  // before its `load`, as HTML's "clean up after running script" is a part of running it: Next.js reads the address of
+  // its files from the element of the last of its chunks, in what that chunk's coming resolves.
+  function runScriptElement(id, module, errorNow, nested) {
     const previous = currentScript;
     currentScript = module || shadowRoots.has(N.root(id)) ? null : wrap(id);
     let code, name, asked, foreign = false;
@@ -1360,6 +1364,7 @@
       if (module && evaluation && typeof evaluation.then === 'function') evaluation.then(undefined, reportException);
     } catch (e) { reportException(e); }
     foreignRuns = outer;
+    if (!nested) checkpoint();
     currentScript = previous;
     return src !== null;
   }
@@ -1412,7 +1417,7 @@
       alreadyStarted.add(id);
       if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) return;
       if (N.getAttr(id, 'src') !== null) runInsertedScript(id, kind === 'module');
-      else runScriptElement(id, kind === 'module');
+      else runScriptElement(id, kind === 'module', false, true);
     };
     const previousChildren = childrenChanged;
     childrenChanged = (parent) => {
@@ -1907,12 +1912,12 @@
   }
   {
     const run = runScriptElement;
-    runScriptElement = (id, module, errorNow) => {
+    runScriptElement = (id, module, errorNow, nested) => {
       const outer = scriptDepth === 0;
       if (outer) writeState = null;
       scriptDepth++;
       let r;
-      try { r = run(id, module, errorNow); } finally { scriptDepth--; }
+      try { r = run(id, module, errorNow, nested || !outer); } finally { scriptDepth--; }
       if (outer) finishWrites();
       return r;
     };

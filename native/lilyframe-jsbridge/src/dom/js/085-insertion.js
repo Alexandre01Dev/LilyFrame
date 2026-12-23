@@ -332,7 +332,8 @@
     if (N.getAttr(id, 'defer') !== null) return 'defer';
     return 'blocking';
   }
-  function executeStreamedScript(id) {
+  // (`nested`: from the page's own call, as runScriptElement's.)
+  function executeStreamedScript(id, nested) {
     if (alreadyStarted.has(id)) return;
     alreadyStarted.add(id);
     if (!isHtml(id, 'script')) {
@@ -342,8 +343,8 @@
     }
     const module = scriptKind(id) === 'module';
     if (N.getAttr(id, 'src') !== null) {
-      if (runScriptElement(id, module, true)) fireLoadOrError(id, 'load');
-    } else runScriptElement(id, module);
+      if (runScriptElement(id, module, true, nested)) fireLoadOrError(id, 'load');
+    } else runScriptElement(id, module, false, nested);
   }
   function streamInto(context, parent, reference, options, safe) {
     options = options || {};
@@ -423,7 +424,7 @@
             });
             return;
           }
-          if (timing === 'inline') executeStreamedScript(script);
+          if (timing === 'inline') executeStreamedScript(script, true);
           else if (timing === 'async') queueTask(() => { if (handle || isConnected(script)) executeStreamedScript(script); });
           else if (timing === 'defer') deferred.push(script);
           out = N.streamWrite(handle, '', last ? 1 : 0);

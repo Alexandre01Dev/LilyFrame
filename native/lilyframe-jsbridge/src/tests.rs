@@ -43,6 +43,8 @@ mod id_index;
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;
+/// `document.currentScript` and what a script promised, as it is run (dom/js/09-host.js).
+mod current_script;
 #[cfg(test)]
 mod until_found;
 
