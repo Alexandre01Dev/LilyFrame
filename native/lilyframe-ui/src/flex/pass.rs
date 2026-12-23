@@ -9192,10 +9192,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let style = self.style(child);
         let restyled = anchored.map(|values| values.restyled(&style));
         let style = restyled.as_ref().unwrap_or(&*style);
-        // (Minimums and maximums are read all through its layout: it is laid out as a variant that has them.)
+        // (Minimums and maximums, and a size of its own that an option makes automatic, are read all through its layout: it is
+        // laid out as a variant that has them.)
         let own = child;
+        let unsized_by = |values: &anchor::AnchorValues| {
+            let of = self.style(child);
+            values.values[4] == Some(None) && !of.width.is_auto() || values.values[5] == Some(None) && !of.height.is_auto()
+        };
         let child = match anchored {
-            Some(values) if values.limits.iter().any(Option::is_some) => self.restyled_node(child, style)?,
+            Some(values) if values.limits.iter().any(Option::is_some) || unsized_by(values) => self.restyled_node(child, style)?,
             _ => child,
         };
         let mut margins = style.margin.resolve(Some(cb_width));

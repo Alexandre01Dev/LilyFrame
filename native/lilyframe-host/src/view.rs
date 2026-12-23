@@ -9129,6 +9129,43 @@ mod anchor_tests {
         }
     }
 
+    /// An `@position-try` rule that makes the box's own width or height automatic sizes it by its content, or between its
+    /// insets, as a box without that size (Chromium 152, measured on each: the option taken is at 22, 11).
+    #[test]
+    fn a_position_try_rule_makes_a_size_automatic() {
+        // (The box's own style, the sizes and insets its option gives; its width and height.)
+        let cases = [
+            ("", "width: auto; height: auto", [30.0, 7.0]),
+            ("", "width: 40px; height: auto", [40.0, 7.0]),
+            ("", "right: 30px; width: auto; height: auto", [148.0, 7.0]),
+            ("", "width: auto; height: auto; min-width: 0", [30.0, 7.0]),
+            ("min-width: 60px; max-height: 5px", "width: auto; height: auto", [60.0, 5.0]),
+            ("box-sizing: border-box; padding: 3px; border: 2px solid", "width: auto; height: auto", [40.0, 17.0]),
+            ("writing-mode: vertical-rl", "width: 40px; height: auto", [40.0, 7.0]),
+            ("aspect-ratio: 2", "width: auto; height: auto", [30.0, 15.0]),
+            ("aspect-ratio: 2", "width: 40px; height: auto", [40.0, 20.0]),
+            ("display: flex", "width: auto; height: auto", [30.0, 7.0]),
+        ];
+        for (index, (own, option, size)) in cases.into_iter().enumerate() {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} #c {{ width: 200px; height: 200px; position: relative }}\
+                 .s {{ height: 50px }} .a {{ width: 100px; height: 100px; margin-left: 50px; anchor-name: --a }} i {{ display: block; width: 30px; height: 7px }}\
+                 #t {{ position: absolute; width: 100px; height: 50px; left: 0; right: anchor(--a left); position-try-fallbacks: --one; {own} }}\
+                 @position-try --one {{ inset: auto; top: 11px; left: 22px; {option} }}</style></head><body>\
+                 <div id=c><div class=s></div><div class=a></div><div id=t><i></i></div></div></body></html>"
+            );
+            let dir = std::env::temp_dir().join(format!("lf-try-auto-{}-{index}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
+            std::fs::remove_dir_all(&dir).ok();
+            view.lay_out_as_shown(800.0, 600.0).unwrap();
+            let t = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("t")).unwrap();
+            let t = view.doc.read_box(t).unwrap().0;
+            assert_eq!([t.x, t.y, t.width, t.height], [22.0, 11.0, size[0], size[1]], "{own}, {option}");
+        }
+    }
+
     /// Each of many boxes anchored in one inline box to the one before it, all by one name, finds it at once: 40,000 took
     /// over 45 s when each looked through those after it.
     #[test]
