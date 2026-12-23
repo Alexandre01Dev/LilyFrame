@@ -22,6 +22,8 @@ pub const MAX_ANCHOR_NAMES: usize = 8;
 pub const MAX_ANCHOR_RULES: usize = 6;
 /// Most fallbacks in a record (`position-try-fallbacks`): each an option the box is laid out in until one fits.
 pub const MAX_ANCHOR_FALLBACKS: usize = 16;
+/// How many anchored boxes laying out their options one inside another leave the next its options (`anchored_box`).
+pub(super) const MAX_TRIED_NESTING: usize = 2;
 
 /// A record's tags (`Anchoring::from_record`).
 const TAG_NAMES: u8 = 1;
@@ -239,16 +241,37 @@ impl Anchoring {
 
 /// What an anchored box's option gives its insets (left, top, right, bottom) and sizes (width, height), in its
 /// containing block's padding box: `None` where its style stands (no rule, or a rule whose anchor is not found: its
-/// style holds the declaration's fallback), `Some(None)` for `auto` (a flipped automatic inset).
+/// style holds the declaration's fallback), `Some(None)` for `auto` (a flipped automatic inset); the axes it flips;
+/// the insets set at their anchor's center (a bit by property).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct AnchorValues {
     pub values: [Option<Option<f64>>; 6],
+    pub flips: u8,
+    pub centered: u8,
 }
 
 impl AnchorValues {
-    /// A box's style with the option's insets and sizes where it gives them (`left: 10px`, `width: 40px`).
+    /// A box's style with the option's insets and sizes where it gives them (`left: 10px`, `width: 40px`); in an axis
+    /// it flips, its margins swapped and its self-alignment's start and end too (CSS Anchor Positioning 1 §5.1.1: a
+    /// flip swaps the inset, margin and self-alignment values of that axis).
     pub(super) fn restyled(&self, style: &Style) -> Style {
         let mut style = style.clone();
+        if self.flips & FLIP_INLINE != 0 {
+            std::mem::swap(&mut style.margin.left, &mut style.margin.right);
+            style.justify_self.value = match style.justify_self.value {
+                Justify::Start => Justify::End,
+                Justify::End => Justify::Start,
+                other => other,
+            };
+        }
+        if self.flips & FLIP_BLOCK != 0 {
+            std::mem::swap(&mut style.margin.top, &mut style.margin.bottom);
+            style.align_self = match style.align_self {
+                Align::FlexStart => Align::FlexEnd,
+                Align::FlexEnd => Align::FlexStart,
+                other => other,
+            };
+        }
         let slots = [
             &mut style.inset.left,
             &mut style.inset.top,
@@ -476,7 +499,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// in a containing block `cb` wide and high (`AnchorValues`). A flip swaps the box's insets in that axis, its
     /// rules' edges too (`anchor(top)` for its bottom becomes `anchor(bottom)` for its top); its sizes stay.
     fn anchor_values(&self, child: u32, anchoring: &Anchoring, flips: u8, start: usize, origin: (f64, f64), cb: (f64, f64)) -> AnchorValues {
-        let mut values = AnchorValues::default();
+        let mut values = AnchorValues { flips, ..AnchorValues::default() };
         let style = self.own_style(child);
         if flips & FLIP_INLINE != 0 {
             values.values[0] = Some(style.inset.right.resolve(Some(cb.0)));
@@ -510,6 +533,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 _ => height,
             } + rule.offset;
             values.values[property as usize] = Some(Some(value));
+            if property < 4 && along == 0.5 {
+                values.centered |= 1 << property;
+            }
         }
         values
     }
@@ -524,6 +550,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (left, right) = (inset(0, style.inset.left, cb.0).unwrap_or(0.0), inset(2, style.inset.right, cb.0).unwrap_or(0.0));
         let (top, bottom) = (inset(1, style.inset.top, cb.1).unwrap_or(0.0), inset(3, style.inset.bottom, cb.1).unwrap_or(0.0));
         let slack = 1.0 / 64.0;
+        // Both insets of an axis at their anchor's center (`position-area` over the three tracks of that axis, a box of a
+        // definite size centered on its anchor: `compiler::finish::position_area`) leave it its whole containing block
+        // there, the area's (WPT css-anchor-position `container-queries/anchored-fallback-color-change`: `position-area:
+        // top` above an anchor at the top flips below it).
+        let meet = |(start, end): (f64, f64), (a, b): (usize, usize)| {
+            let both = 1 << a | 1 << b;
+            if values.centered & both == both { (0.0, 0.0) } else { (start, end) }
+        };
+        let ((left, right), (top, bottom)) = (meet((left, right), (0, 2)), meet((top, bottom), (1, 3)));
         x - margins.left >= left - slack
             && x + laid.width + margins.right <= cb.0 - right + slack
             && y - margins.top >= top - slack
@@ -533,6 +568,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Lays out the anchored absolute box `child` as `absolute_box` does, in each of its options in turn until one fits
     /// (`anchor_option_fits`), else in its own rules (CSS Anchor Positioning 1 §5.2: with no option that fits, the box
     /// keeps its base style); its anchors read from the boxes laid out in its containing block (`anchor_scope`).
+    ///
+    /// Each option is laid out once (four flips at most: one already tried is not tried again), and only the first, its
+    /// base rules, inside `MAX_TRIED_NESTING` anchored boxes already laying out theirs: each layout of a box lays its
+    /// subtree out again, so boxes with fallbacks inside one another would multiply (four to the power of their depth).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn anchored_box(
         &mut self,
@@ -546,18 +585,38 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     ) -> Result<(u32, f64, f64, Edges), PassError> {
         let start = self.anchor_scope(site)?;
         let cb = (cb_width, cb_height);
+        let tries = !anchoring.fallbacks().is_empty() && self.ws.anchor_trying < MAX_TRIED_NESTING;
+        self.ws.anchor_trying += tries as usize;
         let mut first = None;
-        for option in 0..=anchoring.fallbacks().len() {
+        let mut tried = 0u8;
+        let mut laid_out = Ok(None);
+        for option in 0..=if tries { anchoring.fallbacks().len() } else { 0 } {
             let flips = option.checked_sub(1).map_or(0, |at| anchoring.fallbacks()[at]);
+            if tried & 1 << flips != 0 {
+                continue;
+            }
+            tried |= 1 << flips;
             let values = self.anchor_values(child, &anchoring, flips, start, site.origin, cb);
-            let laid = self.absolute_box_in(child, depth, cb, parent_style, frame, Some(&values))?;
-            if anchoring.fallbacks().is_empty() || self.anchor_option_fits(child, &values, laid, cb) {
-                return Ok(laid);
+            #[cfg(test)]
+            {
+                self.ws.anchor_layouts += 1;
+            }
+            let laid = match self.absolute_box_in(child, depth, cb, parent_style, frame, Some(&values)) {
+                Ok(laid) => laid,
+                Err(error) => {
+                    laid_out = Err(error);
+                    break;
+                }
+            };
+            if !tries || self.anchor_option_fits(child, &values, laid, cb) {
+                laid_out = Ok(Some(laid));
+                break;
             }
             first.get_or_insert(laid);
         }
-        // (Its first layout's record: a record never changes once made.)
-        Ok(first.unwrap_or_default())
+        self.ws.anchor_trying -= tries as usize;
+        // (Else its first layout's record: a record never changes once made.)
+        Ok(laid_out?.or(first).unwrap_or_default())
     }
 }
 

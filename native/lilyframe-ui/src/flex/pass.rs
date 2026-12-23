@@ -816,6 +816,11 @@ pub(crate) struct Workspace {
     anchor_scopes: Vec<anchor::AnchorScope>,
     anchor_placed: Vec<anchor::PlacedAbsolute>,
     anchor_walk: Vec<(u32, f64, f64)>,
+    /// How many anchored boxes are being laid out in their options, one inside another (`anchor::MAX_TRIED_NESTING`).
+    anchor_trying: usize,
+    /// The layouts of anchored boxes (`anchor::anchored_box`), counted for the tests of their cost.
+    #[cfg(test)]
+    pub(crate) anchor_layouts: usize,
     /// The floats inside a run's inline boxes the container has placed: each one's node and record (in the
     /// container's coordinates), for the run's next layout.
     nested_floats: Vec<(u32, u32)>,
@@ -1431,6 +1436,7 @@ impl Workspace {
         self.anchor_boxes.clear();
         self.anchor_scopes.clear();
         self.anchor_placed.clear();
+        self.anchor_trying = 0;
         self.nested_floats.clear();
         self.run_lines.clear();
         self.run_baselines.clear();

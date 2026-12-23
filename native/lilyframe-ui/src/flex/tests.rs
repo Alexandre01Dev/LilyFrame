@@ -2860,6 +2860,58 @@ fn an_anchored_box_takes_the_first_option_that_fits() {
     assert_eq!(lay_out(25.0, &[FLIP_BLOCK]), 55.0);
     assert_eq!(lay_out(25.0, &[FLIP_INLINE, FLIP_BLOCK]), 55.0);
     assert_eq!(lay_out(85.0, &[FLIP_BLOCK]), 90.0);
+    // Above its anchor, centered on it by two rules at its center (`position-area: top` for a box of a definite size,
+    // `compiler::finish::position_area`: its containing block's whole width its room there), aligned toward it: an
+    // anchor at the top of a block 200 high leaves no room above, the box flips below it, its alignment with it (at
+    // 10, not 175: WPT css-anchor-position `container-queries/anchored-fallback-color-change`); an anchor 80 down
+    // leaves 80 above it, at 55.
+    let area = |above: f64| {
+        let (mut tree, _) = anchor_root(200.0, above);
+        let mut style = anchored_box(25.0);
+        style.inset.top = p(0.0);
+        style.justify_self = JustifyAlign { value: Justify::Center, safe: false };
+        style.align_self = Align::FlexEnd;
+        let positioned = tree.add(NodeId::ROOT, style).unwrap();
+        let rules = [(0, 1, 0.5, 0.0), (2, 1, 0.5, 0.0), (3, 1, 0.0, 0.0)];
+        tree.set_anchoring(positioned, anchor_placed(&rules, &[FLIP_BLOCK])).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, positioned);
+        (rect.x, rect.y)
+    };
+    assert_eq!(area(0.0), (25.0, 10.0));
+    assert_eq!(area(80.0), (25.0, 55.0));
+}
+
+/// Anchored boxes with fallbacks inside one another, none of whose options fits (each 200 × 100 in a box as big, below
+/// or above an anchor inside it), with sixteen fallbacks each (three flips, the others again): each option tried once,
+/// and only the base rules inside two boxes trying theirs (`anchor::MAX_TRIED_NESTING`), so the layouts grow with the
+/// depth, not four (or seventeen) to its power.
+#[test]
+fn anchored_boxes_with_fallbacks_inside_one_another_are_laid_out_a_bounded_number_of_times() {
+    let layouts = |depth: usize| {
+        let (mut tree, _) = anchor_root(100.0, 0.0);
+        let mut fallbacks = vec![FLIP_BLOCK, FLIP_INLINE, FLIP_BLOCK | FLIP_INLINE];
+        fallbacks.resize(16, FLIP_BLOCK);
+        let mut parent = NodeId::ROOT;
+        for _ in 0..depth {
+            let mut style = anchored_box(100.0);
+            style.width = p(200.0);
+            let positioned = tree.add(parent, style).unwrap();
+            tree.set_anchoring(positioned, anchor_placed(&[(1, 1, 1.0, 0.0)], &fallbacks)).unwrap();
+            let anchor = tree.add(positioned, block(Style { width: p(40.0), height: p(10.0), ..Style::default() })).unwrap();
+            tree.set_anchoring(anchor, anchor_named(&[1])).unwrap();
+            parent = positioned;
+        }
+        let mut workspace = pass::Workspace::default();
+        compute_layout_in(&mut workspace, &tree, Constraints::default(), None).unwrap();
+        workspace.anchor_layouts
+    };
+    // Four options at the first two depths (16 layouts of the second), the base alone below them.
+    assert_eq!(layouts(1), 4);
+    assert_eq!(layouts(2), 4 + 16);
+    for depth in [4, 8, 12, 16, 20] {
+        assert_eq!(layouts(depth), 4 + 16 * (depth - 1), "{depth}");
+    }
 }
 
 /// Between both its insets, an absolute box fills the room they leave only when aligned `normal` (its `auto`) or
