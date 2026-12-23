@@ -940,6 +940,7 @@ impl Compilation {
         let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
         let mut label = Computed::inherit(c);
         let rules = super::compute::expand(declarations, &mut sink, &mut self.warnings);
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         self.apply_declarations(&mut label, c, &rules, &mut sink, &mut not_drawn, false);
         let mut style = self.finish(&mut label, c, false, "::file-selector-button", &mut sink, self.options.best_effort);
         // Its own width (Blink's FileUploadControlIntrinsicInlineSize): 34 `0`s, or its button and its label when wider.

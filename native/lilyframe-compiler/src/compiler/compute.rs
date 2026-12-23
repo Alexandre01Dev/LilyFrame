@@ -1963,7 +1963,7 @@ impl Compilation {
         if !self.sibling_readers.is_empty() {
             self.sibling_readers.remove(&element);
         }
-        self.current_element = Some(element);
+        (self.current_element, self.of_pseudo) = (Some(element), false);
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
         let (declarations, pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
@@ -2093,12 +2093,20 @@ impl Compilation {
         if c.container_type != 0 || (self.cascade.has_container_queries() && self.under_container(element)) {
             self.uses_viewport = true;
         }
+        let was_container = self.cascade.containers.contains_key(&element);
         if c.container_type != 0 {
             let (width, height) = self.query_box(element, &c);
             let now = crate::cascade::ContainerBox { kind: c.container_type, names: c.container_names.clone(), width, height, font_size: c.font_size };
             self.container_computed(element, Some(now));
         } else if !self.cascade.containers.is_empty() {
             self.container_computed(element, None);
+        }
+        // (Its pseudo-elements' rules were matched before its size was known.)
+        if (was_container || c.container_type != 0) && self.cascade.asks_own_container() {
+            self.cascade.forget_matched(element);
+            let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
+            let (_, pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
+            self.pseudo_of.insert(element, pseudo);
         }
         if self.uses_viewport && self.options.states {
             self.viewport_elements.insert(element);
@@ -2181,9 +2189,9 @@ impl Compilation {
     }
 
     /// The size the container query units of the element being computed are of (CSS Conditional 5 §3): its nearest
-    /// container's (a size one where `height` is asked), else the small viewport's.
+    /// container's (a size one where `height` is asked), the element for a pseudo-element of it, else the small viewport's.
     pub(crate) fn query_size(&self, height: bool) -> (f64, f64) {
-        let mut e = self.current_element.and_then(|e| self.dom[e].parent);
+        let mut e = self.current_element.and_then(|e| if self.of_pseudo { Some(e) } else { self.dom[e].parent });
         while let Some(p) = e {
             if let Some(b) = self.cascade.containers.get(&p)
                 && (!height || b.kind == 2)

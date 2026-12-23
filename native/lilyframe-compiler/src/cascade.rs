@@ -693,6 +693,8 @@ pub struct Cascade {
     all_conditions: Option<Vec<String>>,
     /// The @container conditions of the rules, each once, a name and a query; empty until asked (`container_flips`).
     container_queries: std::cell::OnceCell<Box<[(Box<str>, Box<str>)]>>,
+    /// Whether one of those rules is a pseudo-element's (`asks_own_container`), for as many rules.
+    contained_pseudo: std::cell::OnceCell<bool>,
     /// The compounds of the state rules that name a state before a combinator (`.nav:hover .item`, `tr:hover td`,
     /// `a:focus + span`), and whether a sibling combinator follows: only an element one of them matches reaches beyond
     /// itself when its state changes; None until first asked.
@@ -1691,6 +1693,7 @@ impl Cascade {
             conditional: None,
             all_conditions: None,
             container_queries: std::cell::OnceCell::new(),
+            contained_pseudo: std::cell::OnceCell::new(),
             state_ancestors: None,
             state_reach_unbounded: false,
             state_reach: HashMap::default(),
@@ -2302,6 +2305,7 @@ impl Cascade {
         self.conditional = None;
         self.all_conditions = None;
         self.container_queries = std::cell::OnceCell::new();
+        self.contained_pseudo = std::cell::OnceCell::new();
         self.invalidation_index = None;
         self.has_names = None;
         self.scroll_parts = None;
@@ -2476,7 +2480,8 @@ impl Cascade {
         }
         if !self.entries[candidate].conditions.is_empty() {
             let entry = self.entries[candidate].clone();
-            if !self.block_holds(&entry) || entry.contained && !self.container_holds(dom, element, &entry.conditions) {
+            let of_pseudo = || entry.selector.pseudo_element().is_some();
+            if !self.block_holds(&entry) || entry.contained && !self.container_holds(dom, element, of_pseudo(), &entry.conditions) {
                 return false;
             }
         }
@@ -2666,14 +2671,21 @@ impl Cascade {
         self.container_rules
     }
 
-    /// Whether each @container condition among `conditions` holds for `element` (CSS Conditional 5 §3.1): its query
-    /// against its nearest ancestor container of the name it gives (any, without one); false without such a container.
+    /// Whether an @container rule is a pseudo-element's, which asks the element it is of when that one is a container.
+    pub fn asks_own_container(&self) -> bool {
+        self.container_rules
+            && *self.contained_pseudo.get_or_init(|| self.entries.iter().any(|e| e.contained && e.selector.pseudo_element().is_some()))
+    }
+
+    /// Whether each @container condition among `conditions` holds for `element`, or for a pseudo-element of it
+    /// (`of_pseudo`; CSS Conditional 5 §3.1): its query against its nearest ancestor container of the name it gives (any,
+    /// without one), the element being the first ancestor of its pseudo-elements; false without such a container.
     /// A size feature the container cannot answer (a height in an inline-size one) is unknown: false.
-    pub fn container_holds(&self, dom: &Dom, element: ElementId, conditions: &[String]) -> bool {
+    pub fn container_holds(&self, dom: &Dom, element: ElementId, of_pseudo: bool, conditions: &[String]) -> bool {
         for condition in conditions {
             let Some(rest) = condition.strip_prefix(CONTAINER_MARK) else { continue };
             let Some((name, query)) = rest.split_once(CONTAINER_MARK) else { return false };
-            let mut e = dom[element].parent;
+            let mut e = if of_pseudo { Some(element) } else { dom[element].parent };
             let found = loop {
                 let Some(p) = e else { break None };
                 if let Some(b) = self.containers.get(&p)
@@ -3524,7 +3536,8 @@ impl Cascade {
     pub fn state_rule_matches(&mut self, rule: usize, dom: &Dom, element: ElementId) -> bool {
         let entry_index = self.stateful().rules[rule];
         let conditions = self.entries[entry_index].conditions.clone();
-        if !conditions.is_empty() && (!self.holds(&conditions) || !self.container_holds(dom, element, &conditions)) || (self.entries[entry_index].origin == Origin::UserAgent && dom[element].is_foreign()) {
+        let of_pseudo = self.entries[entry_index].selector.pseudo_element().is_some();
+        if !conditions.is_empty() && (!self.holds(&conditions) || !self.container_holds(dom, element, of_pseudo, &conditions)) || (self.entries[entry_index].origin == Origin::UserAgent && dom[element].is_foreign()) {
             return false;
         }
         let mut why = None;

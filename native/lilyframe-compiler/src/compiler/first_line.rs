@@ -116,7 +116,7 @@ impl Compilation {
             let Some(own) = self.values_of(of) else { return };
             (inner, line.block) = (of, own);
         }
-        self.current_element = Some(inner);
+        (self.current_element, self.of_pseudo) = (Some(inner), true);
         let around = line.block.clone();
         let (block, twin) = self.look(&around, line.declarations.clone());
         line.block = block.clone();
@@ -257,7 +257,7 @@ impl Compilation {
         let element = *line.elements.get(&holder)?;
         let declarations: Vec<Rc<Declaration>> =
             self.pseudo_of.get(&element)?.iter().filter(|d| d.0 == which).map(|d| d.1.declaration.clone()).collect();
-        self.current_element = Some(element);
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         let declarations = self.expand_shared(declarations, &mut HashSet::new());
         Some(self.look(own, declarations))
     }
@@ -279,7 +279,7 @@ impl Compilation {
         let Some(&(element, text)) = self.first_lines.letters.get(&letter) else { return letter };
         let declarations = self.first_letter_rules(element);
         let shown: String = self.tree[letter].children.iter().flat_map(|&n| self.leaves(n)).filter_map(|n| self.tree[n].text.clone()).collect();
-        self.current_element = Some(element);
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         let (there, _) = self.first_letter_box(own, &line.block, declarations, &shown, &mut HashSet::new(), &mut HashSet::new());
         self.tree[letter].parent = None;
         self.first_lines.letters.insert(there, (element, text));

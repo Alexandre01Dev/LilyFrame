@@ -110,7 +110,7 @@ impl Compilation {
             return None;
         }
         let declarations: Vec<Rc<Declaration>> = all.iter().filter(|p| p.0 == which).map(|p| p.1.declaration.clone()).collect();
-        self.current_element = Some(element);
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         let mut sink = HashSet::new();
         let mut not_drawn = HashSet::new();
         let mut p = Computed::inherit(c);
@@ -202,6 +202,7 @@ impl Compilation {
     pub(crate) fn backdrop_box(&mut self, element: ElementId, c: &Computed, paint: &mut HashSet<String>) -> Option<NodeId> {
         let declarations: Vec<Rc<Declaration>> =
             self.pseudo_of.get(&element)?.iter().filter(|p| p.0 == "backdrop").map(|p| p.1.declaration.clone()).collect();
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
         let mut p = Computed::inherit(c);
         let expanded = self.expand_shared(declarations, &mut sink);
@@ -1011,7 +1012,7 @@ impl Compilation {
             return Some((None, true));
         }
         let tabular = !declarations.iter().any(|d| matches!(d.property.as_str(), "font" | "font-variant" | "font-variant-numeric"));
-        self.current_element = Some(element);
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         let mut ignored = HashSet::new();
         let mut not_drawn = HashSet::new();
         let expanded = expand(declarations.iter().cloned().map(Rc::new), &mut ignored, &mut self.warnings);
@@ -1466,7 +1467,7 @@ impl Compilation {
                 self.cut_first_letter(there);
             }
         }
-        self.current_element = Some(element);
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         let mut sink = HashSet::new();
         let mut not_drawn = HashSet::new();
         // It inherits from the box its text is in (Blink's `FirstLetterPseudoElement::StyleForFirstLetter`).

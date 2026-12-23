@@ -635,6 +635,8 @@ pub struct Compilation {
     pub(crate) viewport_elements: HashSet<ElementId>,
     /// The elements sized in container query units: styled again as their containers are laid out at other sizes.
     pub(crate) container_units: HashSet<ElementId>,
+    /// What is applied is a pseudo-element's of `current_element`, which may be its container (`query_size`).
+    pub(crate) of_pseudo: bool,
     /// The elements whose values read `sibling-index()` or `sibling-count()`: styled again as their siblings come and go.
     pub(crate) sibling_readers: HashSet<ElementId>,
     /// The containers the layouts measured (`containers`).
@@ -857,6 +859,7 @@ impl Compilation {
             reading_late: false,
             viewport_elements: HashSet::new(),
             container_units: HashSet::new(),
+            of_pseudo: false,
             sibling_readers: HashSet::new(),
             measured: HashMap::new(),
             moved_containers: Default::default(),
