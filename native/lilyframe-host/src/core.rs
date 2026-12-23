@@ -36,6 +36,9 @@ pub const EXTRA_SHAPE: u32 = 4;
 pub const EXTRA_DEPTH: u32 = 8;
 /// The most operations one batch carries (`LF_UI_MAX_OPERATIONS`); a document holds up to 2^20 nodes.
 pub const MAX_OPERATIONS: usize = 10_000;
+/// The text of a batch from which the next begins: half the most the core takes (`LF_UI_MAX_TEXT_BYTES`), room for what
+/// one more box says.
+pub const FULL_TEXT: usize = 1 << 23;
 pub const DOCUMENT_MAX_NODES: u32 = 1 << 20;
 /// `LF_UI_MEASURE_EXACTLY`: the side the core fixed.
 pub const MEASURE_EXACTLY: u32 = 1;

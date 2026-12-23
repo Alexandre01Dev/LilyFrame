@@ -1157,7 +1157,7 @@ impl Document {
         let mut batch: Vec<usize> = Vec::new();
         let mut in_batch: HashMap<usize, u32> = HashMap::new();
         for n in page.preorder() {
-            if ops.len() == core::MAX_OPERATIONS {
+            if self.batch_is_full(&ops) {
                 // (Laid out once, with the last batch: a long article of 20 000 nodes was laid out three times.)
                 self.hold_layout(true);
                 let built = self.flush_build(page, &mut ops, &mut batch, &mut all_ids);
@@ -1222,6 +1222,11 @@ impl Document {
             }
         }
         Ok(())
+    }
+
+    /// Whether what follows `ops` goes in another batch: the core refuses one of more operations, or of more text.
+    fn batch_is_full(&self, ops: &[Op]) -> bool {
+        ops.len() >= core::MAX_OPERATIONS || self.text.len() >= core::FULL_TEXT
     }
 
     /// One batch of the build applied: its nodes' ids into `all_ids`.
@@ -1533,7 +1538,7 @@ impl Document {
         let mut batch: Vec<usize> = Vec::new();
         let mut in_batch: HashMap<usize, u32> = HashMap::new();
         for p in change.inserted() {
-            if ops.len() >= core::MAX_OPERATIONS {
+            if self.batch_is_full(&ops) {
                 self.flush_inserts(page, &mut ops, &mut batch)?;
                 in_batch.clear();
             }
@@ -1698,8 +1703,15 @@ impl Document {
                 None => pending.push((n, d)),
             }
         }
-        let mut ops = Vec::with_capacity(pending.len());
+        let mut ops: Vec<Op> = Vec::with_capacity(pending.len().min(core::MAX_OPERATIONS));
         for (n, p) in pending {
+            if self.batch_is_full(&ops) {
+                // (Laid out once, with the last batch.)
+                self.hold_layout(true);
+                let sent = self.flush_patches(&mut ops, reorders, moves);
+                self.hold_layout(false);
+                sent?;
+            }
             let style = self.pending_style(page, n, &p);
             // (And its float's shape, document ABI 52: in the batch's text, as the grid's strings.)
             let shape = if p.fields & field::DISPLAY != 0 { self.append_text(page.nodes[n].shape.as_deref().unwrap_or_default()) } else { (0, 0) };
@@ -1723,12 +1735,20 @@ impl Document {
                 depth_length: 0,
             }.shaped(shape).seen(depth));
         }
-        let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).unwrap_or(usize::MAX)).collect();
-        self.apply_batch_moving(&ops, &mut [], reorders, moves).map_err(|e| {
-            self.layout_owed = owed;
-            let which = e.1.and_then(|i| places.get(i as usize)).map(|p| format!(" (node {p})")).unwrap_or_default();
-            CoreError(format!("{}{which}", e.0))
+        let sent = self.flush_patches(&mut ops, reorders, moves);
+        // (Refused, what was sent before is left to the next `layout`.)
+        self.layout_owed = sent.is_err() && (owed || self.layout_owed);
+        sent
+    }
+
+    /// One batch of the changes applied.
+    fn flush_patches(&mut self, ops: &mut Vec<Op>, reorders: bool, moves: bool) -> Result<(), CoreError> {
+        self.apply_batch_moving(ops, &mut [], reorders, moves).map_err(|e| {
+            let place = e.1.and_then(|i| ops.get(i as usize)).map(|op| self.nodes_by_id.get(&op.target.id).unwrap_or(usize::MAX));
+            CoreError(format!("{}{}", e.0, place.map(|p| format!(" (node {p})")).unwrap_or_default()))
         })?;
+        ops.clear();
+        self.text.clear();
         Ok(())
     }
 
@@ -2433,6 +2453,56 @@ mod recolour_tests {
         let y = |n: usize| doc.box_of(n).map(|b| b.y).expect("placed");
         assert_eq!((y(last) - y(first)) as f64, 2.0 * (last - first) as f64);
         assert_eq!(doc.box_of(first).map(|b| b.height), Some(2.0));
+    }
+
+    /// More changes than one batch carries, and more text (what boxes are to depth: 200 of the most maps there may be),
+    /// go in several, laid out with the last.
+    #[test]
+    fn changes_past_what_a_batch_carries_are_sent_in_several() {
+        let Some(mut opened) = opened("several-patches") else { return };
+        let (doc, page) = (&mut opened.view.doc, &mut opened.view.page);
+        let a = page.nodes.iter().position(|n| n.name.as_deref() == Some("a")).expect("#a");
+        let body = page.nodes[a].parent.unwrap();
+        let first = page.nodes.len();
+        for _ in 0..core::MAX_OPERATIONS + 5 {
+            let mut node = page.nodes[a].clone();
+            node.children.clear();
+            node.style.set_height(Length::Points(2.0));
+            page.nodes.push(node);
+            let at = page.nodes.len() - 1;
+            page.nodes[body].children.push(at);
+        }
+        let last = page.nodes.len() - 1;
+        doc.start_afresh().unwrap();
+        doc.layout(page, 400.0, 300.0).unwrap();
+        let y = |doc: &Document, n: usize| doc.box_of(n).map(|b| b.y as f64).expect("placed");
+        for n in first..=last {
+            page.nodes[n].style.set_height(Length::Points(3.0));
+            doc.restyle(page, n, field::HEIGHT, 0);
+        }
+        let batches = doc.batches;
+        doc.layout(page, 400.0, 300.0).unwrap();
+        assert_eq!(doc.batches, batches + 2);
+        assert!(!doc.owes_layout());
+        doc.refresh_scene().unwrap();
+        assert_eq!(y(doc, last) - y(doc, first), 3.0 * (last - first) as f64);
+        // Each box's maps: a hundred kilobytes.
+        let far = "perspective(123.45678901234px) translateX(12.345678901234%) ".repeat(127);
+        let source = lilyframe_compiler::compiler::transform::TransformSource::of(Some(far.trim()), None, None, None, None, &lilyframe_compiler::compiler::transform::compiled_length).unwrap();
+        let maps = source.factors().unwrap();
+        assert!(maps.0.len() > 250, "{}", maps.0.len());
+        for n in first..first + 200 {
+            page.nodes[n].factors = Some(Box::new(maps.clone()));
+            doc.restyle(page, n, field::POSITION, 0);
+        }
+        let said: usize = (first..first + 200).map(|n| page.nodes[n].depth_text().len()).sum();
+        assert!(said > 1 << 24, "{said}");
+        doc.layout(page, 400.0, 300.0).unwrap();
+        doc.start_afresh().unwrap();
+        doc.layout(page, 400.0, 300.0).unwrap();
+        assert!(!doc.owes_layout());
+        doc.refresh_scene().unwrap();
+        assert_eq!(y(doc, last) - y(doc, first), 3.0 * (last - first) as f64);
     }
 
     /// A document made afresh (`start_afresh`) is built whole at its next layout: the same boxes, the same list, its
