@@ -1564,6 +1564,8 @@ impl View {
         if std::mem::take(&mut self.swallow_text) {
             return;
         }
+        // (A script may have moved the focus since the key: at the character's keypress.)
+        self.sync_typing();
         if self.editing.is_none() {
             self.sync_date_focus(false);
             if let Some(c) = char::from_u32(codepoint) {
@@ -1578,6 +1580,19 @@ impl View {
         {
             self.field_edited(n);
         }
+    }
+
+    /// The field typed in made the one that has the focus. (On a page compiled again and not laid out yet, the one that
+    /// will: `refocus`, which `adopt` found among the new nodes.)
+    fn sync_typing(&mut self) {
+        if let Some((n, _)) = self.refocus {
+            if self.editing.is_some() && self.editing != self.field_node_of(Some(n)) {
+                self.editing = None;
+            }
+            return;
+        }
+        self.sync_field_focus();
+        self.sync_date_focus(false);
     }
 
     /// A key, as GLFW reports it (key code, action, modifiers).
@@ -1614,8 +1629,7 @@ impl View {
         if self.date_picker_key(key, mods) || edits && !matches!(key, PAGE_UP | PAGE_DOWN) {
             return;
         }
-        self.sync_field_focus();
-        self.sync_date_focus(false);
+        self.sync_typing();
         if self.editing.is_some() && self.field_key(host, key, action, mods) {
             return;
         }
@@ -1636,7 +1650,8 @@ impl View {
         let shift = mods & MOD_SHIFT != 0;
         let command = mods & (MOD_CONTROL | MOD_SUPER) != 0;
         match key {
-            TAB => {
+            // (With Control, Option or Command, a shortcut that moves nothing, as in the page's own handling of it.)
+            TAB if mods & (MOD_CONTROL | MOD_ALT | MOD_SUPER) == 0 => {
                 self.keys_scroll_from = None;
                 self.doc.move_focus(shift);
                 self.sync_date_focus(shift);

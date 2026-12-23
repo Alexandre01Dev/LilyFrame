@@ -653,6 +653,9 @@ pub struct View {
     /// The node to focus once the page is laid out (the element that had the focus before the page was compiled
     /// again, or one a script focused before that layout), and whether visibly.
     pub refocus: Option<(usize, bool)>,
+    /// The node with the page's focus, asked about before it was laid out: the frame that lays it out wakes the page when it
+    /// does not show, or is none (`Scripts::report_focus`).
+    pub(crate) focus_watch: Option<Option<usize>>,
     /// How many times the page changed its nodes: replaced by one compiled again (`replace_page`) or its scripts'
     /// changes compiled into it (`rebase`). What a host keeps by node, such as its iframes' web views, is read again
     /// when it changes.
@@ -1149,7 +1152,7 @@ impl View {
             outlined: _, hovered: _, pressed: _, dom_release: _, clicks: _, states_active: _, states_hover: _, states_key: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
             states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
-            refocus: _, selecting: _, held: _, presses: _, down_at: _, down_point: _, drag_point: _, drag_start_y: _,
+            refocus: _, focus_watch: _, selecting: _, held: _, presses: _, down_at: _, down_point: _, drag_point: _, drag_start_y: _,
             drag_start_scroll: _, arrow_pressed: _, arrow_repeated: _, date_node: _, date_part: _, date_pressed_part: _,
             date_text_rgba: _, date_typing: _, form_inputs: _, field_inputs: _, slider_held: _, dom_slides: _, dates_touched: _,
             date_picker: _, editing: _, caret_shown: _, reveal_caret: _, edit_caret: _, edit_host: _, press_edits: _,
@@ -1502,6 +1505,7 @@ impl View {
             document_icons: None,
             screen: None,
             refocus: None,
+            focus_watch: None,
             page_serial: 0,
             selecting: false,
             held: false,
@@ -4352,6 +4356,9 @@ impl View {
             self.lay_out(bounds.w as f64, bounds.h as f64)?;
             self.restore_dormant_scrolls();
             self.doc.refresh_scene()?;
+        }
+        if self.focus_watch.take().is_some_and(|node| !node.is_some_and(|n| self.shows(n))) {
+            self.wake_now();
         }
         if self.fixed.is_none() {
             self.fixed = Some(self.subtrees(|n| self.page.nodes[n].fixed));
@@ -7867,6 +7874,17 @@ impl View {
     // ---- Fields: what painting needs (the rest is in input.rs) ----
 
     /// The field node a node is part of (itself, or its parent for the field's text leaf).
+    /// Whether what is typed with the focus on `n` is written there: a text control, a date's fields, the page of an
+    /// iframe.
+    pub(crate) fn takes_text(&self, n: usize) -> bool {
+        self.field_node_of(Some(n)).is_some() || self.page.nodes[n].date_input.is_some() || self.native_frame(n)
+    }
+
+    /// Whether node `n` shows, on the page as it was last laid out: it has a box, and is visible.
+    pub(crate) fn shows(&self, n: usize) -> bool {
+        self.page.nodes.get(n).is_some_and(|node| node.visibility[0] == lilyframe_compiler::node::VISIBLE) && self.doc.read_box(n).is_some()
+    }
+
     pub(crate) fn field_node_of(&self, n: Option<usize>) -> Option<usize> {
         let n = n?;
         if self.page.nodes[n].field.is_some() {
@@ -7978,7 +7996,9 @@ impl View {
         }
         let elapsed = self.caret_shown.elapsed().as_secs_f64() * 1000.0;
         let half = blink.as_secs_f64() * 1000.0;
-        self.wake = Some(Instant::now() + Duration::from_secs_f64((half - elapsed % half) / 1000.0) + Duration::from_millis(1));
+        let at = Instant::now() + Duration::from_secs_f64((half - elapsed % half) / 1000.0) + Duration::from_millis(1);
+        // (What this frame wants sooner stays.)
+        self.wake = Some(self.wake.map_or(at, |w| w.min(at)));
         (elapsed / half) as u64 % 2 == 0
     }
 

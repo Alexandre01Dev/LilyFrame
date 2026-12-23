@@ -1,0 +1,948 @@
+{
+ "name": {
+  "active": "name 4,4",
+  "typed": "",
+  "events": "focus name (none), focusin name (none)"
+ },
+ "name, typed": {
+  "active": "name 5,5",
+  "typed": "name: usera",
+  "events": ""
+ },
+ "pass": {
+  "active": "pass 0,4",
+  "typed": "",
+  "events": "change name, blur name (pass), focusout name (pass), focus pass (name), focusin pass (name)"
+ },
+ "pass, typed": {
+  "active": "pass 1,1",
+  "typed": "pass: b",
+  "events": ""
+ },
+ "go": {
+  "active": "go",
+  "typed": "",
+  "events": "change pass, blur pass (go), focusout pass (go), focus go (pass), focusin go (pass)"
+ },
+ "go, typed": {
+  "active": "go",
+  "typed": "",
+  "events": ""
+ },
+ "link": {
+  "active": "link",
+  "typed": "",
+  "events": "blur go (link), focusout go (link), focus link (go), focusin link (go)"
+ },
+ "link, typed": {
+  "active": "link",
+  "typed": "",
+  "events": ""
+ },
+ "list": {
+  "active": "list",
+  "typed": "",
+  "events": "blur link (list), focusout link (list), focus list (link), focusin list (link)"
+ },
+ "area": {
+  "active": "area 0,0",
+  "typed": "",
+  "events": "blur list (area), focusout list (area), focus area (list), focusin area (list)"
+ },
+ "area, typed": {
+  "active": "area 1,1",
+  "typed": "area: btext",
+  "events": ""
+ },
+ "fixed": {
+  "active": "fixed 0,5",
+  "typed": "",
+  "events": "change area, blur area (fixed), focusout area (fixed), focus fixed (area), focusin fixed (area)"
+ },
+ "fixed, typed": {
+  "active": "fixed 0,5",
+  "typed": "",
+  "events": ""
+ },
+ "number": {
+  "active": "number",
+  "typed": "",
+  "events": "blur fixed (number), focusout fixed (number), focus number (fixed), focusin number (fixed)"
+ },
+ "tick": {
+  "active": "tick",
+  "typed": "",
+  "events": "blur number (tick), focusout number (tick), focus tick (number), focusin tick (number)"
+ },
+ "tick, typed": {
+  "active": "tick",
+  "typed": "",
+  "events": ""
+ },
+ "free": {
+  "active": "free",
+  "typed": "",
+  "events": "blur tick (free), focusout tick (free), focus free (tick), focusin free (tick)"
+ },
+ "free, typed": {
+  "active": "free",
+  "typed": "free: bfree",
+  "events": ""
+ },
+ "kept": {
+  "active": "kept 0,4",
+  "typed": "",
+  "events": "blur free (kept), focusout free (kept), focus kept (free), focusin kept (free)"
+ },
+ "kept, typed": {
+  "active": "kept 1,1",
+  "typed": "kept: b",
+  "events": ""
+ },
+ "last": {
+  "active": "last 0,4",
+  "typed": "",
+  "events": "change kept, blur kept (last), focusout kept (last), focus last (kept), focusin last (kept)"
+ },
+ "last, typed": {
+  "active": "last 1,1",
+  "typed": "last: b",
+  "events": ""
+ },
+ "back to kept": {
+  "active": "kept 0,1",
+  "typed": "",
+  "events": "change last, blur last (kept), focusout last (kept), focus kept (last), focusin kept (last)"
+ },
+ "back to kept, typed": {
+  "active": "kept 1,1",
+  "typed": "kept: c",
+  "events": ""
+ },
+ "back to free": {
+  "active": "free",
+  "typed": "",
+  "events": "change kept, blur kept (free), focusout kept (free), focus free (kept), focusin free (kept)"
+ },
+ "back to free, typed": {
+  "active": "free",
+  "typed": "free: cbfree",
+  "events": ""
+ },
+ "back to tick": {
+  "active": "tick",
+  "typed": "",
+  "events": "blur free (tick), focusout free (tick), focus tick (free), focusin tick (free)"
+ },
+ "back to tick, typed": {
+  "active": "tick",
+  "typed": "",
+  "events": ""
+ },
+ "back to number": {
+  "active": "number",
+  "typed": "",
+  "events": "blur tick (number), focusout tick (number), focus number (tick), focusin number (tick)"
+ },
+ "back to fixed": {
+  "active": "fixed 0,5",
+  "typed": "",
+  "events": "blur number (fixed), focusout number (fixed), focus fixed (number), focusin fixed (number)"
+ },
+ "back to fixed, typed": {
+  "active": "fixed 0,5",
+  "typed": "",
+  "events": ""
+ },
+ "back to area": {
+  "active": "area 1,1",
+  "typed": "",
+  "events": "blur fixed (area), focusout fixed (area), focus area (fixed), focusin area (fixed)"
+ },
+ "back to area, typed": {
+  "active": "area 2,2",
+  "typed": "area: bctext",
+  "events": ""
+ },
+ "back to list": {
+  "active": "list",
+  "typed": "",
+  "events": "change area, blur area (list), focusout area (list), focus list (area), focusin list (area)"
+ },
+ "back to link": {
+  "active": "link",
+  "typed": "",
+  "events": "blur list (link), focusout list (link), focus link (list), focusin link (list)"
+ },
+ "back to link, typed": {
+  "active": "link",
+  "typed": "",
+  "events": ""
+ },
+ "back to go": {
+  "active": "go",
+  "typed": "",
+  "events": "blur link (go), focusout link (go), focus go (link), focusin go (link)"
+ },
+ "back to go, typed": {
+  "active": "go",
+  "typed": "",
+  "events": ""
+ },
+ "back to pass": {
+  "active": "pass 0,1",
+  "typed": "",
+  "events": "blur go (pass), focusout go (pass), focus pass (go), focusin pass (go)"
+ },
+ "back to pass, typed": {
+  "active": "pass 1,1",
+  "typed": "pass: c",
+  "events": ""
+ },
+ "back to name": {
+  "active": "name 0,5",
+  "typed": "",
+  "events": "change pass, blur pass (name), focusout pass (name), focus name (pass), focusin name (pass)"
+ },
+ "back to name, typed": {
+  "active": "name 1,1",
+  "typed": "name: c",
+  "events": ""
+ },
+ "back to the first by its tabindex": {
+  "active": "first 0,5",
+  "typed": "",
+  "events": "change name, blur name (first), focusout name (first), focus first (name), focusin first (name)"
+ },
+ "back to the first by its tabindex, typed": {
+  "active": "first 1,1",
+  "typed": "first: d",
+  "events": ""
+ },
+ "on from it": {
+  "active": "name 0,1",
+  "typed": "",
+  "events": "change first, blur first (name), focusout first (name), focus name (first), focusin name (first)"
+ },
+ "on from it, typed": {
+  "active": "name 1,1",
+  "typed": "name: e",
+  "events": ""
+ },
+ "Tab prevented": {
+  "active": "name 1,1",
+  "typed": "",
+  "events": ""
+ },
+ "Tab prevented, typed": {
+  "active": "name 2,2",
+  "typed": "name: ef",
+  "events": ""
+ },
+ "Tab prevented, another focused": {
+  "active": "last 1,1",
+  "typed": "",
+  "events": "change name, blur name (last), focusout name (last), focus last (name), focusin last (name)"
+ },
+ "Tab prevented, another focused, typed": {
+  "active": "last 2,2",
+  "typed": "last: bg",
+  "events": ""
+ },
+ "name again": {
+  "active": "name 2,2",
+  "typed": "",
+  "events": "change last, blur last (name), focusout last (name), focus name (last), focusin name (last)"
+ },
+ "another focused, then Tab": {
+  "active": "fixed 0,5",
+  "typed": "",
+  "events": "blur name (area), focusout name (area), focus area (name), focusin area (name), blur area (fixed), focusout area (fixed), focus fixed (area), focusin fixed (area)"
+ },
+ "another focused, then Tab, typed": {
+  "active": "fixed 0,5",
+  "typed": "",
+  "events": ""
+ },
+ "name for a letter": {
+  "active": "name 2,2",
+  "typed": "",
+  "events": "blur fixed (name), focusout fixed (name), focus name (fixed), focusin name (fixed)"
+ },
+ "a letter whose key moves the focus": {
+  "active": "pass 2,2",
+  "typed": "pass: ci",
+  "events": "blur name (pass), focusout name (pass), focus pass (name), focusin pass (name)"
+ },
+ "name for another": {
+  "active": "name 2,2",
+  "typed": "",
+  "events": "change pass, blur pass (name), focusout pass (name), focus name (pass), focusin name (pass)"
+ },
+ "letters whose key makes a field": {
+  "active": "made 2,2",
+  "typed": "",
+  "events": "blur name (made), focusout name (made), focus made (name), focusin made (name)"
+ },
+ "back from it": {
+  "active": "inner",
+  "typed": "",
+  "events": "change made, blur made (none), focusout made (none)"
+ },
+ "back from it, typed": {
+  "active": "inner",
+  "typed": "",
+  "events": ""
+ },
+ "focus()": {
+  "active": "name 2,2",
+  "typed": "",
+  "events": "focus name (none), focusin name (none)"
+ },
+ "focus(), typed": {
+  "active": "name 3,3",
+  "typed": "name: efm",
+  "events": ""
+ },
+ "focus() with a style sheet": {
+  "active": "pass 2,2",
+  "typed": "",
+  "events": "change name, blur name (pass), focusout name (pass), focus pass (name), focusin pass (name)"
+ },
+ "focus() with a style sheet, typed": {
+  "active": "pass 3,3",
+  "typed": "pass: cin",
+  "events": ""
+ },
+ "a style sheet": {
+  "active": "pass 3,3",
+  "typed": "",
+  "events": ""
+ },
+ "a style sheet, typed": {
+  "active": "pass 4,4",
+  "typed": "pass: cino",
+  "events": ""
+ },
+ "blur()": {
+  "active": "body",
+  "typed": "",
+  "events": "change pass, blur pass (none), focusout pass (none)"
+ },
+ "blur(), typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "Tab after blur()": {
+  "active": "go",
+  "typed": "",
+  "events": "focus go (none), focusin go (none)"
+ },
+ "Tab after blur(), typed": {
+  "active": "go",
+  "typed": "",
+  "events": ""
+ },
+ "pressed": {
+  "active": "name 3,3",
+  "typed": "",
+  "events": "blur go (name), focusout go (name), focus name (go), focusin name (go)"
+ },
+ "pressed, typed": {
+  "active": "name 4,4",
+  "typed": "name: efmr",
+  "events": ""
+ },
+ "a press the page takes": {
+  "active": "name 4,4",
+  "typed": "",
+  "events": ""
+ },
+ "a press the page takes, typed": {
+  "active": "name 5,5",
+  "typed": "name: efmrs",
+  "events": ""
+ },
+ "its label": {
+  "active": "last 2,2",
+  "typed": "",
+  "events": "change name, blur name (none), focusout name (none), focus last (none), focusin last (none)"
+ },
+ "its label, typed": {
+  "active": "last 3,3",
+  "typed": "last: bgt",
+  "events": ""
+ },
+ "a button": {
+  "active": "go",
+  "typed": "",
+  "events": "change last, blur last (go), focusout last (go), focus go (last), focusin go (last)"
+ },
+ "a button, typed": {
+  "active": "go",
+  "typed": "",
+  "events": ""
+ },
+ "name before plain text": {
+  "active": "name 5,5",
+  "typed": "",
+  "events": "blur go (name), focusout go (name), focus name (go), focusin name (go)"
+ },
+ "plain text": {
+  "active": "body",
+  "typed": "",
+  "events": "blur name (none), focusout name (none)"
+ },
+ "plain text, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "Tab after plain text": {
+  "active": "last 0,3",
+  "typed": "",
+  "events": "focus last (none), focusin last (none)"
+ },
+ "Tab after plain text, typed": {
+  "active": "last 1,1",
+  "typed": "last: w",
+  "events": ""
+ },
+ "taken out: before": {
+  "active": "out 3,3",
+  "typed": "",
+  "events": "change last, blur last (out), focusout last (out), focus out (last), focusin out (last)"
+ },
+ "taken out: before, typed": {
+  "active": "out 4,4",
+  "typed": "out: outx",
+  "events": ""
+ },
+ "taken out": {
+  "active": "body",
+  "typed": "",
+  "events": "change out, blur out (none), focusout out (none)"
+ },
+ "taken out, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "Tab after taken out": {
+  "active": "go",
+  "typed": "",
+  "events": "focus go (none), focusin go (none)"
+ },
+ "Tab after taken out, typed": {
+  "active": "go",
+  "typed": "",
+  "events": ""
+ },
+ "disabled: before": {
+  "active": "disabled 8,8",
+  "typed": "",
+  "events": "blur go (disabled), focusout go (disabled), focus disabled (go), focusin disabled (go)"
+ },
+ "disabled: before, typed": {
+  "active": "disabled 9,9",
+  "typed": "disabled: disabledx",
+  "events": ""
+ },
+ "disabled": {
+  "active": "body",
+  "typed": "",
+  "events": "change disabled, blur disabled (none), focusout disabled (none)"
+ },
+ "disabled, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "Tab after disabled": {
+  "active": "go",
+  "typed": "",
+  "events": "focus go (none), focusin go (none)"
+ },
+ "Tab after disabled, typed": {
+  "active": "go",
+  "typed": "",
+  "events": ""
+ },
+ "hidden: before": {
+  "active": "hidden 6,6",
+  "typed": "",
+  "events": "blur go (hidden), focusout go (hidden), focus hidden (go), focusin hidden (go)"
+ },
+ "hidden: before, typed": {
+  "active": "hidden 7,7",
+  "typed": "hidden: hiddenx",
+  "events": ""
+ },
+ "hidden": {
+  "active": "body",
+  "typed": "",
+  "events": "change hidden, blur hidden (none), focusout hidden (none)"
+ },
+ "hidden, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "Tab after hidden": {
+  "active": "go",
+  "typed": "",
+  "events": "focus go (none), focusin go (none)"
+ },
+ "Tab after hidden, typed": {
+  "active": "go",
+  "typed": "",
+  "events": ""
+ },
+ "put elsewhere: before": {
+  "active": "moved 5,5",
+  "typed": "",
+  "events": "blur go (moved), focusout go (moved), focus moved (go), focusin moved (go)"
+ },
+ "put elsewhere: before, typed": {
+  "active": "moved 6,6",
+  "typed": "moved: movedx",
+  "events": ""
+ },
+ "put elsewhere": {
+  "active": "body",
+  "typed": "",
+  "events": "change moved, blur moved (none), focusout moved (none)"
+ },
+ "put elsewhere, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "Tab after put elsewhere": {
+  "active": "go",
+  "typed": "",
+  "events": "focus go (none), focusin go (none)"
+ },
+ "Tab after put elsewhere, typed": {
+  "active": "go",
+  "typed": "",
+  "events": ""
+ },
+ "made read only: before": {
+  "active": "read 4,4",
+  "typed": "",
+  "events": "blur go (read), focusout go (read), focus read (go), focusin read (go)"
+ },
+ "made read only: before, typed": {
+  "active": "read 5,5",
+  "typed": "read: readx",
+  "events": ""
+ },
+ "made read only": {
+  "active": "read 5,5",
+  "typed": "",
+  "events": ""
+ },
+ "made read only, typed": {
+  "active": "read 5,5",
+  "typed": "",
+  "events": ""
+ },
+ "Tab after made read only": {
+  "active": "go",
+  "typed": "",
+  "events": "change read, blur read (go), focusout read (go), focus go (read), focusin go (read)"
+ },
+ "Tab after made read only, typed": {
+  "active": "go",
+  "typed": "",
+  "events": ""
+ },
+ "not visible: before": {
+  "active": "unseen 6,6",
+  "typed": "",
+  "events": "blur go (unseen), focusout go (unseen), focus unseen (go), focusin unseen (go)"
+ },
+ "not visible: before, typed": {
+  "active": "unseen 7,7",
+  "typed": "unseen: unseenx",
+  "events": ""
+ },
+ "not visible": {
+  "active": "body",
+  "typed": "",
+  "events": "change unseen, blur unseen (none), focusout unseen (none)"
+ },
+ "not visible, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "Tab after not visible": {
+  "active": "read 0,5",
+  "typed": "",
+  "events": "focus read (none), focusin read (none)"
+ },
+ "Tab after not visible, typed": {
+  "active": "read 0,5",
+  "typed": "",
+  "events": ""
+ },
+ "see-through: before": {
+  "active": "clear 5,5",
+  "typed": "",
+  "events": "blur read (clear), focusout read (clear), focus clear (read), focusin clear (read)"
+ },
+ "see-through: before, typed": {
+  "active": "clear 6,6",
+  "typed": "clear: clearx",
+  "events": ""
+ },
+ "see-through": {
+  "active": "clear 6,6",
+  "typed": "",
+  "events": ""
+ },
+ "see-through, typed": {
+  "active": "clear 7,7",
+  "typed": "clear: clearxy",
+  "events": ""
+ },
+ "Tab after see-through": {
+  "active": "read 0,5",
+  "typed": "",
+  "events": "change clear, blur clear (read), focusout clear (read), focus read (clear), focusin read (clear)"
+ },
+ "Tab after see-through, typed": {
+  "active": "read 0,5",
+  "typed": "",
+  "events": ""
+ },
+ "of no size: before": {
+  "active": "small 5,5",
+  "typed": "",
+  "events": "blur read (small), focusout read (small), focus small (read), focusin small (read)"
+ },
+ "of no size: before, typed": {
+  "active": "small 6,6",
+  "typed": "small: smallx",
+  "events": ""
+ },
+ "of no size": {
+  "active": "small 6,6",
+  "typed": "",
+  "events": ""
+ },
+ "of no size, typed": {
+  "active": "small 7,7",
+  "typed": "small: smallxy",
+  "events": ""
+ },
+ "Tab after of no size": {
+  "active": "clear 0,7",
+  "typed": "",
+  "events": "change small, blur small (clear), focusout small (clear), focus clear (small), focusin clear (small)"
+ },
+ "Tab after of no size, typed": {
+  "active": "clear 1,1",
+  "typed": "clear: z",
+  "events": ""
+ },
+ "its parent hidden: before": {
+  "active": "s1in 2,2",
+  "typed": "",
+  "events": "change clear, blur clear (s1in), focusout clear (s1in), focus s1in (clear), focusin s1in (clear)"
+ },
+ "its parent hidden: before, typed": {
+  "active": "s1in 3,3",
+  "typed": "s1in: s1x",
+  "events": ""
+ },
+ "its parent hidden": {
+  "active": "body",
+  "typed": "",
+  "events": "change s1in, blur s1in (none), focusout s1in (none)"
+ },
+ "its parent hidden, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "its parent not visible: before": {
+  "active": "s2in 2,2",
+  "typed": "",
+  "events": "focus s2in (none), focusin s2in (none)"
+ },
+ "its parent not visible: before, typed": {
+  "active": "s2in 3,3",
+  "typed": "s2in: s2x",
+  "events": ""
+ },
+ "its parent not visible": {
+  "active": "body",
+  "typed": "",
+  "events": "change s2in, blur s2in (none), focusout s2in (none)"
+ },
+ "its parent not visible, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "its parent inert: before": {
+  "active": "s3in 2,2",
+  "typed": "",
+  "events": "focus s3in (none), focusin s3in (none)"
+ },
+ "its parent inert: before, typed": {
+  "active": "s3in 3,3",
+  "typed": "s3in: s3x",
+  "events": ""
+ },
+ "its parent inert": {
+  "active": "body",
+  "typed": "",
+  "events": "change s3in, blur s3in (none), focusout s3in (none)"
+ },
+ "its parent inert, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "its parent skipped: before": {
+  "active": "s4in 2,2",
+  "typed": "",
+  "events": "focus s4in (none), focusin s4in (none)"
+ },
+ "its parent skipped: before, typed": {
+  "active": "s4in 3,3",
+  "typed": "s4in: s4x",
+  "events": ""
+ },
+ "its parent skipped": {
+  "active": "body",
+  "typed": "",
+  "events": "change s4in, blur s4in (none), focusout s4in (none)"
+ },
+ "its parent skipped, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "its details closed: before": {
+  "active": "s5in 2,2",
+  "typed": "",
+  "events": "focus s5in (none), focusin s5in (none)"
+ },
+ "its details closed: before, typed": {
+  "active": "s5in 3,3",
+  "typed": "s5in: s5x",
+  "events": ""
+ },
+ "its details closed": {
+  "active": "body",
+  "typed": "",
+  "events": "change s5in, blur s5in (none), focusout s5in (none)"
+ },
+ "its details closed, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "focus() on a hidden one": {
+  "active": "name 5,5",
+  "typed": "",
+  "events": "focus name (none), focusin name (none)"
+ },
+ "focus() on a hidden one, typed": {
+  "active": "name 6,6",
+  "typed": "name: efmrsA",
+  "events": ""
+ },
+ "focus() on a disabled one": {
+  "active": "name 6,6",
+  "typed": "",
+  "events": ""
+ },
+ "focus() on a disabled one, typed": {
+  "active": "name 7,7",
+  "typed": "name: efmrsAB",
+  "events": ""
+ },
+ "fades: before": {
+  "active": "name 7,7",
+  "typed": "",
+  "events": ""
+ },
+ "fades: at once": {
+  "active": "fadesin 0,0",
+  "typed": "",
+  "events": "change name, blur name (fadesin), focusout name (fadesin), focus fadesin (name), focusin fadesin (name)"
+ },
+ "fades: open": {
+  "active": "fadesin 0,0",
+  "typed": "",
+  "events": ""
+ },
+ "fades: open, typed": {
+  "active": "fadesin 1,1",
+  "typed": "fadesin: xfades",
+  "events": ""
+ },
+ "grows: before": {
+  "active": "name 7,7",
+  "typed": "",
+  "events": "change fadesin, blur fadesin (none), focusout fadesin (none), focus name (none), focusin name (none)"
+ },
+ "grows: at once": {
+  "active": "growsin 0,0",
+  "typed": "",
+  "events": "blur name (growsin), focusout name (growsin), focus growsin (name), focusin growsin (name)"
+ },
+ "grows: open": {
+  "active": "growsin 0,0",
+  "typed": "",
+  "events": ""
+ },
+ "grows: open, typed": {
+  "active": "growsin 1,1",
+  "typed": "growsin: xgrows",
+  "events": ""
+ },
+ "slides: before": {
+  "active": "name 7,7",
+  "typed": "",
+  "events": "change growsin, blur growsin (none), focusout growsin (none), focus name (none), focusin name (none)"
+ },
+ "slides: at once": {
+  "active": "slidesin 0,0",
+  "typed": "",
+  "events": "blur name (slidesin), focusout name (slidesin), focus slidesin (name), focusin slidesin (name)"
+ },
+ "slides: open": {
+  "active": "slidesin 0,0",
+  "typed": "",
+  "events": ""
+ },
+ "slides: open, typed": {
+  "active": "slidesin 1,1",
+  "typed": "slidesin: xslides",
+  "events": ""
+ },
+ "appears: before": {
+  "active": "name 7,7",
+  "typed": "",
+  "events": "change slidesin, blur slidesin (none), focusout slidesin (none), focus name (none), focusin name (none)"
+ },
+ "appears: at once": {
+  "active": "name 7,7",
+  "typed": "",
+  "events": ""
+ },
+ "appears: open": {
+  "active": "appearsin 0,0",
+  "typed": "",
+  "events": "blur name (appearsin), focusout name (appearsin), focus appearsin (name), focusin appearsin (name)"
+ },
+ "appears: open, typed": {
+  "active": "appearsin 1,1",
+  "typed": "appearsin: xappears",
+  "events": ""
+ },
+ "leaves: before": {
+  "active": "name 7,7",
+  "typed": "",
+  "events": "change appearsin, blur appearsin (none), focusout appearsin (none), focus name (none), focusin name (none)"
+ },
+ "leaves: at once": {
+  "active": "leavesin 0,0",
+  "typed": "",
+  "events": "blur name (leavesin), focusout name (leavesin), focus leavesin (name), focusin leavesin (name)"
+ },
+ "leaves: open": {
+  "active": "body",
+  "typed": "",
+  "events": "blur leavesin (none), focusout leavesin (none)"
+ },
+ "leaves: open, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "a dialog that grows": {
+  "active": "modalin 0,0",
+  "typed": "",
+  "events": "focus modalin (none), focusin modalin (none)"
+ },
+ "a dialog that grows, typed": {
+  "active": "modalin 1,1",
+  "typed": "modalin: xmodal",
+  "events": ""
+ },
+ "that dialog closed": {
+  "active": "body",
+  "typed": "",
+  "events": "change modalin, blur modalin (none), focusout modalin (none)"
+ },
+ "that dialog closed, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "Control and Tab": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "Control and Tab, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "Command and Tab": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "Command and Tab, typed": {
+  "active": "body",
+  "typed": "",
+  "events": ""
+ },
+ "in an iframe": {
+  "inside": "two | one | l | focus two, change two, blur two, focus two",
+  "active": "inner",
+  "typed": "",
+  "events": ""
+ },
+ "in an iframe, typed": {
+  "inside": "two | one | lE | ",
+  "active": "inner",
+  "typed": "",
+  "events": ""
+ },
+ "Tab in an iframe": {
+  "inside": "body | one | lE | change two, blur two",
+  "active": "made 0,2",
+  "typed": "",
+  "events": "focus made (none), focusin made (none)"
+ },
+ "Tab in an iframe, typed": {
+  "inside": "body | one | lE | ",
+  "active": "made 1,1",
+  "typed": "made: F",
+  "events": ""
+ },
+ "back in an iframe, typed": {
+  "inside": "two | one | G | focus two",
+  "active": "inner",
+  "typed": "",
+  "events": "change made, blur made (none), focusout made (none)"
+ },
+ "focus() around the iframe, typed": {
+  "inside": "body | one | G | change two, blur two",
+  "active": "name 8,8",
+  "typed": "name: efmrsABH",
+  "events": "focus name (none), focusin name (none)"
+ }
+}

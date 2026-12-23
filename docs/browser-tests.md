@@ -292,6 +292,53 @@ script, a picture, an iframe and a lazy one; what counts is all the server was a
 
 "Before" is one run with V8, "now" one with each engine.
 
+### What is typed, and what has the focus
+
+`typed-focus.test.cjs`, 188 steps, two runs of Chromium, the same each time. Each step moves the focus or tries to, then
+types a letter: what `document.activeElement` is, the events in their order, the text selected, which field has the letter.
+
+- **Tab and Shift+Tab** from a text field to a text field, a password field, a button, a link, a list and a text area, and
+  back: `change` when the text was edited, then `blur`, `focusout`, `focus`, `focusin`; the text of a one-line field is
+  selected on arrival. A `keydown` that calls `preventDefault` keeps the focus.
+- A field removed, disabled or hidden (`display: none` on it or around it, `visibility`, `inert`, `content-visibility`, a
+  closed `details`, a dialog that closes) loses the focus, and what is typed next goes to no field. One of `opacity: 0` or
+  of no size keeps it, as does a field in a box that opens with an animation. Whether a field is hidden is asked by the
+  frame that follows a change, its layout just made: the field hears of it in 0 to 50 ms, and no layout is made for it.
+- **The page's focus and the window's are compared at each key.** Where they part, the key is dropped: written in no field,
+  and its text in no log or trace.
+
+| Steps as in Chromium | 0.3.10 | now |
+|---|---|---|
+| V8 | 37 of 188 | 174 of 188 |
+| QuickJS | 37 of 188 | 174 of 188 |
+
+**A fault of 0.3.10 and of the versions after it, until this**: Tab in a text field moved the window's focus and not the
+page's. The letters that followed went on into the field left, under a focus drawn on the next one: a password typed after
+Tab was written in clear in the field of the name. The key events of the system gave the same (15 steps in a hidden window,
+both engines: every letter in the first field; since, each in the field that has the focus, or in none).
+
+Not as Chromium, and written in the test as it is: Tab goes neither into an iframe's page nor out of it (6 steps); an
+iframe that has the focus hears `focus` and `blur` itself, where Chromium's windows do (2 steps); a number's and a check
+box's `selectionStart` is a number, not `null` (6 steps).
+
+What a removal costs, now that what has the focus is told first: nothing is looked for in the nodes removed (it is asked,
+once a removal, whether what has the focus is in them, up from it). Each time in milliseconds, the least of 7 on a busy
+machine: nothing has the focus / a field beside has it / one in what is removed has it (`what_a_removal_costs`, the
+bridge's tests).
+
+| Way, V8 then QuickJS | 10,000 nodes | 20,000 | 40,000 |
+|---|---|---|---|
+| `innerHTML = ''`, V8 | 2.7 / 2.3 / 2.3 | 4.6 / 4.2 / 5.3 | 11.2 / 10.4 / 8.9 |
+| `innerHTML = ''`, QuickJS | 16.9 / 20.2 / 17.1 | 62.3 / 56.3 / 40.1 | 85.9 / 89.1 / 67.9 (*) |
+| `remove()` of what holds them, V8 | 0.8 / 0.9 / 0.9 | 1.6 / 1.6 / 1.7 | 3.3 / 3.3 / 3.3 |
+| `remove()` of what holds them, QuickJS | 7.7 / 20.1 / 13.1 | 21.5 / 23.9 / 24.2 | 55.0 / 52.4 / 51.9 |
+| `remove()` one by one, V8 | 5.2 / 4.8 / 4.6 | 9.8 / 11.7 / 10.6 | 18.0 / 22.5 / 28.1 |
+| `remove()` one by one, QuickJS | 41.9 / 42.7 / 44.2 | 105.2 / 89.9 / 70.4 | 134.0 / 111.9 / 128.6 |
+| `textContent = ''`, V8 | 1.0 / 1.1 / 1.0 | 2.0 / 1.9 / 2.0 | 3.8 / 3.9 / 3.7 |
+| `textContent = ''`, QuickJS | 10.3 / 10.1 / 9.9 | 20.2 / 20.1 / 21.2 | 41.1 / 43.2 / 43.9 |
+
+(*) Measured again, alone: 98.4 / 155.3 / 184.0 the first time, with some 40 programs waiting for the 8 cores.
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first

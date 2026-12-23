@@ -1126,6 +1126,11 @@ impl Document {
         self.layout_owed
     }
 
+    /// Whether its boxes are those of the page as it is, whatever the window.
+    pub(crate) fn is_laid_out(&self) -> bool {
+        self.built && self.pending.is_empty() && !self.layout_owed
+    }
+
     /// Whether its boxes are those of the page as it is, in a window of this size. (What a script changed is applied at the
     /// end of its turn, and laid out by the next frame, which another script may come before: a timer, an animation frame, a
     /// message. It read a box added before it as 0 high, one changed as it was.)

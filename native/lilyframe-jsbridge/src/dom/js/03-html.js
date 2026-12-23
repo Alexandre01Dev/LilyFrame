@@ -1,7 +1,7 @@
   // ---- HTML elements: reflection, the interfaces by tag, forms, styles, dataset, focus, activation. ----
   // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
   /* global attributeSteps:writable, allowConstruct:writable, retargetedActive:writable, cloningHooked:writable */
-  /* global cloningSteps:writable */
+  /* global cloningSteps:writable, focusTakenOut:writable, focusDropped:writable */
 
   const STATE_CHECKED = 1 << 2, STATE_FOCUS = 1 << 3, STATE_HOVER = 1 << 4, STATE_ACTIVE = 1 << 5, STATE_DEFINED = 1 << 6;
   const STATE_TARGET = 1 << 7, STATE_INDETERMINATE = 1 << 8, STATE_FOCUS_VISIBLE = 1 << 9, STATE_CHECKED_DIRTY = 1 << 10;
@@ -886,7 +886,12 @@
 
   // ---- Focus. ----
 
-  let focused = 0;
+  // (`focusShadowed`: in a shadow tree.)
+  let focused = 0, focusShadowed = false;
+  const holdsFocus = (node) => focused !== 0 && (N.contains(node, focused) || (focusShadowed && hostIncludingInclusiveAncestor(node, focused)));
+  // Where Tab goes on from when nothing has the focus: what had it last, the text pressed, or the place of what was taken
+  // out (`gone`: `at` is what comes before it). Blink's sequential focus navigation starting point.
+  let focusStart = null;
   const FOCUSABLE = new Set(['button', 'input', 'select', 'textarea', 'iframe', 'object', 'embed', 'summary']);
   function focusableByDefault(id) {
     if (N.ns(id) !== 1) return false;
@@ -931,6 +936,8 @@
         if (inner) id = inner;
       }
       if (!isFocusable(id)) return;
+      // (What does not show takes no focus from a script; a press or Tab found it shown.)
+      if (!by && id !== focused && !canShow(id)) return;
     }
     if (id === focused) return;
     if (by) focusRing.pressed = by === 'press';
@@ -941,6 +948,7 @@
     if (old) {
       N.setState(old, STATE_FOCUS | STATE_FOCUS_VISIBLE, false);
       focused = 0;
+      focusStart = { at: wrap(old), gone: false };
       // (The host's focus goes too, its :focus and :focus-within with it: before the events, whose handlers may focus
       // something else. Nothing to say when another element of the host's takes it.)
       if (!id || numberIsNaN(N.hostId(id))) hostCall('blur', '');
@@ -950,16 +958,67 @@
     }
     if (id) {
       focused = id;
+      focusShadowed = shadowRoots.has(N.root(id));
       N.setState(id, STATE_FOCUS, true);
+      // (Where a press puts the caret, the window's field alone knows yet: at the end for the page.)
+      if (by === 'press' && isTextField(id)) selectionOf(id, true);
       const edited = isEdited(id), ring = by !== 'press' && (!focusRing.pressed || focusRing.keyed);
       if (edited || ring) N.setState(id, STATE_FOCUS_VISIBLE, true);
       const h = N.hostId(id);
       // (A field always shows it: for the host, `visible` is one that Tab reached, whose text it selects.)
       if (!numberIsNaN(h)) hostCall('focus', (edited ? by === 'tab' : ring) ? `${h} visible` : String(h));
+      // (Tab selects what an input holds; the caret of a text area, or of what a script focuses, is where it was.)
+      if (by !== 'press' && isTextField(id)) {
+        if (by === 'tab' && isHtml(id, 'input')) control(id).selection = [0, inputValue(id).length, 'none'];
+        const [start, end] = selectionOf(id);
+        hostSelection(id, start, end);
+      }
       fireFocus(id, 'focus', old);
       fireFocus(id, 'focusin', old);
       selectionFollowsFocus(id, by);
     }
+  }
+  // Whether what a script focuses shows: as Blink, which lays the page out for it (Element::focus). True where the host
+  // cannot say. (An area shows by its picture, a canvas' content by the canvas.)
+  function canShow(id) {
+    if (!layoutCacheOn || inDocument(id) !== N.main() || isHtml(id, 'area') || isRendered(id)) return true;
+    for (let n = flatParent(id); n; n = flatParent(n)) if (isHtml(n, 'canvas')) return isRendered(n);
+    return false;
+  }
+  // What has the focus and can keep it no more (disabled, inert, shown no more) loses it, as at the end of a rendering in
+  // Blink: what is typed next went on into it, hidden. (The host asks, the page laid out: 'unshown', 09-host.js.)
+  // `unseen`: it has a box all the same that the host does not show, under one whose contents are skipped maybe.
+  function keepFocus(unseen) {
+    if (focused && !(isFocusable(focused) && canShow(focused) && !(unseen && skipped(focused)))) focusElement(0);
+  }
+  function skipped(id) {
+    for (let n = flatParent(id); n && N.kind(n) === 1; n = flatParent(n)) if (getComputedStyle(wrap(n)).contentVisibility === 'hidden') return true;
+    return false;
+  }
+  focusTakenOut = (node, within) => {
+    if (!holdsFocus(node) || (within && node === focused)) return false;
+    // (The last before it in the page: Tab goes on from there.)
+    let before = within ? node : N.prev(node);
+    if (!within && !before) before = N.parent(node);
+    else if (!within) while (N.last(before)) before = N.last(before);
+    while (before && N.kind(before) !== 1) before = N.prev(before) || N.parent(before);
+    focusElement(0);
+    focusStart = before ? { at: wrap(before), gone: true } : null;
+    return true;
+  };
+  focusDropped = (node, within) => {
+    if (!holdsFocus(node) || (within && node === focused)) return;
+    N.setState(focused, STATE_FOCUS | STATE_FOCUS_VISIBLE, false);
+    focused = 0;
+    hostCall('blur', '');
+  };
+  const KEEPS_FOCUS = new Set(['disabled', 'inert', 'tabindex', 'href', 'type', 'contenteditable']);
+  {
+    const previous = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      previous(e, local, ns, old, value);
+      if (focused && ns === null && KEEPS_FOCUS.has(local) && !isFocusable(focused)) queueTask(() => keepFocus());
+    };
   }
   // The text control the user types in and its value before the first edit (09-host.js's editText). Left, or its form sent
   // by Enter, it has its change event, as Blink's DispatchFormControlChangeEvent: not when its value is again what it
@@ -2772,9 +2831,14 @@
       showPicker() {},
     });
   });
-  function selectionOf(id) {
-    const c = control(id);
-    if (!c.selection) { const len = (isHtml(id, 'textarea') ? textareaValue(id) : inputValue(id)).length; c.selection = [len, len, 'none']; }
+  // The controls the user types text in.
+  const isTextField = (id) => isElementId(id) && (isHtml(id, 'textarea') || (isHtml(id, 'input') && TEXT_INPUTS.has(inputType(id))));
+  // A text control's selection: [start, end, direction]. At its start until something moves it (`end`: at its end): only a
+  // value a script sets, or what is typed, takes the caret there.
+  function selectionOf(id, end = false) {
+    const c = control(id), length = (isHtml(id, 'textarea') ? textareaValue(id) : inputValue(id)).length;
+    if (!c.selection) c.selection = end ? [length, length, 'none'] : [0, 0, 'none'];
+    else if (c.selection[1] > length) c.selection = [Math.min(c.selection[0], length), length, c.selection[2]];
     return c.selection;
   }
   iface('HTMLButtonElement', 'button', (c) => {
@@ -2917,7 +2981,7 @@
       defaultValue: { get() { return N.string(this[ID], 4); }, set(v) { this.textContent = v; }, enumerable: true, configurable: true },
       value: {
         get() { return textareaValue(this[ID]); },
-        set(v) { const s = control(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; s.selection = null; hostProperty(this[ID], 'value', s.value); },
+        set(v) { const s = control(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; s.selection = [s.value.length, s.value.length, 'none']; hostProperty(this[ID], 'value', s.value); },
         enumerable: true, configurable: true,
       },
       textLength: { get() { return textareaValue(this[ID]).length; }, configurable: true },

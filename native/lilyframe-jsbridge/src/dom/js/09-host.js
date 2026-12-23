@@ -2210,7 +2210,11 @@
           const slides = button === 0 && pressSlider(target);
           let f = target;
           while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
-          focusElement(f && N.kind(f) === 1 ? f : 0, null, 'press');
+          if (f && N.kind(f) === 1) focusElement(f, null, 'press');
+          else {
+            focusElement(0, null, 'press');
+            focusStart = { at: wrap(target), gone: false };
+          }
           if (slides) captureSlider(m);
           editing = button === 0 && pressEditing(target, input.clicks, !!i.shiftKey);
         }
@@ -2470,7 +2474,14 @@
   }
   // Tab: the next (or previous) focusable element, those with a positive tabindex first, then document order.
   // Under a modal dialog, in it alone; what a popover holds just after the button that opened it; not what is not shown.
-  function focusNext(from, back) {
+  // On from what has the focus now, wherever the key's own handlers took it; from nothing, from where it was last or from
+  // the text pressed.
+  function focusNext(back) {
+    let from = focused, gone = false;
+    if (!from && focusStart && inDocument(idOf(focusStart.at)) === mainDocument) {
+      from = idOf(focusStart.at);
+      gone = focusStart.gone;
+    }
     const modal = modals.size ? activeModal(mainDocument) : 0;
     const elements = modal ? flatDescendants(modal) : N.elements(mainDocument, 0, '');
     for (const [popover, { invoker }] of popoverOpen) {
@@ -2488,10 +2499,10 @@
     if (at < 0) {
       // (From what Tab does not stop at, a dialog or a press's element: what follows it, or comes before.)
       const after = new Set(elements.slice(elements.indexOf(from) + 1));
-      at = elements.includes(from) ? all.findIndex((e) => after.has(e)) : 0;
+      at = elements.includes(from) ? all.findIndex((e) => tabIndexOf(e) === 0 && after.has(e)) : 0;
       if (at < 0) at = 0;
       if (!back) at += all.length - 1;
-    }
+    } else if (gone && back) at++;
     for (let i = 0; i < all.length; i++) {
       at = (at + step) % all.length;
       if (!isFocusable(all[at]) || !isRendered(all[at])) continue;
@@ -2531,10 +2542,11 @@
         return true;
       }
     }
-    // (From a text field too: what is open closes, and Tab stays in a modal dialog.)
+    // (From a text field too: what is open closes, and Tab goes on. The host moved its own focus at that Tab, and the
+    // page never heard of it: what was typed next, a password, went into the field left.)
     if (!ctrl && !i.altKey && !i.isComposing && !(selectPopup && selectPopup.id === id)) {
       if (key === 'Escape' && closeWatched()) return true;
-      if (key === 'Tab' && modals.size && editable(id)) { focusNext(id, shift); return true; }
+      if (key === 'Tab' && editable(id)) { focusNext(shift); return true; }
     }
     const host = editable(id) ? 0 : caretHost();
     if (host && editingKey(host, i)) return true;
@@ -2628,7 +2640,7 @@
       if (!isDisabledControl(id) && !i.repeat) wrap(id).click();
       return true;
     }
-    if (key === 'Tab' && !ctrl && !i.altKey) { focusNext(id, shift); return true; }
+    if (key === 'Tab' && !ctrl && !i.altKey) { focusNext(shift); return true; }
     if ((key === 'Enter' || key === ' ') && isElementId(id) && (isHtml(id, 'button') || (key === 'Enter' && isHtml(id, 'a') && getA(id, 'href') !== null))) {
       clickElement(wrap(id), true);
       return true;
@@ -2864,6 +2876,8 @@
         if (k) { escapeFullscreen(); checkpoint(); return 'prevented'; }
       }
       if (k && k.key === 'Escape' && escapeFullscreen()) return '';
+      // (Taken out by what tells the focus nothing: no key goes to what is no more in the page.)
+      if (focused && !isConnected(focused)) focusDropped(focused);
       if (k) keyShowsFocus(k);
       const keyName = k ? String(k.key || '') : '', lowerKey = keyName.toLowerCase(), command = !!(k && (k.ctrlKey || k.metaKey));
       const clipboardKeyBefore = userClipboardKey;
@@ -2876,6 +2890,9 @@
         checkpoint();
         return r;
       }
+      // What has the focus shows no more, the host says of the layout it has just made.
+      // (Asked afresh: an animation or the window's size may have hidden it, nothing of the page changed.)
+      if (m.type === 'unshown') { invalidateLayoutCache(); keepFocus(true); checkpoint(); return ''; }
       // 'active': what has the focus (a key's target), the body when nothing has.
       const target = m.target === 'window' ? G : m.target === 'document' ? documentObject
         : m.target === 'active' ? (focused ? wrap(focused) : (documentObject.body || documentObject)) : wrap(N.byHostId(+m.target));

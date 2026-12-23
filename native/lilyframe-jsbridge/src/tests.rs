@@ -96,6 +96,8 @@ struct HostState {
     raw_layout: std::collections::HashMap<&'static str, String>,
     /// The host has no `layouts` answer.
     no_layouts: bool,
+    /// The host takes the page's changes before it answers about the layout (`reflow`), as lilyframe-host does.
+    reflows: bool,
     /// This page shown in an iframe (`frame`, as the hosts answer it): its viewport's origin, its visible part, the top
     /// viewport's size, in the top page; None: the top page. `raw_frame`: an answer as it is.
     frame: Option<[f64; 8]>,
@@ -470,6 +472,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             all.extend(ids(around).iter().map(|id| shown_in_layouts(state, id, true)));
             Some(format!("[{}]", all.join(",")))
         }
+        "reflow" if state.reflows => Some(String::new()),
         // A host's answer as it is, whatever it holds (the security tests' malformed ones).
         "layout" if state.raw_layout.contains_key(arg) => Some(state.raw_layout[arg].clone()),
         "frame" if state.raw_frame.is_some() => state.raw_frame.clone(),
@@ -3033,7 +3036,8 @@ fn enter_fires_keypress_then_submits_the_form_as_browsers_do() {
          for (const t of ['keydown', 'keypress', 'change', 'click', 'submit', 'beforeinput', 'blur'])
            host.addEventListener(t, (e) => seen.push(t + (e.isTrusted ? '' : ' untrusted') + ' ' + (e.target.id || e.target.localName)
              + (t === 'keypress' ? ' ' + [e.key, e.keyCode, e.charCode] : '') + (t === 'submit' ? ' ' + (e.submitter && e.submitter.id) : '')), true);
-         globalThis.show = (html, focus = 'a') => { seen.length = 0; host.innerHTML = html; document.getElementById(focus).focus(); };",
+         // (Its `blur` is what the form before it says as it is taken out.)
+         globalThis.show = (html, focus = 'a') => { host.innerHTML = html; seen.length = 0; document.getElementById(focus).focus(); };",
     );
     let enter = |extra: &str| w.call("__lily_event", &format!(r#"{{"target":"active","type":"keydown","class":"keyboard","init":{{"key":"Enter","code":"Enter","keyCode":13{extra}}}}}"#));
     let text = |t: &str| w.call("__lily_event", &format!(r#"{{"class":"text","init":{{"data":"{t}"}}}}"#));
@@ -6213,6 +6217,8 @@ mod fields;
 mod slider;
 #[path = "tests_top_layer.rs"]
 mod top_layer;
+#[path = "tests_typed_focus.rs"]
+mod typed_focus;
 
 // Canvas (toDataURL, toBlob, ImageData, OffscreenCanvas, ImageBitmap, taint, bounds) and WebAssembly.
 #[path = "tests_media.rs"]

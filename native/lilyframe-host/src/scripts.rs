@@ -215,6 +215,12 @@ struct HostData {
     page_directory: Option<String>,
     element_node: HashMap<i32, usize>,
     node_element: HashMap<usize, i32>,
+    /// What has the focus in the page's DOM (`document.activeElement`; None: its body), as its scripts' world last said.
+    focus: Option<i32>,
+    /// The same, not in the view yet: its node is not there before the page's changes are.
+    focus_due: Option<(i32, bool)>,
+    /// The page was asked whether it keeps the focus, which shows no more (`report_focus`).
+    focus_asked: bool,
     messages: Vec<(String, String)>,
     /// The bridge takes envelopes by file and markers (`JsWorld::loads_bytecode_files`).
     markers: bool,
@@ -1775,12 +1781,23 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         "focus" => {
             // (`<id> visible`: with its ring, as the bridge's focusElement decides it.)
             let (id, visible) = arg.trim().strip_suffix(" visible").map_or((arg.trim(), false), |id| (id, true));
-            let node = *data.element_node.get(&id.parse::<i32>().ok()?)?;
-            view.focus_for_script(node, visible);
+            let id = id.parse::<i32>().ok()?;
+            data.focus = Some(id);
+            (data.focus_due, data.focus_asked) = (None, false);
+            match data.element_node.get(&id) {
+                Some(&node) => view.focus_for_script(node, visible),
+                // (Not left on what had it: a field that has it here and not in the page took the keys the page left.)
+                None => {
+                    view.blur_for_script();
+                    data.focus_due = Some((id, visible));
+                }
+            }
             None
         }
         // (The element that had the focus left without another taking it: a script's `blur()`.)
         "blur" => {
+            data.focus = None;
+            data.focus_due = None;
             view.blur_for_script();
             None
         }
@@ -2130,6 +2147,9 @@ impl Scripts {
                 page_directory: live.as_ref().map(|l| l.directory().to_owned()),
                 element_node,
                 node_element,
+                focus: None,
+                focus_due: None,
+                focus_asked: false,
                 messages: Vec::new(),
                 markers: trusted_bytecode && world.loads_bytecode_files(),
                 bytecode_files: Vec::new(),
@@ -2366,11 +2386,12 @@ impl Scripts {
             }
             crate::electron::asked_by(&asker, || self.apply_changes(view, changes));
         }
+        self.give_due_focus(view);
         // FROG_TRACE_SCRIPTS=1: each call to the JS world over 8 ms, its script's time and its changes' (compiled into
         // the page) apart.
         let total = started.elapsed();
         if total.as_secs_f64() > 0.008 && std::env::var_os("FROG_TRACE_SCRIPTS").is_some() {
-            let what = if name == "__lily_event" { arg.split(',').find(|p| p.contains("\"type\"")).unwrap_or(arg) } else { name };
+            let what = if name == "__lily_event" { arg.split(',').find(|p| p.contains("\"type\"")).unwrap_or("text") } else { name };
             eprintln!(
                 "trace: {} {:.0} ms: script {:.0} ms, changes {:.0} ms ({})",
                 what.chars().take(60).collect::<String>(),
@@ -2468,6 +2489,7 @@ impl Scripts {
         self.report_frame_step(world, view);
         self.report_scroll(world, view);
         self.report_layout(world, view);
+        self.report_focus(world, view);
         let now = self.clock(view);
         // A worker's news (a message, a request of the host, served as the page is entered): pumped now.
         let news = worker_news();
@@ -2488,6 +2510,9 @@ impl Scripts {
             }
         }
         self.next_due = due_time(&next, now);
+        // (What this turn hid is looked at by the frame that follows it: found by the next turn alone, a field shut away in a
+        // closed `details` heard of it at the caret's next blink, half a second later.)
+        self.report_focus(world, view);
     }
 
     /// The page's clock now, in milliseconds: the view's virtual one (a capture's), else the time since the scripts
@@ -2786,6 +2811,75 @@ impl Scripts {
             d.copy_gesture = false;
         }
         prevented
+    }
+
+    /// The focus the page gave an element whose node was not there yet, given once it is.
+    fn give_due_focus(&mut self, view: &mut View) {
+        if self.data.borrow().focus_due.is_none() {
+            return;
+        }
+        self.sync_view_rebase(view);
+        let mut data = self.data.borrow_mut();
+        let Some((id, visible)) = data.focus_due else { return };
+        if let Some(&node) = data.element_node.get(&id) {
+            data.focus_due = None;
+            view.focus_for_script(node, visible);
+        }
+    }
+
+    /// What has the page's focus shows no more, on the page as it was last laid out: the page takes it away, as Chromium at
+    /// the end of a rendering (disabled is the page's to see). Never a layout for the question: a change not laid out yet
+    /// is asked about after it is. What is typed next went on into the field hidden.
+    fn report_focus(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        let hidden = {
+            let data = self.data.borrow();
+            let Some(id) = data.focus.filter(|_| !data.focus_asked && data.focus_due.is_none()) else { return };
+            if !world.runs_host_scripts() {
+                return;
+            }
+            let node = data.element_node.get(&id).copied();
+            // (Asked again by the frame about to be drawn, once it has laid the page out: no other may follow it.)
+            view.focus_watch = Some(node);
+            if view.frames == 0 || !view.doc.is_laid_out() || view.refocus.is_some() {
+                return;
+            }
+            !node.is_some_and(|n| view.shows(n))
+        };
+        if hidden {
+            // (Asked once: what the page keeps all the same, a canvas's content, shows by something else.)
+            self.data.borrow_mut().focus_asked = true;
+            view.focus_watch = None;
+            self.call(world, view, "__lily_event", "{\"type\":\"unshown\"}");
+        }
+    }
+
+    /// Whether the window's focus is where the page's is, for a key or a text about to be given: the two are kept
+    /// together, and nothing that is typed is written should they ever part. (Tab in a text field moved the window's
+    /// alone: the next field was drawn with the focus, and the password typed there was written in the one before it.)
+    /// Where they differ and one of them takes text, the key is to be dropped, and the window follows the page.
+    pub(crate) fn focus_agrees(&mut self, world: &mut dyn JsWorld, view: &mut View) -> bool {
+        // (A Froglet world has no focus of its own: it asks for the window's, "active".)
+        if !world.runs_host_scripts() || self.left {
+            return true;
+        }
+        self.sync_view_rebase(view);
+        self.give_due_focus(view);
+        self.report_focus(world, view);
+        let data = self.data.borrow();
+        let Some(shown) = view.refocus.map(|(n, _)| n).or_else(|| view.doc.focused().0) else { return true };
+        if element_of(&view.page, &data.node_element, shown) == data.focus {
+            return true;
+        }
+        let page = data.focus.and_then(|id| data.element_node.get(&id).copied());
+        if !view.takes_text(shown) && !page.is_some_and(|n| view.takes_text(n)) {
+            return true;
+        }
+        eprintln!("focus: a key dropped, the window's focus was not the page's");
+        match page {
+            Some(n) => view.focus_for_script(n, false),
+            None => view.blur_for_script(),
+        }
+        false
     }
 
     /// What the host granted this world.
