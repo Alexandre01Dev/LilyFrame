@@ -154,7 +154,9 @@ fn other_boxes_and_controls_are_left_alone() {
     for id in ["button", "submit", "div", "vertical"] {
         assert_eq!(node(&p, id).style.contain, UiContain::None, "#{id}");
     }
-    assert_eq!(node(&p, "vertical").style.width.unit, UiLengthUnit::Points);
+    // On vertical lines its natural length is its height, and its width is its line's (Chromium 152: 21 by 153).
+    let vertical = &node(&p, "vertical").style;
+    assert_eq!((vertical.width.unit, vertical.height.unit), (UiLengthUnit::Auto, UiLengthUnit::Points));
 }
 
 #[test]
