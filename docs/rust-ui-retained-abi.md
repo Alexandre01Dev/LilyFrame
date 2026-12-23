@@ -1403,10 +1403,19 @@ segments, as Chromium 152 (probed on 2026-12-23, WPT css-multicol `spanner-fragm
 between spanners in rows of its own columns, in the room left in each outer column; each spanner across one outer
 column, broken between the outer columns as a block (its margins meeting or kept as in the container's own rows, cut at
 an outer column's end). A forced break before its first spanner or after its last breaks the outer columns before or
-after it; one before or after a spanner between others, there too: the first layout cuts it there. What overflows a
+after it; one before a spanner between others, or after one that another spanner follows, there too: the first layout
+cuts it there (not after one that its own columns follow, whose row starts columns anyway: WPT
+`spanner-fragmentation-012`). What overflows a
 spanner past the outer column's end goes on in the next one: the first layout cuts it as if that overflow were its
 content. Not yet: rules of such a container (none drawn), spanners deeper than its children, one with absolute boxes
 or column sets inside (laid out as before, in one row).
+
+A nested one of automatic height filled in turn is as high as its own content, its absolute boxes broken in columns as
+high as the room of the outer columns but making it no higher, as Chromium 152 (probed on 2026-12-23: in columns 100
+high, nested ones around a relative block 30 high whose absolute box is 150 high are 30 high, the absolute box in their
+two columns 100 high; WPT css-break `out-of-flow-in-multicolumn-021`); not nested, its absolute boxes make it as high
+as they reach. Not yet: the room left below what comes before it in the outer column (its absolute boxes are broken in
+columns as high as the outer ones).
 
 Two bounds keep that from growing with depth. Each layout of a container that nests others is a pass of its own for
 the boxes in it that hold columns: the layout cache keeps theirs for that layout only, once for each key
