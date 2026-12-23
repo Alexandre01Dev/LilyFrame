@@ -901,7 +901,10 @@ main process is the page's network, as Chromium's network service is a renderer'
   code, text, false, processId, routingId)` (or `did-fail-load`), and `did-frame-finish-load(false, …)` once the
   frame's document is up. The frame runs in a JS world of its own at the address it ended at. Its requests, files,
   fetches and cookies are asked as that frame's: its own address is their initiator, and it gets its own origin's
-  cookies. The jar stays one per profile, scoped by host and path (RFC 6265, as Chromium), never by port. A subframe
+  cookies. It stays that frame when its page is compiled again, and in the sandbox it was in: until 2026-12-23 the page
+  compiled again asked as the window's own page, its cookies included (`test/frame-again.test.cjs`, and in the host
+  `a_page_compiled_again_keeps_its_origin_and_its_iframes_messages`).
+  The jar stays one per profile, scoped by host and path (RFC 6265, as Chromium), never by port. A subframe
   has no preload, as in Electron without `nodeIntegrationInSubFrames`, and `executeJavaScript` in it is refused.
   The page navigating, or the iframe going, detaches it.
 
