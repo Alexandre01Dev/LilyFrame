@@ -1356,7 +1356,10 @@ block-end ones in its last, as Edge 158 (probed on 2026-11-25 with `getClientRec
   at its `max-height` grows no more when breaks push its content on; one its content overflows ends at its own end,
   its block-end border and padding there and what follows after them (WPT css-break `block-max-height-001b`).
 
-The box is still one rectangle, the union of its fragments. The display list draws its background
+The box is still one rectangle, the union of its fragments as Blink's (`gfx::RectF::Union`): an empty fragment adds
+nothing to it, and the union of empty ones is the last (Chromium 152, probed on 2026-12-23: a block around a spanner
+alone is its empty fragment below it, one with a block before the spanner that block's fragment). The display list
+draws its background
 (`LF_UI_PAINT_FILL`) and its border (`LF_UI_PAINT_BORDER`) once in each fragment, several commands with the same
 `node`: a fragment's border has no top width but in the first fragment and no bottom width but in the last, and its
 corners are rounded only there (`Workspace::box_fragments`, `paint_fragments`). Within a budget for the whole list:
@@ -1375,8 +1378,7 @@ Not yet either: `orphans` and `widows` other than 2, a split line's or fragment'
 hits its block, the union), a box below its `max-height` that breaks push past it (Chromium clamps it there), a
 spanner in a block the columns keep whole
 for other reasons than its style (one with both inline and block children, or a float among them: laid out across the
-content box all the same, inside that block), a block's empty fragments before or after a spanner (Edge counts them in
-the block's rectangle), floats and absolute boxes inside the columns (left where
+content box all the same, inside that block), floats and absolute boxes inside the columns (left where
 the strip puts them), a container whose content is inline-level (one column), vertical writing modes.
 
 **Step 2d: nested multi-column containers** (no change to the ABI; `flex/pass/multicol.rs`, `Band`). As Chromium 152

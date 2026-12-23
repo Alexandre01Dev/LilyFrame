@@ -4688,9 +4688,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut runs: Vec<(u32, u32)> = Vec::new();
         runs.try_reserve(boxes.len()).map_err(|_| allocation_failed())?;
         let mut spans: Vec<(u32, u32, u32, u32)> = Vec::new();
+        // How many spanners are before each box in the tree: a box after `k` of them starts in row `k`, and one that
+        // holds some goes on in the rows after them.
+        let mut spanners_before: Vec<u32> = Vec::new();
+        if rows.len() > 1 {
+            spanners_before.try_reserve(boxes.len() + 1).map_err(|_| allocation_failed())?;
+            let mut count = 0u32;
+            for laid_box in boxes.iter() {
+                spanners_before.push(count);
+                count += u32::from(laid_box.spanner);
+            }
+            spanners_before.push(count);
+        }
         for (index, laid_box) in boxes.iter().enumerate() {
             let laid = self.ws.records[laid_box.record as usize];
             let from = spans.len() as u32;
+            // The rows a box that holds spanners is in, from the one it starts in to the one after its last spanner.
+            let spanned = spanners_before
+                .get(index)
+                .zip(spanners_before.get(laid_box.end as usize))
+                .map(|(&first, &last)| (first as usize, last as usize))
+                .filter(|&(first, last)| !laid_box.spanner && first < last && last < rows.len());
             if laid_box.spanner {
                 runs.push((from, from));
                 rects.push(Rect {
@@ -4722,6 +4740,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 };
                 runs.push((from, from));
                 rects.push(Rect { x: layout_unit(laid_box.x + shift(column)), y: layout_unit(y), width: laid.width, height: laid.height });
+                continue;
+            }
+            // A box around spanners alone: its fragments are all empty but for its block-start border and padding, and
+            // the union keeps the last (`union_of`; Chromium 152, probed: wptfix/probe/span/s1.html; WPT css-multicol
+            // `multicol-span-all-015`: a block around a spanner is its empty fragment below it).
+            if laid_box.last <= laid_box.first
+                && let Some((first, last)) = spanned
+            {
+                let head = self.head_of(&laid);
+                let mut union = None;
+                for row in first..=last {
+                    let top = if row == first { y_in(&rows[row], 0, laid_box.y) } else { row_box(&rows[row], 0).0 };
+                    union_of(&mut union, [shift(0), shift(0), top, top + if row == first { head } else { 0.0 }], laid.width);
+                }
+                let [left, right, top, bottom] = union.unwrap_or_default();
+                runs.push((from, from));
+                rects.push(Rect { x: layout_unit(laid_box.x + left), y: top, width: right - left + laid.width, height: (bottom - top).max(0.0) });
                 continue;
             }
             if laid_box.last <= laid_box.first {
@@ -4895,7 +4930,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 spans.extend((row_first..=row_last).filter_map(span_of).flat_map(|span| wrapped(span, per_row)));
             }
             runs.push((from, spans.len() as u32));
-            if fragments <= 1 {
+            if fragments <= 1 && spanned.is_none() {
                 let Some((index, column, _, _)) = first_span.and_then(|index| span_of(index as usize)) else {
                     return Err(allocation_failed());
                 };
@@ -4908,35 +4943,51 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 });
                 continue;
             }
-            // The union of its fragments; and its last one's column, top and bottom.
-            let (mut left, mut right, mut top, mut bottom) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+            // The union of its fragments (`union_of`), those of the rows between its spanners with none of its pieces
+            // empty at their tops (its first, from its top with its block-start border and padding); and its last
+            // one's column, top and bottom.
+            let mut union = None;
             let mut last_fragment = None;
-            let parts = (row_first..=row_last).filter_map(span_of).flat_map(|span| wrapped(span, per_row));
-            for (at, (index, start, end, piece)) in parts.enumerate() {
-                let row = &rows[index as usize];
-                let (row_top, row_bottom) = row_box(row, start);
-                let (a, b) = (shift(start), shift(end));
-                (left, right) = (left.min(a.min(b)), right.max(a.max(b)));
-                let first_top = if at == 0 { y_in(row, start, laid_box.y) } else { row_top };
-                // A part that a row's end cuts (column-wrap) ends there.
-                let last_bottom = if piece == NONE {
-                    row_bottom
-                } else if Some(index) == last_span {
-                    own_end.map_or_else(|| y_in(row, end, laid_box.y + laid_box.height), |(_, bottom)| bottom)
-                } else {
-                    piece_end(row, end, piece)
-                };
-                let several = end > start;
-                // (Within the border and padding of the `clone` boxes around it.)
-                let (row_top, row_bottom) =
-                    if above > 0.0 || below > 0.0 { (row_top + above, row_bottom - below) } else { (row_top, row_bottom) };
-                top = top.min(if several { first_top.min(row_top) } else { first_top });
-                bottom = bottom.max(if several { last_bottom.max(row_bottom) } else { last_bottom });
-                last_fragment = Some((b, if several { row_top } else { first_top }, last_bottom));
-                // Its block-start border and padding are not broken: a first fragment at a column's top overflows it
-                // with them (Blink 158, WPT css-break `fieldset-003`: a border 60 wide in columns 40 high).
-                if at == 0 && several {
-                    bottom = bottom.max(first_top + head);
+            let (from_row, to_row) = spanned.map_or((row_first, row_last), |(first, last)| (first.min(row_first), last.max(row_last)));
+            let mut parts_at = 0usize;
+            for row_index in from_row..=to_row {
+                if spanned.is_some() && span_of(row_index).is_none() {
+                    let row = &rows[row_index];
+                    let top = if parts_at == 0 { y_in(row, 0, laid_box.y) } else { row_box(row, 0).0 };
+                    let bottom = top + if parts_at == 0 { head } else { 0.0 };
+                    union_of(&mut union, [shift(0), shift(0), top, bottom], laid.width);
+                    last_fragment = Some((shift(0), top, bottom));
+                    parts_at += 1;
+                }
+                let parts = span_of(row_index).into_iter().flat_map(|span| wrapped(span, per_row));
+                for (index, start, end, piece) in parts {
+                    let at = parts_at;
+                    parts_at += 1;
+                    let row = &rows[index as usize];
+                    let (row_top, row_bottom) = row_box(row, start);
+                    let (a, b) = (shift(start), shift(end));
+                    let first_top = if at == 0 { y_in(row, start, laid_box.y) } else { row_top };
+                    // A part that a row's end cuts (column-wrap) ends there.
+                    let last_bottom = if piece == NONE {
+                        row_bottom
+                    } else if Some(index) == last_span {
+                        own_end.map_or_else(|| y_in(row, end, laid_box.y + laid_box.height), |(_, bottom)| bottom)
+                    } else {
+                        piece_end(row, end, piece)
+                    };
+                    let several = end > start;
+                    // (Within the border and padding of the `clone` boxes around it.)
+                    let (row_top, row_bottom) =
+                        if above > 0.0 || below > 0.0 { (row_top + above, row_bottom - below) } else { (row_top, row_bottom) };
+                    let top = if several { first_top.min(row_top) } else { first_top };
+                    let mut bottom = if several { last_bottom.max(row_bottom) } else { last_bottom };
+                    last_fragment = Some((b, if several { row_top } else { first_top }, last_bottom));
+                    // Its block-start border and padding are not broken: a first fragment at a column's top overflows it
+                    // with them (Blink 158, WPT css-break `fieldset-003`: a border 60 wide in columns 40 high).
+                    if at == 0 && several {
+                        bottom = bottom.max(first_top + head);
+                    }
+                    union_of(&mut union, [a.min(b), a.max(b), top, bottom], laid.width);
                 }
             }
             // A split box of no width: its fragments are all empty, and the union keeps the last, as for one of no
@@ -4948,6 +4999,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 rects.push(Rect { x: layout_unit(laid_box.x + x), y: top, width: laid.width, height: (bottom - top).max(0.0) });
                 continue;
             }
+            let [left, right, top, bottom] = union.unwrap_or_default();
             rects.push(Rect {
                 x: layout_unit(laid_box.x + left),
                 y: top,
@@ -5333,6 +5385,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 /// A box's run of fragments in a row of columns (`(row, first column, last column, last piece)`) in parts, one for
 /// each row of `per_row` columns it reaches (`column-wrap`, `Pass::place_pieces`): the last keeps its piece, the
 /// others end at their row's end (`NONE`). One part without wrapping (`per_row` [`u32::MAX`]).
+/// Adds a fragment of a box `width` wide (left and right column offsets, top, bottom) to the union of those before it,
+/// as Blink's union of a box's fragments (`gfx::RectF::Union`, in `getBoundingClientRect`): an empty one adds nothing,
+/// but stands for the union while all before it are empty, so that the union of empty fragments is the last.
+fn union_of(union: &mut Option<[f64; 4]>, part: [f64; 4], width: f64) {
+    let empty = |&[left, right, top, bottom]: &[f64; 4]| bottom <= top || width <= 0.0 && right <= left;
+    *union = Some(match *union {
+        Some(own) if !empty(&own) && empty(&part) => own,
+        Some(own) if !empty(&own) => [own[0].min(part[0]), own[1].max(part[1]), own[2].min(part[2]), own[3].max(part[3])],
+        _ => part,
+    });
+}
+
 fn wrapped(span: (u32, u32, u32, u32), per_row: u32) -> impl Iterator<Item = (u32, u32, u32, u32)> {
     let (row, start, end, piece) = span;
     let (first, last) = (start / per_row, end / per_row);

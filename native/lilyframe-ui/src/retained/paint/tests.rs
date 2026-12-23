@@ -21844,6 +21844,50 @@ fn past_the_fragment_budget_a_box_is_drawn_once_over_its_union() {
     assert_eq!(fills_of_node(&page, ids[2]), [rects_of(&page, &ids)[2]]);
 }
 
+/// A box broken by spanners is the union of its fragments as Blink's (`union_of`; Chromium 152, probed:
+/// wptfix/probe/span/s1.html; WPT css-multicol `multicol-span-all-015`, `multicol-span-all-list-item-001`): an empty
+/// one adds nothing, and the union of empty ones is the last. In two columns 50 wide: a block around a spanner 40 high
+/// alone is its empty fragment below it; with a block 20 high before the spanner, that block's fragment; with one after
+/// it, the fragment after the spanner; with margins of 10 on both, below the spanner's bottom margin.
+#[test]
+fn a_box_broken_by_spanners_is_the_union_of_its_fragments_as_blink_s() {
+    use crate::flex::{Multicol, contain, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = column_block(None);
+    columns.layout.width = Length::Points(100.0);
+    columns.layout.column_gap = Length::Points(0.0);
+    columns.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    let unbreakable = || {
+        let mut block = column_block(Some(20.0));
+        block.layout.contain = contain::SIZE;
+        block
+    };
+    for (case, before, after, margin, expected) in [
+        ("alone", false, false, 0.0, (0.0, 40.0, 50.0, 0.0)),
+        ("before", true, false, 0.0, (0.0, 0.0, 50.0, 20.0)),
+        ("after", false, true, 0.0, (0.0, 40.0, 50.0, 20.0)),
+        ("margins", false, false, 10.0, (0.0, 70.0, 50.0, 0.0)),
+    ] {
+        let mut around = column_block(None);
+        (around.layout.margin.top, around.layout.margin.bottom) = (Length::Points(margin), Length::Points(margin));
+        let mut spanner = column_block(Some(40.0));
+        (spanner.layout.margin.top, spanner.layout.margin.bottom) = (Length::Points(margin), Length::Points(margin));
+        spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), columns.clone()), insert(Some(1), around)];
+        if before {
+            operations.push(insert(Some(2), unbreakable()));
+        }
+        operations.push(insert(Some(2), spanner));
+        if after {
+            operations.push(insert(Some(2), unbreakable()));
+        }
+        let ids = apply(&mut page, &operations, "");
+        assert_eq!(rects_of(&page, &ids)[2], expected, "{case}");
+    }
+}
+
 /// Spanners deeper than the container's children (`column-span: all` in the blocks the columns split), as Edge 158
 /// lays them out (probed on 2026-11-25 with `getClientRects`, three columns 92 wide 12 apart in 300, empty blocks 20
 /// high cut at the columns' ends, spanners 30 high). The spanner goes across the content box, whatever the padding of
