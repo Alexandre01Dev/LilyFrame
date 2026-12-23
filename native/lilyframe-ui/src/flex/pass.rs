@@ -2714,6 +2714,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 indefinite_height,
             );
         }
+        let cb_height = self.cell_height_for(node).or(cb_height);
         let forced_height = match forced_height {
             None if self.restricted != NONE => self.restricted_height(node, cb_width),
             given => given,
@@ -4584,6 +4585,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.basis = saved;
             return result;
         }
+        let cb_height = self.cell_height_for(node).or(cb_height);
         let (bits, present) = intrinsic_key(&self.style(node), row, true, cb_width, cb_height);
         let flags = u8::from(row) | (u8::from(minimum) << 1);
         if let Some(value) = self.lookup_intrinsic(node, flags, bits, present) {

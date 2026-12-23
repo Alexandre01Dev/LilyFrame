@@ -2991,6 +2991,34 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Some(dimension(style.min_height, None, extra, &style).unwrap_or(0.0).max(extra))
     }
 
+    /// What the percentage heights of a replaced box in a cell with a height of its own (a length) are of: that height's
+    /// content box, within the cell's own limits, while the rows are measured and once they are sized, however tall they
+    /// made the cell; any other box's are of the cell its rows sized (`laid_cell`). Edge 159, probed: a canvas of 200%
+    /// in a cell 50 high beside one 150 high is 100 high, a block 300; WPT css-tables
+    /// `percent-height-replaced-in-percent-cell-002` to `-004`.
+    pub(super) fn cell_height_for(&self, node: u32) -> Option<f64> {
+        let source = self.source_of(node);
+        if !self.source.is_replaced(source) || !super::percent_of_height(&self.style(node)) {
+            return None;
+        }
+        let mut parent = self.source.parent(source)?;
+        while self.inline_box(parent) || self.own_style(parent).anonymous {
+            parent = self.source.parent(parent)?;
+        }
+        if self.own_style(parent).display != Display::TableCell {
+            return None;
+        }
+        let cell = self.style(parent);
+        if !matches!(cell.height, Length::Points(_)) {
+            return None;
+        }
+        let extra = extra_of(&cell, false, None);
+        let height = dimension(cell.height, None, extra, &cell)?;
+        // (Limits that say nothing of the cell itself: `clamp_dimension` leaves them out.)
+        let limit = |length: Length| dimension(length, None, extra, &cell);
+        Some((within(height, (limit(cell.min_height), limit(cell.max_height))) - extra).max(0.0))
+    }
+
     /// A cell of the row at `depth` laid out at its columns' width and its rows' height, its content aligned in them
     /// (its `vertical-align`): its record and its left in the table.
     fn laid_cell(

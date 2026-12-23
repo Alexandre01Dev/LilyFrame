@@ -6871,3 +6871,33 @@ fn a_contained_blocks_minimum_height_drops_the_margin_at_its_end() {
     let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
     assert_eq!((bounds(&layout, boxed).height, bounds(&layout, next).y), (50.0, 50.0));
 }
+
+/// A replaced box's percentage height in a cell is of the cell's own height, whatever its row's, and gives the cell its
+/// width; another box's is of the height its row gives the cell (Edge 159, probed).
+#[test]
+fn a_replaced_boxs_percentage_is_of_its_cells_own_height() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (replaced, beside, min_height, expected) in [
+        (true, 0.0, Length::Auto, (100.0, 100.0, 100.0)),
+        (true, 150.0, Length::Auto, (100.0, 150.0, 100.0)),
+        (true, 150.0, p(80.0), (160.0, 160.0, 160.0)),
+        (false, 150.0, Length::Auto, (40.0, 150.0, 300.0)),
+    ] {
+        let mut tree = FlexTree::new(Style { width: p(500.0), ..block });
+        let table = tree.add(NodeId::ROOT, Style { display: Display::Table, ..Style::default() }).unwrap();
+        let row = tree.add(table, Style { display: Display::TableRow, ..Style::default() }).unwrap();
+        let cell = tree.add(row, Style { display: Display::TableCell, height: p(50.0), min_height, ..Style::default() }).unwrap();
+        let height = Length::Percent(200.0);
+        let boxed = if replaced {
+            let boxed = tree.add_measured(cell, Style { height, aspect_ratio: Some(1.0), ..block }).unwrap();
+            tree.set_replaced(boxed).unwrap();
+            boxed
+        } else {
+            tree.add(cell, Style { width: p(40.0), height, ..block }).unwrap()
+        };
+        let other = tree.add(row, Style { display: Display::TableCell, ..Style::default() }).unwrap();
+        tree.add(other, Style { height: p(beside), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), Some(&mut Picture(40.0, 40.0))).unwrap();
+        assert_eq!((bounds(&layout, cell).width, bounds(&layout, cell).height, bounds(&layout, boxed).height), expected, "{replaced} {beside} {min_height:?}");
+    }
+}
