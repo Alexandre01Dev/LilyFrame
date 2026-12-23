@@ -109,6 +109,10 @@ fn opening(
 ) -> (f64, f64, Option<f64>) {
     let (mut from, mut to, mut next) = (left, right, None::<f64>);
     for exclusion in exclusions {
+        // (One of no width takes no room: Chromium 152, WPT CSS2 `float-avoider-next-to-float-with-empty-margin-box`.)
+        if exclusion.right <= exclusion.left {
+            continue;
+        }
         // A float of no height narrows a band it is inside (Edge 158, WPT CSS2 `floats-zero-height-wrap-002`: a line
         // 20 to 40 high beside a zero-height float at 30), not one it ends or starts.
         if exclusion.bottom < exclusion.top
