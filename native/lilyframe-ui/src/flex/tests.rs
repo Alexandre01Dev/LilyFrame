@@ -5843,6 +5843,66 @@ fn a_negative_inset_modified_containing_block_gives_way_at_the_end() {
     assert_eq!(lay_out(25.0, p(10.0), 0.0, false, false, false), (25.0, 25.0, 10.0, 10.0));
 }
 
+/// An absolute box without inline insets fits its content in its containing block from its static position toward
+/// the side its alignment grows it, as Chromium 152 lays it out (probed; WPT css-align
+/// `abspos/justify-self-static-position-auto-width`): in a block 400 wide, a wrapping row of five 50 wide items whose
+/// parent's content is 100 wide at 100 is 250 wide at the start, 200 wide at 0 (two lines) at the end, 180 with a
+/// right margin of 20, 250 centered; seven at the start are 300 wide; a `stretch` width at the end is 200; at the
+/// end of the containing block's own content, after 30 of padding, nine are 400 wide.
+#[test]
+fn an_absolute_box_fits_in_its_containing_block_from_its_static_position() {
+    let lay_out = |justify: Justify, items: usize, margin: f64, stretch: bool, own: bool| {
+        let mut tree = FlexTree::new(block(Style {
+            position: Position::Relative,
+            width: p(if own { 370.0 } else { 400.0 }),
+            height: p(30.0),
+            padding: EdgeLengths { left: p(if own { 30.0 } else { 0.0 }), ..EdgeLengths::all(p(0.0)) },
+            ..Style::default()
+        }));
+        let parent = if own {
+            NodeId::ROOT
+        } else {
+            tree.add(
+                NodeId::ROOT,
+                block(Style {
+                    width: p(100.0),
+                    margin: EdgeLengths { left: p(100.0), ..EdgeLengths::all(p(0.0)) },
+                    ..Style::default()
+                }),
+            )
+            .unwrap()
+        };
+        let absolute = tree
+            .add(
+                parent,
+                Style {
+                    position: Position::Absolute,
+                    wrap: FlexWrap::Wrap,
+                    justify_self: JustifyAlign { value: justify, safe: false },
+                    margin: EdgeLengths { right: p(margin), ..EdgeLengths::all(p(0.0)) },
+                    width: if stretch { Length::Stretch } else { Length::Auto },
+                    height: if stretch { p(10.0) } else { Length::Auto },
+                    ..Style::default()
+                },
+            )
+            .unwrap();
+        for _ in 0..items {
+            tree.add(absolute, Style { width: p(50.0), height: p(10.0), shrink: 0.0, ..Style::default() })
+                .unwrap();
+        }
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, absolute);
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    assert_eq!(lay_out(Justify::Normal, 5, 0.0, false, false), (100.0, 0.0, 250.0, 10.0));
+    assert_eq!(lay_out(Justify::End, 5, 0.0, false, false), (0.0, 0.0, 200.0, 20.0));
+    assert_eq!(lay_out(Justify::End, 5, 20.0, false, false), (0.0, 0.0, 180.0, 20.0));
+    assert_eq!(lay_out(Justify::Center, 5, 0.0, false, false), (25.0, 0.0, 250.0, 10.0));
+    assert_eq!(lay_out(Justify::Normal, 7, 0.0, false, false), (100.0, 0.0, 300.0, 20.0));
+    assert_eq!(lay_out(Justify::End, 0, 0.0, true, false), (0.0, 0.0, 200.0, 10.0));
+    assert_eq!(lay_out(Justify::End, 9, 0.0, false, true), (0.0, 0.0, 400.0, 20.0));
+}
+
 /// Kassina's "Ce qui bloque" cards (natif-repro 11): a row card whose text wraps, in a column that overflows. Its
 /// automatic minimum height is its content's at its own width (the text on two lines), so it shrinks no further than
 /// that, as in Edge (67 px there, not the 52 of a single line).
