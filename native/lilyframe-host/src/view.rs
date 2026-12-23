@@ -489,10 +489,20 @@ fn anchor_named(page: &Page, named: &AnchorNames, name: &str, n: usize) -> Optio
         last
     });
     let last = *in_block.get(&(block, name.to_string()))?;
-    if !inside(page, last, n) {
+    // (In an inline box, whose absolute boxes the view places: not in one laid out after `n`, as the core has it elsewhere.)
+    let inline = page.nodes[block].style.display() == crate::style::DISPLAY_INLINE;
+    let later = |a: usize| inline && a > n && laid_out_by(page, a, block).is_some_and(|holder| holder > n);
+    if !inside(page, last, n) && !later(last) {
         return Some(last);
     }
-    all.iter().rev().copied().find(|&a| !inside(page, a, n) && a != block && inside(page, a, block))
+    all.iter().rev().copied().find(|&a| !inside(page, a, n) && a != block && inside(page, a, block) && !later(a))
+}
+
+/// The absolute box `anchor` is or is in that its containing block `block` lays out after what is in flow, if any.
+fn laid_out_by(page: &Page, anchor: usize, block: usize) -> Option<usize> {
+    std::iter::successors(Some(anchor), |&at| page.nodes[at].parent)
+        .take_while(|&at| at != block)
+        .find(|&at| page.nodes[at].style.position() == crate::style::POSITION_ABSOLUTE && absolute_block(page, at) == block)
 }
 
 /// How many times a layout is given what the view reads from its anchors: a chain of as many boxes, each anchored to the
@@ -9069,7 +9079,8 @@ mod anchor_tests {
         assert!(frame(&mut open("position-visibility: always"), 50.0).0 > hidden.0 + 10);
     }
 
-    /// A box anchored in an inline box is placed from that box's padding edges (Chromium 152, measured on each).
+    /// A box anchored in an inline box is placed from that box's padding edges, and reads an absolute anchor only when it is
+    /// laid out before it (Chromium 152, measured on each).
     #[test]
     fn a_box_is_anchored_in_an_inline_box() {
         // (The box's style; where it is from the page's corner, and its size.)
@@ -9077,6 +9088,7 @@ mod anchor_tests {
             ("left: anchor(right); right: 0; top: 0; height: 5px", [122.0, 2.0, 38.0, 5.0]),
             ("right: anchor(left); width: 9px; top: 0; height: 5px", [83.0, 2.0, 9.0, 5.0]),
             ("left: 0; width: 50%; bottom: anchor(top); height: 4px", [32.0, 3.0, 64.0, 4.0]),
+            ("left: 0; width: anchor-size(--b width); top: 0; height: 4px", [32.0, 2.0, 7.0, 4.0]),
         ];
         for (index, (style, [x, y, width, height])) in cases.into_iter().enumerate() {
             let page = format!(
