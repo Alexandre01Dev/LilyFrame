@@ -3571,7 +3571,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     flags: before.get()
                         | (flags & AFTER)
                         | if fragmentation == Fragmentation::Whole { pass.carried_avoids(&laid) } else { tall_avoid }
-                        | if fragmentation == Fragmentation::Whole && pass.floating(laid.node) { MARGIN_FITS | IN_FLOAT } else { 0 },
+                        // (A float of no children is one piece, its own: `IN_FLOAT` here, not when it closes.)
+                        | match (fragmentation, pass.floating(laid.node)) {
+                            (Fragmentation::Whole, true) => MARGIN_FITS | IN_FLOAT,
+                            (_, true) => IN_FLOAT,
+                            (_, false) => 0,
+                        },
                     sliceable: fragmentation == Fragmentation::Slice,
                     head: pass.head_of(&laid),
                     group: NONE,
