@@ -3494,7 +3494,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             for track in &mut self.ws.grid_tracks[span.0..span.1] {
                 track.touched |= affected(track);
             }
-            let scroller = scroll_container(&self.style(self.ws.grid_items[item].node));
+            let scroller = scrolls_along(&self.style(self.ws.grid_items[item].node), axis == 0);
             let mut contribution =
                 self.contribution(frame, item, axis, step.contribution(), gaps, depth)?;
             // Under a min- or max-content constraint, an intrinsic minimum takes the item's limited min-content
@@ -3825,7 +3825,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Ok(dimension(minimum, None, extra, style).unwrap_or(extra) + outer);
         }
         // An automatic minimum of nothing is of the content: the padding and border stay (Chromium 152).
-        if scroll_container(style) {
+        if scrolls_along(style, axis == 0) {
             return Ok(outer + extra);
         }
         let runs = self.runs_of(frame, axis, &entry);
@@ -4941,7 +4941,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             || entry.subgrid != 0
             || !style.width.is_auto()
             || !style.min_width.is_auto()
-            || scroll_container(&style)
+            || scrolls_along(&style, true)
         {
             return None;
         }

@@ -606,6 +606,7 @@ fn wrap_name(w: u32) -> &'static str {
         1 => "wrap",
         2 => "wrap-reverse",
         3 => "balance",
+        4 => "wrap-reverse balance",
         _ => "other",
     }
 }

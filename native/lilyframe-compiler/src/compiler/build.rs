@@ -1366,6 +1366,10 @@ impl Compilation {
         body.name = Some(shared_name("#fieldset-content"));
         if row.is_some() {
             at_start(&mut body.style.padding, s.writing_mode, padding);
+        } else if tall.unit != UiLengthUnit::Auto && !turned {
+            // Percentage heights in it are of the fieldset's own height while its widths are measured too, but beside a
+            // legend (Edge 159, probed; WPT css-sizing `intrinsic-percent-replaced-022`).
+            body.style.margin_trim.0 |= UiMarginTrim::Passes.0;
         }
         body.strut = self.tree[node].strut.clone();
         body.style.line_height_unit = self.tree[node].style.line_height_unit;
@@ -1379,6 +1383,16 @@ impl Compilation {
         s.direction = UiFlexDirection::Column;
         if row.is_some() && !contained {
             let mode = s.writing_mode;
+            // The padding that went to the content is in no height of the fieldset's own any more: a content box's lengths
+            // take it in (Edge 159, probed: `height: 100px` with 10 of padding and 5 of border is 130 high).
+            if s.box_sizing == UiBoxSizing::ContentBox && padding.unit == UiLengthUnit::Points {
+                let taken = |size: UiLength| if size.unit == UiLengthUnit::Points { UiLength::Points(points(size) + points(padding)) } else { size };
+                if turned {
+                    (s.width, s.min_width, s.max_width) = (taken(s.width), taken(s.min_width), taken(s.max_width));
+                } else {
+                    (s.height, s.min_height, s.max_height) = (taken(s.height), taken(s.min_height), taken(s.max_height));
+                }
+            }
             at_start(&mut s.padding, mode, UiLength::Zero);
         }
         s.align_items = UiAlign::Stretch;

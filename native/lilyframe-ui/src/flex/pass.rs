@@ -1723,7 +1723,7 @@ fn flex_reversed_axes(style: &Style) -> (bool, bool) {
     if style.display != Display::Flex {
         return (false, false);
     }
-    let wrap_reverse = style.wrap == FlexWrap::WrapReverse;
+    let wrap_reverse = style.wrap.is_reverse();
     match style.direction {
         FlexDirection::Row => (false, wrap_reverse),
         FlexDirection::RowReverse => (true, wrap_reverse),
@@ -2714,6 +2714,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 indefinite_height,
             );
         }
+        let cb_height = self.cell_height_for(node).or(cb_height);
         let forced_height = match forced_height {
             None if self.restricted != NONE => self.restricted_height(node, cb_width),
             given => given,
@@ -2915,7 +2916,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     // (An `auto` in a `calc-size()` is the content's height the box is measured for.)
                     let automatic = style.min_height.is_auto() || self.measuring == node && style.min_height.basis() == Some(Length::Auto);
                     // (Size containment leaves no content to give it a minimum: Edge 159, WPT css-contain `contain-size-014`.)
-                    ratio_height = automatic && !scroll_container(&style) && style.contain & contain::BLOCK_SIZE == 0;
+                    ratio_height = automatic && !scrolls_along(&style, false) && style.contain & contain::BLOCK_SIZE == 0;
                 }
                 (None, Some(value)) => {
                     let mut ratio_width = transfer(
@@ -2952,7 +2953,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (cb_width, cb_height): (Option<f64>, Option<f64>),
         extra_width: f64,
     ) -> Result<f64, PassError> {
-        if !style.min_width.is_auto() || scroll_container(style) || self.source.is_replaced(self.source_of(node)) {
+        if !style.min_width.is_auto() || scrolls_along(style, true) || self.source.is_replaced(self.source_of(node)) {
             return Ok(width);
         }
         let minimum =
@@ -3294,7 +3295,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             if content_keyword(style.min_height) {
                 // (An `auto` one is 0, but for a box with a ratio: CSS Sizing 4 §5.1.)
-                let none = style.min_height.basis() == Some(Length::Auto) && (style.aspect_ratio.is_none() || scroll_container(&style));
+                let none = style.min_height.basis() == Some(Length::Auto) && (style.aspect_ratio.is_none() || scrolls_along(&style, false));
                 let content = if none { extra_height } else { content };
                 value = value.max(calculated(style.min_height, content, cb_height, extra_height, &style));
             }
@@ -3358,6 +3359,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 limit_height,
                 collapse,
             )?;
+            // Size containment: an automatic block size is the contained content's, known before what overflows it asks for
+            // scrollbars (Edge 159, probed: `overflow: auto` around 100 x 100 in a contained inline-block is 0 x 0 inside,
+            // with none; WPT css-contain `contain-size-block-003`).
+            let record = if style.contain & contain::BLOCK_SIZE != 0 && height.is_none() {
+                self.contain_height(node, record, &style, cb_height, (extra_height, gutter_height))?
+            } else {
+                record
+            };
             if (along != Overflow::Auto && across != Overflow::Auto) || scrollbar == 0.0 {
                 break record;
             }
@@ -3377,12 +3386,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 break record;
             }
             gutters = next;
-        };
-        // Size containment: an automatic block size is the contained content's.
-        let record = if style.contain & contain::BLOCK_SIZE != 0 && height.is_none() {
-            self.contain_height(node, record, &style, cb_height, extra_height + gutters.1)?
-        } else {
-            record
         };
         // A flex or grid scroll container's baselines do not leave its border box either, nor those of one that its
         // containment made shorter (Chromium 152, WPT css-contain `contain-size-scrollbars-002`).
@@ -4023,19 +4026,34 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         record: u32,
         style: &Style,
         cb_height: Option<f64>,
-        extra: f64,
+        (extra, gutter): (f64, f64),
     ) -> Result<u32, PassError> {
         // (A grid was laid out in its own already: `grid_without_items`.)
         if self.is_measured(node) || style.display == Display::Grid {
             return Ok(record);
         }
         let laid = self.ws.records[record as usize];
-        let content = contained(style, false).unwrap_or(0.0);
+        let content = contained(style, false).unwrap_or(0.0) + gutter;
         let height = clamp_dimension(content + extra, style, false, cb_height, extra);
         if height == laid.height {
             return Ok(record);
         }
         let mut held = BoxRecord { height, ..laid };
+        // A minimum or a maximum that changes the contained height drops the margins at its end, as in a box its content
+        // sizes (`block`; Edge 159, WPT css-contain `contain-size-min-height-margin-001`).
+        if height != content + extra && held.collapse != NONE && self.ws.collapses[held.collapse as usize].adjoins_end {
+            let collapse = Collapse {
+                bottom: MarginSet::of(laid.margins.bottom),
+                adjoins_end: false,
+                ..self.ws.collapses[held.collapse as usize]
+            };
+            let index = self.ws.collapses.len();
+            if index >= NONE as usize {
+                return Err(allocation_failed());
+            }
+            self.ws.collapses.push(collapse)?;
+            held.collapse = index as u32;
+        }
         // A box the containment gives a height no longer has its margins collapse through it: its parent counts it
         // (Edge 158, WPT css-sizing `contain-intrinsic-size-001`: a 222 high size-contained block makes its parent
         // 222 high, not 0 as an empty block would).
@@ -4197,7 +4215,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     ) -> Result<Option<f64>, PassError> {
         let style = self.style(node);
         let size = match length.basis() {
-            Some(Length::Auto) if limits && (style.aspect_ratio.is_none() || scroll_container(&style)) => Some(extra),
+            Some(Length::Auto) if limits && (style.aspect_ratio.is_none() || scrolls_along(&style, true)) => Some(extra),
             Some(Length::Auto) if limits => {
                 Some(self.intrinsic_content(node, depth, true, true, cb_width, cb_height, None)? + extra + scroll_gutter(&style))
             }
@@ -4569,6 +4587,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.basis = saved;
             return result;
         }
+        let cb_height = self.cell_height_for(node).or(cb_height);
         let (bits, present) = intrinsic_key(&self.style(node), row, true, cb_width, cb_height);
         let flags = u8::from(row) | (u8::from(minimum) << 1);
         if let Some(value) = self.lookup_intrinsic(node, flags, bits, present) {
@@ -5702,7 +5721,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // Hidden/auto/scroll are scrollable computed overflow values; visible and clip keep the content-based
         // automatic minimum. This is intentionally not the same as every overflow other than visible.
-        if !minimum.is_auto() || style.scroll_container() {
+        if !minimum.is_auto() || scrolls_along(&style, row) {
             return Ok(extra.max(self.table_item_floor(child, depth, row, cb_width, cb_height, cross)?));
         }
         // In the block axis its content is measured with its own height indefinite for its children's percentages
@@ -6001,7 +6020,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             other => other,
         };
         let reverse = is_reverse(&style);
-        let cross_reverse = style.wrap == FlexWrap::WrapReverse;
+        let cross_reverse = style.wrap.is_reverse();
         let inner_width = width.map(|width| (width - inset_width).max(0.0));
         let inner_height = height.map(|height| (height - inset_height).max(0.0));
         // The children's percentages refer to the inner height, unless it is indefinite for them (§9.8).
@@ -6154,7 +6173,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         && child_style.min_height.is_auto()
                         && child_style.aspect_ratio.is_none()
                         && child_style.display != Display::Table
-                        && !scroll_container(&child_style) =>
+                        && !scrolls_along(&child_style, false) =>
                 {
                     let fit = self.ws.records[natural as usize].height;
                     let maximum = dimension(child_style.max_height, percent_main, child_extra, &child_style);
@@ -6683,7 +6702,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let item = self.ws.items[item_index];
             let size = item.hypothetical() + sum(item.margins, row);
             // Balancing counts an item at nothing at least: negative margins do not let it share a line (as Edge 158).
-            let size = if wrap == FlexWrap::Balance {
+            let size = if wrap.balances() {
                 size.max(0.0)
             } else {
                 size
@@ -6720,7 +6739,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             occupied += size;
         }
         let count = self.ws.lines.len() - line_base;
-        if wrap == FlexWrap::Balance && count != 0 {
+        if wrap.balances() && count != 0 {
             self.rebalance_lines(line_base, count, least, available, gap, row)?;
         }
         Ok((line_base, self.ws.lines.len() - line_base))
@@ -9622,9 +9641,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if block {
                 y = pending.y + margins.top + block_static_shift(&child_style, height, margins, place);
             }
-        } else if parent_style.display == Display::Grid {
+        } else if matches!(parent_style.display, Display::Grid | Display::Flex) {
             // A grid's static position (its containing block outside it) is the box's own alignment in the grid's
-            // content box, in the grid's writing mode and direction (CSS Grid 1 §9.2; Chromium
+            // content box, as a flex container's (CSS Flexbox 1 §4.1; Edge 159, WPT css-flexbox
+            // `abspos/flex-abspos-align-self-safe-outer-cb-003.tentative`), in the grid's writing mode and direction (CSS Grid 1 §9.2; Chromium
             // `grid_layout_algorithm.cc`, `PlaceOutOfFlowItems` @158.0.8127.100: the static position is set in the
             // grid's frame, then turned into the containing block's; Edge 158, WPT css-grid
             // `abspos/grid-abspos-staticpos-justify-self-rtl-003`: `justify-self: start` in a right-to-left grid at its
@@ -9798,7 +9818,7 @@ impl FlexLine {
 /// The lines `flex-line-count` asks of a `flex-wrap: balance` container at least (`ComputedStyle::
 /// ResolvedFlexLineCount` in Chromium 158: the count means nothing under another `flex-wrap`).
 fn least_line_count(style: &Style) -> usize {
-    if style.wrap == FlexWrap::Balance {
+    if style.wrap.balances() {
         usize::from(style.flex_line_count).max(1)
     } else {
         1
@@ -10298,7 +10318,7 @@ fn safe_static_start(
     if !safely_aligned(parent, child) {
         return None;
     }
-    let reverse = !grid && parent.wrap == FlexWrap::WrapReverse;
+    let reverse = !grid && parent.wrap.is_reverse();
     let (start, room) = match alignment(parent, child) {
         Align::Center => center(),
         Align::LastBaseline => (0.0, frame_start + frame_size),
@@ -10379,7 +10399,7 @@ fn static_position(
             _ => 0.0,
         };
         let baseline = matches!(alignment, Align::Baseline | Align::LastBaseline);
-        (start, parent.wrap == FlexWrap::WrapReverse && !baseline)
+        (start, parent.wrap.is_reverse() && !baseline)
     };
     start += start_edge(margins, horizontal, reverse);
     if reverse {
@@ -10553,6 +10573,13 @@ fn scroll_gutter_block(style: &Style) -> f64 {
 /// (Blink: `ComputedStyle::IsScrollContainer`).
 fn scroll_container(style: &Style) -> bool {
     style.scroll_container()
+}
+
+/// Whether a box scrolls along its lines (`row`) or across them: its automatic minimum size there is 0 then, and only
+/// there (CSS Overflow 4 lets `clip` stand beside `hidden`; Edge 159, WPT css-flexbox
+/// `flex-minimum-size-single-axis-scroll-container`).
+fn scrolls_along(style: &Style, row: bool) -> bool {
+    if row { style.overflow.scrollable() } else { style.overflow_y().scrollable() }
 }
 
 /// Styles that keep a block box's top and bottom margins apart: vertical padding or border, or a height or

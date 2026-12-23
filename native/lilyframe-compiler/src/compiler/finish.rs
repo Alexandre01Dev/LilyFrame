@@ -704,6 +704,11 @@ pub(super) fn layered_insets(s: &mut UiStyle, anchor: Option<&crate::anchor::Anc
     }
 }
 
+/// Whether a flex container's lines stack against its cross direction (its line count, above the wrap, says nothing).
+fn stacks_in_reverse(wrap: UiFlexWrap) -> bool {
+    matches!(UiFlexWrap(wrap.0 & 0xff), UiFlexWrap::WrapReverse | UiFlexWrap::BalanceReverse)
+}
+
 /// Whether size containment applies to a box (Blink's `IsEligibleForSizeContainment`): not to an inline box, a table nor its
 /// parts, but its captions (nor to a ruby's annotation, a box that its values alone tell).
 fn size_containable(s: &UiStyle) -> bool {
@@ -981,7 +986,7 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
             s.justify_content = if s.justify_content == UiJustifyContent::FlexStart { UiJustifyContent::FlexEnd } else { UiJustifyContent::FlexStart };
         }
     }
-    if c.has(LOGICAL_ITEMS) && s.wrap == UiFlexWrap::WrapReverse {
+    if c.has(LOGICAL_ITEMS) && stacks_in_reverse(s.wrap) {
         s.align_items = flipped(s.align_items);
     }
     // left or right on the inline axis of the alignment container, line-relative in a vertical writing mode too
@@ -997,7 +1002,7 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
     if let Some(side) = c.justify_self_side {
         s.justify_self = physical(s.justify_self, side, &parent.direction);
     }
-    if c.has(LOGICAL_CONTENT) && s.wrap == UiFlexWrap::WrapReverse {
+    if c.has(LOGICAL_CONTENT) && stacks_in_reverse(s.wrap) {
         s.align_content = if s.align_content == UiAlignContent::FlexStart {
             UiAlignContent::FlexEnd
         } else if s.align_content == UiAlignContent::FlexEnd {
@@ -1006,7 +1011,7 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
             s.align_content
         };
     }
-    if c.has(LOGICAL_SELF) && UiFlexWrap(parent.style.wrap.0 & 0xff) == UiFlexWrap::WrapReverse {
+    if c.has(LOGICAL_SELF) && stacks_in_reverse(parent.style.wrap) {
         s.align_self = flipped(s.align_self);
     }
     // self-start and self-end are the box's own sides (CSS Box Alignment 3 §4.1): its container's other one where their

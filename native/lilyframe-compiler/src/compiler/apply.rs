@@ -303,13 +303,7 @@ impl Compilation {
         }
         let r = c.zoom as f64 / parent.zoom as f64;
         c.rezoom_inherited(r);
-        // (Not a shape's: Chromium 152 copies `shape-outside`, `shape-margin` and `clip-path` as they are, probed; WPT
-        // css-viewport `zoom/shape-outside-inset`.)
-        let mut copied = parent.rezoomed(r);
-        copied.shape_outside.clone_from(&parent.shape_outside);
-        copied.shape_margin = parent.shape_margin;
-        copied.clip_path.clone_from(&parent.clip_path);
-        Some(copied)
+        Some(parent.rezoomed(r))
     }
 
     /// A font shorthand's longhands with its var() substituted from the element's custom properties; invalid at
@@ -1095,36 +1089,11 @@ impl Compilation {
                 c.style.box_sizing = if value == "border-box" { UiBoxSizing::BorderBox } else { UiBoxSizing::ContentBox };
                 value == "border-box" || value == "content-box"
             }
-            "flex-direction" => set!(
-                c.style.direction,
-                match value {
-                    "row" => Some(UiFlexDirection::Row),
-                    "row-reverse" => Some(UiFlexDirection::RowReverse),
-                    "column" => Some(UiFlexDirection::Column),
-                    "column-reverse" => Some(UiFlexDirection::ColumnReverse),
-                    _ => None,
-                }
-            ),
-            "flex-wrap" => set!(
-                c.style.wrap,
-                match value {
-                    "nowrap" => Some(UiFlexWrap::NoWrap),
-                    "wrap" => Some(UiFlexWrap::Wrap),
-                    "wrap-reverse" => Some(UiFlexWrap::WrapReverse),
-                    // Lines of balanced lengths (document ABI 33).
-                    "balance" => Some(UiFlexWrap::Balance),
-                    _ => None,
-                }
-            ),
+            "flex-direction" => set!(c.style.direction, crate::values::flex_direction(value)),
+            "flex-wrap" => set!(c.style.wrap, crate::values::flex_wrap(value)),
             "flex-flow" => {
-                c.style.direction = UiFlexDirection::Row;
-                c.style.wrap = UiFlexWrap::NoWrap;
-                for part in &parts {
-                    let p = if part.contains("wrap") || *part == "balance" { "flex-wrap" } else { "flex-direction" };
-                    if !self.apply_one(c, parent, p, part) {
-                        return false;
-                    }
-                }
+                let Some(flow) = crate::values::flex_flow(value) else { return false };
+                (c.style.direction, c.style.wrap) = flow;
                 true
             }
             "justify-content" => {

@@ -630,7 +630,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..child.style
         }),
         with_style(RawStyle {
-            wrap: 4,
+            wrap: 5,
             ..child.style
         }),
         with_style(RawStyle {
@@ -2837,13 +2837,13 @@ fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
         assert!(decode(&RawStyle { align_content: malformed, ..base }).is_none(), "align_content {malformed:#x}");
         assert!(decode(&RawStyle { justify_content: malformed, ..base }).is_none(), "justify_content {malformed:#x}");
     }
-    // `wrap`: 3 is `balance`.
-    for (word, count) in [(3u32, 0u16), (3 | 1 << 16, 1), (3 | 7 << 16, 7), (0xffff << 16, 0xffff), (1 | 2 << 16, 2)] {
+    // `wrap`: 3 is `balance`, 4 `wrap-reverse balance`.
+    for (word, count) in [(3u32, 0u16), (4, 0), (4 | 2 << 16, 2), (3 | 1 << 16, 1), (3 | 7 << 16, 7), (0xffff << 16, 0xffff), (1 | 2 << 16, 2)] {
         let style = decode(&RawStyle { wrap: word, ..base }).unwrap();
         assert_eq!(style.layout.flex_line_count, count);
         assert_eq!(raw_style(&style).wrap, word);
     }
-    for malformed in [4u32, 0x100, 0x8003, 4 | 1 << 16] {
+    for malformed in [5u32, 0x100, 0x8003, 5 | 1 << 16] {
         assert!(decode(&RawStyle { wrap: malformed, ..base }).is_none(), "wrap {malformed:#x}");
     }
 }
