@@ -6858,6 +6858,66 @@ fn realms_and_bytes(w: &World) -> (f64, usize) {
     (contexts(w), unsafe { lfjs_memory_used(w.js) })
 }
 
+/// A window's Map, Set, WeakMap and WeakSet methods on another window's collections find what is there: quickjs-ng hashed
+/// their keys with a seed of each realm's, so an iframe's found nothing in the page's, put a second copy of a key in, and,
+/// growing the table, left the page's own unable to find its keys (vendor/quickjs-ng/LILYFRAME.md).
+#[test]
+fn a_collection_answers_the_methods_of_every_window() {
+    let w = World::new();
+    w.call("__lily_load", &PAGE.replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
+    w.call("__lily_run", "");
+    let script = include_str!("tests/realm_collections.js");
+    assert_eq!(settle(&w, &format!("return await {}();", script[script.find("(async").unwrap()..].trim_end())), r#""27780 checks, 0 wrong""#);
+}
+
+/// An iframe inside an iframe is freed once it left the document, as one of the page's: the realm of the iframe around it
+/// takes its hooks' own WeakRefs out of the world's weak lists (086-frames.js's sameWeakLists), Sets of the page's realm.
+#[test]
+fn a_removed_iframe_inside_an_iframe_is_freed() {
+    let w = World::new();
+    w.call("__lily_load", &PAGE.replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
+    w.call("__lily_run", "");
+    // (Each step lets the iframe's load come: its page is kept until then, removed or not.)
+    let put = |name: &str, inside: &str| {
+        let put = format!(
+            "globalThis.{name} = {inside}.createElement('iframe'); {name}.srcdoc = '<p>x'; {inside}.body.append({name});
+             await new Promise((r) => setTimeout(r, 60)); return typeof {name}.contentWindow.Function;"
+        );
+        assert_eq!(settle(&w, &put), r#""function""#);
+    };
+    let take_out = || assert_eq!(settle(&w, "inner.remove(); inner = null; await new Promise((r) => setTimeout(r, 60)); return 'out';"), r#""out""#);
+    put("outer", "document");
+    // (One put in and taken out first: what the first of them makes for good is not counted.)
+    put("inner", "outer.contentDocument");
+    take_out();
+    let (contexts, bytes) = realms_and_bytes(&w);
+    put("inner", "outer.contentDocument");
+    let (contexts_with, bytes_with) = realms_and_bytes(&w);
+    take_out();
+    let (contexts_after, bytes_after) = realms_and_bytes(&w);
+    if cfg!(feature = "v8") {
+        assert_eq!((contexts_with, contexts_after), (contexts + 1.0, contexts), "its realm made, then freed");
+    } else {
+        assert!(bytes_with > bytes + (1 << 20), "its realm made: {bytes} bytes, {bytes_with} with it");
+        assert!(bytes_after < bytes + (bytes_with - bytes) / 2, "its realm freed: {bytes} bytes, {bytes_with} with it, {bytes_after} after");
+    }
+}
+
+/// A measure, not a test: a Map of 100,000 keys, half numbers and half strings, filled then read whole, MAP_ROUNDS times.
+#[test]
+#[ignore = "a measure"]
+fn cost_of_a_map_of_100_000_keys() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let rounds: u32 = std::env::var("MAP_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(10);
+    let found = w.eval(&format!(
+        "const keys = Array.from({{ length: 100000 }}, (_, i) => i % 2 ? 'key ' + i : i); let found = 0;
+         for (let r = 0; r < {rounds}; r++) {{ const m = new Map(); for (const k of keys) m.set(k, r); for (const k of keys) if (m.get(k) === r) found++; }} found"
+    ));
+    assert_eq!(found, (100_000 * rounds).to_string());
+}
+
 /// An about:blank iframe's window has a realm of its own, even with frameScripts off (the host runs an iframe's page
 /// elsewhere), as in every browser: its own intrinsics, eval, globals and interfaces over its own document; made the
 /// first time a global other than document, parent, top, frames, location, postMessage or length is read, and the
