@@ -9057,7 +9057,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if !fixed_only {
             self.end_anchor_scope(parent, result_base, anchor_mark);
         }
+        // (A table's and its parts' go in another order: their rows are laid out apart.)
+        let in_order = contains && !fixed_only && matches!(parent_style.display, Display::Flex | Display::Block | Display::FlowRoot | Display::TableCell);
         for index in 0..child_count {
+            if in_order {
+                self.resolve_in_order(parent, depth, (result_base, child_count, index), (width, height), gutters, padding, None)?;
+            }
             let child = self.ws.children[child_base + index];
             let style = self.style(child);
             let style = &*style;
@@ -9449,6 +9454,48 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         padding: Edges,
         grid: Option<grid::GridBlock<'s>>,
     ) -> Result<(), PassError> {
+        let anchor_mark = self.anchor_mark();
+        for index in 0..count {
+            self.resolve_child(node, depth, (result_base, count, index), (width, height), gutters, padding, grid)?;
+        }
+        self.end_anchor_scope(node, result_base, anchor_mark);
+        Ok(())
+    }
+
+    /// In a tree with anchors, [`Self::resolve_child`] when a containing block that lays out its own absolute children comes
+    /// to that child: its absolute boxes are laid out in tree order, whichever box they are right in, each an anchor for those
+    /// after it (Chromium 152, probed; WPT css-anchor-position `anchor-name-003`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_in_order(
+        &mut self,
+        node: u32,
+        depth: usize,
+        place: (usize, usize, usize),
+        size: (f64, f64),
+        gutters: (f64, f64),
+        padding: Edges,
+        grid: Option<grid::GridBlock<'s>>,
+    ) -> Result<(), PassError> {
+        if self.source.has_anchors() { self.resolve_child(node, depth, place, size, gutters, padding, grid) } else { Ok(()) }
+    }
+
+    /// `resolve_escaping` for the child `index` alone of the `count` whose records are from `result_base`.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_child(
+        &mut self,
+        node: u32,
+        depth: usize,
+        (result_base, count, index): (usize, usize, usize),
+        (width, height): (f64, f64),
+        gutters: (f64, f64),
+        padding: Edges,
+        grid: Option<grid::GridBlock<'s>>,
+    ) -> Result<(), PassError> {
+        let child = self.ws.results[result_base + index];
+        if child == NONE || self.ws.records[child as usize].flags & ESCAPING == 0 {
+            return Ok(());
+        }
+        let record = self.ws.records[child as usize];
         let style = self.style(node);
         let mut cb = ContainingBlock {
             width: (width - style.border.horizontal() - gutters.0).max(0.0),
@@ -9457,24 +9504,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             top: style.border.top,
             root: self.contains_fixed(node),
             scope: (node, result_base as u32, count as u32),
-            child: 0,
+            child: index as u32,
             padding,
             size: (0.0, 0.0),
         };
         cb.size = (cb.width, cb.height);
         let anchor_mark = self.anchor_mark();
-        for index in 0..count {
-            let child = self.ws.results[result_base + index];
-            let record = self.ws.records[child as usize];
-            if record.flags & ESCAPING != 0 {
-                cb.child = index as u32;
-                let resolved =
-                    self.resolve_below(child, depth + 1, cb, record.x, record.y, None, grid)?;
-                self.ws.results[result_base + index] = resolved;
-                self.settle_anchor_boxes(anchor_mark);
-            }
-        }
-        self.end_anchor_scope(node, result_base, anchor_mark);
+        let resolved = self.resolve_below(child, depth + 1, cb, record.x, record.y, None, grid)?;
+        self.ws.results[result_base + index] = resolved;
+        self.settle_anchor_boxes(anchor_mark);
         Ok(())
     }
 
