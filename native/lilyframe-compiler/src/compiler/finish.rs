@@ -1,7 +1,7 @@
 //! The style the core lays out, once every declaration is in (the C# `Finish` and `LogicalAlignment`).
 
 use super::Compilation;
-use crate::computed::{ALIGN_ITEMS_SIDE, ALIGN_SELF_SIDE, JUSTIFY_ITEMS_SIDE, JUSTIFY_SELF_SIDE, Computed, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
+use crate::computed::{ALIGN_ANCHOR_CENTER, ALIGN_ITEMS_SIDE, ALIGN_SELF_SIDE, JUSTIFY_ANCHOR_CENTER, JUSTIFY_ITEMS_SIDE, JUSTIFY_SELF_SIDE, Computed, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
 use crate::ui::*;
 use std::collections::HashSet;
 
@@ -593,9 +593,14 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
 /// anchor already keeps them. Returns the element's spec, its area made rules.
 pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc<crate::anchor::AnchorSpec>> {
     let mut spec = c.anchor.clone()?;
-    let Some(value) = spec.area.clone() else { return Some(spec) };
-    let rtl = c.direction == "rtl";
     let applies = matches!(c.position.as_str(), "absolute" | "fixed") && spec.target.is_some() && c.writing_mode == "horizontal-tb";
+    let Some(value) = spec.area.clone() else {
+        if applies && c.self_sides & (ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER) != 0 {
+            anchor_center(c, s, std::rc::Rc::make_mut(&mut spec));
+        }
+        return Some(spec);
+    };
+    let rtl = c.direction == "rtl";
     let tracks = crate::anchor::area(&value, rtl).filter(|_| applies);
     let own = std::rc::Rc::make_mut(&mut spec);
     own.area = None;
@@ -653,7 +658,34 @@ pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc
             };
         }
     }
+    if c.self_sides & (ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER) != 0 {
+        anchor_center(c, s, own);
+    }
     Some(spec)
+}
+
+/// `anchor-center` (CSS Anchor Positioning 1 §4.1) on an absolutely positioned box with a default anchor, in a
+/// horizontal-tb containing block: on an axis whose insets are both `auto` and read no anchor, and whose size is
+/// definite, centered on the anchor, between two rules at its center as `position-area` centers it across all three
+/// tracks (its self-alignment is `center` already). Without a default anchor it stays `center` (Chromium 152).
+/// Not yet: a box of an automatic size, which Chromium sizes in the room centered on the anchor (left `center`).
+fn anchor_center(c: &Computed, s: &UiStyle, own: &mut crate::anchor::AnchorSpec) {
+    for (axis, bit) in [(0u8, JUSTIFY_ANCHOR_CENTER), (1, ALIGN_ANCHOR_CENTER)] {
+        let (start, end) = (axis, axis + 2);
+        let (start_inset, end_inset) = if axis == 0 { (s.inset.left, s.inset.right) } else { (s.inset.top, s.inset.bottom) };
+        let definite = (if axis == 0 { s.width } else { s.height }).unit == UiLengthUnit::Points;
+        if c.self_sides & bit == 0
+            || !definite
+            || start_inset.unit != UiLengthUnit::Auto
+            || end_inset.unit != UiLengthUnit::Auto
+            || own.rules.iter().any(|rule| rule.property == start || rule.property == end)
+        {
+            continue;
+        }
+        for property in [start, end] {
+            own.rules.push(crate::anchor::AnchorRule { property, name: None, along: 0.5, offset: 0.0 });
+        }
+    }
 }
 
 pub(super) fn layered_insets(s: &mut UiStyle, anchor: Option<&crate::anchor::AnchorSpec>) {

@@ -225,6 +225,10 @@ pub const ALIGN_SELF_SIDE: u8 = 1;
 pub const JUSTIFY_SELF_SIDE: u8 = 2;
 pub const ALIGN_ITEMS_SIDE: u8 = 4;
 pub const JUSTIFY_ITEMS_SIDE: u8 = 8;
+/// `align-self` or `justify-self` is `anchor-center` (CSS Anchor Positioning 1 §4.1), kept as `center` in the style:
+/// centered on the box's default anchor where it has one (`finish::anchor_center`).
+pub const ALIGN_ANCHOR_CENTER: u8 = 16;
+pub const JUSTIFY_ANCHOR_CENTER: u8 = 32;
 
 /// transform, translate, rotate, scale, transform-origin as computed (folded in finish), the animation-* lists (None:
 /// none) and the transition-* lists (None: initial), apart: most elements have none of them.
@@ -425,7 +429,8 @@ pub struct RareComputed {
     pub justify_self_side: Option<&'static str>,
     /// `align-self` (`ALIGN_SELF_SIDE`) or `justify-self` (`JUSTIFY_SELF_SIDE`) is self-start or self-end: the box's own
     /// side, not its container's. The same of its `align-items` and `justify-items` (`ALIGN_ITEMS_SIDE`,
-    /// `JUSTIFY_ITEMS_SIDE`): each item's own side.
+    /// `JUSTIFY_ITEMS_SIDE`): each item's own side. Or `align-self` or `justify-self` is `anchor-center`
+    /// (`ALIGN_ANCHOR_CENTER`, `JUSTIFY_ANCHOR_CENTER`).
     pub self_sides: u8,
     pub clip_empty: bool,
     /// clip: rect() of some area, as the clip-path rect() of its edges (not inherited): drawn on an absolutely

@@ -71,6 +71,33 @@ fn a_position_area_makes_rules_and_alignment() {
     }
 }
 
+/// `anchor-center` in `justify-self` and `align-self`: `center` in the style; on an absolute box with a default anchor,
+/// whose insets on that axis are `auto` and whose size there is definite, centered on the anchor by two rules at its
+/// center. Without a default anchor it is `center` alone, as Chromium 152 has it (WPT css-align
+/// `abspos/justify-self-static-position-001`, `align-self-static-position-008`).
+#[test]
+fn anchor_center_centers_on_the_default_anchor_or_is_center() {
+    use lilyframe_compiler::ui::{UiAlign, UiJustify};
+    let a = |css: &str| {
+        let p = compiled(css);
+        let n = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a");
+        let rules: Vec<(u8, f64, f64)> = n.anchor.as_deref().map_or(Vec::new(), |spec| spec.rules.iter().map(|r| (r.property, r.along, r.offset)).collect());
+        (rules, n.style.justify_self, n.style.align_self)
+    };
+    assert_eq!(a("#a { position: absolute; justify-self: anchor-center; align-self: anchor-center }"), (vec![], UiJustify::Center, UiAlign::Center));
+    assert_eq!(a("#a { position: absolute; place-self: anchor-center }"), (vec![], UiJustify::Center, UiAlign::Center));
+    let (rules, justify, _) = a("#a { position: absolute; position-anchor: --b; justify-self: anchor-center; width: 10px; height: 10px }");
+    assert_eq!((rules, justify), (vec![(0, 0.5, 0.0), (2, 0.5, 0.0)], UiJustify::Center));
+    let (rules, ..) = a("#a { position: absolute; position-anchor: --b; place-self: anchor-center; width: 10px; height: 10px }");
+    assert_eq!(rules, vec![(0, 0.5, 0.0), (2, 0.5, 0.0), (1, 0.5, 0.0), (3, 0.5, 0.0)]);
+    // An inset of its own on the axis, or a size of its content's: `center` alone there.
+    let (rules, ..) = a("#a { position: absolute; position-anchor: --b; place-self: anchor-center; left: 5px; height: 10px }");
+    assert_eq!(rules, vec![(1, 0.5, 0.0), (3, 0.5, 0.0)]);
+    // A later value takes it away.
+    let (rules, justify, _) = a("#a { position: absolute; position-anchor: --b; justify-self: anchor-center; justify-self: end; width: 10px }");
+    assert_eq!((rules, justify), (vec![], UiJustify::End));
+}
+
 #[test]
 fn supports_answers_as_anchor_positioning_is_kept() {
     for condition in ["(top: anchor(top))", "(width: anchor-size(width))", "(top: calc(anchor(top) + 4px))", "(anchor-name: --a)", "(position-anchor: --a)", "(position-try-fallbacks: flip-block)", "(position-area: top span-left)"] {
