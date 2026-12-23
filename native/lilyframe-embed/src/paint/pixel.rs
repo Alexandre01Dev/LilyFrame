@@ -221,12 +221,17 @@ pub struct Scratch {
     spare: Vec<Vec<u32>>,
     pub glyph: super::raster::GlyphShares,
     pub image: super::raster::ImageLines,
+    /// The pixels of all the pictures asked for, and of the largest one.
+    #[cfg(test)]
+    pub asked: (u64, u64),
 }
 
 impl Scratch {
     /// A transparent picture.
     pub fn picture(&mut self, rect: Area) -> Picture {
         let n = pixels_in(&rect) as usize;
+        #[cfg(test)]
+        (self.asked = (self.asked.0 + n as u64, self.asked.1.max(n as u64)));
         // The smallest spare one that holds it, not far larger; or a new one (its pages come zeroed from the system).
         let fits = |v: &Vec<u32>| v.capacity() >= n && v.capacity() / 4 <= n.max(1024);
         let at = (0..self.spare.len()).filter(|&i| fits(&self.spare[i])).min_by_key(|&i| self.spare[i].capacity());

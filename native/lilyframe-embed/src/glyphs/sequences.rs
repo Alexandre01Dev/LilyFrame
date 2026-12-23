@@ -58,6 +58,9 @@ const SHAPED: f64 = 160.0;
 const MOST_CHARACTERS: usize = 256;
 /// The most faces that clusters are kept for: past it, a face not met yet has its characters drawn one by one.
 const MOST_FACES: usize = 1024;
+/// The most characters and glyphs of clusters kept, all faces together (some 32 MB): a page that makes up sequences without
+/// end has those past it drawn as their characters.
+const MOST_KEPT: usize = 1 << 21;
 
 /// A face's stand-ins, kept for the process: the texts laid out hold them.
 struct Shapes {
@@ -78,6 +81,8 @@ struct Known {
     /// Of a file's full path and an index, the same: two names of one file have the same stand-ins.
     files: HashMap<(std::path::PathBuf, usize), usize>,
     shapes: Vec<Shapes>,
+    /// Of what `MOST_KEPT` bounds.
+    kept: usize,
 }
 
 fn known() -> MutexGuard<'static, Known> {
@@ -108,12 +113,17 @@ pub fn find(face: &str, c: u32) -> Found {
 }
 
 impl Known {
-    fn shapes(&mut self, face: &str) -> Option<&mut Shapes> {
+    /// A face's stand-ins, and the count of what all of them keep.
+    fn shapes(&mut self, face: &str) -> Option<(&mut Shapes, &mut usize)> {
         if !self.names.contains_key(face) {
+            // (Those that are no font are remembered too, as far as the memory has a bound.)
+            if self.names.len() >= 4 * MOST_FACES {
+                return None;
+            }
             let made = self.open(face);
             self.names.insert(face.to_string(), made);
         }
-        self.shapes.get_mut((*self.names.get(face)?)?)
+        Some((self.shapes.get_mut((*self.names.get(face)?)?)?, &mut self.kept))
     }
 
     fn open(&mut self, face: &str) -> Option<usize> {
@@ -141,7 +151,7 @@ impl Known {
 
 impl Shapes {
     /// The stand-in of a cluster, None when it is drawn as its characters are.
-    fn stand_in(&mut self, units: &[u16]) -> Option<u32> {
+    fn stand_in(&mut self, units: &[u16], kept: &mut usize) -> Option<u32> {
         let characters: Vec<u32> = code_points(units).take(MOST_CHARACTERS + 1).collect();
         if characters.len() > MOST_CHARACTERS {
             return None;
@@ -149,6 +159,10 @@ impl Shapes {
         if let Some(&made) = self.stand_ins.get(&characters) {
             return Some(made).filter(|&made| made != 0);
         }
+        if *kept >= MOST_KEPT {
+            return None;
+        }
+        *kept += 16 + characters.len();
         let made = shape(&self.font, units, &characters).and_then(|sequence| {
             let made = if sequence.first < 0x10000 {
                 self.next_narrow()?
@@ -157,6 +171,7 @@ impl Shapes {
                 self.next_wide += 1;
                 made
             };
+            *kept += 16 + sequence.glyphs.len();
             self.sequences.insert(made, Arc::new(sequence));
             Some(made)
         });
@@ -291,7 +306,12 @@ fn write(units: &[u16], made: u32, out: &mut [u16]) -> Option<usize> {
 ///
 /// # Safety
 /// `text` and `out` are null or have `length` units, `face` is null or ends with a NUL.
-unsafe fn read<'a>(face: *const c_char, text: *const u16, length: i32, out: *mut u16) -> Option<(&'a str, &'a [u16], &'a mut [u16])> {
+unsafe fn read<'a>(
+    face: *const c_char,
+    text: *const u16,
+    length: i32,
+    out: *mut u16,
+) -> Option<(&'a str, &'a [u16], &'a mut [u16])> {
     // SAFETY: as the caller says.
     unsafe {
         let units = text::units(text, length)?;
@@ -314,8 +334,8 @@ pub unsafe extern "C" fn shape_clusters(face: *const c_char, text: *const u16, l
         for cluster in clusters(units) {
             if may_shape(&cluster) {
                 let known = known.get_or_insert_with(self::known);
-                let Some(shapes) = known.shapes(face) else { return 0 };
-                if let Some(made) = shapes.stand_in(cluster.units)
+                let Some((shapes, kept)) = known.shapes(face) else { return 0 };
+                if let Some(made) = shapes.stand_in(cluster.units, kept)
                     && out.get_mut(at..).and_then(|out| write(cluster.units, made, out)).is_some()
                 {
                     replaced += 1;
@@ -338,8 +358,8 @@ pub unsafe extern "C" fn shape_sequence(face: *const c_char, text: *const u16, l
             return 0;
         }
         let mut known = known();
-        let Some(shapes) = known.shapes(face) else { return 0 };
-        let Some(made) = shapes.stand_in(units) else { return 0 };
+        let Some((shapes, kept)) = known.shapes(face) else { return 0 };
+        let Some(made) = shapes.stand_in(units, kept) else { return 0 };
         if write(units, made, out).is_none() {
             return 0;
         }

@@ -3,6 +3,7 @@
 //! top, right, bottom, left.
 
 use std::f32::consts::FRAC_PI_2;
+use std::sync::OnceLock;
 
 pub type Point = (f32, f32);
 
@@ -154,30 +155,47 @@ fn quarter(across: f32, along: f32, phi: f32) -> f32 {
 }
 
 fn quarter_share(across: f32, along: f32, phi: f32) -> f32 {
-    if across <= 0.0 || along <= 0.0 {
-        0.0
-    } else if across == along {
-        (phi / FRAC_PI_2).clamp(0.0, 1.0)
-    } else {
-        (quarter(across, along, phi) / quarter(across, along, FRAC_PI_2).max(1e-6)).clamp(0.0, 1.0)
-    }
+    (quarter(across, along, phi) / quarter(across, along, FRAC_PI_2).max(1e-6)).clamp(0.0, 1.0)
 }
 
-/// The angle at a share of the quarter's length.
-fn quarter_angle(across: f32, along: f32, share: f32) -> f32 {
-    if across == along {
-        return share * FRAC_PI_2;
+/// The shares of an ellipse's quarter at angles evenly apart, worked out once, when one is asked: a pixel under a wide dotted
+/// side would sum lengths hundreds of times (the shader's bisection). Between two, a straight line: a fiftieth of a pixel off
+/// at most for radii of a thousand.
+#[derive(Debug, Default)]
+struct Curve(OnceLock<Box<[f32; STEPS + 1]>>);
+
+const STEPS: usize = 128;
+
+impl Curve {
+    fn shares(&self, across: f32, along: f32) -> &[f32; STEPS + 1] {
+        let step = FRAC_PI_2 / STEPS as f32;
+        self.0.get_or_init(|| Box::new(std::array::from_fn(|i| quarter_share(across, along, step * i as f32))))
     }
-    let (mut lo, mut hi) = (0.0, FRAC_PI_2);
-    for _ in 0..12 {
-        let mid = (lo + hi) * 0.5;
-        if quarter_share(across, along, mid) < share {
-            lo = mid;
-        } else {
-            hi = mid;
+
+    /// The share of the quarter's length up to an angle.
+    fn share(&self, (across, along): Point, phi: f32) -> f32 {
+        if across <= 0.0 || along <= 0.0 {
+            return 0.0;
         }
+        let at = (phi / FRAC_PI_2).clamp(0.0, 1.0);
+        if across == along {
+            return at;
+        }
+        let shares = self.shares(across, along);
+        let k = ((at * STEPS as f32) as usize).min(STEPS - 1);
+        shares[k] + (shares[k + 1] - shares[k]) * (at * STEPS as f32 - k as f32)
     }
-    (lo + hi) * 0.5
+
+    /// The angle at a share of it.
+    fn angle(&self, (across, along): Point, share: f32) -> f32 {
+        if across == along || across <= 0.0 || along <= 0.0 {
+            return share * FRAC_PI_2;
+        }
+        let shares = self.shares(across, along);
+        let k = shares.partition_point(|&s| s < share).clamp(1, STEPS) - 1;
+        let gone = (share - shares[k]) / (shares[k + 1] - shares[k]).max(1e-9);
+        (k as f32 + gone.clamp(0.0, 1.0)) * (FRAC_PI_2 / STEPS as f32)
+    }
 }
 
 /// A border's centre line: the box inset by half each width in whole pixels, in the box's own coordinates (from its top
@@ -193,6 +211,7 @@ pub struct CentreLine {
     /// Where each piece starts along the line.
     starts: [f32; 8],
     length: f32,
+    curves: [Curve; 4],
 }
 
 impl CentreLine {
@@ -222,12 +241,12 @@ impl CentreLine {
             *start = length;
             length += piece;
         }
-        CentreLine { corners: c, rx, ry, sides, arcs: *arcs, starts, length }
+        CentreLine { corners: c, rx, ry, sides, arcs: *arcs, starts, length, curves: Default::default() }
     }
 
     /// A corner's radii across and along the line as it comes to it.
     fn radii(&self, corner: usize) -> Point {
-        if corner % 2 == 0 { (self.rx[corner], self.ry[corner]) } else { (self.ry[corner], self.rx[corner]) }
+        if corner.is_multiple_of(2) { (self.rx[corner], self.ry[corner]) } else { (self.ry[corner], self.rx[corner]) }
     }
 
     /// How far along the line the point `q` of the ring is.
@@ -247,9 +266,8 @@ impl CentreLine {
         let at = if corner < 4 {
             let gone =
                 ((q.0 - c[corner].0).abs() / self.rx[corner].max(1e-6), (q.1 - c[corner].1).abs() / self.ry[corner].max(1e-6));
-            let (up, over) = if corner % 2 == 0 { (gone.1, gone.0) } else { gone };
-            let (across, along) = self.radii(corner);
-            self.starts[1 + 2 * corner] + self.arcs[corner] * quarter_share(across, along, up.atan2(over))
+            let (up, over) = if corner.is_multiple_of(2) { (gone.1, gone.0) } else { gone };
+            self.starts[1 + 2 * corner] + self.arcs[corner] * self.curves[corner].share(self.radii(corner), up.atan2(over))
         } else {
             match side {
                 0 => self.starts[2] + q.0 - c[0].0,
@@ -273,8 +291,7 @@ impl CentreLine {
             6 => (c[2].0 - gone, self.sides[3]),
             _ => {
                 let n = piece / 2;
-                let (across, along) = self.radii(n);
-                let (sin, cos) = quarter_angle(across, along, gone / self.arcs[n].max(1e-6)).sin_cos();
+                let (sin, cos) = self.curves[n].angle(self.radii(n), gone / self.arcs[n].max(1e-6)).sin_cos();
                 let (x, y) = if n % 2 == 0 { (cos, sin) } else { (sin, cos) };
                 (c[n].0 + RIGHT[n] * self.rx[n] * x, c[n].1 + BELOW[n] * self.ry[n] * y)
             }
@@ -323,4 +340,56 @@ pub fn dash(line: &CentreLine, side: usize, style: u32, width: f32, q: Point, ac
     }
     let m = s.rem_euclid(period);
     coverage(if m < dash { -m.min(dash - m) } else { (m - dash).min(period - m) }, across)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shader's: the angle at a share by halving twelve times.
+    fn halved(across: f32, along: f32, share: f32) -> f32 {
+        let (mut lo, mut hi) = (0.0, FRAC_PI_2);
+        for _ in 0..12 {
+            let mid = (lo + hi) * 0.5;
+            if quarter_share(across, along, mid) < share {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        (lo + hi) * 0.5
+    }
+
+    #[test]
+    fn an_ellipses_curve_is_the_shaders_sums() {
+        for (across, along) in [(10.0, 20.0), (3.0, 90.0), (100.0, 60.0), (1.0, 40.0)] {
+            let curve = Curve::default();
+            for i in 0..=1000 {
+                let v = i as f32 / 1000.0;
+                let share = curve.share((across, along), v * FRAC_PI_2);
+                assert!((share - quarter_share(across, along, v * FRAC_PI_2)).abs() < 1e-4, "{across} {along} {v}");
+                // Its own point on the ellipse, and the shader's, whose steps are a four thousandth of the quarter.
+                let at = |phi: f32| (across * phi.cos(), along * phi.sin());
+                let (a, b) = (at(curve.angle((across, along), v)), at(halved(across, along, v)));
+                assert!((a.0 - b.0).hypot(a.1 - b.1) < 0.05, "{across} {along} {v}: {a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_reaches_as_far_as_its_distance_says() {
+        for (r, grown) in [(0.0, -0.5), (4.0, -0.5), (4.0, 0.5), (9.0, -2.5)] {
+            for y in -21..=21 {
+                let y = y as f32 * 0.5;
+                let h = (17.25, 10.0);
+                match round_reach(y, h, r, grown) {
+                    Some(x) => {
+                        assert!(round_rect((x - 0.01, y), h, r) <= grown + 0.02, "{r} {grown} {y}: {x}");
+                        assert!(round_rect((x + 0.05, y), h, r) >= grown, "{r} {grown} {y}: {x}");
+                    }
+                    None => assert!(round_rect((0.0, y), h, r) >= grown - 0.01, "{r} {grown} {y}"),
+                }
+            }
+        }
+    }
 }

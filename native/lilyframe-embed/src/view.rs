@@ -4,16 +4,19 @@
 //! The page itself lives in a `Runner` (page.rs) that never leaves its thread. Everything here is under one lock, held for
 //! the time of a copy at most: a call of the application never waits for a page's scripts or layout.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak};
-use std::thread::{JoinHandle, ThreadId};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::bound::Bound;
+use crate::describe::Description;
 use crate::error::{Answer, Failure, Status, panic_text};
+use crate::own::{Kind, Own};
 use crate::page::{Next, Runner};
 use crate::picture::{Format, Gallery};
 
@@ -25,8 +28,13 @@ const MAX_EVENTS: usize = 4096;
 const MAX_EVENT_BYTES: usize = 32 << 20;
 /// The stack of a page's own thread: what the engine asks for its deepest pages (lilyframe_host.h).
 const PAGE_STACK: usize = 64 << 20;
-/// The least stack left for a page the application runs.
-const LEAST_STACK: usize = 512 << 10;
+/// The least stack left for a page the application runs: what the deepest page the engine takes needs, and some (a thread of
+/// 1 MiB has as much).
+const LEAST_STACK: usize = 832 << 10;
+/// The same with scripts that are not the application's: they may use half of it, then ask for a layout (a thread of 2 MiB).
+const LEAST_STACK_SCRIPTS: usize = 1792 << 10;
+/// How long an update waits for another view's page: a frame of the application's is not kept longer.
+const PATIENCE: Duration = Duration::from_millis(2);
 
 pub const GRANT_NETWORK: u32 = 1;
 pub const GRANT_CLIPBOARD_WRITE: u32 = 2;
@@ -44,6 +52,8 @@ pub struct Options {
     pub grants: u32,
     pub max_fps: u32,
     pub draw_threads: usize,
+    /// The files of a page of the application's own are watched, and the page loaded again when they change.
+    pub watch: bool,
     pub width: u32,
     pub height: u32,
     pub scale: f32,
@@ -51,8 +61,13 @@ pub struct Options {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
-    Folder { folder: String, page: String },
+    Folder {
+        folder: String,
+        page: String,
+    },
     Html(String),
+    /// A page of the application's own, bound to it: built first when it is Froglet's and its files changed.
+    Own(Arc<Own>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,27 +81,73 @@ pub enum PointerAt {
 /// What the application asks of the page, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
-    Load(Source),
-    Resize { width: u32, height: u32, scale: f32 },
+    /// `epoch`: which load it is (`Bound::epoch`).
+    Load {
+        source: Source,
+        epoch: u64,
+    },
+    /// A value of the page's, in JSON.
+    Set {
+        name: String,
+        value: String,
+    },
+    /// A message to the page's bridge: its channel, and its payload in JSON.
+    Tell(&'static str, String),
+    Resize {
+        width: u32,
+        height: u32,
+        scale: f32,
+    },
     Focus(bool),
     Visible(bool),
     Dark(bool),
-    Pointer { at: PointerAt, x: f32, y: f32, button: u32, mods: i32 },
+    Pointer {
+        at: PointerAt,
+        x: f32,
+        y: f32,
+        button: u32,
+        mods: i32,
+    },
     /// `dx`, `dy`: positive towards the page's right and end, in notches or in CSS pixels.
-    Wheel { x: f32, y: f32, dx: f32, dy: f32, pixels: bool, mods: i32 },
-    Key { action: i32, key: i32, mods: i32, text: String },
+    Wheel {
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+        pixels: bool,
+        mods: i32,
+    },
+    Key {
+        action: i32,
+        key: i32,
+        mods: i32,
+        text: String,
+    },
     Text(String),
     /// `from`, `count`: the selection in it, in UTF-16 units.
-    Compose { text: String, from: u32, count: u32 },
+    Compose {
+        text: String,
+        from: u32,
+        count: u32,
+    },
     Clipboard(String),
     Post(String),
 }
 
 impl Command {
+    fn opens_a_page(&self) -> bool {
+        matches!(self, Command::Load { source, .. } if !matches!(source, Source::Own(own) if own.kind == Kind::Script))
+    }
+
     fn bytes(&self) -> usize {
         match self {
-            Command::Load(Source::Folder { folder, page }) => folder.len() + page.len(),
-            Command::Load(Source::Html(t)) | Command::Text(t) | Command::Clipboard(t) | Command::Post(t) => t.len(),
+            Command::Load { source: Source::Folder { folder, page }, .. } => folder.len() + page.len(),
+            Command::Load { source: Source::Html(t), .. }
+            | Command::Text(t)
+            | Command::Clipboard(t)
+            | Command::Post(t)
+            | Command::Tell(_, t) => t.len(),
+            Command::Set { name, value } => name.len() + value.len(),
             Command::Key { text, .. } | Command::Compose { text, .. } => text.len(),
             _ => 0,
         }
@@ -96,15 +157,17 @@ impl Command {
     /// come faster than a page draws.
     fn takes(&mut self, next: &Command) -> bool {
         match (self, next) {
-            (Command::Pointer { at: PointerAt::Move, x, y, mods, .. }, Command::Pointer { at: PointerAt::Move, x: x2, y: y2, mods: m2, .. })
-                if *mods == *m2 =>
-            {
+            (
+                Command::Pointer { at: PointerAt::Move, x, y, mods, .. },
+                Command::Pointer { at: PointerAt::Move, x: x2, y: y2, mods: m2, .. },
+            ) if *mods == *m2 => {
                 (*x, *y) = (*x2, *y2);
                 true
             }
-            (Command::Wheel { x, y, dx, dy, pixels: true, mods }, Command::Wheel { x: x2, y: y2, dx: dx2, dy: dy2, pixels: true, mods: m2 })
-                if (*x, *y, *mods) == (*x2, *y2, *m2) =>
-            {
+            (
+                Command::Wheel { x, y, dx, dy, pixels: true, mods },
+                Command::Wheel { x: x2, y: y2, dx: dx2, dy: dy2, pixels: true, mods: m2 },
+            ) if (*x, *y, *mods) == (*x2, *y2, *m2) => {
                 *dx += dx2;
                 *dy += dy2;
                 true
@@ -134,6 +197,10 @@ pub enum EventKind {
     Caret = 10,
     Console = 11,
     Dead = 12,
+    Value = 13,
+    Called = 14,
+    Returned = 15,
+    Diagnostic = 16,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -180,9 +247,72 @@ pub struct State {
     /// News for the page from a thread of the engine's (a worker's message).
     news: bool,
     quit: bool,
+    /// What is asked waits for a page being built.
+    holding: bool,
+    /// Files of the page's changed (watch.rs).
+    pub edited: bool,
+    /// Pages that are not the application's own run their scripts here.
+    pub others: bool,
+    /// Messages the page's thread has taken and its scripts have not.
+    pub kept: usize,
+    pub bound: Bound,
 }
 
 impl State {
+    pub fn queue(&mut self, command: Command) -> Answer {
+        if let Some(why) = &self.dead {
+            return Err(Failure::new(Status::Panic, format!("the page has ended: {why}")));
+        }
+        let bytes = command.bytes();
+        if self.commands.len() + self.kept >= MAX_COMMANDS || self.command_bytes + bytes > MAX_COMMAND_BYTES {
+            return Err(Failure::new(
+                Status::TooMany,
+                "too much is waiting for the page: it is not updated, or it does not answer",
+            ));
+        }
+        self.progress.idle = false;
+        if let Command::Set { name, value } = &command {
+            // (Among the values set since anything else was asked, one of each name goes.)
+            let mut last = self
+                .commands
+                .iter_mut()
+                .rev()
+                .map_while(|c| if let Command::Set { name, value } = c { Some((name, value)) } else { None });
+            if let Some((_, waiting)) = last.find(|(n, _)| *n == name) {
+                let before = std::mem::replace(waiting, value.clone()).len();
+                self.command_bytes = self.command_bytes + value.len() - before;
+                return Ok(());
+            }
+        }
+        if !self.commands.back_mut().is_some_and(|last| last.takes(&command)) {
+            self.command_bytes += bytes;
+            self.commands.push_back(command);
+        }
+        Ok(())
+    }
+
+    /// Whether something is asked of the page.
+    pub fn asked(&self) -> bool {
+        !self.commands.is_empty()
+    }
+
+    /// Whether the application set the value `name` and the page does not have it yet.
+    pub fn sets(&self, name: &str) -> bool {
+        self.commands.iter().any(|c| matches!(c, Command::Set { name: n, .. } if n == name))
+    }
+
+    /// Takes away the events that say nothing any more.
+    pub fn forget(&mut self, gone: impl Fn(&Event) -> bool) {
+        let bytes = &mut self.event_bytes;
+        self.events.retain(|e| {
+            let stays = !gone(e);
+            if !stays {
+                *bytes -= e.text.len();
+            }
+            stays
+        });
+    }
+
     /// Tells the application, in order; what would only repeat is told once, by its last value.
     pub fn tell(&mut self, event: Event) {
         let latest_only = matches!(event.kind, EventKind::Frame | EventKind::Title | EventKind::Cursor | EventKind::Caret);
@@ -194,11 +324,29 @@ impl State {
             self.event_bytes -= self.events[at].text.len();
             self.events.remove(at);
         }
+        if event.kind == EventKind::Value {
+            // (A value told and not taken yet is told by its last one.)
+            let name = event.text.split('=').next().unwrap_or_default().to_owned() + "=";
+            self.forget(|e| e.kind == EventKind::Value && e.text.starts_with(&name));
+        }
         let full = self.events.len() >= MAX_EVENTS || self.event_bytes + event.text.len() > MAX_EVENT_BYTES;
         // (An application that never polls: the page's own chatter is lost, not what happened to it.)
-        if full && matches!(event.kind, EventKind::Message | EventKind::Console | EventKind::Open | EventKind::Navigate) {
+        if full
+            && matches!(
+                event.kind,
+                EventKind::Message
+                    | EventKind::Console
+                    | EventKind::Open
+                    | EventKind::Navigate
+                    | EventKind::Called
+                    | EventKind::Value
+            )
+        {
             if !std::mem::replace(&mut self.events_lost, true) {
-                let said = Event { value: 2, ..Event::text(EventKind::Console, "lilyframe: events are lost, the application does not take them") };
+                let said = Event {
+                    value: 2,
+                    ..Event::text(EventKind::Console, "lilyframe: events are lost, the application does not take them")
+                };
                 self.event_bytes += said.text.len();
                 self.events.push_back(said);
             }
@@ -234,11 +382,27 @@ thread_local! {
     static RINGING: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     /// Dropped with the thread.
     static ALIVE: Arc<()> = Arc::new(());
+    /// The thread's number (nothing to drop: read also while the thread ends, where `std::thread::current` panics).
+    static ME: Cell<u64> = const { Cell::new(0) };
+}
+
+fn this_thread() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    ME.with(|me| {
+        if me.get() == 0 {
+            me.set(NEXT.fetch_add(1, Ordering::Relaxed));
+        }
+        me.get()
+    })
 }
 
 /// What may not be done from inside a wake: it would wait for itself.
 pub fn not_from_wake() -> Answer {
-    if RINGING.with(|r| r.borrow().is_empty()) {
+    if crate::bound::inside_a_call() {
+        return Err(Failure::new(Status::Busy, "called from inside a function a page is calling: the page's turn is not over"));
+    }
+    // (A thread whose own values are gone, at its end or the program's, is in no wake.)
+    if RINGING.try_with(|r| r.borrow().is_empty()).unwrap_or(true) {
         return Ok(());
     }
     Err(Failure::new(Status::Busy, "called from inside a wake callback: it may only tell the application's own loop"))
@@ -246,6 +410,21 @@ pub fn not_from_wake() -> Answer {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What Apple's objects leave to the thread's pool while this is there goes with it, on any thread.
+struct Pool {
+    #[cfg(target_os = "macos")]
+    _pool: crate::surface::Drain,
+}
+
+impl Pool {
+    fn new() -> Pool {
+        Pool {
+            #[cfg(target_os = "macos")]
+            _pool: crate::surface::Drain::new(),
+        }
+    }
 }
 
 // ---- The view. ----
@@ -259,6 +438,10 @@ pub struct Shared {
     wake: Wake,
     driven: Mutex<Driven>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// The view is being destroyed: its page's scripts are not called any more.
+    pub ending: Arc<AtomicBool>,
+    /// Held while a function of the application's runs, called by the page.
+    pub calling: Mutex<()>,
 }
 
 /// What an update did.
@@ -273,8 +456,16 @@ pub struct Updated {
 /// A page the application runs: it belongs to the thread of its first update.
 #[derive(Default)]
 struct Driven {
-    home: Option<(ThreadId, Weak<()>)>,
+    /// That thread, and whether it is there still.
+    home: Option<(u64, Weak<()>)>,
     runner: Option<Box<Runner>>,
+}
+
+impl Driven {
+    /// Whether this is the page's thread, with all it had.
+    fn is_home(&self) -> bool {
+        self.home.as_ref().is_none_or(|(t, alive)| *t == this_thread() && alive.strong_count() > 0)
+    }
 }
 
 // SAFETY: a runner is used and dropped on its home thread alone (`Shared::at_home` checks it at each entry), and forgotten,
@@ -283,7 +474,7 @@ unsafe impl Send for Driven {}
 
 impl Drop for Driven {
     fn drop(&mut self) {
-        if self.home.as_ref().is_some_and(|(t, _)| *t != std::thread::current().id()) {
+        if !self.is_home() {
             std::mem::forget(self.runner.take());
         }
     }
@@ -294,7 +485,11 @@ static NEXT_VIEW: AtomicU64 = AtomicU64::new(1);
 
 pub fn find(id: u64) -> Answer<Arc<Shared>> {
     let views = VIEWS.read().unwrap_or_else(PoisonError::into_inner);
-    views.as_ref().and_then(|v| v.get(&id)).cloned().ok_or_else(|| Failure::new(Status::InvalidView, format!("no view has the number {id}")))
+    views
+        .as_ref()
+        .and_then(|v| v.get(&id))
+        .cloned()
+        .ok_or_else(|| Failure::new(Status::InvalidView, format!("no view has the number {id}")))
 }
 
 pub fn count() -> usize {
@@ -308,12 +503,7 @@ pub fn wake_all() {
         views.iter().flat_map(|v| v.values().cloned()).collect()
     };
     for v in views {
-        lock(&v.state).news = true;
-        if v.options.threaded {
-            v.changed.notify_all();
-        } else {
-            v.ring();
-        }
+        v.news();
     }
 }
 
@@ -333,21 +523,35 @@ pub fn create(options: Options, call: Option<WakeFn>, context: *mut c_void) -> A
             event_bytes: 0,
             events_lost: false,
             gallery: Gallery::new(options.format),
-            progress: Progress::default(),
+            progress: Progress { idle: true, ..Progress::default() },
             failed: None,
             dead: None,
             news: false,
             quit: false,
+            holding: false,
+            edited: false,
+            others: false,
+            kept: 0,
+            bound: Bound::default(),
         }),
         changed: Condvar::new(),
-        wake: Wake { call, context: context as usize, told: AtomicBool::new(false), again: AtomicBool::new(false), gate: Mutex::new(false) },
+        wake: Wake {
+            call,
+            context: context as usize,
+            told: AtomicBool::new(false),
+            again: AtomicBool::new(false),
+            gate: Mutex::new(false),
+        },
         driven: Mutex::new(Driven::default()),
         thread: Mutex::new(None),
+        ending: Arc::default(),
+        calling: Mutex::new(()),
         options,
     });
     if shared.options.threaded {
         let own = shared.clone();
-        let thread = std::thread::Builder::new().name(format!("lilyframe page {id}")).stack_size(PAGE_STACK).spawn(move || own.live());
+        let thread =
+            std::thread::Builder::new().name(format!("lilyframe page {id}")).stack_size(PAGE_STACK).spawn(move || own.live());
         match thread {
             Ok(t) => *lock(&shared.thread) = Some(t),
             Err(e) => return Err(Failure::new(Status::TooMany, format!("no thread for the page: {e}"))),
@@ -361,8 +565,10 @@ pub fn create(options: Options, call: Option<WakeFn>, context: *mut c_void) -> A
 pub fn destroy(id: u64) -> Answer {
     not_from_wake()?;
     let shared = find(id)?;
+    let _pool = Pool::new();
     if shared.options.threaded {
         remove(id)?;
+        shared.ending.store(true, Ordering::Relaxed);
         lock(&shared.state).quit = true;
         shared.changed.notify_all();
         let thread = lock(&shared.thread).take();
@@ -374,9 +580,11 @@ pub fn destroy(id: u64) -> Answer {
         let mut driven = shared.at_home(true)?;
         remove(id)?;
         if let Some(runner) = driven.runner.take() {
-            if driven.home.as_ref().is_some_and(|(t, _)| *t != std::thread::current().id()) {
-                // (Its thread is gone, and its page's memory with it: nothing of it may be touched from here.)
+            if !driven.is_home() {
+                // (Its thread is gone, or going, with what the page kept there: nothing of it may be touched from here.)
                 std::mem::forget(runner);
+                crate::library::remove_folders(id);
+                crate::watch::set(id, Vec::new());
             } else {
                 let _ = catch_unwind(AssertUnwindSafe(|| runner.end()));
             }
@@ -403,11 +611,11 @@ impl Shared {
         if self.wake.told.swap(true, Ordering::SeqCst) {
             return;
         }
-        if RINGING.with(|r| r.borrow().contains(&self.id)) {
+        if RINGING.try_with(|r| r.borrow().contains(&self.id)).unwrap_or(false) {
             self.wake.again.store(true, Ordering::SeqCst);
             return;
         }
-        RINGING.with(|r| r.borrow_mut().push(self.id));
+        let _ = RINGING.try_with(|r| r.borrow_mut().push(self.id));
         loop {
             let ended = lock(&self.wake.gate);
             if !*ended {
@@ -420,7 +628,7 @@ impl Shared {
                 break;
             }
         }
-        RINGING.with(|r| r.borrow_mut().pop());
+        let _ = RINGING.try_with(|r| r.borrow_mut().pop());
     }
 
     /// The application is here to take what there is: the next news rings again.
@@ -430,38 +638,78 @@ impl Shared {
 
     /// Asks something of the page, for its next turn.
     pub fn send(&self, command: Command) -> Answer {
-        {
-            let mut s = self.state();
-            if let Some(why) = &s.dead {
-                return Err(Failure::new(Status::Panic, format!("the page has ended: {why}")));
-            }
-            let bytes = command.bytes();
-            if s.commands.len() >= MAX_COMMANDS || s.command_bytes + bytes > MAX_COMMAND_BYTES {
-                return Err(Failure::new(Status::TooMany, "too much is waiting for the page: it is not updated, or it does not answer"));
-            }
-            if matches!(command, Command::Load(_)) {
-                s.progress.asked += 1;
-            }
-            s.progress.idle = false;
-            if !s.commands.back_mut().is_some_and(|last| last.takes(&command)) {
-                s.command_bytes += bytes;
-                s.commands.push_back(command);
-            }
-        }
+        self.state().queue(command)?;
+        self.nudge();
+        Ok(())
+    }
+
+    /// The page has something to do: its thread, or the application that runs it, is told. Never under a lock of ours.
+    pub fn nudge(&self) {
         if self.options.threaded {
             self.changed.notify_all();
         } else {
             self.ring();
         }
+    }
+
+    /// Asks for a page, in the place of the one there: what was shared with that one is forgotten from now on.
+    /// `description`: what it is known to give, when it is known already.
+    pub fn load(&self, source: Source, description: Option<Arc<Description>>) -> Answer {
+        {
+            let mut s = self.state();
+            let epoch = s.progress.asked + 1;
+            let others = self.options.scripts && !matches!(source, Source::Own(_));
+            let froglet = matches!(&source, Source::Own(own) if own.kind != Kind::Html);
+            s.queue(Command::Load { source, epoch })?;
+            s.others |= others;
+            s.progress.asked = epoch;
+            s.bound.renew(epoch, froglet, description);
+        }
+        self.nudge();
         Ok(())
     }
 
-    /// The page's turn: what was asked since the last one.
-    pub fn take_commands(&self) -> VecDeque<Command> {
+    /// News for the page from another thread: it runs a turn.
+    pub fn news(&self) {
+        self.state().news = true;
+        self.nudge();
+    }
+
+    /// Whether something is asked of the page (nothing is while it `waits` for another to be built), and whether that takes
+    /// the engine: a page to open, now when a `script` is there, which has what comes before.
+    pub fn asks(&self, waits: bool, script: bool) -> (bool, bool) {
+        let s = self.state();
+        let page = !waits && s.commands.iter().take(if script { 1 } else { usize::MAX }).any(Command::opens_a_page);
+        (!waits && !s.commands.is_empty() || s.edited, page)
+    }
+
+    /// The page's turn: what was asked since the last one, and whether files of the page's changed. Nothing is taken while
+    /// the page `waits`, and only what comes before a page when the engine is not at hand (`alone`).
+    pub fn take_commands(&self, waits: bool, alone: bool) -> (VecDeque<Command>, bool) {
         let mut s = self.state();
-        s.command_bytes = 0;
         s.news = false;
-        std::mem::take(&mut s.commands)
+        let edited = std::mem::take(&mut s.edited);
+        if waits {
+            return (VecDeque::new(), edited);
+        }
+        s.holding = false;
+        let count = if alone { s.commands.iter().position(Command::opens_a_page) } else { None };
+        let rest = count.map(|at| s.commands.split_off(at)).unwrap_or_default();
+        let taken = std::mem::replace(&mut s.commands, rest);
+        s.command_bytes = s.commands.iter().map(Command::bytes).sum();
+        if !taken.is_empty() {
+            s.progress.idle = false;
+        }
+        (taken, edited)
+    }
+
+    /// Gives back what is left of the commands taken, first in the line again. `holding`: until a page is built.
+    pub fn give_back(&self, mut commands: VecDeque<Command>, holding: bool) {
+        let mut s = self.state();
+        s.command_bytes += commands.iter().map(Command::bytes).sum::<usize>();
+        commands.append(&mut s.commands);
+        s.commands = commands;
+        s.holding = holding;
     }
 
     /// The oldest event, given to `f`, and gone when `f` takes it.
@@ -490,7 +738,10 @@ impl Shared {
         if self.state().dead.is_some() {
             return None;
         }
-        let turn = catch_unwind(AssertUnwindSafe(|| runner.get_or_insert_with(|| Box::new(Runner::new(self))).turn(self)));
+        let _pool = Pool::new();
+        let patience = if self.options.threaded { None } else { Some(PATIENCE) };
+        let turn =
+            catch_unwind(AssertUnwindSafe(|| runner.get_or_insert_with(|| Box::new(Runner::new(self))).turn(self, patience)));
         match turn {
             Ok(next) => Some(next),
             Err(payload) => {
@@ -513,16 +764,23 @@ impl Shared {
             Err(TryLockError::Poisoned(p)) => p.into_inner(),
             Err(TryLockError::WouldBlock) => return Err(Failure::new(Status::Busy, "the page is running already")),
         };
-        let here = std::thread::current().id();
         match &driven.home {
-            Some((thread, alive)) if *thread != here => {
-                if !(to_end && alive.upgrade().is_none()) {
-                    return Err(Failure::new(Status::WrongThread, "the page belongs to the thread of its first lfe_view_update, and this is another"));
+            Some((_, alive)) if !driven.is_home() => {
+                if !(to_end && alive.strong_count() == 0) {
+                    return Err(Failure::new(
+                        Status::WrongThread,
+                        "the page belongs to the thread of its first lfe_view_update, and this is another",
+                    ));
                 }
             }
             Some(_) => {}
             None if to_end => {}
-            None => driven.home = Some((here, ALIVE.with(Arc::downgrade))),
+            None => {
+                let alive = ALIVE
+                    .try_with(Arc::downgrade)
+                    .map_err(|_| Failure::new(Status::WrongThread, "this thread is ending: no page can live on it"))?;
+                driven.home = Some((this_thread(), alive));
+            }
         }
         Ok(driven)
     }
@@ -533,10 +791,15 @@ impl Shared {
             return Err(Failure::new(Status::Unsupported, "this view runs on a thread of the library's own (LFE_VIEW_THREADED)"));
         }
         not_from_wake()?;
-        let mut driven = self.at_home(false)?;
-        if let Some(left) = crate::stack::left().filter(|&l| l < LEAST_STACK) {
-            return Err(Failure::new(Status::Unsupported, format!("{} KiB of this thread's stack are left; a page needs 1 MiB", left >> 10)));
+        let (least, asks) = if self.state().others { (LEAST_STACK_SCRIPTS, 2) } else { (LEAST_STACK, 1) };
+        if let Some(left) = crate::stack::left().filter(|&l| l < least) {
+            let why = format!(
+                "{} KiB of this thread's stack are left; this page needs a thread of {asks} MiB, or LFE_VIEW_THREADED",
+                left >> 10
+            );
+            return Err(Failure::new(Status::Unsupported, why));
         }
+        let mut driven = self.at_home(false)?;
         self.heard();
         let before = self.state().gallery.number();
         let Some(next) = self.turn(&mut driven.runner) else {
@@ -553,9 +816,6 @@ impl Shared {
         let until = Instant::now() + time;
         let asked = self.state().progress.asked;
         let there = |s: &State| -> Option<Answer> {
-            if let Some(why) = &s.dead {
-                return Some(Err(Failure::new(Status::Panic, format!("the page has ended: {why}"))));
-            }
             if s.progress.answered < asked || !s.commands.is_empty() && idle {
                 return None;
             }
@@ -564,18 +824,35 @@ impl Shared {
             }
             (!idle || s.progress.idle).then_some(Ok(()))
         };
+        self.until(until, "the page did not get there in the time given", |s| there(s))
+    }
+
+    /// Runs the page, or lets it run, until `there` answers.
+    pub fn until<R>(
+        &self,
+        until: Instant,
+        late: &'static str,
+        mut there: impl FnMut(&mut State) -> Option<Answer<R>>,
+    ) -> Answer<R> {
+        not_from_wake()?;
         loop {
             let mut left = until.saturating_duration_since(Instant::now());
             if !self.options.threaded {
                 let wait = self.update()?.wait.unwrap_or(Duration::from_millis(5));
                 left = left.min(wait.clamp(Duration::from_micros(200), Duration::from_millis(5)));
             }
-            let s = self.state();
-            if let Some(answer) = there(&s) {
+            let mut s = self.state();
+            if let Some(answer) = there(&mut s) {
                 return answer;
             }
+            if s.quit {
+                return Err(Failure::new(Status::InvalidView, "the view was destroyed meanwhile"));
+            }
+            if let Some(why) = &s.dead {
+                return Err(Failure::new(Status::Panic, format!("the page has ended: {why}")));
+            }
             if Instant::now() >= until {
-                return Err(Failure::new(Status::Timeout, "the page did not get there in the time given"));
+                return Err(Failure::new(Status::Timeout, late));
             }
             // (Woken by the page's thread, or by news for a page run here.)
             drop(self.changed.wait_timeout(s, left).unwrap_or_else(PoisonError::into_inner));
@@ -597,7 +874,7 @@ impl Shared {
                         break;
                     }
                     let now = Instant::now();
-                    let ready = !s.commands.is_empty() || s.news;
+                    let ready = s.dead.is_none() && (!s.commands.is_empty() && !s.holding || s.news);
                     let wait = if ready { Some(Duration::ZERO) } else { next.wait(now) };
                     // (Not oftener than asked, whatever comes: moves and sizes wait for the next picture together.)
                     let wait = wait.map(|w| w.max((last + shortest).saturating_duration_since(now)));

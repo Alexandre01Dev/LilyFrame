@@ -94,8 +94,8 @@ impl RingForm {
         // The side whose edge is nearest for its width: a corner is shared along the line from its outer to its inner point.
         let edges = [p.1 + h.1, h.0 - p.0, h.1 - p.1, p.0 + h.0];
         let (mut side, mut best) = (0, f32::MAX);
-        for i in 0..4 {
-            let far = if self.widths[i] <= 0.0 { 1e9 } else { edges[i] / self.widths[i].max(1e-6) };
+        for (i, (edge, width)) in edges.iter().zip(&self.widths).enumerate() {
+            let far = if *width <= 0.0 { 1e9 } else { edge / width.max(1e-6) };
             if far < best {
                 (side, best) = (i, far);
             }
@@ -417,7 +417,7 @@ fn flat_image(on: &mut Target, q: &Quad, texels: &Texels, uv: &[f32; 4], [x0, y0
             if straight {
                 let from = (at.a as usize * texels.w + offset + run.start) * 4;
                 let Some(source) = texels.px.get(from..from + row.len() * 4) else { return };
-                let source = source.chunks_exact(4);
+                let source = source.as_chunks::<4>().0.iter();
                 let source = source.map(|p| (0xFF00_0000 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]), p[3]));
                 if whole {
                     lay_texels(row, ink, texels.opaque, source);

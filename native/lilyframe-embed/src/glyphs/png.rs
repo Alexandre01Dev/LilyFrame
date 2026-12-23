@@ -70,7 +70,8 @@ pub fn decode(d: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         // (tRNS of a picture without a palette: the one grey or colour that is clear, in 16 bits.)
         let is_clear = |x: usize| {
             clear.len() >= 2 * channels
-                && (0..channels).all(|c| clear[2 * c + 1] == if depth == 16 { line[2 * (x * channels + c) + 1] } else { raw(x, c) })
+                && (0..channels)
+                    .all(|c| clear[2 * c + 1] == if depth == 16 { line[2 * (x * channels + c) + 1] } else { raw(x, c) })
                 && (depth < 16 || (0..channels).all(|c| clear[2 * c] == raw(x, c)))
         };
         for x in 0..w {

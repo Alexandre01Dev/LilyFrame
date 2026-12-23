@@ -19,8 +19,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use lilyframe_truetype::split_face;
 
 use super::mac::{self, COLORED, Cf, Ref};
-use super::text::{self, Cluster, clusters, draws_nothing, han_of, is_cjk, script};
 use super::sfnt;
+use super::text::{self, Cluster, clusters, draws_nothing, han_of, is_cjk, script};
 
 #[repr(C)]
 struct Range {
@@ -71,6 +71,8 @@ const CJK: [(&str, [&str; 2], [&str; 2]); 4] = [
 /// What is remembered: characters' fonts (a long page in several scripts has some thousands), then faces and families. A page
 /// names what it likes: past these all are forgotten, and asked again.
 const MOST_ANSWERS: usize = 16384;
+/// The most bytes of what they are kept under.
+const MOST_ANSWERED: usize = 8 << 20;
 const MOST_NAMES: usize = 1024;
 
 fn string(s: &str) -> Option<Cf> {
@@ -110,7 +112,7 @@ fn openable_name(font: &Cf) -> Option<String> {
     if !matches!(kind.as_str(), "ttf" | "otf" | "ttc" | "otc") || !(system || own()) {
         return None;
     }
-    sfnt::full_name(&mac::table(font, b"name"))
+    sfnt::full_name(&mac::table(font, b"name", usize::MAX))
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -143,7 +145,8 @@ fn family_face(family: &str, style: Style) -> Option<Cf> {
     let font = unsafe {
         let asked = mac::dictionary(&[(kCTFontFamilyNameAttribute, name.get())])?;
         let asked = Cf::of(mac::CTFontDescriptorCreateWithAttributes(asked.get()))?;
-        let mandatory = Cf::of(CFSetCreate(null(), &raw const kCTFontFamilyNameAttribute, 1, (&raw const kCFTypeSetCallBacks).cast()))?;
+        let mandatory =
+            Cf::of(CFSetCreate(null(), &raw const kCTFontFamilyNameAttribute, 1, (&raw const kCFTypeSetCallBacks).cast()))?;
         let found = Cf::of(CTFontDescriptorCreateMatchingFontDescriptor(asked.get(), mandatory.get()))?;
         Cf::of(mac::CTFontCreateWithFontDescriptor(found.get(), ASKED, null()))?
     };
@@ -225,19 +228,31 @@ struct Asked<'a> {
     han: &'static str,
 }
 
+impl Asked<'_> {
+    fn key(&self) -> String {
+        let Style { bold, italic } = self.style;
+        format!("{}\n{bold}{italic}{}\n{}", self.face, self.han, self.families.join("\n"))
+    }
+}
+
 #[derive(Default)]
 struct Fallback {
     bases: HashMap<(String, Style), Arc<Base>>,
     families: HashMap<(String, Style), Option<Arc<Named>>>,
-    answers: HashMap<String, Arc<Answer>>,
+    /// The number of what a text is asked with (`Asked::key`): a list of families may be long, and is not to be copied for
+    /// each character of a text.
+    lists: HashMap<String, u64>,
+    /// Never one given before, so that an answer kept is of the list it says.
+    next: u64,
+    /// By a list's number and a cluster's code points.
+    answers: HashMap<(u64, Vec<u32>), Arc<Answer>>,
+    /// The bytes of the keys of both.
+    answered: usize,
 }
 
 impl Fallback {
-    /// Forgets what there is too much of, between two texts.
+    /// Forgets the faces there are too many of, between two texts.
     fn trim(&mut self) {
-        if self.answers.len() >= MOST_ANSWERS {
-            self.answers.clear();
-        }
         if self.bases.len() + self.families.len() >= MOST_NAMES {
             self.bases.clear();
             self.families.clear();
@@ -294,14 +309,37 @@ impl Fallback {
         known.clone().filter(|named| covers(&named.face, cluster))
     }
 
-    fn answer(&mut self, asked: &Asked, cluster: &Cluster) -> Arc<Answer> {
-        let Style { bold, italic } = asked.style;
-        let mut key = format!("{}\n{bold}{italic}{}\n{}\n", asked.face, asked.han, asked.families.join("\n"));
-        key.extend(text::code_points(cluster.units).map(|c| format!("{c:x} ")));
+    /// Forgets the answers there are too many of. (The text being read keeps its list's number, which no other will have.)
+    fn forget(&mut self) {
+        if self.answers.len() >= MOST_ANSWERS || self.answered >= MOST_ANSWERED {
+            self.answers.clear();
+            self.lists.clear();
+            self.answered = 0;
+        }
+    }
+
+    /// The number of what a text is asked with.
+    fn list(&mut self, asked: &Asked) -> u64 {
+        let key = asked.key();
+        if let Some(&known) = self.lists.get(&key) {
+            return known;
+        }
+        self.forget();
+        self.next += 1;
+        self.answered += key.len() + size_of::<(String, u64)>();
+        self.lists.insert(key, self.next);
+        self.next
+    }
+
+    /// The answer for a cluster of a text whose `asked` has the number `list`.
+    fn answer(&mut self, asked: &Asked, list: u64, cluster: &Cluster) -> Arc<Answer> {
+        let key = (list, text::code_points(cluster.units).collect::<Vec<u32>>());
         if let Some(known) = self.answers.get(&key) {
             return Arc::clone(known);
         }
         let made = Arc::new(self.choose(asked, cluster));
+        self.forget();
+        self.answered += size_of_val(key.1.as_slice()) + size_of_val(&key);
         self.answers.insert(key, Arc::clone(&made));
         made
     }
@@ -373,7 +411,7 @@ impl Fallback {
     /// The runs of a text, each with the family it is drawn in; empty, its own face.
     fn runs(&mut self, asked: &Asked, text: &[u16]) -> Vec<(usize, String)> {
         self.trim();
-        let base = self.base(asked.face, asked.style);
+        let (base, list) = (self.base(asked.face, asked.style), self.list(asked));
         let mut pieces: Vec<(Cluster, String)> = Vec::new();
         // The clusters of the part being read that only a font of the system's can draw.
         let mut left: Vec<usize> = Vec::new();
@@ -381,7 +419,7 @@ impl Fallback {
         for cluster in clusters(text) {
             let own = script(cluster.first);
             if cluster.in_colors() != colors || (own != 0 && part != 0 && own != part) {
-                self.share(asked, &mut pieces, &mut left);
+                self.share(asked, list, &mut pieces, &mut left);
                 (part, colors) = (0, cluster.in_colors());
             }
             if own != 0 {
@@ -392,7 +430,7 @@ impl Fallback {
                 && !draws_nothing(cluster.first)
                 && !covers(face, &cluster)
             {
-                let alone = self.answer(asked, &cluster);
+                let alone = self.answer(asked, list, &cluster);
                 if alone.chosen.is_some() {
                     left.push(pieces.len());
                 } else {
@@ -401,7 +439,7 @@ impl Fallback {
             }
             pieces.push((cluster, family));
         }
-        self.share(asked, &mut pieces, &mut left);
+        self.share(asked, list, &mut pieces, &mut left);
         let mut runs: Vec<(usize, String)> = Vec::new();
         for (cluster, family) in pieces {
             match runs.last_mut() {
@@ -417,7 +455,7 @@ impl Fallback {
     /// `UniqueSystemFontForHintList`): the arrow of "☯ ⇦" is drawn in the yin-yang's face, alone it has another. It is the
     /// first character left, or when that one is of no script the first of a script (`ChooseHintIndex`): the kana of "〚あ"
     /// is drawn in the face it has alone, not in the bracket's.
-    fn share(&mut self, asked: &Asked, pieces: &mut [(Cluster, String)], left: &mut Vec<usize>) {
+    fn share(&mut self, asked: &Asked, list: u64, pieces: &mut [(Cluster, String)], left: &mut Vec<usize>) {
         left.sort_by_key(|&at| pieces.get(at).is_none_or(|(cluster, _)| script(cluster.first) == 0));
         let mut drawn = vec![false; left.len()];
         let mut tried: Vec<Arc<Answer>> = Vec::new();
@@ -426,7 +464,7 @@ impl Fallback {
                 continue;
             }
             let Some((cluster, family)) = pieces.get_mut(left[first]) else { continue };
-            let answer = self.answer(asked, cluster);
+            let answer = self.answer(asked, list, cluster);
             family.clone_from(&answer.name);
             // (Each font once: a long text of characters no font has costs one look at each.)
             if tried.iter().any(|known| known.name == answer.name) {
@@ -450,8 +488,19 @@ impl Fallback {
 /// `font_fallback::RunsFn`: the runs of a text by the font that draws them, from the page engine's own request.
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn runs(
-    text: *const u16, length: i32, face: *const c_char, families: *const c_char, _first: *const c_char, weight: i32, italic: i32,
-    _monospace: i32, locale: *const c_char, lengths: *mut i32, names: *mut u8, room: i32, most: i32,
+    text: *const u16,
+    length: i32,
+    face: *const c_char,
+    families: *const c_char,
+    _first: *const c_char,
+    weight: i32,
+    italic: i32,
+    _monospace: i32,
+    locale: *const c_char,
+    lengths: *mut i32,
+    names: *mut u8,
+    room: i32,
+    most: i32,
 ) -> i32 {
     static FALLBACK: LazyLock<Mutex<Fallback>> = LazyLock::new(Mutex::default);
     catch_unwind(|| {
@@ -462,7 +511,7 @@ pub unsafe extern "C" fn runs(
             let asked = Asked {
                 face: read(face),
                 style: Style { bold: weight >= 600, italic: italic != 0 },
-                families: read(families).split('\n').filter(|name| !name.is_empty()).collect(),
+                families: text::families(read(families)),
                 han: han_of(read(locale)),
             };
             let runs = FALLBACK.lock().unwrap_or_else(PoisonError::into_inner).runs(&asked, text);

@@ -2,7 +2,7 @@
 //! context the engine gives: OpenGL's, looked for by name; Metal's and Direct3D 11's, methods of the engine's objects.
 //! Nothing here is linked to a graphics library, and nothing of the engine's is kept after the call.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 
 use crate::error::{Answer, Failure, Status};
 use crate::picture::{Format, Rect};
@@ -24,13 +24,28 @@ impl Picture<'_> {
     fn at(&self, r: &Rect) -> *const u8 {
         self.pixels[r.y as usize * self.stride() + r.x as usize * 4..].as_ptr()
     }
+
+    /// The pixels of a rectangle, one row after the other, red and blue changed over.
+    fn swapped(&self, r: &Rect) -> Vec<u8> {
+        let mut rows = vec![0; r.width as usize * 4 * r.height as usize];
+        let from = &self.pixels[r.y as usize * self.stride() + r.x as usize * 4..];
+        for (to, row) in rows.chunks_exact_mut(r.width as usize * 4).zip(from.chunks(self.stride())) {
+            for (to, p) in to.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+                to.copy_from_slice(&[p[2], p[1], p[0], p[3]]);
+            }
+        }
+        rows
+    }
 }
 
 fn wrong_size(wanted: (u32, u32), is: (u64, u64)) -> Answer {
     if (u64::from(wanted.0), u64::from(wanted.1)) == is {
         return Ok(());
     }
-    Err(Failure::new(Status::BufferTooSmall, format!("the picture is {} by {} pixels, the texture {} by {}", wanted.0, wanted.1, is.0, is.1)))
+    Err(Failure::new(
+        Status::BufferTooSmall,
+        format!("the picture is {} by {} pixels, the texture {} by {}", wanted.0, wanted.1, is.0, is.1),
+    ))
 }
 
 // ---- OpenGL 3, OpenGL ES 3. ----
@@ -51,6 +66,8 @@ const GL_UNPACK_ALIGNMENT: u32 = 0x0CF5;
 const GL_PIXEL_UNPACK_BUFFER: u32 = 0x88EC;
 const GL_PIXEL_UNPACK_BUFFER_BINDING: u32 = 0x88EF;
 const GL_VERSION: u32 = 0x1F02;
+const GL_TEXTURE_WIDTH: u32 = 0x1000;
+const GL_TEXTURE_HEIGHT: u32 = 0x1001;
 const GL_RGBA: u32 = 0x1908;
 const GL_BGRA: u32 = 0x80E1;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
@@ -60,16 +77,16 @@ const GL_UNSIGNED_BYTE: u32 = 0x1401;
 /// (GL_TEXTURE_2D, four channels of 8 bits, of the picture's size).
 pub unsafe fn opengl(get: GetProc, texture: u32, picture: &Picture) -> Answer {
     macro_rules! find {
-        ($name:literal, $t:ty) => {{
+        (? $name:literal, $t:ty) => {{
             // SAFETY: the engine's own finder, given a name that ends with a NUL.
             let found = unsafe { get($name.as_ptr()) };
-            // (Some finders answer 1, 2, 3 or -1 for none.)
-            if matches!(found as isize, -1..=3) {
-                return Err(Failure::new(Status::Unsupported, format!("OpenGL without {}", $name.to_string_lossy())));
-            }
-            // SAFETY: OpenGL's own function of that name, whose type this is.
-            unsafe { std::mem::transmute::<*mut c_void, $t>(found) }
+            // SAFETY: OpenGL's own function of that name, whose type this is. (Some finders answer 1, 2, 3 or -1 for none.)
+            (!matches!(found as isize, -1..=3)).then(|| unsafe { std::mem::transmute::<*mut c_void, $t>(found) })
         }};
+        ($name:literal, $t:ty) => {
+            find!(?$name, $t)
+                .ok_or_else(|| Failure::new(Status::Unsupported, format!("OpenGL without {}", $name.to_string_lossy())))?
+        };
     }
     let get_string = find!(c"glGetString", gl_fn!((u32) -> *const u8));
     let get_integer = find!(c"glGetIntegerv", gl_fn!((u32, *mut i32)));
@@ -77,11 +94,20 @@ pub unsafe fn opengl(get: GetProc, texture: u32, picture: &Picture) -> Answer {
     let bind_buffer = find!(c"glBindBuffer", gl_fn!((u32, u32)));
     let store = find!(c"glPixelStorei", gl_fn!((u32, i32)));
     let upload = find!(c"glTexSubImage2D", gl_fn!((u32, i32, i32, i32, i32, i32, u32, u32, *const c_void)));
+    let is_texture = find!(? c"glIsTexture", gl_fn!((u32) -> u8));
+    let level = find!(? c"glGetTexLevelParameteriv", gl_fn!((u32, i32, u32, *mut i32)));
     // SAFETY: OpenGL's functions as OpenGL has them, in a context the caller vouches for; the rows uploaded are within the
     // picture, and every setting changed is put back.
     unsafe {
-        if get_string(GL_VERSION).is_null() {
+        let version = get_string(GL_VERSION);
+        if version.is_null() {
             return Err(Failure::argument("no OpenGL context is current on this thread"));
+        }
+        // (ES takes no BGRA for a GL_RGBA8 texture, whatever its extensions say, and may name functions it does not have.)
+        let es = CStr::from_ptr(version.cast()).to_bytes().starts_with(b"OpenGL ES");
+        let (swap, level) = (es && picture.format == Format::Bgra, level.filter(|_| !es));
+        if is_texture.is_some_and(|is| is(texture) == 0) {
+            return Err(Failure::argument(format!("{texture} is no texture of the current OpenGL context")));
         }
         let read = |name: u32| {
             let mut v = 0i32;
@@ -89,25 +115,48 @@ pub unsafe fn opengl(get: GetProc, texture: u32, picture: &Picture) -> Answer {
             v
         };
         let (bound, buffer) = (read(GL_TEXTURE_BINDING_2D), read(GL_PIXEL_UNPACK_BUFFER_BINDING));
-        let wanted = [(GL_UNPACK_ALIGNMENT, 4), (GL_UNPACK_ROW_LENGTH, picture.size.0 as i32), (GL_UNPACK_SKIP_ROWS, 0), (GL_UNPACK_SKIP_PIXELS, 0)];
+        let wanted = [
+            (GL_UNPACK_ALIGNMENT, 4),
+            (GL_UNPACK_ROW_LENGTH, picture.size.0 as i32),
+            (GL_UNPACK_SKIP_ROWS, 0),
+            (GL_UNPACK_SKIP_PIXELS, 0),
+        ];
         let before = wanted.map(|(name, _)| read(name));
         bind_buffer(GL_PIXEL_UNPACK_BUFFER, 0);
         bind_texture(GL_TEXTURE_2D, texture);
         for (name, value) in wanted {
             store(name, value);
         }
-        let format = if picture.format == Format::Bgra { GL_BGRA } else { GL_RGBA };
-        for r in picture.dirty {
+        // (A name of another kind of texture is not bound: what the engine has bound is not written.)
+        let mut fits = if read(GL_TEXTURE_BINDING_2D) as u32 == texture {
+            Ok(())
+        } else {
+            Err(Failure::argument(format!("{texture} is not a GL_TEXTURE_2D")))
+        };
+        if let (Ok(()), Some(level)) = (&fits, level) {
+            let mut is = [0i32; 2];
+            level(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &mut is[0]);
+            level(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &mut is[1]);
+            fits = wrong_size(picture.size, (is[0] as u64, is[1] as u64));
+        }
+        let format = if picture.format == Format::Bgra && !swap { GL_BGRA } else { GL_RGBA };
+        for r in picture.dirty.iter().filter(|_| fits.is_ok()) {
             let (x, y, w, h) = (r.x as i32, r.y as i32, r.width as i32, r.height as i32);
-            upload(GL_TEXTURE_2D, 0, x, y, w, h, format, GL_UNSIGNED_BYTE, picture.at(r).cast());
+            if swap {
+                let rows = picture.swapped(r);
+                store(GL_UNPACK_ROW_LENGTH, w);
+                upload(GL_TEXTURE_2D, 0, x, y, w, h, format, GL_UNSIGNED_BYTE, rows.as_ptr().cast());
+            } else {
+                upload(GL_TEXTURE_2D, 0, x, y, w, h, format, GL_UNSIGNED_BYTE, picture.at(r).cast());
+            }
         }
         for ((name, _), value) in wanted.into_iter().zip(before) {
             store(name, value);
         }
         bind_texture(GL_TEXTURE_2D, bound as u32);
         bind_buffer(GL_PIXEL_UNPACK_BUFFER, buffer as u32);
+        fits
     }
-    Ok(())
 }
 
 /// The system's own OpenGL, for an engine that gives no finder.
@@ -120,7 +169,9 @@ pub fn system_gl() -> Option<GetProc> {
     static LIBRARY: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     fn library() -> usize {
         // SAFETY: the system's framework, already loaded in a program that has an OpenGL context (RTLD_NOLOAD, RTLD_LAZY).
-        *LIBRARY.get_or_init(|| unsafe { dlopen(c"/System/Library/Frameworks/OpenGL.framework/OpenGL".as_ptr(), 0x10 | 0x1) as usize })
+        *LIBRARY.get_or_init(|| unsafe {
+            dlopen(c"/System/Library/Frameworks/OpenGL.framework/OpenGL".as_ptr(), 0x10 | 0x1) as usize
+        })
     }
     unsafe extern "C" fn find(name: *const c_char) -> *mut c_void {
         // SAFETY: a library that stays loaded, a name that ends with a NUL.
@@ -183,10 +234,14 @@ pub mod metal {
             wrong_size(picture.size, (get(c"width") as u64, get(c"height") as u64))?;
             let wanted = if picture.format == Format::Bgra { BGRA8_UNORM } else { RGBA8_UNORM };
             if get(c"pixelFormat") != wanted {
-                return Err(Failure::argument("the Metal texture is not of the view's format (BGRA8Unorm, or RGBA8Unorm for LFE_FORMAT_RGBA)"));
+                return Err(Failure::argument(
+                    "the Metal texture is not of the view's format (BGRA8Unorm, or RGBA8Unorm for LFE_FORMAT_RGBA)",
+                ));
             }
             if get(c"storageMode") >= STORAGE_PRIVATE {
-                return Err(Failure::argument("the Metal texture is private to the graphics card: make it shared or managed, or use lfe_view_acquire"));
+                return Err(Failure::argument(
+                    "the Metal texture is private to the graphics card: make it shared or managed, or use lfe_view_acquire",
+                ));
             }
             let replace = std::mem::transmute::<unsafe extern "C" fn(), Replace>(send);
             let selector = sel_registerName(c"replaceRegion:mipmapLevel:withBytes:bytesPerRow:".as_ptr());
@@ -258,7 +313,9 @@ pub mod d3d11 {
             wrong_size(picture.size, (u64::from(desc.width), u64::from(desc.height)))?;
             let formats = if picture.format == Format::Bgra { BGRA } else { RGBA };
             if !formats.contains(&desc.format) || desc.usage != USAGE_DEFAULT || desc.sample_count > 1 {
-                return Err(Failure::argument("the texture is not of the view's format (B8G8R8A8, or R8G8B8A8 for LFE_FORMAT_RGBA), usage DEFAULT, one sample"));
+                return Err(Failure::argument(
+                    "the texture is not of the view's format (B8G8R8A8, or R8G8B8A8 for LFE_FORMAT_RGBA), usage DEFAULT, one sample",
+                ));
             }
             let update = std::mem::transmute::<*const c_void, Update>(method(context, UPDATE_SUBRESOURCE));
             for r in picture.dirty {
@@ -273,7 +330,7 @@ pub mod d3d11 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     /// One update as a Direct3D context was given it: its area, its first byte, its row.
     type Update = (d3d11::Area, u8, u32);
@@ -281,6 +338,9 @@ mod tests {
     thread_local! {
         static UPDATES: RefCell<Vec<Update>> = const { RefCell::new(Vec::new()) };
         static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static BOUND: Cell<i32> = const { Cell::new(0) };
+        static LEVEL: Cell<i32> = const { Cell::new(4) };
+        static VERSION: Cell<&'static CStr> = const { Cell::new(c"3.3") };
     }
 
     #[repr(C)]
@@ -294,7 +354,15 @@ mod tests {
         unsafe { *out = (*this.cast::<Fake>()).desc };
     }
 
-    unsafe extern "system" fn update(_: *mut c_void, _: *mut c_void, level: u32, area: *const d3d11::Area, from: *const c_void, row: u32, _: u32) {
+    unsafe extern "system" fn update(
+        _: *mut c_void,
+        _: *mut c_void,
+        level: u32,
+        area: *const d3d11::Area,
+        from: *const c_void,
+        row: u32,
+        _: u32,
+    ) {
         assert_eq!(level, 0);
         // SAFETY: the test's own picture.
         UPDATES.with(|u| u.borrow_mut().push(unsafe { (*area, *from.cast::<u8>(), row) }));
@@ -328,13 +396,25 @@ mod tests {
 
     // An OpenGL of the test's own, that notes what it is asked and has a state to be put back.
     unsafe extern "C" fn get_string(_: u32) -> *const u8 {
-        c"3.3".as_ptr().cast()
+        VERSION.with(Cell::get).as_ptr().cast()
+    }
+    unsafe extern "C" fn is_texture(t: u32) -> u8 {
+        u8::from(t != 9)
+    }
+    unsafe extern "C" fn level(_: u32, _: i32, name: u32, out: *mut i32) {
+        // SAFETY: the library's own variable.
+        unsafe { *out = if name == GL_TEXTURE_WIDTH { LEVEL.with(Cell::get) } else { 3 } };
     }
     unsafe extern "C" fn get_integer(name: u32, out: *mut i32) {
+        let bound = BOUND.with(Cell::get);
         // SAFETY: the library's own variable.
-        unsafe { *out = name as i32 };
+        unsafe { *out = if name == GL_TEXTURE_BINDING_2D && bound != 0 { bound } else { name as i32 } };
     }
     unsafe extern "C" fn bind_texture(_: u32, t: u32) {
+        // (8: a texture of another kind, which is not bound here.)
+        if t != 8 {
+            BOUND.with(|b| b.set(t as i32));
+        }
         CALLS.with(|c| c.borrow_mut().push(format!("texture {t}")));
     }
     unsafe extern "C" fn bind_buffer(_: u32, b: u32) {
@@ -358,6 +438,8 @@ mod tests {
             "glBindBuffer" => bind_buffer as *mut c_void,
             "glPixelStorei" => store as *mut c_void,
             "glTexSubImage2D" => upload as *mut c_void,
+            "glIsTexture" => is_texture as *mut c_void,
+            "glGetTexLevelParameteriv" => level as *mut c_void,
             _ => std::ptr::null_mut(),
         }
     }
@@ -376,7 +458,24 @@ mod tests {
         let calls = CALLS.with(|c| c.take());
         assert!(calls.contains(&"upload 0 1 4 2 80e1 16".to_owned()), "{calls:?}");
         assert_eq!(calls.last().map(String::as_str), Some(&*format!("buffer {GL_PIXEL_UNPACK_BUFFER_BINDING}")));
-        assert!(calls.contains(&format!("texture {GL_TEXTURE_BINDING_2D}")) && calls.contains(&format!("store cf2 {GL_UNPACK_ROW_LENGTH}")));
+        assert!(
+            calls.contains(&format!("texture {GL_TEXTURE_BINDING_2D}"))
+                && calls.contains(&format!("store cf2 {GL_UNPACK_ROW_LENGTH}"))
+        );
+        // One that is gone, one of another kind, one of another size: nothing is written, whatever is bound.
+        for (texture, width, status) in
+            [(9, 4, Status::InvalidArgument), (8, 4, Status::InvalidArgument), (7, 5, Status::BufferTooSmall)]
+        {
+            LEVEL.with(|l| l.set(width));
+            // SAFETY: as above.
+            assert_eq!(unsafe { opengl(find, texture, &picture) }.expect_err("refused").status, status);
+            assert!(!CALLS.with(|c| c.take()).iter().any(|c| c.starts_with("upload")));
+        }
+        // ES takes RGBA alone, and may name a function it does not have.
+        VERSION.with(|v| v.set(c"OpenGL ES 3.0"));
+        // SAFETY: as above.
+        unsafe { opengl(find, 7, &picture) }.expect("filled");
+        assert!(CALLS.with(|c| c.take()).contains(&"upload 0 1 4 2 1908 18".to_owned()));
         // SAFETY: as above.
         assert_eq!(unsafe { opengl(find_nothing, 7, &picture) }.expect_err("no OpenGL").status, Status::Unsupported);
     }

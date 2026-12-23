@@ -5,7 +5,7 @@ use super::filters::blurred;
 use super::layers::blend;
 use super::pixel::{Area, Picture, Scratch, meet, moved};
 use super::*;
-use lilyframe_host::draw::{ClipRound, ColorMatrix, FilterOp, Item, ItemKind, NodeFilter, Rect, Shape};
+use lilyframe_host::draw::{ClipRound, ColorMatrix, FilterOp, FilterOpKind, Item, ItemKind, NodeFilter, Rect, Shape};
 
 const WHITE: u32 = 0xFFFF_FFFF;
 const BLACK: u32 = 0x0000_00FF;
@@ -119,7 +119,7 @@ fn dashes_and_dots_follow_the_line() {
 #[test]
 fn blend_modes_give_the_standards_values() {
     // Opaque grey levels under and over: 0.25 * 255 = 63.75 is not a level, so 51 (0.2), 102 (0.4), 204 (0.8).
-    let grey = |v: u32| 0xFF00_0000 | v * 0x01_0101;
+    let grey = |v: u32| 0xFF00_0000 | (v * 0x01_0101);
     let of = |mode: u8, under: u32, over: u32| blend(grey(under), grey(over), 1.0, mode) & 255;
     let hand = [
         // Mode; 0.8 on 0.4; 0.4 on 0.8; 0.2 on 0.2.
@@ -229,6 +229,29 @@ fn a_backdrop_blurs_what_is_under_its_box_alone() {
     near(at(&page, 29, 10), 0xFF6E_6E6E, 2);
     near(at(&page, 30, 10), 0xFF91_9191, 2);
     assert_eq!((at(&page, 45, 0), at(&page, 49, 19), at(&page, 55, 0)), (LIT, LIT, LIT));
+}
+
+#[test]
+fn a_filtered_layer_sees_all_that_is_under_it() {
+    // Its first thing, a backdrop that only inverts, sees the page; its filter then moves the whole down ten pixels, past
+    // what a band of the page or a part drawn again holds.
+    let invert = Item { thickness: 1.0, texture: 2, uv: Rect::default(), ..item(ItemKind::Backdrop, [0.0, 0.0, 40.0, 64.0], 0) };
+    let mut page = list(vec![rect([0.0, 0.0, 40.0, 128.0], 0xFF00_00FF), begin(1.0, 1, false, 0), invert, end()]);
+    page.filters.push(NodeFilter::new([FilterOp::text_shadow(0.0, 10.0, 0.0, BLACK)]));
+    page.filters.push(NodeFilter::new([FilterOp::colors(ColorMatrix::linear(-1.0, 1.0))]));
+    page.filters[0].ops[0].kind = FilterOpKind::Depth;
+    page.filters[0].ops[0].rgba = WHITE;
+    let textures = Textures::default();
+    let mut follower = painted(&page, &textures, (40, 128), 0);
+    assert_eq!([30, 70, 80].map(|y| at(&follower, 5, y)), [0xFF00_FFFF, 0xFF00_FFFF, 0xFFFF_0000]);
+    let mut banded = Painter::new();
+    (banded.threads, banded.alone) = (4, 0);
+    banded.draw(&page, &textures, (40, 128), 1.0, 0);
+    assert!(banded.pixels() == follower.pixels());
+    // What is under its lower edge changes: so does what it shows below it, in other tiles.
+    page.items.insert(1, rect([0.0, 60.0, 40.0, 4.0], 0x0000_FFFF));
+    follower.draw(&page, &textures, (40, 128), 1.0, 0);
+    assert_eq!([50, 62, 70].map(|y| at(&follower, 5, y)), [0xFF00_FFFF, 0xFFFF_FF00, 0xFFFF_FF00]);
 }
 
 #[test]
@@ -542,7 +565,7 @@ impl Maker {
             }
         });
         let ops: Vec<FilterOp> = ops.collect();
-        NodeFilter { ops, ..NodeFilter::default() }
+        NodeFilter { ops }
     }
 
     fn shape(&mut self) -> Shape {
@@ -643,6 +666,30 @@ impl Maker {
         page
     }
 
+    /// Puts the list in a layer without a filter, one time in three behind a mask, and in it, somewhere, a large filtered
+    /// one with what it holds.
+    fn wrap(&mut self, page: &mut DrawList) {
+        // (Marks without their pair would end the layer early: most lists lose theirs.)
+        if !self.dice.one_in(4) {
+            page.items.retain(|i| !i.kind.is_layer_mark());
+        }
+        for _ in 0..1 + self.dice.under(2) {
+            let at = self.dice.under(page.items.len() as u32 + 1) as usize;
+            let (filter, wide) = (1 + self.dice.under(3), self.dice.from(100.0, 200.0));
+            let content = rect([self.dice.from(-20.0, 60.0), self.dice.from(-20.0, 30.0), wide, 140.0], self.color());
+            let inner = [Item { clip: self.dice.under(3) as i32 - 1, ..begin(1.0, filter, false, 0) }, content, end()];
+            page.items.splice(at..at, inner);
+        }
+        let blend = if self.dice.one_in(3) { self.dice.under(16) as u8 } else { 0 };
+        let mut outer = vec![begin(self.dice.from(0.2, 1.0), 0, true, blend)];
+        if self.dice.one_in(3) {
+            outer.extend([rect([10.0, 10.0, 190.0, 140.0], self.color()), Item { kind: ItemKind::LayerMask, ..end() }]);
+        }
+        page.items.splice(0..0, outer);
+        page.items.push(end());
+        page.items.push(rect([self.dice.from(0.0, 200.0), 50.0, 20.0, 20.0], self.color()));
+    }
+
     /// One thing of the list, or a few, changed.
     fn change(&mut self, page: &mut DrawList) {
         for _ in 0..1 + self.dice.under(2) {
@@ -689,46 +736,67 @@ fn some_textures(dice: &mut Dice) -> (Textures, Vec<u32>) {
 }
 
 /// Lists drawn, changed and drawn again: what a painter that follows them has is what one that starts anew draws.
-fn follow(seed: u64, lists: u32, wild: bool) {
+fn follow(seed: u64, lists: u32, wild: bool, wrapped: bool) {
     let mut dice = Dice(seed);
     let (textures, numbers) = some_textures(&mut dice);
     let mut maker = Maker { dice, wild, textures: numbers };
     let mut follower = Painter::new();
-    let (mut partial, mut frames) = (0, 0);
+    let (mut partial, mut frames, mut nested) = (0, 0, 0);
     for round in 0..lists {
+        (follower.threads, follower.alone) = if round % 2 == 0 { (1, ALONE) } else { (3, 0) };
         let count = 1 + maker.dice.under(24);
         let mut page = maker.list(count);
         let scale = maker.dice.pick(&[1.0, 1.0, 1.5, 2.0, 0.8]);
+        // (A larger one now and then: its filtered layers are drawn apart, by all threads, and kept.)
+        let size = if wrapped || maker.dice.one_in(8) { (230, 170) } else { SIZE };
+        if wrapped {
+            maker.wrap(&mut page);
+        }
         let clear = maker.dice.pick(&[0, LIT, 0x8040_2010]);
         for step in 0..4 {
-            let parts = follower.draw(&page, &textures, SIZE, scale, clear);
+            let parts = follower.draw(&page, &textures, size, scale, clear);
             let before = follower.pixels();
             assert!(before.iter().all(|p| [0, 8, 16].iter().all(|s| (p >> s) & 255 <= p >> 24)), "a colour above its alpha");
-            assert!(parts.iter().all(|p| p[2] > 0 && p[3] > 0 && p[0] + p[2] <= SIZE.0 && p[1] + p[3] <= SIZE.1));
+            assert!(parts.iter().all(|p| p[2] > 0 && p[3] > 0 && p[0] + p[2] <= size.0 && p[1] + p[3] <= size.1));
             frames += 1;
-            partial += u32::from(parts.iter().map(|p| p[2] * p[3]).sum::<u32>() < SIZE.0 * SIZE.1);
+            let scene = Scene::new(&page, &textures, [0, 0, size.0 as i32, size.1 as i32], scale);
+            nested += u32::from(scene.nodes.iter().any(|n| matches!(&n.what, What::Group(g) if g.heavy && !g.whole)));
+            partial += u32::from(parts.iter().map(|p| p[2] * p[3]).sum::<u32>() < size.0 * size.1);
             let mut anew = Painter::new();
-            anew.threads = 1 + step % 2 * 3;
-            anew.draw(&page, &textures, SIZE, scale, clear);
+            (anew.threads, anew.alone) = (1 + step % 2 * 3, 0);
+            anew.draw(&page, &textures, size, scale, clear);
             if let Some(at) = anew.pixels().iter().zip(before).position(|(a, b)| a != b) {
-                let (x, y) = (at as u32 % SIZE.0, at as u32 / SIZE.0);
+                let (x, y) = (at as u32 % size.0, at as u32 / size.0);
                 let (a, b) = (anew.pixels()[at], before[at]);
                 panic!("seed {seed} list {round} step {step}: at {x}, {y} {b:08X} for {a:08X}; drawn {parts:?}\n{page:#?}");
             }
             maker.change(&mut page);
         }
     }
-    println!("{frames} frames, {partial} of them drawn in part");
+    println!("{frames} frames, {partial} of them drawn in part, {nested} with a large filtered layer within a plain one");
 }
 
 #[test]
 fn a_part_drawn_again_is_what_the_whole_is() {
-    follow(0x1234_5678_9ABC_DEF1, 600, false);
+    follow(0x1234_5678_9ABC_DEF1, 600, false, false);
 }
 
 #[test]
 fn hostile_lists_are_drawn_like_others() {
-    follow(0xFEDC_BA98_7654_3211, 900, true);
+    follow(0xFEDC_BA98_7654_3211, 900, true, false);
+}
+
+#[test]
+fn filtered_layers_within_others_are_drawn_like_others() {
+    follow(0x0F0F_1234_5678_9ABD, 250, false, true);
+}
+
+#[test]
+#[ignore = "long: in release"]
+fn many_more_lists() {
+    for seed in 1..=8 {
+        follow(0x9E37_79B9_7F4A_7C15u64.wrapping_mul(seed), 4000, seed % 2 == 0, seed % 4 < 2);
+    }
 }
 
 #[test]
@@ -786,18 +854,166 @@ fn a_page_of_filters_is_bounded() {
     assert_eq!(scene.nodes.iter().filter(|n| matches!(n.what, What::Quad(_))).count(), 500);
 }
 
+// ---- What a list may cost. ----
+
+/// The pixels of the pictures a frame asked for, all threads together.
+fn asked(painter: &mut Painter) -> u64 {
+    painter.scratch.iter_mut().map(|s| std::mem::take(&mut s.asked).0).sum()
+}
+
+#[test]
+fn a_blurred_layer_within_a_faded_one_is_drawn_once() {
+    let marks = [rect([4.0, 4.0, 8.0, 8.0], 0xFF00_00FF), rect([580.0, 580.0, 8.0, 8.0], 0x00FF_00FF)];
+    let mut page = list(vec![begin(0.5, 0, true, 0), rect([0.0, 0.0, 600.0, 600.0], WHITE), begin(1.0, 1, false, 0)]);
+    page.items.extend([rect([20.0, 20.0, 560.0, 560.0], 0x2040_80FF), end(), marks[0], marks[1], end()]);
+    page.filters.push(NodeFilter::new([FilterOp::blur(20.0)]));
+    let textures = Textures::default();
+    let mut costs = Vec::new();
+    for threads in [1, 8] {
+        let mut painter = Painter::new();
+        (painter.threads, painter.alone) = (threads, 0);
+        painter.draw(&page, &textures, (600, 600), 1.0, 0);
+        costs.push(asked(&mut painter));
+        // Two corners of it change: not the blurred layer under them.
+        for (at, x) in [(5, 6.0), (6, 578.0)] {
+            page.items[at].rect.x = x;
+        }
+        painter.draw(&page, &textures, (600, 600), 1.0, 0);
+        costs.push(asked(&mut painter));
+        assert!(painter.pixels() == painted(&page, &textures, (600, 600), 0).pixels());
+        (page.items[5], page.items[6]) = (marks[0], marks[1]);
+    }
+    println!("pixels asked for: {costs:?}");
+    // (The faded layer's, the blurred one's, and the blur's two.)
+    assert!([costs[0], costs[2]].iter().all(|c| *c <= 4 * 600 * 600), "{costs:?}");
+    assert!([costs[1], costs[3]].iter().all(|c| *c <= 600 * 600), "{costs:?}");
+}
+
+#[test]
+fn a_small_layer_across_many_bands_is_not_begun_in_each() {
+    let mut page = list(vec![begin(1.0, 1, false, 0), rect([4.0, 4.0, 2.0, 1990.0], WHITE), end()]);
+    page.filters.push(NodeFilter::new([FilterOp::blur(1.0)]));
+    let mut painter = Painter::new();
+    (painter.threads, painter.alone) = (16, 0);
+    painter.draw(&page, &Textures::default(), (200, 2000), 1.0, 0);
+    let asked = asked(&mut painter);
+    assert!(asked <= 4 * 8 * 2000, "{asked}");
+}
+
+#[test]
+fn no_picture_is_larger_than_counted() {
+    let mut maker = Maker { dice: Dice(0x0BAD_CAFE_1234_5678), wild: false, textures: Vec::new() };
+    let mut most_over = 0.0f64;
+    for round in 0..3000 {
+        let mut filter = maker.filter();
+        // (Some offsets far larger than what they move.)
+        if maker.dice.one_in(2) {
+            filter.ops.iter_mut().for_each(|op| (op.dx, op.dy) = (op.dx * 100.0, op.dy * 3.0));
+        }
+        let (steps, _) = filters::steps_of(&filter, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 1.0);
+        let mut area = |x: i32, w: u32, h: u32| {
+            let (x, y) = (maker.dice.under(x as u32 * 2 + 1) as i32 - x, maker.dice.under(41) as i32 - 20);
+            [x, y, x + 1 + maker.dice.under(w) as i32, y + 1 + maker.dice.under(h) as i32]
+        };
+        let (from, need) = (area(1200, 30, 200), area(20, 200, 30));
+        let needs = filters::needs(&steps, need);
+        let Some(from) = meet(&from, &needs[0]) else { continue };
+        let (shown, most, work) = filters::extent(&steps, &needs, from);
+        let mut scratch = Scratch::default();
+        let picture = scratch.picture(from);
+        let got = filters::run(&steps, &needs, picture, false, 1, &mut scratch);
+        assert_eq!(got.rect, shown);
+        let (all, largest) = scratch.asked;
+        most_over = most_over.max(largest as f64 / most as f64);
+        assert!(largest <= most, "round {round}: {largest} for {most}, {from:?} to {need:?}, {steps:?}");
+        assert!(all <= work + 2 * most, "round {round}: {all} for {work}, {from:?} to {need:?}, {steps:?}");
+    }
+    println!("the largest picture: {most_over:.2} of what was counted at most");
+}
+
+#[test]
+fn a_side_cast_from_very_far_is_left_out() {
+    // Its pictures on the way would hold the distance: 200 millions of pixels.
+    let mut page = list(vec![begin(1.0, 1, false, 0), rect([-1e6, 0.0, 100.0, 200.0], WHITE), end()]);
+    page.filters.push(NodeFilter::new([FilterOp::depth(1e6, 0.0, 0.5, 1.0)]));
+    let textures = Textures::default();
+    let layers = |page: &DrawList| {
+        let scene = Scene::new(page, &textures, [0, 0, 300, 300], 1.0);
+        scene.nodes.iter().filter(|n| matches!(n.what, What::Group(_))).count()
+    };
+    assert_eq!(layers(&page), 0);
+    // A shadow costs its own size, whatever the distance.
+    page.filters[0] = NodeFilter::new([FilterOp::drop_shadow(1e6, 0.0, 0.0, BLACK)]);
+    assert_eq!(layers(&page), 1);
+    assert_eq!(at(&painted(&page, &textures, (300, 300), 0), 50, 50), DARK);
+}
+
+#[test]
+fn a_backdrops_steps_count_wherever_its_shadows_go() {
+    let behind =
+        Item { thickness: 1.0, texture: 1, uv: Rect::default(), ..item(ItemKind::Backdrop, [0.0, 0.0, 1000.0, 1000.0], 0) };
+    let mut page = list(vec![behind]);
+    let mut ops = vec![FilterOp::text_shadow(5000.0, 0.0, 0.0, BLACK)];
+    ops.extend([FilterOp::blur(100.0); 400]);
+    page.filters.push(NodeFilter { ops });
+    assert!(Scene::new(&page, &Textures::default(), [0, 0, 1000, 1000], 1.0).nodes.is_empty());
+}
+
+#[test]
+fn a_folded_layers_colours_reach_the_layers_it_holds() {
+    // The outer one, 9000 by 9000, is past the budget; the inner one is not.
+    let boxes = [rect([0.0, 0.0, 20.0, 20.0], WHITE), rect([10.0, 0.0, 20.0, 20.0], WHITE)];
+    let mut page = list(vec![begin(1.0, 1, false, 0), rect([0.0, 0.0, 9000.0, 9000.0], WHITE), begin(0.5, 0, false, 0)]);
+    page.items.extend([boxes[0], boxes[1], end(), end()]);
+    let invert = ColorMatrix::linear(-1.0, 1.0);
+    page.filters.push(NodeFilter::new([FilterOp::colors(invert)]));
+    let textures = Textures::default();
+    let scene = Scene::new(&page, &textures, [0, 0, 9000, 9000], 1.0);
+    let layers: Vec<_> =
+        scene.nodes.iter().filter_map(|n| if let What::Group(g) = &n.what { Some(&g.lay) } else { None }).collect();
+    assert_eq!(layers.len(), 1);
+    assert_eq!((layers[0].alpha, layers[0].matrix), (0.5, Some(invert.0)));
+}
+
+#[test]
+fn a_backdrop_in_a_clipped_filtered_layer_sees_past_the_clip() {
+    let behind = Item { thickness: 1.0, texture: 2, uv: Rect::default(), ..item(ItemKind::Backdrop, [0.0, 0.0, 100.0, 40.0], 0) };
+    let boxes = [rect([0.0, 0.0, 100.0, 40.0], BLACK), rect([30.0, 0.0, 70.0, 40.0], WHITE)];
+    let mut page = list(vec![begin(1.0, 1, false, 0), boxes[0], boxes[1], behind, end()]);
+    page.filters.push(NodeFilter::new([FilterOp::blur(1.0)]));
+    page.filters.push(NodeFilter::new([FilterOp::blur(20.0)]));
+    page.clips.push(Rect::new(0.0, 0.0, 20.0, 40.0));
+    page.clip_rounds.push(ClipRound { rect: Rect::default(), radii: [0.0; 4] });
+    let textures = Textures::default();
+    let whole = painted(&page, &textures, (100, 40), 0);
+    page.items[0].clip = 0;
+    let cut = painted(&page, &textures, (100, 40), 0);
+    for x in [0, 10, 19] {
+        assert_eq!(at(&cut, x, 20), at(&whole, x, 20), "at {x}");
+    }
+    assert_eq!(at(&cut, 20, 20), 0);
+}
+
 // ---- Measures: `cargo test --release -- --ignored --nocapture`. ----
 
-fn milliseconds(times: u32, mut work: impl FnMut()) -> f64 {
-    let mut all: Vec<f64> = (0..times)
-        .map(|_| {
-            let from = std::time::Instant::now();
-            work();
-            from.elapsed().as_secs_f64() * 1000.0
-        })
-        .collect();
+/// The least and the middle of some times (the least: what it takes when nothing else runs).
+struct Times(f64, f64);
+
+impl std::fmt::Display for Times {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{:.2} ms ({:.2})", self.0, self.1)
+    }
+}
+
+fn milliseconds(times: u32, mut work: impl FnMut()) -> Times {
+    let time = |_| {
+        let from = std::time::Instant::now();
+        work();
+        from.elapsed().as_secs_f64() * 1000.0
+    };
+    let mut all: Vec<f64> = (0..times).map(time).collect();
     all.sort_by(f64::total_cmp);
-    all[all.len() / 2]
+    Times(all[0], all[all.len() / 2])
 }
 
 #[test]
@@ -841,7 +1057,7 @@ fn measures() {
     for threads in [1, 4, 8] {
         let mut painter = Painter::new();
         painter.threads = threads;
-        let whole = milliseconds(15, || {
+        let whole = milliseconds(31, || {
             painter.marks = None;
             painter.draw(&page, &textures, size, 1.0, 0);
         });
@@ -855,24 +1071,23 @@ fn measures() {
         });
         let same = milliseconds(51, || assert!(painter.draw(&page, &textures, size, 1.0, 0).is_empty()));
         page.items.pop();
-        println!("{threads} threads: whole {whole:.2} ms, 100x30 changed {one:.3} ms ({part:?}), nothing changed {same:.3} ms");
+        println!("{threads} threads: whole {whole}, 100x30 changed {one} {part:?}, nothing changed {same}");
     }
 
     // Each on its own, over the whole picture, on one thread and on four.
-    let mut each = |name: &str, items: Vec<Item>, ops: Vec<FilterOp>| {
+    let each = |name: &str, items: Vec<Item>, ops: Vec<FilterOp>| {
         let mut page = list(items);
         page.filters.push(NodeFilter::new(ops));
         page.matrices.push([0.98, 0.17, -0.17, 0.98, 100.0, -80.0]);
-        let mut times = [1, 4].map(|threads| {
+        let times = [1, 4].map(|threads| {
             let mut painter = Painter::new();
             painter.threads = threads;
-            milliseconds(5, || {
+            milliseconds(9, || {
                 (painter.marks, _) = (None, painter.kept.drain().count());
                 painter.draw(&page, &textures, size, 1.0, 0);
             })
         });
-        times.iter_mut().for_each(|t| *t = (*t * 100.0).round() / 100.0);
-        println!("{name}: {} ms, {} ms on four threads", times[0], times[1]);
+        println!("{name}: {}; on four threads {}", times[0], times[1]);
     };
     let all = [0.0, 0.0, 1600.0, 1200.0];
     let wrapped = |filter: u32, blend: u8| {
@@ -890,6 +1105,9 @@ fn measures() {
     for sigma in [2.0, 7.9, 8.2, 20.0, 60.0, 300.0] {
         each(&format!("a blur of {sigma}"), wrapped(1, 0), vec![FilterOp::blur(sigma)]);
     }
+    let mut within = vec![begin(0.7, 0, true, 0), rect(all, WHITE)];
+    within.extend([begin(1.0, 1, false, 0), rect([50.0, 50.0, 1500.0, 1100.0], 0xCC55_33FF), end(), end()]);
+    each("a blur of 20 within a faded layer", within, vec![FilterOp::blur(20.0)]);
     each("a drop shadow of 10", wrapped(1, 0), vec![FilterOp::drop_shadow(5.0, 5.0, 10.0, BLACK)]);
     let behind =
         Item { thickness: 1.0, texture: 1, uv: Rect::default(), ..item(ItemKind::Backdrop, [0.0, 0.0, 1600.0, 200.0], 0) };

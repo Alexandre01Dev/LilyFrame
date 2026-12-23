@@ -21,6 +21,8 @@ const MOST_PIXELS: u64 = 1 << 26;
 const MOST_WORK: u64 = 1 << 30;
 /// A layer whose picture is drawn whole and is larger than this is drawn apart from the bands, once.
 const HEAVY: u64 = 1 << 14;
+/// So is a smaller one for each time it is as high as this: it crosses many bands, and would be begun in each.
+const HIGH: u64 = 128;
 
 /// One thing the list draws, or a layer: then what it holds follows it, up to `end`.
 pub struct Node<'a> {
@@ -64,10 +66,10 @@ pub struct Group {
     pub source: Area,
     /// It must be drawn whole, whatever part of it is wanted (a filter, or a backdrop inside, reads past each pixel).
     pub whole: bool,
-    /// Worth a turn of its own, all threads on it.
+    /// Worth a turn of its own, all threads on it; or it holds something that is.
     pub heavy: bool,
     /// The pixels its own targets take, and those its filter goes over.
-    pixels: u64,
+    pub pixels: u64,
     work: u64,
 }
 
@@ -107,6 +109,10 @@ struct Open {
     /// Something in it reads past its own pixels in this target, or in the one under it.
     reads_own: bool,
     reads_under: Option<Area>,
+    /// Something in it reads the target under it pixel for pixel: past its own too once its picture is drawn whole.
+    sees_under: Option<Area>,
+    /// Something in it is worth a turn of its own.
+    heavy: bool,
     /// Where its picture may show.
     shows: Area,
 }
@@ -115,6 +121,8 @@ struct Open {
 struct Pairs {
     end: Vec<u32>,
     mask: Vec<u32>,
+    /// Whether a LayerBegin's layer holds a backdrop, itself or in the layers within.
+    behind: Vec<bool>,
 }
 
 const NONE: u32 = u32::MAX;
@@ -122,9 +130,9 @@ const NONE: u32 = u32::MAX;
 impl Pairs {
     fn new(items: &[Item]) -> Pairs {
         if !items.iter().any(|i| i.kind.is_layer_mark()) {
-            return Pairs { end: Vec::new(), mask: Vec::new() };
+            return Pairs { end: Vec::new(), mask: Vec::new(), behind: Vec::new() };
         }
-        let mut pairs = Pairs { end: vec![NONE; items.len()], mask: vec![NONE; items.len()] };
+        let mut pairs = Pairs { end: vec![NONE; items.len()], mask: vec![NONE; items.len()], behind: vec![false; items.len()] };
         let mut open = Vec::new();
         for (i, item) in items.iter().enumerate() {
             match item.kind {
@@ -137,6 +145,7 @@ impl Pairs {
                     if let Some(begin) = open.pop() {
                         pairs.end[begin] = i as u32;
                         pairs.end[i] = begin as u32;
+                        pairs.pass_behind(begin, &open);
                     }
                 }
                 ItemKind::LayerMask => {
@@ -147,10 +156,25 @@ impl Pairs {
                         pairs.mask[i] = begin as u32;
                     }
                 }
+                ItemKind::Backdrop => {
+                    if let Some(&begin) = open.last() {
+                        pairs.behind[begin] = true;
+                    }
+                }
                 _ => {}
             }
         }
+        while let Some(begin) = open.pop() {
+            pairs.pass_behind(begin, &open);
+        }
         pairs
+    }
+
+    /// A layer closed: the one around it holds what it does.
+    fn pass_behind(&mut self, begin: usize, open: &[usize]) {
+        if let Some(&around) = open.last() {
+            self.behind[around] |= self.behind[begin];
+        }
     }
 
     fn end(&self, i: usize) -> Option<usize> {
@@ -207,8 +231,10 @@ impl<'a> Scene<'a> {
                 What::Quad(_) => continue,
                 What::Group(g) => (g.pixels, g.work),
                 What::Behind(b) => {
+                    // (Each of its pictures is as large as its box.)
                     let box_pixels = pixels_in(&b.at);
-                    (box_pixels * 3, extent(&b.steps, &vec![b.at; b.steps.len() + 1], b.at).2)
+                    let passes: u64 = b.steps.iter().map(Step::passes).sum();
+                    (box_pixels * 3, box_pixels.saturating_mul(passes))
                 }
             };
             if held + pixels > MOST_PIXELS || work + passes > MOST_WORK {
@@ -259,6 +285,8 @@ impl<'a> Scene<'a> {
                         mask: None,
                         reads_own: false,
                         reads_under: None,
+                        sees_under: None,
+                        heavy: false,
                         shows: limit,
                     };
                     masking = false;
@@ -281,7 +309,11 @@ impl<'a> Scene<'a> {
                         open.push(layer);
                         continue;
                     }
-                    let (steps, matrix) = filter.map_or((Vec::new(), None), |f| steps_of(f, &m, self.scale));
+                    let (steps, mut matrix) = filter.map_or((Vec::new(), None), |f| steps_of(f, &m, self.scale));
+                    // (Those of folded layers around it, after its own.)
+                    if let Some(outer) = &fold.matrix {
+                        matrix = Some(matrix.map_or(*outer, |own| ColorMatrix(own).then(outer)).0);
+                    }
                     // A filtered layer's picture is cut by the clip it was opened in, and what it holds in that clip drawn
                     // whole: what is past it still blurs into it. (Not that clip again when the layer around it did so.)
                     let mut round = None;
@@ -298,7 +330,9 @@ impl<'a> Scene<'a> {
                         lifted = if item.clip >= 0 { item.clip } else { lifted };
                     }
                     let needs = needs(&steps, layer.shows);
-                    limit = needs[0];
+                    // (A backdrop reads all that is under its box, whatever of it the layer needs.)
+                    let reads = pairs.behind.get(at) == Some(&true);
+                    limit = if reads { join(&needs[0], &self.surface) } else { needs[0] };
                     layer.node = Some(self.nodes.len());
                     let group = Group {
                         lay: Lay { alpha, blend, matrix, round },
@@ -355,8 +389,10 @@ impl<'a> Scene<'a> {
                     let Some(node) = self.behind(item, clip, limit, fold.alpha, first, at) else { continue };
                     if let Some(target) = targets.last().and_then(|&t| open.get_mut(t)) {
                         target.bounds = join(&target.bounds, &node.area);
+                        target.heavy |= node.reads.is_some_and(|r| pixels_in(&r) > HEAVY);
                         match (first, node.reads) {
                             (true, Some(reads)) => target.reads_under = Some(reads),
+                            (true, None) => target.sees_under = Some(node.area),
                             (false, Some(_)) => target.reads_own = true,
                             _ => {}
                         }
@@ -407,7 +443,13 @@ impl<'a> Scene<'a> {
             self.nodes.truncate(at);
             return;
         };
-        (node.area, node.end, node.reads) = (area, end, layer.reads_under);
+        let whole = !group.steps.is_empty() || layer.reads_own || layer.reads_under.is_some();
+        // (Drawn whole, it sees more of what is under it than the pixels it is laid on.)
+        let reads = [layer.reads_under, layer.sees_under.filter(|_| whole)].into_iter().flatten().reduce(|a, b| join(&a, &b));
+        (node.area, node.end, node.reads) = (area, end, reads);
+        let size = pixels_in(&source).max(most);
+        let high = 1 + (i64::from(area[3]) - i64::from(area[1])) as u64 / HIGH;
+        let heavy = layer.heavy || whole && size.saturating_mul(high) > HEAVY;
         // A layer that only fades one thing: that thing, faded.
         let lone = inside.len() == 1
             && layer.mask.is_none()
@@ -432,8 +474,8 @@ impl<'a> Scene<'a> {
             }
         } else {
             group.source = source;
-            group.whole = !group.steps.is_empty() || layer.reads_own || layer.reads_under.is_some();
-            group.heavy = group.whole && pixels_in(&source).max(most) > HEAVY;
+            group.whole = whole;
+            group.heavy = heavy;
             let own = pixels_in(&source) * if layer.mask.is_some() { 2 } else { 1 };
             group.pixels = own + if group.steps.is_empty() { 0 } else { most * 3 };
             group.work = work;
@@ -458,7 +500,8 @@ impl<'a> Scene<'a> {
         }
         if let Some(around) = around {
             around.bounds = join(&around.bounds, &area);
-            around.reads_own |= layer.reads_under.is_some();
+            around.reads_own |= reads.is_some();
+            around.heavy |= heavy;
         }
     }
 

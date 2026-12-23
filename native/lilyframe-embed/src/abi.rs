@@ -9,8 +9,11 @@ use std::time::Duration;
 
 use lilyframe_host::keys;
 
+use crate::bound::{AppFn, Reply};
 use crate::error::{self, Answer, Failure, Status, panic_text, said};
+use crate::json;
 use crate::library::{self, Settings};
+use crate::own::{Kind, Own};
 use crate::picture::{self, Format, Held, MAX_DIRTY, MAX_HELD, MAX_PIXELS, MAX_SIDE, Rect, Told};
 use crate::view::{self, Command, GRANTS, Options, PointerAt, Shared, Source, WakeFn};
 use crate::{fill, page};
@@ -22,6 +25,8 @@ const MAX_NAME: usize = 32 << 10;
 const MAX_TYPED: usize = 1 << 20;
 const MAX_POST: usize = 8 << 20;
 const MAX_TEXT: usize = 64 << 20;
+
+const MAX_SOURCES: u32 = 1024;
 
 const SURFACE_PIXELS: u32 = 0;
 const SURFACE_IOSURFACE: u32 = 1;
@@ -39,7 +44,8 @@ pub struct LibraryOptions {
     flags: u32,
     scripts_library: *const c_char,
     data_folder: *const c_char,
-    reserved: [*const c_void; 5],
+    frog: *const c_char,
+    reserved: [*const c_void; 4],
 }
 
 #[repr(C)]
@@ -123,6 +129,17 @@ pub struct Event {
 const FLAG_TRANSPARENT: u32 = 1;
 const FLAG_NO_SCRIPTS: u32 = 2;
 const FLAG_THREADED: u32 = 4;
+const FLAG_WATCH: u32 = 8;
+
+/// A file given as text.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SourceText {
+    name: *const c_char,
+    text: *const c_char,
+    length: u32,
+    reserved: u32,
+}
 
 // ---- What comes in, checked. ----
 
@@ -210,7 +227,9 @@ fn size(width: u32, height: u32, scale: f32) -> Answer<f32> {
     }
     let (w, h) = page::pixels(width, height, scale);
     if w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return Err(Failure::argument(format!("a picture of {w} by {h} pixels: at most {MAX_SIDE} a side and {MAX_PIXELS} in all")));
+        return Err(Failure::argument(format!(
+            "a picture of {w} by {h} pixels: at most {MAX_SIDE} a side and {MAX_PIXELS} in all"
+        )));
     }
     Ok(scale)
 }
@@ -301,10 +320,12 @@ pub unsafe extern "C" fn lfe_init(abi_version: u32, options: *const LibraryOptio
             return Err(Failure::argument("lfe_library_options: flags and reserved are 0"));
         }
         // SAFETY: texts that end with a NUL, or null.
-        let (scripts, data) = unsafe { (name(o.scripts_library, "scripts_library")?, name(o.data_folder, "data_folder")?) };
+        let (scripts, data, frog) =
+            unsafe { (name(o.scripts_library, "scripts_library")?, name(o.data_folder, "data_folder")?, name(o.frog, "frog")?) };
         library::set(Settings {
             scripts_library: scripts.map(|p| absolute(p, "scripts_library")).transpose()?,
             data_folder: data.map(|p| absolute(p, "data_folder")).transpose()?,
+            frog: frog.map(|p| if p.is_empty() { Ok(PathBuf::new()) } else { absolute(p, "frog") }).transpose()?,
         })
     })
 }
@@ -322,7 +343,7 @@ pub unsafe extern "C" fn lfe_machine_info(out: *mut Machine) -> u32 {
             abi: ABI_VERSION,
             surfaces: if mac { SURFACE_IOSURFACE | SURFACE_METAL_TEXTURE } else { 0 },
             targets: TARGET_OPENGL | if mac { TARGET_METAL } else { 0 } | if cfg!(windows) { TARGET_D3D11 } else { 0 },
-            scripts: u32::from(library::bridge().is_ok()),
+            scripts: u32::from(library::has_bridge()),
             max_side: MAX_SIDE,
             max_pixels: MAX_PIXELS,
             max_views: view::MAX_VIEWS as u32,
@@ -350,7 +371,9 @@ pub unsafe extern "C" fn lfe_view_create(abi_version: u32, options: *const ViewO
             out.write(0);
             structure(options, "lfe_view_options")?
         };
-        if o.flags & !(FLAG_TRANSPARENT | FLAG_NO_SCRIPTS | FLAG_THREADED) != 0 || o.reserved.iter().any(|r| !r.is_null()) {
+        if o.flags & !(FLAG_TRANSPARENT | FLAG_NO_SCRIPTS | FLAG_THREADED | FLAG_WATCH) != 0
+            || o.reserved.iter().any(|r| !r.is_null())
+        {
             return Err(Failure::argument("lfe_view_options: an unknown flag, or a reserved field that is not NULL"));
         }
         if o.grants & !GRANTS != 0 {
@@ -378,6 +401,7 @@ pub unsafe extern "C" fn lfe_view_create(abi_version: u32, options: *const ViewO
                 0 => 1,
                 n => n as usize,
             },
+            watch: o.flags & FLAG_WATCH != 0,
             width: o.width,
             height: o.height,
             scale: size(o.width, o.height, o.scale)?,
@@ -402,7 +426,7 @@ pub unsafe extern "C" fn lfe_view_load_folder(view: u64, folder: *const c_char, 
         // SAFETY: as the caller says.
         let (folder, page) = unsafe { (given(folder, "folder")?, given(page, "page")?) };
         absolute(folder, "folder")?;
-        v.send(Command::Load(Source::Folder { folder: folder.to_owned(), page: page.to_owned() }))
+        v.load(Source::Folder { folder: folder.to_owned(), page: page.to_owned() }, None)
     })
 }
 
@@ -419,7 +443,7 @@ pub unsafe extern "C" fn lfe_view_load_file(view: u64, path: *const c_char) -> u
         if page.contains(['?', '#']) {
             return Err(Failure::argument(format!("{page}: a page's file name has no ? and no #")));
         }
-        v.send(Command::Load(Source::Folder { folder: folder.to_owned(), page: page.to_owned() }))
+        v.load(Source::Folder { folder: folder.to_owned(), page: page.to_owned() }, None)
     })
 }
 
@@ -430,7 +454,7 @@ pub unsafe extern "C" fn lfe_view_load_html(view: u64, html: *const c_char, leng
     on(view, |v| {
         // SAFETY: as the caller says.
         let html = unsafe { text(html, length, MAX_TEXT, "html")? };
-        v.send(Command::Load(Source::Html(html.to_owned())))
+        v.load(Source::Html(html.to_owned()), None)
     })
 }
 
@@ -504,7 +528,8 @@ pub unsafe extern "C" fn lfe_view_copy_pixels(view: u64, frame: *mut Frame, pixe
         if short || pixels.is_null() || capacity < needed {
             // SAFETY: checked by `structure`. (Its number stays the caller's own: it has not got this picture.)
             unsafe { frame.write(Frame { number: 0, dirty_count: 0, ..f }) };
-            let why = format!("a picture of {} by {} pixels: rows of {row} bytes at least, {needed} in all", told.width, told.height);
+            let why =
+                format!("a picture of {} by {} pixels: rows of {row} bytes at least, {needed} in all", told.width, told.height);
             return Err(Failure::new(Status::BufferTooSmall, why));
         }
         // SAFETY: as many bytes as needed, by the caller's word; the rectangles are within the picture.
@@ -527,7 +552,9 @@ pub unsafe extern "C" fn lfe_view_acquire(view: u64, frame: *mut Frame) -> u32 {
         match f.kind {
             SURFACE_PIXELS => {}
             SURFACE_IOSURFACE | SURFACE_METAL_TEXTURE if mac => {}
-            other => return Err(Failure::new(Status::Unsupported, format!("no surface of kind {other} here (lfe_machine_info)"))),
+            other => {
+                return Err(Failure::new(Status::Unsupported, format!("no surface of kind {other} here (lfe_machine_info)")));
+            }
         }
         if f.kind == SURFACE_METAL_TEXTURE && f.device.is_null() {
             return Err(Failure::argument("lfe_frame.device is null: the engine's id<MTLDevice>"));
@@ -551,7 +578,8 @@ pub unsafe extern "C" fn lfe_view_acquire(view: u64, frame: *mut Frame) -> u32 {
                 f.surface = if f.kind == SURFACE_IOSURFACE {
                     slot.raw()
                 } else {
-                    slot.metal_texture(f.device).ok_or_else(|| Failure::new(Status::Unsupported, "the Metal device made no texture of the surface"))?
+                    slot.metal_texture(f.device)
+                        .ok_or_else(|| Failure::new(Status::Unsupported, "the Metal device made no texture of the surface"))?
                 };
                 f.token = picture::hold(v.id, Held::Surface(slot));
             }
@@ -593,13 +621,20 @@ pub unsafe extern "C" fn lfe_view_fill(view: u64, target: *const Target, frame: 
             let why = format!("the picture is {} by {} pixels, the texture {} by {}", told.width, told.height, t.width, t.height);
             return Err(Failure::new(Status::BufferTooSmall, why));
         }
-        let picture = fill::Picture { pixels: &front, size: (told.width, told.height), format: v.options.format, dirty: &told.dirty };
+        let picture =
+            fill::Picture { pixels: &front, size: (told.width, told.height), format: v.options.format, dirty: &told.dirty };
         // SAFETY: the engine's own objects, by the caller's word.
         unsafe {
             match t.kind {
                 TARGET_OPENGL => {
-                    let gl = t.gl.or_else(fill::system_gl).ok_or_else(|| Failure::argument("lfe_target.gl is null, or no OpenGL context is current"))?;
-                    fill::opengl(gl, u32::try_from(t.texture).map_err(|_| Failure::argument("no OpenGL texture has this name"))?, &picture)?;
+                    let gl =
+                        t.gl.or_else(fill::system_gl)
+                            .ok_or_else(|| Failure::argument("lfe_target.gl is null, or no OpenGL context is current"))?;
+                    fill::opengl(
+                        gl,
+                        u32::try_from(t.texture).map_err(|_| Failure::argument("no OpenGL texture has this name"))?,
+                        &picture,
+                    )?;
                 }
                 #[cfg(target_os = "macos")]
                 TARGET_METAL => fill::metal::fill(t.texture as usize as *mut c_void, &picture)?,
@@ -610,7 +645,9 @@ pub unsafe extern "C" fn lfe_view_fill(view: u64, target: *const Target, frame: 
                     }
                     fill::d3d11::fill(t.context, t.texture as usize as *mut c_void, &picture)?;
                 }
-                other => return Err(Failure::new(Status::Unsupported, format!("no target of kind {other} here (lfe_machine_info)"))),
+                other => {
+                    return Err(Failure::new(Status::Unsupported, format!("no target of kind {other} here (lfe_machine_info)")));
+                }
             }
             frame.write(f);
         }
@@ -655,7 +692,11 @@ pub unsafe extern "C" fn lfe_view_poll(view: u64, event: *mut Event, buffer: *mu
                     buffer.add(length).write(0);
                 }
             }
-            let answer = if fits { Ok(()) } else { Err(Failure::new(Status::BufferTooSmall, format!("the event's text takes {} bytes", length + 1))) };
+            let answer = if fits {
+                Ok(())
+            } else {
+                Err(Failure::new(Status::BufferTooSmall, format!("the event's text takes {} bytes", length + 1)))
+            };
             (answer, fits)
         })?
     })
@@ -742,10 +783,16 @@ pub unsafe extern "C" fn lfe_view_compose(view: u64, composed: *const c_char, le
         let composed = unsafe { text(composed, length, MAX_TYPED, "text")? };
         let (start, end) = (start as usize, end as usize);
         if start > end || !composed.is_char_boundary(start) || !composed.is_char_boundary(end) {
-            return Err(Failure::argument(format!("the selection {start}..{end} is not of characters of the text, {length} bytes")));
+            return Err(Failure::argument(format!(
+                "the selection {start}..{end} is not of characters of the text, {length} bytes"
+            )));
         }
         let units = |t: &str| t.encode_utf16().count() as u32;
-        v.send(Command::Compose { text: composed.to_owned(), from: units(&composed[..start]), count: units(&composed[start..end]) })
+        v.send(Command::Compose {
+            text: composed.to_owned(),
+            from: units(&composed[..start]),
+            count: units(&composed[start..end]),
+        })
     })
 }
 
@@ -775,17 +822,300 @@ pub unsafe extern "C" fn lfe_view_post(view: u64, json: *const c_char, length: u
     on(view, |v| {
         // SAFETY: as the caller says.
         let json = unsafe { text(json, length, MAX_POST, "json")? };
-        if lilyframe_host::json::parse_limited(json, 128).is_none() {
-            return Err(Failure::argument("the message is not JSON, or is nested past 128 levels"));
-        }
+        let json =
+            json::compact(json).ok_or_else(|| Failure::argument("the message is not JSON, or is nested past 128 levels"))?;
         if !v.options.scripts {
             return Err(Failure::new(Status::Unsupported, "this view runs no scripts (LFE_VIEW_NO_SCRIPTS)"));
         }
         if v.options.grants & view::GRANT_NATIVE_LOGIC == 0 {
             library::bridge().map_err(|why| Failure::new(Status::Unsupported, format!("no page runs scripts here: {why}")))?;
         }
-        v.send(Command::Post(json.to_owned()))
+        v.send(Command::Post(json))
     })
+}
+
+// ---- A page or a script of the application's own, and what they share. ----
+
+fn open(v: &Shared, own: Own) -> Answer {
+    if own.kind != Kind::Html && !v.options.scripts {
+        return Err(Failure::new(
+            Status::Unsupported,
+            "this view runs no scripts (LFE_VIEW_NO_SCRIPTS): a .fletx page and a .flet script are ones",
+        ));
+    }
+    let description = own.ready();
+    v.load(Source::Own(Arc::new(own)), description)
+}
+
+/// # Safety
+/// `path` is a text that ends with a NUL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_open(view: u64, path: *const c_char) -> u32 {
+    on(view, |v| {
+        // SAFETY: as the caller says.
+        let path = absolute(unsafe { given(path, "path")? }, "path")?;
+        open(v, Own::find(&path)?)
+    })
+}
+
+/// # Safety
+/// `count` lfe_source are readable at `sources`, their texts as they say.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_open_sources(view: u64, sources: *const SourceText, count: u32) -> u32 {
+    on(view, |v| {
+        if sources.is_null() || !sources.is_aligned() || count == 0 || count > MAX_SOURCES {
+            return Err(Failure::argument(format!("sources is null, or not 1 to {MAX_SOURCES} of them")));
+        }
+        // SAFETY: as the caller says.
+        let sources = unsafe { std::slice::from_raw_parts(sources, count as usize) };
+        // SAFETY: as the caller says.
+        let files = sources
+            .iter()
+            .map(|s| unsafe { Ok((given(s.name, "a source's name")?, text(s.text, s.length, MAX_TEXT, "a source's text")?)) });
+        open(v, Own::written(v.id, &files.collect::<Answer<Vec<_>>>()?)?)
+    })
+}
+
+/// # Safety
+/// `value` is a text that ends with a NUL, `length` bytes are readable at `json`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_set(view: u64, value: *const c_char, json: *const c_char, length: u32) -> u32 {
+    // SAFETY: as the caller says.
+    on(view, |v| unsafe { v.set(given(value, "name")?, text(json, length, MAX_POST, "json")?) })
+}
+
+/// # Safety
+/// `value` is a text that ends with a NUL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_set_int(view: u64, value: *const c_char, number: i64) -> u32 {
+    // SAFETY: as the caller says.
+    on(view, |v| unsafe { v.set(given(value, "name")?, &number.to_string()) })
+}
+
+/// # Safety
+/// As `lfe_view_set_int`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_set_number(view: u64, value: *const c_char, number: f64) -> u32 {
+    on(view, |v| {
+        if !number.is_finite() {
+            return Err(Failure::argument("the value is not a number, or is infinite: JSON has none"));
+        }
+        // SAFETY: as the caller says.
+        unsafe { v.set(given(value, "name")?, &format!("{number:?}")) }
+    })
+}
+
+/// # Safety
+/// As `lfe_view_set_int`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_set_bool(view: u64, value: *const c_char, truth: u32) -> u32 {
+    // SAFETY: as the caller says.
+    on(view, |v| unsafe { v.set(given(value, "name")?, if truth != 0 { "true" } else { "false" }) })
+}
+
+/// # Safety
+/// As `lfe_view_set`; `length` bytes are readable at `held`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_set_text(view: u64, value: *const c_char, held: *const c_char, length: u32) -> u32 {
+    // SAFETY: as the caller says.
+    on(view, |v| unsafe { v.set(given(value, "name")?, &json::quote(text(held, length, MAX_POST, "text")?)) })
+}
+
+/// Writes a text and its NUL in the caller's buffer, and its length.
+///
+/// # Safety
+/// `capacity` bytes are writable at `buffer`, and a u32 at `length`, unless they are null.
+unsafe fn give(value: &str, buffer: *mut c_char, capacity: u32, length: *mut u32) -> Answer {
+    // SAFETY: as the caller says; the text and its NUL are within the capacity.
+    unsafe {
+        if !length.is_null() {
+            length.write_unaligned(value.len() as u32);
+        }
+        if buffer.is_null() || value.len() >= capacity as usize {
+            return Err(Failure::new(Status::BufferTooSmall, format!("the text takes {} bytes", value.len() + 1)));
+        }
+        std::ptr::copy_nonoverlapping(value.as_ptr(), buffer.cast::<u8>(), value.len());
+        buffer.add(value.len()).write(0);
+    }
+    Ok(())
+}
+
+/// # Safety
+/// `value` is a text that ends with a NUL; the rest as `give`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_get(
+    view: u64,
+    value: *const c_char,
+    buffer: *mut c_char,
+    capacity: u32,
+    length: *mut u32,
+) -> u32 {
+    // SAFETY: as the caller says.
+    on(view, |v| unsafe { v.get(given(value, "name")?, |json| give(json, buffer, capacity, length)) })
+}
+
+/// # Safety
+/// `value` is a text that ends with a NUL, `out` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_get_int(view: u64, value: *const c_char, out: *mut i64) -> u32 {
+    on(view, |v| {
+        // SAFETY: as the caller says.
+        let value = unsafe { given(value, "name")? };
+        let number = v.get(value, |json| match json {
+            "true" => Ok(1),
+            "false" => Ok(0),
+            _ => json.parse::<i64>().map_err(|_| Failure::argument(format!("{value} is no Int: {:.60}", json))),
+        })?;
+        // SAFETY: as the caller says.
+        if out.is_null() { Err(Failure::argument("out is null")) } else { Ok(unsafe { out.write_unaligned(number) }) }
+    })
+}
+
+/// # Safety
+/// As `lfe_view_get_int`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_get_number(view: u64, value: *const c_char, out: *mut f64) -> u32 {
+    on(view, |v| {
+        // SAFETY: as the caller says.
+        let value = unsafe { given(value, "name")? };
+        let number = v.get(value, |json| {
+            json.parse::<f64>().map_err(|_| Failure::argument(format!("{value} is no number: {:.60}", json)))
+        })?;
+        // SAFETY: as the caller says.
+        if out.is_null() { Err(Failure::argument("out is null")) } else { Ok(unsafe { out.write_unaligned(number) }) }
+    })
+}
+
+/// # Safety
+/// As `lfe_view_get`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_get_text(
+    view: u64,
+    value: *const c_char,
+    buffer: *mut c_char,
+    capacity: u32,
+    length: *mut u32,
+) -> u32 {
+    on(view, |v| {
+        // SAFETY: as the caller says.
+        let value = unsafe { given(value, "name")? };
+        v.get(value, |json| {
+            let held = json::string(json).ok_or_else(|| Failure::argument(format!("{value} is no text: {:.60}", json)))?;
+            // SAFETY: as the caller says.
+            unsafe { give(&held, buffer, capacity, length) }
+        })
+    })
+}
+
+/// # Safety
+/// `function` is a text that ends with a NUL, `length` bytes are readable at `arguments`, `out` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_call(
+    view: u64,
+    function: *const c_char,
+    arguments: *const c_char,
+    length: u32,
+    out: *mut u32,
+) -> u32 {
+    on(view, |v| {
+        // SAFETY: as the caller says.
+        let (function, arguments) = unsafe { (given(function, "function")?, text(arguments, length, MAX_POST, "arguments")?) };
+        let number = v.call(function, if arguments.is_empty() { "[]" } else { arguments }, !out.is_null())?;
+        if !out.is_null() {
+            // SAFETY: as the caller says.
+            unsafe { out.write_unaligned(number) };
+        }
+        Ok(())
+    })
+}
+
+/// # Safety
+/// As `give`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_result(
+    view: u64,
+    number: u32,
+    milliseconds: u32,
+    buffer: *mut c_char,
+    capacity: u32,
+    length: *mut u32,
+) -> u32 {
+    // SAFETY: as the caller says.
+    on(view, |v| {
+        v.result(number, Duration::from_millis(u64::from(milliseconds)), |json| unsafe { give(json, buffer, capacity, length) })
+    })
+}
+
+/// # Safety
+/// `function` is a text that ends with a NUL; `f` and its context stay good until it is taken back or the view destroyed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_define(view: u64, function: *const c_char, f: Option<AppFn>, context: *mut c_void) -> u32 {
+    // SAFETY: as the caller says.
+    on(view, |v| v.define(unsafe { given(function, "function")? }, f.map(|f| (f, context as usize))))
+}
+
+/// # Safety
+/// `at` is the reply a function of the application's was given, which has not returned.
+unsafe fn reply<'a>(at: *mut c_void) -> Answer<&'a mut Reply<'a>> {
+    // SAFETY: as the caller says.
+    if at.is_null() { Err(Failure::argument("reply is null")) } else { Ok(unsafe { &mut *at.cast::<Reply>() }) }
+}
+
+/// # Safety
+/// As `reply`; `length` bytes are readable at `json`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_reply_json(to: *mut c_void, json: *const c_char, length: u32) -> u32 {
+    // SAFETY: as the caller says.
+    call(|| unsafe { reply(to)?.give(Ok(text(json, length, MAX_POST, "json")?)) })
+}
+
+/// # Safety
+/// As `reply`; `why` is a text that ends with a NUL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_reply_error(to: *mut c_void, why: *const c_char) -> u32 {
+    // SAFETY: as the caller says.
+    call(|| unsafe { reply(to)?.give(Err(name(why, "why")?.unwrap_or("the application failed"))) })
+}
+
+/// # Safety
+/// As `reply`; `ask` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_reply_later(to: *mut c_void, ask: *mut u32) -> u32 {
+    call(|| {
+        if ask.is_null() {
+            return Err(Failure::argument("ask is null"));
+        }
+        // SAFETY: as the caller says.
+        unsafe { ask.write_unaligned(reply(to)?.later()?) };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `length` bytes are readable at `json`; `error` is null or a text that ends with a NUL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_answer(view: u64, ask: u32, json: *const c_char, length: u32, error: *const c_char) -> u32 {
+    on(view, |v| {
+        // SAFETY: as the caller says.
+        let (json, error) = unsafe { (text(json, length, MAX_POST, "json")?, name(error, "error")?) };
+        v.answer(ask, error.map_or(Ok(if json.is_empty() { "null" } else { json }), Err))
+    })
+}
+
+/// # Safety
+/// Two texts that end with a NUL; `value` may be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_style(view: u64, style: *const c_char, value: *const c_char) -> u32 {
+    // SAFETY: as the caller says.
+    on(view, |v| unsafe { v.style(given(style, "name")?, name(value, "value")?.unwrap_or("")) })
+}
+
+/// # Safety
+/// As `give`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_describe(view: u64, buffer: *mut c_char, capacity: u32, length: *mut u32) -> u32 {
+    // SAFETY: as the caller says.
+    on(view, |v| v.describe(|json| unsafe { give(json, buffer, capacity, length) }))
 }
 
 const _: () = {
@@ -793,6 +1123,7 @@ const _: () = {
     #[cfg(target_pointer_width = "64")]
     assert!(
         size_of::<LibraryOptions>() == 64
+            && size_of::<SourceText>() == 24
             && size_of::<Machine>() == 40
             && size_of::<ViewOptions>() == 88
             && size_of::<Frame>() == 208

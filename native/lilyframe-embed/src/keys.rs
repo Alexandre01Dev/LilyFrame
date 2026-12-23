@@ -24,6 +24,8 @@ pub fn from_name(name: &str) -> u32 {
         ("Meta", "MetaLeft"),
         ("Command", "MetaLeft"),
         ("Super", "MetaLeft"),
+        ("SuperLeft", "MetaLeft"),
+        ("SuperRight", "MetaRight"),
         ("Left", "ArrowLeft"),
         ("Right", "ArrowRight"),
         ("Up", "ArrowUp"),
@@ -103,6 +105,9 @@ mod tests {
         assert_eq!(typed("c", keys::MOD_SUPER), "");
         assert_eq!(typed("\u{3}", keys::MOD_CONTROL), "");
         assert_eq!(typed("€", keys::MOD_CONTROL | keys::MOD_ALT), "€");
-        assert_eq!((typed("\r", 0), typed("\u{F702}", 0), typed("É", keys::MOD_SHIFT)), (String::new(), String::new(), "É".into()));
+        assert_eq!(
+            (typed("\r", 0), typed("\u{F702}", 0), typed("É", keys::MOD_SHIFT)),
+            (String::new(), String::new(), "É".into())
+        );
     }
 }

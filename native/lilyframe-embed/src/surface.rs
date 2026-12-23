@@ -16,10 +16,22 @@ type Id = *mut c_void;
 unsafe extern "C" {
     static kCFTypeDictionaryKeyCallBacks: c_void;
     static kCFTypeDictionaryValueCallBacks: c_void;
-    fn CFDictionaryCreateMutable(alloc: *const c_void, capacity: isize, keys: *const c_void, values: *const c_void) -> *mut c_void;
+    fn CFDictionaryCreateMutable(
+        alloc: *const c_void,
+        capacity: isize,
+        keys: *const c_void,
+        values: *const c_void,
+    ) -> *mut c_void;
     fn CFDictionarySetValue(dict: *mut c_void, key: *const c_void, value: *const c_void);
     fn CFNumberCreate(alloc: *const c_void, kind: isize, value: *const c_void) -> *const c_void;
     fn CFRelease(cf: *const c_void);
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    static kCGColorSpaceSRGB: *const c_void;
+    fn CGColorSpaceCreateWithName(name: *const c_void) -> *const c_void;
+    fn CGColorSpaceCopyPropertyList(space: *const c_void) -> *const c_void;
 }
 
 #[link(name = "IOSurface", kind = "framework")]
@@ -28,6 +40,8 @@ unsafe extern "C" {
     static kIOSurfaceHeight: *const c_void;
     static kIOSurfaceBytesPerElement: *const c_void;
     static kIOSurfacePixelFormat: *const c_void;
+    static kIOSurfaceColorSpace: *const c_void;
+    fn IOSurfaceSetValue(surface: *mut c_void, key: *const c_void, value: *const c_void);
     fn IOSurfaceCreate(properties: *const c_void) -> *mut c_void;
     fn IOSurfaceGetBytesPerRow(surface: *mut c_void) -> usize;
     fn IOSurfaceGetBaseAddress(surface: *mut c_void) -> *mut c_void;
@@ -77,13 +91,22 @@ impl Slot {
             if dict.is_null() {
                 return None;
             }
-            for (key, value) in [(kIOSurfaceWidth, w), (kIOSurfaceHeight, h), (kIOSurfaceBytesPerElement, bytes), (kIOSurfacePixelFormat, format)] {
+            for (key, value) in
+                [(kIOSurfaceWidth, w), (kIOSurfaceHeight, h), (kIOSurfaceBytesPerElement, bytes), (kIOSurfacePixelFormat, format)]
+            {
                 let n = CFNumberCreate(std::ptr::null(), CF_SINT32, (&raw const value).cast());
                 CFDictionarySetValue(dict, key, n);
                 CFRelease(n);
             }
             let surface = IOSurfaceCreate(dict);
             CFRelease(dict);
+            // Its colours are named, for what shows it as it is (Core Animation).
+            let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            let named = if space.is_null() { std::ptr::null() } else { CGColorSpaceCopyPropertyList(space) };
+            if !surface.is_null() && !named.is_null() {
+                IOSurfaceSetValue(surface, kIOSurfaceColorSpace, named);
+            }
+            [space, named].into_iter().filter(|object| !object.is_null()).for_each(|object| CFRelease(object));
             surface
         };
         (!surface.is_null()).then(|| Slot { surface, size, number: Mutex::new(0), textures: Mutex::new(Vec::new()) })
@@ -129,7 +152,7 @@ impl Slot {
         // SAFETY: Metal's own methods with their own signatures, on the device the application vouches for; the descriptor
         // is the pool's, the texture (a `new…` method) is ours until it is released with the slot.
         let texture = unsafe {
-            let pool = objc_autoreleasePoolPush();
+            let _pool = Drain::new();
             let class = objc_getClass(c"MTLTextureDescriptor".as_ptr());
             let mut texture = std::ptr::null_mut();
             if !class.is_null() {
@@ -149,7 +172,6 @@ impl Slot {
                     texture = make(device, selector, descriptor, self.surface, 0);
                 }
             }
-            objc_autoreleasePoolPop(pool);
             texture
         };
         if texture.is_null() {
@@ -162,8 +184,26 @@ impl Slot {
     }
 }
 
+/// An autorelease pool, for a thread that may have none.
+pub struct Drain(*mut c_void);
+
+impl Drain {
+    pub fn new() -> Drain {
+        // SAFETY: popped by the drop, on this thread (a raw pointer inside: it goes to no other).
+        Drain(unsafe { objc_autoreleasePoolPush() })
+    }
+}
+
+impl Drop for Drain {
+    fn drop(&mut self) {
+        // SAFETY: the pool pushed.
+        unsafe { objc_autoreleasePoolPop(self.0) };
+    }
+}
+
 impl Drop for Slot {
     fn drop(&mut self) {
+        let _pool = Drain::new();
         let textures = self.textures.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: what this slot retained, let go once.
         unsafe {

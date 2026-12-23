@@ -11,6 +11,9 @@
 //! A picture drawn again only where it changed is, pixel for pixel, the picture drawn whole, on any number of threads: what
 //! a pixel gets never depends on the part being drawn.
 
+// (`!(a < b)` turns away what is not a number, on purpose.)
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 mod crew;
 mod damage;
 mod filters;
@@ -29,9 +32,10 @@ pub use textures::{Texture, Textures};
 
 use damage::Mark;
 use lilyframe_host::draw::DrawList;
-use pixel::{Area, Picture, Scratch, Target, is_empty, meet, pixels_in};
+use pixel::{Area, Picture, Scratch, Target, View, is_empty, meet, pixels_in};
 use scene::{Scene, What};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 /// The largest side and the most pixels of a picture; a larger one is not drawn (its size is then 0 by 0).
 const MOST_SIDE: u32 = 1 << 16;
@@ -39,7 +43,7 @@ const MOST_PIXELS: u64 = 1 << 28;
 /// The pixels of filtered layers kept from a frame to the next (32 MB).
 const MOST_KEPT: u64 = 1 << 23;
 /// Fewer pixels than this are drawn by one thread.
-const ALONE: u64 = 1 << 15;
+const ALONE: u64 = 1 << 17;
 /// The backdrops of a changed list followed one by one; past them all of it is drawn again.
 const MOST_READERS: usize = 64;
 
@@ -47,6 +51,8 @@ const MOST_READERS: usize = 64;
 pub struct Painter {
     /// The threads a frame may be drawn on, the caller's among them (1: only it).
     pub threads: usize,
+    /// Fewer pixels to draw than this are drawn by one thread.
+    alone: u64,
     size: (u32, u32),
     scale: f32,
     clear: u32,
@@ -68,6 +74,7 @@ impl Painter {
     pub fn new() -> Painter {
         Painter {
             threads: 1,
+            alone: ALONE,
             size: (0, 0),
             scale: 1.0,
             clear: 0,
@@ -83,6 +90,9 @@ impl Painter {
         &self.px
     }
 
+    /// Its width and height.
+    // (Part of what was asked of this module, whether or not the crate reads it.)
+    #[allow(dead_code)]
     pub fn size(&self) -> (u32, u32) {
         self.size
     }
@@ -147,48 +157,103 @@ impl Painter {
                 }
             }
         }
-        let mut i = 0;
-        while i < scene.nodes.len() {
+        let mut hands = Hands { scratch: &mut self.scratch, kept: &mut self.kept, alone: self.alone };
+        hands.paint(scene, &mut target, None, 0..scene.nodes.len(), parts);
+    }
+}
+
+/// What a frame is drawn with.
+struct Hands<'p> {
+    /// One for each thread, at least one.
+    scratch: &'p mut [Scratch],
+    kept: &'p mut HashMap<u64, Picture>,
+    alone: u64,
+}
+
+impl Hands<'_> {
+    /// Draws the nodes of `range` into `on`, within `parts`: by bands on all threads, but for the layers worth a turn of
+    /// their own and what reads past its own pixels. `under`: the target under the layer they are in.
+    fn paint(&mut self, scene: &Scene, on: &mut Target, under: Option<&View>, range: Range<usize>, parts: &[Area]) {
+        let node_at = |i: usize| scene.nodes.get(i).filter(|_| i < range.end);
+        let mut i = range.start;
+        while i < range.end {
             // As many things as can be drawn by bands side by side.
             let (from, mut work) = (i, 0u64);
-            while let Some(node) = scene.nodes.get(i).filter(|n| !apart(n)) {
+            while let Some(node) = node_at(i).filter(|n| !apart(n)) {
                 work += parts.iter().filter_map(|p| meet(&node.area, p)).map(|a| pixels_in(&a)).sum::<u64>();
                 i = node.end.max(i + 1);
             }
             if i > from {
-                let crew = if work < ALONE { 1 } else { crew };
-                draw_bands(scene, &mut target, from..i, parts, &mut self.scratch[..crew]);
+                let crew = if work < self.alone { 1 } else { self.scratch.len() };
+                draw_bands(scene, on, under, from..i, parts, &mut self.scratch[..crew]);
             }
-            // Then one that reads what is under it, or is worth all threads.
-            if let Some(node) = scene.nodes.get(i) {
-                let scratch = &mut self.scratch[0];
-                match &node.what {
-                    What::Group(group) if node.reads.is_none() => {
-                        if parts.iter().any(|p| damage::overlap(p, &node.area)) {
-                            let picture = self.kept.entry(node.key).or_insert_with(|| {
-                                let mut picture = scene.group(&target.view(), i, group, node.end, node.area, scratch, crew);
-                                picture.px.shrink_to_fit();
-                                picture
-                            });
-                            for cut in parts.iter().filter_map(|p| meet(&node.area, p)) {
-                                layers::lay(&mut target, &picture.view(), &group.lay, cut);
-                            }
-                        }
+            // Then one that is drawn apart.
+            let Some(node) = node_at(i) else { return };
+            let next = node.end.max(i + 1);
+            let cuts: Vec<Area> = parts.iter().filter_map(|p| meet(&node.area, p)).collect();
+            match &node.what {
+                _ if cuts.is_empty() => {}
+                What::Group(group) if !group.whole => {
+                    // It holds such a layer: drawn once around all that is wanted of it, what it holds as all this is.
+                    let rect = cuts.iter().fold(pixel::NOWHERE, |all, cut| pixel::join(&all, cut));
+                    let picture = self.group(scene, &on.view(), i, group, node.end, rect, &cuts);
+                    cuts.iter().for_each(|cut| layers::lay(on, &picture.view(), &group.lay, *cut));
+                    self.scratch[0].give_back(picture);
+                }
+                What::Group(group) if node.reads.is_none() => {
+                    if !self.kept.contains_key(&node.key) {
+                        let crew = self.scratch.len();
+                        let mut picture = scene.group(&on.view(), i, group, node.end, node.area, &mut self.scratch[0], crew);
+                        picture.px.shrink_to_fit();
+                        self.kept.insert(node.key, picture);
                     }
-                    _ => scene.draw(&mut target, None, i..node.end.max(i + 1), parts, scratch, crew),
+                    if let Some(picture) = self.kept.get(&node.key) {
+                        cuts.iter().for_each(|cut| layers::lay(on, &picture.view(), &group.lay, *cut));
+                    }
+                    self.keep_within();
                 }
-                i = node.end.max(i + 1);
-                // (The largest goes first: it is then drawn again each time something moves over it.)
-                while self.kept.values().map(|p| p.px.len() as u64).sum::<u64>() > MOST_KEPT {
-                    let Some(&key) = self.kept.iter().max_by_key(|(_, p)| p.px.len()).map(|(k, _)| k) else { break };
-                    self.kept.remove(&key);
+                _ => {
+                    let crew = self.scratch.len();
+                    scene.draw(on, under, i..next, parts, &mut self.scratch[0], crew);
                 }
             }
+            i = next;
+        }
+    }
+
+    /// The picture, in `rect`, of a layer that has no filter: what it holds drawn within `cuts`.
+    #[allow(clippy::too_many_arguments)]
+    fn group(
+        &mut self,
+        scene: &Scene,
+        under: &View,
+        at: usize,
+        group: &scene::Group,
+        end: usize,
+        rect: Area,
+        cuts: &[Area],
+    ) -> Picture {
+        let mut picture = self.scratch[0].picture(rect);
+        self.paint(scene, &mut picture.target(), Some(under), at + 1..group.content.unwrap_or(end), cuts);
+        if let Some(content) = group.content {
+            let mask = std::mem::replace(&mut picture, self.scratch[0].picture(rect));
+            self.paint(scene, &mut picture.target(), Some(under), content..end, cuts);
+            layers::masked(&mut picture, mask, &mut self.scratch[0]);
+        }
+        picture
+    }
+
+    /// Gives back the largest pictures kept (each is then drawn again when something moves over it) until the rest fits.
+    fn keep_within(&mut self) {
+        let mut held: u64 = self.kept.values().map(|p| p.px.len() as u64).sum();
+        while held > MOST_KEPT {
+            let Some((&key, _)) = self.kept.iter().max_by_key(|(_, p)| p.px.len()) else { return };
+            held -= self.kept.remove(&key).map_or(0, |p| p.px.len() as u64);
         }
     }
 }
 
-/// Whether a thing at the top of the scene is drawn by itself, not by bands.
+/// Whether a thing is drawn by itself, not by bands.
 fn apart(node: &scene::Node) -> bool {
     node.reads.is_some() || matches!(&node.what, What::Group(g) if g.heavy)
 }
@@ -224,10 +289,17 @@ fn spread(scene: &Scene, mut changed: Vec<Area>, surface: Area) -> Vec<Area> {
 }
 
 /// Draws a range of the scene, each thread taking the next band of rows until there are none left.
-fn draw_bands(scene: &Scene, on: &mut Target, range: std::ops::Range<usize>, parts: &[Area], scratch: &mut [Scratch]) {
+fn draw_bands(
+    scene: &Scene,
+    on: &mut Target,
+    under: Option<&View>,
+    range: Range<usize>,
+    parts: &[Area],
+    scratch: &mut [Scratch],
+) {
     if scratch.len() <= 1 {
         if let Some(scratch) = scratch.first_mut() {
-            scene.draw(on, None, range, parts, scratch, 1);
+            scene.draw(on, under, range, parts, scratch, 1);
         }
         return;
     }
@@ -260,6 +332,6 @@ fn draw_bands(scene: &Scene, on: &mut Target, range: std::ops::Range<usize>, par
     }
     crew::share_out(scratch, bands, |scratch, (area, px)| {
         let parts: Vec<Area> = parts.iter().filter_map(|p| meet(p, &area)).collect();
-        scene.draw(&mut Target { rect: area, px }, None, range.clone(), &parts, scratch, 1);
+        scene.draw(&mut Target { rect: area, px }, under, range.clone(), &parts, scratch, 1);
     });
 }

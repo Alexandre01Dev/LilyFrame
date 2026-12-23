@@ -2,10 +2,12 @@
 //! engine (`lilyframe_host`) that touches a page is in this file, and none of it leaves the page's thread.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use lilyframe_host::composing::Composing;
@@ -21,24 +23,36 @@ use lilyframe_host::session::{self, LiveScripts, WHEEL_PIXELS};
 use lilyframe_host::view::{CursorShape, View, ViewOptions};
 use lilyframe_host::{Pointer, PointerKind, external, files, grants, keys};
 
+use crate::describe::Description;
 use crate::host::{Clip, Drawer};
-use crate::library;
+use crate::library::{self, Folder};
+use crate::logic::{self, Place, Program, Side};
+use crate::own::{self, Built, Kind, Own, Problem};
 use crate::paint::Painter;
 use crate::picture;
-use crate::view::{Command, Event, EventKind, GRANT_CLIPBOARD_WRITE, GRANT_NATIVE_LOGIC, GRANT_NETWORK, GRANT_STORAGE, Options, PointerAt, Shared, Source};
+use crate::script::Script;
+use crate::view::{
+    Command, Event, EventKind, GRANT_CLIPBOARD_WRITE, GRANT_NATIVE_LOGIC, GRANT_NETWORK, GRANT_STORAGE, Options, PointerAt,
+    Shared, Source,
+};
+use crate::{turns, watch};
 
 /// Pictures drawn after something happened to a page, whatever it says: what shows one frame late is then shown.
 const SETTLE: u8 = 2;
 /// How long the scripts of one turn may run in all (a call of theirs may run 250 ms, and a turn makes several): past it,
 /// the calls left are refused until the next turn.
 const SCRIPT_TURN: Duration = Duration::from_millis(1500);
+/// The same while a page opens, all its iframes with it.
+const SCRIPT_OPENING: Duration = Duration::from_secs(5);
+/// The iframes of a page that may run scripts at once: each has a memory of its own.
+const MAX_WORLDS: usize = 64;
 /// A page may go to another of its site by itself this many times in `NAVIGATION_TIME`.
 const NAVIGATIONS: usize = 10;
 const NAVIGATION_TIME: Duration = Duration::from_secs(10);
 /// How often a hidden page runs its timers.
 const HIDDEN_TURN: Duration = Duration::from_secs(1);
-/// Messages kept for a page whose scripts have not started.
-const MAX_POSTS: usize = 1024;
+/// How far the pointer may go between a press and its release for a click.
+const CLICK: f32 = 5.0;
 
 const LIMITS_JS: &str = include_str!("js/limits.js");
 const MESSAGES_JS: &str = include_str!("js/messages.js");
@@ -62,10 +76,6 @@ impl Next {
 }
 
 // ---- What every page of the process shares. ----
-
-/// The engine keeps one screen scale, one colour scheme, one window colour and one user's gesture for the whole process:
-/// one page runs at a time, with its own set before it does. Holds the number of the last view that ran.
-static TURN: Mutex<u64> = Mutex::new(0);
 
 thread_local! {
     /// The clipboard of the page that runs, for the scripts' `navigator.clipboard` (a plain function, without a context).
@@ -105,22 +115,33 @@ fn start_engine() {
 #[derive(Default)]
 struct Clock {
     used: Cell<Duration>,
-    /// The page is being opened: its scripts have the engine's own budgets.
     opening: Cell<bool>,
     cut: Cell<bool>,
+    /// The view is being destroyed.
+    ending: Arc<AtomicBool>,
+}
+
+impl Clock {
+    fn spent(&self) -> bool {
+        self.used.get() > if self.opening.get() { SCRIPT_OPENING } else { SCRIPT_TURN }
+    }
 }
 
 struct Watched {
     world: World,
     clock: Rc<Clock>,
-    frame: bool,
+    /// An iframe's, counted among those alive.
+    frame: Option<Rc<()>>,
 }
 
 impl Watched {
     fn timed<R>(&mut self, run: impl FnOnce(&mut World) -> Result<R, String>) -> Result<R, String> {
-        if self.clock.used.get() > SCRIPT_TURN && !self.clock.opening.get() {
+        if self.clock.ending.load(Ordering::Relaxed) {
+            return Err("the view is being destroyed".into());
+        }
+        if self.clock.spent() {
             self.clock.cut.set(true);
-            return Err("the page's scripts took too long: the rest waits for its next turn".into());
+            return Err("the page's scripts took too long: they are cut until its next turn".into());
         }
         let start = Instant::now();
         let answer = run(&mut self.world);
@@ -132,7 +153,7 @@ impl Watched {
 impl JsWorld for Watched {
     fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
         let answer = self.timed(|w| w.call(name, arg));
-        if self.frame && name == "__lily_load" && answer.is_ok() {
+        if self.frame.is_some() && name == "__lily_load" && answer.is_ok() {
             // (An iframe's page gets no preload from the host.)
             let _ = self.world.eval(LIMITS_JS, "lilyframe-embed");
         }
@@ -190,20 +211,21 @@ impl JsWorld for Watched {
 
 // ---- A page whose logic is Froglet, not JavaScript. ----
 
-/// What such a page sent (`send(channel, payload)`), for the application.
-type Sent = Rc<RefCell<VecDeque<(String, String)>>>;
-
-/// Its world: the native library its folder was built with (`.lily/froglet`), and what it sends, taken after each call.
+/// Its world: its library or its bytecode (`.lily/froglet`), and what it says, for the application.
 struct Logic {
     world: FrogletWorld,
-    sent: Sent,
-    /// The last message taken, known by the place of its channel in memory: the world keeps the last 256 alone.
-    last: *const u8,
+    _place: Place,
 }
 
 impl Logic {
     /// The page's logic, when it has one: Err says why it does not run.
-    fn of(dom: &scripts::Dom, root: &str, granted: bool) -> Option<Result<(Logic, Sent), String>> {
+    fn of(
+        dom: &scripts::Dom,
+        root: &str,
+        granted: bool,
+        description: Option<&Description>,
+        side: &Rc<Side>,
+    ) -> Option<Result<Logic, String>> {
         let script = match froglet::script_of(&dom.document) {
             Ok(found) => found?,
             Err(why) => return Some(Err(why)),
@@ -211,27 +233,23 @@ impl Logic {
         if !granted {
             return Some(Err("it is native code, and the view does not have LFE_GRANT_NATIVE_LOGIC".to_owned()));
         }
-        let world = froglet::locate(Path::new(root), &script).and_then(|path| FrogletWorld::open(&path, &script.prefix));
-        Some(world.map(|world| {
-            let sent = Sent::default();
-            (Logic { world, sent: sent.clone(), last: std::ptr::null() }, sent)
-        }))
+        let root = Path::new(root);
+        let native = || froglet::locate(root, &script).map(|path| Program::Native(path, script.prefix.clone()));
+        let bytecode = || froglet::locate_bytecode(root, &script).map(Program::Bytecode);
+        let program = match description.filter(|d| d.prefix == script.prefix) {
+            // (A library left there by an older build is not the page's: the description does not name it.)
+            Some(d) if d.native.is_some() => native(),
+            Some(_) => bytecode(),
+            None => native().or_else(|why| bytecode().map_err(|_| why)),
+        };
+        let opened = program.and_then(|p| logic::world(&p, side));
+        Some(opened.map(|(world, place)| Logic { world, _place: place }))
     }
 }
 
 impl JsWorld for Logic {
     fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
-        let answer = self.world.call(name, arg);
-        let all = self.world.sent();
-        let new = all.iter().rposition(|(channel, _)| channel.as_ptr() == self.last).map_or(0, |at| at + 1);
-        if new < all.len() {
-            let mut sent = self.sent.borrow_mut();
-            sent.extend(all[new..].iter().cloned());
-            let past = sent.len().saturating_sub(MAX_POSTS);
-            sent.drain(..past);
-            self.last = all[all.len() - 1].0.as_ptr();
-        }
-        answer
+        self.world.call(name, arg)
     }
 
     fn run_jobs(&mut self) -> Result<(), String> {
@@ -267,43 +285,16 @@ impl JsWorld for Logic {
     }
 }
 
-/// The application's message as such a page takes it: `{"channel": …, "payload": …}` on that channel, any other JSON as
-/// the payload of the channel "message".
-fn to_logic(json: &str) -> String {
+/// The application's message as such a page takes it, a channel and a payload: `{"channel": …, "payload": …}` on that
+/// channel, any other JSON as the payload of the channel "message".
+fn to_logic(json: &str) -> (String, String) {
     use lilyframe_host::json::{Json, parse_limited};
     let value = parse_limited(json, 128);
     let text = |name: &str| value.as_ref().and_then(|v| v.get(name)).and_then(Json::str);
     match (text("channel"), text("payload")) {
-        (Some(channel), Some(payload)) => format!("\n{}", froglet::frame_message("message", channel, payload)),
-        _ => json.to_owned(),
-    }
-}
-
-// ---- A page given as text. ----
-
-/// A folder of the library's own, readable by this user alone, gone with the page.
-struct Folder(PathBuf);
-
-impl Folder {
-    fn with(html: &str) -> std::io::Result<Folder> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("lilyframe-embed-{}-{number}-{time:x}", std::process::id()));
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        // (Not made when something has this name: it is another's.)
-        builder.create(&path)?;
-        let folder = Folder(path);
-        std::fs::write(folder.0.join("index.html"), html)?;
-        Ok(folder)
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // (The channels of the page's bridge are the library's own.)
+        (Some(channel), Some(payload)) if !channel.starts_with("lf:") => (channel.to_owned(), payload.to_owned()),
+        _ => ("message".to_owned(), json.to_owned()),
     }
 }
 
@@ -322,19 +313,36 @@ struct Page {
     /// The page's console lines told so far.
     console: usize,
     scripted: bool,
-    /// What a page whose logic is Froglet sent.
-    logic: Option<Sent>,
+    /// Its logic is Froglet.
+    logic: bool,
+    /// What it says to the application.
+    side: Rc<Side>,
+    /// Its folder in the site, where its links start from.
+    directory: String,
+}
+
+/// A page to open: a file of a site.
+struct Opening {
+    root: PathBuf,
+    page: String,
+    /// The folder, when it is the library's own: the page was given as text.
+    kept: Option<Folder>,
+    /// It is the application's own page: its logic runs.
+    trusted: bool,
+    description: Option<Arc<Description>>,
 }
 
 impl Page {
-    fn open(source: &Source, options: &Options, (width, height): (f64, f64), scale: f32, clip: Rc<Clip>) -> Result<(Page, Option<String>), String> {
-        let (folder, page, own) = match source {
-            Source::Folder { folder, page } => (PathBuf::from(folder), page.clone(), None),
-            Source::Html(html) => {
-                let own = Folder::with(html).map_err(|e| format!("the page's text could not be kept for the engine: {e}"))?;
-                (own.0.clone(), "index.html".to_owned(), Some(own))
-            }
-        };
+    fn open(
+        what: Opening,
+        options: &Options,
+        (width, height): (f64, f64),
+        scale: f32,
+        clip: Rc<Clip>,
+        side: Rc<Side>,
+        ending: &Arc<AtomicBool>,
+    ) -> Result<(Page, Option<String>), String> {
+        let Opening { root: folder, page, kept: own, trusted, description } = what;
         let full = std::fs::canonicalize(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let full = full.to_str().ok_or("the folder's name is not Unicode")?;
         let full = full.strip_prefix(r"\\?\").unwrap_or(full);
@@ -347,7 +355,6 @@ impl Page {
         let (lines, json) = capabilities(options, &root, own.is_some());
         let (own_grants, lines) = grants::declared(&lines)?;
         let bridge = if options.scripts { library::bridge() } else { Err("this view runs no scripts".into()) };
-        lilyframe_host::set_scripting(bridge.is_ok());
         let mut behavior = lilyframe_host::scroll::ScrollBehavior::chromium();
         // (A notch is 100 pixels whatever the system's own setting: `Command::Wheel` in pixels is counted in notches.)
         behavior.lines_per_notch = Some(3);
@@ -359,20 +366,23 @@ impl Page {
         let mut view = opened.view;
         let file = page.split(['?', '#']).next().unwrap_or(&page);
         let directory = Path::new(&root).join(file).parent().map_or_else(|| root.clone(), |p| p.to_string_lossy().into_owned());
-        view.frame_site = Some(FrameSite { root: root.clone(), directory });
+        view.frame_site = Some(FrameSite { root: root.clone(), directory: directory.clone() });
 
         let dom = opened.dom.take();
-        let clock = Rc::new(Clock::default());
+        let clock = Rc::new(Clock { ending: ending.clone(), ..Clock::default() });
         let mut world: Option<Box<dyn JsWorld>> = None;
-        let (mut why_none, mut sent) = (None, None);
-        let native = options.scripts && options.grants & GRANT_NATIVE_LOGIC != 0;
-        let logic = dom.as_ref().filter(|_| options.scripts).and_then(|dom| Logic::of(dom, &root, native));
+        let mut why_none = None;
+        let granted = trusted || options.grants & GRANT_NATIVE_LOGIC != 0;
+        let logic = dom
+            .as_ref()
+            .filter(|_| options.scripts)
+            .and_then(|dom| Logic::of(dom, &root, granted, description.as_deref(), &side));
+        let logical = matches!(logic, Some(Ok(_)));
         match bridge {
             _ if logic.is_some() => match logic.expect("its logic") {
-                Ok((logic, said)) => {
-                    world = Some(Box::new(logic));
-                    sent = Some(said);
-                }
+                Ok(logic) => world = Some(Box::new(logic)),
+                // (A page `frog embed` built is nothing without it.)
+                Err(why) if description.is_some() => return Err(format!("{page}: its Froglet program does not run: {why}")),
                 Err(why) => why_none = Some(format!("the page's Froglet logic does not run: {why}")),
             },
             // (Every page has a world, scripts of its own or not: its links and the application's messages go through it.)
@@ -380,12 +390,17 @@ impl Page {
                 if let Some(w) = World::open(api, &json, Some(clipboard_op)) {
                     w.set_wake(worker_news);
                     let (hub, frames, frames_clock) = (w.port_hub(), grants::frame_lines(&lines), clock.clone());
+                    let alive = Rc::new(());
                     view.worlds = Some(Rc::new(move || {
+                        if Rc::strong_count(&alive) > MAX_WORLDS {
+                            return None;
+                        }
                         let world = World::open_in(api, &frames, Some(clipboard_op), hub)?;
                         world.set_wake(worker_news);
-                        Some(Box::new(Watched { world, clock: frames_clock.clone(), frame: true }) as Box<dyn JsWorld>)
+                        Some(Box::new(Watched { world, clock: frames_clock.clone(), frame: Some(alive.clone()) })
+                            as Box<dyn JsWorld>)
                     }));
-                    world = Some(Box::new(Watched { world: w, clock: clock.clone(), frame: false }));
+                    world = Some(Box::new(Watched { world: w, clock: clock.clone(), frame: None }));
                 } else {
                     why_none = Some("the page's scripts do not run: no world could be made for them on this thread".to_owned());
                 }
@@ -402,13 +417,27 @@ impl Page {
         let live = LiveScripts::new(world, dom, std::mem::take(&mut opened.scripts), opened.live.take(), own_grants)
             .with_preload("lilyframe-embed", format!("{LIMITS_JS}\n{MESSAGES_JS}"));
         let host = Drawer::new(images, scale, clip);
-        let page = Page { view, live, reopen, host, list: DrawList::new(), clock, root, _folder: own, console: 0, scripted, logic: sent };
+        let page = Page {
+            view,
+            live,
+            reopen,
+            host,
+            list: DrawList::new(),
+            clock,
+            root,
+            _folder: own,
+            console: 0,
+            scripted,
+            logic: logical,
+            side,
+            directory,
+        };
         Ok((page, why_none))
     }
 
-    /// The scripts' turn, then the page laid out and its list made, for a picture of `size` pixels.
+    /// The scripts' turn, then the page laid out and its list made, for a view of `size` CSS pixels.
     fn frame(&mut self, size: (u32, u32), scale: f32) -> Result<(), String> {
-        let bounds = Rect::new(0.0, 0.0, size.0 as f32 / scale, size.1 as f32 / scale);
+        let bounds = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
         self.live.before_frame(&mut self.view, (f64::from(bounds.w), f64::from(bounds.h)));
         if let Some(r) = &mut self.reopen {
             r.frame(&mut self.view);
@@ -422,6 +451,39 @@ impl Page {
     /// Whether the page moves on its own, or waits for something that comes without a word (a picture being decoded).
     fn moves(&self) -> bool {
         self.view.animating() || self.view.media_loading() || self.host.images.moving() || self.live.io_pending()
+    }
+
+    /// The address of the link at a place, when no script of the page takes its clicks.
+    fn link_at(&self, (x, y): (f32, f32)) -> Option<String> {
+        let mut at = self.view.node_at(x, y);
+        for _ in 0..self.view.page.nodes.len() {
+            let node = &self.view.page.nodes[at?];
+            if let Some(href) = &node.href {
+                return Some(self.address(href));
+            }
+            at = node.parent;
+        }
+        None
+    }
+
+    /// A link's address, whole: the web's as it is, a page's of the site from this one's folder.
+    fn address(&self, href: &str) -> String {
+        let (path, rest) = href.find(['?', '#']).map_or((href, ""), |i| href.split_at(i));
+        if path.is_empty() || path.contains(':') || path.starts_with("//") {
+            return href.to_owned();
+        }
+        let mut parts: Vec<&str> = if path.starts_with('/') { Vec::new() } else { self.directory.split(['/', '\\']).collect() };
+        if path.starts_with('/') {
+            parts.extend(self.root.split(['/', '\\']));
+        }
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => drop(parts.pop()),
+                name => parts.push(name),
+            }
+        }
+        live::page_href(&parts.join("/"), rest)
     }
 
     fn end(self) {
@@ -443,18 +505,74 @@ fn capabilities(options: &Options, root: &str, own: bool) -> (String, String) {
         Some(folder) => format!("{{\"dir\":{}}}", quote(&folder.to_string_lossy())),
         None => "{\"memory\":true}".to_owned(),
     };
-    let lines = format!("capability net {}\n{}", if net { "*" } else { "off" }, if write { "capability clipboard-write\n" } else { "" });
+    let lines =
+        format!("capability net {}\n{}", if net { "*" } else { "off" }, if write { "capability clipboard-write\n" } else { "" });
     let json = format!("{{\"net\":{},\"clipboard-write\":{write},\"storage\":{storage}}}", if net { "\"*\"" } else { "false" });
     (lines, json)
 }
 
 /// `view.cursor`'s keywords, as CSS names them (lilyframe-compiler's CURSOR_NAMES).
 const CURSORS: [&str; 36] = [
-    "auto", "default", "none", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text",
-    "alias", "copy", "move", "no-drop", "not-allowed", "grab", "grabbing", "all-scroll", "col-resize", "row-resize", "n-resize",
-    "e-resize", "s-resize", "w-resize", "ne-resize", "nw-resize", "se-resize", "sw-resize", "ew-resize", "ns-resize", "nesw-resize",
-    "nwse-resize", "zoom-in", "zoom-out",
+    "auto",
+    "default",
+    "none",
+    "context-menu",
+    "help",
+    "pointer",
+    "progress",
+    "wait",
+    "cell",
+    "crosshair",
+    "text",
+    "vertical-text",
+    "alias",
+    "copy",
+    "move",
+    "no-drop",
+    "not-allowed",
+    "grab",
+    "grabbing",
+    "all-scroll",
+    "col-resize",
+    "row-resize",
+    "n-resize",
+    "e-resize",
+    "s-resize",
+    "w-resize",
+    "ne-resize",
+    "nw-resize",
+    "se-resize",
+    "sw-resize",
+    "ew-resize",
+    "ns-resize",
+    "nesw-resize",
+    "nwse-resize",
+    "zoom-in",
+    "zoom-out",
 ];
+
+/// What waits for the page's scripts.
+enum Post {
+    /// The application's own message (`lfe_view_post`).
+    Message(String),
+    /// Values, calls, answers, styles: a channel and its payload, for the page's bridge.
+    Bound(&'static str, String),
+}
+
+impl Post {
+    fn set(name: &str, value: &str) -> Post {
+        Post::Bound("lf:set", format!("[{},{value}]", crate::json::quote(name)))
+    }
+}
+
+/// A build under way.
+struct Building {
+    told: Receiver<Built>,
+    own: Arc<Own>,
+    epoch: u64,
+    /// The page is there already: it goes on meanwhile, and is loaded again when the build is good.
+    again: bool,
+}
 
 /// What runs a view's pages, on one thread: the page there is, and what outlives it.
 pub struct Runner {
@@ -472,13 +590,34 @@ pub struct Runner {
     settle: u8,
     next: Next,
     last_turn: Instant,
-    posts: VecDeque<String>,
+    posts: VecDeque<Post>,
+    /// Which load the page there is of, and what it was opened from, when it is the application's own.
+    epoch: u64,
+    own: Option<Arc<Own>>,
+    /// A script, in the place of a page.
+    script: Option<Script>,
+    building: Option<Building>,
+    /// A build that has ended, until its turn comes.
+    built: Option<Built>,
+    /// Pages here can run JavaScript.
+    scripting: bool,
+    ending: Arc<AtomicBool>,
     navigations: VecDeque<Instant>,
     /// When the user last pressed something in this page, and whether that gesture was still good at its last turn.
     gesture: Option<Instant>,
     gesture_left: bool,
-    /// The modifier keys the page was told are down.
+    /// The modifier keys the page was told are down, and what each other key down typed.
     held: Vec<i32>,
+    typed: HashMap<i32, char>,
+    /// The page took a key whose character comes apart (`lfe_view_text`): that one is not typed.
+    swallow: bool,
+    /// Where the button went down, and the link there, in a page without scripts.
+    pressed: Option<((f32, f32), String)>,
+    clicked: Option<String>,
+    /// A picture was drawn in this turn; the page moves on its own; the application was told so.
+    drawn: bool,
+    moving: bool,
+    told_moving: bool,
     title: String,
     cursor: &'static str,
     caret: Option<[f32; 4]>,
@@ -505,10 +644,24 @@ impl Runner {
             next: Next::Never,
             last_turn: Instant::now(),
             posts: VecDeque::new(),
+            epoch: 0,
+            own: None,
+            script: None,
+            building: None,
+            built: None,
+            scripting: o.scripts && library::bridge().is_ok(),
+            ending: shared.ending.clone(),
             navigations: VecDeque::new(),
             gesture: None,
             gesture_left: false,
             held: Vec::new(),
+            typed: HashMap::new(),
+            swallow: false,
+            pressed: None,
+            clicked: None,
+            drawn: false,
+            moving: false,
+            told_moving: false,
             title: String::new(),
             cursor: "default",
             caret: None,
@@ -519,26 +672,28 @@ impl Runner {
 
     /// The page and what it holds, let go on its own thread.
     pub fn end(mut self: Box<Self>) {
+        watch::set(self.id, Vec::new());
+        self.script = None;
+        // (Its scripts run no more, and nothing is laid out: it needs no turn, whatever another view's page is doing.)
         if let Some(page) = self.page.take() {
-            self.running(|_| page.end());
+            page.end();
         }
     }
 
-    /// Runs `f` with the engine's process-wide state set for this view, and no other view running.
-    fn running<R>(&mut self, f: impl FnOnce(&mut Runner) -> R) -> R {
-        let mut last = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Runs `f` with the engine's process-wide state set for this view, in its turn: no other runs.
+    fn running<R>(&mut self, turn: turns::Turn, f: impl FnOnce(&mut Runner) -> R) -> R {
         start_engine();
         lilyframe_host::set_screen_scale(f64::from(self.scale));
         lilyframe_host::set_color_scheme(Some(self.dark));
+        lilyframe_host::set_scripting(self.scripting);
         live::set_window_canvas(if self.options.transparent { 0 } else { 0xFFFF_FFFF });
-        if *last != self.id {
+        if turn.others_ran {
             // Another page ran since: the user's gesture there is nothing to this one, nor this one's to it.
             scripts::take_user_activation();
             scripts::take_paste_gesture();
             if self.gesture_left && self.gesture.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
                 scripts::note_user_activation();
             }
-            *last = self.id;
         }
         let before = CLIP.with(|c| c.replace(Some(self.clip.clone())));
         let answer = f(self);
@@ -547,53 +702,116 @@ impl Runner {
         answer
     }
 
-    pub fn turn(&mut self, shared: &Shared) -> Next {
-        let commands = shared.take_commands();
-        let now = Instant::now();
+    /// One turn, when there is something to do. `patience`: how long to wait for the other views' pages (None: as long as
+    /// it takes); past it, everything waits for the next call.
+    pub fn turn(&mut self, shared: &Shared, patience: Option<Duration>) -> Next {
+        if self.built.is_none()
+            && let Some(b) = &self.building
+        {
+            self.built = match b.told.try_recv() {
+                Ok(built) => Some(built),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err(Vec::new())),
+            };
+        }
+        // (What was asked after a page that is being built waits for it.)
+        let waits = self.waits() && self.built.is_none();
+        let (asked, a_page) = shared.asks(waits, self.script.is_some());
         let due = match self.next {
             Next::Now => true,
-            Next::At(t) => t <= now,
+            Next::At(t) => t <= Instant::now(),
             Next::Never => false,
         };
         let news = self.page.as_ref().is_some_and(|p| p.live.io_pending());
-        if commands.is_empty() && !due && !news {
+        if !asked && !due && !news && self.built.is_none() {
+            shared.take_commands(true, false);
             return self.next;
         }
-        self.running(|r| r.run(shared, commands, now));
+        // A script needs nothing of the engine: it runs beside the pages.
+        let page_built = self.built.is_some() && self.building.as_ref().is_some_and(|b| b.own.kind != Kind::Script);
+        if self.page.is_none() && !page_built && !a_page {
+            self.run(shared, waits, true);
+            return self.next;
+        }
+        match turns::take(self.id, patience) {
+            Some(turn) => self.running(turn, |r| r.run(shared, waits, false)),
+            None => self.next = Next::Now,
+        }
         self.next
+    }
+
+    /// Whether what is asked waits for a page being built.
+    fn waits(&self) -> bool {
+        self.building.as_ref().is_some_and(|b| !b.again)
     }
 
     fn size(&self) -> (u32, u32) {
         pixels(self.width, self.height, self.scale)
     }
 
-    fn run(&mut self, shared: &Shared, commands: VecDeque<Command>, now: Instant) {
+    /// `alone`: without the engine, for a script.
+    fn run(&mut self, shared: &Shared, waits: bool, alone: bool) {
+        let now = Instant::now();
+        let (mut commands, edited) = shared.take_commands(waits, alone);
         let asked = !commands.is_empty();
         if let Some(p) = &self.page {
             p.clock.used.set(Duration::ZERO);
         }
+        // (What the last turn had no time for comes first.)
+        self.deliver(shared);
         let mut answered = 0;
         let mut failed = None;
-        for command in commands {
-            if let Command::Load(source) = command {
+        if let Some(built) = self.built.take()
+            && let Some(building) = self.building.take()
+        {
+            let first = !building.again;
+            let answer = self.built(shared, building, built);
+            if first {
                 answered += 1;
-                failed = self.load(&source).err();
+                failed = answer.err();
+            }
+        }
+        if edited {
+            self.edited(shared);
+        }
+        while let Some(command) = commands.pop_front() {
+            if let Command::Load { source, epoch } = command {
+                // (What the page there was asked before is done, and what it says is heard.)
+                self.listen(shared);
+                let Some(answer) = self.asked(shared, source, epoch) else {
+                    shared.give_back(std::mem::take(&mut commands), true);
+                    break;
+                };
+                answered += 1;
+                failed = answer.err();
                 if let Some(why) = &failed {
                     self.told.push(Event::text(EventKind::LoadFailed, why.clone()));
                 }
-            } else {
-                self.apply(command);
+                continue;
             }
+            if self.page.as_ref().is_some_and(|p| p.clock.spent()) {
+                // The page's scripts had their time: what is left waits for its next turn, in order.
+                commands.push_front(command);
+                shared.give_back(std::mem::take(&mut commands), false);
+                break;
+            }
+            self.apply(command);
+            self.deliver(shared);
         }
-        if asked {
+        if asked || answered > 0 {
             self.settle = SETTLE;
         }
         if self.visible || now.duration_since(self.last_turn) >= HIDDEN_TURN || answered > 0 {
             self.last_turn = now;
             self.draw(shared);
         }
-        self.listen();
+        self.listen(shared);
         self.plan();
+        if std::mem::take(&mut self.drawn) || self.told_moving && !self.moving {
+            self.told.push(Event::value(EventKind::Frame, i32::from(self.moving)));
+            self.told_moving = self.moving;
+        }
+        let nothing_there = self.page.is_none() && self.script.is_none();
         let mut s = shared.state();
         for event in self.told.drain(..) {
             s.tell(event);
@@ -602,21 +820,200 @@ impl Runner {
             s.progress.answered += answered;
             s.failed = failed;
         }
-        s.progress.idle = self.settle == 0 && self.posts.is_empty() && !matches!(self.next, Next::Now) && {
-            // (A timer about to fire may change the page; a caret's next blink is as far as half a second.)
-            !matches!(self.next, Next::At(t) if t.saturating_duration_since(Instant::now()) < Duration::from_millis(30))
-        };
+        s.kept = self.posts.len();
+        s.progress.idle = self.settle == 0
+            && (self.posts.is_empty() || nothing_there)
+            && self.building.is_none()
+            && !matches!(self.next, Next::Now)
+            && {
+                // (A timer about to fire may change the page; a caret's next blink is as far as half a second.)
+                !matches!(self.next, Next::At(t) if t.saturating_duration_since(Instant::now()) < Duration::from_millis(30))
+            };
+        if s.asked() && !self.waits() {
+            self.next = Next::Now;
+        }
     }
 
-    /// The page asked for in the place of the one there, which stays when the new one cannot be opened.
-    fn load(&mut self, source: &Source) -> Result<(), String> {
-        if self.page.as_ref().is_some_and(|p| p.logic.is_some()) {
-            // (A Froglet library runs one page at a time: the new one may be of the same.)
-            self.page.take().expect("the page there").end();
+    // ---- Which page. ----
+
+    /// The application asks for a page. None: it is being built.
+    fn asked(&mut self, shared: &Shared, source: Source, epoch: u64) -> Option<Result<(), String>> {
+        (self.building, self.built) = (None, None);
+        let what = match source {
+            Source::Folder { folder, page } => {
+                Opening { root: folder.into(), page, kept: None, trusted: false, description: None }
+            }
+            Source::Html(html) => {
+                let kept = Folder::new(self.id).and_then(|f| std::fs::write(f.path().join("index.html"), html).map(|()| f));
+                match kept {
+                    Ok(kept) => Opening {
+                        root: kept.path().to_owned(),
+                        page: "index.html".to_owned(),
+                        kept: Some(kept),
+                        trusted: false,
+                        description: None,
+                    },
+                    Err(e) => return Some(Err(format!("the page's text could not be kept for the engine: {e}"))),
+                }
+            }
+            Source::Own(own) => {
+                if own.kind == Kind::Html {
+                    let what = Opening {
+                        root: own.folder.clone(),
+                        page: own.file.clone(),
+                        kept: None,
+                        trusted: true,
+                        description: None,
+                    };
+                    let answer = self.open(shared, what, epoch, false);
+                    self.keep(own, None);
+                    return Some(answer);
+                }
+                if let Some(d) = own.ready() {
+                    return Some(self.open_built(shared, own, d, epoch, false));
+                }
+                self.building = Some(Building { told: own::build(own.clone(), self.id), own, epoch, again: false });
+                return None;
+            }
+        };
+        let answer = self.open(shared, what, epoch, false);
+        if answer.is_ok() {
+            self.own = None;
+            watch::set(self.id, Vec::new());
         }
-        let (w, h) = self.size();
-        let css = (f64::from(w) / f64::from(self.scale), f64::from(h) / f64::from(self.scale));
-        let (mut page, no_scripts) = Page::open(source, &self.options, css, self.scale, self.clip.clone())?;
+        Some(answer)
+    }
+
+    /// The page there is now of the application's own; its files are watched under development.
+    fn keep(&mut self, own: Arc<Own>, description: Option<&Description>) {
+        if self.options.watch {
+            watch::set(self.id, own.watched(description));
+        }
+        self.own = Some(own);
+    }
+
+    fn open_built(&mut self, shared: &Shared, own: Arc<Own>, d: Arc<Description>, epoch: u64, again: bool) -> Result<(), String> {
+        let answer = match (&d.page, &d.native, &d.bytecode) {
+            (Some(page), ..) => {
+                let what = Opening {
+                    root: d.folder.clone(),
+                    page: page.clone(),
+                    kept: None,
+                    trusted: true,
+                    description: Some(d.clone()),
+                };
+                self.open(shared, what, epoch, again)
+            }
+            (None, Some(native), _) => {
+                self.open_script(shared, &Program::Native(native.clone(), d.prefix.clone()), &d, epoch, again)
+            }
+            (None, None, Some(bytecode)) => self.open_script(shared, &Program::Bytecode(bytecode.clone()), &d, epoch, again),
+            (None, None, None) => Err(format!("{} was built for another system", own.file)),
+        };
+        self.keep(own, Some(&d));
+        answer
+    }
+
+    /// A build ended.
+    fn built(&mut self, shared: &Shared, building: Building, built: Built) -> Result<(), String> {
+        let Building { own, epoch, again, .. } = building;
+        let tell = |told: &mut Vec<Event>, problems: &[Problem]| {
+            for p in problems {
+                let value = if p.error { 2 } else { 1 };
+                told.push(Event { value, ..Event::text(EventKind::Diagnostic, p.json.clone()) });
+            }
+        };
+        match built {
+            Ok((d, problems)) => {
+                tell(&mut self.told, &problems);
+                let answer = self.open_built(shared, own, d, epoch, again);
+                if let Err(why) = &answer {
+                    self.told.push(Event::text(EventKind::LoadFailed, why.clone()));
+                }
+                answer
+            }
+            Err(problems) => {
+                tell(&mut self.told, &problems);
+                let why = own::sentences(&problems);
+                if !again {
+                    self.told.push(Event::text(EventKind::LoadFailed, why.clone()));
+                    self.epoch = epoch;
+                    self.keep(own, None);
+                }
+                Err(why)
+            }
+        }
+    }
+
+    /// A file of the page's changed.
+    fn edited(&mut self, shared: &Shared) {
+        let Some(own) = self.own.clone() else { return };
+        if own.kind == Kind::Html {
+            let what = Opening { root: own.folder.clone(), page: own.file.clone(), kept: None, trusted: true, description: None };
+            if let Err(why) = self.open(shared, what, self.epoch, true) {
+                self.told.push(Event::text(EventKind::LoadFailed, why));
+            }
+            // (Files may have come or gone.)
+            self.keep(own, None);
+            return;
+        }
+        self.built = None;
+        // (A build under way read some of the files before they changed: the one that starts now is right.)
+        self.building = Some(Building { told: own::build(own.clone(), self.id), own, epoch: self.epoch, again: true });
+    }
+
+    /// What the page there was told and asked ends with it.
+    fn replaced(&mut self, shared: &Shared, epoch: u64, description: Option<Arc<Description>>, again: bool) {
+        if self.epoch != 0 {
+            // (What was said before any page was there is for the first one.)
+            self.posts.clear();
+        }
+        self.epoch = epoch;
+        shared.abandon(epoch, again);
+        let mut s = shared.state();
+        if s.bound.epoch != epoch {
+            return;
+        }
+        if !again {
+            s.bound.description = description;
+            return;
+        }
+        let (values, lost) = s.bound.again(description);
+        drop(s);
+        for (name, value) in values {
+            self.posts.push_back(Post::set(&name, &value));
+        }
+        for why in lost {
+            self.told.push(Event { value: 1, ..Event::text(EventKind::Console, why) });
+        }
+    }
+
+    fn open_script(
+        &mut self,
+        shared: &Shared,
+        program: &Program,
+        d: &Arc<Description>,
+        epoch: u64,
+        again: bool,
+    ) -> Result<(), String> {
+        let script = Script::open(program, &Side::new(self.id, epoch))?;
+        if let Some(old) = self.page.take() {
+            old.end();
+        }
+        self.script = Some(script);
+        self.replaced(shared, epoch, Some(d.clone()), again);
+        self.told.push(Event { value: i32::from(again), ..Event::text(EventKind::Loaded, "") });
+        Ok(())
+    }
+
+    /// The page asked for in the place of the one there, which stays when the new one cannot be opened. `again`: it is the
+    /// same page, whose files changed: its values stay.
+    fn open(&mut self, shared: &Shared, what: Opening, epoch: u64, again: bool) -> Result<(), String> {
+        let (w, h) = (self.width, self.height);
+        let css = (f64::from(w), f64::from(h));
+        let description = what.description.clone();
+        let (mut page, no_scripts) =
+            Page::open(what, &self.options, css, self.scale, self.clip.clone(), Side::new(self.id, epoch), &self.ending)?;
         page.clock.opening.set(true);
         // The first frame lays the page out; its scripts start before the second, and see it as it is.
         let first = page.frame((w, h), self.scale).and_then(|()| page.frame((w, h), self.scale));
@@ -629,12 +1026,15 @@ impl Runner {
         if let Some(old) = self.page.replace(page) {
             old.end();
         }
+        self.script = None;
         self.painter.forget();
         self.held.clear();
-        self.posts.clear();
+        self.typed.clear();
+        self.pressed = None;
+        self.replaced(shared, epoch, description, again);
         let page = self.page.as_mut().expect("the page just opened");
         self.title = page.view.document_title.clone().unwrap_or_default();
-        self.told.push(Event::text(EventKind::Loaded, self.title.clone()));
+        self.told.push(Event { value: i32::from(again), ..Event::text(EventKind::Loaded, self.title.clone()) });
         if let Some(why) = no_scripts {
             self.told.push(Event { value: 1, ..Event::text(EventKind::Console, why) });
         }
@@ -664,12 +1064,20 @@ impl Runner {
                 return;
             }
             Command::Post(json) => {
-                if self.posts.len() < MAX_POSTS {
-                    self.posts.push_back(json);
-                }
+                self.posts.push_back(Post::Message(json));
                 return;
             }
-            Command::Pointer { at: PointerAt::Down, .. } | Command::Key { action: keys::PRESS, .. } => self.gesture = Some(Instant::now()),
+            Command::Set { name, value } => {
+                self.posts.push_back(Post::set(&name, &value));
+                return;
+            }
+            Command::Tell(channel, payload) => {
+                self.posts.push_back(Post::Bound(channel, payload));
+                return;
+            }
+            Command::Pointer { at: PointerAt::Down, .. } | Command::Key { action: keys::PRESS, .. } => {
+                self.gesture = Some(Instant::now())
+            }
             _ => {}
         }
         let Some(page) = &mut self.page else { return };
@@ -683,6 +1091,7 @@ impl Runner {
                     for key in std::mem::take(&mut self.held) {
                         live.key(view, host, key, keys::RELEASE, 0, None);
                     }
+                    self.typed.clear();
                 }
             }
             Command::Visible(on) => {
@@ -690,12 +1099,30 @@ impl Runner {
             }
             Command::Pointer { at: PointerAt::Leave, x, y, .. } => live.leave(view, (x, y)),
             Command::Pointer { at, x, y, button, mods } => {
+                // (The scripts' world follows the links of a page that has one.)
+                let mut clicked = None;
+                if !page.scripted && button == 0 {
+                    match at {
+                        PointerAt::Down => self.pressed = page.link_at((x, y)).map(|link| ((x, y), link)),
+                        PointerAt::Up => {
+                            let near = |(a, b): (f32, f32)| (a - x).abs() <= CLICK && (b - y).abs() <= CLICK;
+                            clicked = self
+                                .pressed
+                                .take()
+                                .filter(|(from, link)| near(*from) && page.link_at((x, y)).as_ref() == Some(link))
+                                .map(|(_, link)| link);
+                        }
+                        _ => {}
+                    }
+                }
+                let (view, live, host) = (&mut page.view, &mut page.live, &mut page.host);
                 let kind = match at {
                     PointerAt::Down => PointerKind::Down,
                     PointerAt::Up => PointerKind::Up,
                     _ => PointerKind::Move,
                 };
                 live.pointer(view, host, Pointer { kind, x, y, button, notches: 0.0, shift: mods & keys::MOD_SHIFT != 0 }, mods);
+                self.clicked = clicked.or(self.clicked.take());
             }
             Command::Wheel { x, y, dx, dy, pixels, mods } => {
                 let unit = if pixels { WHEEL_PIXELS } else { 1.0 };
@@ -709,39 +1136,104 @@ impl Runner {
                         self.held.push(key);
                     }
                 }
+                let place = key;
                 let key = crate::keys::shortcut(key, &text, mods);
-                let text = if action == keys::RELEASE { String::new() } else { crate::keys::typed(&text, mods) };
-                let mut chars = text.chars();
-                let (first, more) = (chars.next(), chars.next().is_some());
+                let one = |t: &str| {
+                    let mut chars = t.chars();
+                    chars.next().filter(|_| chars.next().is_none())
+                };
+                if action == keys::RELEASE {
+                    // (Named as when it went down, whatever its release says and the layout is.)
+                    let name = self.typed.remove(&place).or_else(|| one(&crate::keys::typed(&text, mods)));
+                    live.key(view, host, key, action, mods, name);
+                    return;
+                }
+                let text = crate::keys::typed(&text, mods);
+                let (first, more) = (text.chars().next(), one(&text).is_none());
+                if let Some(c) = one(&text)
+                    && self.typed.len() < 256
+                {
+                    self.typed.insert(place, c);
+                }
                 let taken = live.key(view, host, key, action, mods, first.filter(|_| !more));
+                self.swallow = taken && first.is_none() && keys::printable(key);
                 match first {
                     Some(_) if more && !taken => live.compose(view, host, &Composing::Commit { text }),
                     Some(c) if !more => live.text(view, host, u32::from(c)),
                     _ => {}
                 }
             }
+            // (The character of a key the page took, told apart from it.)
+            Command::Text(text) if std::mem::take(&mut self.swallow) && text.chars().count() == 1 => {}
             Command::Text(text) => live.compose(view, host, &Composing::Commit { text }),
             Command::Compose { text, from, count } => live.compose(view, host, &Composing::Mark { text, from, count }),
-            Command::Resize { .. } | Command::Clipboard(_) | Command::Post(_) | Command::Load(_) => {}
+            Command::Resize { .. }
+            | Command::Clipboard(_)
+            | Command::Post(_)
+            | Command::Set { .. }
+            | Command::Tell(..)
+            | Command::Load { .. } => {}
+        }
+    }
+
+    /// Gives the page's scripts, or the script, what waits for them, for as long as they have time.
+    fn deliver(&mut self, shared: &Shared) {
+        while !self.posts.is_empty() {
+            if let Some(script) = &self.script {
+                match self.posts.pop_front() {
+                    Some(Post::Message(json)) => {
+                        let (channel, payload) = to_logic(&json);
+                        script.tell(&channel, &payload);
+                    }
+                    Some(Post::Bound(channel, payload)) => script.tell(channel, &payload),
+                    None => {}
+                }
+                continue;
+            }
+            let Some(page) = &mut self.page else { return };
+            if !page.scripted {
+                // (Nothing is there to hear it.)
+                if self.posts.iter().any(|p| matches!(p, Post::Message(_))) {
+                    let said = "messages to the page are lost: it runs no scripts";
+                    self.told.push(Event { value: 2, ..Event::text(EventKind::Console, said) });
+                }
+                self.posts.clear();
+                shared.abandon(u64::MAX, false);
+                return;
+            }
+            if !page.live.started() || page.clock.spent() {
+                return;
+            }
+            let (function, text) = match self.posts.pop_front() {
+                Some(Post::Message(json)) if page.logic => {
+                    let (channel, payload) = to_logic(&json);
+                    ("__lily_message", format!("\n{}", froglet::frame_message("message", &channel, &payload)))
+                }
+                Some(Post::Bound(channel, payload)) if page.logic => {
+                    ("__lily_message", format!("\n{}", froglet::frame_message("message", channel, &payload)))
+                }
+                Some(Post::Message(json)) => ("__lfe_post", json),
+                Some(Post::Bound(channel, payload)) => ("__lfe_bound", format!("{channel}\n{payload}")),
+                None => return,
+            };
+            page.live.call_function(&mut page.view, function, &text);
         }
     }
 
     /// One frame of the page, and its picture when it is another than the last.
     fn draw(&mut self, shared: &Shared) {
+        if let Some(script) = &self.script {
+            self.settle = 0;
+            script.run_timers(Instant::now());
+            return;
+        }
         let size = self.size();
         let Some(page) = &mut self.page else { return };
-        if page.live.started() {
-            while let Some(json) = self.posts.pop_front() {
-                match page.logic {
-                    Some(_) => page.live.call_function(&mut page.view, "__lily_message", &to_logic(&json)),
-                    None => page.live.call_function(&mut page.view, "__lfe_post", &json),
-                };
-            }
-        }
         self.settle = self.settle.saturating_sub(1);
-        if let Err(why) = page.frame(size, self.scale) {
+        if let Err(why) = page.frame((self.width, self.height), self.scale) {
             // (The page as it was stays shown: the engine refused what it became.)
-            self.told.push(Event { value: 2, ..Event::text(EventKind::Console, format!("the page could not be laid out: {why}")) });
+            self.told
+                .push(Event { value: 2, ..Event::text(EventKind::Console, format!("the page could not be laid out: {why}")) });
             return;
         }
         if !self.visible {
@@ -754,27 +1246,45 @@ impl Runner {
         if changed.is_empty() {
             return;
         }
-        let dirty: Vec<picture::Rect> = changed.iter().map(|r| picture::Rect { x: r[0], y: r[1], width: r[2], height: r[3] }).collect();
+        let dirty: Vec<picture::Rect> =
+            changed.iter().map(|r| picture::Rect { x: r[0], y: r[1], width: r[2], height: r[3] }).collect();
         shared.state().gallery.publish(self.painter.pixels(), size, self.scale, &dirty);
-        let moves = page.moves();
-        self.told.push(Event::value(EventKind::Frame, i32::from(moves)));
+        self.drawn = true;
     }
 
     /// What the page says after its turn.
-    fn listen(&mut self) {
+    fn listen(&mut self, shared: &Shared) {
+        if let Some(script) = &self.script {
+            self.told.extend(
+                script.take_lines().into_iter().map(|(value, text)| Event { value, ..Event::text(EventKind::Console, text) }),
+            );
+        }
         if let Some(text) = self.clip.take_copied() {
             self.told.push(Event::text(EventKind::Clipboard, text));
         }
         let Some(page) = &mut self.page else { return };
-        for (channel, payload) in page.logic.iter().flat_map(|sent| std::mem::take(&mut *sent.borrow_mut())) {
+        for (channel, payload) in page.side.take_said() {
             use lilyframe_host::json::quote;
-            self.told.push(Event::text(EventKind::Message, format!("{{\"channel\":{},\"payload\":{}}}", quote(&channel), quote(&payload))));
+            self.told.push(Event::text(
+                EventKind::Message,
+                format!("{{\"channel\":{},\"payload\":{}}}", quote(&channel), quote(&payload)),
+            ));
         }
         if page.scripted && page.live.started() {
             let said = page.live.call_function(&mut page.view, "__lfe_take", "").unwrap_or_default();
-            // (What a page makes of the prelude's functions is only text: what is no JSON is not passed on.)
-            for json in said.lines().filter(|l| !l.is_empty() && lilyframe_host::json::parse_limited(l, 128).is_some()) {
-                self.told.push(Event::text(EventKind::Message, json));
+            for line in said.lines() {
+                // (What a page makes of the prelude's functions is only text: what is no JSON is not passed on.)
+                match line.split_once(' ').filter(|(channel, _)| channel.starts_with("lf:")) {
+                    Some((channel, payload)) => shared.spoken(self.epoch, channel, payload),
+                    None if line.is_empty() => {}
+                    None if lilyframe_host::json::parse_limited(line, 128).is_some() => {
+                        self.told.push(Event::text(EventKind::Message, line))
+                    }
+                    None => {
+                        let said = "a message of the page's is lost: it is not JSON, or it is nested past 128 levels";
+                        self.told.push(Event { value: 2, ..Event::text(EventKind::Console, said) });
+                    }
+                }
             }
             if let Some(scripts) = page.live.scripts().filter(|s| s.message_count() > page.console) {
                 let lines = scripts.messages();
@@ -806,24 +1316,49 @@ impl Runner {
             self.cursor = cursor;
             self.told.push(Event::text(EventKind::Cursor, cursor));
         }
-        let caret = page.view.text_caret().map(|c| [c.place.x, c.place.y, c.place.w, c.place.h]);
+        // (The engine tells no input method of a password's field: the screen's keyboard is wanted there all the same.)
+        let editing = page.view.editing_field();
+        let locked = editing.and_then(|n| page.view.fields.get(&n)).is_some_and(|f| f.spec.read_only);
+        let field = editing.and_then(|n| page.view.doc.box_of(n));
+        let caret = page.view.text_caret().map(|c| [c.place.x, c.place.y, c.place.w, c.place.h]).or_else(|| {
+            let (b, z) = (field?, page.view.zoom());
+            Some(
+                [
+                    page.view.bounds.x + b.x as f32,
+                    page.view.bounds.y + b.y as f32 - page.view.scroll_y(),
+                    b.width as f32,
+                    b.height as f32,
+                ]
+                .map(|v| v * z),
+            )
+        });
+        let caret = caret.filter(|_| !locked);
         if caret != self.caret {
             self.caret = caret;
-            self.told.push(Event { kind: EventKind::Caret, value: i32::from(caret.is_some()), place: caret.unwrap_or_default(), text: String::new() });
+            self.told.push(Event {
+                kind: EventKind::Caret,
+                value: i32::from(caret.is_some()),
+                place: caret.unwrap_or_default(),
+                text: String::new(),
+            });
         }
         for url in page.live.take_opened().into_iter().take(16) {
             if let Some(url) = external::allowed(&url) {
                 self.told.push(Event::text(EventKind::Open, url));
             }
         }
-        let gone = page.live.take_navigation().and_then(|url| session::page_in_site(&url, &page.root));
+        let link = self.clicked.take();
+        if let Some(url) = link.as_deref().and_then(external::allowed) {
+            self.told.push(Event::text(EventKind::Open, url));
+        }
+        let gone = page.live.take_navigation().or(link).and_then(|url| session::page_in_site(&url, &page.root));
         if let Some(to) = gone {
-            self.navigate(to);
+            self.navigate(shared, to);
         }
     }
 
     /// The page goes to another of its site (a link, `location`).
-    fn navigate(&mut self, page: String) {
+    fn navigate(&mut self, shared: &Shared, page: String) {
         let now = Instant::now();
         self.navigations.retain(|at| now.duration_since(*at) < NAVIGATION_TIME);
         if self.navigations.len() >= NAVIGATIONS {
@@ -836,7 +1371,11 @@ impl Runner {
         // (A page given as text has one file, kept with the page that is there: reading it again is opening it anew.)
         let folder = self.page.as_mut().and_then(|p| p._folder.take());
         self.told.push(Event::text(EventKind::Navigate, page.clone()));
-        let answer = self.load(&Source::Folder { folder: root, page });
+        // (Another page of the application's own may be one `frog embed` built.)
+        let trusted = self.own.is_some();
+        let name = page.split(['?', '#']).next().and_then(|p| p.strip_suffix(".html")).filter(|_| trusted);
+        let description = name.and_then(|n| Description::load(Path::new(&root), n).ok()).map(Arc::new);
+        let answer = self.open(shared, Opening { root: root.into(), page, kept: None, trusted, description }, self.epoch, true);
         if let Some(p) = &mut self.page {
             p._folder = folder;
         }
@@ -847,25 +1386,30 @@ impl Runner {
 
     /// When the page wants its next turn.
     fn plan(&mut self) {
+        self.moving = false;
         let Some(page) = &self.page else {
-            self.next = Next::Never;
             self.settle = 0;
+            self.next = self.script.as_ref().and_then(Script::next_timer).map_or(Next::Never, Next::At);
             return;
         };
         let now = Instant::now();
         let timer = page.live.next_wake();
-        self.next = if !self.visible {
+        if !self.posts.is_empty() && page.scripted {
+            self.next = Next::Now;
+        } else if !self.visible {
             self.settle = 0;
-            if page.moves() || timer.is_some() { Next::At((self.last_turn + HIDDEN_TURN).max(timer.unwrap_or(now))) } else { Next::Never }
-        } else if self.settle > 0 || page.moves() || !self.posts.is_empty() && page.scripted {
-            Next::Now
+            let wanted = page.moves() || timer.is_some();
+            self.next = if wanted { Next::At((self.last_turn + HIDDEN_TURN).max(timer.unwrap_or(now))) } else { Next::Never };
         } else {
-            match [page.view.wake_at(), timer].into_iter().flatten().min() {
-                Some(t) if t <= now => Next::Now,
+            let soon = [page.view.wake_at(), timer].into_iter().flatten().min();
+            // (A script that draws each frame asks for its next one.)
+            self.moving = page.moves() || soon.is_some_and(|t| t <= now + Duration::from_millis(20));
+            self.next = match soon {
+                _ if page.moves() || self.settle > 0 => Next::Now,
                 Some(t) => Next::At(t),
                 None => Next::Never,
-            }
-        };
+            };
+        }
     }
 }
 

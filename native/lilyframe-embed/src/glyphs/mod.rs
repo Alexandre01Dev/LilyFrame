@@ -11,6 +11,7 @@ mod outline;
 mod png;
 mod raster;
 mod sfnt;
+#[cfg(any(test, unix))]
 mod text;
 
 #[cfg(target_os = "macos")]
@@ -29,6 +30,8 @@ mod windows;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(any(windows, target_os = "macos"))]
+use lilyframe_truetype::{Fractional, TrueType};
 use lilyframe_truetype::{default_ignorable, glyph_code_point, split_face};
 
 /// A glyph's picture: its place from the pen's pixel on the baseline, its size and its pixels, top row first.
@@ -53,6 +56,7 @@ pub enum MaskKind {
     /// Straight RGBA: a glyph in colours of its own, whatever the text's.
     Color,
     /// Three coverages a pixel, red, green and blue (Windows).
+    #[cfg_attr(not(windows), allow(dead_code))]
     Lcd,
 }
 
@@ -63,7 +67,7 @@ impl Mask {
     }
 }
 
-/// The largest size drawn, in pixels an em: past it a glyph's picture is over the 4096 pixels a side it may have.
+/// The largest size drawn, in pixels an em: past it hardly a glyph's picture is within the 4096 pixels a side it may have.
 const MOST_SIZE: f32 = 16384.0;
 /// The faces open at once, and those that stay open when the rest are given back.
 const MOST_FACES: usize = 64;
@@ -102,15 +106,17 @@ impl Faces {
 
     /// The picture of a character of `face` ("file" or "file#index") at `size` device pixels an em, `quarter` quarters of a
     /// pixel (0 to 3) right of the pen's pixel. A character from U+100000 names a glyph by its number; one the face lacks is
-    /// its "missing" box. `smooth`: with the system's font smoothing, where it has one (macOS).
+    /// its "missing" box, or nothing for a space. `smooth`: with the system's font smoothing, where it has one (macOS).
     ///
-    /// None: the face cannot be read or has no glyph of that number, or the picture would be over 4096 pixels a side.
+    /// None: the face cannot be read or has no glyph of that number, or the picture would be over 4096 pixels a side (at a
+    /// size over 16384, whatever the glyph).
     /// A mask of no width: there is nothing to draw.
     pub fn mask(&mut self, face: &str, size: f32, codepoint: u32, quarter: u8, smooth: bool) -> Option<Mask> {
-        if !(size.is_finite() && size > 0.0) {
+        // (Refused, not drawn smaller than it is asked for. Not a number: refused too.)
+        if !(size > 0.0 && size <= MOST_SIZE) {
             return None;
         }
-        let (size, x) = (size.min(MOST_SIZE), f32::from(quarter.min(3)) * 0.25);
+        let x = f32::from(quarter.min(3)) * 0.25;
         let kind = if smooth { MaskKind::Smooth } else { MaskKind::Plain };
         #[cfg(target_os = "macos")]
         let codepoint = match sequences::find(face, codepoint) {
@@ -133,6 +139,9 @@ impl Faces {
             Drawn::System(font) => font.mask(face, codepoint, size, quarter.min(3)),
             Drawn::Own(font, _) => {
                 let glyph = glyph_code_point(codepoint).unwrap_or_else(|| font.glyph(codepoint));
+                if glyph == 0 && shows_nothing(codepoint) {
+                    return Some(Mask::empty(kind));
+                }
                 font.draw(glyph, size, x, kind)
             }
             Drawn::Nothing => None,
@@ -192,6 +201,21 @@ impl Open {
     fn bytes(&self) -> usize {
         if let Drawn::Own(_, bytes) = self.drawn { bytes } else { 0 }
     }
+}
+
+/// Whether a character draws nothing where its face lacks it, not the face's "missing" box: spaces, which the page engine
+/// sets with the face's plain one (`TrueType::missing_space`: a French page in a web font without U+202F), controls, the soft
+/// hyphen and the Hangul fillers (those `TrueType::box_advance` gives no room for a box).
+fn shows_nothing(c: u32) -> bool {
+    matches!(c, 0xAD | 0x115F | 0x1160 | 0x3164 | 0xFFA0)
+        || char::from_u32(c).is_some_and(|c| c.is_whitespace() || c.is_control())
+}
+
+/// The characters of a font file as the page engine reads them, None for one it does not.
+#[cfg(any(windows, target_os = "macos"))]
+fn characters(path: &str, index: usize) -> Option<Box<TrueType<Fractional>>> {
+    let small = std::fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() <= lilyframe_truetype::MAX_FONT_FILE);
+    if small { TrueType::load(&format!("{path}#{index}")).map(Box::new) } else { None }
 }
 
 fn open(face: &str) -> Drawn {

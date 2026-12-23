@@ -58,7 +58,7 @@ impl Held {
         // (Sizes past an i32 have no place in the painter's arithmetic, and no memory holds them.)
         let need = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(each as u64);
         let sound = w > 0 && h > 0 && w <= 1 << 20 && h <= 1 << 20 && need <= px.len() as u64;
-        let opaque = sound && each == 4 && px[..need as usize].chunks_exact(4).all(|p| p[3] == 255);
+        let opaque = sound && each == 4 && px[..need as usize].as_chunks::<4>().0.iter().all(|p| p[3] == 255);
         Held { texture, opaque, sound }
     }
 
@@ -95,6 +95,8 @@ impl Textures {
         number
     }
 
+    // (This and `bytes` are part of what was asked of this module, whether or not the crate reads them.)
+    #[allow(dead_code)]
     pub fn get(&self, number: u32) -> Option<&Texture> {
         self.held.get(&number).map(|h| &h.texture)
     }
@@ -106,6 +108,7 @@ impl Textures {
     }
 
     /// The bytes of the pixels held.
+    #[allow(dead_code)]
     pub fn bytes(&self) -> usize {
         self.bytes
     }

@@ -37,6 +37,25 @@ enum Outlines {
 const DEEPEST: u32 = 8;
 const MOST_COMPONENTS: u32 = 512;
 
+/// Whether a table of characters is one a font has: the reader of `lilyframe_truetype` lists each character of each segment
+/// of a format 4 subtable, and thousands of segments that all are the whole plane would be gigabytes.
+fn has_plain_characters(cmap: &[u8]) -> bool {
+    const MOST_TABLES: usize = 256;
+    const MOST_LISTED: usize = 1 << 18;
+    let count = usize::from(u16_at(cmap, 2).unwrap_or(0));
+    let listed = |at: usize| -> Option<usize> {
+        if u16_at(cmap, at)? != 4 {
+            return None;
+        }
+        let segments = usize::from(u16_at(cmap, at + 6)?) / 2;
+        let (ends, starts) = (at + 14, at + 16 + 2 * segments);
+        let length = |s: usize| Some(usize::from(u16_at(cmap, ends + 2 * s)?.saturating_sub(u16_at(cmap, starts + 2 * s)?)));
+        Some((0..segments).map_while(length).sum())
+    };
+    count <= MOST_TABLES
+        && (0..count).filter_map(|i| offset_at(cmap, 8 + 8 * i)).filter_map(listed).all(|listed| listed <= MOST_LISTED)
+}
+
 /// A font file's bytes; None for one that cannot be read or is larger than any font the pages' texts are measured with.
 pub fn read_file(path: &str) -> Option<Arc<Vec<u8>>> {
     use std::io::Read;
@@ -50,6 +69,9 @@ pub fn read_file(path: &str) -> Option<Arc<Vec<u8>>> {
 impl Face {
     pub fn read(data: Arc<Vec<u8>>, index: usize) -> Option<Face> {
         let font = Sfnt::read(data, index)?;
+        if !has_plain_characters(font.table(b"cmap")) {
+            return None;
+        }
         // (Its characters alone: the kerning tables would be read and kept for nothing.)
         let characters = TrueType::parse_face(&font.only(&[b"head", b"hhea", b"hmtx", b"cmap"]), 0)?;
         let units = f32::from(characters.units_per_em);
@@ -81,26 +103,32 @@ impl Face {
             return Some(colored);
         }
         let place = Place { scale: size / self.units, x, y: 0.0 };
-        let c = raster::fill(&self.path(glyph)?, place, budget)?;
+        let c = raster::fill(&self.path(glyph, budget)?, place, budget)?;
         Some(Mask { left: c.left, top: c.top, w: c.w, h: c.h, kind, px: c.px })
     }
 
-    /// A glyph's outline, in font units from its pen; None for one the file has broken.
-    pub(super) fn path(&self, glyph: u32) -> Option<Path> {
+    /// A glyph's outline, in font units from its pen; None for one the file has broken. What it is read from is paid for too:
+    /// a glyph has a thousand layers of outlines that may be long and draw nothing.
+    pub(super) fn path(&self, glyph: u32, budget: &mut Budget) -> Option<Path> {
         let mut path = match &self.outlines {
             Outlines::None => Path::default(),
-            Outlines::PostScript(cff) => cff.path(self.font.table(cff.tag()), glyph, self.units)?,
+            Outlines::PostScript(cff) => cff.path(self.font.table(cff.tag()), glyph, self.units, budget)?,
             Outlines::TrueType { long } => {
                 let mut points = Vec::new();
-                self.collect(*long, glyph, 0, &mut MOST_COMPONENTS.clone(), &mut points)?;
-                // The outline starts where the metrics say, whatever the box in its header (FreeType's, and what others do).
-                let shift = self.side(glyph).zip(self.record(*long, glyph).and_then(|r| i16_at(r, 2)));
-                let shift = shift.map_or(0.0, |(side, low)| f32::from(side) - f32::from(low));
+                let shift = self.collect(*long, glyph, 0, &mut MOST_COMPONENTS.clone(), &mut points)?;
+                budget.spend(points.len() as u64)?;
                 contours(&points, shift)
             }
         };
         path.overlaps |= self.variable;
         Some(path)
+    }
+
+    /// How far right a glyph's outline goes: it starts where its metrics say, whatever the box in its header (FreeType's way,
+    /// and what others do; CoreText leaves it where it is, and hardly any font has the two apart).
+    fn shift(&self, glyph: u32, record: &[u8]) -> f32 {
+        let low = i16_at(record, 2).unwrap_or(0);
+        self.side(glyph).map_or(0.0, |side| f32::from(side) - f32::from(low))
     }
 
     /// A glyph's left side bearing.
@@ -120,15 +148,18 @@ impl Face {
         if from >= to { Some(&[]) } else { glyf.get(from..to) }
     }
 
-    /// Adds a glyph's points, its components' placed as it says.
-    fn collect(&self, long: bool, glyph: u32, depth: u32, left: &mut u32, points: &mut Vec<Point>) -> Option<()> {
+    /// Adds a glyph's points, its components' placed as it says; its `shift`, which is a component's where it has that one's
+    /// metrics.
+    fn collect(&self, long: bool, glyph: u32, depth: u32, left: &mut u32, points: &mut Vec<Point>) -> Option<f32> {
         let record = self.record(long, glyph)?;
+        let mut shift = self.shift(glyph, record);
         if record.is_empty() {
-            return Some(());
+            return Some(shift);
         }
         let contours = i16_at(record, 0)?;
         if let Ok(contours) = usize::try_from(contours) {
-            return simple(record, contours, points);
+            simple(record, contours, points)?;
+            return Some(shift);
         }
         if depth >= DEEPEST {
             return None;
@@ -168,7 +199,10 @@ impl Face {
                 [1.0, 0.0, 0.0, 1.0]
             };
             let own = points.len();
-            self.collect(long, u32::from(component), depth + 1, left, points)?;
+            let its = self.collect(long, u32::from(component), depth + 1, left, points)?;
+            if flags & 0x200 != 0 {
+                shift = its;
+            }
             for p in points.get_mut(own..)? {
                 (p.x, p.y) = (a * p.x + c * p.y, b * p.x + d * p.y);
             }
@@ -179,7 +213,8 @@ impl Face {
                 if flags & 0x800 != 0 && flags & 0x1000 == 0 {
                     (dx, dy) = (dx * a.hypot(c), dy * b.hypot(d));
                 }
-            } else if let (Some(to), Some(from)) = (points.get(first + usize::from(place.0)), points.get(own + usize::from(place.1)))
+            } else if let (Some(to), Some(from)) =
+                (points.get(first + usize::from(place.0)), points.get(own + usize::from(place.1)))
             {
                 (dx, dy) = (to.x - from.x, to.y - from.y);
             }
@@ -188,7 +223,7 @@ impl Face {
                 p.y += dy;
             }
             if flags & 0x20 == 0 {
-                return Some(());
+                return Some(shift);
             }
         }
     }
@@ -254,8 +289,8 @@ fn simple(record: &[u8], contours: usize, points: &mut Vec<Point>) -> Option<()>
         last: false,
         overlaps: flag & 0x40 != 0,
     }));
-    for end in ends.chunks_exact(2) {
-        if let Some(point) = points.get_mut(first + usize::from(u16::from_be_bytes([end[0], end[1]]))) {
+    for &end in ends.as_chunks().0 {
+        if let Some(point) = points.get_mut(first + usize::from(u16::from_be_bytes(end))) {
             point.last = true;
         }
     }

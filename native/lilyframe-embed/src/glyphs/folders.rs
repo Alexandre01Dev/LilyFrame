@@ -15,10 +15,31 @@ use super::text::{self, Cluster, clusters, draws_nothing, han_of, is_cjk};
 
 /// The families looked in, in order, for what neither the text's face nor its page's have.
 const USUAL: &[&str] = &[
-    "noto sans", "dejavu sans", "liberation sans", "noto sans arabic", "noto naskh arabic", "noto sans hebrew", "noto sans thai",
-    "noto sans devanagari", "noto sans bengali", "noto sans tamil", "noto sans armenian", "noto sans georgian", "noto sans ethiopic",
-    "noto sans khmer", "noto sans myanmar", "noto sans symbols", "noto sans symbols 2", "noto sans symbols2", "noto sans math", "roboto", "ubuntu",
-    "cantarell", "freesans", "symbola", "unifont",
+    "noto sans",
+    "dejavu sans",
+    "liberation sans",
+    "noto sans arabic",
+    "noto naskh arabic",
+    "noto sans hebrew",
+    "noto sans thai",
+    "noto sans devanagari",
+    "noto sans bengali",
+    "noto sans tamil",
+    "noto sans armenian",
+    "noto sans georgian",
+    "noto sans ethiopic",
+    "noto sans khmer",
+    "noto sans myanmar",
+    "noto sans symbols",
+    "noto sans symbols 2",
+    "noto sans symbols2",
+    "noto sans math",
+    "roboto",
+    "ubuntu",
+    "cantarell",
+    "freesans",
+    "symbola",
+    "unifont",
 ];
 /// Those of Han, kana and Hangul, a language's own first.
 const CJK: &[(&str, &[&str])] = &[
@@ -29,8 +50,20 @@ const CJK: &[(&str, &[&str])] = &[
 ];
 const EMOJI: &[&str] = &["noto color emoji", "twemoji", "twitter color emoji", "apple color emoji"];
 
-/// How many faces' characters are kept at once.
-const MOST_FACES: usize = 64;
+/// How many faces' characters are kept at once: at least as many as one character may be looked for in (the families above and
+/// `MOST_LISTED`, each in two styles). With fewer, each character of a text that no font has would read them all again.
+const MOST_FACES: usize = 160;
+/// The most families of a list looked in, among those there are.
+const MOST_LISTED: usize = 32;
+const _: () = {
+    let (mut families, mut i) = (MOST_LISTED + USUAL.len() + EMOJI.len(), 0);
+    while i < CJK.len() {
+        families += CJK[i].1.len();
+        i += 1;
+    }
+    // (And the text's own face.)
+    assert!(2 * families < MOST_FACES);
+};
 
 type Characters = TrueType<Fractional>;
 
@@ -88,7 +121,7 @@ fn names_of(path: &str) -> Vec<Option<String>> {
     let mut name = |start: usize| -> Option<String> {
         let head = read(start, 12)?;
         let records = read(start + 12, 16 * usize::from(u16_at(&head, 4)?))?;
-        let record = records.chunks_exact(16).find(|record| record.starts_with(b"name"))?;
+        let record = records.as_chunks::<16>().0.iter().find(|record| record.starts_with(b"name"))?;
         full_name(&read(offset_at(record, 8)?, usize::try_from(u32_at(record, 12)?).ok()?)?)
     };
     starts.into_iter().map(&mut name).collect()
@@ -98,8 +131,11 @@ fn names_of(path: &str) -> Vec<Option<String>> {
 fn folders() -> Vec<String> {
     let home = std::env::var("HOME").ok().filter(|home| !home.is_empty());
     let own: &[&str] = if cfg!(target_os = "android") { &["fonts"] } else { &[".local/share/fonts", ".fonts"] };
-    let shared: &[&str] =
-        if cfg!(target_os = "android") { &["/system/fonts", "/product/fonts"] } else { &["/usr/local/share/fonts", "/usr/share/fonts"] };
+    let shared: &[&str] = if cfg!(target_os = "android") {
+        &["/system/fonts", "/product/fonts"]
+    } else {
+        &["/usr/local/share/fonts", "/usr/share/fonts"]
+    };
     let own = home.iter().flat_map(|home| own.iter().map(move |folder| format!("{home}/{folder}")));
     own.chain(shared.iter().map(|folder| (*folder).to_string())).collect()
 }
@@ -139,23 +175,28 @@ impl Fallback {
         made
     }
 
-    /// The face of a family that draws a cluster, in the text's style when it has it.
-    fn family(&mut self, name: &str, asked: &Asked, cluster: &Cluster) -> Option<String> {
-        let name = name.to_lowercase();
+    /// The faces of a family, named in lower case, that a text may be drawn in: the one in its style, then the plain one.
+    fn styles(name: &str, asked: &Asked) -> [String; 2] {
         let style = match (asked.bold, asked.italic) {
             (true, true) => " bold italic",
             (true, false) => " bold",
             (false, true) => " italic",
             (false, false) => "",
         };
-        [format!("{name}{style}"), name].into_iter().find(|face| {
+        [format!("{name}{style}"), name.to_string()]
+    }
+
+    /// The face of a family that draws a cluster, in the text's style when it has it.
+    fn family(&mut self, name: &str, asked: &Asked, cluster: &Cluster) -> Option<String> {
+        Self::styles(name, asked).into_iter().find(|face| {
             let Some(file) = self.faces.get(face).cloned() else { return false };
             self.characters(&file).is_some_and(|font| covers(&font, cluster))
         })
     }
 
-    fn choose(&mut self, asked: &Asked, cluster: &Cluster) -> Option<String> {
-        for name in &asked.families {
+    /// `listed`: the text's own families that are there, in lower case.
+    fn choose(&mut self, asked: &Asked, listed: &[String], cluster: &Cluster) -> Option<String> {
+        for name in listed {
             if let Some(found) = self.family(name, asked, cluster) {
                 return Some(found);
             }
@@ -178,9 +219,18 @@ impl Fallback {
     pub fn runs(&mut self, asked: &Asked, text: &[u16]) -> Vec<(usize, String)> {
         let mut runs: Vec<(usize, String)> = Vec::new();
         let Some(own) = self.characters(asked.face) else { return vec![(text.len(), String::new())] };
+        let there = |name: &String| Self::styles(name, asked).iter().any(|face| self.faces.contains_key(face));
+        let listed: Vec<String> = asked.families.iter().map(|name| name.to_lowercase()).filter(there).take(MOST_LISTED).collect();
+        // (Each looked for once: a long text may be in a script no font has.)
+        let mut chosen: HashMap<&[u16], String> = HashMap::new();
         for cluster in clusters(text) {
             let lacks = !draws_nothing(cluster.first) && !covers(&own, &cluster);
-            let family = if lacks { self.choose(asked, &cluster).unwrap_or_default() } else { String::new() };
+            let family = if lacks {
+                let made = || self.choose(asked, &listed, &cluster).unwrap_or_default();
+                chosen.entry(cluster.units).or_insert_with(made).clone()
+            } else {
+                String::new()
+            };
             match runs.last_mut() {
                 Some((length, last)) if *last == family => *length += cluster.units.len(),
                 _ => runs.push((cluster.units.len(), family)),
@@ -198,8 +248,19 @@ fn covers(font: &Characters, cluster: &Cluster) -> bool {
 #[cfg_attr(test, allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn runs(
-    text: *const u16, length: i32, face: *const c_char, families: *const c_char, _first: *const c_char, weight: i32, italic: i32,
-    _monospace: i32, locale: *const c_char, lengths: *mut i32, names: *mut u8, room: i32, most: i32,
+    text: *const u16,
+    length: i32,
+    face: *const c_char,
+    families: *const c_char,
+    _first: *const c_char,
+    weight: i32,
+    italic: i32,
+    _monospace: i32,
+    locale: *const c_char,
+    lengths: *mut i32,
+    names: *mut u8,
+    room: i32,
+    most: i32,
 ) -> i32 {
     static FALLBACK: LazyLock<Mutex<Fallback>> = LazyLock::new(|| Mutex::new(Fallback::new(faces_of(&folders()))));
     catch_unwind(|| {
@@ -209,7 +270,7 @@ pub unsafe extern "C" fn runs(
             let Some(text) = text::units(text, length).filter(|_| !lengths.is_null() && most > 0) else { return 0 };
             let asked = Asked {
                 face: read(face),
-                families: read(families).split('\n').filter(|name| !name.is_empty()).collect(),
+                families: text::families(read(families)),
                 bold: weight >= 600,
                 italic: italic != 0,
                 locale: read(locale),

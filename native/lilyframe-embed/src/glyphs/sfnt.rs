@@ -82,6 +82,7 @@ impl Sfnt {
 /// A face's full name as the host keys its faces (the compiler's `site::full_name`), its case kept: the `name` table's
 /// name 4, the Windows English record else the Macintosh one, " Regular" dropped; None for a hidden face, whose name
 /// starts with a dot.
+#[cfg(any(test, unix))]
 pub fn full_name(name: &[u8]) -> Option<String> {
     let (count, storage) = (usize::from(u16_at(name, 2)?), usize::from(u16_at(name, 4)?));
     let (mut windows, mut macintosh) = (None, None);
@@ -95,7 +96,7 @@ pub fn full_name(name: &[u8]) -> Option<String> {
         let start = storage + usize::from(start);
         let Some(text) = name.get(start..start + usize::from(length)).filter(|_| id == 4) else { continue };
         if platform == 3 && encoding <= 1 && language == 0x409 {
-            let units: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            let units: Vec<u16> = text.as_chunks().0.iter().map(|&unit| u16::from_be_bytes(unit)).collect();
             windows = Some(String::from_utf16_lossy(&units));
             break;
         }
@@ -113,7 +114,7 @@ pub fn full_name(name: &[u8]) -> Option<String> {
     (!full.is_empty() && !full.starts_with('.')).then_some(full)
 }
 
-/// Whether face `index` of a font file has a table, its directory alone being read.
+/// Whether face `index` of a font file has a table, its directory alone being read; None for a file that has no such face.
 #[cfg(any(test, windows))]
 pub fn file_has(path: &str, index: usize, tag: &[u8; 4]) -> Option<bool> {
     use std::io::{Read, Seek, SeekFrom};
@@ -130,5 +131,5 @@ pub fn file_has(path: &str, index: usize, tag: &[u8; 4]) -> Option<bool> {
     }
     let count = u16_at(&read(at + 4, 2)?, 0)?;
     let records = read(at + 12, 16 * usize::from(count))?;
-    Some(records.chunks_exact(16).any(|record| record[..4] == tag[..]))
+    Some(records.as_chunks::<16>().0.iter().any(|record| record.starts_with(tag)))
 }

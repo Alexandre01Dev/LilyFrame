@@ -16,9 +16,12 @@ use super::pixel::{
     Area, NOWHERE, Picture, Scratch, View, channels, is_empty, join, meet, moved, over, packed, pixels_in, scaled,
 };
 use lilyframe_host::draw::{FilterOp, FilterOpKind, NodeFilter};
+use std::ops::Range;
 
 /// The farthest a blur reaches each way (the shader's).
 const MOST_REACH: i32 = 384;
+/// The largest cells a line is averaged by.
+const MOST_CELL: i32 = 16;
 
 /// One step, its lengths in device pixels.
 #[derive(Debug, PartialEq)]
@@ -131,8 +134,28 @@ impl Step {
         }
     }
 
+    /// The pixels of the largest picture made on its way from one in `from` to its own in `rect`.
+    fn largest(&self, from: &Area, rect: &Area) -> u64 {
+        let ends = pixels_in(from).max(pixels_in(rect));
+        // (A blur's first pass holds all the rows its second one reads.)
+        let blur = |sigma: f32, rect: &Area| {
+            let rows = rows_across(from, rect, reach(sigma) + MOST_CELL);
+            if sigma > 0.0 { pixels_in(&[rect[0], rows.0, rect[2], rows.1]) } else { 0 }
+        };
+        match self {
+            Step::Matrix(_) => ends,
+            Step::Blur(sigma) => ends.max(blur(*sigma, rect)),
+            Step::Shadows { of, .. } => of.iter().map(|s| blur(s.sigma, &s.unmoved(from, rect))).fold(ends, u64::max),
+            // (From where it is to where its last doubling takes it.)
+            Step::Depth { by, .. } => {
+                let all = join(from, &shifted(from, whole_depth(by)));
+                ends.max(meet(&all, &self.before(rect)).map_or(0, |a| pixels_in(&a)))
+            }
+        }
+    }
+
     /// How many times it goes over its picture, about (what its cost is counted in).
-    fn passes(&self) -> u64 {
+    pub fn passes(&self) -> u64 {
         match self {
             Step::Matrix(_) => 1,
             Step::Blur(_) => 8,
@@ -140,6 +163,20 @@ impl Step {
             Step::Depth { by, .. } => by.len() as u64 * 2,
         }
     }
+}
+
+impl Shadow {
+    /// Where it is, before it is moved by its offset, that of a picture in `from` of which `rect` is wanted.
+    fn unmoved(&self, from: &Area, rect: &Area) -> Area {
+        let back = moved(rect, (-self.by.0, -self.by.1), 0);
+        meet(&moved(from, (0, 0), reach(self.sigma)), &back).unwrap_or(NOWHERE)
+    }
+}
+
+/// The rows of a picture in `from` that weigh on those of `rect`, `reach` each way.
+fn rows_across(from: &Area, rect: &Area, reach: i32) -> (i32, i32) {
+    let first = from[1].max(rect[1] - reach);
+    (first, from[3].min(rect[3] + reach).max(first))
 }
 
 fn whole_depth(by: &[(i32, i32)]) -> (i32, i32) {
@@ -160,10 +197,11 @@ pub fn needs(steps: &[Step], need: Area) -> Vec<Area> {
 pub fn extent(steps: &[Step], needs: &[Area], source: Area) -> (Area, u64, u64) {
     let (mut at, mut most, mut work) = (source, pixels_in(&source), 0u64);
     for (step, need) in steps.iter().zip(needs.iter().skip(1)) {
-        let read = pixels_in(&at);
-        at = meet(&step.after(&at), need).unwrap_or(NOWHERE);
-        most = most.max(pixels_in(&at));
-        work = work.saturating_add(read.max(pixels_in(&at)).saturating_mul(step.passes()));
+        let rect = meet(&step.after(&at), need).unwrap_or(NOWHERE);
+        let largest = step.largest(&at, &rect);
+        most = most.max(largest);
+        work = work.saturating_add(largest.saturating_mul(step.passes()));
+        at = rect;
     }
     (at, most, work)
 }
@@ -173,11 +211,6 @@ pub fn extent(steps: &[Step], needs: &[Area], source: Area) -> (Area, u64, u64) 
 pub fn run(steps: &[Step], needs: &[Area], mut picture: Picture, mirrored: bool, crew: usize, scratch: &mut Scratch) -> Picture {
     for (step, need) in steps.iter().zip(needs.iter().skip(1)) {
         let rect = if mirrored { picture.rect } else { meet(&step.after(&picture.rect), need).unwrap_or(NOWHERE) };
-        let bounds = |by: (i32, i32), sigma: f32, from: &Area| {
-            // (Before it is moved by its offset.)
-            let back = moved(&rect, (-by.0, -by.1), 0);
-            if mirrored { *from } else { meet(&moved(from, (0, 0), reach(sigma)), &back).unwrap_or(NOWHERE) }
-        };
         let next = match step {
             Step::Matrix(m) => {
                 through_matrix(&mut picture.px, m);
@@ -187,7 +220,7 @@ pub fn run(steps: &[Step], needs: &[Area], mut picture: Picture, mirrored: bool,
             Step::Shadows { of, keep } => {
                 let mut on = scratch.picture(rect);
                 for shadow in of.iter().rev() {
-                    let at = bounds(shadow.by, shadow.sigma, &picture.rect);
+                    let at = if mirrored { picture.rect } else { shadow.unmoved(&picture.rect, &rect) };
                     let mut cast = blurred(&picture.view(), shadow.sigma, at, mirrored, Some(shadow.rgba), crew, scratch);
                     cast.rect = shifted(&cast.rect, shadow.by);
                     lay(&mut on, &cast);
@@ -307,7 +340,7 @@ fn kernel(sigma: f32) -> Kernel {
     let (weights, total, spread) = gaussian(f64::from(sigma), edge);
     let mut by = 1;
     // (Cut short at 384 pixels, its ends are steps: smaller cells keep them.)
-    let most = if sigma > 128.0 { 8 } else { 16 };
+    let most = if sigma > 128.0 { MOST_CELL / 2 } else { MOST_CELL };
     while spread.sqrt() >= 8.0 * f64::from(by) && by < most {
         by *= 2;
     }
@@ -317,12 +350,12 @@ fn kernel(sigma: f32) -> Kernel {
     // Less the cells' own spread (the curve between them has none).
     let d = f64::from(by);
     let wanted = (spread - (d * d - 1.0) / 12.0) / (d * d);
-    let (mut low, mut high) = (0.5, 1000.0);
-    for _ in 0..40 {
-        let mid = (low + high) / 2.0;
-        if gaussian(mid, edge / d).2 < wanted { low = mid } else { high = mid }
+    // (Its spread grows as the square of its deviation, a little less for its ends cut: a few steps settle it.)
+    let mut narrower = f64::from(sigma) / d;
+    for _ in 0..5 {
+        narrower *= (wanted / gaussian(narrower, edge / d).2).sqrt();
     }
-    let (weights, total, _) = gaussian(high, edge / d);
+    let (weights, total, _) = gaussian(narrower, edge / d);
     let curve = |t: f64| {
         let (t2, t3) = (t * t, t * t * t);
         [2.0 * t2 - t3 - t, 3.0 * t3 - 5.0 * t2 + 2.0, 4.0 * t2 - 3.0 * t3 + t, t3 - t2].map(|w| (w / 2.0) as f32)
@@ -380,17 +413,35 @@ impl Kernel {
 }
 
 impl Line {
-    /// The pixels that fall in the cells and those that weigh on them (`reach` more each side): for each, the cell, counted
-    /// from the first, and the pixel read, none past the edges unless mirrored.
-    fn reads(&self, by: i32, reach: usize, mirrored: bool) -> impl Iterator<Item = (usize, i32)> {
-        let from = (self.first - reach as i32) * by;
-        let to = (self.first + (self.cells + reach) as i32) * by;
-        let (from, to) = if mirrored { (from, to) } else { (from.max(0), to.min(self.count)) };
+    /// The pixels that fall in some of the cells, those that weigh on the wanted ones among them (`reach` more each side,
+    /// counted from the first of these): for each, the cell, and the pixel read, none past the edges unless mirrored.
+    fn reads(&self, by: i32, reach: usize, mirrored: bool, cells: Range<usize>) -> impl Iterator<Item = (usize, i32)> {
         let (count, start) = (self.count, (self.first - reach as i32) * by);
+        let (from, to) = (start + cells.start as i32 * by, start + cells.end as i32 * by);
+        let (from, to) = if mirrored { (from, to) } else { (from.max(0), to.min(count)) };
         (from..to.max(from)).map(move |p| {
             let twice = p.rem_euclid(2 * count);
             (((p - start) / by) as usize, if twice < count { twice } else { 2 * count - 1 - twice })
         })
+    }
+
+    /// Adds a row's pixels to the cells they fall in.
+    fn gather<const N: usize>(&self, by: i32, reach: usize, mirrored: bool, source: &[u32], cells: &mut [[f32; N]]) {
+        // The cells that lie wholly within the row, one after another; then the others.
+        let start = (self.first - reach as i32) * by;
+        let from = (((-start).max(0) + by - 1) / by).min(cells.len() as i32);
+        let to = ((self.count - start) / by).clamp(from, cells.len() as i32);
+        let inside = source.get((start + from * by).max(0) as usize..).unwrap_or_default().chunks_exact(by as usize);
+        for (cell, pixels) in cells[from as usize..to as usize].iter_mut().zip(inside) {
+            pixels.iter().for_each(|&p| add(cell, p));
+        }
+        for ends in [0..from as usize, to as usize..cells.len()] {
+            for (cell, p) in self.reads(by, reach, mirrored, ends) {
+                if let (Some(cell), Some(&p)) = (cells.get_mut(cell), source.get(p as usize)) {
+                    add(cell, p);
+                }
+            }
+        }
     }
 
     /// The first of the four cells a wanted pixel lies among, and its place there (`Kernel::between`). (Without cells: its
@@ -455,9 +506,26 @@ fn sound([b, g, r, a]: [f32; 4]) -> u32 {
     packed([b.min(a), g.min(a), r.min(a), a])
 }
 
+/// A place between two cells, from the four around it.
+#[inline(always)]
+fn along<const N: usize>(w: &[f32; 4], a: &[f32; N], b: &[f32; N], c: &[f32; N], d: &[f32; N]) -> [f32; N] {
+    std::array::from_fn(|k| a[k] * w[0] + b[k] * w[1] + c[k] * w[2] + d[k] * w[3])
+}
+
+/// What was blurred as a pixel: its four channels, or its alpha alone, in a colour if there is one.
+#[inline(always)]
+fn given<const N: usize>(v: &[f32; N], ink: Option<[f32; 4]>) -> u32 {
+    match (ink, v.as_slice()) {
+        (Some(ink), [a, ..]) => tinted(ink, *a),
+        (None, [b, g, r, a]) => sound([*b, *g, *r, *a]),
+        (None, [a]) => packed([0.0, 0.0, 0.0, *a]),
+        _ => 0,
+    }
+}
+
 /// Pixels added to cells: their four channels (`N` 4) or their alpha alone (`N` 1).
 #[inline(always)]
-fn add<const N: usize>(to: &mut [f32], p: u32) {
+fn add<const N: usize>(to: &mut [f32; N], p: u32) {
     if N == 1 {
         to[0] += (p >> 24) as f32;
     } else {
@@ -479,13 +547,8 @@ fn blur_of<const N: usize>(
     let crew = if pixels_in(&rect).max(pixels_in(&from.rect)) < ALONE { 1 } else { crew.max(1) };
     let mut hands = vec![(); crew];
     // Across: the rows that weigh on those wanted.
-    let reach = reach(sigma) + by;
-    let rows = if mirrored {
-        (from.rect[1], from.rect[3])
-    } else {
-        (from.rect[1].max(rect[1] - reach), from.rect[3].min(rect[3] + reach))
-    };
-    let mut across = scratch.picture([rect[0], rows.0, rect[2], rows.1.max(rows.0)]);
+    let rows = if mirrored { (from.rect[1], from.rect[3]) } else { rows_across(&from.rect, &rect, reach(sigma) + by) };
+    let mut across = scratch.picture([rect[0], rows.0, rect[2], rows.1]);
     let width = (rect[2] - rect[0]) as usize;
     let line = kernel.line(from.rect[2] - from.rect[0], (rect[0] - from.rect[0], rect[2] - from.rect[0]));
     let chunk = |rows: usize| rows.div_ceil(crew * 4).max(1);
@@ -500,27 +563,18 @@ fn blur_of<const N: usize>(
                 continue;
             }
             cells.fill(0.0);
-            if by == 1 && !mirrored {
-                let start = line.first - r as i32;
-                let (a, b) = (start.max(0), (start + (line.cells + 2 * r) as i32).min(line.count));
-                if a < b {
-                    let to = cells[(a - start) as usize * N..].chunks_exact_mut(N);
-                    to.zip(&source[a as usize..b as usize]).for_each(|(o, &p)| add::<N>(o, p));
-                }
-            } else {
-                for (cell, p) in line.reads(by, r, mirrored) {
-                    add::<N>(&mut cells[cell * N..(cell + 1) * N], source[p as usize]);
-                }
-            }
+            line.gather(by, r, mirrored, source, cells.as_chunks_mut::<N>().0);
             kernel.blur(&cells, 0, N, &mut soft);
+            let soft = soft.as_chunks::<N>().0;
+            if by == 1 {
+                out.iter_mut().zip(soft).for_each(|(o, v)| *o = given(v, None));
+                continue;
+            }
             for (o, p) in out.iter_mut().zip(line.wanted.0..) {
                 let (cell, place) = line.place(by, p);
-                let a = &soft[cell * N..];
-                let at = |c: usize| match kernel.between.get(place) {
-                    Some(w) => a[c] * w[0] + a[c + N] * w[1] + a[c + 2 * N] * w[2] + a[c + 3 * N] * w[3],
-                    None => a[c],
-                };
-                *o = if N == 1 { packed([0.0, 0.0, 0.0, at(0)]) } else { sound([at(0), at(1), at(2), at(3)]) };
+                if let (Some([a, b, c, d]), Some(w)) = (soft.get(cell..cell + 4), kernel.between.get(place)) {
+                    *o = given(&along(w, a, b, c, d), None);
+                }
             }
         }
     });
@@ -543,9 +597,9 @@ fn blur_of<const N: usize>(
             cells.resize((line.cells + 2 * r) * n, 0.0f32);
             soft.resize(line.cells * n, 0.0f32);
             let left = rect[0] + x as i32;
-            for (cell, p) in line.reads(by, r, mirrored) {
+            for (cell, p) in line.reads(by, r, mirrored, 0..line.cells + 2 * r) {
                 let Some(row) = source.row(rows.0 + p, left, left + wide as i32) else { return };
-                cells[cell * n..(cell + 1) * n].chunks_exact_mut(N).zip(row).for_each(|(o, &p)| add::<N>(o, p));
+                cells[cell * n..(cell + 1) * n].as_chunks_mut::<N>().0.iter_mut().zip(row).for_each(|(o, &p)| add::<N>(o, p));
             }
             for (cell, soft) in soft.chunks_exact_mut(n).take(line.cells).enumerate() {
                 kernel.blur(&cells, cell * n, n, soft);
@@ -553,19 +607,12 @@ fn blur_of<const N: usize>(
             for (i, p) in (line.wanted.0..line.wanted.1).enumerate() {
                 let (cell, place) = line.place(by, p);
                 let out = &mut out[i * width + x..i * width + x + wide];
-                let write = |o: &mut u32, at: &dyn Fn(usize) -> f32| {
-                    *o = match ink {
-                        Some(ink) => tinted(ink, at(0)),
-                        None if N == 4 => sound([at(0), at(1), at(2), at(3)]),
-                        None => 0,
-                    };
-                };
-                let line = |k: usize| soft[(cell + k) * n..(cell + k + 1) * n].chunks_exact(N);
+                let line = |k: usize| soft[(cell + k) * n..(cell + k + 1) * n].as_chunks::<N>().0;
                 match kernel.between.get(place) {
-                    None => out.iter_mut().zip(line(0)).for_each(|(o, a)| write(o, &|c| a[c])),
+                    None => out.iter_mut().zip(line(0)).for_each(|(o, v)| *o = given(v, ink)),
                     Some(w) => {
                         for ((((o, a), b), c), d) in out.iter_mut().zip(line(0)).zip(line(1)).zip(line(2)).zip(line(3)) {
-                            write(o, &|k| a[k] * w[0] + b[k] * w[1] + c[k] * w[2] + d[k] * w[3]);
+                            *o = given(&along(w, a, b, c, d), ink);
                         }
                     }
                 }

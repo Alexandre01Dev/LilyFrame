@@ -26,10 +26,11 @@ fn here() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// `source` compiled in `scratch`. The library is where cargo put it: beside this test's own folder.
+/// `source` compiled in `scratch`. The library is where `cargo test` makes it: beside this test (the one a folder higher is
+/// `cargo build`'s, of another day maybe).
 fn compiled(source: &Path, scratch: &Scratch) -> PathBuf {
     let test = std::env::current_exe().expect("this test's file");
-    let built = test.parent().and_then(Path::parent).expect("the target folder");
+    let built = test.parent().expect("the folder of what cargo built");
     let program = scratch.0.join("program");
     let status = Command::new("cc")
         .args(["-std=c11", "-D_GNU_SOURCE", "-D_DARWIN_C_SOURCE", "-Wall", "-Wextra", "-Werror", "-g", "-I"])
@@ -47,9 +48,21 @@ fn compiled(source: &Path, scratch: &Scratch) -> PathBuf {
     program
 }
 
+/// The scripts' library, which `cargo` does not build here: $LILYFRAME_JSBRIDGE, else the newest one built in this repository.
+fn scripts() -> PathBuf {
+    let name = if cfg!(target_os = "macos") { "liblilyframe_jsbridge.dylib" } else { "liblilyframe_jsbridge.so" };
+    let folders =
+        ["../lilyframe-jsbridge/target/release", "../lilyframe-jsbridge/target/debug", "target/release", "../../bindings/lib"];
+    let built = folders.iter().map(|folder| here().join(folder).join(name)).filter(|file| file.is_file());
+    std::env::var_os("LILYFRAME_JSBRIDGE")
+        .map(PathBuf::from)
+        .or_else(|| built.max_by_key(|file| file.metadata().and_then(|about| about.modified()).ok()))
+        .expect("the scripts' library: build ../lilyframe-jsbridge, or name it in $LILYFRAME_JSBRIDGE")
+}
+
 /// What the program said, once it ended well.
 fn said(command: &mut Command) -> String {
-    let run = command.output().expect("the program runs");
+    let run = command.env("LILYFRAME_JSBRIDGE", scripts()).output().expect("the program runs");
     let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
     println!("{said}");
     assert!(run.status.success(), "{:?}\n{said}", run.status);

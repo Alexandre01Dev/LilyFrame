@@ -1,4 +1,5 @@
 // Copied from native/froglight/src/damage.rs, so that neither crate waits for the other: a fault mended here is mended there.
+// (Here `changed` first sets aside what the two frames begin and end with.)
 
 //! What the CPU renderer draws again between two frames: the pixels of the quads one frame has and the other has not
 //! (Chromium's DamageTracker, cc/trees/damage_tracker.cc, does the same with layers: the union of the rectangles of what
@@ -26,6 +27,11 @@ pub const TILE: i32 = 32;
 /// The areas to draw again so that a frame showing `before` shows `now`: those of the marks one has and the other has
 /// not. None: all of the frame (the marks both have are not in the same order).
 pub fn changed(before: &[Mark], now: &[Mark]) -> Option<Vec<[i32; 4]>> {
+    // (What the two begin and end with alike is in order: most of a page, most of the time.)
+    let same = before.iter().zip(now).take_while(|(a, b)| a == b).count();
+    let (before, now) = (&before[same..], &now[same..]);
+    let same = before.iter().rev().zip(now.iter().rev()).take_while(|(a, b)| a == b).count();
+    let (before, now) = (&before[..before.len() - same], &now[..now.len() - same]);
     let mut left: HashMap<Mark, VecDeque<usize>> = HashMap::with_capacity(before.len());
     for (i, m) in before.iter().enumerate() {
         left.entry(*m).or_default().push_back(i);
@@ -122,11 +128,11 @@ impl Key {
 
     pub fn eat(&mut self, data: &[u8]) {
         let mut h = (self.0 ^ data.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
-        let mut words = data.chunks_exact(8);
-        for w in &mut words {
-            h = (h ^ u64::from_le_bytes(w.try_into().unwrap())).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+        let (words, rest) = data.as_chunks::<8>();
+        for w in words {
+            h = (h ^ u64::from_le_bytes(*w)).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
         }
-        for &b in words.remainder() {
+        for &b in rest {
             h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
         }
         self.0 = h;
@@ -134,7 +140,7 @@ impl Key {
 
     /// Plain data as its bytes (the draw list's: repr(C), 4-byte fields, no padding).
     pub fn eat_plain<T: Copy>(&mut self, value: &T) {
-        // SAFETY: T is the draw list's plain data (Item, Rect, ClipRound, Shape, [f32; 6]): read as bytes.
+        // SAFETY: T is plain numbers with no padding (Item, Shape, arrays of u32, f32, i32, u64 or f64): read as bytes.
         let bytes = unsafe { std::slice::from_raw_parts(value as *const T as *const u8, std::mem::size_of::<T>()) };
         self.eat(bytes);
     }

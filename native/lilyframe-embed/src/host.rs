@@ -238,7 +238,8 @@ impl Host for Drawer {
 
     fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
         let textures = &mut self.textures;
-        let made = self.images.image(key, rounded, shown, &mut |_, w, h, rgba| textures.add(Texture::Rgba { w, h, px: rgba.to_vec() }));
+        let made =
+            self.images.image(key, rounded, shown, &mut |_, w, h, rgba| textures.add(Texture::Rgba { w, h, px: rgba.to_vec() }));
         for texture in self.images.take_dropped() {
             self.textures.remove(texture);
         }

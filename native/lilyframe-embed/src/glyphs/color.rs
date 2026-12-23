@@ -55,7 +55,7 @@ fn layers(face: &Face, glyph: u32, size: f32, x: f32, budget: &mut Budget) -> Op
     // (Kept for as long as the glyph is drawn: no more of them at once than one picture as large as any.)
     let mut held = 0usize;
     for (glyph, color) in layers {
-        let coverage = raster::fill(&face.path(glyph)?, place, budget)?;
+        let coverage = raster::fill(&face.path(glyph, budget)?, place, budget)?;
         held += coverage.px.len();
         if held > (raster::MOST_SIDE * raster::MOST_SIDE) as usize {
             return None;
@@ -73,11 +73,14 @@ fn layers(face: &Face, glyph: u32, size: f32, x: f32, budget: &mut Budget) -> Op
         return None;
     }
     let (w, h) = (w as usize, h as usize);
-    // Premultiplied while the layers are laid over each other, in floats: straight at the end.
-    let mut sum = vec![[0.0f32; 4]; w * h];
-    for (coverage, [r, g, b, a]) in &drawn {
-        let (dx, dy) = ((coverage.left - left) as usize, (top - coverage.top) as usize);
-        for (row, line) in coverage.px.chunks_exact(coverage.w as usize).zip(sum.chunks_exact_mut(w).skip(dy)) {
+    // Premultiplied while the layers are laid over each other, in floats (of one row: sixteen bytes a pixel); straight after.
+    let mut line = vec![[0.0f32; 4]; w];
+    let mut px = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        line.fill([0.0; 4]);
+        for (coverage, [r, g, b, a]) in &drawn {
+            let (dx, dy, width) = ((coverage.left - left) as usize, (top - coverage.top) as usize, coverage.w as usize);
+            let Some(row) = y.checked_sub(dy).and_then(|y| coverage.px.get(y * width..(y + 1) * width)) else { continue };
             for (&c, under) in row.iter().zip(line.iter_mut().skip(dx)) {
                 let own = f32::from(c) * f32::from(*a) / (255.0 * 255.0);
                 for (v, over) in under.iter_mut().zip([f32::from(*r), f32::from(*g), f32::from(*b), 255.0]) {
@@ -85,20 +88,18 @@ fn layers(face: &Face, glyph: u32, size: f32, x: f32, budget: &mut Budget) -> Op
                 }
             }
         }
+        straight(&line, &mut px);
     }
-    Some(Mask { left, top, w: w as u32, h: h as u32, kind: MaskKind::Color, px: straight(&sum) })
+    Some(Mask { left, top, w: w as u32, h: h as u32, kind: MaskKind::Color, px })
 }
 
-/// Premultiplied colours (0 to 255) as straight bytes.
-fn straight(pixels: &[[f32; 4]]) -> Vec<u8> {
+/// Adds premultiplied colours (0 to 255) as straight bytes.
+fn straight(pixels: &[[f32; 4]], px: &mut Vec<u8>) {
     let byte = |v: f32| (v + 0.5).clamp(0.0, 255.0) as u8;
-    pixels
-        .iter()
-        .flat_map(|&[r, g, b, a]| {
-            let over = if a > 0.0 { 255.0 / a } else { 0.0 };
-            [byte(r * over), byte(g * over), byte(b * over), byte(a)]
-        })
-        .collect()
+    px.extend(pixels.iter().flat_map(|&[r, g, b, a]| {
+        let over = if a > 0.0 { 255.0 / a } else { 0.0 };
+        [byte(r * over), byte(g * over), byte(b * over), byte(a)]
+    }));
 }
 
 /// A picture of a glyph: its file, where its top left corner is from the pen (x right, y up) and how many of its pixels an em
@@ -221,7 +222,7 @@ fn scaled(rgba: &[u8], w: usize, h: usize, ratio: f32, left: f32, top: f32, x: f
     let mut across = vec![[0.0f32; 4]; width * h];
     for (line, out) in rgba.chunks_exact(w * 4).zip(across.chunks_exact_mut(width)) {
         for (pixel, (first, shares)) in out.iter_mut().zip(&columns) {
-            for (from, share) in line.chunks_exact(4).skip(*first).zip(shares) {
+            for (from, share) in line.as_chunks::<4>().0.iter().skip(*first).zip(shares) {
                 let alpha = f32::from(from[3]) / 255.0 * share;
                 for (v, color) in pixel.iter_mut().zip([from[0], from[1], from[2], 255]) {
                     *v += f32::from(color) * alpha;
@@ -229,8 +230,10 @@ fn scaled(rgba: &[u8], w: usize, h: usize, ratio: f32, left: f32, top: f32, x: f
             }
         }
     }
-    let mut sum = vec![[0.0f32; 4]; width * rows.len()];
-    for (out, (first, shares)) in sum.chunks_exact_mut(width).zip(&rows) {
+    let mut out = vec![[0.0f32; 4]; width];
+    let mut px = Vec::with_capacity(width * rows.len() * 4);
+    for (first, shares) in &rows {
+        out.fill([0.0; 4]);
         for (line, share) in across.chunks_exact(width).skip(*first).zip(shares) {
             for (pixel, from) in out.iter_mut().zip(line) {
                 for (v, value) in pixel.iter_mut().zip(from) {
@@ -238,8 +241,8 @@ fn scaled(rgba: &[u8], w: usize, h: usize, ratio: f32, left: f32, top: f32, x: f
                 }
             }
         }
+        straight(&out, &mut px);
     }
-    let px = straight(&sum);
     Some(Mask { left: from_x, top: -from_y, w: width as u32, h: rows.len() as u32, kind: MaskKind::Color, px })
 }
 

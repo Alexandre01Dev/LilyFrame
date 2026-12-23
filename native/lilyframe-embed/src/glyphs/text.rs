@@ -11,6 +11,14 @@ pub unsafe fn units<'a>(text: *const u16, length: i32) -> Option<&'a [u16]> {
     if text.is_null() { None } else { Some(unsafe { std::slice::from_raw_parts(text, length) }) }
 }
 
+/// The families of a list, one a line: no more than are worth looking in, and none longer than fonts' names are (a page writes
+/// what it likes there).
+pub fn families(list: &str) -> Vec<&str> {
+    const MOST: usize = 256;
+    const LONGEST: usize = 256;
+    list.split('\n').filter(|name| (1..=LONGEST).contains(&name.len())).take(MOST).collect()
+}
+
 /// The code points of a UTF-16 text; half a pair is itself.
 pub fn code_points(text: &[u16]) -> impl Iterator<Item = u32> + '_ {
     let mut at = 0;
@@ -83,7 +91,12 @@ mod icu {
                 }
             };
             // The two properties' numbers, checked on characters whose answers are known.
-            let known = [(0x1F600, EMOJI, true), (0x41, EMOJI, false), (0x231A, EMOJI_PRESENTATION, true), (0x2764, EMOJI_PRESENTATION, false)];
+            let known = [
+                (0x1F600, EMOJI, true),
+                (0x41, EMOJI, false),
+                (0x231A, EMOJI_PRESENTATION, true),
+                (0x2764, EMOJI_PRESENTATION, false),
+            ];
             if known.iter().any(|&(c, property, is)| icu.has(c, property) != Some(is)) {
                 icu.binary = None;
             }
@@ -118,7 +131,7 @@ fn is_emoji(c: u32) -> bool {
 }
 
 /// Emoji drawn in colours where nothing says otherwise.
-fn is_emoji_presentation(c: u32) -> bool {
+pub fn is_emoji_presentation(c: u32) -> bool {
     #[cfg(target_os = "macos")]
     if let Some(is) = icu::icu().has(c, icu::EMOJI_PRESENTATION) {
         return is;

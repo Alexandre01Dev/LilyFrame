@@ -21,10 +21,11 @@ pub enum Status {
     AlreadySet = 11,
     WrongThread = 12,
     Busy = 13,
+    CallFailed = 14,
 }
 
 /// Every status and what it means, for `lfe_status_text`.
-const TEXTS: [&std::ffi::CStr; 14] = [
+const TEXTS: [&std::ffi::CStr; 15] = [
     c"done",
     c"an argument is wrong",
     c"the buffer is too small",
@@ -39,6 +40,7 @@ const TEXTS: [&std::ffi::CStr; 14] = [
     c"set already",
     c"called from another thread than the page's",
     c"the page is running already",
+    c"the function that was called failed",
 ];
 
 pub fn status_text(status: u32) -> &'static std::ffi::CStr {
@@ -79,7 +81,8 @@ pub fn said(answer: Answer) -> u32 {
         Ok(()) => Status::Ok as u32,
         Err(f) => {
             if !f.why.is_empty() {
-                LAST.with(|l| *l.borrow_mut() = f.why.into_owned());
+                // (A thread that is ending keeps no sentence.)
+                let _ = LAST.try_with(|l| *l.borrow_mut() = f.why.into_owned());
             }
             f.status as u32
         }
@@ -87,7 +90,8 @@ pub fn said(answer: Answer) -> u32 {
 }
 
 pub fn last<R>(f: impl FnOnce(&str) -> R) -> R {
-    LAST.with(|l| f(&l.borrow()))
+    let last = LAST.try_with(|l| l.borrow().clone()).unwrap_or_default();
+    f(&last)
 }
 
 /// What a panic said.

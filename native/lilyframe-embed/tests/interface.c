@@ -239,7 +239,7 @@ static void arguments(const char *site) {
     IS(lfe_view_fill(view, &t, NULL), LFE_INVALID_ARGUMENT);
     IS(lfe_view_fill(view, &t, &f), LFE_INVALID_ARGUMENT);
 
-    CHECK(lfe_key_from_name("KeyA") == 65 && lfe_key_from_name("Enter") == 257 && lfe_key_from_name("a") == 65);
+    CHECK(lfe_key_from_name("KeyA") == 65 && lfe_key_from_name("Enter") == 257 && lfe_key_from_name("a") == 65 && lfe_key_from_name("SuperRight") == lfe_key_from_name("MetaRight"));
     CHECK(lfe_key_from_name(NULL) == 0 && lfe_key_from_name("Nothing") == 0 && lfe_key_from_name("\xff") == 0);
 
     /* A view that is no more, and numbers nobody gave: every function says so. */
@@ -527,6 +527,15 @@ static void count_wakes(void *context, lfe_view view) {
 static const char BUSY[] = "<body><p id=p>busy<script>setInterval(() => { const end = Date.now() + 120; while (Date.now() < end); "
                            "document.getElementById('p').textContent = Date.now(); }, 1)</script>";
 
+/* A thread with a stack of so many MiB. */
+static void start_thread(pthread_t *t, size_t stack, void *(*work)(void *), void *with) {
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, stack << 20);
+    CHECK(pthread_create(t, &a, work, with) == 0);
+    pthread_attr_destroy(&a);
+}
+
 static void threads(void) {
     printf("threads, wakes and ends\n");
     pthread_t t;
@@ -535,16 +544,23 @@ static void threads(void) {
     s.view = view_of(0);
     IS(html(s.view, "<p>mine"), LFE_OK);
     IS(lfe_view_wait(s.view, LFE_WAIT_LOADED, 20000), LFE_OK);
-    pthread_create(&t, NULL, update_there, &s);
+    start_thread(&t, 8, update_there, &s);
     pthread_join(t, NULL);
     IS(s.update, LFE_WRONG_THREAD);
     IS(s.destroy, LFE_WRONG_THREAD);
     IS(lfe_view_destroy(s.view), LFE_OK);
 
+    /* Too little stack for a page's scripts: refused, not a crash; and the page is not that thread's. */
+    s.view = view_of(0);
+    IS(html(s.view, "<p>small"), LFE_OK);
+    start_thread(&t, 1, update_there, &s);
+    pthread_join(t, NULL);
+    IS(s.update, LFE_UNSUPPORTED);
+
     /* That thread is gone: the view can still be ended. */
     s.view = view_of(0);
     IS(html(s.view, "<p>theirs"), LFE_OK);
-    pthread_create(&t, NULL, create_there, &s);
+    start_thread(&t, 8, create_there, &s);
     pthread_join(t, NULL);
     IS(lfe_view_update(s.view, NULL), LFE_WRONG_THREAD);
     IS(lfe_view_destroy(s.view), LFE_OK);
@@ -552,12 +568,15 @@ static void threads(void) {
     /* Destroyed from another thread while its frame is made: refused, and the page goes on. */
     s.view = view_of(0);
     IS(html(s.view, BUSY), LFE_OK);
-    pthread_create(&t, NULL, wait_there, &s);
-    usleep(400000);
+    start_thread(&t, 8, wait_there, &s);
+    char text[256];
+    lfe_event e;
+    double start = now();
+    while (!next(s.view, LFE_EVENT_LOADED, &e, text, sizeof text) && now() - start < 30) usleep(1000);
     uint32_t during = lfe_view_destroy(s.view);
     CHECK(during == LFE_BUSY || during == LFE_WRONG_THREAD);
     /* (The wait never sees that page idle: ended by its time. The thread left, the view can go.) */
-    double start = now();
+    start = now();
     while (lfe_view_destroy(s.view) != LFE_OK && now() - start < 30) usleep(20000);
     CHECK(now() - start < 30);
     pthread_join(t, NULL);
@@ -775,6 +794,213 @@ static void hostile(const char *scratch) {
     close(l.socket);
 }
 
+/* ---- What a page and the application share. ---- */
+
+typedef struct {
+    lfe_view view;
+    _Atomic int calls;
+    uint32_t ask;     /* of a call answered later */
+    lfe_reply *kept;  /* used after its time */
+    pthread_t thread; /* the last call's */
+} shop;
+
+static void price(void *context, const char *name, const char *arguments, uint32_t length, lfe_reply *reply) {
+    shop *s = context;
+    atomic_fetch_add(&s->calls, 1);
+    s->thread = pthread_self();
+    s->kept = reply;
+    CHECK(strcmp(name, "price") == 0 && strlen(arguments) == length);
+    if (strstr(arguments, "Sword")) {
+        /* Views are set and called from here; run, waited for or destroyed, no. */
+        IS(lfe_view_set_int(s->view, "seen", 1), LFE_OK);
+        IS(lfe_view_wait(s->view, LFE_WAIT_IDLE, 10), LFE_BUSY);
+        IS(lfe_view_destroy(s->view), LFE_BUSY);
+        IS(lfe_reply_json(reply, "{", 1), LFE_INVALID_ARGUMENT);
+        IS(lfe_reply_json(reply, "250", 3), LFE_OK);
+        IS(lfe_reply_json(reply, "251", 3), LFE_INVALID_ARGUMENT);
+    } else if (strstr(arguments, "Shield")) {
+        IS(lfe_reply_error(reply, "sold out"), LFE_OK);
+    } else if (strstr(arguments, "Bow")) {
+        IS(lfe_reply_later(reply, &s->ask), LFE_OK);
+    }
+}
+
+/* The next event of a kind, waited for. */
+static int event_of(lfe_view view, uint32_t kind, lfe_event *event, char *text, uint32_t capacity) {
+    for (double start = now(); now() - start < 10;) {
+        if (next(view, kind, event, text, capacity)) return 1;
+        lfe_view_wait(view, LFE_WAIT_IDLE, 20);
+    }
+    return 0;
+}
+
+static void *answer_there(void *at) {
+    shop *s = at;
+    IS(lfe_view_answer(s->view, s->ask, "[1,\"two\"]", 9, NULL), LFE_OK);
+    IS(lfe_view_answer(s->view, s->ask, "3", 1, NULL), LFE_INVALID_ARGUMENT);
+    return NULL;
+}
+
+static void bound(const char *scratch, uint32_t flags) {
+    printf("shared values and functions%s\n", flags & LFE_VIEW_THREADED ? ", a thread of its own" : "");
+    char path[2048], json[64], text[1024];
+    lfe_event e;
+    uint32_t length = 0, call = 0;
+    int64_t whole = 0;
+    double number = 0;
+    write_file(scratch, "menu.html",
+               "<!doctype html><title>Menu</title><style>:root{--back:#102030}body{margin:0;background:var(--back)}button{display:block;height:40px}</style>"
+               "<b data-value=health>?</b><button data-call=price data-with='[\"Shop\"]'>x</button><script>\n"
+               "lilyframe.watch('health', (h) => { if (h === 10) lilyframe.values.name = 'ten'; });\n"
+               "lilyframe.provide({ heal: (n) => lilyframe.values.health += n, buy: (what) => lilyframe.app.price(what), bad() { throw new Error('no luck'); },\n"
+               "  never: () => new Promise(() => {}), nothing() {} });\n"
+               "lilyframe.values.list = [1, { a: 'b' }]; lilyframe.values.half = 0.5;</script>");
+    snprintf(path, sizeof path, "%s/menu.html", scratch);
+    lfe_view view = view_of(flags);
+    shop s = {.view = view};
+    IS(lfe_view_open(view, NULL), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_open(view, "menu.html"), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_open(view, path), LFE_OK);
+    /* Asked before the page is there: its own, in order. */
+    IS(lfe_view_set_int(view, "health", 10), LFE_OK);
+    IS(lfe_view_get_int(view, "health", &whole), LFE_OK);
+    CHECK(whole == 10);
+    IS(lfe_view_define(view, "price", price, &s), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    CHECK(event_of(view, LFE_EVENT_VALUE, &e, text, sizeof text));
+    IS(lfe_view_get_text(view, "name", json, sizeof json, &length), LFE_OK);
+    CHECK(strcmp(json, "ten") == 0 && length == 3);
+    IS(lfe_view_get(view, "list", json, sizeof json, &length), LFE_OK);
+    CHECK(strcmp(json, "[1,{\"a\":\"b\"}]") == 0);
+    IS(lfe_view_get(view, "list", json, 4, &length), LFE_BUFFER_TOO_SMALL);
+    CHECK(length == 13);
+    IS(lfe_view_get_number(view, "half", &number), LFE_OK);
+    CHECK(number == 0.5);
+    IS(lfe_view_get_int(view, "half", &whole), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_get_int(view, "name", &whole), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_get_text(view, "health", json, sizeof json, NULL), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_get(view, "nobody", json, sizeof json, NULL), LFE_NOTHING);
+    IS(lfe_view_describe(view, json, sizeof json, &length), LFE_NOTHING);
+
+    /* Every kind of value, and what is none. */
+    IS(lfe_view_set_text(view, "name", "A \"quote\"\n", 10), LFE_OK);
+    IS(lfe_view_get_text(view, "name", json, sizeof json, &length), LFE_OK);
+    CHECK(strcmp(json, "A \"quote\"\n") == 0);
+    IS(lfe_view_set_bool(view, "yes", 2), LFE_OK);
+    IS(lfe_view_get_int(view, "yes", &whole), LFE_OK);
+    CHECK(whole == 1);
+    IS(lfe_view_set_number(view, "half", 1e-7), LFE_OK);
+    IS(lfe_view_get_number(view, "half", &number), LFE_OK);
+    CHECK(number == 1e-7);
+    IS(lfe_view_set_number(view, "half", NAN), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_set_number(view, "half", INFINITY), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_set_int(view, "big", INT64_MIN), LFE_OK);
+    IS(lfe_view_get_int(view, "big", &whole), LFE_OK);
+    CHECK(whole == INT64_MIN);
+    IS(lfe_view_set(view, "list", "[1,", 3), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_set(view, "list", " [ 1 , 2 ] ", 11), LFE_OK);
+    IS(lfe_view_get(view, "list", json, sizeof json, &length), LFE_OK);
+    CHECK(strcmp(json, "[1,2]") == 0);
+    IS(lfe_view_set(view, NULL, "1", 1), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_set(view, "", "1", 1), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_set(view, "x", NULL, 1), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_set(view, "\xff", "1", 1), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_set_text(view, "name", "\xff", 1), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_get_int(view, "big", NULL), LFE_INVALID_ARGUMENT);
+
+    /* The page's functions. */
+    IS(lfe_view_call(view, "heal", "[5]", 3, &call), LFE_OK);
+    IS(lfe_view_result(view, call, 10000, json, sizeof json, &length), LFE_OK);
+    CHECK(strcmp(json, "15") == 0);
+    IS(lfe_view_result(view, call, 0, json, sizeof json, &length), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_get_int(view, "health", &whole), LFE_OK);
+    CHECK(whole == 15);
+    IS(lfe_view_call(view, "nothing", "", 0, &call), LFE_OK);
+    CHECK(event_of(view, LFE_EVENT_RETURN, &e, text, sizeof text));
+    IS(lfe_view_result(view, call, 0, json, sizeof json, &length), LFE_OK);
+    CHECK(strcmp(json, "null") == 0);
+    IS(lfe_view_call(view, "bad", NULL, 0, &call), LFE_OK);
+    IS(lfe_view_result(view, call, 10000, json, sizeof json, &length), LFE_CALL_FAILED);
+    IS(lfe_view_call(view, "nobody", "[]", 2, &call), LFE_OK);
+    IS(lfe_view_result(view, call, 10000, json, sizeof json, &length), LFE_CALL_FAILED);
+    IS(lfe_view_call(view, "heal", "5", 1, &call), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_call(view, "heal", "[5", 2, &call), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_call(view, "never", "[]", 2, &call), LFE_OK);
+    IS(lfe_view_result(view, call, 50, json, sizeof json, &length), LFE_TIMEOUT);
+    uint32_t never = call;
+    IS(lfe_view_result(view, 999999, 0, json, sizeof json, &length), LFE_INVALID_ARGUMENT);
+
+    /* The application's. */
+    IS(lfe_view_call(view, "buy", "[\"Sword\"]", 9, &call), LFE_OK);
+    IS(lfe_view_result(view, call, 10000, json, sizeof json, &length), LFE_OK);
+    CHECK(strcmp(json, "250") == 0 && s.calls == 1);
+    CHECK(!!pthread_equal(s.thread, pthread_self()) == !(flags & LFE_VIEW_THREADED));
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    IS(lfe_view_get_int(view, "seen", &whole), LFE_OK);
+    IS(lfe_reply_json(s.kept, "1", 1), LFE_INVALID_ARGUMENT);
+    IS(lfe_reply_json(NULL, "1", 1), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_call(view, "buy", "[\"Shield\"]", 10, &call), LFE_OK);
+    IS(lfe_view_result(view, call, 10000, json, sizeof json, &length), LFE_CALL_FAILED);
+    lfe_last_error(text, sizeof text, NULL);
+    CHECK(strstr(text, "sold out") != NULL);
+    IS(lfe_view_call(view, "buy", "[\"Bow\"]", 7, &call), LFE_OK);
+    IS(lfe_view_result(view, call, 200, json, sizeof json, &length), LFE_TIMEOUT);
+    CHECK(s.ask != 0);
+    pthread_t t;
+    pthread_create(&t, NULL, answer_there, &s);
+    pthread_join(t, NULL);
+    IS(lfe_view_result(view, call, 10000, json, sizeof json, &length), LFE_OK);
+    CHECK(strcmp(json, "[1,\"two\"]") == 0);
+    /* Taken back: the call is an event, answered by its number. */
+    IS(lfe_view_define(view, "price", NULL, NULL), LFE_OK);
+    IS(lfe_view_call(view, "buy", "[\"Bow\"]", 7, &call), LFE_OK);
+    CHECK(event_of(view, LFE_EVENT_CALL, &e, text, sizeof text) && strcmp(text, "price=[\"Bow\"]") == 0 && e.value > 0);
+    IS(lfe_view_answer(view, (uint32_t)e.value, NULL, 0, "closed"), LFE_OK);
+    IS(lfe_view_result(view, call, 10000, json, sizeof json, &length), LFE_CALL_FAILED);
+    click(view, 10, 40);
+    CHECK(event_of(view, LFE_EVENT_CALL, &e, text, sizeof text) && strcmp(text, "price=[\"Shop\"]") == 0 && e.value == 0);
+
+    /* Styles. */
+    lfe_frame f;
+    uint8_t *p;
+    IS(lfe_view_style(view, "--back", "rgb(200, 0, 0)"), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    p = picture(view, &f);
+    CHECK(p && p[(uint64_t)f.stride * 300 + 2] == 200);
+    free(p);
+    IS(lfe_view_style(view, "--back", NULL), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    p = picture(view, &f);
+    CHECK(p && p[(uint64_t)f.stride * 300 + 2] == 0x10);
+    free(p);
+    IS(lfe_view_style(view, "back", "red"), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_style(view, NULL, "red"), LFE_INVALID_ARGUMENT);
+
+    /* Another page: the values are gone, the call that waits is told. Files given as texts. */
+    lfe_source sources[] = {{"small/one.html", "<!doctype html><link rel=stylesheet href=one.css><i data-value=x></i>", 0, 0}, {"small/one.css", "body{background:#0f0}", 0, 0}};
+    for (int i = 0; i < 2; i++) sources[i].length = (uint32_t)strlen(sources[i].text);
+    IS(lfe_view_open_sources(view, sources, 2), LFE_OK);
+    IS(lfe_view_set_text(view, "x", "\xe4\xba\x9c", 3), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    IS(lfe_view_get(view, "health", json, sizeof json, NULL), LFE_NOTHING);
+    IS(lfe_view_result(view, never, 0, json, sizeof json, &length), LFE_CALL_FAILED);
+    p = picture(view, &f);
+    CHECK(p && p[(uint64_t)f.stride * 300 + 1] == 255);
+    free(p);
+    IS(lfe_view_open_sources(view, NULL, 1), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_open_sources(view, sources, 0), LFE_INVALID_ARGUMENT);
+    sources[1].name = "../one.css";
+    IS(lfe_view_open_sources(view, sources, 2), LFE_INVALID_ARGUMENT);
+    sources[1].name = "/tmp/one.css";
+    IS(lfe_view_open_sources(view, sources, 2), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_open(view, "/nowhere/at/all.html"), LFE_LOAD_FAILED);
+    IS(lfe_view_open(view, "/nowhere/at/all.txt"), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    IS(lfe_view_destroy(view), LFE_OK);
+    IS(lfe_view_set_int(view, "x", 1), LFE_INVALID_VIEW);
+    IS(lfe_view_answer(view, 1, "1", 1, NULL), LFE_INVALID_VIEW);
+}
+
 /* ---- Links. ---- */
 
 /* A page whose logic is Froglet, native code beside it: never loaded without the grant, and the page is shown either way. */
@@ -853,6 +1079,8 @@ int main(int argc, char **argv) {
     RUN("threaded", used(argv[1], LFE_VIEW_THREADED));
     RUN("threads", threads());
     RUN("hostile", hostile(argv[2]));
+    RUN("bound", bound(argv[2], 0));
+    RUN("bound", bound(argv[2], LFE_VIEW_THREADED));
     RUN("links", links(argv[2]));
     RUN("logic", logic(argv[2]));
     printf("%d checks, %d failed\n", checks, failures);

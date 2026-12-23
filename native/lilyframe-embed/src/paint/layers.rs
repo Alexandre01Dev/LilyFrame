@@ -79,13 +79,18 @@ impl Scene<'_> {
         if let Some(content) = group.content {
             let mask = std::mem::replace(&mut picture, scratch.picture(rect));
             self.draw(&mut picture.target(), Some(under), content..end, &[rect], scratch, crew);
-            for (p, m) in picture.px.iter_mut().zip(&mask.px) {
-                *p = scaled(*p, m >> 24);
-            }
-            scratch.give_back(mask);
+            masked(&mut picture, mask, scratch);
         }
         if group.steps.is_empty() { picture } else { run(&group.steps, &group.needs, picture, false, crew, scratch) }
     }
+}
+
+/// A picture shown by its mask's alpha, the two as large.
+pub fn masked(picture: &mut Picture, mask: Picture, scratch: &mut Scratch) {
+    for (p, m) in picture.px.iter_mut().zip(&mask.px) {
+        *p = scaled(*p, m >> 24);
+    }
+    scratch.give_back(mask);
 }
 
 /// What is under a backdrop's box (`read` of it), through its filter and cut to its shape.

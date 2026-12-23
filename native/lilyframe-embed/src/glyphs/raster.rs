@@ -23,8 +23,9 @@ pub const MOST_PARTS: usize = 1 << 17;
 /// The longest side of a glyph's picture, as the engine has it.
 pub const MOST_SIDE: i32 = 4096;
 
-/// What drawing one glyph may cost, in rows its lines cross and pixels they pass (some 8 ns each): a hostile outline of a
-/// hundred thousand lines as tall as its picture would hold the page for seconds.
+/// What drawing one glyph may cost, all its layers together: the points and operators its outlines are read from, the rows
+/// their lines cross and the pixels they pass (some 5 ns each, as four pixels of its picture). A hostile outline of a hundred
+/// thousand lines as tall as its picture would hold the page for seconds.
 pub struct Budget(u64);
 
 impl Budget {
@@ -58,8 +59,9 @@ pub struct Place {
 
 /// How far from the curve its lines may pass, in pixels.
 const TOLERANCE: f32 = 0.01;
-/// The most lines a curve is cut into.
+/// The most lines a curve is cut into, and the most an outline is (16 MB of them).
 const MOST_LINES: f32 = 64.0;
+const MOST_IN_ALL: usize = 1 << 20;
 
 fn finite(p: [f32; 2]) -> bool {
     p[0].is_finite() && p[1].is_finite()
@@ -108,6 +110,9 @@ fn lines(path: &Path, place: Place, budget: &mut Budget) -> Option<Vec<[[f32; 2]
                 }
             }
         }
+        if lines.len() > MOST_IN_ALL {
+            return None;
+        }
         budget.spend(1)?;
     }
     if pen != start {
@@ -120,19 +125,19 @@ fn lines(path: &Path, place: Place, budget: &mut Budget) -> Option<Vec<[[f32; 2]
 /// The outline's coverage; an empty one for an outline that encloses nothing; None for one too large or too costly.
 ///
 /// A pixel crossed by the edges of two contours that overlap has more than its area counted. Such an outline is drawn
-/// `FINER` times larger each way, where few pixels are, then reduced (FreeType does the same).
+/// larger, where few pixels are, then reduced (FreeType does the same): 4 times each way up to some 500 pixels, twice up to
+/// 2000, not at all past them, where a pixel of the edge shows less.
 pub fn fill(path: &Path, place: Place, budget: &mut Budget) -> Option<Coverage> {
-    const FINER: u32 = 4;
-    if !path.overlaps {
-        return fill_once(path, place, budget);
+    if path.overlaps {
+        for (finer, most) in [(4u8, MOST_SIDE / 2), (2, MOST_SIDE)] {
+            let by = f32::from(finer);
+            let large = Place { scale: place.scale * by, x: place.x * by, y: place.y * by };
+            if let Some(large) = fill_once(path, large, most, budget) {
+                return Some(reduced(&large, u32::from(finer)));
+            }
+        }
     }
-    let finer = FINER as f32;
-    let large = Place { scale: place.scale * finer, x: place.x * finer, y: place.y * finer };
-    match fill_once(path, large, budget) {
-        Some(large) => Some(reduced(&large, FINER)),
-        // (Too large that way: a pixel's difference shows less on a letter of a thousand.)
-        None => fill_once(path, place, budget),
-    }
+    fill_once(path, place, MOST_SIDE, budget)
 }
 
 /// A coverage `by` times smaller each way.
@@ -159,7 +164,8 @@ fn reduced(large: &Coverage, by: u32) -> Coverage {
     Coverage { left, top: -up, w: w as u32, h: h as u32, px }
 }
 
-fn fill_once(path: &Path, place: Place, budget: &mut Budget) -> Option<Coverage> {
+/// None too for a picture of more than `most` pixels a side.
+fn fill_once(path: &Path, place: Place, most: i32, budget: &mut Budget) -> Option<Coverage> {
     let lines = lines(path, place, budget)?;
     let (mut low, mut high) = ([f32::MAX; 2], [f32::MIN; 2]);
     for p in lines.iter().flatten() {
@@ -178,11 +184,11 @@ fn fill_once(path: &Path, place: Place, budget: &mut Budget) -> Option<Coverage>
     if w <= 0 || h <= 0 {
         return Some(Coverage::default());
     }
-    if w > MOST_SIDE || h > MOST_SIDE {
+    if w > most || h > most {
         return None;
     }
     let (w, h) = (w as usize, h as usize);
-    budget.spend((w * h / 16) as u64)?;
+    budget.spend((w * h / 4) as u64)?;
     // Each row has two cells more than its pixels: what a line on the right edge leaves past it.
     let mut areas = Areas { width: w as f32, height: h as f32, stride: w + 2, cells: vec![0.0; (w + 2) * h] };
     for [a, b] in lines {

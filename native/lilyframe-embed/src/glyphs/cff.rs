@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use super::raster::{MOST_PARTS, Part, Path};
+use super::raster::{Budget, MOST_PARTS, Part, Path};
 use super::sfnt::{offset_at, u16_at, u32_at};
 
 /// Places in the table: the face keeps the file, not this.
@@ -93,6 +93,7 @@ struct Dict {
 
 impl Dict {
     fn read(d: &[u8]) -> Dict {
+        let d = d.get(..MOST_DICT).unwrap_or(d);
         let mut dict = Dict::default();
         let mut stack: Vec<f64> = Vec::new();
         let mut at = 0;
@@ -174,6 +175,8 @@ fn real(d: &[u8], at: &mut usize) -> f64 {
 
 /// How many dictionaries a CID font may have (its glyphs choose one by a byte; more in a `CFF2` are not known of).
 const MOST_FONTS: usize = 256;
+/// The most bytes read of a dictionary (they have some hundreds): each of the 256 could say it is the whole file.
+const MOST_DICT: usize = 1 << 14;
 const MOST_CALLS: usize = 10;
 /// How many operators and numbers a glyph's charstrings may have.
 const MOST_STEPS: u32 = 1 << 19;
@@ -223,7 +226,7 @@ impl Cff {
     }
 
     /// Glyph `glyph`'s outline from the table `d`, in units of `units` an em.
-    pub fn path(&self, d: &[u8], glyph: u32, units: f32) -> Option<Path> {
+    pub fn path(&self, d: &[u8], glyph: u32, units: f32, budget: &mut Budget) -> Option<Path> {
         let charstring = self.glyphs.get(d, usize::try_from(glyph).ok()?)?;
         let font = self.fonts.get(self.font_of(d, glyph).unwrap_or(0))?;
         let mut run = Run {
@@ -241,6 +244,7 @@ impl Cff {
             steps: MOST_STEPS,
         };
         run.charstring(charstring, 0)?;
+        budget.spend(u64::from(MOST_STEPS - run.steps))?;
         let mut path = run.path;
         // The table's own scale, where it is not one of `units` an em.
         let matrix = match (self.matrix, font.matrix) {
@@ -453,7 +457,7 @@ impl Run<'_> {
             21 => self.move_by(*v.first()?, *v.get(1)?)?,
             22 => self.move_by(*v.first()?, 0.0)?,
             4 => self.move_by(0.0, *v.first()?)?,
-            5 => v.chunks_exact(2).try_for_each(|c| self.line_by(c[0], c[1]))?,
+            5 => v.as_chunks().0.iter().try_for_each(|&[x, y]| self.line_by(x, y))?,
             6 | 7 => v.iter().enumerate().try_for_each(|(i, &d)| {
                 let across = (i % 2 == 0) == (op == 6);
                 if across { self.line_by(d, 0.0) } else { self.line_by(0.0, d) }
@@ -467,13 +471,13 @@ impl Run<'_> {
             }
             25 => {
                 let (lines, curve) = v.split_at_checked(v.len().checked_sub(6)?)?;
-                lines.chunks_exact(2).try_for_each(|c| self.line_by(c[0], c[1]))?;
+                lines.as_chunks().0.iter().try_for_each(|&[x, y]| self.line_by(x, y))?;
                 self.curves(curve)?;
             }
             // Curves that start and end upright (26) or level (27), the first one's other way given when it has one.
             26 | 27 => {
                 let (mut other, v) = if v.len() % 4 == 1 { (v[0], &v[1..]) } else { (0.0, v) };
-                for c in v.chunks_exact(4) {
+                for c in v.as_chunks::<4>().0 {
                     let first = std::mem::take(&mut other);
                     self.curve_by(if op == 26 {
                         [first, c[0], c[1], c[2], 0.0, c[3]]
@@ -485,7 +489,7 @@ impl Run<'_> {
             // Curves by turns level then upright; the last one's end may go both ways.
             30 | 31 => {
                 let count = v.len() / 4;
-                for (i, c) in v.chunks_exact(4).enumerate() {
+                for (i, c) in v.as_chunks::<4>().0.iter().enumerate() {
                     let last = if i + 1 == count && v.len() % 4 == 1 { v[v.len() - 1] } else { 0.0 };
                     self.curve_by(if (i % 2 == 0) == (op == 31) {
                         [c[0], 0.0, c[1], c[2], last, c[3]]
@@ -502,7 +506,7 @@ impl Run<'_> {
     }
 
     fn curves(&mut self, v: &[f32]) -> Option<()> {
-        v.chunks_exact(6).try_for_each(|c| self.curve_by([c[0], c[1], c[2], c[3], c[4], c[5]]))
+        v.as_chunks().0.iter().try_for_each(|&curve| self.curve_by(curve))
     }
 
     /// The operators of two bytes: the flexes, and arithmetic.

@@ -42,7 +42,9 @@ fn limits() -> Option<(usize, usize)> {
 mod tests {
     #[test]
     fn a_thread_knows_what_it_has_left() {
-        let Some(left) = std::thread::Builder::new().stack_size(4 << 20).spawn(super::left).expect("a thread").join().expect("its answer") else {
+        let Some(left) =
+            std::thread::Builder::new().stack_size(4 << 20).spawn(super::left).expect("a thread").join().expect("its answer")
+        else {
             return;
         };
         assert!((3 << 20..=(4 << 20) + (64 << 10)).contains(&left), "{left}");

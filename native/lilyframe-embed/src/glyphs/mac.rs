@@ -38,8 +38,9 @@ unsafe extern "C" {
     fn CFDataGetBytePtr(d: Ref) -> *const u8;
     fn CFDataGetLength(d: Ref) -> isize;
     fn CFURLCreateFromFileSystemRepresentation(a: Ref, path: *const u8, length: isize, folder: u8) -> Ref;
-    fn CFDictionaryCreateMutable(a: Ref, capacity: isize, keys: Ref, values: Ref) -> Ref;
-    fn CFDictionarySetValue(d: Ref, key: Ref, value: Ref);
+    // (With the pointers `surface` declares them with.)
+    fn CFDictionaryCreateMutable(a: Ref, capacity: isize, keys: Ref, values: Ref) -> *mut c_void;
+    fn CFDictionarySetValue(d: *mut c_void, key: Ref, value: Ref);
     pub fn CFDictionaryGetValue(d: Ref, key: Ref) -> Ref;
     static kCFTypeDictionaryKeyCallBacks: u8;
     static kCFTypeDictionaryValueCallBacks: u8;
@@ -144,19 +145,19 @@ pub fn dictionary(entries: &[(Ref, Ref)]) -> Option<Cf> {
             (&raw const kCFTypeDictionaryValueCallBacks).cast(),
         ))?;
         for &(key, value) in entries {
-            CFDictionarySetValue(made.0, key, value);
+            CFDictionarySetValue(made.0.cast_mut(), key, value);
         }
         Some(made)
     }
 }
 
-/// A font's table; empty when it has none.
-pub fn table(font: &Cf, tag: &[u8; 4]) -> Vec<u8> {
+/// The start of a font's table, `most` bytes of it; empty when it has none. (The emoji font's pictures are 190 MB.)
+pub fn table(font: &Cf, tag: &[u8; 4], most: usize) -> Vec<u8> {
     // SAFETY: a live font; the bytes are read while the data is held.
     unsafe {
         let Some(data) = Cf::of(CTFontCopyTable(font.0, u32::from_be_bytes(*tag), 0)) else { return Vec::new() };
         let (bytes, length) = (CFDataGetBytePtr(data.0), usize::try_from(CFDataGetLength(data.0)).unwrap_or(0));
-        if bytes.is_null() { Vec::new() } else { std::slice::from_raw_parts(bytes, length).to_vec() }
+        if bytes.is_null() { Vec::new() } else { std::slice::from_raw_parts(bytes, length.min(most)).to_vec() }
     }
 }
 
@@ -193,7 +194,7 @@ impl Source {
                 let listed = Cf::also(CFArrayGetValueAtIndex(faces.0, i))?;
                 let font = Cf::of(CTFontCreateWithFontDescriptor(listed.0, 16.0, null()))?;
                 let axes = Cf::of(CTFontCopyVariationAxes(font.0)).filter(|axes| CFArrayGetCount(axes.0) > 0);
-                let name = if axes.is_some() { table(&font, b"name") } else { Vec::new() };
+                let name = if axes.is_some() { table(&font, b"name", usize::MAX) } else { Vec::new() };
                 if name.is_empty() || name != last {
                     face = Some(face.map_or(0, |face| face + 1));
                 }
@@ -251,7 +252,7 @@ pub fn font(path: &str, index: usize, size: f64) -> Option<Cf> {
 /// Whether a font has bitmaps of a few sizes, in colour or not: the engine has CoreText draw such a font as it is at any
 /// size, without the smoothing (`frog_mac_font_open` in engine_font.cpp's `loadFont`; Monaco and Courier New are of them).
 fn has_bitmaps(font: &Cf) -> bool {
-    let counts = |tag: &[u8; 4]| u32_at(&table(font, tag), 4).is_some_and(|count| count > 0);
+    let counts = |tag: &[u8; 4]| u32_at(&table(font, tag, 8), 4).is_some_and(|count| count > 0);
     [b"CBLC", b"EBLC", b"bloc", b"sbix"].into_iter().any(counts)
 }
 
@@ -309,10 +310,7 @@ impl Face {
     /// (Chalkduster's "Ā", in a table of characters CoreText does not read). 0: the face lacks it.
     fn other_glyph(&mut self, character: u32) -> u16 {
         let (path, index) = &self.file;
-        let characters = self.characters.get_or_insert_with(|| {
-            let small = std::fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() <= lilyframe_truetype::MAX_FONT_FILE);
-            if small { TrueType::load(&format!("{path}#{index}")).map(Box::new) } else { None }
-        });
+        let characters = self.characters.get_or_insert_with(|| super::characters(path, *index));
         let glyph = characters.as_ref().and_then(|font| font.glyph(character)).and_then(|glyph| u16::try_from(glyph).ok());
         glyph.filter(|&glyph| isize::try_from(glyph).is_ok_and(|glyph| glyph < self.glyphs)).unwrap_or(0)
     }
@@ -338,7 +336,10 @@ impl Face {
             Some(glyph) if isize::try_from(glyph).is_ok_and(|glyph| glyph < self.glyphs) => u16::try_from(glyph).ok()?,
             Some(_) => return None,
             None => match glyph(&font, codepoint) {
-                0 => self.other_glyph(codepoint),
+                0 => match self.other_glyph(codepoint) {
+                    0 if super::shows_nothing(codepoint) => return Some(Mask::empty(self.kind(smooth))),
+                    glyph => glyph,
+                },
                 glyph => glyph,
             },
         };
@@ -352,10 +353,14 @@ impl Face {
         self.draw(&font, &sequence.glyphs, &at, smooth)
     }
 
+    /// What a coverage goes through: the engine's font of bitmaps has no unsmoothed variant.
+    fn kind(&self, smooth: bool) -> MaskKind {
+        if smooth || self.bitmaps { MaskKind::Smooth } else { MaskKind::Plain }
+    }
+
     /// Glyphs at their places from the pen, drawn as one picture.
     fn draw(&self, font: &Cf, glyphs: &[u16], at: &[Pair], smooth: bool) -> Option<Mask> {
-        // What the coverage goes through: the engine's font of bitmaps has no unsmoothed variant.
-        let kind = if smooth || self.bitmaps { MaskKind::Smooth } else { MaskKind::Plain };
+        let kind = self.kind(smooth);
         let Some(area) = Area::around(font, glyphs, at)? else { return Some(Mask::empty(kind)) };
         let mask = |kind, px| Some(Mask { left: area.left, top: area.top, w: area.w as u32, h: area.h as u32, kind, px });
         if self.colored
@@ -406,7 +411,17 @@ impl Area {
 
     /// Draws the glyphs into `px`, of `channels` bytes a pixel; `ink`: the grey they are drawn in.
     #[allow(clippy::too_many_arguments)]
-    fn draw(&self, font: &Cf, glyphs: &[u16], at: &[Pair], px: &mut [u8], channels: usize, smooth: bool, info: u32, ink: f64) -> Option<()> {
+    fn draw(
+        &self,
+        font: &Cf,
+        glyphs: &[u16],
+        at: &[Pair],
+        px: &mut [u8],
+        channels: usize,
+        smooth: bool,
+        info: u32,
+        ink: f64,
+    ) -> Option<()> {
         if px.len() != self.w * self.h * channels {
             return None;
         }
@@ -447,7 +462,13 @@ impl Area {
         // kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little.
         self.draw(font, glyphs, at, &mut px, 4, true, 6 | 2 << 12, 0.0)?;
         // (Blue, green and red: a grey, or its subpixels averaged.)
-        Some(px.chunks_exact(4).map(|p| (255 - (u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]) + 1) / 3) as u8).collect())
+        Some(
+            px.as_chunks()
+                .0
+                .iter()
+                .map(|&[b, g, r, _]| (255 - (u32::from(b) + u32::from(g) + u32::from(r) + 1) / 3) as u8)
+                .collect(),
+        )
     }
 
     /// The glyphs in their colours, straight; Some(None) when they have none (a digit of the emoji face is an outline).
@@ -459,12 +480,14 @@ impl Area {
         // A face of layers gives its glyphs outlines too: one is in colours when it is not all in the ink it is drawn with.
         let outlined = || {
             // SAFETY: a live font.
-            glyphs.iter().all(|&g| unsafe { Cf::of(CTFontCreatePathForGlyph(font.0, g, null())).is_some_and(|p| !CGPathIsEmpty(p.0)) })
+            glyphs
+                .iter()
+                .all(|&g| unsafe { Cf::of(CTFontCreatePathForGlyph(font.0, g, null())).is_some_and(|p| !CGPathIsEmpty(p.0)) })
         };
-        if px.chunks_exact(4).all(|p| p[..3] == [0; 3]) && outlined() {
+        if px.as_chunks().0.iter().all(|&[r, g, b, _]| [r, g, b] == [0; 3]) && outlined() {
             return Some(None);
         }
-        for p in px.chunks_exact_mut(4) {
+        for p in px.as_chunks_mut::<4>().0 {
             let a = u32::from(p[3]);
             if a != 0 && a != 255 {
                 for v in &mut p[..3] {
