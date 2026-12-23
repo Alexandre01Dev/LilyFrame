@@ -3732,6 +3732,35 @@ mod native_within_tests {
         inside_by_component();
     }
 
+    /// Lazy images that come near together ask the system for the folder of their pictures once, forty thousand of them
+    /// too, and keep nothing of it past the asking. (Asked for again for each, they took four times what their page took to
+    /// compile.)
+    #[test]
+    fn lazy_images_near_together_ask_for_their_folder_once() {
+        use crate::compiler::{CompileOptions, compile_dom};
+        let base = base("lazy");
+        let images = "<img loading=lazy src=img/a.png>".repeat(40_000);
+        let page = format!("<!doctype html><html><body>{images}</body></html>");
+        let options = CompileOptions {
+            best_effort: true,
+            states: true,
+            keep_compilation: true,
+            lazy_images: Some(Default::default()),
+            ..super::desktop_options(800.0, 600.0)
+        };
+        let (options, _) = super::site_options(&base.join("site").to_string_lossy(), "index.html", options);
+        let mut page = compile_dom(crate::html::parse_with(&page, false, true), options);
+        let near: Vec<_> = page.dom.descendants_and_self(crate::html::DOCUMENT).into_iter().filter(|&e| page.dom[e].tag == "img").collect();
+        super::checked::ASKED.set(0);
+        assert_eq!(page.ask_near_images(&near), (vec![], near.clone()), "their pictures are there");
+        assert!((1..=4).contains(&super::checked::ASKED.get()), "asked {} times", super::checked::ASKED.get());
+        assert!(!super::checked::remembers(), "kept past the asking");
+        super::checked::ASKED.set(0);
+        assert_eq!(page.images_near(&near).attributes.len(), 40_000);
+        assert!((1..=4).contains(&super::checked::ASKED.get()), "asked {} times to show them", super::checked::ASKED.get());
+        assert!(!super::checked::remembers());
+    }
+
     /// A change compiled in place asks the system for a file's folder once, not for each element that shows the file, and
     /// for the next change again.
     #[test]

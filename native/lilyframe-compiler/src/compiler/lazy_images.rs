@@ -73,6 +73,39 @@ impl CompiledPage {
         self.compilation.as_ref().map(|c| (&c.waiting_images, c.waiting_revision)).filter(|(w, _)| !w.is_empty())
     }
 
+    /// Asks for the pictures of images that came near the window, now. Gives those asked for, of which nothing changes
+    /// before their picture comes (`pictures_come`), then those whose picture is had already, to be shown (`images_near`):
+    /// each looked at once, however many come near together.
+    pub fn ask_near_images(&mut self, near: &[ElementId]) -> (Vec<ElementId>, Vec<ElementId>) {
+        let (mut asked, mut had) = (Vec::new(), Vec::new());
+        let Some(c) = self.compilation.as_deref_mut() else { return (asked, had) };
+        let Some(lazy) = c.options.lazy_images.clone() else { return (asked, had) };
+        let _late = crate::site::LatePictures::during(true);
+        // (The folders on the way to them are asked of the system once, as while a page is compiled.)
+        let _checking = crate::site::checking();
+        // (The page holds its DOM between two compilations.)
+        std::mem::swap(&mut c.dom, &mut self.dom);
+        for &image in near {
+            if !c.waiting_images.contains(&image) {
+                continue;
+            }
+            // (`image_source` has none to give for an image that still waits.)
+            let source = c.image_choice_from(image).0.map(|(source, _)| source);
+            let known = source.as_deref().is_none_or(|s| c.options.resolve_image.clone().is_some_and(|resolve| resolve(s).is_some()));
+            if known || !crate::site::picture_coming() {
+                had.push(image);
+            } else {
+                source.iter().for_each(|s| c.note_asked(s));
+                c.waiting_images.remove(&image);
+                lazy.near.borrow_mut().insert(image);
+                c.note_coming(image);
+                asked.push(image);
+            }
+        }
+        std::mem::swap(&mut c.dom, &mut self.dom);
+        (asked, had)
+    }
+
     /// Asks for the pictures of images that came near the window: what `restructure` is to build again, those whose picture
     /// is had. One that is to come is among those awaited (`pictures_come`): nothing of it changes before.
     pub fn images_near(&mut self, near: &[ElementId]) -> DomChanges {
@@ -80,6 +113,8 @@ impl CompiledPage {
         let Some(c) = self.compilation.as_deref_mut() else { return changes };
         let Some(lazy) = c.options.lazy_images.clone() else { return changes };
         let _late = crate::site::LatePictures::during(true);
+        // (The folders on the way to them are asked of the system once, as while a page is compiled.)
+        let _checking = crate::site::checking();
         // (The page holds its DOM between two compilations.)
         std::mem::swap(&mut c.dom, &mut self.dom);
         for &image in near {

@@ -483,6 +483,62 @@ however far, when they are of the page's own origin. None of the ten was as Chro
 `eager` when it is missing or unknown, as the HTML standard says, where Chromium 152 says `auto`; an address that another
 image is waiting for gives its size to a far one once it comes, not its `naturalWidth`.
 
+**A fault found on the way, not of lazy images**: a picture of another origin is asked for twice, once to be drawn and once
+for the size and the `load` its script is told. Two servers on this machine, two runs alike in FrogLight at `70734840`: an
+`<img>` with a lifetime in the cache, without, `no-store` or `no-cache`, and a `new Image()`, are asked for twice each,
+Chromium 152 asks once; a style's background once in both. The cases above have pictures of their page's own origin, which
+are asked for once.
+
+### How soon a lazy picture shows in a page scrolled fast
+
+At 24,000 px a second the 1250 px a lazy picture is asked for at are gone by in 52 ms: with an answer in 40 ms, a frame
+lost on the way is an empty box on the screen. The page is that of the section above, its 400 pictures lazy, each answered
+in 40 ms by a server on this machine; a hole is a picture in the window in a frame drawn before its texture was there. (We
+first counted `complete`, which said 321 holes where the screen had 556: the screen is what counts.)
+
+Where the time went, picture by picture at 24,000 px a second (medians, then the most):
+
+| From | to | Before | Now |
+|---|---|---|---|
+| its answer | brought into the page | 30 ms, 66 | 7 ms, 20 |
+| its answer | its `load` event | 30 ms, 62 | 7 ms, 15 |
+| 1250 px away | asked for | the next frame, a frame later still after each layout | the same frame (tested, not timed) |
+| in the page | its decode | as it came within 128 px of the window | see "Pictures ready before they come into view" |
+
+- Pictures that came were brought in together every 50 ms, for one layout. Those near the window are now brought in at the
+  next frame, as long as that takes a quarter of the time at most; those nobody sees still wait 50 ms.
+- An image waiting for its picture asked again by a timer, 50 ms later and up to 800. The host now names the pictures that
+  came, and only the images that wait for those ask again. A page that shows a picture on its `load` gains it too.
+
+Holes on the screen, of pictures seen, frame by frame (three runs, or as many as there are figures; the two versions one
+after the other in each run; the real FrogLight, a hidden window of 1,000 by 700, 120 frames a second, V8; 23 December
+2026, a Mac of 8 cores and 16 GB with builds beside it, a load of 30 to 39):
+
+| Speed, px a second | Before | Now |
+|---|---|---|
+| 3,000 and 6,000 | 0 | 0 |
+| 12,000 | 28 of 619, 59 of 610, 26 of 611, 24 of 603 | 1 of 611 (one run) |
+| 24,000 | 556 of 671, 549 of 628, 541 of 646 | 242 of 604, 204 of 613, 188 of 620 |
+| 36,000 | 753 of 772, 489 of 499, 529 of 544 | not measured |
+
+"Now" was measured before the last two mends: asking in the same frame, and the decode ahead as it is now. (The first was
+thought to be in those runs. It asked for nothing: an image that still waits has no address to give, which its test found
+after the measure.) **What the whole gives is not measured yet.** Chromium 152 with its 4G distance, by `complete`: 0 of 309 at 24,000, 10
+of 320 at 36,000. Headless, it draws 62 frames a second and FrogLight 120: from one frame that asks to one that shows, it
+has 48 to 64 ms where FrogLight has 44 to 52.
+
+Forty thousand lazy images that come near together are found once each and asked for in one pass. Their folder is asked
+of the system once: it was for each of them, and asking took 13.5 s in a build made for tests, where the page compiled in
+3.3 (`lazy_images_near_together_ask_for_their_folder_once`, `many_images_come_near_together`).
+
+What it costs, by the first two mends, three runs: opening a page of 130 pictures, all its frames together took 60, 60 and
+62 ms before, 58, 58 and 62 after; in a page of 30,000 more elements, 445, 528 and 442 ms before, 520, 530 and 440 after,
+too far apart from one run to the next to conclude. Waiting up to 2 ms a frame for a small picture's decode was tried and
+left out: with it that first opening took 79, 88 and 92 ms, against 57, 61 and 62 in the same runs.
+
+Tests: `a_lazy_image_is_asked_for_as_it_comes_near` (compiler), `pictures_pace.rs` and `view_lazy.rs` (host),
+`an_image_is_told_as_its_picture_comes` (bridge), `lazy_images.rs` (host, through the bridge).
+
 ## One HTML parser, Chromium's tree
 
 Until December 2026 LilyFrame read HTML twice, with two parsers of its own: the compiler's, for the page, and the one of

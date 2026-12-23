@@ -2148,7 +2148,7 @@
     }
     const request = () => {
       if (imageRequests.get(id) !== n) return;
-      if (href !== '' && imageComing(href)) return imageLater(request);
+      if (href !== '' && imageComing(href)) return imageLater(sitePath(href), request);
       settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, N.getAttr(id, 'crossorigin')));
     };
     queueTask(request);
@@ -2159,18 +2159,30 @@
   function imageComing(href) {
     return /^https?:/i.test(href) && !imageResources.has(href) && hostCall('image.coming', sitePath(href)) === '1';
   }
-  // The requests of images still to come, made again together a little later, less often while none has come.
-  let imagesLate = [];
+  // The requests of images still to come, by the address the host was asked for: made again once it says that the picture
+  // came (`__lily_pictures_come`), or all together a little later, less often while none has come.
+  const imagesLate = new Map();
   let imagesLateEvery = 50;
-  function imageLater(request) {
-    imagesLate.push(request);
-    if (imagesLate.length > 1) return;
+  let imagesLateTimer = false;
+  function imageLater(address, request) {
+    const waiting = imagesLate.get(address);
+    if (waiting) waiting.push(request);
+    else imagesLate.set(address, [request]);
+    if (imagesLateTimer) return;
+    imagesLateTimer = true;
     addTimer(() => {
-      const due = imagesLate;
-      imagesLate = [];
-      for (const again of due) again();
-      imagesLateEvery = imagesLate.length === due.length ? Math.min(imagesLateEvery * 2, 800) : 50;
+      imagesLateTimer = false;
+      const due = imagesLate.size;
+      askLateImages([...imagesLate.keys()]);
+      imagesLateEvery = due > 0 && imagesLate.size === due ? Math.min(imagesLateEvery * 2, 800) : 50;
     }, imagesLateEvery, [], false);
+  }
+  function askLateImages(addresses) {
+    for (const address of addresses) {
+      const due = imagesLate.get(address) ?? [];
+      imagesLate.delete(address);
+      for (const again of due) again();
+    }
   }
   // The pictures of the web an element's style attribute names (a background's, a mask's, a border's image): asked of
   // the network as an img's are (the main process first, then the bridge's own `net`), each once, then every element of

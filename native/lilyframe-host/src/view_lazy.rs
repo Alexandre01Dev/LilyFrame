@@ -185,8 +185,8 @@ impl LazyPictures {
 }
 
 impl View {
-    /// Finds the lazy images that are near the window now that the page is laid out, for the next frame to ask for their
-    /// pictures (`ask_near_pictures`), at once.
+    /// Finds the lazy images that are near the window now that the page is laid out, and asks for their pictures; the next
+    /// frame shows those had already (`ask_near_pictures`).
     pub(crate) fn find_near_pictures(&mut self) {
         let Some(waiting) = self.page.live().and_then(|l| l.waiting_images_revision()) else {
             if !self.lazy.lanes.is_empty() {
@@ -204,13 +204,17 @@ impl View {
             self.near_lazy_pictures()
         };
         if !near.is_empty() {
-            self.lazy.found.extend(near);
+            // (Asked for by this frame, not by the next: at 24,000 px a second 1250 px are had in 52 ms.)
+            let asker = self.asker.clone();
+            let (asked, had) = crate::electron::asked_by(&asker, || self.page.live_mut().map(|l| l.ask_near_images(&near)).unwrap_or_default());
+            self.lazy.near.extend(asked);
+            self.lazy.found.extend(had);
             self.wake_now();
         }
     }
 
-    /// Asks for the pictures of the lazy images found near the window, before the frame's layout: those had already are
-    /// shown by it.
+    /// Shows the lazy images found near the window whose pictures were had already (`find_near_pictures`), before the
+    /// frame's layout.
     pub(crate) fn ask_near_pictures(&mut self) {
         if self.lazy.found.is_empty() {
             return;
@@ -249,7 +253,8 @@ impl View {
         Ok(())
     }
 
-    /// The images that wait put in their lanes, when the boxes moved since; false when that is left for a later frame.
+    /// The images that wait put in their lanes, when the boxes moved since, or left where they were for a while (`REST`);
+    /// false when they are in none yet.
     fn place_lazy_pictures(&mut self, waiting: u64) -> bool {
         let made_for = (self.doc.geometry_revision(), waiting);
         if self.lazy.made_for == Some(made_for) {
@@ -258,8 +263,10 @@ impl View {
         let started = Instant::now();
         if let Some(until) = self.lazy.rests_until.filter(|&until| started < until) {
             self.wake = Some(self.wake.map_or(until, |w| w.min(until)));
+            // (Looked for meanwhile where they were: a scroll goes on bringing some near. Each picture brought in lays the
+            // page out, and in one scrolled fast every second frame found none.)
             self.lazy.behind = true;
-            return false;
+            return !self.lazy.lanes.is_empty();
         }
         let images = self.page.live().map(|l| l.waiting_images()).unwrap_or_default();
         let mut lanes = Lanes { offsets: self.doc.scroll_offsets().map(|(n, x, y)| (n, (x, y))).collect(), ..Default::default() };
@@ -509,6 +516,24 @@ mod tests {
         assert_eq!(shown_first("out", &(at("a100", 0, -110) + &at("a1300", 0, -1310) + &at("l100", -110, 0) + &at("l1300", -1310, 0))), set("a100 l100"));
     }
 
+    /// The places of the images are read again a while after a layout that took long; meanwhile a scroll finds those it
+    /// comes to where they were. (A page scrolled fast is laid out at each picture that comes: it found none at every
+    /// second frame, and asked for them that much later.)
+    #[test]
+    fn a_page_just_laid_out_still_finds_what_it_scrolls_to() {
+        let mut o = opened("resting", &format!("<div style='height: 20000px'></div>{}{}", at("far", 0, 10000), at("further", 0, 15000)));
+        frames(&mut o.view, 3);
+        assert_eq!(shown(&o.view), set(""));
+        o.view.lazy.made_for = Some((u64::MAX, u64::MAX));
+        o.view.lazy.rests_until = Some(Instant::now() + Duration::from_secs(3600));
+        o.view.set_scroll_y(9500.0);
+        for _ in 0..3 {
+            o.view.frame(&mut FakeHost, &mut crate::draw::DrawList::new(), Rect::new(0.0, 0.0, 1000.0, 700.0), 1.0).unwrap();
+        }
+        assert_eq!(shown(&o.view), set("far"));
+        assert_eq!(o.view.lazy.made_for, Some((u64::MAX, u64::MAX)), "not read again yet");
+    }
+
     /// Fixed images do not follow the page; one in a box the window's scroll holds is where it is held.
     #[test]
     fn a_fixed_or_a_held_image_is_near_where_it_is_seen() {
@@ -730,6 +755,24 @@ mod tests {
         frames(&mut o.view, 3);
         let near = shown(&o.view);
         assert!((5088..5120).all(|i| near.contains(&i.to_string())), "{near:?}");
+    }
+
+    /// Forty thousand images that come near together, of a picture had already: each is found once, and the one frame that
+    /// finds them looks at no more than their places.
+    #[test]
+    fn many_images_come_near_together() {
+        let images: String = (0..40_000)
+            .map(|i| format!("<img loading=lazy src=pic.svg style='position: absolute; width: 4px; height: 2px; left: {}px; top: {}px'>", i % 200 * 5, 9000 + i / 200 * 3))
+            .collect();
+        let mut o = opened("together", &format!("{images}<div style='height: 30000px'></div>"));
+        frames(&mut o.view, 3);
+        assert!(o.view.lazy.found.is_empty() && o.view.lazy.near.is_empty());
+        let before = o.view.lazy.steps;
+        o.view.set_scroll_y(9000.0);
+        o.view.frame(&mut FakeHost, &mut crate::draw::DrawList::new(), Rect::new(0.0, 0.0, 1000.0, 700.0), 1.0).unwrap();
+        let (found, steps) = (o.view.lazy.found.iter().collect::<BTreeSet<_>>().len(), o.view.lazy.steps - before);
+        assert_eq!((found, o.view.lazy.found.len(), o.view.lazy.near.len()), (40_000, 40_000, 0));
+        assert!(steps < 3 * 40_000, "{steps} steps");
     }
 
     /// The index finds what a look at every place finds, each image once, wherever the window goes.

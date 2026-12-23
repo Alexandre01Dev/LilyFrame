@@ -10,6 +10,7 @@ mod lfh;
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use lfh::*;
@@ -56,14 +57,19 @@ addEventListener('load', async () => {
   await until(() => last.complete);
   say('moved ' + done() + ' ' + last.currentSrc.slice(-9));
   say('told ' + images.map((i) => i.told ?? 0).join('') + ' ' + made.complete);
+  await pause();
+  const held = new Image(); held.onload = () => say('held'); held.src = '/i/held.png';
 });
 </script></body></html>"#;
 
 /// The main process: HELLO answered with INIT (a page from the web), each picture with its file or its bytes; the
 /// pictures asked for so far, in their order.
-fn main_process(mut main: UnixStream, folder: String) -> Arc<Mutex<Vec<String>>> {
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let log = asked.clone();
+///
+/// The one named "held" is answered after 1.6 s, and that said: an image asked again by itself after 50 ms, then twice as
+/// long each time, up to 800 ms.
+fn main_process(mut main: UnixStream, folder: String) -> (Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
+    let (asked, answered) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+    let (log, held) = (asked.clone(), answered.clone());
     std::thread::spawn(move || {
         let (kind, _) = read_frame(&mut main).unwrap().unwrap();
         assert_eq!(kind, HELLO);
@@ -77,6 +83,10 @@ fn main_process(mut main: UnixStream, folder: String) -> Arc<Mutex<Vec<String>>>
             if let Some(name) = &name {
                 log.lock().unwrap().push(name.clone());
             }
+            if name.as_deref() == Some("held") {
+                std::thread::sleep(std::time::Duration::from_millis(1600));
+                held.store(true, Ordering::SeqCst);
+            }
             if name.is_some() && text.contains(r#""t":"protocol-fetch""#) {
                 let said = r#"{"status":200,"statusText":"","headers":{},"type":"opaque"}"#;
                 let bytes = lilyframe_host::files::base64_decode(PNG).unwrap();
@@ -87,7 +97,7 @@ fn main_process(mut main: UnixStream, folder: String) -> Arc<Mutex<Vec<String>>>
             }
         }
     });
-    asked
+    (asked, answered)
 }
 
 #[test]
@@ -102,13 +112,14 @@ fn a_page_of_the_web_asks_for_its_far_lazy_images_once_it_is_scrolled_near_them(
     let dir = site("lazy-images", &[("index.html", PAGE)]);
     std::fs::write(dir.join("a.png"), lilyframe_host::files::base64_decode(PNG).unwrap()).unwrap();
     let (window_side, main) = UnixStream::pair().unwrap();
-    let asked = main_process(main, plain(&dir));
+    let (asked, answered) = main_process(main, plain(&dir));
     connect_streams(Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", 1).unwrap();
     lilyframe_host::electron::show_before_pictures();
     let host = LfhHost::new();
     let view = open(&dir, "index.html", Some(&bridge), "");
-    let (mut got, mut steps) = (String::new(), Vec::new());
-    for _ in 0..4000 {
+    let (mut got, mut steps, mut waited) = (String::new(), Vec::new(), 0);
+    for _ in 0..8000 {
+        waited += u32::from(answered.load(Ordering::SeqCst));
         frames(view, &host, 1);
         let title = title(view);
         // What was asked for by each step of the page's.
@@ -118,7 +129,7 @@ fn a_page_of_the_web_asks_for_its_far_lazy_images_once_it_is_scrolled_near_them(
             steps.push(names.join(" "));
         }
         got = title;
-        if got.contains("told") {
+        if got.contains("held") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -127,8 +138,10 @@ fn a_page_of_the_web_asks_for_its_far_lazy_images_once_it_is_scrolled_near_them(
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         got,
-        "open eager,near,edge; scrolled eager,near,edge,far,farcdn,chosen; moved eager,near,edge,far,farcdn,chosen,last other.png; told 111001111 false"
+        "open eager,near,edge; scrolled eager,near,edge,far,farcdn,chosen; moved eager,near,edge,far,farcdn,chosen,last other.png; told 111001111 false; held"
     );
+    // (Told as it comes: before, some 300 of these frames later.)
+    assert!(waited < 40, "its load {waited} frames after its answer");
     // (Another site's is asked for twice, lazy or not, once to be drawn and once for its script's `load`. Chromium asks once:
     // a fault known, docs/browser-tests.md.)
     assert_eq!(steps[..3], ["eager edge edge near", "far farcdn farcdn source", "other"], "asked for, and when");

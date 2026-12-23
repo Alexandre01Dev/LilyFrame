@@ -378,3 +378,52 @@ fn a_page_is_built_before_its_fonts_and_then_with_them() {
     assert!(texts(&page, "late").iter().all(|(face, seen)| !face.contains("late") && *seen == 255));
     fonts_came(&|_| true);
 }
+
+/// A lazy image that comes near the window has its picture asked for at once, its page as it was until it has come; one
+/// whose picture is there already is given back, to be shown. What came is told by the element it is for.
+#[test]
+fn a_lazy_image_is_asked_for_as_it_comes_near() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_folder, options) = site("near");
+    let options = CompileOptions { lazy_images: Some(Default::default()), ..options };
+    let page = "<!doctype html><html><head><style>p:hover { color: red }</style></head><body id=body><p><img id=plain loading=lazy src=plain.gif></p>\
+        <p><img id=sized loading=lazy src=sized.gif></p><p><img id=face src=face.gif></p></body></html>";
+    let mut page = compile_dom(html::parse_with(page, false, true), options);
+    let near = ["plain", "sized", "face"].map(|n| id(&page.dom, n));
+    let as_it_was = records(&page);
+    answer("https://app.test/sized.gif");
+    assert_eq!(page.ask_near_images(&near), (vec![near[0]], vec![near[1]]), "the last one waited for nothing");
+    assert_eq!(page.ask_near_images(&near[..1]), (vec![], vec![]), "asked for once");
+    assert!(records(&page) == as_it_was);
+    // Its answer, among those awaited.
+    let come = |a: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(a);
+    assert!(!page.picture_came_for(&come, &mut |_| true));
+    answer("https://app.test/plain.gif");
+    let plain = page.element_nodes().unwrap().of(near[0]);
+    let mut came = Vec::new();
+    assert!(!page.picture_came_for(&come, &mut |n| {
+        came.push(n);
+        false
+    }));
+    assert_eq!(came, [plain]);
+    assert!(page.picture_came_for(&come, &mut |n| n == plain));
+    assert_eq!(bring_in(&mut page), 1);
+    assert_eq!(page.tree[page.element_nodes().unwrap().of(near[0])].natural.as_deref().map(|n| (n.0 as f64, n.1 as f64)), Some((120.0, 80.0)));
+}
+
+/// Forty thousand lazy images that come near together, the pictures of half of them there already: each goes in its list,
+/// in their order.
+#[test]
+fn many_lazy_images_are_asked_for_together() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_folder, options) = site("together");
+    let options = CompileOptions { lazy_images: Some(Default::default()), ..options };
+    let images: String = (0..40_000).map(|i| format!("<img loading=lazy src={}.gif>", if i % 2 == 0 { "plain" } else { "sized" })).collect();
+    let mut page = compile_dom(html::parse_with(&format!("<!doctype html><html><body>{images}</body></html>"), false, true), options);
+    let near: Vec<_> = page.dom.descendants_and_self(DOCUMENT).into_iter().filter(|&e| page.dom[e].tag == "img").collect();
+    assert_eq!(near.len(), 40_000);
+    answer("https://app.test/sized.gif");
+    let (asked, had) = page.ask_near_images(&near);
+    let of = |half: usize| near.iter().skip(half).step_by(2).copied().collect::<Vec<_>>();
+    assert!(asked == of(0) && had == of(1), "{} asked for, {} had", asked.len(), had.len());
+}

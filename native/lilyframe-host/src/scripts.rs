@@ -206,6 +206,9 @@ struct HostData {
     sources: HashMap<String, String>,
     /// The page's document is still read: it waits for its scripts' files (`page.reads`).
     reads: bool,
+    /// The pictures of the web its images wait for (`image.coming`), as they were asked and by their address
+    /// (`Scripts::tell_pictures_come`).
+    images_wait: HashMap<String, String>,
     /// It listens to one of the events a page that is left gets (`page.last-events`).
     hears_leaving: bool,
     /// The site's folder (a page compiled in the process): a module the scripts import is read from it.
@@ -1300,6 +1303,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
             let coming = crate::electron::picture_file(&address) == lilyframe_compiler::site::PictureAnswer::Coming;
+            if coming {
+                data.images_wait.insert(arg.to_owned(), address);
+            }
             Some(if coming { "1".into() } else { "0".into() })
         }
         // Whether the page's lazy images wait to be near the window ("1"): told by `__lily_images_near` once they are.
@@ -1941,6 +1947,10 @@ pub struct Scripts {
     told_clock: f64,
     /// The workers' news this page has pumped for (`WORKER_NEWS`).
     seen_news: std::cell::Cell<u64>,
+    /// How many pictures of the web had come when its images were last told of them (`tell_pictures_come`), and not again
+    /// before then.
+    pictures_told: u64,
+    pictures_tell_next: Instant,
     /// Records the page could not take without the compiler (structure, restyling attributes, style sheets).
     pub needs_compile: u32,
     pub texts_in_place: u32,
@@ -2146,6 +2156,7 @@ impl Scripts {
                 browser: None,
                 sources: dom.sources.clone(),
                 reads: false,
+                images_wait: HashMap::new(),
                 hears_leaving: false,
                 site_root: live.as_ref().map(|l| l.root().to_owned()),
                 #[cfg(feature = "webgl")]
@@ -2184,6 +2195,8 @@ impl Scripts {
             told_frame_step: None,
             told_clock: 0.0,
             seen_news: std::cell::Cell::new(0),
+            pictures_told: 0,
+            pictures_tell_next: Instant::now(),
             needs_compile: 0,
             texts_in_place: 0,
             structures_in_place: 0,
@@ -2494,6 +2507,7 @@ impl Scripts {
         self.report_frame_step(world, view);
         self.report_scroll(world, view);
         self.tell_near_images(world, view);
+        self.tell_pictures_come(world, view);
         self.report_layout(world, view);
         self.report_focus(world, view);
         let now = self.clock(view);
@@ -2550,6 +2564,37 @@ impl Scripts {
         if !moved.is_empty() {
             self.call(world, view, "__lily_scrolled", &format!("[{}]", moved.join(",")));
         }
+    }
+
+    /// The pictures of the web that came, told to the images that wait for them (`image.coming`): their `load` goes out in
+    /// the frame that shows them. (They asked again by a timer alone, 50 ms apart and up to 800: `load`, `complete` and
+    /// what a page does then, a picture faded in, came that much later.) By their addresses, for the images that wait for
+    /// others to cost nothing in the page; those are looked over here, not again before four times what it took.
+    fn tell_pictures_come(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        let started = Instant::now();
+        if self.pictures_wake().is_none_or(|at| started < at) {
+            return;
+        }
+        self.pictures_told = crate::electron::pictures_come();
+        let mut came = String::new();
+        self.data.borrow_mut().images_wait.retain(|asked, address| {
+            let come = crate::electron::picture_come(address);
+            if come {
+                came.push_str(asked);
+                came.push('\n');
+            }
+            !come
+        });
+        if !came.is_empty() {
+            self.call(world, view, "__lily_pictures_come", &came);
+        }
+        self.pictures_tell_next = started + started.elapsed() * 4;
+    }
+
+    /// When the images that wait for a picture of the web are to be told of those that came (`tell_pictures_come`): None
+    /// when none waits, or nothing came.
+    fn pictures_wake(&self) -> Option<Instant> {
+        (!self.data.borrow().images_wait.is_empty() && self.pictures_told != crate::electron::pictures_come()).then_some(self.pictures_tell_next)
     }
 
     /// The lazy images asked for since they came near the window (`View::ask_near_pictures`), told to the scripts, whose
@@ -2669,9 +2714,9 @@ impl Scripts {
         self.data.borrow().site_root.clone()
     }
 
-    /// When the next timer is due, for the host to wake then.
+    /// When the next timer is due, or its images are to be told of the pictures that came, for the host to wake then.
     pub fn next_wake(&self) -> Option<Instant> {
-        self.next_due.and_then(|ms| instant_after(self.started, ms))
+        [self.next_due.and_then(|ms| instant_after(self.started, ms)), self.pictures_wake()].into_iter().flatten().min()
     }
 
     /// The records its scripts have made since it started: as many as before, they changed nothing of the page.

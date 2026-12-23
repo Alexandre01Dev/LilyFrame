@@ -683,6 +683,12 @@ pub struct View {
     pub(crate) media_wanted: std::collections::HashSet<String>,
     media_coming: bool,
     pictures_next: std::time::Instant,
+    /// Not before then for one near the window (`pictures_due`); when the part this frame lays out began to be brought in.
+    pictures_soon: std::time::Instant,
+    pictures_brought: Option<std::time::Instant>,
+    /// The answers that had come when the pictures were last looked at for one near the window, whether there was one, and
+    /// not again before then.
+    pictures_looked: std::cell::Cell<(u64, bool, std::time::Instant)>,
     /// The pictures the page's scroll is about to bring in.
     ahead: ahead::Ahead,
     /// Since when the first of the page's late fonts to have come waits for the others (`brings_fonts`), and whether the
@@ -1275,7 +1281,7 @@ impl View {
             // Made anew (`View::new`): what is laid out and drawn of the page, and what the user was in the middle of.
             inspect_id: _, doc: _, options: _, fields: _, motion: _, bar: _, hbar: _, drag_start_x: _, drag_start_scroll_x: _,
             arrow_pressed_x: _, arrow_repeated_x: _, selection: _, glyph_buf: _, quad_buf: _, canvas_at: _, dormant_key: _,
-            dormant_scrolls: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, fonts_since: _, late_texts_shown: _,
+            dormant_scrolls: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
             pending_element_places: _, content_height: _, content_width: _, content_start: _, axis_lock: _, fixed: _, clipped: _,
             outlined: _, hovered: _, pressed: _, dom_release: _, clicks: _, states_active: _, states_hover: _, states_key: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
@@ -1601,6 +1607,9 @@ impl View {
             media_wanted: Default::default(),
             media_coming: false,
             pictures_next: std::time::Instant::now(),
+            pictures_soon: std::time::Instant::now(),
+            pictures_brought: None,
+            pictures_looked: std::cell::Cell::new((0, false, std::time::Instant::now())),
             ahead: ahead::Ahead::new(),
             fonts_since: None,
             late_texts_shown: false,
@@ -4655,6 +4664,7 @@ impl View {
             self.recompile_wanted |= owed;
             return Err(e);
         }
+        self.pictures_laid_out();
         if let Some((n, visible)) = self.refocus.take() {
             self.doc.focus(&self.page, Some(n), visible);
         }

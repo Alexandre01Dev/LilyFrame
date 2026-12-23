@@ -3046,6 +3046,9 @@
     __lily_images_near(text) {
       for (const h of JSON.parse(text)) { const id = N.byHostId(+h); if (id) imageNear(id); }
     },
+    // Pictures of the web came (their addresses, as `image.coming` gave them, one a line): the images that wait for them
+    // ask again, in a task.
+    __lily_pictures_come(text) { queueTask(() => askLateImages(text.split('\n'))); },
     // The host laid the page out again (an image's size arrived, a transition or an animation moved a box): the
     // intersection and resize observers look again at the next frame, as a browser's do at each rendering.
     __lily_relaid() {

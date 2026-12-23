@@ -135,6 +135,9 @@ struct HostState {
     no_image_size: bool,
     /// The host tells which lazy images are near the window (`images.wait`, then `__lily_images_near`), as lilyframe-host does.
     tells_near: bool,
+    /// The pictures of the web that are still to come (`image.coming`, as lilyframe-host answers it in a window that shows
+    /// its page before them); None: the host does not answer.
+    coming: Option<std::collections::HashSet<String>>,
     /// Files of `files` whose request ended elsewhere, by their path: the address `fetch` says it ended at (redirected,
     /// as an Electron app's main process answers a redirect).
     redirects: std::collections::HashMap<String, String>,
@@ -339,6 +342,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
                 None => "0".to_string(),
             })
         }
+        "image.coming" => state.coming.as_ref().map(|c| if c.contains(arg) { "1" } else { "0" }.to_string()),
         "images.wait" => state.tells_near.then(|| "1".to_string()),
         "image.put" => {
             let (url, b64) = arg.split_once('\n').unwrap_or((arg, ""));
@@ -818,6 +822,32 @@ fn a_lazy_image_waits_to_be_near_the_window() {
         }
     }
     assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+/// An image whose picture is still to come asks again as the host says that it came, not up to 800 ms later: `load`, and
+/// what a page does then. By its address: the images that wait for others are not gone over. One the host says nothing of
+/// asks again after a while, as before.
+#[test]
+fn an_image_is_told_as_its_picture_comes() {
+    let address = |n: &str| format!("https://pictures.test/{n}.png");
+    let mut w = World::new();
+    w.host.coming = Some(["a", "b"].map(address).into());
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("globalThis.told = []; for (const n of ['a', 'a', 'b']) { const i = new Image(); i.onload = i.onerror = () => told.push(n); i.src = `https://pictures.test/${n}.png`; }");
+    w.call("__lily_pump", "1");
+    let asked = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "image.coming").map(|(_, a)| a.clone()).collect::<Vec<_>>();
+    assert_eq!(asked(&w), ["a", "a", "b"].map(address));
+    w.host.coming.as_mut().unwrap().remove(&address("a"));
+    w.call("__lily_pictures_come", &format!("{}\n", address("a")));
+    w.call("__lily_pump", "2");
+    assert_eq!(w.eval("told.join()"), "a,a");
+    assert_eq!(asked(&w)[3..], ["a", "a"].map(address), "not of the other");
+    w.host.coming.as_mut().unwrap().clear();
+    for t in 3..200 {
+        w.call("__lily_pump", &t.to_string());
+    }
+    assert_eq!(w.eval("told.join()"), "a,a,b");
 }
 
 /// The `<base>` a document's addresses are read against, whatever comes, goes, moves or changes.

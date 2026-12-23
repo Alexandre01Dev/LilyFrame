@@ -679,6 +679,11 @@ impl LiveStates {
         self.show_pictures(&changes)
     }
 
+    /// Whether a picture has come for an element built without it that `is` holds of, by its node in the page.
+    pub fn picture_came_for(&self, come: &dyn Fn(&str) -> bool, is: &mut dyn FnMut(usize) -> bool) -> bool {
+        self.page.picture_came_for(come, &mut |n| self.at.place(n).is_some_and(&mut *is))
+    }
+
     /// Whether a large change's parts are still brought in (`View::bring_in_held`): the pictures come after them.
     fn brings_in_parts(&self) -> bool {
         self.deferred.is_some() || !self.held.is_empty()
@@ -704,6 +709,12 @@ impl LiveStates {
     pub fn waiting_images(&self) -> Vec<(ElementId, usize)> {
         let (Some((waiting, _)), Some(nodes)) = (self.page.waiting_images(), self.page.element_nodes()) else { return Vec::new() };
         waiting.iter().filter_map(|&e| Some((e, self.at.place(nodes.get(&e)?)?))).collect()
+    }
+
+    /// Asks for the pictures of lazy images that came near the window. Gives those asked for, then those whose picture is
+    /// had already, which still wait (`images_near` shows them).
+    pub fn ask_near_images(&mut self, near: &[ElementId]) -> (Vec<ElementId>, Vec<ElementId>) {
+        self.page.ask_near_images(near)
     }
 
     /// Asks for the pictures of lazy images that came near the window; those had already are shown (as

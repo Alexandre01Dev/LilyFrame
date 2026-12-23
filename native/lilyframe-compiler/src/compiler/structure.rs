@@ -1905,6 +1905,16 @@ impl CompiledPage {
         changes
     }
 
+    /// Whether a picture has come (`come` holds of its address) for an element built without it that `is` holds of, by its
+    /// node: what `pictures_come` would build again, nothing changed.
+    pub fn picture_came_for(&self, come: &dyn Fn(&str) -> bool, is: &mut dyn FnMut(usize) -> bool) -> bool {
+        let Some(c) = self.compilation.as_deref() else { return false };
+        let mut known: HashMap<&str, bool> = HashMap::new();
+        c.coming.iter().any(|(e, addresses)| {
+            c.node_of.get(e).is_some_and(|n| addresses.iter().any(|a| *known.entry(a.as_str()).or_insert_with(|| come(a))) && is(n))
+        })
+    }
+
     /// Whether a style sheet a script added is to come, the page made without it: the one at `address`, or any.
     pub fn awaits_sheet(&self, address: Option<&str>) -> bool {
         self.compilation.as_ref().is_some_and(|c| c.coming_sheets.iter().any(|a| address.is_none_or(|b| a == b)))

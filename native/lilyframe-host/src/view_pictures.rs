@@ -2,9 +2,11 @@
 //! again once it has come, several at a time, as a browser shows a page and then its pictures.
 
 use super::View;
+use crate::frames::{LAZY_PICTURE_BESIDE, LAZY_PICTURE_DISTANCE};
 use std::time::{Duration, Instant};
 
-/// The least time between two parts of a page's pictures brought in: those that come meanwhile are brought together.
+/// The least time between two parts of a page's pictures brought in, none of them near the window: those that come
+/// meanwhile are brought together (`View::pictures_due`).
 const PICTURES_EVERY: Duration = Duration::from_millis(50);
 /// The most time between two.
 const PICTURES_LATEST: Duration = Duration::from_secs(1);
@@ -17,11 +19,51 @@ impl View {
     /// When pictures that have come since the page was built without them are brought in (`bring_in_pictures`); None when
     /// none has. An answer that comes wakes the host's loop (`plugins::wake`), which looks here.
     pub(crate) fn pictures_at(&self) -> Option<Instant> {
-        let come = self.pictures_seen != crate::electron::pictures_come();
-        let pictures = (come && (self.media_coming || self.page.live().is_some_and(crate::live::LiveStates::awaits_pictures))).then_some(self.pictures_next);
+        let come = crate::electron::pictures_come();
+        let awaited = self.pictures_seen != come && (self.media_coming || self.page.live().is_some_and(crate::live::LiveStates::awaits_pictures));
+        let pictures = awaited.then(|| self.pictures_due(come));
         // (Or when the texts whose font is late are to be seen without it.)
         let texts = lilyframe_compiler::site::late_fonts().filter(|_| !self.late_texts_shown).map(|(_, since)| since + TEXTS_UNSEEN);
         [pictures, texts].into_iter().flatten().min()
+    }
+
+    /// When the pictures that came are brought in. One whose element is near the window (where a lazy image's is asked for)
+    /// waits for no other: it may be in view by the next frame, and one held 50 ms was seen to come late in a page
+    /// scrolled fast. The part before has its rest all the same (`pictures_soon`). The others, which nobody sees, are
+    /// brought together, for one layout. `come`: how many answers came (`electron::pictures_come`).
+    fn pictures_due(&self, come: u64) -> Instant {
+        let soon = self.pictures_soon.min(self.pictures_next);
+        let (looked, near, again) = self.pictures_looked.get();
+        if near {
+            return soon;
+        }
+        if looked == come {
+            return self.pictures_next;
+        }
+        // (Each look goes over the pictures the page waits for: it has its rest too.)
+        let started = Instant::now();
+        if started < again {
+            return again.min(self.pictures_next);
+        }
+        let reach = self.reach(LAZY_PICTURE_BESIDE, LAZY_PICTURE_DISTANCE);
+        let near = self.page.live().is_some_and(|l| {
+            l.picture_came_for(&crate::electron::picture_come, &mut |n| {
+                self.doc.box_of(n).is_some_and(|b| {
+                    let (x, y) = (self.bounds.x + b.x as f32, self.bounds.y + b.y as f32 + self.shift(Some(n)));
+                    x <= reach.right() && x + b.width as f32 >= reach.x && y <= reach.bottom() && y + b.height as f32 >= reach.y
+                })
+            })
+        });
+        self.pictures_looked.set((come, near, Instant::now() + started.elapsed() * 4));
+        if near { soon } else { self.pictures_next }
+    }
+
+    /// The pictures brought in by this frame are laid out: one part and its layout take a quarter of the time at most, so
+    /// that a light page shows each picture at the next frame.
+    pub(crate) fn pictures_laid_out(&mut self) {
+        if let Some(started) = self.pictures_brought.take() {
+            self.pictures_soon = started + started.elapsed() * 4;
+        }
     }
 
     /// Brings in the pictures that have come, before the frame's layout. The next part waits four times what this one
@@ -33,6 +75,7 @@ impl View {
         }
         // (Read before the answers are looked at: one that comes meanwhile is looked for again.)
         self.pictures_seen = crate::electron::pictures_come();
+        self.pictures_looked.set((self.pictures_seen, false, started));
         // (An audio's or a video's: looked at again by this frame, `update_videos`.)
         self.media_coming = false;
         let late = lilyframe_compiler::site::late_fonts();
@@ -53,6 +96,7 @@ impl View {
         let shown = live.bring_in_pictures(&come);
         if self.show_pictures(shown) {
             self.pictures_next = Instant::now() + (started.elapsed() * 4).clamp(PICTURES_EVERY, PICTURES_LATEST);
+            self.pictures_brought = Some(started);
         }
     }
 
