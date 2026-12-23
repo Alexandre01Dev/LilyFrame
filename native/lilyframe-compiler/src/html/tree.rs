@@ -13,6 +13,8 @@ enum Kind {
     /// A script, a style, a noscript of a page with scripts: its text is the element's own (`Element::text`), no child.
     Raw,
     Text,
+    /// An HTML template with something in it, which is its contents (`Building::templates`).
+    Template,
     /// No node of the `Dom`: its text is in `Building::comments`, by its number there (`Link::first`).
     Comment,
 }
@@ -33,6 +35,7 @@ pub(super) struct Building {
     links: Vec<Link>,
     kinds: Vec<Kind>,
     comments: Vec<String>,
+    templates: Vec<u32>,
     scripting: bool,
     /// The most nodes read (`top_of`).
     most: usize,
@@ -46,7 +49,7 @@ impl Building {
         // holds no memory where it was not written.)
         let some = source.len() / 24 + 8;
         let (elements, links, kinds) = (Vec::with_capacity(some), Vec::with_capacity(some), Vec::with_capacity(some));
-        let mut building = Building { elements, links, kinds, comments: Vec::new(), scripting, most: TOP.get().0 };
+        let mut building = Building { elements, links, kinds, comments: Vec::new(), templates: Vec::new(), scripting, most: TOP.get().0 };
         building.add(Arc::new(Element::new("#document")), Kind::Element);
         building
     }
@@ -131,6 +134,8 @@ impl Building {
                 cap_depth(&mut dom, top);
             }
         }
+        let in_tree = self.templates.iter().map(|&t| self.links[t as usize]).filter(|link| link.last != NONE);
+        dom.part(in_tree.map(|link| link.prev as usize));
         dom
     }
 
@@ -172,6 +177,15 @@ impl Sink for Building {
 
     fn document(&self) -> u32 {
         DOCUMENT as u32
+    }
+
+    /// (A child like another while the parser moves nodes; `finish` parts them.)
+    fn template_contents(&mut self, template: u32) -> u32 {
+        if self.kinds[template as usize] != Kind::Template {
+            self.kinds[template as usize] = Kind::Template;
+            self.templates.push(template);
+        }
+        template
     }
 
     fn doctype(&mut self, doctype: &Doctype) {

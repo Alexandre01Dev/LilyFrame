@@ -55,6 +55,10 @@ pub struct RareElement {
     pub fullscreen: bool,
     /// An element of the top layer (a modal dialog, an open popover, one in full screen): the order it was opened in, from 1; 0 out of it.
     pub top_layer: u32,
+    /// What a `<template>` was written with: the children of its contents, a document fragment of a document of its own
+    /// (HTML §4.12.3), and none of its `children`, so that no style, selector, sheet, script nor picture in there is the
+    /// page's. Their `parent` is the template all the same, which holds them (`Element::held`, `Dom::detach`).
+    pub contents: Vec<ElementId>,
     /// Its id and its `class` in lower case, in a page where they match in any case (`Dom::any_case`): those of them
     /// that have a capital.
     lower: Option<Box<[Option<String>; 2]>>,
@@ -62,7 +66,7 @@ pub struct RareElement {
 
 impl OrNone for RareElement {
     fn none() -> &'static RareElement {
-        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, fullscreen: false, top_layer: 0, lower: None };
+        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, fullscreen: false, top_layer: 0, contents: Vec::new(), lower: None };
         &NONE
     }
 }
@@ -140,6 +144,12 @@ impl Element {
     /// The `class` as the cascade matches it (`id_name`).
     pub fn class_names(&self) -> Option<&str> {
         self.lower.as_ref().and_then(|l| l[1].as_deref()).or_else(|| self.attr("class"))
+    }
+
+    /// All it holds, in order: a template's contents, then its children. For what goes over the whole source, as the
+    /// page's scripts are given it; what styles, draws or searches the page goes over `children`.
+    pub fn held(&self) -> impl DoubleEndedIterator<Item = ElementId> + '_ {
+        self.contents.iter().chain(&self.children).copied()
     }
 
     /// Whether it has the class `name`, as the cascade matches it (`id_name`).
@@ -417,6 +427,18 @@ impl Dom {
     pub fn detach(&mut self, child: ElementId) {
         if let Some(parent) = self.nodes[child].parent.take() {
             self.nodes[parent].children.retain(|&c| c != child);
+            if !self.nodes[parent].contents.is_empty() {
+                self.nodes[parent].contents.retain(|&c| c != child);
+            }
+        }
+    }
+
+    /// What a parser put in a page's HTML `templates` made their contents (`RareElement::contents`), once the page is
+    /// read: Chromium's two put it there (HTMLConstructionSite::InsertionLocation, XMLDocumentParser::StartElementNs).
+    pub(crate) fn part(&mut self, templates: impl IntoIterator<Item = ElementId>) {
+        for id in templates {
+            let template = &mut self.nodes[id];
+            template.contents = std::mem::take(&mut template.children);
         }
     }
 
@@ -491,7 +513,7 @@ pub fn has_declarative_shadows(dom: &Dom) -> bool {
 /// parser attaches the shadow root in its place. (The XML parser attaches none: an HTML page's only.)
 pub fn declarative_shadow_templates(dom: &Dom) -> Vec<(ElementId, ElementId)> {
     fn declared(dom: &Dom, at: ElementId, hosts: &mut std::collections::HashSet<ElementId>, found: &mut Vec<(ElementId, ElementId)>) {
-        for &c in &dom[at].children {
+        for c in dom[at].held() {
             let e = &dom[c];
             if e.is_text() {
                 continue;
@@ -556,17 +578,15 @@ pub fn flat_tree(dom: &Dom) -> Option<Dom> {
     let mut out: Vec<ElementId> = Vec::new();
     for &(host, template) in &attached {
         tree += 1;
-        // Its tree (not a template's content in it, its own or a shadow root's) and its slots, in tree order.
+        // Its tree (what a template in it holds is not) and its slots, in tree order.
         let mut slots = Vec::new();
-        let mut stack: Vec<ElementId> = dom[template].children.iter().rev().copied().collect();
+        let mut stack: Vec<ElementId> = dom[template].contents.iter().rev().copied().collect();
         while let Some(n) = stack.pop() {
             flat[n].tree = tree;
             if dom[n].tag == "slot" {
                 slots.push(n);
             }
-            if dom[n].tag != "template" {
-                stack.extend(dom[n].children.iter().rev().copied());
-            }
+            stack.extend(dom[n].children.iter().rev().copied());
         }
         let mut assigned: Vec<Vec<ElementId>> = vec![Vec::new(); slots.len()];
         for &c in dom[host].children.iter().filter(|&&c| c != template) {
@@ -583,7 +603,8 @@ pub fn flat_tree(dom: &Dom) -> Option<Dom> {
             }
         }
         out.push(template);
-        lists.push((host, dom[template].children.clone()));
+        lists.push((host, dom[template].contents.clone()));
+        flat[template].contents = Vec::new();
         flat[host].shadow = tree;
     }
     for n in out {

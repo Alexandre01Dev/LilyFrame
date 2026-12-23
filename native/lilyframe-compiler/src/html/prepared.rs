@@ -3,8 +3,9 @@
 
 use super::{Comment, DOCUMENT, Dom, Element, MAX_DEPTH, Nodes};
 
-/// (3: the tree of the shared parser, `lilyframe_html`; a tree of before is read again from its source.)
-const MAGIC: &[u8] = b"LFDOM\x03";
+/// (3: the tree of the shared parser, `lilyframe_html`; 4: templates' contents. An older one is read again from its
+/// source.)
+const MAGIC: &[u8] = b"LFDOM\x04";
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_NODES: usize = 262_144;
 const MAX_ATTRIBUTES: usize = 524_288;
@@ -25,20 +26,27 @@ pub fn encode(dom: &Dom) -> Vec<u8> {
         if node.tree != 0 || node.shadow != 0 || !node.adopted.is_empty() || node.modal || node.top_layer != 0 {
             return Vec::new();
         }
-        if node.attributes.len() > attrs || node.children.len() > edges || node.parent.is_some_and(|id| id >= count) {
+        // (Nor has a template children, only its contents: script may give it some.)
+        let parted = !node.contents.is_empty();
+        if parted && !node.children.is_empty() {
+            return Vec::new();
+        }
+        let children = if parted { &node.contents } else { &node.children };
+        if node.attributes.len() > attrs || children.len() > edges || node.parent.is_some_and(|id| id >= count) {
             return Vec::new();
         }
         attrs -= node.attributes.len();
-        edges -= node.children.len();
+        edges -= children.len();
         let flags = (node.indeterminate as u8)
             | ((node.popover_open as u8) << 1)
             | ((node.local.is_some() as u8) << 2)
             | ((node.namespace.is_some() as u8) << 3)
-            | ((node.text.is_some() as u8) << 4);
+            | ((node.text.is_some() as u8) << 4)
+            | ((parted as u8) << 5);
         out.push(flags);
         out.extend_from_slice(&node.parent.map_or(0, |id| id as u32 + 1).to_le_bytes());
         out.extend_from_slice(&(node.attributes.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(node.children.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(children.len() as u32).to_le_bytes());
         let fields = [Some(&node.tag), node.local.as_ref(), node.namespace.as_ref(), node.text.as_ref()];
         for value in fields
             .into_iter()
@@ -51,7 +59,7 @@ pub fn encode(dom: &Dom) -> Vec<u8> {
             out.extend_from_slice(&(value.len() as u32).to_le_bytes());
             out.extend_from_slice(value.as_bytes());
         }
-        for &child in &node.children {
+        for &child in children {
             if child >= count {
                 return Vec::new();
             }
@@ -110,7 +118,7 @@ pub fn decode(data: &[u8]) -> Option<Dom> {
         let c = number(&mut input)?;
         attrs = attrs.checked_sub(a)?;
         edges = edges.checked_sub(c)?;
-        if flags & !31 != 0 || parent.is_some_and(|p| p >= count) || (id == DOCUMENT) != parent.is_none() {
+        if flags & !63 != 0 || parent.is_some_and(|p| p >= count) || (id == DOCUMENT) != parent.is_none() {
             return None;
         }
         let tag = string(&mut input)?;
@@ -150,6 +158,12 @@ pub fn decode(data: &[u8]) -> Option<Dom> {
         if local.is_some() || namespace.is_some() {
             (element.local, element.namespace) = (local, namespace);
         }
+        if flags & 32 != 0 {
+            if element.tag != "template" || element.is_foreign() || c == 0 {
+                return None;
+            }
+            element.contents = std::mem::take(&mut element.children);
+        }
         nodes.push(element);
     }
     let held = number(&mut input)?;
@@ -182,7 +196,7 @@ fn valid_tree(nodes: &Nodes) -> bool {
             return false;
         }
         seen[id] = true;
-        for &child in &nodes[id].children {
+        for child in nodes[id].held() {
             if nodes[child].parent != Some(id) {
                 return false;
             }
@@ -209,6 +223,7 @@ mod tests {
                 "<html xmlns='http://www.w3.org/1999/xhtml' xmlns:f='urn:demo'><f:entry x=''/><script></script></html>",
                 true,
             ),
+            ("<template>a<b>c</b><template><i>d</i><!--e--></template></template><template></template>", false),
         ] {
             let mut dom = parse_with(markup, xml, true);
             dom[1].indeterminate = true;

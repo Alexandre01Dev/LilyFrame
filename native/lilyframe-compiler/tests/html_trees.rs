@@ -65,7 +65,7 @@ fn compiled(dom: &Dom) -> Lines {
                 lines.0.push((depth, format!("<!--{}", comment.text)));
             }
         };
-        for &c in &dom[of].children {
+        for c in dom[of].held() {
             comments(Some(c), lines);
             let e = &dom[c];
             assert_eq!(e.parent, Some(of));
@@ -129,7 +129,7 @@ fn a_hostile_pages_tree_is_bounded_and_whole() {
         while let Some((e, depth)) = stack.pop() {
             assert!(!std::mem::replace(&mut seen[e], true), "{unit}: node {e} twice");
             assert!(depth <= html::MAX_DEPTH + 2 + usize::from(dom[e].is_text()), "{unit}: {depth} deep");
-            stack.extend(dom[e].children.iter().map(|&c| (c, depth + 1)));
+            stack.extend(dom[e].held().map(|c| (c, depth + 1)));
         }
         assert!(seen.iter().all(|&s| s), "{unit}: a node out of the tree");
     }

@@ -2213,7 +2213,7 @@ impl LiveSite {
             let mut stack = vec![root];
             while let Some(e) = stack.pop() {
                 freed.push(e);
-                stack.extend(self.dom[e].children.iter().copied());
+                stack.extend(self.dom[e].held());
             }
             // Still drawn, by the compilation's map (a compilation that kept its old tree): tried again next time.
             if states.as_ref().is_some_and(|s| s.page.draws_any(&freed[start..])) {
@@ -2416,7 +2416,7 @@ impl LiveSite {
         };
         // (A comment has no id: the host draws none, and is told of none.)
         let write = |text: &str, out: &mut String| out.push_str(&format!("{{\"t\":\"#comment\",\"x\":{}}}", json::quote(text)));
-        for &c in &e.children {
+        for c in e.held() {
             for text in comments.before.get(&c).into_iter().flatten() {
                 comma(out);
                 write(text, out);
@@ -3049,7 +3049,7 @@ impl LiveSite {
 
     /// Whether a style sheet's element is at or under `e`.
     fn holds_sheet(&self, e: ElementId) -> bool {
-        nodes_and_self(&self.dom, e).into_iter().any(|n| self.is_sheet(n))
+        self.dom.descendants_and_self(e).into_iter().any(|n| self.is_sheet(n))
     }
 
     fn register(&mut self, node: ElementId, id: i32) {
@@ -3385,6 +3385,7 @@ fn first_difference(a: &Dom, b: &Dom) -> Option<ElementId> {
             && x.namespace == y.namespace
             && x.attributes == y.attributes
             && x.children == y.children
+            && x.contents == y.contents
             && x.parent == y.parent
             && x.text == y.text
     };
@@ -3394,15 +3395,13 @@ fn first_difference(a: &Dom, b: &Dom) -> Option<ElementId> {
     })
 }
 
-/// This node and every node under it, text included, in document order.
+/// This node and every node under it, text and templates' contents included, in document order.
 fn nodes_and_self(dom: &Dom, n: ElementId) -> Vec<ElementId> {
     let mut out = Vec::new();
     let mut stack = vec![n];
     while let Some(x) = stack.pop() {
         out.push(x);
-        for &c in dom[x].children.iter().rev() {
-            stack.push(c);
-        }
+        stack.extend(dom[x].held().rev());
     }
     out
 }
@@ -3701,13 +3700,46 @@ mod tests {
         let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
         let bundle = live.compile().unwrap();
         let host = live.dom().find_by_id(DOCUMENT, "host").unwrap();
-        assert!(live.dom()[host].children.iter().any(|&c| live.dom()[c].tag == "template"));
+        let template = live.dom()[host].children.iter().copied().find(|&c| live.dom()[c].tag == "template").unwrap();
+        assert_eq!((live.dom()[template].contents.len(), live.dom()[template].children.len()), (3, 0));
         assert!(bundle.dom.as_ref().unwrap().document.contains("shadowrootmode"));
         let states = bundle.live.expect("a page with :hover has states");
         assert!(states.page.dom[host].shadow != 0);
         let style = &states.page.tree.nodes.iter().find(|n| n.name.as_deref() == Some("in")).expect("the shadow tree's p").style;
         assert_eq!((style.width.value, style.height.value), (20.0, 21.0));
         assert!(states.page.tree.nodes.iter().any(|n| n.name.as_deref() == Some("light")), "the slotted p");
+    }
+
+    /// A template's contents: given to the page's scripts in its place, each node with its id; a node they take out of it is
+    /// the page's; the rest is freed with the template.
+    #[test]
+    fn a_templates_contents_go_to_the_scripts_and_are_freed_with_it() {
+        let html = "<!doctype html><style>p:hover { color: red }</style><body><p>a</p><template id=t>x<!--c--><b id=in>b</b><u></u></template></body>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let mut bundle = live.compile().unwrap();
+        let states = bundle.live.as_mut().expect("a page with :hover has states");
+        let template = live.dom().find_by_id(DOCUMENT, "t").unwrap();
+        let body = live.dom()[template].parent.unwrap();
+        let [x, b, u] = live.dom()[template].contents[..] else { panic!("three nodes") };
+        let ids = [body, template, x, b, u, live.dom()[b].children[0]].map(|e| live.js_id(e).unwrap());
+        let [body_id, t_id, x_id, b_id, u_id, text_id] = ids;
+        let written = format!(
+            r##""a":{{"id":"t"}},"c":[{{"i":{x_id},"x":"x"}},{{"t":"#comment","x":"c"}},{{"i":{b_id},"t":"b","a":{{"id":"in"}},"c":[{{"i":{text_id},"x":"b"}}]}},{{"i":{u_id},"t":"u","a":{{}},"c":[]}}]"##
+        );
+        let document = &bundle.dom.as_ref().unwrap().document;
+        assert!(document.contains(&written), "{written}\n{document}");
+        live.apply(&record_of(&format!(
+            r#"{{"o":"insert","p":{body_id},"b":null,"n":{{"i":{b_id},"t":"b","a":{{"id":"in"}},"c":[{{"i":{text_id},"x":"b"}}]}}}}"#
+        )));
+        assert_eq!((live.dom()[template].contents.as_slice(), live.dom()[b].parent), ([x, u].as_slice(), Some(body)));
+        let touched = live.take_touched();
+        assert!(states.follow(live.dom(), &touched).0.is_some());
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+        live.apply(&record_of(&format!(r#"{{"o":"remove","p":{body_id},"i":{t_id}}}"#)));
+        let mut freed = live.reclaim(None);
+        freed.sort_unstable();
+        assert_eq!(freed, [t_id, x_id, u_id]);
+        assert_eq!(live.element(b_id), Some(b));
     }
 
     /// Rows asleep that a script builds again as they were (the worst-case page at each hover: its whole list made again,
