@@ -1354,9 +1354,9 @@ impl Compilation {
     /// 152). It is as wide as its outlines, without the room its font leaves beside them. The core lowers the line itself
     /// (document ABI 52, float_side's bits 8 to 31).
     fn set_initial_letter(&mut self, p: &mut Computed, style: &mut UiStyle, block: &Computed, (size, sink): (u16, u8), letter: &str) {
-        // Blink's largest font size (`FontSizeFunctions`), and its largest length.
+        use crate::values::LONGEST;
+        // Blink's largest font size (`FontSizeFunctions`).
         const LARGEST: f64 = 10_000.0;
-        const LONGEST: f64 = 33_554_431.0;
         let face = self.face_of(block);
         let em = |face: &str, size: f64| crate::site::content_area(face, size).unwrap_or((size * 0.8, size * 0.2));
         let (ascent, descent) = em(&face, block.font_size);
@@ -1388,7 +1388,7 @@ impl Compilation {
         } else {
             (rows - 1.0) * line + baseline - over
         };
-        *edge = UiLength::Points(points(*edge) + below - start);
+        *edge = UiLength::Points((points(*edge) + below - start).clamp(-LONGEST, LONGEST));
         // Its text starts where its outlines do (not after what they have before its start), in a box that ends with them.
         // (Upright characters of vertical lines go by their heights, left as they are.)
         let shown = super::build::text_transformed(letter, p, || None);

@@ -2619,12 +2619,14 @@ fn edits(dom: &crate::html::Dom, mut element: Option<ElementId>) -> bool {
 }
 
 /// A text's line height as a multiple of its font size (0 for normal); a length on a text of size 0, as it is: its lines
-/// are that high (Chromium 152; its `line_height_unit` says a length).
+/// are that high (Chromium 152; its `line_height_unit` says a length). Its lines are no higher than the longest length.
 fn line_height_ratio(c: &Computed) -> f64 {
+    use crate::values::LONGEST;
     match c.line_height_kind {
+        LineHeightKind::Number if c.line_height * c.font_size > LONGEST => LONGEST / c.font_size,
         LineHeightKind::Number => c.line_height,
-        LineHeightKind::Length if c.font_size > 0.0 => c.line_height / c.font_size,
-        LineHeightKind::Length => c.line_height,
+        LineHeightKind::Length if c.font_size > 0.0 => c.line_height.min(LONGEST) / c.font_size,
+        LineHeightKind::Length => c.line_height.min(LONGEST),
         LineHeightKind::Normal => 0.0,
     }
 }
