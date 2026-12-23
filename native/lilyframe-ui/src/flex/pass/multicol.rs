@@ -1594,12 +1594,14 @@ struct AbsoluteFlow {
 /// Where an absolute box broken on its own starts (`Pass::share_absolute`, `top` in the single column, in columns
 /// `height` high whose tops `tops` gives up to the content's `last`): the column its top is in, the last that starts
 /// above it (a top on a column's start is at the end of the one before: a box with no height stays there, as Blink's,
-/// WPT css-break `block-end-aligned-abspos-nested`), as many columns on past the last as it needs; that column's top in
-/// the single column; and whether its first piece goes on to the next column, at that column's end only (`-094`: a box
-/// whose static position is at the end of the first column is at the second's top). Elsewhere its first piece stays
-/// where it starts, cut there or overflowing the column when whole, as Blink lays an absolute box out from its static
-/// position and pushes it on to no later fragmentainer (`-099`: a child that avoids breaks, first in an absolute box 100
-/// down columns 200 high, is broken there).
+/// WPT css-break `block-end-aligned-abspos-nested`), as many columns on past the last as it needs (a top on the start
+/// of one of those is at its start, as Blink's `ComputeStartFragmentIndexAndRelativeOffset` counts them past the last:
+/// `out-of-flow-in-multicolumn-025`, a box with no height 200 down columns 100 high whose content has none is at the
+/// third's top); that column's top in the single column; and whether its first piece goes on to the next column, at
+/// that column's end only (`-094`: a box whose static position is at the end of the first column is at the second's
+/// top). Elsewhere its first piece stays where it starts, cut there or overflowing the column when whole, as Blink lays
+/// an absolute box out from its static position and pushes it on to no later fragmentainer (`-099`: a child that avoids
+/// breaks, first in an absolute box 100 down columns 200 high, is broken there).
 fn absolute_start(tops: &[Tops], last: u32, top: f64, height: f64) -> (u32, f64, bool) {
     let (mut low, mut high) = (0u32, last);
     while low < high {
@@ -1612,7 +1614,7 @@ fn absolute_start(tops: &[Tops], last: u32, top: f64, height: f64) -> (u32, f64,
     }
     let (mut column, mut column_top) = (low, top_of(tops, low));
     if column == last && top - column_top > height {
-        let more = ((top - column_top) / height).ceil() - 1.0;
+        let more = ((top - column_top - height) / height + 1e-9).floor() + 1.0;
         let more = more.clamp(0.0, f64::from(MAX_SLICED_COLUMNS)) as u32;
         column += more;
         column_top += f64::from(more) * height;
