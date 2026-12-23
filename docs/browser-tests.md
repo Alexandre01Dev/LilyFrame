@@ -193,6 +193,29 @@ engine, with a server on this machine that writes down what it is asked. They ar
 
 Before (`51664ba5`), none of the four events came in either engine, whichever way the page was left.
 
+**A closed window is out of sight at once**, whatever its page does then. With a page that takes 600 ms over its last
+events, the window server's list read all the while (`fixtures/closed-at-once`, 6 windows of each kind in turn, load
+average about 40): it left the screen 31 to 140 ms after `close()`, and 798 to 1,119 ms before, after `closed` itself
+(603 to 610 ms, the same in both): AppKit's animation waited for the page.
+
+**What they cost the next page**: nothing that can be told from the machine's own noise. Two pages of a server of this
+machine, each a click away from the other; from the click to the next page's first script, by the machine's clock, window
+hidden; pages with no listener, with one for each of the four events, and with an `unload` that never ends. Medians, on a
+busy machine (load average 80 to 150), the versions one after the other in each turn:
+
+| | Clicks of each kind | No listener | Four listeners | An endless `unload` (20 clicks) |
+|---|---|---|---|---|
+| V8, without the events | 78 | 464 ms | 476 ms | 472 ms |
+| V8, with them | 78 | 600 ms | 618 ms | 593 ms |
+| QuickJS, without the events | 78 | 716 ms | 746 ms | 729 ms |
+| QuickJS, with them | 78 | 615 ms | 608 ms | 656 ms |
+| V8, without, a second time | 68 | 425 ms | 442 ms | |
+| V8, with them, a second time | 68 | 433 ms | 428 ms | |
+
+Only a line is to be read across: from one line to another the machine's load counts more than the version (V8's 136 ms
+of the first time are 8 ms the second). Within one run, a page with four listeners came from 48 ms sooner to 37 ms later
+than one without, where the events are sent and where they are not.
+
 ### What a page still says as it is left
 
 `last-words.test.cjs`, three runs of Chromium: a beacon (`navigator.sendBeacon`), a `fetch` with `keepalive` and a plain
