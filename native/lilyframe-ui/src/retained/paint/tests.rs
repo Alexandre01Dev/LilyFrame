@@ -4296,6 +4296,41 @@ fn baseline_source_puts_a_box_on_its_first_or_last_line() {
     }
 }
 
+/// An anonymous box without a baseline (a fieldset's legend) gives its container none: the container is on its line by
+/// what comes after it, 13 down in it, or by its bottom edge when that has no baseline either (Chromium 152).
+#[test]
+fn a_legend_gives_its_fieldset_no_baseline() {
+    use crate::flex::{BaselineSource, FlexDirection, InlineBaseline, contain};
+    for (source, content, ab_top) in [
+        (BaselineSource::First, Some("cd ef"), 21.0),
+        (BaselineSource::Last, Some("cd ef"), 39.0),
+        (BaselineSource::First, None, 13.0),
+        (BaselineSource::Last, None, 13.0),
+    ] {
+        let (ab, boxed) = beside_ab_as(
+            Display::Flex,
+            |_, _| {
+                let mut style = Style::default();
+                style.layout.direction = FlexDirection::Column;
+                style.layout.inline_baseline = InlineBaseline { source, ..InlineBaseline::default() };
+                style
+            },
+            |operations, at, font, text| {
+                let mut legend = block_text(font, text, "gh");
+                legend.layout.height = Length::Points(20.0);
+                legend.layout.anonymous = true;
+                legend.layout.contain = contain::NO_BASELINE;
+                operations.push(insert(Some(at), legend));
+                operations.push(insert(Some(at), match content {
+                    Some(content) => block_text(font, text, content),
+                    None => sized(10.0, 5.0),
+                }));
+            },
+        );
+        assert_eq!((ab.1, boxed.1), (ab_top, 0.0), "{source:?} {content:?}");
+    }
+}
+
 /// A cell's own height is the least its row gets, and its content is aligned in the row by the height that content
 /// takes (CSS 2.1 §17.5.3, as Chromium): three cells 60 high holding one 18 px line, top, middle and bottom aligned,
 /// put it at 0, 21 and 42; collapsed 1 px borders make them 61 high (60 and half of each edge) with the text 1 down

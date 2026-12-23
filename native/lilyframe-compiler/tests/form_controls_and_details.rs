@@ -8,7 +8,7 @@
 //!   with a round thumb in `::before`; Bootstrap's `.form-check-input`, a light rounded square).
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::{Control, Node};
-use lilyframe_compiler::ui::{multicol_flags, UiDisplay, UiLength};
+use lilyframe_compiler::ui::{multicol_flags, UiDisplay, UiEdgeLengths, UiLength};
 
 fn page(css: &str, body: &str) -> CompiledPage {
     compile(
@@ -289,6 +289,32 @@ fn fieldset_takes_its_first_in_flow_legend_out_of_the_content_grid() {
     assert_eq!(node(&p,"later").parent, Some(group.children[1]));
     assert_eq!(node(&p,"later").style.padding.left, UiLength::Points(3.0));
     assert_eq!(node(&p,"a").parent, node(&p,"b").parent);
+}
+
+/// In vertical lines its legend's band is at the block axis's start: on the right, or on the left. And its baselines are
+/// its content's (Chromium 152, WPT css-flexbox `alignment/flex-align-baseline-fieldset-002`).
+#[test]
+fn a_vertical_fieldset_has_its_legend_where_its_lines_start() {
+    use lilyframe_compiler::ui::{UiBaselineFlags, UiContain};
+    let px = UiLength::Points;
+    for (mode, right) in [("vertical-rl", true), ("sideways-rl", true), ("vertical-lr", false), ("sideways-lr", false)] {
+        let p = page(
+            &format!("fieldset {{ writing-mode: {mode}; display: inline-block; border: 4px solid; border-top-width: 1px; padding: 6px }}"),
+            "<fieldset id=group><input id=a><legend id=title>Access</legend></fieldset>",
+        );
+        let group = node(&p, "group");
+        let sides = |start: UiLength, other: UiLength| if right { (start, other) } else { (other, start) };
+        let across = |edges: &UiEdgeLengths| (edges.right, edges.left);
+        let (row, body) = (&p.tree[group.children[0]], &p.tree[group.children[1]]);
+        assert_eq!(row.name.as_deref(), Some("#fieldset-legend"), "{mode}");
+        assert_eq!((row.style.min_width, row.style.min_height), (px(4.0), UiLength::Auto), "{mode}");
+        assert_eq!(across(&row.style.margin), sides(px(-4.0), row.style.margin.top), "{mode}");
+        assert!(row.style.contain.has(UiContain::Anonymous | UiContain::NoBaseline));
+        assert_eq!(across(&group.style.padding), sides(UiLength::Zero, px(6.0)), "{mode}");
+        assert_eq!(across(&body.style.padding), sides(px(6.0), body.style.padding.top), "{mode}");
+        assert_eq!((row.style.writing_mode, body.style.writing_mode), (group.style.writing_mode, group.style.writing_mode));
+        assert_eq!(group.style.baseline_flags.0 & UiBaselineFlags::SourceLast.0, UiBaselineFlags::SourceLast.0);
+    }
 }
 
 #[test]

@@ -4960,8 +4960,21 @@ impl View {
         }
         let sx = rect.w / layout.width as f32;
         let sy = rect.h / layout.height as f32;
-        let shift = ((band.height - group.style.border()[1]).max(0.0) * 0.5) as f32 * sy;
-        let frame = Rect::new(rect.x, rect.y + shift, rect.w, (rect.h - shift).max(0.0));
+        // Half of what the band has more than the border is out of the frame, at the block axis's start.
+        let border = group.style.border();
+        let beyond = |band: f64, border: f64| ((band - border).max(0.0) * 0.5) as f32;
+        use lilyframe_compiler::ui::UiWritingMode;
+        let frame = match UiWritingMode(group.style.writing_mode()) {
+            UiWritingMode::HorizontalTb => {
+                let shift = beyond(band.height, border[1]) * sy;
+                Rect::new(rect.x, rect.y + shift, rect.w, (rect.h - shift).max(0.0))
+            }
+            UiWritingMode::VerticalRl | UiWritingMode::SidewaysRl => Rect::new(rect.x, rect.y, (rect.w - beyond(band.width, border[2]) * sx).max(0.0), rect.h),
+            _ => {
+                let shift = beyond(band.width, border[0]) * sx;
+                Rect::new(rect.x + shift, rect.y, (rect.w - shift).max(0.0), rect.h)
+            }
+        };
         let gap = Rect::new(
             rect.x + (legend.x - layout.x) as f32 * sx,
             rect.y + (legend.y - layout.y) as f32 * sy,

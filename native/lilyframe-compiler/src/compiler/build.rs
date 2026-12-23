@@ -1273,9 +1273,22 @@ impl Compilation {
     /// start with the other children, even when the legend follows them.
     fn fieldset_content(&mut self, node: NodeId, children: &mut Vec<NodeId>) -> bool {
         let s = &self.tree[node].style;
-        if s.writing_mode != UiWritingMode::HorizontalTb || s.display == UiDisplay::Contents {
+        if s.display == UiDisplay::Contents {
             return false;
         }
+        // Its block axis: its height, from its top, or its width in vertical lines.
+        let turned = is_turned(s);
+        let (tall, least) = if turned { (s.width, s.min_width) } else { (s.height, s.min_height) };
+        let (border, padding) = match s.writing_mode {
+            UiWritingMode::HorizontalTb => (s.border.top, s.padding.top),
+            UiWritingMode::VerticalRl | UiWritingMode::SidewaysRl => (s.border.right, s.padding.right),
+            _ => (s.border.left, s.padding.left),
+        };
+        let at_start = |edges: &mut UiEdgeLengths, mode: UiWritingMode, length: UiLength| match mode {
+            UiWritingMode::HorizontalTb => edges.top = length,
+            UiWritingMode::VerticalRl | UiWritingMode::SidewaysRl => edges.right = length,
+            _ => edges.left = length,
+        };
         let at = children.iter().position(|&id| {
             // A restyle can keep this element through an anonymous stand-in.
             let original = self.pass.as_ref().and_then(|pass| pass.stand_ins.get(&id));
@@ -1288,13 +1301,13 @@ impl Compilation {
         // Without a legend, its anonymous content box shows where its content does not lay out as the fieldset's own would:
         // a flex or a grid container, one of a given height.
         let container = matches!(s.display, UiDisplay::Flex | UiDisplay::InlineFlex | UiDisplay::Grid | UiDisplay::InlineGrid);
-        if at.is_none() && !container && s.height.unit == UiLengthUnit::Auto {
+        if at.is_none() && !container && tall.unit == UiLengthUnit::Auto {
             return false;
         }
         let inline = matches!(s.display, UiDisplay::InlineBlock | UiDisplay::InlineFlex | UiDisplay::InlineGrid);
         // Size-contained, it keeps its padding whatever it holds: the legend drawn over it, and the content after the legend.
-        let contained = s.contain.has(UiContain::BlockSize) && s.padding.top.unit == UiLengthUnit::Points;
-        let kept = if contained { points(s.padding.top) } else { 0.0 };
+        let contained = s.contain.has(UiContain::BlockSize) && padding.unit == UiLengthUnit::Points;
+        let kept = if contained { points(padding) } else { 0.0 };
         let legend = at.map(|at| children.remove(at));
         let row = legend.map(|legend| Node::new(UiStyle {
             display: UiDisplay::Flex,
@@ -1306,13 +1319,17 @@ impl Compilation {
                 UiJustify::End => UiJustifyContent::FlexEnd,
                 _ => UiJustifyContent::FlexStart,
             },
-            min_height: UiLength::Points(s.border.top),
+            min_height: if turned { UiLength::Auto } else { UiLength::Points(border) },
+            min_width: if turned { UiLength::Points(border) } else { UiLength::Auto },
             shrink: 0.0,
+            writing_mode: s.writing_mode,
+            // The fieldset's baselines are its content's.
+            contain: UiContain::Anonymous | UiContain::NoBaseline,
             ..anonymous_style()
         }))
         .map(|mut row| {
             row.name = Some(shared_name("#fieldset-legend"));
-            row.style.margin.top = UiLength::Points(-s.border.top - kept);
+            at_start(&mut row.style.margin, s.writing_mode, UiLength::Points(-border - kept));
             // A rendered legend is never broken between columns (Edge 158, WPT css-break `fieldset-006`: a legend 100 high,
             // 50 down in columns 100 high, is whole in the second column, not cut as an empty block): kept whole as the
             // core keeps a box with `break-inside: avoid`.
@@ -1339,23 +1356,29 @@ impl Compilation {
             row_gap: s.row_gap,
             column_gap: s.column_gap,
             // As high as the fieldset's own height leaves it, not its minimum.
-            grow: if s.height.unit == UiLengthUnit::Auto && !matches!(s.min_height.unit, UiLengthUnit::Auto) && s.min_height != UiLength::Zero { 0.0 } else { 1.0 },
-            min_height: UiLength::Zero,
+            grow: if tall.unit == UiLengthUnit::Auto && !matches!(least.unit, UiLengthUnit::Auto) && least != UiLength::Zero { 0.0 } else { 1.0 },
+            min_height: if turned { UiLength::Auto } else { UiLength::Zero },
+            min_width: if turned { UiLength::Zero } else { UiLength::Auto },
+            writing_mode: s.writing_mode,
             ..anonymous_style()
         });
         body.name = Some(shared_name("#fieldset-content"));
         if row.is_some() {
-            body.style.padding.top = s.padding.top;
+            at_start(&mut body.style.padding, s.writing_mode, padding);
         }
         body.strut = self.tree[node].strut.clone();
         body.style.line_height_unit = self.tree[node].style.line_height_unit;
         body.grid = self.tree[node].grid.take();
         body.multicol = self.tree[node].multicol.take();
         let s = &mut self.tree[node].style;
+        if s.display == UiDisplay::InlineBlock {
+            super::finish::on_last_line(s);
+        }
         s.display = if inline { UiDisplay::InlineFlex } else { UiDisplay::Flex };
         s.direction = UiFlexDirection::Column;
         if row.is_some() && !contained {
-            s.padding.top = UiLength::Zero;
+            let mode = s.writing_mode;
+            at_start(&mut s.padding, mode, UiLength::Zero);
         }
         s.align_items = UiAlign::Stretch;
         s.justify_content = UiJustifyContent::FlexStart;

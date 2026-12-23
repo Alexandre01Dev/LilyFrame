@@ -7139,6 +7139,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut shared = [false; 2];
         let mut first_item: Option<(f64, f64)> = None;
         let mut last_item: Option<(f64, u32)> = None;
+        let mut legend = false;
         let line_top = if cross_reverse {
             frame.origin_y + cross_size - line_offset - line_cross
         } else {
@@ -7373,10 +7374,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 None => placed.y + placed.height * synthesized,
             };
             let main_position = if row { placed.x } else { placed.y };
-            if first_item.is_none_or(|(position, _)| main_position < position) {
+            // A fieldset's legend (an anonymous box without a baseline) gives it none, and then its content without one
+            // neither (Chromium 152, WPT css-flexbox `alignment/flex-align-baseline-fieldset-001`).
+            let own = placed.first_baseline().is_some();
+            legend |= style.anonymous && style.contain & contain::NO_BASELINE != 0;
+            if (own || !legend) && first_item.is_none_or(|(position, _)| main_position < position) {
                 first_item = Some((main_position, baseline));
             }
-            if last_item.is_none_or(|(position, _)| main_position >= position) {
+            if (own || !legend) && last_item.is_none_or(|(position, _)| main_position >= position) {
                 last_item = Some((
                     main_position,
                     self.ws.results[result_base + item.index as usize],
