@@ -237,7 +237,7 @@ struct ContainingBlock {
 }
 
 /// Whether a box of this style is an inline box: on its container's lines, and what it holds too.
-fn on_lines(style: &Style) -> bool {
+pub(crate) fn on_lines(style: &Style) -> bool {
     style.inline && style.display == Display::Block && style.float == Float::None && !style.position.out_of_flow()
 }
 
@@ -836,6 +836,8 @@ pub(crate) struct Workspace {
     /// line, its top margin and all that collapses with it; a block's on its last line, its bottom margin and all that
     /// collapses with it.
     run_block_margins: [Option<(f64, MarginSet)>; 2],
+    /// What such a run brings to its container's margins when it is only blocks they collapse through: all of its own.
+    run_through: Option<MarginSet>,
     /// The floats the block on that first line clears.
     run_block_clear: crate::flex::Clear,
     /// `flex-wrap: balance`'s least costs and the breaks that give them, per line count and item (`collect_lines`).
@@ -7973,7 +7975,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         self.clamp = Some(left - count);
                     }
                 }
-                if lines.count > 0 {
+                // Only blocks that margins collapse through: they go through the run too, as through those blocks among
+                // its container's (Chromium 152, probed: `<p>` then `<span><div></div></span>` then `<p>` are 16 apart).
+                if let Some(brought) = self.ws.run_through {
+                    active = active.join(brought);
+                    if collapsing_first && style.margin_trim & margin_trim::BLOCK_START == 0 {
+                        first = first.join(brought);
+                    }
+                    static_y = committed + active.resolve();
+                    under_room = Some(0.0);
+                } else if lines.count > 0 {
                     if first_baseline.is_none() {
                         first_baseline = lines.first_baseline.map(|baseline| run_top + baseline);
                     }
@@ -9284,7 +9295,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// whose frame is not the containing block's: its border box's size in the containing block's frame and the frame
     /// its record is in (`turned_below`).
     #[allow(clippy::too_many_arguments)]
-    fn resolve_below(
+    pub(super) fn resolve_below(
         &mut self,
         record: u32,
         depth: usize,

@@ -645,13 +645,15 @@ fn flatten(
         },
         margins: pass::frame::physical_edges(laid_out.margins, frame),
     };
+    // What an inline box holds is on its container's lines, in its container's frame.
+    let inner = if pass::on_lines(style) { frame } else { pass::frame::Frame::of(style) };
     for &child in workspace.children_of(&laid_out) {
         flatten(
             workspace,
             tree,
             child,
             nodes,
-            pass::frame::Frame::of(style),
+            inner,
             (width, height),
         );
     }

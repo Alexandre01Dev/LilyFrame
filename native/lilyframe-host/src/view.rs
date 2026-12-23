@@ -2392,9 +2392,9 @@ impl View {
 
     /// position: sticky against the window's scroll (the core places sticky boxes as at a scroll of 0, document ABI 30):
     /// each sticky box not inside another scroll container, with what is under it, kept inside the window by its top or
-    /// bottom inset without leaving its containing block (its parent's content box). The C# host's PlaceSticky.
+    /// bottom inset without leaving its containing block (`sticky_block`'s content box). The C# host's PlaceSticky.
     fn place_sticky(&mut self) {
-        use crate::style::{Length, POSITION_STICKY};
+        use crate::style::{DISPLAY_TABLE_CELL, Length, POSITION_STICKY};
         let points = |l: Length| if let Length::Points(v) = l { Some(v as f32) } else { None };
         // Which boxes are sticky and where they are: found again when boxes may have moved or what clips changed.
         let key = (self.doc.geometry_revision(), self.subtrees_version);
@@ -2411,23 +2411,34 @@ impl View {
                     continue;
                 }
                 let (Some(b), Some(parent)) = (self.doc.box_of(n), node.parent) else { continue };
-                let Some(around) = self.doc.box_of(parent) else { continue };
+                let block = self.sticky_block(parent);
+                let (Some(around), Some(within)) = (self.doc.box_of(parent), self.doc.box_of(block)) else { continue };
                 let inset = node.style.inset();
                 let (top, bottom) = (points(inset[1]), points(inset[3]));
                 if top.is_none() && bottom.is_none() {
                     continue;
                 }
-                let outer = &self.page.nodes[parent].style;
-                let (border, padding) = (outer.border(), outer.padding());
                 let pad = |l: Length| points(l).unwrap_or(0.0) as f64;
-                let container_top = (around.y + border[1] + pad(padding[1])) as f32;
-                let container_bottom = (around.y + around.height - border[3] - pad(padding[3])) as f32;
+                let content = |n: usize, b: core::SceneItem| {
+                    let style = &self.page.nodes[n].style;
+                    let (border, padding) = (style.border(), style.padding());
+                    ((b.y + border[1] + pad(padding[1])) as f32, (b.y + b.height - border[3] - pad(padding[3])) as f32)
+                };
+                let parent_top = content(parent, around).0;
+                let (container_top, container_bottom) = content(block, within);
                 // The core placed it as at a scroll of 0: one it pinned to the window's edge there (a footer with bottom: 0
                 // below the first screen) is not at its own place; that is found from the box before it, as the flow puts it.
                 let (scene_y, height) = (b.y as f32, b.height as f32);
                 let pinned_bottom = bottom.is_some_and(|b0| (scene_y + height - (self.bounds.h - b0)).abs() < 0.5);
                 let pinned_top = top.is_some_and(|t0| t0 > 0.0 && (scene_y - t0).abs() < 0.5);
-                let y = if pinned_bottom || pinned_top { self.flow_top(n, container_top).unwrap_or(scene_y) } else { scene_y };
+                let y = if block != parent && node.style.display() == DISPLAY_TABLE_CELL {
+                    // Its row's top, wherever the core held it.
+                    parent_top
+                } else if pinned_bottom || pinned_top || (block != parent && (scene_y - container_top).abs() < 0.5) {
+                    self.flow_top(n, parent_top).unwrap_or(scene_y)
+                } else {
+                    scene_y
+                };
                 self.sticky_boxes.push(crate::held::StickyBox { node: n, y, scene_y, height, top, bottom, container_top, container_bottom });
             }
             self.sticky_of.clear();
@@ -2443,6 +2454,25 @@ impl View {
         for b in &self.sticky_boxes {
             self.sticky_offsets.insert(b.node, b.offset(self.scroll_y, self.bounds.h));
         }
+    }
+
+    /// The containing block of a sticky box in `parent`: the table of a row or a row group, which are not one (the core's
+    /// `sticky_block`), else `parent`.
+    fn sticky_block(&self, parent: usize) -> usize {
+        use crate::style::{
+            DISPLAY_CONTENTS, DISPLAY_INLINE_TABLE, DISPLAY_TABLE, DISPLAY_TABLE_FOOTER_GROUP, DISPLAY_TABLE_HEADER_GROUP,
+            DISPLAY_TABLE_ROW, DISPLAY_TABLE_ROW_GROUP,
+        };
+        let mut above = Some(parent);
+        while let Some(n) = above {
+            match self.page.nodes[n].style.display() {
+                DISPLAY_TABLE_ROW | DISPLAY_TABLE_ROW_GROUP | DISPLAY_TABLE_HEADER_GROUP | DISPLAY_TABLE_FOOTER_GROUP
+                | DISPLAY_CONTENTS => above = self.page.nodes[n].parent,
+                DISPLAY_TABLE | DISPLAY_INLINE_TABLE => return n,
+                _ => break,
+            }
+        }
+        parent
     }
 
     /// Where a block's border box starts in the flow: below the box before it among its parent's (their margins
