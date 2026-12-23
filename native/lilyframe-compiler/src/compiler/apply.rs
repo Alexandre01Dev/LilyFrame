@@ -303,7 +303,13 @@ impl Compilation {
         }
         let r = c.zoom as f64 / parent.zoom as f64;
         c.rezoom_inherited(r);
-        Some(parent.rezoomed(r))
+        // (Not a shape's: Chromium 152 copies `shape-outside`, `shape-margin` and `clip-path` as they are, probed; WPT
+        // css-viewport `zoom/shape-outside-inset`.)
+        let mut copied = parent.rezoomed(r);
+        copied.shape_outside.clone_from(&parent.shape_outside);
+        copied.shape_margin = parent.shape_margin;
+        copied.clip_path.clone_from(&parent.clip_path);
+        Some(copied)
     }
 
     /// A font shorthand's longhands with its var() substituted from the element's custom properties; invalid at
