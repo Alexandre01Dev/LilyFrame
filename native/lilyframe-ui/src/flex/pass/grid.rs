@@ -1005,6 +1005,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_count,
                 (used_width, used_height),
                 (gutter_width, gutter_height),
+                padding,
                 Some(grid),
             )?;
         }
@@ -4020,6 +4021,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 count: child_count as u32,
                 child: index as u32,
                 origin: (style.border.left + area[0].0, style.border.top + area[1].0),
+                padding,
+                size: (grid.padding_box[0], grid.padding_box[1]),
             };
             let (record, x, y, margins) = match self.placing_anchoring(child) {
                 Some(anchoring) => {

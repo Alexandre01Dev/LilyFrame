@@ -2882,6 +2882,52 @@ fn an_anchored_box_takes_the_first_option_that_fits() {
     assert_eq!(area(80.0), (25.0, 55.0));
 }
 
+/// The scrollable containing block (CSS Anchor Positioning 1 §3.1) as Chromium 152 has it, probed: a box whose default
+/// anchor is found in a scroll container, or in the window, is laid out in all its in-flow content, with that content's end
+/// margins and the end padding, before `position: relative` moves it; not what overflows a child, nor the absolute boxes.
+/// Without a default anchor, with one that is not found, or in a box that does not scroll: the padding box.
+#[test]
+fn a_box_with_a_default_anchor_has_the_scrollable_area_as_its_containing_block() {
+    let lay_out = |scroller: Style, child: Style, inside: f64, target: u32| {
+        let mut tree = FlexTree::new(Style { display: Display::Block, width: p(1000.0), height: p(1000.0), ..Style::default() });
+        let scroller = tree
+            .add(NodeId::ROOT, Style { position: Position::Relative, width: p(100.0), height: p(100.0), shrink: 0.0, ..scroller })
+            .unwrap();
+        let anchor = tree.add(scroller, block(Style { width: p(20.0), height: p(20.0), shrink: 0.0, ..Style::default() })).unwrap();
+        tree.set_anchoring(anchor, anchor_named(&[1])).unwrap();
+        let child = tree.add(scroller, block(Style { width: p(300.0), height: p(200.0), shrink: 0.0, ..child })).unwrap();
+        tree.add(child, block(Style { width: p(inside), height: p(inside), ..Style::default() })).unwrap();
+        let far = EdgeLengths { left: p(700.0), top: p(700.0), right: Length::Auto, bottom: Length::Auto };
+        tree.add(scroller, block(Style { position: Position::Absolute, width: p(9.0), height: p(9.0), inset: far, ..Style::default() })).unwrap();
+        let inset = EdgeLengths::all(p(0.0));
+        let positioned = tree.add(scroller, block(Style { position: Position::Absolute, inset, ..Style::default() })).unwrap();
+        let mut anchoring = Anchoring::default();
+        if target != 0 {
+            anchoring.set_target(target);
+        }
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, positioned);
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    let scrolling = || block(Style { overflow: Overflow::Hidden, ..Style::default() });
+    assert_eq!(lay_out(scrolling(), Style::default(), 0.0, 1), (0.0, 0.0, 300.0, 220.0));
+    assert_eq!(lay_out(scrolling(), Style::default(), 0.0, 0), (0.0, 0.0, 100.0, 100.0));
+    assert_eq!(lay_out(scrolling(), Style::default(), 0.0, 9), (0.0, 0.0, 100.0, 100.0));
+    assert_eq!(lay_out(block(Style::default()), Style::default(), 0.0, 1), (0.0, 0.0, 100.0, 100.0));
+    // A grandchild past its parent adds nothing; margins and padding do; a relative offset does not.
+    assert_eq!(lay_out(scrolling(), Style::default(), 500.0, 1), (0.0, 0.0, 300.0, 220.0));
+    let margin = EdgeLengths { left: p(7.0), top: p(5.0), right: p(7.0), bottom: p(9.0) };
+    let padded = Style { padding: EdgeLengths::all(p(10.0)), box_sizing: BoxSizing::ContentBox, ..scrolling() };
+    assert_eq!(lay_out(padded, Style { margin, ..Style::default() }, 0.0, 1), (0.0, 0.0, 334.0, 254.0));
+    let inset = EdgeLengths { left: p(30.0), top: p(20.0), right: Length::Auto, bottom: Length::Auto };
+    let moved = Style { position: Position::Relative, inset, ..Style::default() };
+    assert_eq!(lay_out(scrolling(), moved, 0.0, 1), (0.0, 0.0, 300.0, 220.0));
+    // From the right: what overflows to the left.
+    let reversed = Style { display: Display::Flex, direction: FlexDirection::RowReverse, overflow: Overflow::Hidden, ..Style::default() };
+    assert_eq!(lay_out(reversed, Style::default(), 0.0, 1), (-220.0, 0.0, 320.0, 200.0));
+}
+
 /// An @position-try rule among the options (CSS Anchor Positioning 1 §5.3): what it gives stands in place of the box's own
 /// insets, sizes, margins, alignment and rules, a percentage of the containing block; the flips after it. The box, below
 /// an anchor at 80 to 90 in a block 200 × 100, overflows by its own rules.

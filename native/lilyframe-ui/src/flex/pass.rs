@@ -234,6 +234,9 @@ struct ContainingBlock {
     /// (`anchor::AnchorSite`); [`NONE`] for an inline box, whose content is not among results.
     scope: (u32, u32, u32),
     child: u32,
+    /// Its padding, and its padding box's size, for the anchored boxes in it (`anchor::AnchorSite`).
+    padding: Edges,
+    size: (f64, f64),
 }
 
 /// Whether a box of this style is an inline box: on its container's lines, and what it holds too.
@@ -3516,40 +3519,38 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if child_style.position.out_of_flow() {
                 continue;
             }
-            // The end padding goes after the in-flow children's bounds (Chromium 158 `box_fragment_builder.cc`,
-            // `BoxFragmentBuilder::AddChild`, the inflow bounds; `scrollable_overflow_calculator.cc`, `Result`): a
-            // child's box where it is before `position: relative` moves it, with its end margins, a negative one
-            // pulling the bounds in by the box's size at most. In the block axis the margin is the one its bottom
-            // margin collapses into, its last descendants' with it (Edge 158, WPT css-overflow
-            // `overflow-negative-margin`: a 100 high child with a -10 margin and 10 of padding after it fills a 100
-            // high scroller without a scrollbar; `overflow-negative-margin-dynamic`: so does one with a margin of 10
-            // around a 100 high child with a margin of -20). In the inline axis it is the block-level child's own
-            // (`scrollable-overflow-padding`).
-            let (moved_x, moved_y) = child_style.relative_offset(Some(inner_width), inner_height);
-            let collapse = self.collapse_of(&child);
-            let end = if child.collapse == NONE || collapse.through {
-                child.margins.bottom
-            } else {
-                collapse.bottom.resolve()
-            };
-            let side = if child_style.inline {
-                0.0
-            } else {
-                child_style.margin.resolve(Some(inner_width)).right
-            };
-            right = f64::max(
-                right,
-                child.x - moved_x + child.width + f64::max(side, -child.width) + padding.right,
-            );
-            bottom = f64::max(
-                bottom,
-                child.y - moved_y + child.height + f64::max(end, -child.height) + padding.bottom,
-            );
+            let (end_x, end_y) = self.in_flow_end(&child, (inner_width, inner_height), padding);
+            right = f64::max(right, end_x);
+            bottom = f64::max(bottom, end_y);
         }
         let (reverse_x, reverse_y) = flex_reversed_axes(style);
         (
             right > right_edge || ((reverse_x || from_right) && left < style.border.left - EPSILON),
             bottom > bottom_edge || (reverse_y && top < style.border.top - EPSILON),
+        )
+    }
+
+    /// What an in-flow child gives its container's scrollable overflow by its own box, right and bottom, in the container's
+    /// border box; the container's content box is `inner` wide and high (None when it is the content's).
+    ///
+    /// The end padding goes after the in-flow children's bounds (Chromium 158 `box_fragment_builder.cc`,
+    /// `BoxFragmentBuilder::AddChild`, the inflow bounds; `scrollable_overflow_calculator.cc`, `Result`): a
+    /// child's box where it is before `position: relative` moves it, with its end margins, a negative one
+    /// pulling the bounds in by the box's size at most. In the block axis the margin is the one its bottom
+    /// margin collapses into, its last descendants' with it (Edge 158, WPT css-overflow
+    /// `overflow-negative-margin`: a 100 high child with a -10 margin and 10 of padding after it fills a 100
+    /// high scroller without a scrollbar; `overflow-negative-margin-dynamic`: so does one with a margin of 10
+    /// around a 100 high child with a margin of -20). In the inline axis it is the block-level child's own
+    /// (`scrollable-overflow-padding`).
+    fn in_flow_end(&mut self, child: &BoxRecord, inner: (f64, Option<f64>), padding: Edges) -> (f64, f64) {
+        let style = self.style(child.node);
+        let (moved_x, moved_y) = style.relative_offset(Some(inner.0), inner.1);
+        let collapse = self.collapse_of(child);
+        let end = if child.collapse == NONE || collapse.through { child.margins.bottom } else { collapse.bottom.resolve() };
+        let side = if style.inline { 0.0 } else { style.margin.resolve(Some(inner.0)).right };
+        (
+            child.x - moved_x + child.width + f64::max(side, -child.width) + padding.right,
+            child.y - moved_y + child.height + f64::max(end, -child.height) + padding.bottom,
         )
     }
 
@@ -6633,6 +6634,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_count,
                 (final_width, final_height),
                 (gutter_width, gutter_height),
+                padding,
                 None,
             )?;
         }
@@ -8790,6 +8792,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_count,
                 (width, height),
                 (gutter_width, gutter_height),
+                padding,
                 None,
             )?;
         }
@@ -9058,6 +9061,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 count: child_count as u32,
                 child: index as u32,
                 origin: (parent_style.border.left, parent_style.border.top),
+                padding,
+                size: (cb_width, cb_height),
             };
             let (record, x, y, margins) = match self.placing_anchoring(child) {
                 Some(anchoring) => self.anchored_box(child, depth, (cb_width, cb_height), &parent_style, frame, site, anchoring)?,
@@ -9340,6 +9345,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         count: usize,
         (width, height): (f64, f64),
         gutters: (f64, f64),
+        padding: Edges,
         grid: Option<grid::GridBlock<'s>>,
     ) -> Result<(), PassError> {
         let style = self.style(node);
@@ -9351,7 +9357,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             root: self.contains_fixed(node),
             scope: (node, result_base as u32, count as u32),
             child: 0,
+            padding,
+            size: (0.0, 0.0),
         };
+        cb.size = (cb.width, cb.height);
         let anchor_mark = self.anchor_mark();
         for index in 0..count {
             let child = self.ws.results[result_base + index];
@@ -9461,6 +9470,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     count: cb.scope.2,
                     child: cb.child,
                     origin: (cb.left, cb.top),
+                    padding: cb.padding,
+                    size: cb.size,
                 };
                 let anchored = if site.cb == NONE { None } else { self.placing_anchoring(child_record.node) };
                 let (laid, box_x, box_y, margins) = match anchored {

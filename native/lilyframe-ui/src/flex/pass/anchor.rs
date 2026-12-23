@@ -119,9 +119,10 @@ impl Anchoring {
         &self.fallbacks[..self.fallback_count as usize]
     }
 
-    /// Whether anchors place its box: it has a rule, or a try that may.
+    /// Whether anchors place its box: it has a rule, a try that may, or a default anchor, which gives it another
+    /// containing block in a scroll container (`Pass::scrollable_block`).
     pub fn places(&self) -> bool {
-        self.rule_count > 0 || self.tries.is_some()
+        self.rule_count > 0 || self.target != 0 || self.tries.is_some()
     }
 
     /// Its option `at`, 0 its own rules, then its fallbacks: the flips, and the try when it is one.
@@ -485,6 +486,9 @@ pub(super) struct AnchorSite {
     pub count: u32,
     pub child: u32,
     pub origin: (f64, f64),
+    /// The block's padding, and its padding box's size.
+    pub padding: Edges,
+    pub size: (f64, f64),
 }
 
 impl<S: LayoutSource> Pass<'_, '_, '_, S> {
@@ -793,6 +797,66 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (record, x, y, margins)
     }
 
+    /// The containing block of an absolute box whose default anchor is found, in a scroll container's or the window's
+    /// padding box: what its in-flow content makes scrollable, not its scrollport (CSS Anchor Positioning 1 §3.1, "scrollable
+    /// containing block"; Chromium 152, probed): the children's own boxes with their end margins and the end padding,
+    /// where they are before `position: relative` moves them, not what overflows them nor the absolute boxes; to the left
+    /// or up where a reversed flex container's content starts at the other end. In a grid, an axis whose area is the
+    /// padding box's alone. Its start in, and its size, from `cb`'s.
+    fn scrollable_block(&mut self, site: AnchorSite, cb: (f64, f64)) -> ((f64, f64), (f64, f64)) {
+        let style = self.style(site.cb);
+        let scrolls = site.cb == self.root || style.scroll_container();
+        if !scrolls || !(style.display.is_block() || matches!(style.display, Display::Flex | Display::Grid)) {
+            return ((0.0, 0.0), cb);
+        }
+        let (border, padding) = (style.border, site.padding);
+        let inner = ((site.size.0 - padding.horizontal()).max(0.0), Some((site.size.1 - padding.vertical()).max(0.0)));
+        let (mut start, mut end) = ((0.0f64, 0.0f64), site.size);
+        let (reverse_x, reverse_y) = super::flex_reversed_axes(&style);
+        let mut blocks = false;
+        for index in 0..site.count {
+            let record = self.ws.results[(site.result_base + index) as usize];
+            blocks |= record != NONE && {
+                let child = self.style(self.ws.records[record as usize].node);
+                !child.position.out_of_flow() && !child.inline
+            };
+        }
+        for index in 0..site.count {
+            let record = self.ws.results[(site.result_base + index) as usize];
+            if record == NONE {
+                continue;
+            }
+            let child = self.ws.records[record as usize];
+            let child_style = self.style(child.node);
+            if child_style.position.out_of_flow() {
+                continue;
+            }
+            let (right, bottom) = self.in_flow_end(&child, inner, padding);
+            // (Text beside blocks is in an anonymous one, no wider than the content box.)
+            if !(blocks && child_style.inline && style.display.is_block()) {
+                end.0 = end.0.max(right - border.left);
+            }
+            end.1 = end.1.max(bottom - border.top);
+            let moved = child_style.relative_offset(Some(inner.0), inner.1);
+            if reverse_x {
+                start.0 = start.0.min(child.x - moved.0 - child.margins.left - padding.left - border.left);
+            }
+            if reverse_y {
+                start.1 = start.1.min(child.y - moved.1 - child.margins.top - padding.top - border.top);
+            }
+        }
+        // (An axis whose area is lines of a grid stays that area.)
+        let whole = |origin: f64, border: f64, own: f64, size: f64| origin == border && own == size;
+        let (mut from, mut size) = ((0.0, 0.0), cb);
+        if whole(site.origin.0, border.left, cb.0, site.size.0) {
+            (from.0, size.0) = (start.0, end.0 - start.0);
+        }
+        if whole(site.origin.1, border.top, cb.1, site.size.1) {
+            (from.1, size.1) = (start.1, end.1 - start.1);
+        }
+        (from, size)
+    }
+
     /// Lays out the anchored absolute box `child` as `absolute_box` does, in each of its options in turn until one fits
     /// (`anchor_option_fits`), else in its own rules (CSS Anchor Positioning 1 §5.2: with no option that fits, the box
     /// keeps its base style); its anchors read from the boxes laid out in its containing block (`anchor_scope`).
@@ -813,7 +877,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         anchoring: Anchoring,
     ) -> Result<(u32, f64, f64, Edges), PassError> {
         let start = self.anchor_scope(site)?;
-        let cb = (cb_width, cb_height);
+        let port = (cb_width, cb_height);
+        // (Asked for by the first option with a default anchor.)
+        let mut scrollable = None;
         let tries = !anchoring.fallbacks().is_empty() && self.ws.anchor_trying < MAX_TRIED_NESTING;
         self.ws.anchor_trying += tries as usize;
         let mut first = None;
@@ -826,7 +892,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 tried |= 1 << flips;
             }
-            let values = self.anchor_values(child, &anchoring, option, start, site.origin, cb);
+            let target = anchoring.option(option).1.map_or(anchoring.target(), |own| (own.target != 0).then_some(own.target));
+            let (from, cb) = if target.is_some_and(|name| self.anchor_rect(start, name, site.origin).is_some()) {
+                *scrollable.get_or_insert_with(|| self.scrollable_block(site, port))
+            } else {
+                ((0.0, 0.0), port)
+            };
+            let frame = StaticFrame {
+                x: frame.x - from.0,
+                y: frame.y - from.1,
+                block_y: frame.block_y.map(|y| y - from.1),
+                inline_x: frame.inline_x.map(|place| place.moved(-from.0)),
+                ..frame
+            };
+            let origin = (site.origin.0 + from.0, site.origin.1 + from.1);
+            let values = self.anchor_values(child, &anchoring, option, start, origin, cb);
             #[cfg(test)]
             {
                 self.ws.anchor_layouts += 1;
@@ -838,7 +918,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     break;
                 }
             };
-            if !tries || self.anchor_option_fits(child, &values, laid, cb) {
+            let fits = !tries || self.anchor_option_fits(child, &values, laid, cb);
+            let laid = (laid.0, laid.1 + from.0, laid.2 + from.1, laid.3);
+            if fits {
                 laid_out = Ok(Some(laid));
                 break;
             }

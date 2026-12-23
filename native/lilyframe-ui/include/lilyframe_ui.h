@@ -2029,6 +2029,8 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
  * else inside the containing block when it fits there, else at its start; unsafe not moved back, safe only off the
  * start), the anchor the last box by that name in tree order laid out in that containing block; with fallbacks,
  * the first of its rules and of their flips that keeps its margin box in its inset-modified containing block.
+ * A box whose default anchor is found in a scroll container (or the window) has all its in-flow content as its
+ * containing block, not its scrollport.
  * Little-endian entries, each a tag then its fields:
  *   1 names: a count (1..LF_UI_MAX_ANCHOR_NAMES), then each name (uint32, not 0);
  *   2 the default anchor (position-anchor): a name;

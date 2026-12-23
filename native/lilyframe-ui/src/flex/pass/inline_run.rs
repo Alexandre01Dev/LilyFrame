@@ -2170,6 +2170,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // (Its anchors are the host's to resolve, as for the inline box's own children: `absolute_in_inline_box`.)
             scope: (NONE, 0, 0),
             child: 0,
+            padding: Edges::default(),
+            size: (0.0, 0.0),
         };
         self.resolve_below(record, depth, cb, rect.x, rect.y, None, None)
     }

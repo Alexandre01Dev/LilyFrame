@@ -63,9 +63,10 @@ impl AnchorSpec {
         self.names.is_empty() && !self.places()
     }
 
-    /// Whether anchors place its box: by its own rules, or by those of a fallback.
+    /// Whether anchors place its box: by its own rules, by those of a fallback, or by a default anchor alone (the scrollable
+    /// containing block).
     pub fn places(&self) -> bool {
-        !self.rules.is_empty() || !self.tries.is_empty()
+        !self.rules.is_empty() || !self.tries.is_empty() || self.target.is_some()
     }
 
     /// Its record's body: lines of text (`n <names>`, `t <name>`, `r <property> <name or -> <along> <offset>`,
