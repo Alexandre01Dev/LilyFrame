@@ -494,6 +494,9 @@ pub struct Compilation {
     /// parent's: which of them a new font draws (`drawn_in`).
     pub(super) own_fonts: HashMap<ElementId, (crate::atom::Atom, Option<crate::atom::Atom>)>,
     pub(crate) root_font_size: f64,
+    /// What the viewport's permanent scrollbars take of its width and height, which its units are less of
+    /// (`Compilation::permanent_bars`).
+    pub(crate) viewport_bars: (f64, f64),
     /// The root element's values, for the units of its font and line height (`rlh`, `rex`, `rch`, `rcap`, `ric`).
     pub(super) root_text: Option<Rc<Computed>>,
     pub(crate) tree: Tree,
@@ -783,6 +786,7 @@ impl Compilation {
             computed: Default::default(),
             own_fonts: Default::default(),
             root_font_size: 16.0,
+            viewport_bars: (0.0, 0.0),
             root_text: None,
             body_color: None,
             body_color_taken: false,

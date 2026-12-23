@@ -507,7 +507,13 @@ impl Compilation {
             let reference = if property == "font-size" { parent.font_size } else { c.font_size };
             let rem = if is_root_element { 16.0 } else { self.root_font_size };
             let lined = if matches!(property, "font-size" | "line-height") { parent } else { &*c };
+            // (The root's font size is found before its scrollbars are: of the whole viewport. Edge 159, probed.)
+            let bars = self.viewport_bars;
+            if is_root_element && property == "font-size" {
+                self.viewport_bars = (0.0, 0.0);
+            }
             let lengths = self.resolve_units_lh(value, reference, rem, c, lined);
+            self.viewport_bars = bars;
             let math = if lengths.contains('%') && is_box_length(property) { resolve_box_math(&lengths) } else { resolve_math(&lengths) };
             // (Only what a math function gave: a negative length written as such is no valid declaration.)
             units = if math != lengths { crate::validity::clamp_resolved_math(property, &math).unwrap_or(math) } else { math };
@@ -826,6 +832,9 @@ impl Compilation {
         }
         let ahem = first_family(&c.font_family) == "ahem" && !c.text_other.contains_key("font-size-adjust");
         let (vw, vh) = (self.viewport_width, self.viewport_height);
+        // Less the viewport's permanent scrollbars (CSS Values 4 §6.1.2).
+        let (across, down) = self.viewport_bars;
+        let shown = move |(w, h): (f64, f64)| ((w - across).max(0.0), (h - down).max(0.0));
         let face = std::cell::OnceCell::new();
         let metrics = self.options.font_metrics.clone();
         let math_font = self.options.math_font.clone();
@@ -892,11 +901,11 @@ impl Compilation {
                     // CSS Values 4 §6.1.2: the small, large or dynamic viewport (`CompileOptions::small_viewport`), the
                     // UA-default units of the large one; i and b as horizontal-tb has them.
                     uses = true;
-                    let (w, h) = match unit.as_bytes()[0] {
+                    let (w, h) = shown(match unit.as_bytes()[0] {
                         b's' => self.options.small_viewport.unwrap_or((vw, vh)),
                         b'd' => (vw, vh),
                         _ => self.options.large_viewport.unwrap_or((vw, vh)),
-                    };
+                    });
                     let axis = unit.trim_start_matches(['s', 'l', 'd']);
                     Some(zoom * n / 100.0 * match axis {
                         "vw" | "vi" => w,
@@ -920,7 +929,7 @@ impl Compilation {
                 }
                 "vmin" | "vmax" => {
                     uses = true;
-                    let (w, h) = self.options.large_viewport.unwrap_or((vw, vh));
+                    let (w, h) = shown(self.options.large_viewport.unwrap_or((vw, vh)));
                     Some(zoom * n / 100.0 * if unit == "vmin" { w.min(h) } else { w.max(h) })
                 }
                 "in" => Some(zoom * n * 96.0),
