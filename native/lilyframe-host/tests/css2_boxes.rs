@@ -820,6 +820,31 @@ fn an_inline_box_has_the_first_line_s_font_there() {
     );
 }
 
+/// A float at the start of an inline box that goes to the next line is right under the line before, however wide it is; an empty
+/// inline box is nothing before a float.
+#[test]
+fn a_float_that_starts_a_line_is_under_the_line_before() {
+    check(
+        "starts-line",
+        "body{margin:0;font:16px/20px Arial}section{width:24px;border-top:1px solid;margin-bottom:60px}.w{float:left;width:100px;height:20px}\
+         .r{display:flow-root}.i{display:inline-block;width:0;height:10px}",
+        &[
+        ("<section><s></s><div id=a class=w></div>x</section>", &[[0.0, 1.0, 100.0, 20.0]]),
+        ("<section>abc <s id=a><div id=b class=w></div>x</s></section>", &[[0.0, 42.0, 8.0, 17.0], [0.0, 21.0, 100.0, 20.0]]),
+        ("<section>abc <s id=a><div id=b class=w></div>x<div id=c class=r>y</div></s></section>", &[[0.0, 42.0, 24.0, 39.0], [0.0, 21.0, 100.0, 20.0], [0.0, 61.0, 24.0, 20.0]]),
+        ("<section>abc <s id=a><u id=b><div id=c class=w></div>x</u></s></section>", &[[0.0, 42.0, 8.0, 17.0], [0.0, 42.0, 8.0, 17.0], [0.0, 21.0, 100.0, 20.0]]),
+        ("<section>abc <s id=a><div id=b class=w></div><div id=c class=w></div>x</s></section>", &[[0.0, 62.0, 8.0, 17.0], [0.0, 21.0, 100.0, 20.0], [0.0, 41.0, 100.0, 20.0]]),
+        ("<section>abc <s id=a><div id=b class=w style='width:20px'></div><div id=c class=w></div>x</s></section>", &[[0.0, 62.0, 8.0, 17.0], [0.0, 21.0, 20.0, 20.0], [0.0, 41.0, 100.0, 20.0]]),
+        ("<section><i id=a class=i></i><div id=b class=w></div>x</section>", &[[0.0, 6.0, 0.0, 10.0], [0.0, 21.0, 100.0, 20.0]]),
+        ("<section>abc <b id=a></b><div id=b class=w></div><b id=c>x</b></section>", &[[25.797, 2.0, 0.0, 17.0], [0.0, 21.0, 100.0, 20.0], [0.0, 42.0, 8.906, 17.0]]),
+        ("<section style='width:90px'><div id=a class=w style='width:40px;height:50px'></div>abc <s id=b><div id=c class=w style='width:45px'></div>defghijk</s></section>", &[[0.0, 1.0, 40.0, 50.0], [0.0, 52.0, 55.156, 17.0], [40.0, 21.0, 45.0, 20.0]]),
+        ("<section style='width:90px'><div id=a class=w style='width:40px;height:50px'></div>abc <s id=b style='white-space:nowrap'><div id=c class=w style='width:45px'></div>def ghijk</s></section>", &[[0.0, 1.0, 40.0, 50.0], [0.0, 52.0, 59.594, 17.0], [40.0, 21.0, 45.0, 20.0]]),
+        ("<section style='width:90px'><div id=a class=w style='width:70px;height:50px'></div>abc <s id=b><div id=c class=w style='width:15px'></div>defghijk</s></section>", &[[0.0, 1.0, 70.0, 50.0], [15.0, 72.0, 55.156, 17.0], [0.0, 71.0, 15.0, 20.0]]),
+        ("<section style='width:90px'><div id=a class=w style='width:30px;height:30px'></div>abc <s id=b><div id=c class=w style='width:15px'></div>defghijk</s></section>", &[[0.0, 1.0, 30.0, 30.0], [0.0, 42.0, 55.156, 17.0], [30.0, 21.0, 15.0, 20.0]]),
+        ],
+    );
+}
+
 /// A box over two lines is bounded by its edges on each, though it holds nothing else on one of them.
 #[test]
 fn a_box_over_two_lines_holds_its_edges_on_each() {

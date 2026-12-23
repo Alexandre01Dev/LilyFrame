@@ -2443,7 +2443,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (base, first, end) = children;
         let mut entry = start;
         let mut anchor: Option<Reached> = None;
-        // The same, of text and atomic inlines only (for the floats inside inline boxes).
+        // The same, of text, atomic inlines and edges that take room only (for the floats).
         let mut leaves: Option<Reached> = None;
         let turned = self.style(container).text_direction == crate::flex::Direction::Rtl;
         // The line a forced break ended, and what it clears: a float after it goes on the next line.
@@ -2454,9 +2454,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 if self.floating(child) {
                     let (at, cleared) = match broken {
                         Some((line, clear)) => (self.under_break(line, clear, trimmed), clear),
-                        // The content before it on that line, however the line is aligned.
+                        // The content before it on that line, however the line is aligned. (Not an empty inline box.)
                         None => (
-                            anchor.and_then(|before| self.beside(before, turned)),
+                            leaves.and_then(|before| self.beside(before, turned)),
                             crate::flex::Clear::None,
                         ),
                     };
@@ -2547,7 +2547,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // before that box, and the float, not right at the break, goes with it. It is placed before
                     // that line, which avoids it (Chromium rewinds a float unless it comes right at the break:
                     // Edge 158, WPT CSS2 `float-nowrap-4`, a float at the start of a nowrap span that does not
-                    // fit after "Some" is on the span's line, which goes below it).
+                    // fit after "Some" is on the span's line, which goes below it): right under the line before, as wide
+                    // as it is (WPT CSS2 `float-wider-than-line-inside-inline-with-block`).
                     let opened = self
                         .ws
                         .inline_extents
@@ -2558,8 +2559,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         (Some(Reached { line, .. }), Some(opened)) if opened != NONE && opened > line => {
                             self.ws
                                 .run_lines
-                                .get(opened as usize)
-                                .map(|&[top, height, _]| [top, top + height, 0.0])
+                                .get(opened as usize - 1)
+                                .map(|&[top, height, _]| [top + height, top + height, 0.0])
                         }
                         _ => leaves.and_then(|before| self.beside(before, turned)),
                     };
