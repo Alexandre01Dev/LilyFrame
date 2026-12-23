@@ -34,6 +34,10 @@ handler once moved: 0
 mode: false 0
 parsed script moved: 0
 range: inert inert inert
+attribute put in: inert inert
+attribute taken out: page page
+shadow put in deep: inert inert
+shadow taken out: page page
 range of a template: inert
 kept: text/html about:blank  false I
 kept elsewhere: text/html about:blank  false I

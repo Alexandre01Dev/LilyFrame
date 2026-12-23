@@ -696,6 +696,31 @@ fn security_the_contents_of_a_template_in_the_page_are_inert() {
     assert_eq!(w.eval("facts.join(' ')"), "true undefined 0 undefined 1 1 object made+connected object");
 }
 
+/// What a page reaches in a template of an iframe's document is of the iframe's realm, whoever reads it first.
+#[test]
+fn a_frames_template_contents_are_of_the_frames_realm() {
+    as_chromium(include_str!("tests/frame_template.js"), include_str!("tests/frame_template.txt"));
+}
+
+/// And they keep that realm no longer than the iframe's document does.
+#[test]
+fn a_removed_iframe_whose_template_was_read_is_freed() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let (contexts, bytes) = realms_and_bytes(&w);
+    w.eval(
+        "globalThis.one = document.createElement('iframe'); document.body.appendChild(one); void one.contentWindow.Function;
+         one.contentDocument.body.innerHTML = '<template><p></p></template>';
+         { const t = one.contentDocument.body.firstChild; void [t.content.firstChild, t.content.ownerDocument.body]; }",
+    );
+    let (_, bytes_with) = realms_and_bytes(&w);
+    w.eval("one.remove(); one = null;");
+    let (contexts_after, bytes_after) = realms_and_bytes(&w);
+    assert_eq!(contexts_after, contexts, "its realm freed");
+    assert!(bytes_after < bytes + (bytes_with - bytes) / 2, "its realm freed: {bytes} bytes, {bytes_with} with it, {bytes_after} after");
+}
+
 /// A noscript's content is text where scripts run and elements where they do not: in what is parsed into a template or its
 /// contents and in a document without a window, but not in a template that the page's own markup has. Chromium 152 gives the
 /// same kinds (1 an element, 3 a text): where they differ, a sanitizer reads one tree and the page has another.
@@ -705,6 +730,35 @@ fn security_a_noscripts_content_is_read_as_chromium_reads_it_in_each_document() 
         include_str!("tests/noscript_kinds.js"),
         "template 1, element 3, template in markup 3, in contents 1, other document 1, outer 1, adjacent 1, around the template 3, range 1, unsafe 1, shadow in contents 1, moved out 3",
     );
+}
+
+/// A measure, not a test: 1,000 rows of ten elements cloned from a template and appended, ROWS_ROUNDS times (30), with an
+/// img in each when ROWS_IMG is set. In a release build, `--ignored --nocapture`; the instructions of a round are those of
+/// the process (`/usr/bin/time -l`) with rounds less those with none, over the rounds.
+#[test]
+#[ignore = "a measure"]
+fn cost_of_rows_cloned_from_a_template() {
+    let w = World::with_memory(512 << 20);
+    unsafe { lfjs_set_budget(w.js, 60000) };
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let img = if std::env::var_os("ROWS_IMG").is_some() { "<img src='/x.png'>" } else { "<i>i</i>" };
+    w.eval(&format!(
+        "globalThis.t = document.createElement('template'); globalThis.list = document.createElement('div'); document.body.append(list);
+         t.innerHTML = `<div class=\"row\"><span class=\"a\">1</span><span class=\"b\"><a href=\"#\">label</a></span><span class=\"c\"><b>x</b><em>y</em></span><p>text {img} <u>z</u></p></div>`;
+         globalThis.round = () => {{ list.replaceChildren(); const start = performance.now(); for (let i = 0; i < 1000; i++) list.append(t.content.cloneNode(true)); return performance.now() - start; }}; 0"
+    ));
+    let rounds = std::env::var("ROWS_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(30);
+    let mut times = Vec::new();
+    for at in 0..rounds {
+        times.push(w.eval("round()").parse::<f64>().unwrap());
+        w.call("__lily_mutations", "");
+        w.call("__lily_pump", &format!("{}", 100 + at * 20));
+    }
+    times.sort_by(f64::total_cmp);
+    if let (Some(best), Some(middle)) = (times.first(), times.get(times.len() / 2)) {
+        println!("ROWS best {best:.3} median {middle:.3} ms, elements {}", w.eval("list.querySelectorAll('*').length"));
+    }
 }
 
 /// What the engine's version starts with, and what its envelopes' engine field does.

@@ -466,11 +466,9 @@ pub unsafe extern "C" fn lfdom_clone(w: *mut DomWorld, id: u32, deep: u32, owner
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfdom_adopt(w: *mut DomWorld, id: u32, doc: u32) {
+pub unsafe extern "C" fn lfdom_adopt(w: *mut DomWorld, id: u32, doc: u32) -> u32 {
     let w = world!(w);
-    if valid(w, id) {
-        w.dom.adopt(id, doc);
-    }
+    if valid(w, id) { w.dom.adopt(id, doc) } else { 0 }
 }
 
 /// # Safety
@@ -573,13 +571,32 @@ pub unsafe extern "C" fn lfdom_quirks(w: *mut DomWorld, doc: u32) -> u32 {
     world!(w).dom.quirks.get(&doc).copied().unwrap_or(0) as u32
 }
 
-/// Whether `doc` is an HTML document (1), not an XML one.
+/// The document that the contents of `doc`'s templates belong to (0: it has no template yet, or is one itself).
 ///
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfdom_is_html_document(w: *mut DomWorld, doc: u32) -> u32 {
-    world!(w).dom.html_documents.contains(&doc) as u32
+pub unsafe extern "C" fn lfdom_inert(w: *mut DomWorld, doc: u32) -> u32 {
+    world!(w).dom.inert.get(&doc).copied().unwrap_or(NONE)
+}
+
+/// The document whose templates' contents belong to `doc` (0: none, `doc` is an ordinary one).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_inert_of(w: *mut DomWorld, doc: u32) -> u32 {
+    world!(w).dom.inert_of.get(&doc).copied().unwrap_or(NONE)
+}
+
+/// What `id`'s subtree has for script to see to when it comes from another document (`Dom::brings`).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_brings(w: *mut DomWorld, id: u32) -> u32 {
+    let w = world!(w);
+    if valid(w, id) { w.dom.brings(id) } else { 0 }
 }
 
 /// # Safety

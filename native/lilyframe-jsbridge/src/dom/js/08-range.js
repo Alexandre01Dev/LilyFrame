@@ -1,6 +1,6 @@
   // ---- Ranges: AbstractRange, StaticRange, Range (live: their boundaries follow the tree's changes). ----
   // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
-  /* global adoptedSteps:writable, rangesInserted:writable, rangesRemoving:writable, rangesReplaceData:writable */
+  /* global rangesAdopted:writable, rangesInserted:writable, rangesRemoving:writable, rangesReplaceData:writable */
   /* global rangesSplit:writable, rangesMerging:writable, rangesLive:writable */
 
   const rangeState = new WeakMap(); // range -> { sn, so, en, eo } (node ids, offsets), ref and doc for the index
@@ -485,15 +485,10 @@
     if (!set.size) rangesByDoc.delete(doc);
   };
   // A subtree adopted into another document takes the ranges inside it along.
-  {
-    const previousAdopted = adoptedSteps;
-    adoptedSteps = (id, old, doc) => {
-      previousAdopted(id, old, doc);
-      const set = old !== doc && rangesByDoc.get(old);
-      if (!set) return;
-      for (const ref of [...set]) { const r = ref.deref(); if (r) fileRange(r); }
-    };
-  }
+  rangesAdopted = (old) => {
+    const set = rangesByDoc.get(old);
+    if (set) for (const ref of [...set]) { const r = ref.deref(); if (r) fileRange(r); }
+  };
   rangesInserted = (parent, node) => {
     const i = indexOf(node);
     eachRange((s) => {

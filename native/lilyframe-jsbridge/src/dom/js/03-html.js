@@ -1901,16 +1901,16 @@
     if (before) for (const [, reject] of before.waiters) reject(decodeRefused());
   }
   const imagesIn = (root) => (isHtml(root, 'img') ? [root, ...N.elements(root, 1, 'img')] : N.elements(root, 1, 'img'));
-  // A subtree (not its shadow trees) that came from another document, or is a copy of one there: its images are asked
-  // for in this one, and let go of in a document without a window (a template's contents), which asks for nothing; the
-  // pictures of its styles and svg images are asked for too.
-  function picturesBrought(root) {
-    for (const img of imagesIn(root)) {
+  // A subtree (not its shadow trees) that came from another document, or is a copy: its images are asked for in this one,
+  // and let go of in a document without a window (a template's contents), which asks for nothing; the pictures of its
+  // styles and svg images are asked for too. `brings`: which of them it has.
+  function picturesBrought(root, brings) {
+    if (brings & BRINGS_IMG) for (const img of imagesIn(root)) {
       imageRequests.delete(img); // (one on its way ends with no event)
       forgetImage(img);
       updateImageData(img);
     }
-    if (N.owner(root) !== N.main()) return;
+    if (!(brings & BRINGS_PICTURE) || N.owner(root) !== N.main()) return;
     if (N.kind(root) === 1) { loadStyleImages(root); loadSvgImage(root); }
     for (const e of N.query(root, '[style*="url("], image', true)) { loadStyleImages(e); loadSvgImage(e); }
   }

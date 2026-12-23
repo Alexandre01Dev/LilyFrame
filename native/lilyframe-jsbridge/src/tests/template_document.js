@@ -75,6 +75,15 @@
   document.body.append(script); say('parsed script moved', ran);
   const range = document.createRange(); range.selectNodeContents(t.content);
   say('range', where(range.cloneContents()), where(range.createContextualFragment('<q>x</q>')), where(range.extractContents()));
+  {
+    const deep = make('div'); deep.innerHTML = '<p><b title=x></b></p>';
+    const attr = deep.querySelector('b').attributes[0], kept = make('template');
+    kept.content.append(deep); say('attribute put in', where(attr), where(attr.ownerElement));
+    document.body.append(deep); say('attribute taken out', where(attr), where(attr.ownerElement));
+    const host = make('div'), shadow = host.attachShadow({ mode: 'open' }); shadow.innerHTML = '<section><p></p></section>';
+    kept.content.append(make('div')); kept.content.lastChild.append(host);
+    say('shadow put in deep', where(shadow), where(shadow.firstChild.firstChild)); document.body.append(host); say('shadow taken out', where(shadow), where(shadow.firstChild.firstChild));
+  }
   const onTemplate = document.createRange(); onTemplate.selectNodeContents(t);
   say('range of a template', where(onTemplate.createContextualFragment('<q>x</q>')));
   {
