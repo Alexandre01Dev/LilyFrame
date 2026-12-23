@@ -18594,6 +18594,67 @@ fn absolute_boxes_take_part_in_balancing() {
     }
 }
 
+/// With spanners, an absolute box broken on its own goes to the row of columns it is in and takes part in balancing it
+/// (WPT css-break `out-of-flow-in-multicolumn-015`; Chromium 152, probed): in two columns 50 wide, 100 high filled in
+/// turn, one 160 high in a relative block 100 high before a spanner 20 high makes the row 80 high, in both columns;
+/// in balanced ones, after a block 60 high and a spanner 10 high in a relative block, one 100 high before a block 40
+/// high makes the last row 50 high, in both of its columns.
+#[test]
+fn absolute_boxes_go_to_their_row_of_columns() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let spanner = |height: f64| {
+        let mut spanner = column_block(Some(height));
+        spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        spanner
+    };
+    let absolute = |height: f64| {
+        let mut absolute = static_block(50.0, height);
+        absolute.layout.position = Position::Absolute;
+        absolute
+    };
+    let mut filled = static_block(100.0, 100.0);
+    filled.layout.column_gap = Length::Points(0.0);
+    filled.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut holder = column_block(Some(100.0));
+    holder.layout.position = Position::Relative;
+    let (mut page, _) = document();
+    let operations = [insert(None, root.clone()), insert(Some(0), filled), insert(Some(1), holder), insert(Some(2), absolute(160.0)), insert(Some(1), spanner(20.0))];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(rects[1..], [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 100.0, 80.0), (0.0, 0.0, 100.0, 80.0), (0.0, 80.0, 100.0, 20.0)]);
+    let mut balanced = static_block(100.0, 0.0);
+    balanced.layout.height = Length::Auto;
+    balanced.layout.column_gap = Length::Points(0.0);
+    balanced.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    let mut holder = column_block(None);
+    holder.layout.position = Position::Relative;
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), balanced),
+        insert(Some(1), holder),
+        insert(Some(2), column_block(Some(60.0))),
+        insert(Some(2), spanner(10.0)),
+        insert(Some(2), absolute(100.0)),
+        insert(Some(2), column_block(Some(40.0))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(
+        rects[1..],
+        [
+            (0.0, 0.0, 100.0, 90.0),
+            (0.0, 0.0, 100.0, 80.0),
+            (0.0, 0.0, 100.0, 30.0),
+            (0.0, 30.0, 100.0, 10.0),
+            (0.0, 40.0, 100.0, 50.0),
+            (0.0, 40.0, 50.0, 40.0),
+        ]
+    );
+}
+
 /// An absolute box whose containing block is the container or further up keeps the box it is in breakable: it goes
 /// with the column its static position is in, where its containing block lays it out once the columns are shared out,
 /// as Blink lays its static position out in the fragmentainer its parent's layout reached it in (Chromium 152, probed;

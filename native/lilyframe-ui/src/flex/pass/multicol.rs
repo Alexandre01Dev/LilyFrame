@@ -1799,8 +1799,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (placed != NONE && pass.in_flow(child) && !pass.floating(child)).then_some(placed)
         };
         // The absolute boxes in the content whose containing block the columns split (`Pass::share_absolutes`): in
-        // one row of columns as high as the container's (not with spanners, nor with `column-height`, where they move
-        // with the box that laid them out, as before).
+        // the row of columns they are in (not with `column-height`, where they move with the box that laid them out,
+        // as before).
         let column_height = (multicol.height > 0.0).then_some(multicol.height);
         let wraps = match multicol.wrap() {
             ColumnWrap::Wrap => true,
@@ -1808,7 +1808,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             ColumnWrap::Auto => column_height.is_some(),
         };
         let mut absolutes: Vec<(u32, u32)> = Vec::new();
-        let mut broken = column_height.or(definite.filter(|_| wraps)).is_none();
+        let broken = column_height.or(definite.filter(|_| wraps)).is_none();
         // The most the columns may be high, known before they are shared out (`Pass::fragmentation`).
         let bound = column_height.or(definite).or(maximum);
         // Flex lines and grid rows broken in parallel (`ParallelSet`): not with `column-height` (kept whole there).
@@ -1875,13 +1875,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             next.top < items[first..last].iter().map(ColumnItem::bottom).fold(f64::NEG_INFINITY, f64::max) - 1e-9
                         })
                 });
-            let spanned = broken && !absolutes.is_empty() && !breaks.is_empty();
-            if !overlapped && !spanned {
+            if !overlapped {
                 break;
             }
-            split_empty &= !overlapped;
-            // Spanners: collected again with the absolute boxes in the boxes that laid them out.
-            broken &= !spanned;
+            split_empty = false;
             (boxes.clear(), items.clear(), breaks.clear(), runs.clear(), absolutes.clear(), own_statics.clear());
             parallels = Parallels::default();
         }
@@ -1945,12 +1942,29 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             shifts.resize(items.len(), 0.0);
         }
         let flows = Flows { sets: &parallels.sets, starts: &parallels.starts, base: 0, resumes: &parallels.resumes, lift: 0.0 };
+        // The absolute boxes broken on their own go to the row of columns they are in, before the spanner after them
+        // in the tree (Blink lays one out in the columns of the row its start is in, as many more as it needs beside
+        // them: WPT css-break `out-of-flow-in-multicolumn-015`), and take part in balancing it (`AbsoluteFlow`). The
+        // first of each row's, from the first row's.
+        let mut row_absolutes: Vec<usize> = Vec::new();
+        let mut absolute = 0usize;
         for &(at, spanner) in &breaks {
             let at = at as usize;
             // The row before it, balanced however its container fills (only the last row is filled in turn).
             let row = (row_top, flow_top, remaining(limit, row_top));
+            let own = absolute..absolute + absolutes[absolute..].partition_point(|&(index, _)| index < spanner);
+            let mut flows_of_absolutes = if own.is_empty() {
+                Vec::new()
+            } else {
+                self.absolute_flows(&boxes, &absolutes[own.clone()], content_top + flow_top, bound).map_err(|error| self.fail(node, error))?
+            };
+            if !absolutes.is_empty() {
+                row_absolutes.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+                row_absolutes.push(own.start);
+            }
+            absolute = own.end;
             let lists = (&mut items[..], &mut placement[..], &mut tops);
-            let flowing = (flows, (!shifts.is_empty()).then_some(&mut shifts[..]), &mut [][..]);
+            let flowing = (flows, (!shifts.is_empty()).then_some(&mut shifts[..]), &mut flows_of_absolutes[..]);
             let (plan, used) = self.share_row(node, lists, start..at, columns.count, row, None, flowing)?;
             self.note_row(&mut entry, row_top, plan.height, used)?;
             filled = filled.max(used);
@@ -1985,8 +1999,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let row = (row_top, flow_top, remaining(limit, row_top));
         let end = items.len();
         // The absolute boxes broken on their own take part in balancing the row they are in (`AbsoluteFlow`).
-        let mut flows_of_absolutes = if !absolutes.is_empty() && !spanned && sequential.is_none() {
-            self.absolute_flows(&boxes, &absolutes, content_top, bound).map_err(|error| self.fail(node, error))?
+        if !absolutes.is_empty() {
+            row_absolutes.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+            row_absolutes.push(absolute);
+        }
+        let mut flows_of_absolutes = if absolute < absolutes.len() && sequential.is_none() {
+            self.absolute_flows(&boxes, &absolutes[absolute..], content_top + flow_top, bound).map_err(|error| self.fail(node, error))?
         } else {
             Vec::new()
         };
@@ -2006,8 +2024,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let placed = Placed { columns, rtl, available, content_top, content_left, per_row, row_pitch, last_row };
         let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &rows, &placed, (&parallels.orders, &mut own_statics))?;
         self.note_own_statics(node, &own_statics)?;
-        if !absolutes.is_empty() && !spanned {
-            self.share_absolutes(node, &boxes, &absolutes, (&placement, &tops), plan, &placed)?;
+        for (row, &from) in row_absolutes.iter().enumerate() {
+            let to = row_absolutes.get(row + 1).copied().unwrap_or(absolutes.len());
+            if from < to {
+                self.share_absolutes(node, &boxes, &absolutes[from..to], (&placement, &tops), rows[row], &placed)?;
+            }
         }
         let height = match sequential {
             Some(_) if !spanned => definite.unwrap_or(0.0).max(0.0),
@@ -2050,9 +2071,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             return Ok(());
         }
         let in_row = &tops[row.tops_start as usize..row.tops_end as usize];
-        // The last column the content reaches (not always the last piece's: `Filling::resume_at`); the ones past it go
-        // on from its top, `height` apart.
-        let last = placement.iter().map(|&(_, last)| last).max().unwrap_or(0);
+        // The last column the row's content reaches (not always the last piece's: `Filling::resume_at`); the ones past
+        // it go on from its top, `height` apart.
+        let last = placement[row.first as usize..row.end as usize].iter().map(|&(_, last)| last).max().unwrap_or(0);
         // The absolute boxes of the ones broken: walked, not nested, however deep.
         let mut nested: Vec<NestedAbsolutes> = Vec::new();
         for &absolute in absolutes {
@@ -2087,7 +2108,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         placed: &Placed,
     ) -> Result<Option<NestedAbsolutes>, PassError> {
         let height = row.height;
-        let content_top = placed.content_top;
+        // (From where the row's content starts in the single column, as its pieces and tops are: `share_row`.)
+        let content_top = placed.content_top + (row.row_top - row.delta);
         let laid_box = boxes[index as usize];
         let mut inner: Vec<(u32, u32)> = Vec::new();
         let Some((mut own_boxes, mut own_items, mut own_runs)) =
