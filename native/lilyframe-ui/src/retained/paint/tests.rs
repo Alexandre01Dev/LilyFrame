@@ -20296,6 +20296,139 @@ fn nested_columns_go_on_in_rows_in_the_outer_columns() {
     assert_eq!(rects_of(&page, &ids)[3..], [full, full, (0.0, 0.0, 75.0, 100.0)]);
 }
 
+/// Columns with spanners nested in another container's go on in its next columns, their rows and spanners one after
+/// the other, as Chromium 152 fragments them (probed 2026-12-23: wptfix/probe/span/s6.html; WPT css-multicol
+/// `spanner-fragmentation-*`): in two columns 50 wide, 100 high, filled in turn, two columns of their own. A block 30
+/// high, spanners 50 and 50 high, a block 40 high: the first row 15 high, the second spanner 35 and 15 high in the two
+/// outer columns, the last row 20 high below it. A spanner 30 high and a bottom margin of 10, a spanner of blocks 40 and
+/// 60 high, a block 20 high: the second block 20 and 40 high, the row 10 high below it. A spanner 80 high and a bottom
+/// margin of -20, a spanner 70 high, a block 20 high: the second spanner from 60, 40 and 30 high. Rects from the outer
+/// container's origin: the inner container's and its children's, in tree order.
+#[test]
+fn nested_columns_with_spanners_go_on_in_the_outer_columns() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let spanner = |height: Option<f64>, bottom: f64| {
+        let mut spanner = column_block(height);
+        spanner.layout.margin.bottom = Length::Points(bottom);
+        spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        spanner
+    };
+    // (The inner container's children by parent: 2 is the inner container, then each child's index.)
+    let lay_out = |children: Vec<(usize, Style)>| {
+        let (mut page, _) = document();
+        let mut operations =
+            vec![insert(None, root.clone()), insert(Some(0), nest_columns(100.0, Some(100.0), true)), insert(Some(1), nest_columns(0.0, None, false))];
+        operations.extend(children.into_iter().map(|(parent, style)| insert(Some(parent), style)));
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[2..].to_vec()
+    };
+    let both = (0.0, 0.0, 100.0, 100.0);
+    let sliced = lay_out(vec![
+        (2, column_block(Some(30.0))),
+        (2, spanner(Some(50.0), 0.0)),
+        (2, spanner(Some(50.0), 0.0)),
+        (2, column_block(Some(40.0))),
+    ]);
+    assert_eq!(sliced, [both, (0.0, 0.0, 50.0, 15.0), (0.0, 15.0, 50.0, 50.0), both, (50.0, 15.0, 50.0, 20.0)]);
+    let broken = lay_out(vec![
+        (2, spanner(Some(30.0), 10.0)),
+        (2, spanner(None, 0.0)),
+        (4, column_block(Some(40.0))),
+        (4, column_block(Some(60.0))),
+        (2, column_block(Some(20.0))),
+    ]);
+    assert_eq!(broken, [both, (0.0, 0.0, 50.0, 30.0), both, (0.0, 40.0, 50.0, 40.0), both, (50.0, 40.0, 50.0, 10.0)]);
+    let pulled = lay_out(vec![(2, spanner(Some(80.0), -20.0)), (2, spanner(Some(70.0), 0.0)), (2, column_block(Some(20.0)))]);
+    assert_eq!(pulled, [both, (0.0, 0.0, 50.0, 80.0), both, (50.0, 30.0, 50.0, 10.0)]);
+}
+
+/// Forced breaks at the spanners of columns nested in another container's break the outer columns, as Chromium 152
+/// does (probed 2026-12-23: wptfix/probe/span/s7.html, s8.html; WPT css-multicol `spanner-fragmentation-009` to
+/// `-012`): in two columns 50 wide, 100 high, filled in turn, two balanced columns of their own. After a block 30 high,
+/// the columns whose first child is a spanner with `break-before: column` go to the next outer column; a block after
+/// the columns whose last child is a spanner with `break-after: column`, there too; a spanner with `break-before:
+/// column` after a block 40 high goes on there, the columns in both, and one after a spanner with `break-after:
+/// column`. A block after a spanner with `break-after: column` stays below it: its row starts columns anyway. Rects
+/// from the outer container's origin, in tree order from the first nested columns' or the first block's.
+#[test]
+fn forced_breaks_at_nested_spanners_break_the_outer_columns() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let spanner = |height: f64, flags: u32| {
+        let mut spanner = column_block(Some(height));
+        spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL | flags, ..Multicol::default() });
+        spanner
+    };
+    // (Children by parent: 1 is the outer container.)
+    let lay_out = |children: Vec<(usize, Style)>| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), nest_columns(100.0, Some(100.0), true))];
+        operations.extend(children.into_iter().map(|(parent, style)| insert(Some(parent), style)));
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[2..].to_vec()
+    };
+    let inner = || nest_columns(0.0, None, false);
+    let before = multicol_flags::BREAK_BEFORE;
+    let first = lay_out(vec![(1, column_block(Some(30.0))), (1, inner()), (3, spanner(20.0, before)), (3, column_block(Some(20.0)))]);
+    assert_eq!(first, [(0.0, 0.0, 50.0, 30.0), (50.0, 0.0, 50.0, 30.0), (50.0, 0.0, 50.0, 20.0), (50.0, 20.0, 50.0, 10.0)]);
+    let after = multicol_flags::BREAK_AFTER;
+    let last = lay_out(vec![(1, inner()), (2, spanner(20.0, 0)), (2, column_block(Some(20.0))), (2, spanner(10.0, after)), (1, column_block(Some(10.0)))]);
+    assert_eq!(
+        last,
+        [(0.0, 0.0, 50.0, 40.0), (0.0, 0.0, 50.0, 20.0), (0.0, 20.0, 50.0, 10.0), (0.0, 30.0, 50.0, 10.0), (50.0, 0.0, 50.0, 10.0)]
+    );
+    let between = lay_out(vec![(1, inner()), (2, column_block(Some(40.0))), (2, spanner(20.0, before)), (2, column_block(Some(20.0)))]);
+    assert_eq!(between, [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 50.0, 20.0), (50.0, 0.0, 50.0, 20.0), (50.0, 20.0, 50.0, 10.0)]);
+    let spanners = lay_out(vec![(1, inner()), (2, spanner(20.0, after)), (2, spanner(20.0, 0)), (2, column_block(Some(20.0)))]);
+    assert_eq!(spanners, [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 50.0, 20.0), (50.0, 0.0, 50.0, 20.0), (50.0, 20.0, 50.0, 10.0)]);
+    let rows = lay_out(vec![(1, inner()), (2, column_block(Some(20.0))), (2, spanner(20.0, after)), (2, column_block(Some(20.0)))]);
+    assert_eq!(rows, [(0.0, 0.0, 50.0, 40.0), (0.0, 0.0, 50.0, 10.0), (0.0, 10.0, 50.0, 20.0), (0.0, 30.0, 50.0, 10.0)]);
+}
+
+/// What overflows a spanner of columns nested in another container's goes on in the next outer columns, as Chromium
+/// 152 breaks it (probed 2026-12-23: wptfix/probe/span/s6.html; WPT css-multicol `spanner-fragmentation-004`): in two
+/// columns 50 wide, 100 high, filled in turn, two balanced columns of their own hold a spanner 30 high of blocks 60
+/// and 50 high, a spanner 20 high and a block 40 high, 70 high in all: the second block 40 and 10 high in the two outer
+/// columns, what follows the first spanner from its end. Rects from the outer container's origin, in tree order from
+/// the nested columns'.
+#[test]
+fn what_overflows_a_nested_spanner_goes_on_in_the_outer_columns() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let spanner = |height: f64| {
+        let mut spanner = column_block(Some(height));
+        spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        spanner
+    };
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), nest_columns(100.0, Some(100.0), true)),
+        insert(Some(1), nest_columns(0.0, None, false)),
+        insert(Some(2), spanner(30.0)),
+        insert(Some(3), column_block(Some(60.0))),
+        insert(Some(3), column_block(Some(50.0))),
+        insert(Some(2), spanner(20.0)),
+        insert(Some(2), column_block(Some(40.0))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(
+        rects_of(&page, &ids)[2..],
+        [
+            (0.0, 0.0, 50.0, 70.0),
+            (0.0, 0.0, 50.0, 30.0),
+            (0.0, 0.0, 50.0, 60.0),
+            (0.0, 0.0, 100.0, 100.0),
+            (0.0, 30.0, 50.0, 20.0),
+            (0.0, 50.0, 50.0, 20.0)
+        ]
+    );
+}
+
 /// Columns nested in another container's whose first piece does not fit the room left in the outer column go whole to
 /// the next one, as Chromium 152 breaks before them (probed 2026-12-23: wptfix/probe/nest/n3.html, n4.html, n5.html;
 /// WPT css-multicol `multicol-nested-008`, `-012`, `-022`): in two columns 100 high filled in turn, after a block 70

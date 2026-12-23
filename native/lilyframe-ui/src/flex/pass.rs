@@ -1564,6 +1564,7 @@ impl Workspace {
             band_deferred: false,
             band_stamp: 0,
             banding: None,
+            span_pieces: false,
             span_width: None,
             fragmentainer: None,
             resume: None,
@@ -2023,6 +2024,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The multi-column container whose columns are collecting their pieces, and whether the containers nested in
     /// them are yet to be cut where they reach a column's end (`multicol::Band`).
     banding: Option<(u32, bool)>,
+    /// Whether the spanners among the children of the multi-column container collecting its pieces are pieces too, as
+    /// blocks' are: its rows go on in the columns around it (`multicol::SegmentBand`).
+    span_pieces: bool,
     /// The width a spanner (`column-span: all`) among the children of the box being laid out takes: its multi-column
     /// container's content box's, while every box from there down lets spanners through
     /// (`multicol::carries_spanners`); `None` elsewhere.
