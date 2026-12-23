@@ -24918,6 +24918,9 @@ mod bands;
 /// Lines chosen together (`text-wrap-style`) beside floats.
 mod chosen_beside_floats;
 
+/// Thousands of boxes in one inline box.
+mod many_in_inline_boxes;
+
 /// Lines whose text grows or shrinks to their room.
 mod text_fit;
 

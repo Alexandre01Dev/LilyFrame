@@ -9,6 +9,13 @@ use crate::flex::{InlineContent, Strut};
 use crate::inline::{self, Breaker, Em, Item, Run};
 use crate::text::{LineMetrics, TextAlign};
 
+#[cfg(test)]
+thread_local! {
+    /// Tests only: the blocks and the floats of inline boxes looked at while the records of runs were made, for the test of
+    /// their cost.
+    pub(crate) static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What an inline-level node is in its run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InlineKind {
@@ -2604,7 +2611,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let entry = self.ws.inline_entries[index];
         let (end, height) = (self.ws.inline_extents[index].end_placed, self.ws.inline_extents[index].high);
         let geometry = self.inline_containing_block(index).and_then(|at| {
-            let (start, end) = self.inline_box_bounds(at, top, inner_width, baselines)?;
+            let (start, end) = self.known_box_bounds(at, top, inner_width, baselines)?;
             Some((
                 self.ws.inline_entries[at].node,
                 (left + start.0, top + start.1),
@@ -2678,7 +2685,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let Some(at) = self.inline_containing_block(index) else {
             return Ok(record);
         };
-        let Some((start, end)) = self.inline_box_bounds(at, top, inner_width, baselines) else {
+        let Some((start, end)) = self.known_box_bounds(at, top, inner_width, baselines) else {
             return Ok(record);
         };
         let rect = self.ws.inline_rects[index];
@@ -2717,6 +2724,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         None
     }
 
+    /// `inline_box_bounds`, looked for once in a run for a box a block splits, however many absolute boxes it contains:
+    /// it goes through the box's entries. (`run_records` forgets them: they are of its lines.)
+    fn known_box_bounds(&mut self, at: usize, top: f64, inner_width: Option<f64>, baselines: &[f64]) -> Option<((f64, f64), (f64, f64))> {
+        if !self.ws.inline_entries[at].split {
+            return self.inline_box_bounds(at, top, inner_width, baselines);
+        }
+        // (Those known are of the boxes around the entry the records are at: as many as they are nested.)
+        if let Some(&(_, bounds)) = self.ws.split_bounds.iter().rev().find(|known| known.0 == at) {
+            return bounds;
+        }
+        let bounds = self.inline_box_bounds(at, top, inner_width, baselines);
+        // (Without room for it, it is only looked for again.)
+        _ = push(&mut self.ws.split_bounds, (at, bounds));
+        bounds
+    }
+
     /// The padding box of the inline box at entry `at` as a containing block, from the run's corner: from its first
     /// fragment's start padding edge to its last one's end padding edge. None when it is on no line (an empty box
     /// among collapsed white space: the absolute box stays at its static position, Edge 158, WPT css-position
@@ -2739,27 +2762,34 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (ascent, descent) = if extent.flat { (0.0, 0.0) } else { outer.area };
         let border = if along { self.style(outer.node).border } else { Edges::default() };
         if outer.split {
-            // Its block on a line, if one is there.
-            let block_on = |line: u32| {
-                (at + 1..outer.end as usize).find(|&inner| {
-                    self.ws.inline_entries[inner].kind == InlineKind::Block && self.ws.inline_extents[inner].placed && self.ws.inline_extents[inner].line == line
-                })
+            let line_of = |block: usize| {
+                #[cfg(test)]
+                LOOKS.with(|looks| looks.set(looks.get() + 1));
+                self.ws.inline_extents[block].line
+            };
+            let mut blocks =
+                (at + 1..outer.end as usize).filter(|&inner| self.ws.inline_entries[inner].kind == InlineKind::Block && self.ws.inline_extents[inner].placed);
+            let mut from_the_end = blocks.clone().rev().peekable();
+            // Its block on a line, if one is there, the lines asked for from the last up: each entry is gone through once.
+            let mut block_on = |line: u32| {
+                while from_the_end.next_if(|&block| line_of(block) > line).is_some() {}
+                from_the_end.peek().copied().filter(|&block| line_of(block) == line)
             };
             let baseline_of = |line: u32| baselines.get(line as usize).copied();
-            let start = match block_on(extent.first_line) {
+            let start = match blocks.find(|&block| line_of(block) == extent.first_line) {
                 Some(block) => (0.0, self.ws.inline_rects[block].y - top),
                 None => (extent.open + border.left, baseline_of(extent.first_line)? - ascent - outer.inset.top + border.top),
             };
             // A box whose end is on no line ends on the last one: nothing follows its block.
             let ending = (baselines.len() as u32).saturating_sub(1);
             let reached = if extent.close.is_nan() { ending } else { extent.line.min(ending) };
-            let flat = |line: u32| block_on(line).is_some_and(|block| self.ws.inline_rects[block].height == 0.0);
+            let flat = |block: usize| self.ws.inline_rects[block].height == 0.0;
             let mut last = reached;
-            while last > extent.first_line && flat(last) {
+            while last > extent.first_line && block_on(last).is_some_and(flat) {
                 last -= 1;
             }
             let end = match block_on(last) {
-                Some(block) if flat(last) => (0.0, self.ws.inline_rects[block].y - top),
+                Some(block) if flat(block) => (0.0, self.ws.inline_rects[block].y - top),
                 Some(block) => {
                     let rect = self.ws.inline_rects[block];
                     (inner_width.unwrap_or(rect.x + rect.width), rect.y + rect.height - top)
@@ -2805,7 +2835,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (left, top): (f64, f64),
         baselines: &[f64],
     ) -> Result<(), PassError> {
+        // The floats not met yet: the run placed them in the order of its entries.
+        let mut floats = self.ws.nested_floats.len();
         for index in (start..len).rev() {
+            // (What is known of a box is asked for within it alone: nothing is left of a run once its first entry is done.)
+            while self.ws.split_bounds.last().is_some_and(|known| known.0 >= index) {
+                self.ws.split_bounds.pop();
+            }
             let entry = self.ws.inline_entries[index];
             let rect = self.ws.inline_rects[index];
             let (origin_x, origin_y) = if entry.parent == NONE {
@@ -2825,13 +2861,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // A float inside an inline box that the container has placed: there, relative to that box.
                 InlineKind::Other
                     if entry.parent != NONE
-                        && let Some(&(_, placed)) = self
-                            .ws
-                            .nested_floats
-                            .iter()
-                            .rev()
-                            .find(|&&(node, _)| node == entry.node) =>
+                        && let Some(found) = self.ws.nested_floats[..floats].iter().rposition(|&(node, _)| {
+                            #[cfg(test)]
+                            LOOKS.with(|looks| looks.set(looks.get() + 1));
+                            node == entry.node
+                        }) =>
                 {
+                    let placed = self.ws.nested_floats[found].1;
+                    floats = if found + 1 == floats { found } else { floats };
                     let laid = self.ws.records[placed as usize];
                     self.push_record(BoxRecord {
                         x: laid.x - origin_x,
@@ -2844,7 +2881,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     if entry.parent != NONE
                         && self.own_style(entry.node).position.out_of_flow()
                         && self.own_style(entry.node).display != Display::None
-                        && self.inline_containing_block(index).is_none_or(|at| self.inline_box_bounds(at, top, inner_width, baselines).is_some()) =>
+                        && self.inline_containing_block(index).is_none_or(|at| self.known_box_bounds(at, top, inner_width, baselines).is_some()) =>
                 {
                     self.absolute_in_inline_box(index, depth, (left, top), (x, y), rect, (inner_width, baselines))?
                 }

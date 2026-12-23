@@ -855,6 +855,9 @@ pub(crate) struct Workspace {
     /// The floats inside a run's inline boxes the container has placed: each one's node and record (in the
     /// container's coordinates), for the run's next layout.
     nested_floats: Vec<(u32, u32)>,
+    /// The containing blocks known in the run whose records are made, by entry: of its inline boxes a block splits, around
+    /// the entry it is at (`known_box_bounds`).
+    split_bounds: Vec<(usize, Option<((f64, f64), (f64, f64))>)>,
     run_lines: Vec<[f64; 3]>,
     /// Each of those lines' baseline, from the run's top.
     run_baselines: Vec<f64>,
@@ -1508,6 +1511,7 @@ impl Workspace {
         self.anchor_placed.clear();
         self.anchor_trying = 0;
         self.nested_floats.clear();
+        self.split_bounds.clear();
         self.run_lines.clear();
         self.run_baselines.clear();
         self.run_places.clear();
