@@ -327,8 +327,10 @@ fn best(wanted: &[f32], near: &[f32]) -> usize {
 
 /// The sound of a sample of the device's.
 fn heard(runs: &VecDeque<Run>, t: Ticks, rate: u32) -> Option<[f32; 2]> {
-    // (The last given is heard where two meet.)
-    runs.iter().rev().find_map(|r| r.heard(t, r.rate == rate))
+    // (In the order of their times: the last to have started by then, or the one before where it is over. A sample's time
+    // is rounded to the nearest.)
+    let started = runs.partition_point(|r| r.at <= t + SECOND / i64::from(rate.max(1)));
+    runs.range(..started).rev().take(3).find_map(|r| r.heard(t, r.rate == rate))
 }
 
 enum Going {

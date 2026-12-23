@@ -576,13 +576,14 @@ struct Pictures {
     /// The samples since the last that stands alone, to be decoded again after a flush: a transform that is drained forgets
     /// the pictures the next are made from.
     group: Vec<(Arc<[u8]>, i64, i64)>,
-    /// Their bytes.
+    /// Their bytes, and the most of them.
     weight: usize,
+    most: usize,
     /// It was drained since.
     drained: bool,
 }
 
-/// The most of a group kept to be decoded again. After a flush in a longer one, its pictures come back with the next.
+/// The most of a group kept to be decoded again. A longer one is not drained before its end.
 const MOST_GROUP: usize = 2048;
 const MOST_GROUP_BYTES: usize = 32 << 20;
 
@@ -623,7 +624,7 @@ impl Pictures {
         // MFVideoInterlace_MixedInterlaceOrProgressive.
         input.set_number(&INTERLACE_MODE, 7);
         transform.set_input(&input)?;
-        let mut p = Pictures { transform, track: track.clone(), sink, layout: None, length, sets, waiting: VecDeque::new(), group: Vec::new(), weight: 0, drained: false };
+        let mut p = Pictures { transform, track: track.clone(), sink, layout: None, length, sets, waiting: VecDeque::new(), group: Vec::new(), weight: 0, most: MOST_GROUP_BYTES, drained: false };
         p.choose()?;
         p.transform.message(BEGIN_STREAMING);
         p.transform.message(START_OF_STREAM);
@@ -743,7 +744,7 @@ impl Decoder for Pictures {
             self.again();
         }
         self.weight += s.bytes.len();
-        if (s.sync || (1..MOST_GROUP).contains(&self.group.len())) && self.weight <= MOST_GROUP_BYTES {
+        if (s.sync || (1..MOST_GROUP).contains(&self.group.len())) && self.weight <= self.most {
             self.group.push((s.bytes.clone(), when.0, when.1));
         } else {
             self.group = Vec::new();
@@ -760,6 +761,14 @@ impl Decoder for Pictures {
     }
 
     fn flush(&mut self) {
+        // (Drained, a group that is not kept could not go on: a 4K film would show nothing until the next, or be given up.
+        // The few pictures it still holds come with the next samples.)
+        if !self.group.is_empty() {
+            self.end();
+        }
+    }
+
+    fn end(&mut self) {
         if self.waiting.is_empty() {
             return;
         }

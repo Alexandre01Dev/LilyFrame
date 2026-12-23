@@ -161,4 +161,11 @@ impl Decoder for Twice {
         }
         self.join.clear();
     }
+    fn end(&mut self) {
+        self.colours.end();
+        if let Some(a) = &mut self.alpha {
+            a.3.end();
+        }
+        self.join.clear();
+    }
 }

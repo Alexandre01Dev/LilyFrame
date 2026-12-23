@@ -87,8 +87,13 @@ pub trait Sink: Send + Sync {
 pub trait Decoder: Send {
     /// Decodes one coded picture, given in decode order. `show`: its picture is wanted (not only those after it).
     fn decode(&mut self, sample: &Sample, show: bool) -> Result<(), String>;
-    /// Waits for the pictures of what it was given.
+    /// Waits for the pictures of what it was given. (One that could not go on from there may keep the last few, which come
+    /// with the next samples.)
     fn flush(&mut self);
+    /// Nothing follows for now: every picture of what it was given comes.
+    fn end(&mut self) {
+        self.flush();
+    }
 }
 
 pub trait Clock: Send + Sync {
@@ -1119,7 +1124,7 @@ impl Engine {
         }
         // (What it still had comes back now, and is dropped as of before.)
         if let Some((_, landing, decoder)) = &mut self.decoder {
-            decoder.flush();
+            decoder.end();
             landing.epoch.store(lock(&self.shared.state).epoch, Relaxed);
         }
         self.decoded = Ticks::MIN;
@@ -1248,7 +1253,7 @@ impl Engine {
         let other = self.decoder.as_ref().is_none_or(|(t, l, _)| !Arc::ptr_eq(t, &track) && **t != *track || sample.sync && l.veiled != veiled);
         if other {
             if let Some((_, _, d)) = &mut self.decoder {
-                d.flush();
+                d.end();
             }
             // (None left while the next is made: two of 1080p's surfaces are not held at once.)
             self.decoder = None;
@@ -1329,8 +1334,8 @@ impl Engine {
                 Pull::End => {
                     self.pulled[VIDEO].done = true;
                     // (A decoder that keeps some, to give them in the order they are shown in, has no reason to now.)
-                    if let Some((_, _, d)) = self.decoder.as_mut().filter(|_| self.settled) {
-                        d.flush();
+                    if let Some((_, _, d)) = &mut self.decoder {
+                        d.end();
                     }
                 }
                 Pull::Wait => return false,

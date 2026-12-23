@@ -279,6 +279,31 @@ fn a_film_s_own_matrix_makes_its_colours() {
     }
 }
 
+/// A group too large to be kept: a flush in it loses no picture, nor any after it.
+#[test]
+fn a_flush_in_a_group_too_large_loses_nothing() {
+    for name in ["film.mp4", "film.webm"] {
+        let (t, samples) = coded(name);
+        if !has(t.codec, name) {
+            continue;
+        }
+        let kept = Arc::new(Kept(Mutex::new(Vec::new())));
+        let mut decoder = Pictures::new(&t, kept.clone()).unwrap();
+        decoder.most = 1;
+        for (i, s) in samples.iter().enumerate() {
+            decoder.decode(s, true).unwrap();
+            if [5, 6, 17, 40].contains(&i) {
+                assert!(decoder.group.is_empty(), "{name}: it is too large");
+                decoder.flush();
+            }
+        }
+        decoder.end();
+        let all = kept.0.lock().unwrap();
+        assert_eq!(all.len(), samples.len(), "{name}");
+        assert!(all.iter().all(|p| p.1.is_ok()), "{name}");
+    }
+}
+
 /// A group of very large pictures is not kept whole for a flush that may come.
 #[test]
 fn the_group_kept_is_bounded() {
