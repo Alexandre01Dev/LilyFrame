@@ -605,7 +605,12 @@ impl Compilation {
                 // font. Descendant text still selects its own exact optical size.
                 let face = self.options.font_faces.as_ref().and_then(|faces| {
                     let face = self.weighted_face_of(&c);
-                    (!self.options.best_effort || faces.contains(&face)).then_some(face)
+                    let face = self.size_adjusted(&face, &c, &face).unwrap_or(face);
+                    // (A face made of one there is, a weight between two hundreds or a slant: known by the one it is
+                    // made of, as `leaf_face`'s. Without a font its lines had only their inline boxes' metrics: GitLab's
+                    // quote, at 660, had each line 1 px too high.)
+                    let there = |faces: &HashSet<String>| faces.contains(&face) || faces.contains(&crate::var_instance::base_face(&face));
+                    (!self.options.best_effort || there(faces)).then_some(face)
                 });
                 Some(TextStyle { emphasis: self.emphasis_of(&c), ..Self::strut_with_face(&c, face) }.into())
             } else {

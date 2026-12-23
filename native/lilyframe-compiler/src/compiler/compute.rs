@@ -1386,7 +1386,7 @@ impl Compilation {
 
     /// `face`, larger or smaller as `font-size-adjust` says (`var_instance::adjusted_face`); `from-font` is the measure
     /// of `first`, the face of the text's family. None when it stays as it is.
-    fn size_adjusted(&self, face: &str, c: &Computed, first: &str) -> Option<String> {
+    pub(super) fn size_adjusted(&self, face: &str, c: &Computed, first: &str) -> Option<String> {
         let (basis, part) = crate::var_instance::size_adjust(c.text_other.get("font-size-adjust")?)?;
         let part = part.or_else(|| crate::var_instance::aspect(first, basis))?;
         crate::var_instance::adjusted_face(face, basis, part)
