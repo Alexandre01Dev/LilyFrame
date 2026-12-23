@@ -68,6 +68,20 @@ impl Calls {
     }
 }
 
+/// A window that closes out of sight at once, its page still running (its last events).
+pub fn hide_closing(e: &Engine, window: i32) {
+    let gl = ElectronWindow::glfw(e, window);
+    #[cfg(target_os = "macos")]
+    if let Some(ns) = window_motion::mac::ns_window(gl) {
+        window_motion::mac::order_out_at_once(ns);
+        return;
+    }
+    if let Some(hide) = Calls::load().hide {
+        // SAFETY: a live window of the engine's, on its own thread.
+        unsafe { hide(gl) };
+    }
+}
+
 /// What the window was when last told to the main process.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Seen {
@@ -703,7 +717,22 @@ impl ElectronWindow {
                 "dragFile" => out.drag_file = cmd.get("file").and_then(Json::str).map(str::to_owned),
                 "destroy" => out.close = true,
                 "beforeunload" => out.asked_to_go = Some(!flag("frames") || out.asked_to_go == Some(true)),
-                "leave" => out.leave = true,
+                "leave" => {
+                    out.leave = true;
+                    // (Its window closes: out of sight before its page has its last events, and for good. Its page is asked
+                    // to go in the same turn: in the next, it would have heard already that it is hidden.)
+                    if flag("close") {
+                        out.asked_to_go = Some(true);
+                        self.never_show = true;
+                        self.visible = false;
+                        self.show_when_ready = None;
+                        #[cfg(target_os = "macos")]
+                        {
+                            self.order_in = None;
+                        }
+                        hide_closing(e, window);
+                    }
+                }
                 op if is_view_command(op) => out.views.push(text),
                 "setTitle" => {
                     if let Some(t) = cmd.get("title").and_then(Json::str) {

@@ -879,6 +879,8 @@ main process is the page's network, as Chromium's network service is a renderer'
   and a window or a view that is closed, between `close` and `closed`; `destroy()` runs none, as in Electron.
   - Their scripts have 500 ms together, the page's iframes included; a handler still running then is stopped. A process
     that has not come through them after a second is ended without. The next page is being loaded meanwhile.
+  - A window that closes leaves the screen first, and a view whose page has its own process leaves its window: only
+    that process goes on, seen by nobody. (A view's page that its window draws itself has them on that window's thread.)
   - Nothing of the page runs after them but the promises they settle: no timer, no frame, no message.
   - A page that listens to none of them is ended at once: its bridge tells the main process of the first listener
     (`last-events`), and nothing is asked of a page that has none.
@@ -1391,6 +1393,7 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
   `returnValue`) is not obeyed: no question can be shown yet, and a page obeyed without one would hold its window.
   `will-prevent-unload` is not emitted. An iframe taken out of a page that stays, or sent elsewhere in it, has no
   last events, and one in a world of its own does not hear `visibilitychange` when its window is hidden.
+- **`console-message` is not emitted for a page**: what it writes on its console stays in its window's process.
 - **No back and forward list.** `navigationHistory` has Electron's methods over one entry, the page loaded now
   (Chromium's initial entry before any): `canGoBack` and `canGoForward` are false, `goBack`, `goForward`, `goToIndex`
   and `goToOffset` do nothing, `removeEntryAtIndex` never removes the active entry (as Chromium's), and `restore` loads

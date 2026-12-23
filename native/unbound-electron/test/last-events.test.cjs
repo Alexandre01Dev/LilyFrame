@@ -19,7 +19,7 @@ const PLAYED = `
   const page = (url, hears) => {
     const did = [];
     const link = Object.assign(new EventEmitter(), {
-      did, sendJson(kind, m) { if (m.op) did.push(m.frames ? m.op + ' in its iframes' : m.op); }, send() {}, reply() {},
+      did, sendJson(kind, m) { if (m.op) did.push(m.op + (m.frames ? ' in its iframes' : m.close ? ' and close' : '')); }, send() {}, reply() {},
       close() { if (!this.closed) { this.closed = true; did.push('closed'); this.emit('close'); } },
     });
     link.event = (m) => link.emit('frame', FROM_WINDOW.EVENT, Buffer.from(JSON.stringify(m)));
@@ -96,7 +96,32 @@ test("a window's page has its last events between its `close` and its `closed`; 
     other.destroy();
     return { asked, happened, destroyed: link.sent };`);
   assert.equal(out.error, undefined, out.error);
-  assert.deepEqual(out, { asked: ['beforeunload', 'leave'], happened: ['close', 'asked', 'closed'], destroyed: ['destroy'] });
+  assert.deepEqual(out, { asked: ['leave and close'], happened: ['close', 'asked', 'closed'], destroyed: ['destroy'] });
+});
+
+test("a view's page that runs in a process of its own is out of its window as soon as it is asked to close", () => {
+  const out = probe(`${PLAYED}
+    const { WebContentsView } = require('electron');
+    const shown = page('http://a.test/', false);
+    const view = new WebContentsView(), host = view.webContents._win;
+    win.contentView.addChildView(view);
+    const its = [];
+    const link = Object.assign(new EventEmitter(), { sendJson(kind, m) { if (m.op) its.push(m.op); }, send() {}, reply() {}, close() {} });
+    Object.assign(host, { _remote: true, _hostWindow: win, _site: { file: '' }, _child: { pid: 2, kill() {}, once() {} } });
+    win._hosted.add(host);
+    host._attach(link, { pid: 2 });
+    link.emit('frame', FROM_WINDOW.EVENT, Buffer.from('{"ev":"last-events"}'));
+    await later(20);
+    its.length = shown.did.length = 0;
+    view.webContents.once('destroyed', () => shown.did.push('destroyed'));
+    view.webContents.close();
+    // (Its view is still in the window, which is laid out meanwhile: it is not shown again.)
+    win._scheduleLayout();
+    await later(20);
+    link.emit('frame', FROM_WINDOW.EVENT, Buffer.from('{"ev":"left"}'));
+    return { its, window: shown.did.filter((d) => d !== 'viewLayout') };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out, { its: ['leave', 'destroy'], window: ['viewPageDrop', 'destroyed'] });
 });
 
 /** What Chromium's listeners were told of each event: once by addEventListener's, once by its attribute's. */
@@ -124,4 +149,14 @@ test("in a window: a page's last events, its iframes', and what of it still runs
   assert.deepEqual(heard('endless').map((m) => m.what), ['pagehide']);
   // One that would stay goes all the same.
   assert.deepEqual(heard('stays').map((m) => m.what), ['beforeunload', 'pagehide']);
+});
+
+test('a window that closes leaves the screen before its page has its last events', { skip: (!built && 'FrogLight, the engine or the JS bridge is not built') || (process.platform !== 'darwin' && "macOS's window server is asked"), timeout: 60000 }, async () => {
+  const report = await appReport('closed-at-once', 'CLOSED', { UNBOUND_ELECTRON_FROGLIGHT_ARGS: '[]' });
+  assert.equal(report.shown, true);
+  // (Its page takes 600 ms over them; AppKit's own way out, an animation, came after those: 929 ms, with `closed` at 604.)
+  assert.ok(report.gone !== null && report.closed - report.gone > 300, JSON.stringify(report));
+  assert.deepEqual(report.events, ['close', 'closed']);
+  // It hears that it is hidden after `pagehide`, as it does when its window was not put out of sight.
+  assert.deepEqual(report.said, ['beforeunload visible', 'pagehide visible', 'visibilitychange hidden']);
 });

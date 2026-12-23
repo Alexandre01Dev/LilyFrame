@@ -4134,6 +4134,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 Some(w) => w.close_requested(e, window),
                 None => {
                     if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                        if s.hears_leaving(&view) {
+                            electron::hide_closing(e, window);
+                        }
                         s.asked_to_go(w, &mut view, true);
                         s.page_left(w, &mut view, Instant::now() + lilyframe_host::electron::LAST_EVENTS);
                     }
