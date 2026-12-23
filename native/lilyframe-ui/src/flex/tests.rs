@@ -5843,6 +5843,20 @@ fn a_negative_inset_modified_containing_block_gives_way_at_the_end() {
     assert_eq!(lay_out(25.0, p(10.0), 0.0, false, false, false), (25.0, 25.0, 10.0, 10.0));
 }
 
+/// `COLUMN_X` and `STATIC_END` are one bit of a record's flags: a pending record placed in a column is never one its
+/// line placed (`STATIC_X`), and `column_x` tells them apart, whichever end of its line a box is placed by.
+#[test]
+fn a_record_placed_in_a_column_is_never_one_placed_on_a_line() {
+    use super::pass::{COLUMN_X, LinePlace, PENDING, STATIC_END, column_x};
+    assert_eq!(COLUMN_X, STATIC_END);
+    let on_line = [LinePlace::start(4.0), LinePlace { end: true, ..LinePlace::start(4.0) }];
+    for place in on_line {
+        assert!(!column_x(PENDING | place.flags()));
+    }
+    assert!(column_x(PENDING | COLUMN_X));
+    assert!(!column_x(PENDING));
+}
+
 /// `stretch`, written, on an absolute box that does not fill its insets is `start`, the box moved back inside its
 /// containing block when it overflows them, where `normal` stays at its start insets (Chromium 152, probed; WPT
 /// css-align `abspos/table-justify-self-stretch`): in a 40 square with `inset: 5px`, a 50 by 60 box is at 0, 0 with
