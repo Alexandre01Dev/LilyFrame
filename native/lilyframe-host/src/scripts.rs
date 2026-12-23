@@ -803,7 +803,10 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                     })
                 })
                 .unwrap_or(-1);
-            let values = [b.x, b.y + dy, b.width, b.height, box_bits(b.flags) as f64]
+            // (Its bar's room on its left, `clientLeft` and its scrollport say.)
+            let bar_left = b.client_width + b.border[0] + b.border[2] < b.width && view.page.nodes[node].style.bar_on_left();
+            let bits = box_bits(b.flags) as u32 | if bar_left { 8 } else { 0 };
+            let values = [b.x, b.y + dy, b.width, b.height, bits as f64]
                 .into_iter()
                 .chain(b.margin)
                 .chain(b.border)

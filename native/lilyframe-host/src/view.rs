@@ -7536,6 +7536,8 @@ impl View {
         let thick = if down.style.gutter > 0.0 { down.style.gutter } else { down.style.width };
         let wide = if across.style.gutter > 0.0 { across.style.gutter } else { across.style.width };
         let both = state.moves(true) && state.moves(false);
+        // (On its left where its lines go right to left: the sideways bar and the corner are then beside it.)
+        let on_left = self.page.nodes[n].style.bar_on_left();
         // (Where the bar is counts from the start of what is scrolled, on the left and at the top.)
         let along = |across: bool| {
             let ((least, most), at) = (state.range(across), if across { state.x } else { state.y });
@@ -7543,14 +7545,16 @@ impl View {
         };
         let upright = if state.moves(false) {
             let (at, room) = along(false);
-            let bounds = Rect::new(port.x, port.y, port.w, port.h - if both { wide } else { 0.0 });
+            // (`measure` puts it at the right end of what it is given.)
+            let x = if on_left { port.x + thick - port.w } else { port.x };
+            let bounds = Rect::new(x, port.y, port.w, port.h - if both { wide } else { 0.0 });
             down.measure(bounds, down.style.gutter, port.h + room, at, room)
         } else {
             Geometry::default()
         };
         let sideways = if state.moves(true) {
             let (at, room) = along(true);
-            let bounds = Rect::new(port.x, port.y, port.w - if both { thick } else { 0.0 }, port.h);
+            let bounds = Rect::new(port.x + if both && on_left { thick } else { 0.0 }, port.y, port.w - if both { thick } else { 0.0 }, port.h);
             across.measure(bounds, across.style.gutter, port.w + room, at, room)
         } else {
             Geometry::default()
@@ -7558,7 +7562,8 @@ impl View {
         down.paint(list, &upright, host, scale);
         across.paint(list, &sideways, host, scale);
         if both && across.style.track != 0 {
-            list.rect(Rect::new(port.x + port.w - thick, port.y + port.h - wide, thick, wide), across.style.track, 0.0, None);
+            let x = if on_left { port.x } else { port.x + port.w - thick };
+            list.rect(Rect::new(x, port.y + port.h - wide, thick, wide), across.style.track, 0.0, None);
         }
         // Where they are seen this frame, for the pointer (the last drawn over a point is the one on top).
         let shift = seen.x - port.x;

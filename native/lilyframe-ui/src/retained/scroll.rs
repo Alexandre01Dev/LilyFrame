@@ -230,10 +230,11 @@ impl UiDocument {
             return NONE;
         }
         let [end_x, end_y, bar_x, bar_y] = node.scroller.map(f64::from);
+        let (bar_left, bar_right) = if style.bar_on_left() { (bar_x, 0.0) } else { (0.0, bar_x) };
         let port = [
-            rect.x + style.border.left,
+            rect.x + style.border.left + bar_left,
             rect.y + style.border.top,
-            rect.x + rect.width - style.border.right - bar_x,
+            rect.x + rect.width - style.border.right - bar_right,
             rect.y + rect.height - style.border.bottom - bar_y,
         ];
         let [x, y] = self.past(slot, port, (end_x, end_y));

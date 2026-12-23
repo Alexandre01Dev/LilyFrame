@@ -473,6 +473,11 @@ impl Style {
         let (vertical, reversed) = self.line_axis();
         (vertical, reversed, [UiWritingMode::VerticalRl, UiWritingMode::SidewaysRl].contains(&UiWritingMode(self.writing_mode())))
     }
+    /// Whether its vertical scrollbar is on its left: its lines run right to left across the page (the core's
+    /// `Style::bar_on_left`).
+    pub fn bar_on_left(&self) -> bool {
+        self.line_axis() == (false, true)
+    }
     /// Where its lines run (CSS Writing Modes 4 §2.1): whether down or up the page, and whether they start at the end of
     /// that axis (the right, or the bottom).
     pub fn line_axis(&self) -> (bool, bool) {

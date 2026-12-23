@@ -854,6 +854,12 @@ impl Position {
 }
 
 impl Style {
+    /// Whether a scroll container's vertical scrollbar is on its left: one whose lines run right to left across the page;
+    /// a vertical writing mode's is on the right whatever its direction (Edge 159, probed on Windows).
+    pub(crate) fn bar_on_left(&self) -> bool {
+        self.text_direction == Direction::Rtl && !self.writing_mode.is_vertical()
+    }
+
     /// `overflow-y`: its own value, else `overflow-x`'s.
     pub fn overflow_y(&self) -> Overflow {
         self.overflow_y.unwrap_or(self.overflow)
