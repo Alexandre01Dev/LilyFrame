@@ -2,7 +2,7 @@
 //! shows what it has read of a page that is still arriving. One picture of it: nothing of the top is kept, no script
 //! hears of it, and what the user does over it waits for the page.
 
-use lilyframe_host::Opened;
+use lilyframe_host::{Opened, TopEnd};
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::images::ImageStore;
 use lilyframe_host::view::Host;
@@ -12,9 +12,16 @@ use crate::host::EngineHost;
 use crate::renderer::Renderer;
 use crate::view_out::{ViewOut, premultiplied};
 
-/// How many of the page's elements its top is made of, a third of them within these. (Wikipedia's first thousand are its
-/// menus, hidden: a top of a thousand was one screen high, never shown.)
+/// How many of the page's nodes its top is made of, its texts among them: a third of its tags within these. (Wikipedia's
+/// first thousand are its menus, hidden: a top of a thousand was one screen high, never shown.)
 const TOP: std::ops::RangeInclusive<usize> = 2000..=4000;
+/// How many of them follow the first text of its paragraphs, the top longer than that until as many do: an article's
+/// menus and its contents, hidden, may be its first four thousand nodes, and that top was made for nothing. (Of ten long
+/// pages, the one that did not fill its window with four thousand nodes did so 420 after its first paragraph.)
+const AFTER: usize = 750;
+/// The longest it is made for them, in nodes, and the most text it has, in bytes.
+const LONGEST: usize = 6000;
+const TEXT: usize = 60_000;
 /// How many tags a page has for its top to be worth compiling apart: reading the sheets, which both do, is most of what a
 /// page of two or three times as many takes.
 const LONG: usize = 6000;
@@ -26,23 +33,38 @@ const SCREENS: f32 = 1.25;
 /// How many tops are made at most, each of twice as many elements as the one before it.
 const DOUBLED: u32 = 4;
 
-/// How many elements the top of the file's page is made of, when the page is long enough for one. (A count of its tags as
-/// they come: no page is read for it.)
-pub fn top(file: &std::path::Path) -> Option<usize> {
-    of(tags(&lilyframe_host::held_files::read(file.to_str()?).ok()?))
+/// Where the top of the file's page ends, when the page is long enough for one. (By its tags as they come: no page is read
+/// for it.)
+pub fn top(file: &std::path::Path) -> Option<TopEnd> {
+    first(&lilyframe_host::held_files::read(file.to_str()?).ok()?)
 }
 
 fn of(tags: usize) -> Option<usize> {
     (tags >= LONG).then(|| (tags / 3).clamp(*TOP.start(), *TOP.end()))
 }
 
+/// Where the first top of a page of `html` ends, when it is long enough for one.
+fn first(html: &[u8]) -> Option<TopEnd> {
+    let nodes = of(tags(html))?;
+    Some(TopEnd { nodes, after: AFTER, most_nodes: if has_paragraphs(html) { LONGEST } else { nodes }, most_text: TEXT })
+}
+
+/// The `n`th top made, twice as long as the one before it.
+fn longer(top: TopEnd, n: u32) -> TopEnd {
+    TopEnd { nodes: top.nodes << n, after: top.after << n, most_nodes: top.most_nodes << n, most_text: top.most_text << n }
+}
+
+fn has_paragraphs(html: &[u8]) -> bool {
+    html.windows(3).any(|w| w[0] == b'<' && w[1] | 0x20 == b'p' && (w[2] == b'>' || w[2].is_ascii_whitespace()))
+}
+
 fn tags(html: &[u8]) -> usize {
     html.windows(2).filter(|w| w[0] == b'<' && w[1].is_ascii_alphabetic()).take(COUNTED).count()
 }
 
-/// Whether what follows a top `height` high, in a window `window` high, is out of sight for good.
-fn fills(height: f32, window: f32) -> bool {
-    window > 0.0 && height >= SCREENS * window
+/// How high a top must be in a window `window` high for what follows it to be out of sight for good.
+fn filling(window: f32) -> f32 {
+    SCREENS * window
 }
 
 /// What became of a top.
@@ -55,26 +77,25 @@ enum Top {
     Not,
 }
 
-/// The page's top (its first `most` elements), `open`ed on this thread, drawn once where the window shows the page; `whole` says the page itself is
-/// ready, which ends it. One too short to be shown is made again of twice as many elements, this thread having nothing
-/// else to do meanwhile: the first four thousand of a long article may be its menus and its contents, hidden, and its
-/// page was shown a second later than its top could be. Whether it was shown.
+/// The page's top (what is before `end`), `open`ed on this thread, drawn once where the window shows
+/// the page; `whole` says the page itself is ready, which ends it. One too short to be shown is made again twice as
+/// long, this thread having nothing else to do meanwhile. Whether it was shown.
 pub fn show(
     e: &'static Engine,
     window: i32,
     renderer: &mut Renderer,
     out: &mut ViewOut,
     zoom: Option<f32>,
-    most: usize,
+    end: TopEnd,
     open: impl Fn() -> Result<Opened, String>,
     whole: impl Fn() -> bool,
 ) -> bool {
     out.meet();
-    for most in (0..DOUBLED).map(|n| most << n) {
-        match one(e, window, renderer, out, zoom, most, &open, &whole) {
+    for top in (0..DOUBLED).map(|n| longer(end, n)) {
+        match one(e, window, renderer, out, zoom, top, &open, &whole) {
             Top::Shown => return true,
             Top::Not => return false,
-            Top::Short => crate::trace(&format!("the page's top of {most} elements is too short")),
+            Top::Short => crate::trace(&format!("the page's top of {} nodes or more is too short", top.nodes)),
         }
     }
     false
@@ -87,11 +108,11 @@ fn one(
     renderer: &mut Renderer,
     out: &mut ViewOut,
     zoom: Option<f32>,
-    most: usize,
+    top: TopEnd,
     open: &impl Fn() -> Result<Opened, String>,
     whole: &impl Fn() -> bool,
 ) -> Top {
-    let (opened, cut) = lilyframe_host::top_of(most, open);
+    let (opened, cut) = lilyframe_host::top_of(top, open);
     let Ok(mut opened) = opened else { return Top::Not };
     if !cut || whole() {
         return Top::Not;
@@ -125,12 +146,17 @@ fn draw(
     let bounds = Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
     let mut list = DrawList::new();
     host.images.begin_frame();
-    let ok = opened.view.frame(host, &mut list, bounds, scale).is_ok();
-    if !ok || whole() {
+    if bounds.h <= 0.0 {
         return Top::Not;
     }
-    if !fills(opened.view.max_scroll_y() + bounds.h, bounds.h) {
-        return Top::Short;
+    let filled = opened.view.frame_filling(host, &mut list, bounds, scale, filling(bounds.h));
+    if whole() {
+        return Top::Not;
+    }
+    match filled {
+        Ok(true) => {}
+        Ok(false) => return Top::Short,
+        Err(_) => return Top::Not,
     }
     let Some(fbo) = out.begin_held(w, h) else { return Top::Not };
     let clear = premultiplied(layout.background);
@@ -157,10 +183,52 @@ mod tests {
         assert_eq!(of(COUNTED), Some(4000));
     }
 
+    /// A page's first top, opened as `one` does: whether it fills a window, its nodes, and its text in bytes.
+    fn first_top(name: &str, page: &str) -> (bool, usize, usize) {
+        let folder = std::env::temp_dir().join(format!("froglight-top-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("index.html");
+        std::fs::write(&file, page).unwrap();
+        let (w, h) = (1280.0, 776.0);
+        let open = || lilyframe_host::open_site(folder.to_str().unwrap(), "index.html", w, h, None);
+        let (opened, cut) = lilyframe_host::top_of(first(page.as_bytes()).unwrap(), open);
+        assert!(cut, "{name} is longer than its top");
+        let mut opened = opened.unwrap();
+        let mut list = DrawList::new();
+        let bounds = Rect::new(0.0, 0.0, w as f32, h as f32);
+        let filled = opened.view.frame_filling(&mut crate::inspector::tests::host::FakeHost, &mut list, bounds, 1.0, filling(bounds.h)).unwrap();
+        assert_eq!(list.items.is_empty(), !filled, "{name}: drawn only when it is shown");
+        let dom = opened.live.as_ref().unwrap().dom();
+        let text = dom.nodes.iter().filter(|e| e.tag == "#text").map(|e| e.text.as_deref().unwrap_or_default().len()).sum();
+        std::fs::remove_dir_all(&folder).unwrap();
+        (filled, dom.nodes.len(), text)
+    }
+
+    /// A paragraph of 400 letters, a link in it.
+    fn paragraph() -> String {
+        format!("<p>{}<a href=x>a link</a>{}</p>", "some words ".repeat(18), " more words".repeat(17))
+    }
+
     #[test]
-    fn a_top_is_shown_only_when_what_follows_is_out_of_sight() {
-        assert!(fills(1000.0, 800.0));
-        assert!(!fills(999.0, 800.0));
-        assert!(!fills(1600.0, 0.0));
+    fn a_long_page_shows_its_first_top() {
+        let article = paragraph().repeat(4000);
+        assert!(first_top("article", &format!("<!DOCTYPE html><body>{article}")).0);
+        // Its menus and its contents first, most of its first four thousand nodes, hidden.
+        let menus = "<li><a href=x>an entry</a></li>".repeat(1400);
+        let page = format!("<!DOCTYPE html><style>nav {{ display: none }}</style><body><nav><ul>{menus}</ul></nav>{article}");
+        let (filled, nodes, _) = first_top("menus", &page);
+        assert!(filled && nodes < LONGEST, "{nodes} nodes");
+    }
+
+    #[test]
+    fn a_top_is_bounded_whatever_its_page() {
+        // Nothing to see for longer than it can be, whether its paragraphs come after that or nowhere.
+        for (last, most) in [("<p>x</p>", LONGEST), ("", *TOP.end())] {
+            let (filled, nodes, _) = first_top("hidden", &format!("<!DOCTYPE html><body><div hidden>{}</div>{last}", "<i>x</i>".repeat(20_000)));
+            assert!(!filled && nodes <= most + 10, "{nodes} nodes");
+        }
+        // One box of text.
+        let (filled, _, text) = first_top("box", &format!("<!DOCTYPE html><body><div>{}</div>{}", "word ".repeat(20_000), "<i>x</i>".repeat(7000)));
+        assert!(filled && text <= TEXT, "{text} bytes");
     }
 }

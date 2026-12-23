@@ -715,6 +715,8 @@ pub struct View {
     /// How many times the paint order was planned, and the time it took in all in milliseconds (for measures and tests).
     pub plans: u64,
     pub plans_ms: f64,
+    /// The least height of page this frame draws (`frame_filling`).
+    least_height: Option<f32>,
     states_width: f32,
     /// The density of the screen they were last styled for (`set_screen_scale`).
     states_ratio: f64,
@@ -1264,6 +1266,7 @@ impl View {
             pending_element_places: _, content_height: _, content_width: _, content_start: _, axis_lock: _, fixed: _, clipped: _,
             outlined: _, hovered: _, pressed: _, dom_release: _, clicks: _, states_active: _, states_hover: _, states_key: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
+            least_height: _,
             states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
             refocus: _, focus_watch: _, selecting: _, held: _, presses: _, down_at: _, down_point: _, drag_point: _, drag_start_y: _,
             drag_start_scroll: _, arrow_pressed: _, arrow_repeated: _, date_node: _, date_part: _, date_pressed_part: _,
@@ -1607,6 +1610,7 @@ impl View {
             initial_plan: None,
             plans: 0,
             plans_ms: 0.0,
+            least_height: None,
             states_width: -1.0,
             states_ratio: lilyframe_compiler::device::get().pixel_ratio,
             states_less_motion: lilyframe_compiler::motion_preference::reduced_motion(),
@@ -4574,6 +4578,19 @@ impl View {
         drawn
     }
 
+    /// `frame`, for a page that is at least `least` high once laid out: a shorter one is not drawn. Whether it was.
+    pub fn frame_filling(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32, least: f32) -> Result<bool, CoreError> {
+        self.least_height = Some(least);
+        let drawn = self.frame(host, list, bounds, pixel_scale);
+        self.least_height = None;
+        drawn.map(|()| !self.is_under(least))
+    }
+
+    /// Whether the page is under `least` high in its window.
+    fn is_under(&self, least: f32) -> bool {
+        self.max_scroll_y() + self.bounds.h < least
+    }
+
     fn frame_drawn(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         // (Outside every script's call: their worlds can go now.)
         self.retired_frames.clear();
@@ -4683,6 +4700,9 @@ impl View {
         }
         self.scroll_y = self.scroll_y.clamp(self.min_scroll_y(), self.max_scroll_y());
         self.scroll_x = self.scroll_x.clamp(self.min_scroll_x(), self.max_scroll_x());
+        if self.least_height.is_some_and(|least| self.is_under(least)) {
+            return Ok(());
+        }
         self.snapping.at_once |= !self.script_box_scrolls.is_empty();
         // Initial scrolls report the clamped offsets. Single-axis writes
         // behave like the bridge's scroll operation without an echo event.
