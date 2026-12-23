@@ -2147,6 +2147,18 @@ impl Compilation {
         if let Some(declared) = self.content_declared.take() {
             c.content_image = self.element_image(&declared, &list, &c);
         }
+        // An input's button in the theme's look, neither its border nor its background the page's, has its font's own lines
+        // whatever its line-height (Chromium 152); a <button> has those it is given.
+        if self.dom[element].tag == "input"
+            && super::build::is_button(&self.dom, element)
+            && !matches!(c.appearance.as_str(), "none" | "button")
+            && !declarations.iter().any(|d| {
+                let property = d.declaration.property.as_str();
+                (property.starts_with("border") || property.starts_with("background")) && !d.source.starts_with("the browser's defaults")
+            })
+        {
+            (c.line_height, c.line_height_kind) = (0.0, crate::computed::LineHeightKind::Normal);
+        }
         if layered {
             layered_position(&mut c);
         }

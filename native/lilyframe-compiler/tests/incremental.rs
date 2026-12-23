@@ -139,6 +139,14 @@ fn what_a_details_holds_stays_under_its_summary() {
 }
 
 #[test]
+fn an_input_button_has_its_line_height_while_the_page_draws_it() {
+    let markup = "<style>input { line-height: 40px } .own { background: red } .edge { border: 1px solid }</style><p><input id=a type=submit value=ab> <input id=b class=own type=button value=ab></p>";
+    for (id, class) in [("a", "own"), ("a", "edge"), ("b", ""), ("b", "edge")] {
+        same(markup, |dom| attributes(&[set(dom, id, "class", Some(class))]));
+    }
+}
+
+#[test]
 fn an_editing_host_keeps_a_line_only_while_it_is_empty() {
     // The first letter typed, then the last one taken out.
     same("<div id=e contenteditable></div><p>after</p>", |dom| {

@@ -1103,3 +1103,32 @@ fn date_and_time_fields_are_zoomed() {
         ],
     );
 }
+
+/// An input's button in the theme's look has its font's own lines, whatever its line-height; one whose border or background
+/// is the page's, and a <button>, have those they are given.
+#[test]
+fn an_input_button_of_the_theme_has_its_fonts_lines() {
+    check(
+        "input-buttons",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:300px;border-top:1px solid}input,button{line-height:40px}",
+        &[
+            ("<section><input id=a type=submit value='ab cd'></section>", &[[0.0, 1.0, 48.609, 21.0]]),
+            ("<section><input id=a type=reset></section>", &[[0.0, 1.0, 50.828, 21.0]]),
+            ("<section><input id=a type=button></section>", &[[0.0, 1.0, 16.0, 21.0]]),
+            ("<section><button id=a>ab cd</button></section>", &[[0.0, 1.0, 48.609, 46.0]]),
+            ("<section><input id=a type=submit value='ab cd' style='appearance:none'></section>", &[[0.0, 1.0, 48.609, 46.0]]),
+            ("<section><input id=a type=submit value='ab cd' style='appearance:button'></section>", &[[0.0, 1.0, 48.609, 46.0]]),
+            ("<section><input id=a type=submit value='ab cd' style='background:none'></section>", &[[0.0, 1.0, 48.609, 46.0]]),
+            ("<section><input id=a type=submit value='ab cd' style='border:2px outset buttonborder'></section>", &[[0.0, 1.0, 48.609, 46.0]]),
+            ("<section><input id=a type=submit value='ab cd' style='border-radius:4px'></section>", &[[0.0, 1.0, 48.609, 46.0]]),
+            ("<section><input id=a type=submit value='ab cd' style='padding:0;color:red;box-shadow:0 0 1px red'></section>", &[[0.0, 2.0, 36.609, 19.0]]),
+            ("<section><input id=a type=submit value='ab cd' style='font:inherit'></section>", &[[0.0, 1.0, 55.141, 24.0]]),
+            ("<section><input id=a type=submit value='ab cd' style='font:30px/1 Times'></section>", &[[0.0, 1.0, 80.141, 42.0]]),
+            ("<section><input id=a type=submit value='ab cd' style='line-height:5px'></section>", &[[0.0, 1.0, 48.609, 21.0]]),
+            ("<section><input id=a type=submit value='ab cd' style='zoom:2'></section>", &[[0.0, 1.0, 97.219, 43.0]]),
+            ("<section><input id=a type=submit value='ab cd' style='white-space:normal;width:30px'></section>", &[[0.0, 1.0, 30.0, 36.0]]),
+            ("<section><b id=a style='font-size:30px'>a</b><input id=b type=submit value=ab></section>", &[[0.0, -6.0, 16.688, 33.0], [16.688, 6.0, 30.828, 21.0]]),
+            ("<section style='display:flex'><input id=a type=submit value=ab><i id=b>x</i></section>", &[[0.0, 1.0, 30.828, 21.0], [30.828, 1.0, 8.0, 21.0]]),
+        ],
+    );
+}
