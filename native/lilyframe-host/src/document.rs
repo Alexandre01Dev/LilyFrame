@@ -1663,7 +1663,7 @@ impl Document {
     }
 
     /// The core's record of an anchor spec (`lf_ui_document_set_anchors`): its names and, when `places`, its default
-    /// anchor, its rules (the first of each property, its numbers finite) and its fallbacks, within the core's bounds.
+    /// anchor, its rules (the first of each property, its numbers finite), its fallbacks and its tries, within the core's bounds.
     /// The numbers of the names it uses are noted in `used`.
     fn anchor_record(&mut self, spec: &lilyframe_compiler::anchor::AnchorSpec, places: bool, used: &mut std::collections::HashSet<u32>) -> Vec<u8> {
         let names = &mut self.anchor_names;
@@ -1688,21 +1688,53 @@ impl Document {
             bytes.push(2);
             bytes.extend(intern(target).to_le_bytes());
         }
-        let mut seen = 0u8;
-        for rule in &spec.rules {
-            let valid = rule.property <= 7 && rule.along.is_finite() && rule.along.abs() <= 1000.0 && rule.offset.is_finite();
-            if !valid || seen & (1 << rule.property) != 0 {
-                continue;
+        // (The core's coordinate range, `LAYOUT_UNIT_MAX`.)
+        let pixels = |v: f64| v.clamp(-33_554_431.0, 33_554_431.0).to_le_bytes();
+        // The rules it takes, the first of each property, each without its tag; and a default anchor's number.
+        let mut rules_of = |rules: &[lilyframe_compiler::anchor::AnchorRule], target: Option<&str>| {
+            let (mut seen, mut out) = (0u8, Vec::new());
+            for rule in rules {
+                let valid = rule.property <= 7 && rule.along.is_finite() && rule.along.abs() <= 1000.0 && rule.offset.is_finite();
+                if !valid || seen & (1 << rule.property) != 0 {
+                    continue;
+                }
+                seen |= 1 << rule.property;
+                let mut bytes = vec![rule.property];
+                bytes.extend(rule.name.as_deref().map_or(0, &mut intern).to_le_bytes());
+                bytes.extend(rule.along.to_le_bytes());
+                bytes.extend(pixels(rule.offset));
+                out.push(bytes);
             }
-            seen |= 1 << rule.property;
-            bytes.extend([3, rule.property]);
-            bytes.extend(rule.name.as_deref().map_or(0, &mut intern).to_le_bytes());
-            bytes.extend(rule.along.to_le_bytes());
-            // (The core's coordinate range, `LAYOUT_UNIT_MAX`.)
-            bytes.extend(rule.offset.clamp(-33_554_431.0, 33_554_431.0).to_le_bytes());
+            (out, target.map_or(0, &mut intern))
+        };
+        for rule in rules_of(&spec.rules, None).0 {
+            bytes.push(3);
+            bytes.extend(rule);
         }
-        for &flips in spec.fallbacks.iter().filter(|&&flips| flips & !3 == 0).take(core::MAX_ANCHOR_FALLBACKS) {
-            bytes.extend([4, flips]);
+        let mut tries = spec.tries.iter();
+        for &flips in spec.fallbacks.iter().take(core::MAX_ANCHOR_FALLBACKS) {
+            let tried = if flips & lilyframe_compiler::anchor::TRY != 0 { tries.next() } else { None };
+            let flips = flips & !lilyframe_compiler::anchor::TRY;
+            let Some(tried) = tried else {
+                if flips & !3 == 0 {
+                    bytes.extend([4, flips]);
+                }
+                continue;
+            };
+            let (rules, target) = rules_of(&tried.rules, tried.target.as_deref());
+            bytes.extend([5, flips & 3]);
+            bytes.extend(target.to_le_bytes());
+            bytes.extend(tried.alignment);
+            bytes.push(tried.lengths.len() as u8);
+            for (property, length) in &tried.lengths {
+                bytes.extend([*property, length.is_some() as u8]);
+                if let Some([px, percent]) = length {
+                    bytes.extend(pixels(*px));
+                    bytes.extend(percent.clamp(-1e6, 1e6).to_le_bytes());
+                }
+            }
+            bytes.push(rules.len() as u8);
+            bytes.extend(rules.concat());
         }
         bytes
     }

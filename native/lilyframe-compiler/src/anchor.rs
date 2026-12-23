@@ -30,20 +30,47 @@ pub struct AnchorSpec {
     /// Its default anchor (`position-anchor`).
     pub target: Option<String>,
     pub rules: Vec<AnchorRule>,
-    /// `position-try-fallbacks`, each a flip: bit 0 flip-block, bit 1 flip-inline (bit 2 flip-start is not kept).
+    /// `position-try-fallbacks`, each a flip: bit 0 flip-block, bit 1 flip-inline (bit 2 flip-start is not kept); with
+    /// [`TRY`], of the next of `tries`.
     pub fallbacks: Vec<u8>,
+    /// The @position-try rules among them, made when the element's node is built (`compiler::finish::position_tries`).
+    pub tries: Vec<AnchorTry>,
+    /// `position-try-fallbacks` as declared: the @position-try rule each names, its flips. Never in its record.
+    pub declared: Vec<(Option<String>, u8)>,
     /// `position-area`, its keywords as written: made rules and self-alignment when the element's node is built
     /// (`compiler::finish::position_area`), never in its record.
     pub area: Option<String>,
 }
 
+/// Among a fallback's flips: they are of an @position-try rule.
+pub const TRY: u8 = 0x80;
+
+/// What a box is laid out with under an @position-try rule: its whole anchor positioning, and what else differs from its
+/// own style.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AnchorTry {
+    pub target: Option<String>,
+    pub rules: Vec<AnchorRule>,
+    /// The insets, width and height (a rule's properties 0 to 5) and the margins (6 left, 7 top, 8 right, 9 bottom): None
+    /// for auto, else pixels and a percentage.
+    pub lengths: Vec<(u8, Option<[f64; 2]>)>,
+    /// `justify-self` and `align-self`: 1 start, 2 end, 3 center, 4 stretch, 5 normal; 0 as its style has it.
+    pub alignment: [u8; 2],
+}
+
 impl AnchorSpec {
     pub fn is_empty(&self) -> bool {
-        self.names.is_empty() && self.rules.is_empty()
+        self.names.is_empty() && !self.places()
+    }
+
+    /// Whether anchors place its box: by its own rules, or by those of a fallback.
+    pub fn places(&self) -> bool {
+        !self.rules.is_empty() || !self.tries.is_empty()
     }
 
     /// Its record's body: lines of text (`n <names>`, `t <name>`, `r <property> <name or -> <along> <offset>`,
-    /// `f <flips>`).
+    /// `f <flips>`; each try after them, `y <name or -> <justify> <align>`, its lengths `l <property> auto` or `l
+    /// <property> <pixels> <percentage>`, and its rules).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut s = String::new();
         if !self.names.is_empty() {
@@ -57,6 +84,18 @@ impl AnchorSpec {
         }
         if !self.fallbacks.is_empty() {
             s += &format!("f {}\n", self.fallbacks.iter().map(u8::to_string).collect::<Vec<_>>().join(" "));
+        }
+        for t in &self.tries {
+            s += &format!("y {} {} {}\n", t.target.as_deref().unwrap_or("-"), t.alignment[0], t.alignment[1]);
+            for (property, length) in &t.lengths {
+                match length {
+                    Some([px, percent]) => s += &format!("l {property} {px} {percent}\n"),
+                    None => s += &format!("l {property} auto\n"),
+                }
+            }
+            for r in &t.rules {
+                s += &format!("r {} {} {} {}\n", r.property, r.name.as_deref().unwrap_or("-"), r.along, r.offset);
+            }
         }
         s.into_bytes()
     }
@@ -77,13 +116,30 @@ impl AnchorSpec {
                     if property > 7 || !along.is_finite() || !offset.is_finite() {
                         return None;
                     }
-                    spec.rules.push(AnchorRule { property, name: (name != "-").then(|| name.to_string()), along, offset });
+                    let rules = spec.tries.last_mut().map_or(&mut spec.rules, |t| &mut t.rules);
+                    rules.push(AnchorRule { property, name: (name != "-").then(|| name.to_string()), along, offset });
+                }
+                "y" => {
+                    let target = Some(words.next()?).filter(|t| *t != "-").map(str::to_string);
+                    let alignment = [words.next()?.parse().ok()?, words.next()?.parse().ok()?];
+                    if alignment.iter().any(|a| *a > 5) {
+                        return None;
+                    }
+                    spec.tries.push(AnchorTry { target, alignment, ..AnchorTry::default() });
+                }
+                "l" => {
+                    let property: u8 = words.next()?.parse().ok().filter(|p| *p <= 9)?;
+                    let length = match words.next()? {
+                        "auto" => None,
+                        px => Some([px.parse().ok()?, words.next()?.parse().ok()?]).filter(|l: &[f64; 2]| l.iter().all(|v| v.is_finite())),
+                    };
+                    spec.tries.last_mut()?.lengths.push((property, length));
                 }
                 "f" => spec.fallbacks = words.map(|w| w.parse().ok()).collect::<Option<Vec<u8>>>()?,
                 _ => return None,
             }
         }
-        Some(spec)
+        (spec.fallbacks.iter().filter(|f| **f & TRY != 0).count() == spec.tries.len()).then_some(spec)
     }
 }
 
@@ -109,7 +165,8 @@ pub fn anchored_property(property: &str) -> Option<u8> {
 pub enum Anchored {
     Names(Vec<String>),
     Target(Option<String>),
-    Fallbacks(Vec<u8>),
+    /// Each @position-try rule's name, and its flips.
+    Fallbacks(Vec<(Option<String>, u8)>),
     /// `position-area`'s keywords, none for `none`.
     Area(Option<String>),
     /// A rule and the value compiled meanwhile (the function's fallback, else auto).
@@ -146,19 +203,23 @@ pub fn declaration(property: &str, value: &str) -> Option<Anchored> {
             }
             let mut out = Vec::new();
             for option in value.split(',') {
-                let mut flips = 0u8;
+                let (mut flips, mut name) = (0u8, None);
                 for w in option.split_whitespace() {
                     flips |= match w {
                         "flip-block" => 1,
                         "flip-inline" => 2,
                         "flip-start" => 4,
+                        w if dashed(w) && name.is_none() => {
+                            name = Some(w.to_string());
+                            0
+                        }
                         // position-try's order keyword.
                         "normal" | "most-width" | "most-height" | "most-block-size" | "most-inline-size" if property == "position-try" => 0,
                         _ => return None,
                     };
                 }
-                if flips != 0 {
-                    out.push(flips);
+                if flips != 0 || name.is_some() {
+                    out.push((name, flips));
                 }
             }
             Some(Anchored::Fallbacks(out))
@@ -324,9 +385,15 @@ mod tests {
         assert!(declaration("top", "anchor(left)").is_none());
         assert!(declaration("top", "anchor(bottom) + 4px").is_none());
         let Some(Anchored::Fallbacks(f)) = declaration("position-try-fallbacks", "flip-block, flip-block flip-inline") else { panic!() };
-        assert_eq!(f, vec![1, 3]);
-        let spec = AnchorSpec { names: vec!["--a".into()], target: Some("--b".into()), rules: vec![r], fallbacks: f, area: None };
-        assert_eq!(AnchorSpec::from_bytes(&spec.to_bytes()), Some(spec));
+        assert_eq!(f, vec![(None, 1), (None, 3)]);
+        let Some(Anchored::Fallbacks(f)) = declaration("position-try", "most-width --a flip-block, --b") else { panic!() };
+        assert_eq!(f, vec![(Some("--a".into()), 1), (Some("--b".into()), 0)]);
+        assert!(declaration("position-try-fallbacks", "--a --b").is_none());
+        let tried = AnchorTry { target: None, rules: vec![r.clone()], lengths: vec![(0, None), (6, Some([1.5, 20.0]))], alignment: [2, 0] };
+        let mut spec = AnchorSpec { names: vec!["--a".into()], target: Some("--b".into()), rules: vec![r], fallbacks: vec![1, TRY | 2], tries: vec![tried], ..AnchorSpec::default() };
+        assert_eq!(AnchorSpec::from_bytes(&spec.to_bytes()), Some(spec.clone()));
+        spec.tries.clear();
+        assert_eq!(AnchorSpec::from_bytes(&spec.to_bytes()), None);
     }
 
     /// `position-area`'s keywords, as Chromium 158 reads them (WPT css-anchor-position `position-area-align-justify`).

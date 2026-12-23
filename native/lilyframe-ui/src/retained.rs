@@ -1353,7 +1353,7 @@ struct StagedTree<'a> {
 }
 
 /// A node's anchor record (CSS Anchor Positioning 1, `UiDocument::set_anchors`), kept between batches by its slot.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct AnchorEntry {
     slot: u32,
     generation: u32,
@@ -2867,13 +2867,13 @@ impl UiDocument {
             return Err(AnchorError::StaleId);
         }
         let entry = AnchorEntry { slot: node.slot, generation: node.generation, order: 0, anchoring };
-        let same = |had: &AnchorEntry| had.slot == node.slot && had.generation == node.generation && had.anchoring == anchoring;
+        let same = |had: &AnchorEntry| had.slot == node.slot && had.generation == node.generation && had.anchoring == entry.anchoring;
         // The record it has: its last change, or (none given since the batch) its committed one.
         let unchanged = match self.anchor_changes.last() {
             Some(last) => same(last),
             None => match self.anchors.binary_search_by_key(&node.slot, |entry| entry.slot) {
                 Ok(at) => same(&self.anchors[at]),
-                Err(_) => anchoring == flex::Anchoring::default(),
+                Err(_) => entry.anchoring == flex::Anchoring::default(),
             },
         };
         if unchanged {
@@ -2923,18 +2923,18 @@ impl UiDocument {
             });
             match (self.anchors.get(old), change) {
                 (Some(had), Some(last)) if had.slot < changes[last].slot => {
-                    merged.push(*had);
+                    merged.push(had.clone());
                     old += 1;
                 }
                 (had, Some(last)) => {
                     old += had.is_some_and(|had| had.slot == changes[last].slot) as usize;
                     if changes[last].anchoring != empty {
-                        merged.push(changes[last]);
+                        merged.push(changes[last].clone());
                     }
                     new = last + 1;
                 }
                 (Some(had), None) => {
-                    merged.push(*had);
+                    merged.push(had.clone());
                     old += 1;
                 }
                 (None, None) => break,
@@ -4276,7 +4276,7 @@ impl UiDocument {
                 tree.set_unbreakable(id).unwrap();
             }
             if let (Some(anchoring), Some(tree)) = (self.anchoring(slot), tree.as_mut()) {
-                tree.set_anchoring(id, *anchoring).unwrap();
+                tree.set_anchoring(id, anchoring.clone()).unwrap();
             }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {

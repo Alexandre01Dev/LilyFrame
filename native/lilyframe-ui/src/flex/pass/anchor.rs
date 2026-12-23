@@ -31,6 +31,9 @@ const TAG_NAMES: u8 = 1;
 const TAG_TARGET: u8 = 2;
 const TAG_RULE: u8 = 3;
 const TAG_FALLBACK: u8 = 4;
+const TAG_TRY: u8 = 5;
+/// The lengths a try gives: the insets, the sizes and the margins.
+const TRY_LENGTHS: usize = 10;
 
 /// A fallback's flips (`position-try-fallbacks`): `flip-block` swaps the block insets, `flip-inline` the inline ones.
 pub const FLIP_BLOCK: u8 = 1;
@@ -51,8 +54,31 @@ pub struct AnchorRule {
     pub offset: f64,
 }
 
-/// A node's anchor positioning: the names it is an anchor by, and how it is placed by anchors.
+/// An option of an @position-try rule (CSS Anchor Positioning 1 §5.3): its flips, its default anchor and its rules, in
+/// place of the box's; and what else it changes of the box's style.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AnchorTry {
+    pub flips: u8,
+    /// Its default anchor, 0 for none.
+    pub target: u32,
+    rules: [AnchorRule; MAX_ANCHOR_RULES],
+    rule_count: u8,
+    /// Left, top, right, bottom, width, height, then the margins (left, top, right, bottom): None as the style has it,
+    /// `Some(None)` for auto, else pixels and a percentage of the containing block.
+    pub lengths: [Option<Option<(f64, f64)>>; TRY_LENGTHS],
+    /// `justify-self` and `align-self`: 1 start, 2 end, 3 center, 4 stretch, 5 normal; 0 as the style has it.
+    pub alignment: [u8; 2],
+}
+
+impl AnchorTry {
+    /// Adds a rule (`Anchoring::add_rule`).
+    pub fn add_rule(&mut self, rule: AnchorRule) -> bool {
+        add_rule(&mut self.rules, &mut self.rule_count, rule)
+    }
+}
+
+/// A node's anchor positioning: the names it is an anchor by, and how it is placed by anchors.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Anchoring {
     names: [u32; MAX_ANCHOR_NAMES],
     name_count: u8,
@@ -62,7 +88,12 @@ pub struct Anchoring {
     rule_count: u8,
     fallbacks: [u8; MAX_ANCHOR_FALLBACKS],
     fallback_count: u8,
+    /// Those of its fallbacks that are @position-try rules, in their order ([`TRY`] among a fallback's flips).
+    tries: Option<std::sync::Arc<Vec<AnchorTry>>>,
 }
+
+/// Among a fallback's flips, never in a record: the next of the record's tries.
+const TRY: u8 = 0x80;
 
 /// Why a record is refused (`Anchoring::from_record`): nothing of it is kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,9 +119,32 @@ impl Anchoring {
         &self.fallbacks[..self.fallback_count as usize]
     }
 
-    /// Whether anchors place its box: it has a rule.
+    /// Whether anchors place its box: it has a rule, or a try that may.
     pub fn places(&self) -> bool {
-        self.rule_count > 0
+        self.rule_count > 0 || self.tries.is_some()
+    }
+
+    /// Its option `at`, 0 its own rules, then its fallbacks: the flips, and the try when it is one.
+    fn option(&self, at: usize) -> (u8, Option<&AnchorTry>) {
+        let Some(at) = at.checked_sub(1) else { return (0, None) };
+        let flips = self.fallbacks()[at];
+        if flips & TRY == 0 {
+            return (flips, None);
+        }
+        let nth = self.fallbacks()[..at].iter().filter(|flips| **flips & TRY != 0).count();
+        (flips & !TRY, self.tries.as_ref().and_then(|tries| tries.get(nth)))
+    }
+
+    /// Adds a try to its fallbacks; false past [`MAX_ANCHOR_FALLBACKS`].
+    pub fn add_try(&mut self, tried: AnchorTry) -> bool {
+        let at = self.fallback_count as usize;
+        if tried.flips & !(FLIP_BLOCK | FLIP_INLINE) != 0 || at >= MAX_ANCHOR_FALLBACKS {
+            return false;
+        }
+        self.fallbacks[at] = tried.flips | TRY;
+        self.fallback_count += 1;
+        std::sync::Arc::make_mut(self.tries.get_or_insert_default()).push(tried);
+        true
     }
 
     /// Adds a name it is an anchor by (not 0); false past [`MAX_ANCHOR_NAMES`].
@@ -111,18 +165,7 @@ impl Anchoring {
     /// Adds a rule; false past [`MAX_ANCHOR_RULES`], for a second rule of its property, or for a property past 7 or a
     /// fraction or offset out of range.
     pub fn add_rule(&mut self, rule: AnchorRule) -> bool {
-        let at = self.rule_count as usize;
-        let valid = rule.property <= 7
-            && rule.along.is_finite()
-            && rule.along.abs() <= 1000.0
-            && rule.offset.is_finite()
-            && rule.offset.abs() <= crate::flex::LAYOUT_UNIT_MAX;
-        if !valid || at >= MAX_ANCHOR_RULES || self.rules().iter().any(|own| own.property == rule.property) {
-            return false;
-        }
-        self.rules[at] = rule;
-        self.rule_count += 1;
-        true
+        add_rule(&mut self.rules, &mut self.rule_count, rule)
     }
 
     /// Adds a fallback's flips ([`FLIP_BLOCK`], [`FLIP_INLINE`]); false past [`MAX_ANCHOR_FALLBACKS`] or for another
@@ -140,7 +183,10 @@ impl Anchoring {
     /// A record read whole, little-endian: entries, each a tag then its fields. 1, names: a count from 1 then each name
     /// (a `u32`, not 0); 2, the default anchor: a name; 3, a rule: its property (a byte, 0 to 7), its anchor's name (0
     /// for the default anchor), its fraction and its offset (`f64`, finite); 4, a fallback: its flips (a byte, bits 0
-    /// and 1). A field cut short, an unknown tag, a name 0, a value out of range, names or a default anchor given twice,
+    /// and 1); 5, a try among the fallbacks: its flips, its default anchor's name or 0, its `justify-self` and
+    /// `align-self` (`AnchorTry::alignment`, a byte each), a count of lengths then each (its place in
+    /// `AnchorTry::lengths`, a byte; 0 for auto, or 1 and its pixels and percentage, `f64`), a count of rules then each
+    /// as in 3 without the tag. A field cut short, an unknown tag, a name 0, a value out of range, names or a default anchor given twice,
     /// or two rules of one property are `Malformed`; more names, rules or fallbacks than the bounds `TooMany`. An empty record is an empty anchoring.
     pub fn from_record(bytes: &[u8]) -> Result<Anchoring, AnchorRecordError> {
         use AnchorRecordError::{Malformed, TooMany};
@@ -209,6 +255,34 @@ impl Anchoring {
                         return Err(Malformed);
                     }
                 }
+                TAG_TRY => {
+                    let mut tried = AnchorTry { flips: reader.byte()?, target: reader.name()?, alignment: [reader.byte()?, reader.byte()?], ..AnchorTry::default() };
+                    if tried.alignment.iter().any(|way| *way > 5) {
+                        return Err(Malformed);
+                    }
+                    for _ in 0..reader.byte()? {
+                        let slot = tried.lengths.get_mut(reader.byte()? as usize).filter(|slot| slot.is_none()).ok_or(Malformed)?;
+                        *slot = Some(match reader.byte()? {
+                            0 => None,
+                            1 => Some((reader.float()?, reader.float()?)).filter(|(px, percent)| {
+                                px.is_finite() && px.abs() <= crate::flex::LAYOUT_UNIT_MAX && percent.is_finite() && percent.abs() <= 1e6
+                            }),
+                            _ => return Err(Malformed),
+                        });
+                    }
+                    for _ in 0..reader.byte()? {
+                        let rule = AnchorRule { property: reader.byte()?, name: reader.name()?, along: reader.float()?, offset: reader.float()? };
+                        if !tried.add_rule(rule) {
+                            return Err(Malformed);
+                        }
+                    }
+                    if anchoring.fallback_count as usize >= MAX_ANCHOR_FALLBACKS {
+                        return Err(TooMany);
+                    }
+                    if !anchoring.add_try(tried) {
+                        return Err(Malformed);
+                    }
+                }
                 _ => return Err(Malformed),
             }
         }
@@ -234,11 +308,53 @@ impl Anchoring {
             bytes.extend(rule.along.to_le_bytes());
             bytes.extend(rule.offset.to_le_bytes());
         }
-        for &flips in self.fallbacks() {
-            bytes.extend([TAG_FALLBACK, flips]);
+        for at in 1..=self.fallback_count as usize {
+            let (flips, tried) = self.option(at);
+            let Some(tried) = tried else {
+                bytes.extend([TAG_FALLBACK, flips]);
+                continue;
+            };
+            bytes.extend([TAG_TRY, flips]);
+            bytes.extend(tried.target.to_le_bytes());
+            bytes.extend(tried.alignment);
+            bytes.push(tried.lengths.iter().flatten().count() as u8);
+            for (slot, length) in tried.lengths.iter().enumerate() {
+                match length {
+                    None => {}
+                    Some(None) => bytes.extend([slot as u8, 0]),
+                    Some(Some((px, percent))) => {
+                        bytes.extend([slot as u8, 1]);
+                        bytes.extend(px.to_le_bytes());
+                        bytes.extend(percent.to_le_bytes());
+                    }
+                }
+            }
+            bytes.push(tried.rule_count);
+            for rule in &tried.rules[..tried.rule_count as usize] {
+                bytes.push(rule.property);
+                bytes.extend(rule.name.to_le_bytes());
+                bytes.extend(rule.along.to_le_bytes());
+                bytes.extend(rule.offset.to_le_bytes());
+            }
         }
         bytes
     }
+}
+
+/// Adds a rule to a record's or a try's (`Anchoring::add_rule`).
+fn add_rule(rules: &mut [AnchorRule; MAX_ANCHOR_RULES], count: &mut u8, rule: AnchorRule) -> bool {
+    let at = *count as usize;
+    let valid = rule.property <= 7
+        && rule.along.is_finite()
+        && rule.along.abs() <= 1000.0
+        && rule.offset.is_finite()
+        && rule.offset.abs() <= crate::flex::LAYOUT_UNIT_MAX;
+    if !valid || at >= MAX_ANCHOR_RULES || rules[..at].iter().any(|own| own.property == rule.property) {
+        return false;
+    }
+    rules[at] = rule;
+    *count += 1;
+    true
 }
 
 /// What an anchored box's option gives its insets (left, top, right, bottom) and sizes (width, height), in its
@@ -249,6 +365,9 @@ impl Anchoring {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct AnchorValues {
     pub values: [Option<Option<f64>>; 6],
+    /// The margins (left, top, right, bottom) and the self-alignment a try gives, before the flips.
+    pub margins: [Option<Option<f64>>; 4],
+    pub alignment: [u8; 2],
     pub flips: u8,
     pub centered: u8,
     pub centers: [Option<f64>; 2],
@@ -260,6 +379,18 @@ impl AnchorValues {
     /// flip swaps the inset, margin and self-alignment values of that axis).
     pub(super) fn restyled(&self, style: &Style) -> Style {
         let mut style = style.clone();
+        let margins = [&mut style.margin.left, &mut style.margin.top, &mut style.margin.right, &mut style.margin.bottom];
+        for (slot, value) in margins.into_iter().zip(self.margins) {
+            if let Some(value) = value {
+                *slot = value.map_or(Length::Auto, Length::Points);
+            }
+        }
+        if let Some(way) = [Justify::Start, Justify::End, Justify::Center, Justify::Stretch, Justify::Normal].get(usize::from(self.alignment[0]).wrapping_sub(1)) {
+            style.justify_self.value = *way;
+        }
+        if let Some(way) = [Align::FlexStart, Align::FlexEnd, Align::Center, Align::Stretch, Align::Normal].get(usize::from(self.alignment[1]).wrapping_sub(1)) {
+            style.align_self = *way;
+        }
         if self.flips & FLIP_INLINE != 0 {
             std::mem::swap(&mut style.margin.left, &mut style.margin.right);
             style.justify_self.value = match style.justify_self.value {
@@ -363,7 +494,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if !self.source.has_anchors() || !self.uniform || node & VARIANT != 0 {
             return None;
         }
-        self.source.anchoring(node).filter(|anchoring| anchoring.places()).copied()
+        self.source.anchoring(node).filter(|anchoring| anchoring.places()).cloned()
     }
 
     /// The scope of the containing block at `site`, when its anchor boxes are found.
@@ -514,22 +645,38 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// What an option of `anchoring` (its fallback's `flips`, none for its own rules) gives its box's insets and sizes
     /// in a containing block `cb` wide and high (`AnchorValues`). A flip swaps the box's insets in that axis, its
     /// rules' edges too (`anchor(top)` for its bottom becomes `anchor(bottom)` for its top); its sizes stay.
-    fn anchor_values(&self, child: u32, anchoring: &Anchoring, flips: u8, start: (usize, usize), origin: (f64, f64), cb: (f64, f64)) -> AnchorValues {
+    fn anchor_values(&self, child: u32, anchoring: &Anchoring, option: usize, start: (usize, usize), origin: (f64, f64), cb: (f64, f64)) -> AnchorValues {
+        let (flips, tried) = anchoring.option(option);
         let mut values = AnchorValues { flips, ..AnchorValues::default() };
         let style = self.own_style(child);
+        let (mut rules, mut target) = (anchoring.rules(), anchoring.target());
+        if let Some(tried) = tried {
+            (rules, target) = (&tried.rules[..tried.rule_count as usize], (tried.target != 0).then_some(tried.target));
+            values.alignment = tried.alignment;
+            for (slot, length) in tried.lengths.iter().enumerate() {
+                // (Margins: of the width, whichever side.)
+                let of = if matches!(slot, 1 | 3 | 5) { cb.1 } else { cb.0 };
+                let length = length.map(|length| length.map(|(px, percent)| px + percent / 100.0 * of));
+                match slot.checked_sub(6) {
+                    Some(margin) => values.margins[margin] = length,
+                    None => values.values[slot] = length,
+                }
+            }
+        }
+        let own = |values: &AnchorValues, slot: usize, own: Length, of: f64| Some(values.values[slot].unwrap_or_else(|| own.resolve(Some(of))));
         if flips & FLIP_INLINE != 0 {
-            values.values[0] = Some(style.inset.right.resolve(Some(cb.0)));
-            values.values[2] = Some(style.inset.left.resolve(Some(cb.0)));
+            let (left, right) = (own(&values, 0, style.inset.left, cb.0), own(&values, 2, style.inset.right, cb.0));
+            (values.values[0], values.values[2]) = (right, left);
         }
         if flips & FLIP_BLOCK != 0 {
-            values.values[1] = Some(style.inset.bottom.resolve(Some(cb.1)));
-            values.values[3] = Some(style.inset.top.resolve(Some(cb.1)));
+            let (top, bottom) = (own(&values, 1, style.inset.top, cb.1), own(&values, 3, style.inset.bottom, cb.1));
+            (values.values[1], values.values[3]) = (bottom, top);
         }
         let anchor = |name: u32| {
-            let name = if name != 0 { Some(name) } else { anchoring.target() };
+            let name = if name != 0 { Some(name) } else { target };
             name.and_then(|name| self.anchor_rect(start, name, origin))
         };
-        for rule in anchoring.rules() {
+        for rule in rules {
             let (mut property, mut along) = (rule.property, rule.along);
             if flips & FLIP_INLINE != 0 && (property == 0 || property == 2) {
                 (property, along) = (2 - property, 1.0 - along);
@@ -650,7 +797,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// (`anchor_option_fits`), else in its own rules (CSS Anchor Positioning 1 §5.2: with no option that fits, the box
     /// keeps its base style); its anchors read from the boxes laid out in its containing block (`anchor_scope`).
     ///
-    /// Each option is laid out once (four flips at most: one already tried is not tried again), and only the first, its
+    /// Each option is laid out once (four flips at most: one already tried is not tried again; sixteen options with the
+    /// tries), and only the first, its
     /// base rules, inside `MAX_TRIED_NESTING` anchored boxes already laying out theirs: each layout of a box lays its
     /// subtree out again, so boxes with fallbacks inside one another would multiply (four to the power of their depth).
     #[allow(clippy::too_many_arguments)]
@@ -672,12 +820,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut tried = 0u8;
         let mut laid_out = Ok(None);
         for option in 0..=if tries { anchoring.fallbacks().len() } else { 0 } {
-            let flips = option.checked_sub(1).map_or(0, |at| anchoring.fallbacks()[at]);
-            if tried & 1 << flips != 0 {
-                continue;
+            if let (flips, None) = anchoring.option(option) {
+                if tried & 1 << flips != 0 {
+                    continue;
+                }
+                tried |= 1 << flips;
             }
-            tried |= 1 << flips;
-            let values = self.anchor_values(child, &anchoring, flips, start, site.origin, cb);
+            let values = self.anchor_values(child, &anchoring, option, start, site.origin, cb);
             #[cfg(test)]
             {
                 self.ws.anchor_layouts += 1;
@@ -765,5 +914,38 @@ mod tests {
         assert_eq!(refused(&fallbacks), AnchorRecordError::TooMany);
         let fallbacks: Vec<u8> = (0..16).flat_map(|_| [4, FLIP_BLOCK]).collect();
         assert_eq!(Anchoring::from_record(&fallbacks).map(|read| read.fallbacks().len()), Ok(16));
+    }
+
+    /// A try is read whole or refused too: its lengths each once and of a known place, its numbers finite, its alignment
+    /// known; and it counts among the fallbacks.
+    #[test]
+    fn a_try_is_read_whole_or_refused() {
+        let mut tried = AnchorTry { flips: FLIP_INLINE, target: 9, alignment: [2, 0], ..AnchorTry::default() };
+        tried.lengths[0] = Some(None);
+        tried.lengths[7] = Some(Some((3.0, 50.0)));
+        assert!(tried.add_rule(AnchorRule { property: 1, name: 0, along: 1.0, offset: 4.0 }));
+        let mut anchoring = Anchoring::default();
+        assert!(anchoring.add_fallback(FLIP_BLOCK) && anchoring.add_try(tried));
+        assert!(anchoring.places());
+        assert_eq!(anchoring.option(1), (FLIP_BLOCK, None));
+        assert_eq!(anchoring.option(2), (FLIP_INLINE, Some(&tried)));
+        let bytes = anchoring.to_record();
+        assert_eq!(Anchoring::from_record(&bytes), Ok(anchoring));
+        for cut in 3..bytes.len() {
+            assert_eq!(Anchoring::from_record(&bytes[..cut]), Err(AnchorRecordError::Malformed), "{cut}");
+        }
+        // Its flips, its alignment, a length's place, one given twice, its kind.
+        for bytes in [
+            &[5, 4, 0, 0, 0, 0, 0, 0, 0, 0][..],
+            &[5, 0, 0, 0, 0, 0, 6, 0, 0, 0],
+            &[5, 0, 0, 0, 0, 0, 0, 0, 1, 10, 0, 0],
+            &[5, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 1, 0, 0],
+            &[5, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 0],
+        ] {
+            assert_eq!(Anchoring::from_record(bytes), Err(AnchorRecordError::Malformed), "{bytes:?}");
+        }
+        let empty = [5u8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert!(Anchoring::from_record(&empty.repeat(16)).is_ok());
+        assert_eq!(Anchoring::from_record(&empty.repeat(17)), Err(AnchorRecordError::TooMany));
     }
 }

@@ -436,6 +436,18 @@ impl Compilation {
         if property == "display" && (value == "-webkit-flex" || value == "-webkit-inline-flex") {
             value = value[8..].to_string();
         }
+        // The shorthand of the four insets, each its own when one reads an anchor.
+        if property == "inset" && value.contains("anchor") {
+            let sides = crate::values::words(&value);
+            if (1..=4).contains(&sides.len()) {
+                let side = |at: usize| sides.get(at).or_else(|| sides.get(at.wrapping_sub(2))).unwrap_or(&sides[0]).to_string();
+                for (at, name) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
+                    let one = Declaration { property: name.into(), value: side(at), important: d.important };
+                    self.apply_unsure(c, parent, &one, None, sink, not_drawn, is_root_element);
+                }
+                return;
+            }
+        }
         // Anchor positioning: kept as the element's spec; an inset or size read from an anchor compiles its fallback.
         let anchored = if crate::anchor::names_one(&property)
             || (value.contains("anchor") && crate::anchor::anchored_property(&property).is_some())
@@ -454,7 +466,7 @@ impl Compilation {
                 return;
             }
             Some(crate::anchor::Anchored::Fallbacks(flips)) => {
-                Rc::make_mut(c.anchor.get_or_insert_default()).fallbacks = flips;
+                Rc::make_mut(c.anchor.get_or_insert_default()).declared = flips;
                 return;
             }
             Some(crate::anchor::Anchored::Area(area)) => {
@@ -1999,9 +2011,14 @@ fn is_box_length(property: &str) -> bool {
         || ["margin", "padding"].iter().any(|p| property.strip_prefix(p).is_some_and(|side| matches!(side, "" | "-left" | "-top" | "-right" | "-bottom")))
 }
 
-/// A font size's kind, from the value as written; a keyword's size in its family.
 /// A later value of a property: the anchor an earlier one of it read is gone.
 fn drop_anchor(c: &mut Computed, property: &str) {
+    if property == "inset" {
+        if let Some(spec) = c.anchor.as_mut().filter(|spec| spec.rules.iter().any(|r| r.property < 4)) {
+            Rc::make_mut(spec).rules.retain(|r| r.property >= 4);
+        }
+        return;
+    }
     if let Some(spec) = c.anchor.as_mut()
         && let Some(p) = crate::anchor::anchored_property(property)
         && spec.rules.iter().any(|r| r.property == p)
@@ -2010,6 +2027,7 @@ fn drop_anchor(c: &mut Computed, property: &str) {
     }
 }
 
+/// A font size's kind, from the value as written; a keyword's size in its family.
 fn font_size_kind(c: &mut Computed, value: &str) {
     if let Some(k) = FONT_SIZE_KEYWORDS.iter().position(|w| *w == value) {
         let keyword = k as i32 + 1;

@@ -679,6 +679,100 @@ pub(super) fn position_area(c: &Computed, s: &mut UiStyle) -> Option<std::rc::Rc
     Some(spec)
 }
 
+impl super::Compilation {
+    /// The computed values and the style of an element under each @position-try rule its `position-try-fallbacks` names,
+    /// in their order: its own with the rule's declarations over them (CSS Anchor Positioning 1 §5.3: only insets, margins,
+    /// sizes, self-alignment and what anchors it). None for a name without a rule, which is no option.
+    pub(super) fn position_tries(&mut self, element: crate::html::ElementId, c: &Computed, parent: &Computed, style: &UiStyle) -> Vec<Option<(Computed, UiStyle)>> {
+        let Some(anchor) = c.anchor.as_deref().filter(|a| a.declared.iter().any(|d| d.0.is_some())) else { return Vec::new() };
+        if !matches!(c.position.as_str(), "absolute" | "fixed") {
+            return Vec::new();
+        }
+        let accepted = |p: &str| {
+            ["inset", "margin", "min-", "max-"].iter().any(|start| p.starts_with(start))
+                || matches!(p, "left" | "top" | "right" | "bottom" | "width" | "height" | "inline-size" | "block-size")
+                || matches!(p, "align-self" | "justify-self" | "place-self" | "position-anchor" | "position-area")
+        };
+        // (An important declaration of the element's own is over the rule's.)
+        let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
+        let own = self.cascade.cascade_shared(&self.dom, element, inline).0;
+        let important: Vec<_> = own.iter().map(|d| d.declaration.clone()).filter(|d| d.important && accepted(&d.property)).collect();
+        let mut out = Vec::new();
+        for (name, _) in &anchor.declared {
+            let rule = name.as_ref().and_then(|name| self.cascade.position_tries.iter().find(|(key, _)| key == name)).map(|(_, d)| d.clone());
+            out.push(rule.map(|declarations| {
+                let mut tried = c.clone();
+                let (mut sink, mut not_drawn) = Default::default();
+                for d in declarations.iter().filter(|d| accepted(&d.property) && !d.important).chain(important.iter().map(|d| &**d)) {
+                    self.apply(&mut tried, parent, d, &mut sink, &mut not_drawn, false);
+                }
+                // (What the build made of the element's own values stays where the rule changes none.)
+                let mut of = style.clone();
+                let (own, new) = (&c.style, &tried.style);
+                macro_rules! take {
+                    ($($field:ident),*) => { $(if own.$field != new.$field { of.$field = new.$field; })* };
+                }
+                take!(inset, margin, width, height, min_width, min_height, max_width, max_height, align_self, justify_self);
+                (tried, of)
+            }));
+        }
+        out
+    }
+}
+
+/// An element's fallbacks as its record holds them: its flips, and each @position-try rule as what it changes of `style`,
+/// the element's own (`Compilation::position_tries`).
+pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, style: &UiStyle, tried: Vec<Option<(Computed, UiStyle)>>) {
+    use crate::anchor::{AnchorTry, TRY};
+    let mut tried = tried.into_iter();
+    for (name, flips) in std::mem::take(&mut spec.declared) {
+        let found = tried.next().flatten();
+        if name.is_none() {
+            spec.fallbacks.push(flips);
+        }
+        let Some((c, mut of)) = found else { continue };
+        let own = position_area(&c, &mut of).map(|own| (*own).clone()).unwrap_or_default();
+        let pairs = [
+            (style.inset.left, of.inset.left),
+            (style.inset.top, of.inset.top),
+            (style.inset.right, of.inset.right),
+            (style.inset.bottom, of.inset.bottom),
+            (style.width, of.width),
+            (style.height, of.height),
+            (style.margin.left, of.margin.left),
+            (style.margin.top, of.margin.top),
+            (style.margin.right, of.margin.right),
+            (style.margin.bottom, of.margin.bottom),
+        ];
+        // (A size by its content, `min-content` and its like, is not told: the element's own stays.)
+        let length = |l: UiLength| match l.unit {
+            UiLengthUnit::Auto => Some(None),
+            UiLengthUnit::Points => Some(Some([l.value, 0.0])),
+            UiLengthUnit::Percent => Some(Some([0.0, l.value])),
+            UiLengthUnit::Calc => Some(Some([l.value, f32::from_bits(l.reserved) as f64])),
+            _ => None,
+        };
+        let lengths = pairs.iter().enumerate().filter(|(_, (a, b))| a != b).filter_map(|(at, (_, b))| Some((at as u8, length(*b)?))).collect();
+        let justify = match UiJustify(of.justify_self.0 & 0xff) {
+            UiJustify::Start => 1,
+            UiJustify::End => 2,
+            UiJustify::Center => 3,
+            UiJustify::Stretch => 4,
+            _ => 5,
+        };
+        let align = match of.align_self {
+            UiAlign::FlexStart => 1,
+            UiAlign::FlexEnd => 2,
+            UiAlign::Center => 3,
+            UiAlign::Stretch => 4,
+            _ => 5,
+        };
+        let alignment = [if of.justify_self == style.justify_self { 0 } else { justify }, if of.align_self == style.align_self { 0 } else { align }];
+        spec.fallbacks.push(TRY | flips);
+        spec.tries.push(AnchorTry { target: own.target, rules: own.rules, lengths, alignment });
+    }
+}
+
 /// `anchor-center` (CSS Anchor Positioning 1 §4.1) on an absolutely positioned box with a default anchor, in a
 /// horizontal-tb containing block: in each axis it aligns, a rule for the layout to center it on the anchor's center
 /// (6 in x, 7 in y: `flex::Pass::anchor_centered`), whatever its size and insets (its self-alignment is `center`

@@ -16854,7 +16854,7 @@ fn anchor_records_given_between_batches_are_put_in_place_together() {
         assert!(anchoring.add_name(name));
         anchoring
     };
-    let held = |document: &UiDocument| (1..=100).map(|at| document.anchoring(ids[at].slot).copied()).collect::<Vec<_>>();
+    let held = |document: &UiDocument| (1..=100).map(|at| document.anchoring(ids[at].slot).cloned()).collect::<Vec<_>>();
     // From the last node to the first.
     for at in (1..=100).rev() {
         document.set_anchors(ids[at], &named(at as u32).to_record()).unwrap();

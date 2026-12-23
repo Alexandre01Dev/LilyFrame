@@ -2882,6 +2882,52 @@ fn an_anchored_box_takes_the_first_option_that_fits() {
     assert_eq!(area(80.0), (25.0, 55.0));
 }
 
+/// An @position-try rule among the options (CSS Anchor Positioning 1 §5.3): what it gives stands in place of the box's own
+/// insets, sizes, margins, alignment and rules, a percentage of the containing block; the flips after it. The box, below
+/// an anchor at 80 to 90 in a block 200 × 100, overflows by its own rules.
+#[test]
+fn an_anchored_box_takes_the_lengths_of_a_try() {
+    let lay_out = |tried: &[AnchorTry]| {
+        let (mut tree, _) = anchor_root(100.0, 80.0);
+        let positioned = tree.add(NodeId::ROOT, anchored_box(25.0)).unwrap();
+        let mut anchoring = anchor_placed(&[(1, 1, 1.0, 0.0)], &[]);
+        for &tried in tried {
+            assert!(anchoring.add_try(tried));
+        }
+        tree.set_anchoring(positioned, anchoring).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, positioned);
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    let of = |lengths: &[(usize, Option<(f64, f64)>)]| {
+        let mut tried = AnchorTry::default();
+        for &(at, length) in lengths {
+            tried.lengths[at] = Some(length);
+        }
+        tried
+    };
+    // left: 7px; top: 20%; width: 50%; margin-top: 3px.
+    let placed = of(&[(0, Some((7.0, 0.0))), (1, Some((0.0, 20.0))), (4, Some((0.0, 50.0))), (7, Some((3.0, 0.0)))]);
+    assert_eq!(lay_out(&[placed]), (7.0, 23.0, 100.0, 25.0));
+    // One that does not fit (left: 190px) is passed over; when none does, the box's own rules.
+    let out = of(&[(0, Some((190.0, 0.0))), (1, Some((0.0, 0.0)))]);
+    assert_eq!(lay_out(&[out, placed]), (7.0, 23.0, 100.0, 25.0));
+    assert_eq!(lay_out(&[out]), (0.0, 90.0, 30.0, 25.0));
+    // Its flips swap what it gives: top: 10px becomes bottom: 10px.
+    let mut flipped = of(&[(1, Some((10.0, 0.0)))]);
+    flipped.flips = FLIP_BLOCK;
+    assert_eq!(lay_out(&[flipped]).1, 65.0);
+    // Its own rule and default anchor: top: auto; bottom: anchor(top).
+    let mut above = of(&[(1, None)]);
+    above.target = 1;
+    assert!(above.add_rule(AnchorRule { property: 3, name: 0, along: 0.0, offset: 0.0 }));
+    assert_eq!(lay_out(&[above]).1, 55.0);
+    // Its alignment, between the insets it gives.
+    let mut ended = of(&[(0, Some((0.0, 0.0))), (2, Some((0.0, 0.0))), (1, Some((0.0, 0.0)))]);
+    ended.alignment = [2, 0];
+    assert_eq!(lay_out(&[ended]).0, 170.0);
+}
+
 /// `anchor-center` (CSS Anchor Positioning 1 §4.1; rules 6 and 7, `Pass::anchor_centered`) as Chromium 152 places it,
 /// probed with 31 boxes (wptfix/probe/ac1 to ac3.html): in a relative block 100 square, an anchor 50 square at 40, 40
 /// (its center at 65), a box below it (`top: anchor(bottom)`) with `justify-self: anchor-center`. The 5 in

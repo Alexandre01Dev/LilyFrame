@@ -35,6 +35,32 @@ fn an_anchored_inset_compiles_its_fallback_and_keeps_its_rule() {
     assert!(p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).unwrap().anchor.is_none());
 }
 
+/// `@position-try` (§5.3): a fallback naming one carries what the rule changes of the box, its whole anchor positioning and
+/// its flips. The last rule of a name counts, only the properties it accepts apply, never an important declaration of its
+/// own nor over one of the element's; a name without a rule is no option (Chromium 152 on each).
+#[test]
+fn a_position_try_rule_makes_an_option() {
+    use lilyframe_compiler::anchor::TRY;
+    let a = |css: &str| {
+        let p = compiled(css);
+        let n = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a");
+        n.anchor.as_deref().cloned().unwrap_or_default()
+    };
+    let spec = a("@position-try --t { left: 1px } @position-try --t { inset: auto auto anchor(top) 20%; width: 9px; margin-top: 3px; color: red; justify-self: end; right: 4px !important }\
+        #a { position: absolute; left: 300px; top: anchor(--b bottom); position-anchor: --b; position-try-fallbacks: --none, flip-block, --t flip-inline }");
+    assert_eq!(spec.fallbacks, vec![1, TRY | 2]);
+    assert_eq!(spec.rules.iter().map(|r| r.property).collect::<Vec<_>>(), vec![1]);
+    let [tried] = &spec.tries[..] else { panic!("{spec:?}") };
+    assert_eq!(tried.rules.iter().map(|r| (r.property, r.along)).collect::<Vec<_>>(), vec![(3, 0.0)]);
+    assert_eq!((tried.target.as_deref(), tried.alignment), (Some("--b"), [2, 0]));
+    assert_eq!(tried.lengths, vec![(0, Some([0.0, 20.0])), (4, Some([9.0, 0.0])), (7, Some([3.0, 0.0]))]);
+    // Over an important declaration of the element's: nothing.
+    let spec = a("@position-try --t { left: 1px; top: 2px } #a { position: absolute; left: 300px !important; position-try-fallbacks: --t }");
+    assert_eq!(spec.tries[0].lengths, vec![(1, Some([2.0, 0.0]))]);
+    // A box in flow has no options.
+    assert!(a("@position-try --t { left: 1px } #a { position-try-fallbacks: --t }").tries.is_empty());
+}
+
 /// `position-area` on an absolute box with a default anchor: its insets start at the area's edges, those on the anchor
 /// rules, and `normal` alignment goes toward the anchor (Chromium 158, WPT css-anchor-position
 /// `position-area-align-justify`). Without a default anchor, or on a box in flow, it does nothing.

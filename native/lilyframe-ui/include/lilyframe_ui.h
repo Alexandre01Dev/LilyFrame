@@ -2036,7 +2036,12 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
  *     7 in y), its anchor's name (0: the default anchor), along (double: an edge's or a center's fraction of the
  *     anchor's axis, 0 its left or top; a size's axis, 0 width, 1 height) and an offset (double, pixels); one rule
  *     per property;
- *   4 a fallback: its flips (uint8: LF_UI_ANCHOR_FLIP_BLOCK, LF_UI_ANCHOR_FLIP_INLINE).
+ *   4 a fallback: its flips (uint8: LF_UI_ANCHOR_FLIP_BLOCK, LF_UI_ANCHOR_FLIP_INLINE);
+ *   5 a fallback that is an @position-try rule: its flips, its default anchor's name (0: none), its justify-self and
+ *     its align-self (uint8 each: 1 start, 2 end, 3 center, 4 stretch, 5 normal, 0 as the style has it), a count
+ *     (uint8) of lengths, each its property (uint8: 0 left, 1 top, 2 right, 3 bottom, 4 width, 5 height, 6 to 9 the
+ *     left, top, right and bottom margins) then 0 for auto or 1, pixels and a percentage of the containing block
+ *     (doubles), and a count (uint8) of rules, each as in 3 without its tag: they stand in place of the node's.
  * Names and the default anchor at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
  * fallbacks. The record is read whole before anything is kept: one cut short, with an unknown tag or a value out
  * of range is LF_UI_MALFORMED_OPERATION, one past the bounds (or longer than LF_UI_MAX_ANCHOR_RECORD bytes)
@@ -2047,7 +2052,7 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
 #define LF_UI_MAX_ANCHOR_NAMES 8u
 #define LF_UI_MAX_ANCHOR_RULES 8u
 #define LF_UI_MAX_ANCHOR_FALLBACKS 16u
-#define LF_UI_MAX_ANCHOR_RECORD 512u
+#define LF_UI_MAX_ANCHOR_RECORD 8192u
 #define LF_UI_ANCHOR_FLIP_BLOCK 1u
 #define LF_UI_ANCHOR_FLIP_INLINE 2u
 uint32_t lf_ui_document_set_anchors(lf_ui_document *document, lf_ui_node_id node, const uint8_t *record,

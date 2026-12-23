@@ -212,7 +212,7 @@ pub const MULTICOL_FLAGS: u32 = 0b11_1111_1111;
 pub const MAX_ANCHOR_NAMES: usize = 8;
 pub const MAX_ANCHOR_FALLBACKS: usize = 16;
 /// `LF_UI_MAX_ANCHOR_RECORD`.
-pub const MAX_ANCHOR_RECORD: usize = 512;
+pub const MAX_ANCHOR_RECORD: usize = 8192;
 /// `LF_UI_MULTICOL_MAX_COUNT`.
 pub const MULTICOL_MAX_COUNT: u32 = 65535;
 /// `LF_UI_RULE_OUTSET`, the last rule style.

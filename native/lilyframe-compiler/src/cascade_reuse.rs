@@ -14,6 +14,8 @@ pub(super) enum Other {
     Starting(Complex, Rc<Vec<Declaration>>, i32),
     /// An @counter-style rule.
     CounterStyle(String, Vec<Declaration>),
+    /// An @position-try rule.
+    PositionTry(String, Rc<Vec<Declaration>>),
     /// The sheet has @container rules.
     Container,
 }
@@ -130,6 +132,10 @@ impl Cascade {
             Other::CounterStyle(name, descriptors) => match self.counter_styles.iter_mut().find(|(key, _)| key == name) {
                 Some(entry) => entry.1 = descriptors.clone(),
                 None => self.counter_styles.push((name.clone(), descriptors.clone())),
+            },
+            Other::PositionTry(name, declarations) => match self.position_tries.iter_mut().find(|(key, _)| key == name) {
+                Some(entry) => entry.1 = declarations.clone(),
+                None => self.position_tries.push((name.clone(), declarations.clone())),
             },
             Other::Container => self.container_rules = true,
         }

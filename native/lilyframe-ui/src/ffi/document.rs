@@ -1840,7 +1840,7 @@ pub unsafe extern "C" fn lf_ui_document_want_scene(document: *mut UiDocumentHand
 }
 
 /// The longest anchor record `lf_ui_document_set_anchors` reads: more than the bounds let one hold.
-pub(crate) const MAX_ANCHOR_RECORD: u32 = 512;
+pub(crate) const MAX_ANCHOR_RECORD: u32 = 8192;
 
 /// Give a node its anchor record (CSS Anchor Positioning 1, `UiDocument::set_anchors`): the names it is an anchor by,
 /// its default anchor, the insets and sizes its anchors give it, the axes it is centered on one in (`anchor-center`)

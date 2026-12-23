@@ -484,8 +484,10 @@ fn core_places(page: &Page, n: usize, named: &HashMap<String, Vec<usize>>) -> bo
         let style = &page.nodes[p].style;
         [style.overflow(), style.overflow_y()].iter().any(|&o| matches!(o, OVERFLOW_HIDDEN | OVERFLOW_SCROLL | OVERFLOW_AUTO))
     };
-    let names = spec.rules.iter().map(|rule| rule.name.as_deref().or(spec.target.as_deref()));
-    for name in names.chain(std::iter::once(spec.target.as_deref())).flatten() {
+    let tries = spec.tries.iter().map(|tried| (&tried.rules, tried.target.as_deref()));
+    let options = std::iter::once((&spec.rules, spec.target.as_deref())).chain(tries);
+    let names = options.flat_map(|(rules, target)| rules.iter().map(move |rule| rule.name.as_deref().or(target)).chain(std::iter::once(target)));
+    for name in names.flatten() {
         let Some(anchor) = anchor_named(page, named, name, n) else { continue };
         let mut at = page.nodes[anchor].parent;
         // (Not the viewport's node: the window's scroll moves the box's containing block as much.)
@@ -3734,9 +3736,9 @@ impl View {
         // most pages have none (reading every node's record took 13 % of an animated page's frames).
         if self.anchored.as_ref().is_none_or(|(version, _)| *version != self.subtrees_version) {
             let anchors: Vec<usize> = (0..self.page.nodes.len())
-                .filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.names.is_empty() || !a.rules.is_empty()))
+                .filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.is_empty()))
                 .collect();
-            let found = anchors.iter().copied().filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.rules.is_empty())).collect();
+            let found = anchors.iter().copied().filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| a.places())).collect();
             self.anchored = Some((self.subtrees_version, found));
             self.anchor_written.retain(|n, _| anchors.binary_search(n).is_ok());
             self.anchor_nodes = anchors;
@@ -3790,17 +3792,45 @@ impl View {
                 found.or(Some((0.0, 0.0, viewport_w, viewport_h)))
             };
             let Some((cx, cy, cw, ch)) = cb else { continue };
-            let anchor_box = |view: &mut View, name: Option<&str>| -> Option<(f64, f64, f64, f64)> {
-                let name = name.or(spec.target.as_deref())?;
+            let anchor_box = |view: &mut View, name: Option<&str>, target: Option<&str>| -> Option<(f64, f64, f64, f64)> {
+                let name = name.or(target)?;
                 let a = anchor_named(&view.page, &named, name, n)?;
                 view.doc.read_box(a).map(|(b, _)| (b.x, b.y, b.width, b.height))
             };
+            let now = anchor_lengths(&self.page.nodes[n].style);
+            let given = match self.anchor_written.get(&n) {
+                Some(&(given, written)) if written == now => given,
+                _ => now,
+            };
             // The rules' values, as given and as each fallback flips them: (property, pixels).
             let mut options: Vec<Vec<(u8, f64)>> = Vec::new();
+            let mut tries = spec.tries.iter();
             for flips in std::iter::once(0u8).chain(spec.fallbacks.iter().copied()) {
                 let mut values = Vec::new();
-                    // (`anchor-center`'s axes, 6 and 7, after the option is chosen.)
-                for r in spec.rules.iter().filter(|r| r.property <= 5) {
+                // An @position-try rule's: its rules, and the insets and sizes it gives (its margins and its alignment are
+                // the core's alone).
+                let tried = if flips & lilyframe_compiler::anchor::TRY != 0 { tries.next() } else { None };
+                let (rules, target) = tried.map_or((&spec.rules, spec.target.as_deref()), |t| (&t.rules, t.target.as_deref()));
+                for &(property, length) in tried.iter().flat_map(|t| &t.lengths).filter(|l| l.0 <= 5) {
+                    let of = if matches!(property, 1 | 3 | 5) { ch } else { cw };
+                    let property = match property {
+                        1 | 3 if flips & 1 != 0 => 4 - property,
+                        0 | 2 if flips & 2 != 0 => 2 - property,
+                        _ => property,
+                    };
+                    if let Some([px, percent]) = length {
+                        values.push((property, px + percent / 100.0 * of));
+                    }
+                }
+                // (Those another option gives stay the box's own in this one.)
+                for property in spec.tries.iter().flat_map(|t| &t.lengths).map(|l| l.0).filter(|&p| p <= 5) {
+                    let own = given[property as usize];
+                    if tried.is_none_or(|t| t.lengths.iter().all(|l| l.0 != property)) && !matches!(own, Length::Auto) && !values.iter().any(|v| v.0 == property) {
+                        values.push((property, own.resolve(if matches!(property, 1 | 3 | 5) { ch } else { cw })));
+                    }
+                }
+                // (`anchor-center`'s axes, 6 and 7, after the option is chosen.)
+                for r in rules.iter().filter(|r| r.property <= 5) {
                     let (mut property, mut along) = (r.property, r.along);
                     if flips & 1 != 0 && (property == 1 || property == 3) {
                         (property, along) = (4 - property, 1.0 - along);
@@ -3808,7 +3838,7 @@ impl View {
                     if flips & 2 != 0 && (property == 0 || property == 2) {
                         (property, along) = (2 - property, 1.0 - along);
                     }
-                    let Some((ax, ay, aw, ah)) = anchor_box(self, r.name.as_deref()) else { continue };
+                    let Some((ax, ay, aw, ah)) = anchor_box(self, r.name.as_deref(), target) else { continue };
                     let value = match property {
                         0 => ax + along * aw - cx,
                         1 => ay + along * ah - cy,
@@ -3818,6 +3848,7 @@ impl View {
                             if along == 0.0 { aw } else { ah }
                         }
                     } + r.offset;
+                    values.retain(|v| v.0 != property);
                     values.push((property, value));
                 }
                 options.push(values);
@@ -3842,16 +3873,11 @@ impl View {
                 .filter(|r| r.property >= 6)
                 .filter_map(|r| {
                     let axis = usize::from(r.property - 6);
-                    let (ax, ay, aw, ah) = anchor_box(self, r.name.as_deref())?;
+                    let (ax, ay, aw, ah) = anchor_box(self, r.name.as_deref(), spec.target.as_deref())?;
                     Some((axis, if axis == 0 { ax + r.along * aw - cx } else { ay + r.along * ah - cy } + r.offset))
                 })
                 .collect();
             let at = |p: u8| [344usize, 360, 376, 392][p as usize];
-            let now = anchor_lengths(&self.page.nodes[n].style);
-            let given = match self.anchor_written.get(&n) {
-                Some(&(given, written)) if written == now => given,
-                _ => now,
-            };
             self.anchor_written.insert(n, (given, now));
             if !centers.is_empty() {
                 let style = &self.page.nodes[n].style;
@@ -8769,6 +8795,36 @@ mod anchor_tests {
         // Below its anchor it would pass the bottom (290 + 30 > 300): flipped, its bottom at the anchor's top.
         let (ub, _) = view.doc.read_box(u).unwrap();
         assert_eq!((ub.x, ub.y + ub.height), (250.0, 280.0));
+    }
+
+    /// The options of @position-try rules, for an absolute box (the core's to place) and a fixed one (the view's): the
+    /// first that fits gives its insets, its rules and its width, a percentage of the containing block; a name without a
+    /// rule is passed over (Chromium 152 on this page).
+    #[test]
+    fn an_anchored_box_takes_a_position_try_rule_when_its_own_does_not_fit() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } #w { position: relative; width: 200px; height: 100px }\
+            #a { position: absolute; left: 50px; top: 80px; width: 40px; height: 10px; anchor-name: --a }\
+            #b { position: fixed; left: 20px; top: 280px; width: 50px; height: 10px; anchor-name: --b }\
+            #t, #u { position: absolute; position-anchor: --a; top: anchor(bottom); left: 3px; width: 30px; height: 25px;\
+                 position-try-fallbacks: --gone, --above }\
+            #u { position: fixed; position-anchor: --b }\
+            @position-try --above { inset: auto; bottom: anchor(top); left: anchor(right); width: 10% }\
+            </style></head><body><div id=w><div id=a></div><div id=t></div></div><div id=b></div><div id=u></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-position-try-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        let of = |view: &mut super::View, id: &str| {
+            let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            let (b, _) = view.doc.read_box(n).unwrap();
+            (b.x, b.y, b.width, b.height)
+        };
+        assert_eq!(of(view, "t"), (90.0, 55.0, 20.0, 25.0));
+        assert_eq!(of(view, "u"), (70.0, 255.0, 40.0, 25.0));
+        assert!(!view.resolve_anchors(400.0, 300.0), "resolved once");
     }
 
     /// A box on an offset path of its containing block's: put where that is once both are laid out, moved with it, and
