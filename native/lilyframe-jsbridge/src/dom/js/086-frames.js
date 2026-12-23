@@ -382,13 +382,13 @@
     entry.window = entry.proxy = frameWindow(iframe, doc, lazyUrl);
     documents.get(doc).readyState = 'complete';
     if (atOnce) {
-      fireEvent(wrap(iframe), new Event('load'));
+      fireLoadOrError(iframe, 'load');
       return;
     }
     addInternalTimer(() => {
       if (frames.get(iframe) !== entry) return;
       fireEvent(frameEventTargets.get(entry.proxy), new Event('DOMContentLoaded'));
-      fireEvent(wrap(iframe), new Event('load'));
+      fireLoadOrError(iframe, 'load');
     }, 1);
   }
   // An iframe whose page is of another origin, as this world has it: an empty document of no script that nobody here
@@ -402,12 +402,12 @@
     entry.window = crossOriginFrameWindow(iframe);
     documents.get(doc).readyState = 'complete';
     if (atOnce) {
-      fireEvent(wrap(iframe), new Event('load'));
+      fireLoadOrError(iframe, 'load');
       return;
     }
     addInternalTimer(() => {
       if (frames.get(iframe) !== entry) return;
-      fireEvent(wrap(iframe), new Event('load'));
+      fireLoadOrError(iframe, 'load');
     }, 1);
   }
   // An iframe's page in a realm of its own: its document is built and its scripts run there. Its secure context is
@@ -477,12 +477,12 @@
     }
     entries.__lily_run();
     if (atOnce) {
-      fireEvent(wrap(iframe), new Event('load'));
+      fireLoadOrError(iframe, 'load');
       return;
     }
     addInternalTimer(() => {
       if (frames.get(iframe) !== entry) return;
-      fireEvent(wrap(iframe), new Event('load'));
+      fireLoadOrError(iframe, 'load');
     }, 1);
   }
   // The realm of an iframe's about:blank or srcdoc page this world already holds (frameWindow's `lazyUrl`), made the

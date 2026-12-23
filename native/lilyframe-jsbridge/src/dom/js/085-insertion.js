@@ -342,7 +342,7 @@
     }
     const module = scriptKind(id) === 'module';
     if (N.getAttr(id, 'src') !== null) {
-      if (runScriptElement(id, module, true)) fireEvent(wrap(id), new Event('load'));
+      if (runScriptElement(id, module, true)) fireLoadOrError(id, 'load');
     } else runScriptElement(id, module);
   }
   function streamInto(context, parent, reference, options, safe) {

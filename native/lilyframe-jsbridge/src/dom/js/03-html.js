@@ -1958,8 +1958,7 @@
       const waiting = state.waiters;
       state.waiters = [];
       for (const [resolve, reject] of waiting) settleDecode(state, resolve, reject);
-      const target = pin || wrap(id);
-      if (target) fireEvent(target, new Event(rec ? 'load' : 'error'));
+      fireLoadOrError(id, rec ? 'load' : 'error', pin);
     };
     // Another origin's, answered later by the host (its record in a task of its own), this realm running meanwhile: a
     // page from the web's asked of its network first (an Electron app's main process, as a renderer's go through its

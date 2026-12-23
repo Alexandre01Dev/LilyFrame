@@ -687,6 +687,32 @@ fn security_the_handler_attributes_of_inert_nodes_are_not_compiled() {
     as_chromium(include_str!("tests/inert_handlers.js"), include_str!("tests/inert_handlers.txt"));
 }
 
+/// The cases of a script of `src/tests/` (`{ parts, cases }`), each on a page of its own whose iframes run scripts, held to
+/// what Chromium 152 answered: a line a case, its name first.
+fn cases_as_chromium(script: &str, chromium: &str) {
+    let mut differing = Vec::new();
+    for line in chromium.lines() {
+        let (name, wanted) = line.split_once(": ").unwrap_or_else(|| (line.trim_end_matches(':'), ""));
+        let w = World::new();
+        w.call("__lily_load", &PAGE.replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
+        w.call("__lily_run", "");
+        let all = script[script.find("({").unwrap()..].trim_end();
+        let said = settle(&w, &format!("const all = {all}; const p = all.parts(); await all.cases.{name}(p); return p.log.join(' | ');"));
+        let said = w.eval(&format!("JSON.parse({})", crate::json::quote(&said)));
+        if said != wanted {
+            differing.push(format!("{name}\n    Chromium {wanted}\n        here {said}"));
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+/// The `load` or `error` of an image, a script, a sheet or an iframe is heard by whoever listens, wherever and however the
+/// listener was added, in the order it always was (fireLoadOrError makes no event where nobody does).
+#[test]
+fn the_load_of_a_resource_is_heard_by_whoever_listens() {
+    cases_as_chromium(include_str!("tests/load_listeners.js"), include_str!("tests/load_listeners.txt"));
+}
+
 /// A template the page's own markup has: its contents, made from what the host gives, are as inert.
 #[test]
 fn security_the_contents_of_a_template_in_the_page_are_inert() {

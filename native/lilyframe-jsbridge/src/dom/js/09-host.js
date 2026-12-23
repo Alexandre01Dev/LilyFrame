@@ -1262,8 +1262,8 @@
       if (code === undefined || code === null) {
         hostCall('console', ['error', `Failed to load the script ${src}.`]);
         currentScript = previous;
-        if (errorNow) fireEvent(wrap(id), new Event('error'));
-        else queueTask(() => fireEvent(wrap(id), new Event('error')));
+        if (errorNow) fireLoadOrError(id, 'error');
+        else queueTask(() => fireLoadOrError(id, 'error'));
         return false;
       }
     } else {
@@ -1292,7 +1292,7 @@
   const askedName = (id, src, module) => (module ? asModule(comingName(src), asksCookies(id)) : comingName(src));
   const comingName = (src) => (src = src.trim(), src.startsWith('/') || /^https?:/i.test(src) ? src : sitePath(scriptAddress(src) || src));
   function runInsertedScript(id, module) {
-    const run = () => { if (runScriptElement(id, module)) fireEvent(wrap(id), new Event('load')); };
+    const run = () => { if (runScriptElement(id, module)) fireLoadOrError(id, 'load'); };
     const ordered = wrap(id).async === false;
     const src = N.getAttr(id, 'src').trim();
     if (/^https?:/i.test(currentURL()) && src !== '' && !/^(blob|data):/i.test(src)) {
@@ -1327,7 +1327,7 @@
       // workbench maps each style sheet it imports so); one with src is an error, as in a browser.
       if (kind === 'importmap') {
         alreadyStarted.add(id);
-        if (N.getAttr(id, 'src') !== null) queueTask(() => fireEvent(wrap(id), new Event('error')));
+        if (N.getAttr(id, 'src') !== null) queueTask(() => fireLoadOrError(id, 'error'));
         else addImportMap(N.string(id, 4));
         return;
       }
@@ -1413,7 +1413,7 @@
       const come = () => {
         if (sheetRequests.get(id) !== n) return;
         sheetRequests.delete(id);
-        if (sheetLink(id)) fireEvent(wrap(id), new Event(!readNow(id) || sheetExists(href) ? 'load' : 'error'));
+        if (sheetLink(id)) fireLoadOrError(id, !readNow(id) || sheetExists(href) ? 'load' : 'error');
       };
       const name = sheetComing(id, href);
       if (name === null) return queueTask(come);
@@ -1428,7 +1428,7 @@
         // (One a script changed meanwhile has asked for its event by itself.)
         const href = N.getAttr(id, 'href');
         if (href === null || href.trim() === '' || sheetRequests.has(id) || !sheetLink(id)) continue;
-        fireEvent(wrap(id), new Event(!readNow(id) || sheetExists(href) ? 'load' : 'error'));
+        fireLoadOrError(id, !readNow(id) || sheetExists(href) ? 'load' : 'error');
         checkpoint();
       }
     };
@@ -1631,7 +1631,7 @@
   // HTML's script end tag: a microtask checkpoint first (observers hear of what the parser put in).
   function runParsedScript(id) {
     checkpoint();
-    if (runScriptElement(id, false)) fireEvent(wrap(id), new Event('load'));
+    if (runScriptElement(id, false)) fireLoadOrError(id, 'load');
     checkpoint();
   }
   // The name of a script of the page whose file is on its way, null for one that is there: a page from the web is shown,
@@ -1692,7 +1692,7 @@
         else {
           // HTML's script end tag: a microtask checkpoint first (observers hear of what the parser put in).
           checkpoint();
-          if (runScriptElement(c, false)) fireEvent(wrap(c), new Event('load'));
+          if (runScriptElement(c, false)) fireLoadOrError(c, 'load');
         }
         checkpoint();
         continue;
@@ -1808,7 +1808,7 @@
   // A script written run; what it wrote in turn (after it) is then where the insertion point is.
   function runWritten(w, s) {
     if (scriptDepth === 0) checkpoint();
-    if (runScriptElement(s, false)) fireEvent(wrap(s), new Event('load'));
+    if (runScriptElement(s, false)) fireLoadOrError(s, 'load');
     const inner = writeState;
     if (inner && inner !== w && inner.parent === w.parent && N.parent(inner.last) === w.parent) w.last = inner.last;
     writeState = w;
@@ -2603,7 +2603,7 @@
     readyState = 'interactive';
     timePage('domInteractive');
     const run = (id, module) => {
-      if (runScriptElement(id, module) || module) fireEvent(wrap(id), new Event('load'));
+      if (runScriptElement(id, module) || module) fireLoadOrError(id, 'load');
       checkpoint();
     };
     for (const [id, module] of later) {
