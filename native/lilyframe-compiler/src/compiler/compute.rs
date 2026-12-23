@@ -394,15 +394,9 @@ impl Compilation {
         // theirs as much as fill's, and an icon's `stroke: currentColor` on the svg's class is what colours its paths.
         let inline = self.dom[svg].attr("style").map(str::to_string);
         let (cascaded, _) = self.cascade.cascade_shared(&self.dom, svg, inline.as_deref());
-        // Its overflow from the page's rules: hidden unless they say otherwise (svg.css: `svg:not(:root) { overflow:
-        // hidden }`); visible (or auto) written on its root, where the SVG engine and the host read it, which then draw
-        // what reaches past its box (Tadpole's graph draws its wires in an svg of 1×1 px).
-        let overflow_visible = cascaded
-            .iter()
-            .rev()
-            .find(|d| matches!(d.declaration.property.as_str(), "overflow" | "overflow-x" | "overflow-y"))
-            .and_then(|d| d.declaration.value.split_whitespace().next().map(str::to_ascii_lowercase))
-            .is_some_and(|v| v == "visible" || v == "auto");
+        // Its overflow, which the browser's sheet hides: visible (or auto) written on its root, where the SVG engine and the
+        // host read it, which then draw what reaches past its box (Tadpole's graph draws its wires in an svg of 1×1 px).
+        let overflow_visible = matches!(c.overflow_x.as_str(), "visible" | "auto");
         // A value naming the page's custom properties (fill="var(--bs-secondary-color)", Bootstrap's theme colours) takes
         // their values here, as Edge resolves them: the SVG renderer reads plain colours (the C# host's 0e5a24f9).
         let custom = c.custom.clone();

@@ -405,6 +405,19 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         _ => UiOverflow::Visible,
     };
     s.overflow = lot48::overflow_word(axis(&x), axis(&y));
+    // An svg's picture is cut at its box as it is drawn: hidden, as the browser's sheet has it, the core only sizes it as
+    // what scrolls, whose automatic minimum is 0 (an icon in a row too narrow for it; Chromium 152, WPT css-overflow
+    // `display-flex-svg-overflow-default`), and cuts what round corners take.
+    if tag == "svg" && x == "hidden" && y == "hidden" {
+        for least in [&mut s.min_width, &mut s.min_height] {
+            if least.unit == UiLengthUnit::Auto {
+                *least = UiLength::Zero;
+            }
+        }
+        if c.radii == UiCorners::default() && c.radii_percent == UiCorners::default() {
+            s.overflow = UiOverflow::Visible;
+        }
+    }
     // A table's row groups, rows, column groups and columns are laid out in their table's direction and writing mode,
     // whatever their own: Blink's StyleAdjuster gives them their parent's writing mode (CSS Writing Modes 4 §2.1: it does
     // not apply to them), and its table layout places the cells in the table's direction (CSS 2.1 §17.5, WPT CSS2

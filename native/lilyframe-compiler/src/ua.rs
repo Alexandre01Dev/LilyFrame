@@ -102,6 +102,7 @@ sup { vertical-align: super; font-size: smaller; }
 pre, listing, xmp, plaintext, code, kbd, samp, tt { font-family: monospace; }
 pre, listing, xmp, plaintext { white-space: pre; }
 nobr { white-space: nowrap; }
+svg:not(:root) { overflow: hidden; }
 a:any-link { color: light-dark(#0000ee, #9e9eff); text-decoration: underline; cursor: pointer; }
 hr { color: gray; }
 mark { background-color: yellow; color: black; }
