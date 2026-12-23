@@ -72,12 +72,14 @@ enum Node {
 
 struct Tree {
     nodes: Vec<(Node, Option<u32>)>,
+    /// Each node's first and last child and its next sibling, found without a walk: a test counts reads over a long run.
+    links: Vec<[Option<u32>; 3]>,
     aligns: Vec<VerticalAlign>,
     /// Inline boxes given the test font as their own.
     fonts: Vec<bool>,
     /// Every box takes nothing of its font on a line without a text of its own (`TextStyle::hollow`).
     hollow: bool,
-    /// How many times an item of it was read.
+    /// How many times a node of it was looked at: its item, or the way to another.
     read: std::cell::Cell<usize>,
 }
 
@@ -85,6 +87,7 @@ impl Tree {
     fn new() -> Tree {
         Tree {
             nodes: vec![(Node::Container, None)],
+            links: vec![[None; 3]],
             aligns: vec![VerticalAlign::Baseline],
             fonts: vec![false],
             hollow: false,
@@ -94,9 +97,15 @@ impl Tree {
 
     fn add(&mut self, parent: u32, node: Node) -> u32 {
         self.nodes.push((node, Some(parent)));
+        self.links.push([None; 3]);
         self.aligns.push(VerticalAlign::Baseline);
         self.fonts.push(false);
-        (self.nodes.len() - 1) as u32
+        let node = (self.nodes.len() - 1) as u32;
+        match self.links[parent as usize][1].replace(node) {
+            Some(before) => self.links[before as usize][2] = Some(node),
+            None => self.links[parent as usize][0] = Some(node),
+        }
+        node
     }
 
     fn aligned(&mut self, parent: u32, node: Node, align: VerticalAlign) -> u32 {
@@ -106,8 +115,7 @@ impl Tree {
     }
 
     fn children(&self, node: u32) -> impl Iterator<Item = u32> + '_ {
-        (0..self.nodes.len() as u32)
-            .filter(move |&child| self.nodes[child as usize].1 == Some(node))
+        std::iter::successors(self.links[node as usize][0], move |&child| self.links[child as usize][2])
     }
 }
 
@@ -169,15 +177,17 @@ impl Source for Tree {
     }
 
     fn first_child(&self, node: u32) -> Option<u32> {
+        self.read.set(self.read.get() + 1);
         self.children(node).next()
     }
 
     fn next_sibling(&self, node: u32) -> Option<u32> {
-        let parent = self.nodes[node as usize].1?;
-        (node + 1..self.nodes.len() as u32).find(|&next| self.nodes[next as usize].1 == Some(parent))
+        self.read.set(self.read.get() + 1);
+        self.links[node as usize][2]
     }
 
     fn parent(&self, node: u32) -> Option<u32> {
+        self.read.set(self.read.get() + 1);
         self.nodes[node as usize].1
     }
 
@@ -1558,8 +1568,8 @@ fn spaces_between_empty_boxes_do_not_read_on() {
         assert_eq!(collect.words[1], word(last, "A", 8.0 - 0.25 + 4.0 - 0.5, 13.0), "{count}");
         tree.read.get()
     };
-    let (few, many) = (laid(10_000), laid(40_000));
-    assert!(many < 5 * few && many < 40 * 40_000, "{few} items read, then {many}");
+    let (few, many) = (laid(1_000), laid(4_000));
+    assert!(many < 5 * few && many < 60 * 4_000, "{few} looks, then {many}");
 }
 
 /// `text-align-last` (CSS Text 3 §6.3) places a run's last line: where `text-align` says, but a justified one at the
