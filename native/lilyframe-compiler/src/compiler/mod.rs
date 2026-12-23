@@ -3,7 +3,7 @@
 
 mod apply;
 mod border_image;
-pub(crate) use apply::computed_where_declared;
+pub(crate) use apply::{computed_where_declared, siblings_counted};
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod combine;
@@ -16,6 +16,7 @@ mod density;
 pub mod emphasis;
 mod facts;
 mod finish;
+mod first_line;
 mod grid;
 mod hints;
 mod joins;
@@ -32,6 +33,7 @@ mod snap;
 pub mod spatial;
 mod states;
 mod structure;
+mod taken;
 mod text_case;
 mod text_items;
 
@@ -590,6 +592,11 @@ pub struct Compilation {
     pub(crate) said: Said,
     pub(crate) annotations: HashMap<NodeId, ruby::Annotation>,
     pub(crate) columns: HashMap<NodeId, ruby::Column>,
+    /// The elements whose first line had a style when they were last built, and what those being built hold for it
+    /// (`first_line.rs`).
+    pub(crate) first_lined: std::collections::HashSet<ElementId>,
+    pub(crate) first_lines: first_line::FirstLines,
+    pub(crate) taken: taken::Taken,
     /// Whether the boxes asked about have a line in them (`Compilation::has_line`), while elements are built: a box built
     /// keeps what it holds until they are.
     pub(crate) lines: std::cell::RefCell<Option<HashMap<NodeId, bool>>>,
@@ -631,6 +638,10 @@ pub struct Compilation {
     pub(crate) viewport_elements: HashSet<ElementId>,
     /// The elements sized in container query units: styled again as their containers are laid out at other sizes.
     pub(crate) container_units: HashSet<ElementId>,
+    /// What is applied is a pseudo-element's of `current_element`, which may be its container (`query_size`).
+    pub(crate) of_pseudo: bool,
+    /// The elements whose values read `sibling-index()` or `sibling-count()`: styled again as their siblings come and go.
+    pub(crate) sibling_readers: HashSet<ElementId>,
     /// The containers the layouts measured (`containers`).
     pub(crate) measured: HashMap<ElementId, containers::Measured>,
     /// Those of them the last layout gave another size than what they hold is styled for, first those no layout before
@@ -641,7 +652,8 @@ pub struct Compilation {
     pub(crate) uses_viewport: bool,
     /// The element being computed (`compute`): where a container query unit looks for its container.
     pub(crate) current_element: Option<ElementId>,
-    /// Whether what is being computed read an attribute (`attr()`): not another element's then.
+    /// Whether what is being computed read an attribute (`attr()`) or the element's place among its siblings: not another
+    /// element's then.
     pub(crate) reads_attributes: bool,
     /// The last `content` declared to what declarations were just applied to.
     pub(crate) content_declared: Option<Rc<crate::css_parser::Declaration>>,
@@ -719,6 +731,8 @@ pub struct Compilation {
     pub(crate) face_memo: FaceMemo,
     /// Whether a text's list began with a family without the space, passed over for its first font (`family_of`).
     pub(crate) spaceless: std::cell::Cell<bool>,
+    /// Whether a text's face came of an @font-face rule with settings of its own (`face_settings`).
+    pub(crate) rules_set: std::cell::Cell<bool>,
     /// By a platform face: the characters past ASCII known to stay in it (`engine_runs`).
     pub(crate) own_characters: std::cell::RefCell<HashMap<String, HashSet<char>>>,
     /// How many nodes the tree's top reaches, when known: kept by `structure::rebuild_reconciling`, forgotten by a
@@ -828,6 +842,9 @@ impl Compilation {
             said: Said::Nothing,
             annotations: Default::default(),
             columns: Default::default(),
+            first_lined: Default::default(),
+            first_lines: Default::default(),
+            taken: Default::default(),
             lines: Default::default(),
             scroll_scopes: Vec::new(),
             beside: HashMap::new(),
@@ -846,6 +863,8 @@ impl Compilation {
             reading_late: false,
             viewport_elements: HashSet::new(),
             container_units: HashSet::new(),
+            of_pseudo: false,
+            sibling_readers: HashSet::new(),
             measured: HashMap::new(),
             moved_containers: Default::default(),
             current_element: None,
@@ -884,6 +903,7 @@ impl Compilation {
             around_mark: 0,
             face_memo: Default::default(),
             spaceless: Default::default(),
+            rules_set: Default::default(),
             own_characters: Default::default(),
             live_nodes: None,
         }

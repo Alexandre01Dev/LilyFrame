@@ -1763,7 +1763,7 @@ fn text_leaves(page: &crate::page::Page, node: usize) -> Vec<usize> {
     let mut out = Vec::new();
     let mut stack = vec![node];
     while let Some(n) = stack.pop() {
-        let Some(node) = page.nodes.get(n) else { continue };
+        let Some(node) = page.nodes.get(n).filter(|node| !node.style.first_line()) else { continue };
         if node.text.is_some() {
             out.push(n);
         }
@@ -3472,6 +3472,25 @@ mod tests {
         assert!(!super::kept_at_its_origin("https://other.test/img/a.png", &mine), "another origin's address");
         assert!(super::kept_at_its_origin("app-x://app/a.png", &elsewhere), "an app's own scheme");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_page_starts_an_engine_for_its_scripts_alone() {
+        let of = |document: &str| super::Dom { document: document.into(), ..Default::default() }.has_scripts();
+        for needs in [
+            r#"{"i":1,"t":"script","a":{},"c":[]}"#,
+            r#"{"i":1,"t":"p","a":{"id":"a","onclick":"b()"},"c":[]}"#,
+        ] {
+            assert!(of(needs), "{needs}");
+        }
+        for without in [
+            r#"{"i":1,"t":"p","a":{"title":"\"onclick\":"},"c":[{"i":2,"x":"\"t\":\"script\""}]}"#,
+            r#"{"i":1,"t":"details","a":{},"c":[{"i":2,"t":"summary","a":{},"c":[]}]}"#,
+            r#"{"i":1,"t":"button","a":{"popovertarget":"menu"},"c":[]}"#,
+            r#"{"i":1,"t":"button","a":{"commandfor":"box","command":"show-modal"},"c":[]}"#,
+        ] {
+            assert!(!of(without), "{without}");
+        }
     }
 
     #[test]

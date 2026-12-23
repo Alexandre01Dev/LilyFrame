@@ -65,6 +65,19 @@ impl Turn {
     }
 }
 
+/// Beside the turns' bits (`Facts::bits`): it takes its parent's value by name, of a property that is not inherited
+/// (`padding: inherit`).
+pub(super) const TAKES: u16 = 1 << 15;
+const _: () = assert!(Turn::Rest as u8 == 14);
+
+/// Whether a declaration does. (A `var()` may give the word from its fallback alone, a custom property's own `inherit`
+/// being that property's.)
+fn takes(property: &str, value: &str) -> bool {
+    const WORD: &str = "inherit";
+    let named = value.eq_ignore_ascii_case(WORD) || has_substitution(value) && value.to_ascii_lowercase().contains(WORD);
+    named && !super::INHERITED.contains(&property) && !matches!(property, "color" | "cursor" | "visibility" | "list-style-type" | "list-style-position" | "list-style-image")
+}
+
 /// What `apply` asks of a property's name.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Traits {
@@ -119,6 +132,8 @@ pub(super) enum Says {
 
 pub(super) struct Facts {
     pub turn: Turn,
+    /// Its turn's, and `TAKES`.
+    pub bits: u16,
     /// A custom property's name, and its value when it is the declaration's as written.
     pub custom: Option<(Rc<str>, CustomValue)>,
     /// None for a property that is another in the element's writing mode, or by another name.
@@ -133,14 +148,15 @@ impl Facts {
         let value = d.value.trim();
         if turn == Turn::Custom {
             let as_written = !["initial", "inherit", "unset"].iter().any(|w| value.eq_ignore_ascii_case(w)) && !super::apply::reads_attribute(value);
-            return Facts { turn, custom: as_written.then(|| (property.into(), CustomValue::new(value))), traits: None, says: Says::Unsure };
+            return Facts { turn, bits: turn.bit(), custom: as_written.then(|| (property.into(), CustomValue::new(value))), traits: None, says: Says::Unsure };
         }
+        let bits = turn.bit() | if takes(property, value) { TAKES } else { 0 };
         if property == "word-wrap" || crate::values::logical_to_physical(property) != property {
-            return Facts { turn, custom: None, traits: None, says: Says::Unsure };
+            return Facts { turn, bits, custom: None, traits: None, says: Says::Unsure };
         }
         let traits = Traits::of(property);
         let says = if traits.apart { Says::Unsure } else { says(property, value, traits) };
-        Facts { turn, custom: None, traits: Some(traits), says }
+        Facts { turn, bits, custom: None, traits: Some(traits), says }
     }
 }
 

@@ -370,6 +370,11 @@ impl Style {
         self.u32_at(784) & 3 != 0
     }
 
+    /// Whether the node is for its block's first line only (`LF_UI_CONTAIN_FIRST_LINE`): no box of its own.
+    pub fn first_line(&self) -> bool {
+        self.display() == DISPLAY_NONE && self.u32_at(784) & crate::core::CONTAIN_FIRST_LINE != 0
+    }
+
     /// Whether the absolute boxes in it have it as their containing block: it is positioned or transformed (CSS Transforms
     /// 1 §2; not an inline box, which is not), and has a box.
     pub fn contains_absolute(&self) -> bool {

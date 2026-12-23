@@ -691,7 +691,8 @@ impl View {
             if c.kind != crate::core::PAINT_TEXT {
                 return false;
             }
-            let Some(leaf) = self.doc.node_of(c.node).filter(|&n| self.page.nodes[n].selectable) else { return false };
+            let leaf = self.doc.node_of(c.node).map(|n| self.page.stands_for(n).unwrap_or(n));
+            let Some(leaf) = leaf.filter(|&n| self.page.nodes[n].selectable) else { return false };
             let (left, top) = (origin.0 + c.rect.x, origin.1 + c.rect.y + self.shift(Some(leaf)));
             y >= top && y < top + c.rect.height && x >= left && x < left + c.rect.width
         })

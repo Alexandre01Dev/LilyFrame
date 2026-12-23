@@ -236,7 +236,7 @@ impl Compilation {
         declarations.extend(self.pseudo_of.get(&element).into_iter().flat_map(|all| all.iter()).filter(|p| named(&p.0)).map(|p| p.1.declaration.clone()));
         let content = declarations.iter().rev().find(|d| d.property == "content" && super::pseudo::content_valid(&d.value)).map(|d| d.value.trim().to_string());
         declarations.extend(parse_declarations(keeps).into_iter().map(Rc::new));
-        self.current_element = Some(element);
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         let mut p = Computed::inherit(c);
         p.parent_display = around;
         let expanded = expand(declarations, own, &mut self.warnings);

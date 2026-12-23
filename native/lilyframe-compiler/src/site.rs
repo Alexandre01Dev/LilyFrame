@@ -1895,6 +1895,11 @@ pub fn site_faces() -> Vec<String> {
     site_face_table().lock().unwrap().keys().cloned().collect()
 }
 
+/// Whether a site has faces of its own.
+pub fn has_site_faces() -> bool {
+    !site_face_table().lock().unwrap().is_empty()
+}
+
 /// The file of a site's own face.
 pub fn site_face_file(face: &str) -> Option<String> {
     site_face_entry(face)?.get().cloned()
@@ -1950,7 +1955,7 @@ fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
 }
 
 /// A face's font, with the line metrics of the font it stands in for (`fallback::stand_in_lines`).
-fn face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
+pub(crate) fn face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
     let file = face_file(face)?;
     let Some((ascent, descent, gap, em)) = crate::fallback::stand_in_lines(face) else { return loaded_font(&file) };
     static STAND_INS: OnceLock<Mutex<HashMap<String, Option<std::sync::Arc<TrueType>>>>> = OnceLock::new();
@@ -1963,6 +1968,17 @@ pub fn font_metrics(face: &str, size: f64) -> Option<(f64, f64)> {
     let font = face_font(face)?;
     let (ascent, descent, gap) = font.line_metrics(size);
     Some((font.advance('0' as u32, size).unwrap_or(size / 2.0), ascent + descent + gap))
+}
+
+/// The ascent and the descent (positive) of a face at a size, as its lines have them.
+pub fn content_area(face: &str, size: f64) -> Option<(f64, f64)> {
+    let (ascent, descent, _) = face_font(face)?.line_metrics(size);
+    Some((ascent, descent))
+}
+
+/// How far the outlines of a text in a face at a size are from its start, on the left and on the right (None: not known).
+pub fn ink(face: &str, text: &str, size: f64) -> Option<(f64, f64)> {
+    face_font(face)?.ink(&face_file(face)?, text, size)
 }
 
 /// The x-height of a face, in ems: None for a face the host does not have or whose file does not say it.

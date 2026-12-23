@@ -397,59 +397,89 @@ pub fn live_image_size(src: &str) -> Option<(f64, f64)> {
     within_granted_image_roots(&full).then(|| lilyframe_compiler::site::image_size(&full)).flatten()
 }
 
-/// What a picture covers above an alpha (`shape-image-threshold`), for a float's `shape-outside`: one of the page's own
-/// only, a data: URL or a file of its site's folder `root` (another origin's is kept outside it, a redirect's too: CSS
-/// Shapes 1 §3.2 asks it with CORS, which the store does not know of), its data: URLs alone in an iframe (`frame`), whose
-/// origin is not known here. As the picture shows, turned by its EXIF orientation; at most as many rows as the core reads,
-/// each then all that several of the picture's cover.
-pub fn shape_rows(address: &str, threshold: f64, root: &str, frame: bool) -> Option<lilyframe_compiler::clip_path::ImageRows> {
-    use std::hash::BuildHasher;
-    const MOST_ROWS: usize = 4096;
-    type Seen = HashMap<([u64; 3], u64), (Option<(u64, std::time::SystemTime)>, Option<lilyframe_compiler::clip_path::ImageRows>)>;
-    type Hash = std::collections::hash_map::RandomState;
-    thread_local! {
-        static SEEN: std::cell::RefCell<Seen> = std::cell::RefCell::default();
-        static HASHES: [Hash; 2] = std::array::from_fn(|_| Hash::new());
-    }
-    let data = address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
-    if !data && (frame || !lilyframe_compiler::site::within_root(root, address)) {
-        return None;
-    }
-    let stamp = if data { None } else { lilyframe_compiler::held::stamp(address).and_then(|(length, modified)| Some((length, modified?))) };
-    // (By its length and two hashes: a data: URL may be long, and is asked again at each style of its float.)
-    let key = HASHES.with(|h| ([address.len() as u64, h[0].hash_one(address), h[1].hash_one(address)], threshold.to_bits()));
-    if let Some((_, rows)) = SEEN.with(|seen| seen.borrow().get(&key).filter(|(was, _)| *was == stamp).cloned()) {
-        return rows;
-    }
-    let read = || {
-        let bytes = lilyframe_compiler::site::read_image(address)?;
-        let (width, height, rgba) = crate::decode::as_shown(crate::decode::decode(&bytes)?, crate::decode::orientation(&bytes));
-        let (w, h) = (width as usize, height as usize);
-        if w == 0 || h == 0 || rgba.len() < w.checked_mul(h)?.checked_mul(4)? {
+/// The pixels a page's pictures may have together to be read for the shapes of its floats, drawn or decoded where its
+/// styles are computed: four SVG images of the largest size drawn (`svg_of_its_size`). A float has none past them.
+const PAGE_SHAPE_PIXELS: u64 = 1 << 26;
+
+/// The pictures a page's floats take their shapes from.
+#[derive(Default)]
+pub struct ShapePictures {
+    /// What each covers, by its address (its length and two hashes) and the alpha asked, with its file's stamp.
+    #[allow(clippy::type_complexity)]
+    seen: RefCell<HashMap<([u64; 3], u64), (Option<(u64, std::time::SystemTime)>, Option<lilyframe_compiler::clip_path::ImageRows>)>>,
+    hashes: [std::collections::hash_map::RandomState; 2],
+    /// Of `PAGE_SHAPE_PIXELS`.
+    spent: std::cell::Cell<u64>,
+}
+
+impl ShapePictures {
+    /// What a picture covers above an alpha (`shape-image-threshold`), for a float's `shape-outside`: one of the page's own
+    /// only, a data: URL or a file of its site's folder `root` (another origin's is kept outside it, a redirect's too: CSS
+    /// Shapes 1 §3.2 asks it with CORS, which the store does not know of), its data: URLs alone in an iframe (`frame`), whose
+    /// origin is not known here. As the picture shows, turned by its EXIF orientation; at most as many rows as the core reads,
+    /// each then all that several of the picture's cover.
+    pub fn rows(&self, address: &str, threshold: f64, root: &str, frame: bool) -> Option<lilyframe_compiler::clip_path::ImageRows> {
+        use std::hash::BuildHasher;
+        const MOST_ROWS: usize = 4096;
+        let data = address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+        if !data && (frame || !lilyframe_compiler::site::within_root(root, address)) {
             return None;
         }
-        let count = h.min(MOST_ROWS);
-        let mut rows = vec![[1.0f32, 0.0]; count];
-        for (y, pixels) in rgba.chunks_exact(w * 4).take(h).enumerate() {
-            let over = |pixel: &[u8]| f64::from(pixel[3]) > (threshold * 255.0).round();
-            let Some(first) = pixels.chunks_exact(4).position(over) else { continue };
-            let last = pixels.chunks_exact(4).rposition(over).unwrap_or(first) + 1;
-            let row = &mut rows[y * count / h];
-            let (from, to) = (first as f32 / w as f32, last as f32 / w as f32);
-            *row = if row[0] > row[1] { [from, to] } else { [row[0].min(from), row[1].max(to)] };
+        let stamp = if data { None } else { lilyframe_compiler::held::stamp(address).and_then(|(length, modified)| Some((length, modified?))) };
+        // (By its length and two hashes: a data: URL may be long, and is asked again at each style of its float.)
+        let [a, b] = &self.hashes;
+        let key = ([address.len() as u64, a.hash_one(address), b.hash_one(address)], threshold.to_bits());
+        if let Some((_, rows)) = self.seen.borrow().get(&key).filter(|(was, _)| *was == stamp) {
+            return rows.clone();
         }
-        Some(lilyframe_compiler::clip_path::ImageRows { size: (f64::from(width), f64::from(height)), rows: rows.into() })
-    };
-    let rows = read();
-    // (A few pictures' at a time.)
-    SEEN.with(|seen| {
-        let mut seen = seen.borrow_mut();
-        if seen.len() >= 64 {
-            seen.clear();
-        }
-        seen.insert(key, (stamp, rows.clone()));
-    });
-    rows
+        let spend = |pixels: u64| {
+            let spent = self.spent.get().saturating_add(pixels);
+            (spent <= PAGE_SHAPE_PIXELS).then(|| self.spent.set(spent))
+        };
+        // (A picture that is none counts as well: what is kept of it.)
+        spend(4096)?;
+        let read = || {
+            let bytes = lilyframe_compiler::site::read_image(address)?;
+            if let Some((width, height)) = crate::decode::size(&bytes) {
+                spend(u64::from(width) * u64::from(height))?;
+            }
+            let drawn = || svg_of_its_size(&lilyframe_compiler::site::decode_text(&bytes), &spend);
+            let picture = match crate::decode::decode(&bytes) {
+                Some(picture) => crate::decode::as_shown(picture, crate::decode::orientation(&bytes)),
+                None => drawn()?,
+            };
+            let (width, height, rgba) = picture;
+            let (w, h) = (width as usize, height as usize);
+            if w == 0 || h == 0 || rgba.len() < w.checked_mul(h)?.checked_mul(4)? {
+                return None;
+            }
+            let count = h.min(MOST_ROWS);
+            let mut rows = vec![[1.0f32, 0.0]; count];
+            for (y, pixels) in rgba.chunks_exact(w * 4).take(h).enumerate() {
+                let over = |pixel: &[u8]| f64::from(pixel[3]) > (threshold * 255.0).round();
+                let Some(first) = pixels.chunks_exact(4).position(over) else { continue };
+                let last = pixels.chunks_exact(4).rposition(over).unwrap_or(first) + 1;
+                let row = &mut rows[y * count / h];
+                let (from, to) = (first as f32 / w as f32, last as f32 / w as f32);
+                *row = if row[0] > row[1] { [from, to] } else { [row[0].min(from), row[1].max(to)] };
+            }
+            Some(lilyframe_compiler::clip_path::ImageRows { size: (f64::from(width), f64::from(height)), rows: rows.into() })
+        };
+        let rows = read();
+        self.seen.borrow_mut().insert(key, (stamp, rows.clone()));
+        rows
+    }
+}
+
+/// An SVG image drawn at its own size, a pixel to a unit, once `spend` takes its pixels: None for one without a size, or
+/// larger than a picture shown whole on a screen would be.
+fn svg_of_its_size(text: &str, spend: &dyn Fn(u64) -> Option<()>) -> Option<(u32, u32, Vec<u8>)> {
+    const MOST: f64 = 4096.0;
+    let (w, h) = Some(text).filter(|text| crate::svg::is_svg_text(text)).and_then(crate::svg::natural_size)?;
+    let side = |size: f64| (size >= 1.0 && size <= MOST).then(|| size.round() as u32);
+    let (w, h) = (side(w)?, side(h)?);
+    spend(u64::from(w) * u64::from(h))?;
+    Some((w, h, crate::svg::render(text, w, h)?))
 }
 
 pub struct ImageStore {
@@ -2194,16 +2224,24 @@ mod tests {
     fn a_picture_s_rows_are_what_it_covers() {
         // 4 by 3, its alpha 0 255 128 0, then 0 0 0 0, then 51 0 0 255.
         const PICTURE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAHklEQVR42mPgEpFjAOL/QNwAYjNABeAYRBgjCfwHAIpOBYIVCXrhAAAAAElFTkSuQmCC";
-        let rows = |threshold| super::shape_rows(PICTURE, threshold, "/nowhere", true).map(|r| (r.size, r.rows.to_vec()));
+        let pictures = super::ShapePictures::default();
+        let rows = |threshold| pictures.rows(PICTURE, threshold, "/nowhere", true).map(|r| (r.size, r.rows.to_vec()));
         assert_eq!(rows(0.0), Some(((4.0, 3.0), vec![[0.25, 0.75], [1.0, 0.0], [0.0, 1.0]])));
         assert_eq!(rows(0.2), Some(((4.0, 3.0), vec![[0.25, 0.75], [1.0, 0.0], [0.75, 1.0]])), "51 is not above 0.2");
         assert_eq!(rows(0.6), Some(((4.0, 3.0), vec![[0.25, 0.5], [1.0, 0.0], [0.75, 1.0]])));
         assert_eq!(rows(1.0), Some(((4.0, 3.0), vec![[1.0, 0.0]; 3])));
         // One of a long address is read once too.
         let long = PICTURE.replace(',', &format!(",{}", "\n".repeat(20_000)));
-        let ask = || super::shape_rows(&long, 0.0, "/nowhere", true).unwrap().rows;
+        let ask = || pictures.rows(&long, 0.0, "/nowhere", true).unwrap().rows;
         assert!(std::rc::Rc::ptr_eq(&ask(), &ask()));
         assert_eq!(ask()[0], [0.25, 0.75]);
+        // An SVG image, drawn at its size.
+        let svg = |size: &str| {
+            let text = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' {size}><rect x='2' y='1' width='4' height='1'/></svg>");
+            pictures.rows(&text, 0.0, "/nowhere", true).map(|r| (r.size, r.rows.to_vec()))
+        };
+        assert_eq!(svg("width='8' height='2'"), Some(((8.0, 2.0), vec![[1.0, 0.0], [0.25, 0.75]])));
+        assert_eq!((svg(""), svg("width='8' height='1e9'")), (None, None));
         // A file: the site's, not one beside its folder, nor any in an iframe.
         let folder = std::env::temp_dir().join(format!("lily-rows-{}", std::process::id()));
         let (site, other) = (folder.join("page.test"), folder.join("other.test"));
@@ -2213,7 +2251,7 @@ mod tests {
             std::fs::write(at.join("a.png"), &bytes).unwrap();
         }
         let full = |path: &std::path::Path| lilyframe_compiler::site::full_path(&path.to_string_lossy());
-        let ask = |at: &std::path::Path, frame| super::shape_rows(&full(&at.join("a.png")), 0.0, &full(&site), frame);
+        let ask = |at: &std::path::Path, frame| pictures.rows(&full(&at.join("a.png")), 0.0, &full(&site), frame);
         assert!(ask(&site, false).is_some());
         assert_eq!(ask(&other, false), None);
         assert_eq!(ask(&site, true), None);
@@ -2231,6 +2269,29 @@ mod tests {
         hold(b"no picture", 2);
         assert_eq!(ask(&site, false), None);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A page's pictures are read for its floats' shapes while they have few enough pixels together, each once.
+    #[test]
+    fn a_page_draws_so_many_pixels_for_its_floats_shapes() {
+        let pictures = super::ShapePictures::default();
+        let of = |side: u32, what: usize| {
+            let text = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='{side}' height='{side}'><rect width='{what}' height='9'/></svg>");
+            pictures.rows(&text, 0.0, "/nowhere", true)
+        };
+        let large = (1..=5).filter(|&what| of(4000, what).is_some()).count();
+        assert_eq!(large, 4);
+        // One that is refused is asked for again without a cost, and there is room for smaller ones.
+        let spent = pictures.spent.get();
+        assert!(of(4000, 5).is_none() && of(4000, 1).is_some());
+        assert_eq!(pictures.spent.get(), spent);
+        assert!((1..=100).all(|what| of(100, what).is_some()));
+        // Each picture that is none has its cost too: what is kept of them is bounded.
+        for what in 0..20_000 {
+            pictures.rows(&format!("data:image/png,{what}"), 0.0, "/nowhere", true);
+        }
+        assert!(pictures.seen.borrow().len() <= (super::PAGE_SHAPE_PIXELS / 4096) as usize);
+        assert!(of(100, 101).is_none() && of(100, 1).is_some());
     }
 
     #[test]

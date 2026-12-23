@@ -56,6 +56,16 @@ pub struct FontFaceRule {
     /// Of an @font-feature-values rule, which has no source: the alternates it names (their kind, the name in lower case,
     /// its values), for `font-variant-alternates`.
     pub alternates: Vec<(String, String, Vec<u16>)>,
+    /// What it asks of its font for all its texts.
+    pub settings: Option<Box<FaceSettings>>,
+}
+
+/// An @font-face rule's `font-feature-settings` and `font-variation-settings` (CSS Fonts 4 §4.6), empty for none: a text's
+/// own go over them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FaceSettings {
+    pub features: String,
+    pub variations: String,
 }
 
 /// The measures an @font-face rule gives its font in place of its file's (CSS Fonts 5 §4): `size-adjust`, which scales its
@@ -694,6 +704,8 @@ pub struct Cascade {
     all_conditions: Option<Vec<String>>,
     /// The @container conditions of the rules, each once, a name and a query; empty until asked (`container_flips`).
     container_queries: std::cell::OnceCell<Box<[(Box<str>, Box<str>)]>>,
+    /// Whether one of those rules is a pseudo-element's (`asks_own_container`), for as many rules.
+    contained_pseudo: std::cell::OnceCell<bool>,
     /// The compounds of the state rules that name a state before a combinator (`.nav:hover .item`, `tr:hover td`,
     /// `a:focus + span`), and whether a sibling combinator follows: only an element one of them matches reaches beyond
     /// itself when its state changes; None until first asked.
@@ -722,6 +734,8 @@ pub struct Cascade {
     scroll_parts: Option<(usize, bool)>,
     /// The custom properties its rules and keyframes read (`reads_custom`), for as many of both.
     custom_read: Option<((usize, usize), HashSet<String>)>,
+    /// Whether a rule styles a first line (`has_first_line`), for as many rules.
+    first_line: Option<(usize, bool)>,
     /// What a change of each reaches, found once asked.
     invalidation_cache: [HashMap<selector::Name, Rc<Invalidation>>; 4],
     /// The subjects' compounds of the rules naming each in their subject (`changes_own_rules`): by their types, and by
@@ -1574,8 +1588,10 @@ fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
             out.push(f.value.clone());
             continue;
         };
-        // `all` with any other keyword: that keyword for each property the element declares and the inherited ones.
-        let mut names: Vec<String> = crate::compiler::INHERITED.iter().chain(ALSO_INHERITED).map(|p| p.to_string()).collect();
+        // `all` with any other keyword: that keyword for each property the element declares and the inherited ones; the
+        // others only have a value to take from the parent's.
+        let others = if kind == "inherit" { NOT_INHERITED } else { &[] };
+        let mut names: Vec<String> = crate::compiler::INHERITED.iter().chain(ALSO_INHERITED).chain(others).map(|p| p.to_string()).collect();
         for g in &found {
             let p = g.value.declaration.property.to_ascii_lowercase();
             if !names.contains(&p) {
@@ -1624,6 +1640,16 @@ const WIDE: &[&str] = &["revert-layer", "revert", "initial", "inherit", "unset"]
 
 /// Inherited properties the compiler's list leaves to their own code: `all: initial` sets them too.
 const ALSO_INHERITED: &[&str] = &["color", "visibility", "cursor", "font-variant", "text-shadow", "list-style-type", "list-style-position", "quotes"];
+
+/// The properties `all: inherit` takes from the parent besides the inherited ones.
+const NOT_INHERITED: &[&str] = &[
+    "display", "position", "inset", "float", "clear", "z-index", "box-sizing", "width", "height", "min-width", "min-height", "max-width", "max-height",
+    "aspect-ratio", "margin", "padding", "border-width", "border-style", "border-color", "border-radius", "background", "opacity", "box-shadow", "outline",
+    "text-decoration", "overflow", "vertical-align", "flex-direction", "flex-wrap", "flex", "order", "gap", "justify-content", "justify-items",
+    "justify-self", "align-content", "align-items", "align-self", "grid-template-columns", "grid-template-rows", "grid-template-areas",
+    "grid-auto-columns", "grid-auto-rows", "grid-auto-flow", "grid-row-start", "grid-row-end", "grid-column-start", "grid-column-end", "table-layout",
+    "transform", "translate", "rotate", "scale", "transform-origin", "contain",
+];
 
 /// Whether a declaration of `other` is rolled back by `revert` or `revert-layer` on `property`: the same one, or one of
 /// its longhands (`margin` takes `margin-top` with it); `all` takes every one but `direction`, `unicode-bidi`, the
@@ -1680,6 +1706,7 @@ impl Cascade {
             conditional: None,
             all_conditions: None,
             container_queries: std::cell::OnceCell::new(),
+            contained_pseudo: std::cell::OnceCell::new(),
             state_ancestors: None,
             state_reach_unbounded: false,
             state_reach: HashMap::default(),
@@ -1692,6 +1719,7 @@ impl Cascade {
             has_names: None,
             scroll_parts: None,
             custom_read: None,
+            first_line: None,
             invalidation_cache: Default::default(),
             subject_cache: Default::default(),
             positional: None,
@@ -2182,13 +2210,19 @@ impl Cascade {
             descent: part("descent-override"),
             gap: part("line-gap-override"),
         };
+        // (`normal`, and what does not read, ask for nothing.)
+        let settings = FaceSettings {
+            features: value("font-feature-settings").filter(|v| !crate::var_instance::font_features("", v).is_empty()).unwrap_or_default(),
+            variations: value("font-variation-settings").filter(|v| !crate::var_instance::variation_settings(v).is_empty()).unwrap_or_default(),
+        };
+        let settings = (settings != FaceSettings::default()).then(|| Box::new(settings));
         // Declared again with other sources, it is noted beside the first: the last whose file loads is the one drawn
         // (`add_site_faces`), as a browser takes the last of a family's faces that match.
         let last = self.font_faces.iter().rev().find(|r| r.face == face && r.ranges == ranges && r.weight == range);
-        if last.is_none_or(|r| r.sources != files || r.metrics != metrics) {
+        if last.is_none_or(|r| r.sources != files || r.metrics != metrics || r.settings != settings) {
             // (`fallback` and `optional` hide them a tenth of a second: shown at once.)
             let hides = !value("font-display").is_some_and(|d| ["swap", "fallback", "optional"].iter().any(|shown| d.eq_ignore_ascii_case(shown)));
-            self.font_faces.push(FontFaceRule { face, family, italic, weight: range, sources: files, ranges, metrics, hides, alternates: Vec::new() });
+            self.font_faces.push(FontFaceRule { face, family, italic, weight: range, sources: files, ranges, metrics, hides, alternates: Vec::new(), settings });
         }
     }
 
@@ -2220,6 +2254,7 @@ impl Cascade {
                     metrics: FaceMetrics::NORMAL,
                     hides: false,
                     alternates: alternates.clone(),
+                    settings: None,
                 });
             }
         }
@@ -2284,10 +2319,12 @@ impl Cascade {
         self.conditional = None;
         self.all_conditions = None;
         self.container_queries = std::cell::OnceCell::new();
+        self.contained_pseudo = std::cell::OnceCell::new();
         self.invalidation_index = None;
         self.has_names = None;
         self.scroll_parts = None;
         self.custom_read = None;
+        self.first_line = None;
         self.invalidation_cache = Default::default();
         self.subject_cache = Default::default();
         self.positional = None;
@@ -2458,7 +2495,8 @@ impl Cascade {
         }
         if !self.entries[candidate].conditions.is_empty() {
             let entry = self.entries[candidate].clone();
-            if !self.block_holds(&entry) || entry.contained && !self.container_holds(dom, element, &entry.conditions) {
+            let of_pseudo = || entry.selector.pseudo_element().is_some();
+            if !self.block_holds(&entry) || entry.contained && !self.container_holds(dom, element, of_pseudo(), &entry.conditions) {
                 return false;
             }
         }
@@ -2648,14 +2686,21 @@ impl Cascade {
         self.container_rules
     }
 
-    /// Whether each @container condition among `conditions` holds for `element` (CSS Conditional 5 §3.1): its query
-    /// against its nearest ancestor container of the name it gives (any, without one); false without such a container.
+    /// Whether an @container rule is a pseudo-element's, which asks the element it is of when that one is a container.
+    pub fn asks_own_container(&self) -> bool {
+        self.container_rules
+            && *self.contained_pseudo.get_or_init(|| self.entries.iter().any(|e| e.contained && e.selector.pseudo_element().is_some()))
+    }
+
+    /// Whether each @container condition among `conditions` holds for `element`, or for a pseudo-element of it
+    /// (`of_pseudo`; CSS Conditional 5 §3.1): its query against its nearest ancestor container of the name it gives (any,
+    /// without one), the element being the first ancestor of its pseudo-elements; false without such a container.
     /// A size feature the container cannot answer (a height in an inline-size one) is unknown: false.
-    pub fn container_holds(&self, dom: &Dom, element: ElementId, conditions: &[String]) -> bool {
+    pub fn container_holds(&self, dom: &Dom, element: ElementId, of_pseudo: bool, conditions: &[String]) -> bool {
         for condition in conditions {
             let Some(rest) = condition.strip_prefix(CONTAINER_MARK) else { continue };
             let Some((name, query)) = rest.split_once(CONTAINER_MARK) else { return false };
-            let mut e = dom[element].parent;
+            let mut e = if of_pseudo { Some(element) } else { dom[element].parent };
             let found = loop {
                 let Some(p) = e else { break None };
                 if let Some(b) = self.containers.get(&p)
@@ -3123,6 +3168,19 @@ impl Cascade {
         }
     }
 
+    /// Whether a rule is for `::first-line`.
+    pub fn has_first_line(&mut self) -> bool {
+        let count = self.entries.len();
+        match self.first_line {
+            Some((of, has)) if of == count => has,
+            _ => {
+                let has = self.entries.iter().any(|e| e.selector.pseudo_element() == Some("first-line"));
+                self.first_line = Some((count, has));
+                has
+            }
+        }
+    }
+
     /// Whether a change of these (as `invalidation` takes them) on an element may turn what some rule's `:has()` finds: one
     /// of them is named in its argument, or they may turn a pseudo-class and it names one.
     pub fn has_may_see(&mut self, features: &[(u8, String)]) -> bool {
@@ -3508,7 +3566,8 @@ impl Cascade {
     pub fn state_rule_matches(&mut self, rule: usize, dom: &Dom, element: ElementId) -> bool {
         let entry_index = self.stateful().rules[rule];
         let conditions = self.entries[entry_index].conditions.clone();
-        if !conditions.is_empty() && (!self.holds(&conditions) || !self.container_holds(dom, element, &conditions)) || (self.entries[entry_index].origin == Origin::UserAgent && dom[element].is_foreign()) {
+        let of_pseudo = self.entries[entry_index].selector.pseudo_element().is_some();
+        if !conditions.is_empty() && (!self.holds(&conditions) || !self.container_holds(dom, element, of_pseudo, &conditions)) || (self.entries[entry_index].origin == Origin::UserAgent && dom[element].is_foreign()) {
             return false;
         }
         let mut why = None;

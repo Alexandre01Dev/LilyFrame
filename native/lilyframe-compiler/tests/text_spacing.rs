@@ -43,12 +43,35 @@ fn word_spacing_and_kerning_go_on_text_leaves() {
     assert_eq!(text(&p, "AV ").style.font_kerning, UiFontKerning::None);
     // The font shorthand resets font-kerning to auto.
     assert_eq!(text(&p, "WA").style.font_kerning, UiFontKerning::Auto);
-    // A percentage word spacing is refused (Edge 158 has none): 0, and said so.
-    let p = page("p { word-spacing: 50% }", "<p>Refused spacing</p>");
-    assert_eq!(text(&p, "Refused spacing").style.word_spacing, 0.0);
-    assert!(p.unsupported.iter().any(|u| u == "word-spacing: 50% on text"), "{:?}", p.unsupported);
     // font-kerning: none is valid CSS, not dropped.
     assert!(!p.warnings.iter().any(|w| w.contains("font-kerning")));
+}
+
+/// WPT css-text `word-spacing-percent-001`: inherited as a percentage, of each element's own font size; the lengths beside
+/// it are those of the element that declares it.
+#[test]
+fn a_spacing_in_percent_is_of_the_font_size() {
+    let body = "<p>Two words <small>two more</small></p>";
+    for (value, own, inherited) in [("50%", 10.0, 5.0), ("calc(0.5em + 50%)", 20.0, 15.0), ("-10%", -2.0, -1.0), ("0%", 0.0, 0.0), ("0.5em", 10.0, 10.0)] {
+        let p = page(&format!("p {{ font-size: 20px; word-spacing: {value} }} small {{ font-size: 10px }}"), body);
+        assert_eq!(text(&p, "Two words ").style.word_spacing, own, "{value}");
+        assert_eq!(text(&p, "two more").style.word_spacing, inherited, "{value}");
+        assert!(p.unsupported.is_empty(), "{value}: {:?}", p.unsupported);
+    }
+}
+
+/// CSS Text Decoration 4 §2.4 and §2.6: a line's thickness is a share of the decorating box's font size, an underline's
+/// offset of the font size of what it is declared on or inherited by.
+#[test]
+fn an_underline_in_percent_is_of_the_font_size() {
+    let p = page(
+        "u { font-size: 20px; text-decoration-thickness: 10%; text-underline-offset: calc(1px + 25%) } small { font-size: 10px }",
+        "<p><u>under <small>lined</small></u></p>",
+    );
+    let (u, small) = (&text(&p, "under ").text_style, &text(&p, "lined").text_style);
+    assert_eq!((u.decoration_thickness, u.underline_offset), (Some(2.0), Some(6.0)));
+    assert_eq!(small.decoration_thickness, Some(2.0));
+    assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
 }
 
 #[test]

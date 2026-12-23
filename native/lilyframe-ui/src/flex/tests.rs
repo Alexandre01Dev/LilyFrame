@@ -6708,6 +6708,23 @@ fn a_minimum_keeps_its_length_beside_an_unknown_percentage() {
     }
 }
 
+/// A size-contained block that a minimum height makes higher keeps its last child's bottom margin to itself; without a
+/// limit it goes on below the block (WPT css-contain `contain-size-min-height-margin-001`, Chromium's
+/// `block_layout_algorithm.cc`: the end margin strut is dropped where the height is not the intrinsic one).
+#[test]
+fn a_minimum_height_parts_a_contained_child_s_margin() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for (min_height, next) in [(p(50.0), 57.0), (Length::Auto, 100.0)] {
+        let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+        let margin = |bottom| EdgeLengths { bottom: p(bottom), ..EdgeLengths::all(p(0.0)) };
+        let held = tree.add(NodeId::ROOT, Style { contain: contain::SIZE, min_height, margin: margin(7.0), ..block }).unwrap();
+        tree.add(held, Style { height: p(60.0), margin: margin(100.0), ..block }).unwrap();
+        let after = tree.add(NodeId::ROOT, Style { height: p(50.0), ..block }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        equal(next, layout.node(after).bounds.y);
+    }
+}
+
 /// A box whose height its ratio gives drops its last child's bottom margin, neither in it nor after it (Edge 159, WPT
 /// css-sizing `aspect-ratio/block-aspect-ratio-with-margin-collapsing-003` and `-004`); padding keeps it inside.
 #[test]

@@ -226,7 +226,11 @@ impl Compilation {
         // The writing mode before anything (the logical properties map in it), MathML's math-style, math-shift and
         // math-depth (font-size: math reads the depth), the family before the size, the size's change with the generic
         // family, then the line height.
-        let present = facts.iter().fold(0, |all, f| all | f.turn.bit());
+        let present = facts.iter().fold(0, |all, f| all | f.bits);
+        if present & super::facts::TAKES != 0 {
+            c.takes = true;
+            self.note_taken(list, &facts);
+        }
         macro_rules! apply_turn {
             ($turn:expr) => {
                 if present & $turn.bit() != 0 {
@@ -364,6 +368,11 @@ impl Compilation {
         }
         let mut substituted = false;
         if has_substitution(&value) {
+            // (A place among siblings is a number, not text to put there: where none is valid, the declaration is dropped.)
+            if siblings_counted(&lower_invariant(&value)).is_some_and(|counted| !is_valid(&property, &counted)) {
+                self.invalid(&property, &value);
+                return;
+            }
             match self.substitute(&value, &c.custom, 0) {
                 // Invalid at computed-value time: the property is unset.
                 None => value = "unset".into(),
@@ -734,7 +743,7 @@ impl Compilation {
     /// `substitute`, with what the value holds of the attributes.
     fn substitute_any(&mut self, value: &str, custom: &CustomProperties, depth: i32, x: &mut Expansion) -> Option<(String, Taint)> {
         let (area, width) = (self.options.titlebar_area, self.viewport_width);
-        let (mut sized, mut attributes) = (false, false);
+        let (mut sized, mut attributes, mut siblings) = (false, false, false);
         let (dom, element, xhtml) = (&self.dom, self.current_element, self.options.xhtml);
         let result = substitute_in(value, custom, depth, x, &mut |from| match from {
             Outside::Environment(name) => {
@@ -746,8 +755,15 @@ impl Compilation {
                 attributes = true;
                 attribute_value(dom, element?, reference, xhtml)
             }
+            Outside::Siblings(what) => {
+                siblings = true;
+                Some((crate::selector::among_siblings(dom, element?)?[what].to_string(), Taint::Clean))
+            }
         });
-        self.reads_attributes |= attributes;
+        self.reads_attributes |= attributes || siblings;
+        if siblings {
+            self.sibling_readers.extend(self.current_element);
+        }
         // The title bar area's width follows the viewport's, and the safe area turns with the screen: the element is
         // restyled with the viewport.
         if sized {
@@ -767,6 +783,7 @@ impl Compilation {
         substitute_in(value, custom, depth, &mut Expansion::default(), &mut |from| match from {
             Outside::Environment(name) => environment(name, area, width).map(|v| (v, Taint::Clean)),
             Outside::Attribute(_) => None,
+            Outside::Siblings(what) => as_written(what),
         })
     }
 
@@ -1627,6 +1644,16 @@ impl Compilation {
                     c.style.set_vertical_align(UiVerticalAlign::Length, shift);
                     return true;
                 }
+                // (Its percentage is of the element's own line height, which is applied before.)
+                if let Some((shift, percent)) = crate::values::pixels_and_percent(value) {
+                    let line = match c.line_height_kind {
+                        LineHeightKind::Number => c.line_height * c.font_size,
+                        LineHeightKind::Length => c.line_height,
+                        LineHeightKind::Normal => self.list_line_height(c),
+                    };
+                    c.style.set_vertical_align(UiVerticalAlign::Length, shift + percent / 100.0 * line);
+                    return true;
+                }
                 false
             }
             // Inherited; auto and normal both kern (Edge 158), so only none is recorded (document ABI 39).
@@ -1681,8 +1708,12 @@ impl Compilation {
             // Inherited: how far under the baseline an underline is drawn (`build::underline_offset_of`), auto not recorded.
             "text-underline-offset" => text(c, property, value, &["auto"]),
             // Its lines' thickness (`build::decoration_thickness_of`), auto and from-font not recorded: kept beside the
-            // offset (not inherited in CSS, but the lines are the decorating box's, which its text reads).
-            "text-decoration-thickness" => text(c, property, value, &["auto", "from-font"]),
+            // offset (not inherited in CSS, but the lines are the decorating box's, which its text reads: a percentage is
+            // of that box's font size).
+            "text-decoration-thickness" => match super::build::font_length(value, c).filter(|_| value.contains('%')) {
+                Some(px) => text(c, property, &format!("{px}px"), &[]),
+                None => text(c, property, value, &["auto", "from-font"]),
+            },
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break"
             | "text-wrap-style" => {
                 text(c, property, value, &["normal", "none", "0", "0px", "manual", "wrap", "collapse", "auto"])
@@ -1844,6 +1875,13 @@ impl Compilation {
                     | if style { CONTAIN_STYLE } else { 0 };
                 c.context_reasons = (c.context_reasons & !(CONTAIN_LAYOUT | CONTAIN_STYLE | NO_BASELINE)) | reasons;
                 true
+            }
+            "field-sizing" => {
+                let content = value == "content";
+                if c.field_sizing != content {
+                    c.field_sizing = content;
+                }
+                content || value == "fixed"
             }
             // Which of an inline-level box's baselines is on its line (CSS Inline 3 §4.2.1; not inherited).
             "baseline-source" => {
@@ -2022,13 +2060,49 @@ pub fn first_family(families: &str) -> String {
     lower_invariant(families.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']))
 }
 
-/// Whether a value has a `var()`, an `env()` or an `attr()` to substitute.
+/// Whether a value has a `var()`, an `env()`, an `attr()`, a `sibling-index()` or a `sibling-count()` to substitute.
 pub fn has_substitution(value: &str) -> bool {
     if !value.contains('(') {
         return false;
     }
     let lower = value.to_ascii_lowercase();
-    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(")
+    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(") || SIBLINGS.iter().any(|name| lower.contains(name))
+}
+
+/// The functions of an element's place among its siblings (CSS Values 5 §9), as `selector::among_siblings` answers them.
+/// A custom property holds them as they are written: they are of the element that uses it.
+const SIBLINGS: [&str; 2] = ["sibling-index(", "sibling-count("];
+
+fn as_written(sibling: usize) -> Option<(String, Taint)> {
+    Some((format!("{})", SIBLINGS[sibling]), Taint::Clean))
+}
+
+/// `value`, a number in place of each of the `SIBLINGS`: what it is valid as. None without one, or with another function
+/// to substitute.
+pub(crate) fn siblings_counted(value: &str) -> Option<String> {
+    if !SIBLINGS.iter().any(|name| value.contains(name)) || ["var(", "env(", "attr("].iter().any(|name| value.contains(name)) {
+        return None;
+    }
+    let mut rest = value;
+    let mut out = String::with_capacity(value.len());
+    // (One search for both: the one that is not there would be looked for to the end of the value each time.)
+    while let Some(at) = rest.find("sibling-") {
+        let (before, name) = rest.split_at(at);
+        out.push_str(before);
+        let Some(after) = SIBLINGS.iter().find_map(|function| name.strip_prefix(function)) else {
+            let (start, after) = name.split_at("sibling-".len());
+            out.push_str(start);
+            rest = after;
+            continue;
+        };
+        let after = after.trim_start();
+        // (An argument is no use of them: the name stays, which no property takes.)
+        let Some(after) = after.strip_prefix(')') else { return Some(String::new()) };
+        out.push('1');
+        rest = after;
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// Whether a value has an `attr()` outside its strings.
@@ -2043,6 +2117,8 @@ enum Outside<'a> {
     Environment(&'a str),
     /// An `attr()`'s first argument: the attribute's name and its type.
     Attribute(&'a str),
+    /// One of the `SIBLINGS`.
+    Siblings(usize),
 }
 
 /// The value an `attr()` (CSS Values 5 §7.7) gives of its first argument: a string without a type, or with
@@ -2300,7 +2376,7 @@ pub(crate) fn spend(bytes: usize) -> bool {
 pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
     substitute_in(value, custom, depth, &mut Expansion::default(), &mut |from| match from {
         Outside::Environment(name) => environment(name, None, 0.0).map(|v| (v, Taint::Clean)),
-        Outside::Attribute(_) => None,
+        Outside::Attribute(_) | Outside::Siblings(_) => None,
     })
     .and_then(for_property)
 }
@@ -2414,7 +2490,7 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut Reader, 
     let mut i = 0;
     // The next var(, env( and attr( ahead, each searched again only once passed: searched from each var() to the end of
     // the value for an env( that is not there, a value of 50 000 var() took 4.7 s instead of 20 ms (quadratic).
-    const NAMES: [&str; 3] = ["var(", "env(", "attr("];
+    const NAMES: [&str; 5] = ["var(", "env(", "attr(", SIBLINGS[0], SIBLINGS[1]];
     let mut next = NAMES.map(|name| if x.attributes_only && name != "attr(" { None } else { function_at(&lower, name, 0) });
     let (mut taint, mut enclosing) = (Taint::Clean, Enclosing::default());
     let shared = |(text, taint): (String, Taint)| (Rc::<str>::from(text), taint);
@@ -2467,6 +2543,8 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut Reader, 
                 (None, None) if !name.contains(|c: char| c.is_ascii_whitespace()) => (Rc::from("\"\""), Taint::Attribute),
                 (None, None) => return None,
             }
+        } else if let Some(sibling) = SIBLINGS.iter().position(|name| *name == function) {
+            shared(env(Outside::Siblings(sibling)).filter(|_| inside.trim().is_empty())?)
         } else if let Some((own, layer)) = custom.find(name) {
             let declared: Declared = (std::ptr::from_ref(layer), name.to_string());
             if x.stack.contains(&declared) {
@@ -2641,6 +2719,11 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "box-sizing" => s.box_sizing = from.box_sizing,
         "margin-trim" => s.margin_trim = from.margin_trim,
         "baseline-source" => s.baseline_flags = from.baseline_flags,
+        "field-sizing" => {
+            if c.field_sizing != source.field_sizing {
+                c.field_sizing = source.field_sizing;
+            }
+        }
         "vertical-align" => s.set_vertical_align(from.vertical_align, from.vertical_align_value),
         "flex-direction" => s.direction = from.direction,
         "flex-wrap" => s.wrap = from.wrap,
@@ -2766,6 +2849,9 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "overflow-x" => c.overflow_x = source.overflow_x.clone(),
         "scrollbar-width" => c.scrollbar_keyword = source.scrollbar_keyword.clone(),
         "overflow-y" => c.overflow_y = source.overflow_y.clone(),
+        "math-depth" => c.math_depth = source.math_depth,
+        "math-style" => c.math_compact = source.math_compact,
+        "math-shift" => c.math_shift_compact = source.math_shift_compact,
         "font-size" => (c.font_size, c.font_size_keyword, c.font_size_absolute) = (source.font_size, source.font_size_keyword, source.font_size_absolute),
         "line-height" => (c.line_height_kind, c.line_height) = (source.line_height_kind, source.line_height),
         "font-family" => c.font_family = source.font_family.clone(),
@@ -3105,7 +3191,10 @@ pub fn computed_where_declared(value: &CustomValue, layer: &CustomProperties) ->
         return Some(value.clone());
     }
     let mut environment = false;
-    let computed = substitute_in(&value.text, layer, 0, &mut Expansion::default(), &mut |_| {
+    let computed = substitute_in(&value.text, layer, 0, &mut Expansion::default(), &mut |from| {
+        if let Outside::Siblings(what) = from {
+            return as_written(what);
+        }
         environment = true;
         None
     });

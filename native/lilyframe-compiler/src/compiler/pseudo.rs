@@ -110,7 +110,7 @@ impl Compilation {
             return None;
         }
         let declarations: Vec<Rc<Declaration>> = all.iter().filter(|p| p.0 == which).map(|p| p.1.declaration.clone()).collect();
-        self.current_element = Some(element);
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         let mut sink = HashSet::new();
         let mut not_drawn = HashSet::new();
         let mut p = Computed::inherit(c);
@@ -202,6 +202,7 @@ impl Compilation {
     pub(crate) fn backdrop_box(&mut self, element: ElementId, c: &Computed, paint: &mut HashSet<String>) -> Option<NodeId> {
         let declarations: Vec<Rc<Declaration>> =
             self.pseudo_of.get(&element)?.iter().filter(|p| p.0 == "backdrop").map(|p| p.1.declaration.clone()).collect();
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
         let mut p = Computed::inherit(c);
         let expanded = self.expand_shared(declarations, &mut sink);
@@ -713,7 +714,7 @@ impl Compilation {
     /// as it is, or a disc, a circle or a square drawn as Chromium draws them (a shape as wide as two thirds of the font's
     /// ascent, plus one, halved; three halves of the rest of the ascent under the line's top). Outside, an inline-block of
     /// no advance: a symbol starts two thirds of the ascent and 7 pixels before the item's content edge, a text ends at it;
-    /// inside, the first box of the item's line (a symbol then takes two thirds of the ascent and 13 pixels). None when it
+    /// inside, the first box of the item's line (a symbol then takes its width, a pixel and the font size). None when it
     /// has none (list-style-type: none, a type not known here: reported). The C# `Marker`. A summary's triangle:
     /// `disclosure_marker`. `which`: the pseudo-element whose rules it takes, the element's marker or its generated box's.
     pub(crate) fn marker(&mut self, element: ElementId, which: &str, c: &Computed, number: i32, sink: &mut HashSet<String>) -> Option<Marker> {
@@ -741,7 +742,12 @@ impl Compilation {
         let face = self.face_of(&p);
         let size = p.font_size;
         let line = self.line_height_of(&face, &p);
-        let boxed = |this: &mut Self, node: NodeId, spaced: bool| Some(Marker { node: this.marker_line(node, c, &p, inside), spaced, line });
+        let boxed = |this: &mut Self, node: NodeId, spaced: bool| {
+            if spaced {
+                this.tree[node].style.contain |= UiContain::Spaced;
+            }
+            Some(Marker { node: this.marker_line(node, c, &p, inside), spaced, line })
+        };
         // An image (list-style-image, 1cd87641), at its natural size on the baseline, 7 px before the content edge outside,
         // 7 px before the text inside (Edge 158); its type's marker while its size is not known.
         if content.is_none()
@@ -762,7 +768,8 @@ impl Compilation {
             let scale = lilyframe_truetype::screen_scale();
             let ascent = (self.options.font_ascent.as_ref().and_then(|f| f(&face, size)).unwrap_or(size * 0.9) * scale).round() as i32;
             let color = super::build::fade(p.color, p.group_opacity());
-            let node = self.shape_marker(&ty, ascent, inside, rtl, color);
+            let room = inside.then(|| (size * scale * 64.0).floor() / 64.0);
+            let node = self.shape_marker(&ty, ascent, room, rtl, color);
             self.turn_marker(node, &p, false);
             return boxed(self, node, true);
         }
@@ -798,6 +805,7 @@ impl Compilation {
         let node = if flows { self.inside_marker(&text, &images, &p, sink) } else { self.text_marker(&text, &images, &p, &face, inside, rtl) };
         if !flows {
             self.turn_marker(node, &p, false);
+            self.tree[node].style.contain |= UiContain::Spaced;
         }
         Some(Marker { node, spaced: !flows, line })
     }
@@ -909,15 +917,16 @@ impl Compilation {
     /// A disc, circle or square marker as Chromium draws it (see `marker`): a shape as wide as two thirds of the font's
     /// `ascent`, plus one, halved; three halves of the rest of the ascent under the line's top. All of it in the screen's
     /// pixels, the ascent given in them, as Chromium lays its pages out: on a screen of two a CSS pixel a disc is half a
-    /// pixel finer and nearer its text, a circle's ring half a pixel thick.
-    fn shape_marker(&mut self, ty: &str, ascent: i32, inside: bool, rtl: bool, color: u32) -> NodeId {
+    /// pixel finer and nearer its text, a circle's ring half a pixel thick. `room`: inside, the font size, what it leaves
+    /// after it with a pixel more (Blink's `ListMarker::InlineMarginsForInside`; Chromium 152, WPT css-lists `inline-list`).
+    fn shape_marker(&mut self, ty: &str, ascent: i32, room: Option<f64>, rtl: bool, color: u32) -> NodeId {
         let offset = ascent * 2 / 3;
         let width = (offset + 1) / 2;
         let below = 3 * (ascent - offset) / 2;
         // Its start and the room it takes on the line (none outside), its bottom margin putting it on the baseline.
         let pixel = 1.0 / lilyframe_truetype::screen_scale();
-        let start = if inside { 0.0 } else { -f64::from(offset + 7) * pixel };
-        let advance = if inside { f64::from(offset + 13) * pixel } else { 0.0 };
+        let start = if room.is_some() { 0.0 } else { -f64::from(offset + 7) * pixel };
+        let advance = room.map_or(0.0, |room| (f64::from(width + 1) + room) * pixel);
         let bottom = f64::from(ascent - below - width) * pixel;
         // A circle: a ring of a pixel about the square's edge, where Chromium strokes it (half a pixel off the grid: the
         // host draws a marker unsnapped).
@@ -1009,7 +1018,7 @@ impl Compilation {
             return Some((None, true));
         }
         let tabular = !declarations.iter().any(|d| matches!(d.property.as_str(), "font" | "font-variant" | "font-variant-numeric"));
-        self.current_element = Some(element);
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         let mut ignored = HashSet::new();
         let mut not_drawn = HashSet::new();
         let expanded = expand(declarations.iter().cloned().map(Rc::new), &mut ignored, &mut self.warnings);
@@ -1135,6 +1144,9 @@ impl Compilation {
                     && collapses(&self.tree[f])
                 {
                     trim_line_start(&mut self.tree[f]);
+                    if let Some(there) = self.stood_in(f, &list).filter(|_| !self.first_lined.is_empty()) {
+                        trim_line_start(&mut self.tree[there[0]]);
+                    }
                 }
                 if !inside && lines && !self.tree[marker].children.is_empty() {
                     *super::build::block_size(&mut self.tree[marker].style) = UiLength::Zero;
@@ -1197,6 +1209,9 @@ impl Compilation {
     /// What the first child built of `open` in its lines must be built for: this element's own marker or first letter, or
     /// one of an element above whose first line it is in (`entered`). No once one of its boxes begins the line.
     pub(super) fn starts_line(&self, open: &super::build::Open, entered: FirstLine) -> FirstLine {
+        if open.lined || entered == FirstLine::Line && entered.goes_in(&self.tree[open.node]) {
+            return if open.children.iter().any(|&n| self.ends_first_line(n)) { FirstLine::No } else { FirstLine::Line };
+        }
         let line = if self.has_first_letter(open.element) || entered == FirstLine::Letter && entered.goes_in(&self.tree[open.node]) {
             FirstLine::Letter
         } else if open.list_item && !open.c.marker_inside() || entered.goes_in(&self.tree[open.node]) {
@@ -1211,14 +1226,28 @@ impl Compilation {
     /// children were built (`place_marker`, `first_letter`), it is no part of what the node's own element builds.
     /// So is a ruby's annotation, and the text beside a ruby: from the block whose lines they are on (`ruby.rs`). And the table's parts a
     /// `display: contents` box holds: from the element around it whose box took them (`move_table_parts`).
+    /// So is what is on the first line of an element with `::first-line` rules (`first_line_owner`).
     pub(super) fn line_owner(&self, node: NodeId) -> Option<ElementId> {
+        if self.first_lined.is_empty() {
+            return self.start_owner(node);
+        }
+        // (Each may be in the other's.)
+        let (mut owner, mut at) = (None, node);
+        while let Some(above) = self.first_line_owner(at).or_else(|| self.start_owner(at)) {
+            let Some(n) = self.node_of.get(&above).filter(|&n| n != at) else { return owner.or(Some(above)) };
+            (owner, at) = (Some(above), n);
+        }
+        owner
+    }
+
+    fn start_owner(&self, node: NodeId) -> Option<ElementId> {
         if self.tree[node].table_parts != TableParts::None {
             let mut at = self.element_of.get(&node)?;
             while let Some(around) = self.dom[at].parent.and_then(|p| self.with_node(p)) {
                 at = around;
                 let node = self.node_of.of(at);
                 if self.tree[node].table_parts == TableParts::None {
-                    return Some(self.line_owner(node).unwrap_or(at));
+                    return Some(self.start_owner(node).unwrap_or(at));
                 }
             }
         }
@@ -1226,10 +1255,10 @@ impl Compilation {
         if self.line_starts.is_empty() {
             return ruby;
         }
-        self.first_line_owner(ruby.map_or(node, |block| self.node_of.of(block))).or(ruby)
+        self.letter_owner(ruby.map_or(node, |block| self.node_of.of(block))).or(ruby)
     }
 
-    fn first_line_owner(&self, node: NodeId) -> Option<ElementId> {
+    fn letter_owner(&self, node: NodeId) -> Option<ElementId> {
         let first_of = |n: NodeId| {
             let kids: Vec<NodeId> = self.tree[n].children.iter().copied().filter(|&k| self.tree[k].name.as_deref() != Some("::marker")).collect();
             let start = self.line_start(&kids);
@@ -1269,14 +1298,28 @@ impl Compilation {
         self.tree[n].name.as_deref() == Some("::first-letter")
     }
 
-    /// A `::first-letter` box holding `letter`, styled by its `declarations` over what it inherits from `c` (a float makes
-    /// it a drop cap, else it is inline); whether it floats. Its reasons go to `sink` and `not_drawn`.
-    fn first_letter_box(&mut self, c: &Computed, declarations: Vec<Declaration>, letter: &str, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> (NodeId, bool) {
+    pub(super) fn first_letter_rules(&self, element: ElementId) -> Vec<Declaration> {
+        let all = self.pseudo_of.get(&element).into_iter().flat_map(|all| all.iter());
+        all.filter(|d| d.0 == "first-letter").map(|d| (*d.1.declaration).clone()).collect()
+    }
+
+    /// A `::first-letter` box holding `letter`, styled by its `declarations` over what it inherits from `c` (a float or
+    /// an `initial-letter` makes it a drop cap, else it is inline); whether it floats. `block`: the values of the block
+    /// whose line it starts. Its reasons go to `sink` and `not_drawn`.
+    pub(super) fn first_letter_box(&mut self, c: &Computed, block: &Computed, declarations: Vec<Declaration>, letter: &str, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> (NodeId, bool) {
         let mut p = Computed::inherit(c);
         let expanded = expand(declarations.into_iter().map(Rc::new), sink, &mut self.warnings);
         self.apply_declarations(&mut p, c, &expanded, sink, not_drawn, false);
+        // initial-letter: on a letter that does not float, which is laid out as a float all the same.
+        let initial = p.initial_letter.filter(|_| p.style.float == UiFloat::None);
+        if initial.is_some() {
+            p.style.float = if block.direction == "rtl" { UiFloat::Right } else { UiFloat::Left };
+        }
         let best_effort = self.options.best_effort;
         let mut style = self.finish(&mut p, c, false, "::first-letter", sink, best_effort);
+        if let Some((size, sink_by)) = initial {
+            self.set_initial_letter(&mut p, &mut style, block, (size, sink_by), letter);
+        }
         style.line_height_unit = super::build::line_height_unit(p.line_height_kind);
         // Not floated, it is an inline box of the line (its display is not its own to choose).
         if style.float == UiFloat::None {
@@ -1286,12 +1329,6 @@ impl Compilation {
         let backdrop = self.backdrop(&p, not_drawn);
         self.finish_paint(&mut style, &p, not_drawn, backdrop.is_some());
         let floated = style.float != UiFloat::None;
-        // initial-letter (document ABI 48, float_side's bits 8 to 31): on a letter that does not float.
-        if let (Some((size, sink_by)), false) = (p.initial_letter, floated) {
-            style.float = UiFloat(
-                style.float.0 | u32::from(size) << lot48::INITIAL_LETTER_SIZE_SHIFT | u32::from(sink_by) << lot48::INITIAL_LETTER_SINK_SHIFT,
-            );
-        }
         // A stacking context the core does not see, as an element's (document ABI 45).
         let below_one = p.opacity * p.filter.as_ref().map_or(1.0, |f| f.opacity) < 1.0;
         if super::finish::stacking_context(&p, &style, below_one) {
@@ -1307,6 +1344,65 @@ impl Compilation {
         let letter = self.text_leaf(letter, &p);
         self.tree.add(boxed, &[letter]);
         (boxed, floated)
+    }
+
+    /// The initial letter `letter` (CSS Inline 3 §7), `p` computed and `style` finished, of `size` lines (in 64ths) sunk by `sink`
+    /// at the start of a line of `block`: the font size that makes its capitals as tall as from the cap height of its first
+    /// line to the baseline of its last, its box its font's content area whatever its line height, and as its top margin
+    /// how far that box is below the block's first line. Its capitals start at that line's cap height, its padding and its
+    /// border above it; one sunk by more lines than it is on ends with the last of them, padding and border in (Chromium
+    /// 152). It is as wide as its outlines, without the room its font leaves beside them. The core lowers the line itself
+    /// (document ABI 52, float_side's bits 8 to 31).
+    fn set_initial_letter(&mut self, p: &mut Computed, style: &mut UiStyle, block: &Computed, (size, sink): (u16, u8), letter: &str) {
+        // Blink's largest font size (`FontSizeFunctions`), and its largest length.
+        const LARGEST: f64 = 10_000.0;
+        const LONGEST: f64 = 33_554_431.0;
+        let face = self.face_of(block);
+        let em = |face: &str, size: f64| crate::site::content_area(face, size).unwrap_or((size * 0.8, size * 0.2));
+        let (ascent, descent) = em(&face, block.font_size);
+        let line = match block.line_height_kind {
+            LineHeightKind::Normal => self.options.font_metrics.clone().and_then(|m| m(&face, block.font_size)).map_or(ascent + descent, |f| f.1),
+            LineHeightKind::Number => block.line_height * block.font_size,
+            LineHeightKind::Length => block.line_height,
+        }
+        .min(LONGEST);
+        let capitals = |face: &str| crate::site::cap_height(face).filter(|&cap| cap > 0.0).unwrap_or(0.8);
+        let rows = f64::from(size) / 64.0;
+        let tall = (rows - 1.0) * line + capitals(&face) * block.font_size;
+        let own = self.face_of(p);
+        p.font_size = (tall / capitals(&own)).min(LARGEST);
+        let (over, under) = em(&own, p.font_size);
+        (p.line_height_kind, p.line_height) = (LineHeightKind::Length, over + under);
+        // (Half the leading as the core rounds it, `text::line_metrics`.)
+        let scale = lilyframe_truetype::screen_scale();
+        let baseline = ((line - ascent - descent) / 2.0 * scale).floor() / scale + ascent;
+        let points = |length: UiLength| if length.unit == UiLengthUnit::Points { f64::from(length.value) } else { 0.0 };
+        let (padding, border) = (style.padding, style.border);
+        let (edge, start, end) = match super::finish::writing_mode_of(&block.writing_mode) {
+            UiWritingMode::HorizontalTb => (&mut style.margin.top, points(padding.top) + border.top, points(padding.bottom) + border.bottom),
+            UiWritingMode::VerticalLr | UiWritingMode::SidewaysLr => (&mut style.margin.left, points(padding.left) + border.left, points(padding.right) + border.right),
+            _ => (&mut style.margin.right, points(padding.right) + border.right, points(padding.left) + border.left),
+        };
+        let below = if f64::from(sink) > rows.ceil() {
+            f64::from(sink) * line - (over + under) - end
+        } else {
+            (rows - 1.0) * line + baseline - over
+        };
+        *edge = UiLength::Points(points(*edge) + below - start);
+        // Its text starts where its outlines do (not after what they have before its start), in a box that ends with them.
+        // (Upright characters of vertical lines go by their heights, left as they are.)
+        let shown = super::build::text_transformed(letter, p, || None);
+        let upright = super::apply::vertical_text(p) && (super::apply::upright_text(p) || shown.chars().any(|c| c >= '\u{1100}'));
+        style.text_indent = UiLength::Zero;
+        if !upright && let Some((left, right)) = crate::site::ink(&own, &shown, p.font_size) {
+            let left = left.max(0.0);
+            let wide = UiLength::Points(((right - left).max(0.0) * 64.0).ceil() / 64.0);
+            *if super::build::is_turned(style) { &mut style.height } else { &mut style.width } = wide;
+            style.box_sizing = UiBoxSizing::ContentBox;
+            style.text_indent = UiLength::Points(-left);
+            p.white_space = "nowrap".into();
+        }
+        style.float = UiFloat(style.float.0 | u32::from(size) << lot48::INITIAL_LETTER_SIZE_SHIFT | u32::from(sink) << lot48::INITIAL_LETTER_SINK_SHIFT);
     }
 
     /// The first text of an element's first line in the boxes `list` (`owner`'s, None: the element's own), its marker, the
@@ -1355,13 +1451,7 @@ impl Compilation {
         children: &mut Vec<NodeId>,
         built: &[super::CompiledElement],
     ) -> Option<Vec<String>> {
-        let declarations: Vec<Declaration> = self
-            .pseudo_of
-            .get(&element)?
-            .iter()
-            .filter(|d| d.0 == "first-letter")
-            .map(|d| (*d.1.declaration).clone())
-            .collect();
+        let declarations = self.first_letter_rules(element);
         let container =
             matches!(self.tree[node].style.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::InlineBlock | UiDisplay::TableCell | UiDisplay::TableCaption);
         if declarations.is_empty() || !container {
@@ -1373,16 +1463,21 @@ impl Compilation {
             Some(o) if self.tree[o].name.as_deref() == Some("#text-runs") => self.tree[o].children[at..].to_vec(),
             _ => vec![leaf],
         };
-        let whole: String = runs.iter().filter_map(|&run| self.tree[run].text.as_deref()).collect();
-        // The spaces before it, where they are kept, go in its box.
-        let text = if collapses(&self.tree[leaf]) {
-            let kept: &[char] = if keeps_breaks(&self.tree[leaf]) { &[' ', '\t'] } else { &[' ', '\t', '\n', '\r', '\x0C'] };
-            whole.trim_start_matches(kept)
-        } else {
-            &whole[..]
-        };
-        let end = first_letter_end(text, keeps_breaks(&self.tree[leaf]))?;
-        self.current_element = Some(element);
+        let letter = self.cut_first_letter(&runs)?;
+        // (And from what stands for the text on the first line of a block in this one.)
+        let mut there = None;
+        if !self.first_lined.is_empty() {
+            let text = if runs[..] == [leaf] { leaf } else { owner? };
+            let siblings = match self.tree[text].parent {
+                Some(p) => &self.tree[p].children,
+                None => &*children,
+            };
+            there = self.stood_in(text, siblings);
+            if let Some(there) = &there {
+                self.cut_first_letter(there);
+            }
+        }
+        (self.current_element, self.of_pseudo) = (Some(element), true);
         let mut sink = HashSet::new();
         let mut not_drawn = HashSet::new();
         // It inherits from the box its text is in (Blink's `FirstLetterPseudoElement::StyleForFirstLetter`).
@@ -1391,17 +1486,17 @@ impl Compilation {
             o => o,
         };
         let around = holder.and_then(|n| built.iter().find(|e| e.node == n)).and_then(|e| self.computed.get(&e.element).cloned());
-        let (boxed, floated) = self.first_letter_box(around.as_deref().unwrap_or(c), declarations, &text[..end], &mut sink, &mut not_drawn);
-        let mut taken = whole.len() - text.len() + end;
-        for run in runs {
-            let own = self.tree[run].text.as_deref().unwrap_or("");
-            let here = taken.min(own.len());
-            let rest = own[here..].to_string();
-            self.tree[run].text = Some(rest);
-            taken -= here;
-            if taken == 0 {
-                break;
-            }
+        let line_of = match block {
+            Some((outer, _)) => outer,
+            None => owner,
+        };
+        let line_of = line_of.and_then(|n| built.iter().find(|e| e.node == n)).and_then(|e| self.computed.get(&e.element).cloned());
+        let (boxed, floated) =
+            self.first_letter_box(around.as_deref().unwrap_or(c), line_of.as_deref().unwrap_or(c), declarations, &letter, &mut sink, &mut not_drawn);
+        if self.first_lines.depth > 0 {
+            let text = if runs[..] == [leaf] { leaf } else { owner? };
+            self.first_lines.letters.insert(boxed, (element, text));
+            self.first_lines.cut.insert(text);
         }
         // A floated letter in the block itself (a float in an inline box keeps no line beside it), an inline one in its
         // text's box.
@@ -1415,7 +1510,8 @@ impl Compilation {
             match owner {
                 None => children.retain(|&n| n != leaf),
                 Some(o) => {
-                    self.tree[o].children.retain(|&n| n != leaf);
+                    let there = there.filter(|there| there.len() == 1).map(|there| there[0]);
+                    self.tree[o].children.retain(|&n| n != leaf && Some(n) != there);
                     self.tree[leaf].parent = None;
                 }
             }
@@ -1424,6 +1520,32 @@ impl Compilation {
         let mut reasons: Vec<String> = sink.into_iter().map(|reason| format!("{reason} (::first-letter)")).collect();
         reasons.sort();
         Some(reasons)
+    }
+
+    /// The first letter of a text cut in `runs` taken out of it, with the spaces before it where they are kept.
+    pub(super) fn cut_first_letter(&mut self, runs: &[NodeId]) -> Option<String> {
+        let leaf = &self.tree[*runs.first()?];
+        let breaks = keeps_breaks(leaf);
+        let whole: String = runs.iter().filter_map(|&run| self.tree[run].text.as_deref()).collect();
+        let text = if collapses(leaf) {
+            let kept: &[char] = if breaks { &[' ', '\t'] } else { &[' ', '\t', '\n', '\r', '\x0C'] };
+            whole.trim_start_matches(kept)
+        } else {
+            &whole[..]
+        };
+        let end = first_letter_end(text, breaks)?;
+        let mut taken = whole.len() - text.len() + end;
+        for &run in runs {
+            let own = self.tree[run].text.as_deref().unwrap_or("");
+            let here = taken.min(own.len());
+            let rest = own[here..].to_string();
+            self.tree[run].text = Some(rest);
+            taken -= here;
+            if taken == 0 {
+                break;
+            }
+        }
+        Some(text[..end].to_string())
     }
 
     /// counter(name[, style]) or counters(name, "separator"[, style]): the counters in scope; None when not readable.
@@ -1622,7 +1744,7 @@ pub(super) fn in_line_flow(n: &Node) -> bool {
 }
 
 /// Whether a box is on a line: a text, a line break or an inline-level box.
-fn on_line(n: &Node) -> bool {
+pub(super) fn on_line(n: &Node) -> bool {
     n.text.is_some()
         || n.line_break
         || matches!(n.style.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex | UiDisplay::InlineGrid | UiDisplay::InlineTable)
@@ -1653,7 +1775,7 @@ fn holds_boxes(n: &Node) -> bool {
 }
 
 /// A text leaf's white space at its line's start removed.
-fn trim_line_start(leaf: &mut Node) {
+pub(super) fn trim_line_start(leaf: &mut Node) {
     if let Some(text) = leaf.text.as_mut() {
         let trimmed = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0C']);
         if trimmed.len() != text.len() {
@@ -1671,7 +1793,7 @@ struct FirstText {
 }
 
 /// Whether a text's line breaks are kept.
-fn keeps_breaks(leaf: &Node) -> bool {
+pub(super) fn keeps_breaks(leaf: &Node) -> bool {
     !matches!(leaf.style.white_space, UiWhiteSpace::Normal | UiWhiteSpace::NoWrap)
 }
 
