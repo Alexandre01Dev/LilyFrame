@@ -19,7 +19,9 @@ bash bindings/run.sh <name> [example]
     swift     hud menu   AppKit and SwiftUI
     metal     hud        an engine of one's own: a page over a 3D scene, Metal
     opengl    hud        the same with SDL3 and OpenGL
-    avalonia  page       Avalonia's own controls beside a page in HTML: each tells the other of its clicks
+    avalonia  hud menu page   beside Avalonia's own controls: each tells the other of its clicks
+    godot     hud menu gdscript rules page   Godot 4's .NET edition ($GODOT, else bindings/out/tools, else the PATH's);
+                                its pages are the copies in bindings/out/godot: save that hud/hud.moss
 
   A picture, written then opened
     c         hud        C11
@@ -30,6 +32,8 @@ bash bindings/run.sh <name> [example]
 
   In the terminal: Froglet as a program's scripting language, without a page
     python cpp csharp java node rust swift   rules
+  In the terminal: a page by the names it has, typed bindings written by frog embed --types
+    python cpp csharp rust   typed
 
 hud is written in Froglet and MOSS, menu in HTML, CSS and JavaScript: bindings/examples.
 L
@@ -60,9 +64,51 @@ python_with_windows() {
   fail "no Python with tkinter here: name one in \$PYTHON"
 }
 
+# Godot, its .NET edition.
+godot_engine() {
+  local one
+  for one in "${GODOT:-}" "$here/out/tools/Godot_mono.app/Contents/MacOS/Godot" "$(command -v godot || true)"; do
+    if [ -n "$one" ] && [ -x "$one" ]; then echo "$one"; return; fi
+  done
+  fail "no Godot here: name its .NET edition in \$GODOT"
+}
+
+# The project of Godot's examples in bindings/out/godot, made again when a file it comes from is newer.
+godot_project() {
+  local built="$here/out/godot.built" packages
+  if [ -f "$built" ] && [ -d "$here/out/godot" ] && [ -z "$(find "$here/godot" "$here/csharp" "$here/lib" "$here/page" "$here/examples" \
+    -type f \( -name '*.cs' -o -name '*.gd' -o -name '*.tscn' -o -name '*.godot' -o -name '*.dylib' -o -name '*.so' -o -name '*.dll' \
+    -o -name '*.fletx' -o -name '*.moss' -o -name '*.flet' -o -name '*.css' -o -name '*.js' -o -name menu.html \) \
+    -not -path '*/bin/*' -not -path '*/obj/*' -newer "$built" | head -n 1)" ]; then return; fi
+  echo "The Godot project is being built, once..." >&2
+  bash "$here/godot/pack.sh" > /dev/null
+  # Godot brings the packages its C# projects are built with: nothing is fetched.
+  packages="$(dirname "$(dirname "$1")")/Resources/GodotSharp/Tools/nupkgs"
+  [ -d "$packages" ] || packages="$(dirname "$1")/GodotSharp/Tools/nupkgs"
+  if [ -d "$packages" ]; then
+    printf '<configuration><packageSources><clear /><add key="godot" value="%s" /></packageSources></configuration>\n' "$packages" > "$here/out/nuget.config"
+  fi
+  dotnet build -nologo -v quiet -clp:ErrorsOnly -p:NuGetAudit=false "$here/out/godot" >&2
+  "$1" --headless --path "$here/out/godot" --import > /dev/null 2>&1 || true
+  touch "$built"
+}
+
 case "$name $example" in
   "python hud") python="$(python_with_windows)"; exec "$python" "$here/python/examples/hud.py" "$@" ;;
   "python rules") exec "${PYTHON:-python3}" "$here/python/examples/rules.py" "$@" ;;
+
+  "python typed") exec "${PYTHON:-python3}" "$here/typed/use.py" "$@" ;;
+  "cpp typed")
+    mkdir -p "$here/typed/build"
+    c++ -std=c++17 -O1 -I "$here/c" -I "$here/../native/lilyframe-embed/include" "$here/typed/use.cpp" \
+      -L "$here/lib" -llilyframe_embed "-Wl,-rpath,$here/lib" -o "$here/typed/build/use"
+    exec "$here/typed/build/use" "$pages/hud.fletx" ;;
+  "csharp typed")
+    need dotnet "the .NET SDK is not here"
+    exec dotnet run --project "$here/typed/csharp" -c Release -p:NuGetAudit=false -- "$pages/hud.fletx" ;;
+  "rust typed")
+    need cargo "Rust is not here"
+    exec cargo run --quiet --manifest-path "$here/rust/Cargo.toml" --example typed ;;
 
   "java hud") exec bash "$here/java/run.sh" Hud "$@" ;;
   "java menu") exec bash "$here/java/run.sh" Menu "$@" ;;
@@ -101,9 +147,21 @@ case "$name $example" in
     dotnet run --project "$here/csharp/Example" -c Release -p:NuGetAudit=false "$example" "$@"
     if [ "$example" != rules ]; then show "$pictures/$example.png"; fi ;;
 
-  "avalonia page")
+  "avalonia hud" | "avalonia menu" | "avalonia page")
     need dotnet "the .NET SDK is not here"
-    exec dotnet run --project "$here/avalonia/Example" -c Release -p:NuGetAudit=false -- "$here/page" "$@" ;;
+    exec dotnet run --project "$here/avalonia/Example" -c Release -p:NuGetAudit=false -- "$example" "$@" ;;
+
+  "godot hud" | "godot menu" | "godot gdscript" | "godot rules" | "godot page")
+    need dotnet "the .NET SDK is not here"
+    godot="$(godot_engine)"
+    godot_project "$godot"
+    case "$example" in
+      gdscript) scene=hud/hud_gdscript.tscn ;;
+      page) scene=main.tscn ;;
+      *) scene="$example/$example.tscn" ;;
+    esac
+    if [ "$example" = rules ]; then set -- --headless --quit-after 60 "$@"; fi
+    exec "$godot" --path "$here/out/godot" "res://$scene" "$@" ;;
 
   *) list >&2; echo >&2; fail "no example \"$name $example\"" ;;
 esac
