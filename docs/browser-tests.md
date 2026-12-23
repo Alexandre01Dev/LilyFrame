@@ -786,6 +786,6 @@ Not protected yet: a page's own Content-Security-Policy is not enforced, and pag
   part of its drawing is by Direct3D 11 and has no counterpart here.
 - Linux: nothing.
 - macOS before 26: the program is built for 26 and newer. It was run on two Macs only, one with macOS 27.0 and one with 26.1.
-  On the second (MacBook Air M2), version 0.3.13 ended the user's session when YouTube was opened: the system's window
-  server stopped in its own Metal code. Metal 4 is used from macOS 27 on only since, Metal 3 below; that this mends it has
+  On the second (MacBook Air M2), the package made on 2026-12-23 at about 10:30 (before 0.3.13) ended the user's session when
+  YouTube was opened: the system's window server stopped in its own Metal code. Metal 4 is used from macOS 27 on only since, Metal 3 below; that this mends it has
   not been confirmed on such a Mac.
