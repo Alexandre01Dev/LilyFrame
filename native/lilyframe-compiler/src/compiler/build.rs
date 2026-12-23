@@ -1385,16 +1385,12 @@ impl Compilation {
     fn list_item_marker(&mut self, element: ElementId, item: NodeId, c: &Computed, ordinal: Option<i32>, children: &mut Vec<NodeId>, compiled: &mut CompiledElement) {
         let mut marker_sink = HashSet::new();
         let marker = self.marker(element, "marker", c, ordinal.unwrap_or(0), &mut marker_sink);
-        let missing = if !marker_sink.is_empty() {
-            None
-        } else {
-            match marker {
-                None => (c.list_style_type != "none" && c.visible).then(|| "list-item markers".to_string()),
-                Some(marker) => {
-                    self.place_marker(&marker, item, children, c.marker_inside());
-                    None
-                }
+        let missing = match marker {
+            Some(marker) => {
+                self.place_marker(&marker, item, children, c.marker_inside());
+                None
             }
+            None => (marker_sink.is_empty() && c.list_style_type != "none" && c.visible).then(|| "list-item markers".to_string()),
         };
         if missing.is_none() && marker_sink.is_empty() {
             return;

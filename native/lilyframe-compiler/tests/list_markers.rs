@@ -284,3 +284,13 @@ fn a_summary_has_its_triangle_on_the_baseline() {
     // It counts for no item of a list.
     assert_eq!((marker_text(&p, "one"), marker_text(&p, "two")), ("1. ".into(), "2. ".into()));
 }
+
+/// A marker's text has a value the text is not drawn with yet, or one it is: the marker is there all the same, and its line.
+#[test]
+fn a_value_the_text_is_not_drawn_with_leaves_the_marker_in_its_line() {
+    let html = r#"<!DOCTYPE html><style>li { list-style-position: inside }</style>
+        <ol><li id="a" style="hyphens: none"></li><li id="b" style="word-break: auto-phrase"></li></ol>"#;
+    let p = compile(html, CompileOptions { viewport_width: 400.0, viewport_height: 300.0, best_effort: true, ..CompileOptions::default() });
+    assert_eq!((marker_text(&p, "a"), marker_text(&p, "b")), ("1. ".into(), "2. ".into()));
+    assert!(!p.unsupported.iter().any(|u| u.contains("hyphens")), "{:?}", p.unsupported);
+}
