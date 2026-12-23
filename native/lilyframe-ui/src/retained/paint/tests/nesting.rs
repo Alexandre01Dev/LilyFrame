@@ -243,3 +243,19 @@ fn boxes_are_laid_out_a_bounded_number_of_times_at_any_depth() {
         std::panic::resume_unwind(panic);
     }
 }
+
+/// A block in an inline box is laid out beside its container's floats after it was measured: what it holds is measured
+/// once with it, not laid out among floats again at each level (four times the levels, four times the layouts).
+#[test]
+fn blocks_in_inline_boxes_among_floats_cost_no_more_the_deeper_they_are() {
+    let worker = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+        for with in [0, MARGINS, TRIMS, MARGINS | TRIMS, CLEAR | TRIMS, LETTER, LETTER | TRIMS, COLUMNS, COLUMNS | TRIMS, SCROLL] {
+            let level = SPAN | FLOATS | with;
+            let [(few, less), (many, more)] = [8, 32].map(|depth| laid_out(depth, level));
+            assert!(more * few <= 5 * less * many / 4, "{}: {less} layouts of {few} boxes, {more} of {many}", name(level));
+        }
+    });
+    if let Err(panic) = worker.unwrap().join() {
+        std::panic::resume_unwind(panic);
+    }
+}

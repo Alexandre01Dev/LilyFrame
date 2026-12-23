@@ -55,6 +55,8 @@ const CONTENT: u8 = 1 << 2;
 /// than from its style: a block box sized by its parent (a stretched flex item) gives it to its children's
 /// percentages.
 const KNOWN_HEIGHT: u8 = 1 << 3;
+/// [`MEASURED`] among an intrinsic size's flags.
+const MEASURED_SIZE: u8 = 1 << 7;
 /// The `known_height` of a content size measured with the box's own height indefinite for its children's percentages,
 /// whatever its style says (NaN: no inner height; its own key).
 const OWN_HEIGHT_INDEFINITE: Option<f64> = Some(f64::NAN);
@@ -70,8 +72,11 @@ const INDEFINITE_HEIGHT: u16 = 1 << 10;
 /// Layout cache keys with this bit are for a box laid out with the lines a clamp had left or with lines its container
 /// trims, which `Workspace::held_layouts` holds.
 const HELD: u16 = 1 << 11;
+/// Layout cache keys with this bit are for a box that is only measured and holds blocks not laid out among their floats
+/// (`Pass::measuring_blocks`).
+const MEASURED: u16 = 1 << 12;
 /// The flags of a layout cache key: none is a bit of its lengths' byte.
-const _: () = assert!((COLLAPSE | ROOT | INDEFINITE_HEIGHT | HELD) & 0xff == 0);
+const _: () = assert!((COLLAPSE | ROOT | INDEFINITE_HEIGHT | HELD | MEASURED) & 0xff == 0);
 
 /// Of which boxes the containing block is met between a box being measured and the scroll container whose overflow is
 /// measured, that container included (`Pass::reach`): those boxes scroll with it.
@@ -1544,6 +1549,7 @@ impl Workspace {
             split_run: false,
             run_flow: float::RunFlow::default(),
             wrapping: (0, false),
+            measuring_blocks: (false, false),
             rooms_above: 0,
             basis: None,
             clamp: None,
@@ -1971,6 +1977,10 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     run_flow: float::RunFlow,
     /// How many of their anonymous blocks this layout is in, and whether one is being laid out again.
     wrapping: (usize, bool),
+    /// Whether the box being laid out is a block in an inline box only measured, before it is laid out among the floats of its
+    /// container, and whether what it holds was not laid out as it will be then: the blocks in its own inline boxes are not
+    /// laid out among floats, nor those that avoid floats at all, so that a level of them costs what is in it.
+    measuring_blocks: (bool, bool),
     /// How many blocks found room for their first line's annotations in the margins above them, which a layout's key
     /// does not hold: neither they nor the blocks around them are kept, up to their formatting context.
     rooms_above: u32,
@@ -3070,6 +3080,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             return Ok(self.ws.layout_entries[cached as usize].record);
         }
+        if !around
+            && self.measuring_blocks.0
+            && let Some(cached) = self.lookup_layout(node, bits, present | MEASURED, held, band)
+        {
+            if present & HELD != 0 {
+                self.take_held(node, cached);
+            }
+            if held.0.is_none() {
+                self.clamp = clamp;
+            }
+            self.measuring_blocks.1 = true;
+            return Ok(self.ws.layout_entries[cached as usize].record);
+        }
+        let measured = std::mem::replace(&mut self.measuring_blocks.1, false);
         let fallbacks = self.fallbacks;
         let rooms_above = self.rooms_above;
         let handed = matches!(self.shared, Some((shared, ..)) if shared == node);
@@ -3095,6 +3119,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if held.0.is_none() {
             self.clamp = clamp;
         }
+        if self.measuring_blocks.1 {
+            present |= MEASURED;
+        }
+        self.measuring_blocks.1 |= measured;
         if around || result.flags & FLOATS != 0 {
             return Ok(record);
         }
@@ -5163,7 +5191,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         )
     }
 
-    fn lookup_intrinsic(&self, node: u32, flags: u8, bits: [u64; 2], present: u8) -> Option<f64> {
+    fn lookup_intrinsic(&mut self, node: u32, flags: u8, bits: [u64; 2], present: u8) -> Option<f64> {
         // A subgrid's sizes follow its parent's placement, which the key does not hold.
         if self.subgridded(node) {
             return None;
@@ -5171,8 +5199,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut entry = self.heads(node).intrinsic;
         while entry != NONE {
             let candidate = &self.ws.intrinsic_entries[entry as usize];
-            if candidate.flags == flags && candidate.present == present && candidate.key == bits {
-                return Some(candidate.value);
+            let measured = candidate.flags & MEASURED_SIZE != 0;
+            if candidate.flags & !MEASURED_SIZE == flags
+                && candidate.present == present
+                && candidate.key == bits
+                && (!measured || self.measuring_blocks.0)
+            {
+                let value = candidate.value;
+                self.measuring_blocks.1 |= measured;
+                return Some(value);
             }
             entry = candidate.next;
         }
@@ -5198,7 +5233,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.ws.intrinsic_entries.push(IntrinsicEntry {
             key: bits,
             present,
-            flags,
+            flags: if self.measuring_blocks.1 { flags | MEASURED_SIZE } else { flags },
             value,
             next,
         })?;
@@ -8458,6 +8493,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         }
                         let (member, anchor, cleared) = self.ws.float_anchors[at];
                         if let Some(block) = block {
+                            if self.measuring_blocks.0 {
+                                self.measuring_blocks.1 = true;
+                                continue;
+                            }
                             let Some([line, height, margin]) = anchor else { continue };
                             let floats = self.ws.exclusions.len();
                             let (record, taller) = self.lay_out_line_block(

@@ -1148,10 +1148,11 @@ impl inline::Sink for RunSink<'_> {
 }
 
 /// How a run's atomic inlines are sized.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Sizing {
-    /// Laid out at their shrink-to-fit width in the container's content box.
-    Layout,
+    /// Laid out at their shrink-to-fit width in the container's content box; where the run's top is in the container, unless it
+    /// is only measured.
+    Layout(Option<f64>),
     /// Their min-content (`true`) or max-content inline size only.
     Intrinsic(bool),
 }
@@ -1475,6 +1476,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 parent = self.ws.inline_entries[parent as usize].parent;
             }
         }
+        if let Sizing::Layout(Some(top)) = sizing
+            && self.run_flow.around.is_none()
+        {
+            self.run_flow.around = Some(split && self.flows_around(start, (base, first, end), top));
+        }
+        let among_floats = matches!(sizing, Sizing::Layout(Some(_))) && self.run_flow.around == Some(true);
         let (mut annotated, mut clones) = (false, false);
         // The next of the blocks laid out among the container's floats, those of the start of the run.
         let mut flowed = if self.run_flow.around == Some(true) { self.run_flow.base } else { usize::MAX };
@@ -1550,6 +1557,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 (entry.baseline, entry.last_baseline, entry.record) = (first, last, record);
                 continue;
             }
+            // Laid out among the floats once its line is placed: only measured here (`Pass::measuring_blocks`).
+            let measures = block && among_floats;
+            if measures && self.measuring_blocks.0 && self.avoids_floats(entry.node) {
+                self.measuring_blocks.1 = true;
+                let margins = self.style(entry.node).margin.resolve(inner_width);
+                let (width, base) = (inner_width.unwrap_or(0.0), self.ws.results.len());
+                let record = self.new_box(entry.node, Size { width, height: 1.0 }, Edges::default(), margins, base, 0)?;
+                let entry = &mut self.ws.inline_entries[index];
+                (entry.margins, entry.width, entry.height) = (margins, width, 1.0 + margins.vertical());
+                (entry.baseline, entry.last_baseline, entry.record, entry.hollow) = (f64::NAN, f64::NAN, record, false);
+                continue;
+            }
             // Its own line height, for a percentage `vertical-align`.
             let strut = self
                 .measurer
@@ -1572,7 +1591,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     )?;
                     (size + margins.horizontal(), 0.0, 0.0, NONE)
                 }
-                Sizing::Layout => {
+                Sizing::Layout(_) => {
                     let line = inner_width.map(|width| (width - margins.horizontal()).max(0.0));
                     // A block in an inline box fills the line, as in its container's flow (`Pass::block`): not a
                     // replaced one, as wide as its content is (CSS 2.1 §10.3.4: an image with `display: block` in a
@@ -1605,6 +1624,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         let of = |on: bool, bit: u8| if on { bit } else { 0 };
                         self.trims = (entry.node, of(on_first, text_box::START) | of(on_last, text_box::END));
                     }
+                    let outer = self.measuring_blocks;
+                    self.measuring_blocks = (measures || outer.0, false);
                     let record = self.compute(
                         entry.node,
                         depth + 1,
@@ -1618,7 +1639,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         // block's flow.
                         block,
                         false,
-                    )?;
+                    );
+                    // (What it leaves out is no part of a box that is not measured itself.)
+                    self.measuring_blocks = (outer.0, outer.1 || self.measuring_blocks.1 && outer.0);
+                    let record = record?;
                     self.span_width = outer_span;
                     self.clamp_end = clamp_end;
                     if shares {
@@ -2135,12 +2159,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             depth,
             children,
             (inner_width, inner_height),
-            Sizing::Layout,
+            Sizing::Layout(place.then_some(top)),
         )?;
         if !place {
             self.run_flow = flow;
-        } else if flow.around.is_none() {
-            self.run_flow.around = Some(self.split_run && self.flows_around(start, children, top));
         }
         let around = place && self.run_flow.around == Some(true);
         // What the runs laid out inside its atomic inlines left is not this run's.
