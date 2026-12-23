@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 #[path = "site_checked.rs"]
 mod checked;
 pub use checked::checking;
+use checked::Place;
 
 /// `Path.GetFullPath` on Windows for an absolute path: separators as `\`, `.` and `..` resolved, repeats collapsed.
 pub fn full_path(path: &str) -> String {
@@ -342,43 +343,55 @@ pub fn native_within_root(root: &std::path::Path, path: &std::path::Path) -> boo
 /// The part of `within_root` that asks the system, on native paths: no link on `full` leading off the drive's files,
 /// the root resolved, `full` (or its nearest folder that is there, when it is not) resolved below it by component.
 fn resolved_within(root: &std::path::Path, full: &std::path::Path) -> bool {
-    checked::once(root, full, || beside_another(root, full) || resolved_within_now(root, full))
+    checked::once(root, full, || beside_another(root, full).unwrap_or_else(|| resolved_within_now(root, full))) != Place::Outside
 }
 
 /// While a page is compiled or drawn, whether `full` is an entry of a folder already found inside `root`: one that is no
 /// link is in that folder, one that is not there is judged by it (`resolved_within_now`'s rule). The folders on the way
 /// are then asked of the system once, not for each of a page's icons (react.dev's: 12 names of a path read and two paths
-/// resolved for each). False: not told, the whole check says.
-fn beside_another(root: &std::path::Path, full: &std::path::Path) -> bool {
+/// resolved for each). None: not told, the whole check says.
+fn beside_another(root: &std::path::Path, full: &std::path::Path) -> Option<Place> {
     // (By its name in its folder: a path ending with `/` would be read through the link it names.)
-    let (Some(folder), Some(name)) = (full.parent(), full.file_name()) else { return false };
-    if !checked::remembers() || full == root || !checked::once(root, folder, || resolved_within_now(root, folder)) {
-        return false;
+    let (folder, name) = (full.parent()?, full.file_name()?);
+    if !checked::remembers() || full == root {
+        return None;
     }
-    match std::fs::symlink_metadata(folder.join(name)) {
-        Ok(meta) => !meta.file_type().is_symlink(),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    match checked::once(root, folder, || resolved_within_now(root, folder)) {
+        Place::Outside => None,
+        missing @ Place::Missing(_) => Some(missing),
+        Place::Inside => {
+            let full = folder.join(name);
+            match std::fs::symlink_metadata(&full) {
+                Ok(meta) => (!meta.file_type().is_symlink()).then_some(Place::Inside),
+                Err(e) => (e.kind() == std::io::ErrorKind::NotFound).then_some(Place::Missing(full)),
+            }
+        }
     }
 }
 
-fn resolved_within_now(root: &std::path::Path, full: &std::path::Path) -> bool {
+fn resolved_within_now(root: &std::path::Path, full: &std::path::Path) -> Place {
+    #[cfg(test)]
+    checked::ASKED.set(checked::ASKED.get() + 1);
     if no_link_off_the_drive(full).is_err() {
-        return false;
+        return Place::Outside;
     }
     // A root the system does not resolve (not there, not reachable) holds nothing: it answered "inside" (R5).
-    let Ok(r) = std::fs::canonicalize(root) else { return false };
+    let Ok(r) = std::fs::canonicalize(root) else { return Place::Outside };
     let mut at = full.to_path_buf();
+    let mut missing = None;
     loop {
         if let Ok(c) = std::fs::canonicalize(&at) {
-            return components_within(&r, &c);
+            let inside = || missing.map_or(Place::Inside, Place::Missing);
+            return if components_within(&r, &c) { inside() } else { Place::Outside };
         }
         // Only a name that is not there at all is judged by its folder: one that is there and does not resolve is a
         // link whose target is missing or out of reach.
         if std::fs::symlink_metadata(&at).is_ok() {
-            return false;
+            return Place::Outside;
         }
+        missing = Some(at.clone());
         if !at.pop() {
-            return false;
+            return Place::Outside;
         }
     }
 }
@@ -3717,6 +3730,69 @@ mod native_within_tests {
         // The same while a page is compiled or drawn, its folders asked for once.
         let _drawn = super::checking();
         inside_by_component();
+    }
+
+    /// A change compiled in place asks the system for a file's folder once, not for each element that shows the file, and
+    /// for the next change again.
+    #[test]
+    fn a_change_asks_for_the_folder_of_a_file_once() {
+        use crate::compiler::{CompileOptions, DomChanges, compile_dom};
+        let base = base("change");
+        let site = base.join("site");
+        let boxes: String = (0..40).map(|i| format!("<div id=b{i}>x</div>")).collect();
+        let page = format!("<!doctype html><html><head><style>.on {{ background: url(img/a.png) }}</style></head><body>{boxes}</body></html>");
+        let options = CompileOptions { best_effort: true, states: true, keep_compilation: true, ..super::desktop_options(800.0, 600.0) };
+        let (options, _) = super::site_options(&site.to_string_lossy(), "index.html", options);
+        let mut page = compile_dom(crate::html::parse_with(&page, false, true), options);
+        let all: Vec<_> = page.dom.descendants_and_self(crate::html::DOCUMENT).into_iter().filter(|&e| page.dom[e].tag == "div").collect();
+        assert_eq!(all.len(), 40);
+        for class in ["on", "on again"] {
+            let mut changes = DomChanges::default();
+            for &e in &all {
+                let before = page.dom[e].class_names().map(str::to_string);
+                page.dom[e].attributes.retain(|(name, _)| name != "class");
+                page.dom[e].attributes.push(("class".into(), class.into()));
+                changes.attributes.insert(e);
+                changes.note_previous(e, "class", before.as_deref());
+            }
+            super::checked::ASKED.set(0);
+            page.restructure(&changes).expect("in place");
+            assert!((1..=4).contains(&super::checked::ASKED.get()), "asked {} times", super::checked::ASKED.get());
+            assert!(!super::checked::remembers(), "kept past the change");
+        }
+        // One that cannot be compiled in place (its root element gone) keeps nothing either.
+        let root = page.dom.find(crate::html::DOCUMENT, "html").unwrap();
+        page.dom.detach(root);
+        let gone = DomChanges { parents: [crate::html::DOCUMENT].into_iter().collect(), ..Default::default() };
+        assert!(page.restructure(&gone).is_err() && !super::checked::remembers());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// What is remembered while a page is compiled is that a path is inside its own site, nothing else: one that was not
+    /// there is looked at again, there now as a link that leads out it is out; one of a site is not another's.
+    #[test]
+    fn what_is_remembered_of_a_path_lets_no_other_in() {
+        let base = base("remembered");
+        let (site, other) = (base.join("site"), base.join("site2"));
+        let _page = super::checking();
+        let (file, folder) = (site.join("img").join("late.png"), site.join("late").join("deep").join("a.png"));
+        for _ in 0..2 {
+            assert!(native_within_root(&site, &file) && native_within_root(&site, &folder), "to be made");
+            assert!(native_within_root(&site, &site.join("img").join("a.png")));
+        }
+        assert!(!native_within_root(&other, &site.join("img").join("a.png")), "another site's");
+        assert!(!native_within_root(&site, &site.join("img").join("..").join("img").join("a.png")), "refused before it is looked for");
+        assert!(!native_within_root(&site, &base.join("secret").join("key.txt")), "outside");
+        if folder_link(&site.join("late"), &base.join("secret")) {
+            assert!(!native_within_root(&site, &folder), "its folder is a link leading out now");
+            assert!(!native_within_root(&site, &site.join("late").join("key.txt")));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("secret").join("key.txt"), &file).unwrap();
+            assert!(!native_within_root(&site, &file), "it is a link leading out now");
+        }
+        std::fs::remove_dir_all(&base).ok();
     }
 
     fn inside_by_component() {
