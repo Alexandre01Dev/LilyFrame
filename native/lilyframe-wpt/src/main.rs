@@ -10,8 +10,8 @@
 //!   lilyframe-wpt paint --wpt <checkout> --page <path> --out <file.ppm> [id=x,y …]   its boxes drawn (paint-compare.py)
 
 mod page;
-mod painted;
 mod paint;
+mod painted;
 mod report;
 mod run;
 mod select;

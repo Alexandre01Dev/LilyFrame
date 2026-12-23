@@ -7575,3 +7575,59 @@ fn a_stable_gutter_keeps_a_scrollbars_room() {
         }
     }
 }
+
+/// A table finds each of its children's rows, groups and cells right after the last one's: the steps grow as the rows do. It
+/// looked at all of them for each child (80,000 rows took 7 s where as many blocks took half a second).
+#[test]
+fn a_long_table_is_laid_out_in_linear_time() {
+    let part = |display| Style { display, ..Style::default() };
+    let cell = |tree: &mut FlexTree, row| {
+        let cell = tree.add(row, part(Display::TableCell)).unwrap();
+        tree.add(cell, Style { width: p(10.0), height: p(3.0), ..part(Display::Block) }).unwrap();
+    };
+    type Fill = fn(&mut FlexTree, NodeId, usize, &dyn Fn(&mut FlexTree, NodeId));
+    let shapes: [(&str, Fill); 6] = [
+        ("rows", |tree, table, n, cell| (0..n).for_each(|_| { let row = tree.add(table, Style { display: Display::TableRow, ..Style::default() }).unwrap(); cell(tree, row) })),
+        ("rows in a body", |tree, table, n, cell| {
+            let body = tree.add(table, Style { display: Display::TableRowGroup, ..Style::default() }).unwrap();
+            (0..n).for_each(|_| { let row = tree.add(body, Style { display: Display::TableRow, ..Style::default() }).unwrap(); cell(tree, row) })
+        }),
+        ("bodies", |tree, table, n, cell| (0..n).for_each(|_| {
+            let body = tree.add(table, Style { display: Display::TableRowGroup, ..Style::default() }).unwrap();
+            let row = tree.add(body, Style { display: Display::TableRow, ..Style::default() }).unwrap();
+            cell(tree, row)
+        })),
+        // The header after the bodies, and the footer before them: each is looked for once.
+        ("a footer first, a header last", |tree, table, n, cell| (0..n).for_each(|at| {
+            let display = if at == 0 { Display::TableFooterGroup } else if at == n - 1 { Display::TableHeaderGroup } else { Display::TableRowGroup };
+            let body = tree.add(table, Style { display, ..Style::default() }).unwrap();
+            let row = tree.add(body, Style { display: Display::TableRow, ..Style::default() }).unwrap();
+            cell(tree, row)
+        })),
+        ("a row then a cell", |tree, table, n, cell| (0..n / 2).for_each(|_| {
+            let row = tree.add(table, Style { display: Display::TableRow, ..Style::default() }).unwrap();
+            cell(tree, row);
+            cell(tree, table)
+        })),
+        ("a row then a cell, in a body", |tree, table, n, cell| {
+            let body = tree.add(table, Style { display: Display::TableRowGroup, ..Style::default() }).unwrap();
+            (0..n / 2).for_each(|_| {
+                let row = tree.add(body, Style { display: Display::TableRow, ..Style::default() }).unwrap();
+                cell(tree, row);
+                cell(tree, body)
+            })
+        }),
+    ];
+    for (name, fill) in shapes {
+        for n in [200, 800] {
+            let mut tree = FlexTree::new(Style { width: p(500.0), ..part(Display::Block) });
+            let table = tree.add(NodeId::ROOT, part(Display::Table)).unwrap();
+            fill(&mut tree, table, n, &cell);
+            let mut workspace = pass::Workspace::default();
+            let layout = compute_layout_in(&mut workspace, &tree, Constraints::default(), None).unwrap();
+            assert_eq!(bounds(&layout, table).height, 3.0 * n as f64, "{name}, {n}");
+            let steps = workspace.table_steps();
+            assert!(steps > 0 && steps <= 6 * n + 20, "{name}: {steps} steps for {n} rows");
+        }
+    }
+}

@@ -986,6 +986,9 @@ pub(crate) struct Workspace {
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
+    /// The rows, groups and cells the last pass looked at to find those of its tables' children (`Pass::found_from`,
+    /// `Pass::loose_cell`): as many as there are, about.
+    table_steps: usize,
     /// How many boxes the last pass laid out, as often as it did.
     #[cfg(test)]
     laid_out: usize,
@@ -1494,6 +1497,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub(crate) fn table_steps(&self) -> usize {
+        self.table_steps
+    }
+
+    #[cfg(test)]
     pub(crate) fn content_walks(&self) -> usize {
         self.content_walks
     }
@@ -1690,6 +1698,7 @@ impl Workspace {
         #[cfg(test)]
         {
             self.content_walks = 0;
+            self.table_steps = 0;
             self.laid_out = 0;
         }
         Ok(())

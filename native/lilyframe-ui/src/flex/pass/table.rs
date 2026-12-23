@@ -2395,6 +2395,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.spread_cell(record, (x, y), result_base)?;
         }
         let parts = if anonymous { 0 } else { child_count };
+        // Where the last group, row and cell of its children were found: the next one is after it.
+        let (mut next_group, mut next_row) = (grid.groups, grid.rows);
+        let (mut loose_group, mut loose) = (grid.groups, (0, 0));
         for index in 0..parts {
             let child = self.ws.children[child_base + index];
             let child_style = self.source.style(child);
@@ -2434,10 +2437,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     record
                 }
                 Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => {
-                    match (grid.groups..grid.groups + grid.group_count)
-                        .find(|&group| self.ws.table_groups[group].node == child)
-                    {
+                    let groups = grid.groups..grid.groups + grid.group_count;
+                    match self.found_from(groups, next_group, |ws, group| ws.table_groups[group].node == child) {
                         Some(group) => {
+                            next_group = group + 1;
                             let record = self.group_record(
                                 group,
                                 depth,
@@ -2459,10 +2462,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         None => NONE,
                     }
                 }
-                Display::TableRow => match (grid.rows..grid.rows + row_count)
-                    .find(|&row| self.ws.table_rows[row].node == child)
-                {
+                Display::TableRow => match self.found_from(grid.rows..grid.rows + row_count, next_row, |ws, row| ws.table_rows[row].node == child) {
                     Some(row) => {
+                        next_row = row + 1;
                         let record =
                             self.row_record(row, depth, grid, row_width, (inner_width, spacing_x))?;
                         let y = self.ws.table_rows[row].y;
@@ -2478,13 +2480,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     None => NONE,
                 },
                 // A cell directly in the table, in an anonymous row: at its column and its row.
-                Display::TableCell => match (grid.groups..grid.groups + grid.group_count)
-                    .map(|group| self.ws.table_groups[group])
-                    .filter(|group| group.node == NONE)
-                    .find_map(|group| {
-                        let first = group.first_row as usize;
-                        self.loose_cell(first..first + group.row_count as usize, index)
-                    }) {
+                Display::TableCell => match self.loose_cell_of_table(grid, (&mut loose_group, &mut loose), index) {
                     Some(cell) => {
                         let (record, x) =
                             self.laid_cell(cell, depth, grid, (inner_width, spacing_x))?;
@@ -3004,14 +3000,62 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok((any, in_flow))
     }
 
-    /// The cell that is its parent's `index`-th child in an anonymous row among `rows` (a table's or a group's cells
-    /// that no row holds), if any.
-    fn loose_cell(&self, rows: std::ops::Range<usize>, index: usize) -> Option<usize> {
-        self.ws.table_rows[rows]
-            .iter()
-            .filter(|row| row.node == NONE)
-            .flat_map(|row| row.first_cell as usize..(row.first_cell + row.cell_count) as usize)
-            .find(|&cell| self.ws.table_cells[cell].index == index as u32)
+    /// The first of `range` that `is` holds of, from `from` on, then from its start: a table's rows and groups are in the
+    /// order of its children, but its header and its footer, so that each child's is right after the last one's found. (All
+    /// looked at again for each child, a table of 80,000 rows took 7 s.)
+    fn found_from(&mut self, range: std::ops::Range<usize>, from: usize, is: impl Fn(&super::Workspace, usize) -> bool) -> Option<usize> {
+        let from = from.clamp(range.start, range.end);
+        let mut steps = 0;
+        let found = (from..range.end).chain(range.start..from).find(|&at| {
+            steps += 1;
+            is(self.ws, at)
+        });
+        self.ws.table_steps += steps;
+        found
+    }
+
+    /// The cell that is its parent's `index`-th child in an anonymous row of the rows from `at`'s to `end` (a group's cells
+    /// that no row holds), if any; `at`, a row and the place of a cell in it, is moved past what is before that child, whose
+    /// parent's are asked for in order.
+    fn loose_cell(&mut self, at: &mut (usize, usize), end: usize, index: usize) -> Option<usize> {
+        while at.0 < end {
+            self.ws.table_steps += 1;
+            let row = self.ws.table_rows[at.0];
+            if row.node != NONE || at.1 >= row.cell_count as usize {
+                *at = (at.0 + 1, 0);
+                continue;
+            }
+            let cell = row.first_cell as usize + at.1;
+            let place = self.ws.table_cells[cell].index;
+            if place != ANONYMOUS && place as usize > index {
+                return None;
+            }
+            at.1 += 1;
+            if place as usize == index {
+                return Some(cell);
+            }
+        }
+        None
+    }
+
+    /// The same of a table's own cells, in the rows of its anonymous groups: `group` the one `at` is in.
+    fn loose_cell_of_table(&mut self, grid: Grid, (group, at): (&mut usize, &mut (usize, usize)), index: usize) -> Option<usize> {
+        while *group < grid.groups + grid.group_count {
+            let Group { node, first_row, row_count, .. } = self.ws.table_groups[*group];
+            let (first, end) = (first_row as usize, (first_row + row_count) as usize);
+            if node == NONE {
+                at.0 = at.0.max(first);
+                if let Some(cell) = self.loose_cell(at, end, index) {
+                    return Some(cell);
+                }
+                if at.0 < end {
+                    return None;
+                }
+            }
+            self.ws.table_steps += 1;
+            (*group, *at) = (*group + 1, (0, 0));
+        }
+        None
     }
 
     /// A cell about to be laid out without a height its children's percentages could be of: a child that scrolls down it
@@ -3235,10 +3279,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             push(&mut self.ws.results, NONE)?;
         }
         let mut row = rows.start;
+        let mut loose = (rows.start, 0);
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             // A cell in an anonymous row of the group: at its column and its row.
-            if let Some(cell) = self.loose_cell(rows.clone(), index) {
+            if let Some(cell) = self.loose_cell(&mut loose, rows.end, index) {
                 let (record, x) =
                     self.laid_cell(cell, depth + 1, grid, (inner_width, spacing_x))?;
                 let y = self.ws.table_rows[self.ws.table_cells[cell].row as usize].y - top;
