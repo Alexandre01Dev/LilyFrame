@@ -4007,8 +4007,9 @@ impl<'s, S: Source> Breaker<'s, S> {
         self.lay_out_with_clamp(sink, 0)
     }
 
-    /// Only text painting requests an ellipsis. Keep the same line breaks,
-    /// geometry and subsequent overflow as layout and hit testing.
+    /// Only text painting requests an ellipsis, on the line number `limit` (from
+    /// 1; 0: none). Keep the same line breaks, geometry and subsequent overflow
+    /// as layout and hit testing.
     pub(crate) fn lay_out_with_clamp(&self, sink: &mut dyn Sink, limit: usize) -> Lines {
         if self.rtl || self.has_right_to_left() {
             let mut bidi = BidiSink {
@@ -4397,9 +4398,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     walk(target);
                 }
             };
-            // A final <br> alone does not produce another line. The lookahead
-            // already accounts for collapsed space, empty runs and soft wraps.
-            if limit == lines.count + 1 && next.is_some() {
+            if limit == lines.count + 1 {
                 let mut visible = EllipsizedLine {
                     source: self.source,
                     sink,

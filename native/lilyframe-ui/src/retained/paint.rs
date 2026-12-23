@@ -1582,9 +1582,6 @@ impl UiDocument {
             flipped: self.styles[slot as usize].layout.writing_mode == crate::flex::WritingMode::VerticalLr,
             lettered: false,
         };
-        // A definite block size disables the line clamp, as in Pass::enter_clamp.
-        let layout = &self.styles[slot as usize].layout;
-        let mut remaining = if layout.height.is_auto() { layout.line_clamp as usize } else { 0 };
         let mut child = boxes.first_child(slot);
         // The container's first child that is shown, in flow and not a float: its first line's (`text-indent`); and whether
         // an `initial-letter` comes before it.
@@ -1627,16 +1624,18 @@ impl UiDocument {
                     return;
                 }
             }
-            // Beside floats, the lines get the rooms the layout gave them (in the order it asked).
-            let replay = self.slots[slot as usize]
+            // Beside floats, the lines get the rooms the layout gave them (in the order it asked); and which of them ends
+            // with a line clamp's ellipsis.
+            let (rooms, clamped) = self.slots[slot as usize]
                 .node
                 .and_then(|node| node.layout)
-                .and_then(|identity| self.engine.float_rooms(identity.era, identity.children, first))
-                .map(|rooms| crate::flex::pass::float::ReplayShape {
-                    rooms,
-                    width: inline_size,
-                    next: std::cell::Cell::new(0),
-                });
+                .and_then(|identity| self.engine.run_lines(identity.era, identity.children, first))
+                .unwrap_or((&[], 0));
+            let replay = (!rooms.is_empty()).then(|| crate::flex::pass::float::ReplayShape {
+                rooms,
+                width: inline_size,
+                next: std::cell::Cell::new(0),
+            });
             source.lettered = lettered && starts == Some(first);
             let breaker = Breaker {
                 source: &source,
@@ -1728,8 +1727,7 @@ impl UiDocument {
                 holding: 0,
                 middle: 0.0,
             };
-            let lines = lay_out_moved(&breaker, &mut sink, shifts, mirror, remaining);
-            remaining = remaining.saturating_sub(lines.count);
+            lay_out_moved(&breaker, &mut sink, shifts, mirror, clamped as usize);
             sink.end();
             child = end;
         }

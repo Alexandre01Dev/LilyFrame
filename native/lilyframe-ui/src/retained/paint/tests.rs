@@ -12700,6 +12700,31 @@ fn line_clamp_lays_out_as_edge_does() {
     ]);
     assert_eq!(rects[1], (0.0, 0.0, 70.0, 53.0));
     assert_eq!(rects[4], (5.0, 28.0, 60.0, 20.0));
+    // A block in an inline box takes as many lines as it holds, and ends after the clamp's last one (Chromium 152, WPT
+    // css-overflow `line-clamp/webkit-line-clamp-038`); the next one lays out past it.
+    let inline_box = || {
+        let mut style = inline_level(block(Length::Auto));
+        style.layout.width = Length::Auto;
+        style
+    };
+    for (lines, clamp, first, second) in [(3, 60.0, 40.0, 40.0), (2, 40.0, 20.0, 40.0), (5, 100.0, 60.0, 20.0), (9, 120.0, 60.0, 40.0)] {
+        let rects = lay_out(vec![
+            insert(None, root),
+            insert(Some(0), clamping(lines)),
+            insert(Some(1), line()),
+            insert(Some(1), inline_box()),
+            insert(Some(3), block(Length::Auto)),
+            insert(Some(4), line()),
+            insert(Some(4), line()),
+            insert(Some(4), line()),
+            insert(Some(1), inline_box()),
+            insert(Some(8), block(Length::Auto)),
+            insert(Some(9), line()),
+            insert(Some(9), line()),
+        ]);
+        assert_eq!(rects[1], (0.0, 0.0, 60.0, clamp), "{lines}");
+        assert_eq!((rects[4], rects[9].3), ((0.0, 20.0, 60.0, first), second), "{lines}");
+    }
     // A flex box is no line: 15 + 20 + 20.
     let mut flexed = sized(0.0, 15.0);
     flexed.layout.width = Length::Auto;

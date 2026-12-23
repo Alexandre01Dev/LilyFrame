@@ -791,6 +791,10 @@ pub(crate) struct Workspace {
     run_baselines: Vec<f64>,
     /// Where a run whose lines the bidi algorithm orders has its absolute boxes, by node (`RunSink::place`).
     run_places: Vec<inline_run::PlacedOut>,
+    /// How many lines the last run left of a line clamp's, and its line that ended them ([`NONE`]: none did).
+    run_clamp: (u32, u32),
+    /// The blocks in the inline boxes of the runs being laid out under a line clamp.
+    clamped_blocks: Vec<inline_run::ClampedBlock>,
     /// What a run's last layout left at its ends of its blocks' margins (`note_block_margins`): a block's on its first
     /// line, its top margin and all that collapses with it; a block's on its last line, its bottom margin and all that
     /// collapses with it.
@@ -1150,9 +1154,10 @@ impl Workspace {
     }
 
     /// The rooms the lines of a block container's run got beside floats, by the container's record's children (its
-    /// layout identity) and the run's first child: what the painter breaks the same lines with.
+    /// layout identity) and the run's first child: what the painter breaks the same lines with. And which of them, from
+    /// 1, ends with a line clamp's ellipsis (0: none).
     /// Of the layout identity's `era`: this one or the committed layout's (`CommittedEra`).
-    pub(crate) fn float_rooms(&self, era: u64, children: u32, first: u32) -> Option<&[float::Room]> {
+    pub(crate) fn run_lines(&self, era: u64, children: u32, first: u32) -> Option<(&[float::Room], u32)> {
         let (float_lines, float_rooms) = if era == self.era {
             (&self.float_lines, &self.float_rooms)
         } else if self.committed.era == Some(era) {
@@ -1161,7 +1166,7 @@ impl Workspace {
             return None;
         };
         let lines = float_lines.iter().rev().find(|lines| lines.children == children && lines.first == first)?;
-        float_rooms.get(lines.start as usize..(lines.start + lines.count) as usize)
+        Some((float_rooms.get(lines.start as usize..(lines.start + lines.count) as usize)?, lines.clamped))
     }
 
     /// How the columns broke a block's lines (multicol step 2b), by its placed record's children (its layout
@@ -1391,6 +1396,7 @@ impl Workspace {
         self.run_lines.clear();
         self.run_baselines.clear();
         self.run_places.clear();
+        self.clamped_blocks.clear();
         self.balance_costs.clear();
         self.balance_breaks.clear();
         self.balance_sums.clear();
@@ -7697,6 +7703,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 };
                 let lowered = std::mem::take(&mut lowered);
                 let mut run_top = committed + offset + lowered;
+                let blocks = self.ws.clamped_blocks.len();
                 // The run's floats go where they come: at the top of the line the content before them ends on when
                 // they fit beside it, else below it (at the run's top before any content); then its lines are
                 // broken around them (CSS 2.1 §9.5.1).
@@ -7712,6 +7719,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     (content_left, run_top),
                     true,
                 )?;
+                // The blocks in its inline boxes with the lines a clamp has left where they are.
+                if self.ws.clamped_blocks.len() > blocks && self.share_clamp(blocks) {
+                    self.ws.float_anchors.truncate(anchors);
+                    self.ws.run_statics.truncate(statics_mark);
+                    lines = self.lay_out_run(
+                        node,
+                        depth,
+                        (child_base, index, end),
+                        result_base,
+                        (Some(inner_width), inner_height),
+                        (content_left, run_top),
+                        true,
+                    )?;
+                }
                 // A block on its first line: its top margin collapses as a block child's would, before the run's floats
                 // are placed from its top (Edge 158, WPT CSS2 `float-after-block-with-collapsed-margin-inside-inline`).
                 if let Some(top) = self.run_collapsed_top(
@@ -7902,22 +7923,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     own_lines = Some((kept, breaks));
                 }
                 // The run's lines count against a line clamp: the last one it lets in ends this box there.
-                if let Some(left) = self.clamp
-                    && left > 0
-                    && lines.count > 0
-                {
-                    let count = u32::try_from(lines.count).unwrap_or(u32::MAX);
-                    if count >= left {
-                        if let Some([top, height, _]) =
-                            self.ws.run_lines.get(left as usize - 1).copied()
-                        {
-                            clamp_end = clamp_end.or(Some(run_top + top + height));
-                        }
-                        self.clamp = Some(0);
-                    } else {
-                        self.clamp = Some(left - count);
+                if self.clamp.is_some_and(|left| left > 0) && lines.count > 0 {
+                    let (left, last) = self.ws.run_clamp;
+                    if let Some([top, height, _]) = self.ws.run_lines.get(last as usize).copied() {
+                        clamp_end = clamp_end.or(Some(run_top + top + height));
                     }
+                    self.clamp = Some(left);
                 }
+                self.ws.clamped_blocks.truncate(blocks);
                 if lines.count > 0 {
                     if first_baseline.is_none() {
                         first_baseline = lines.first_baseline.map(|baseline| run_top + baseline);

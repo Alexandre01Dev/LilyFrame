@@ -416,6 +416,15 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
     }
 }
 
+/// A block in an inline box under a line clamp: how many lines it was given, how many it took, and how many the clamp has
+/// left where it is.
+pub(super) struct ClampedBlock {
+    node: u32,
+    given: u32,
+    taken: u32,
+    left: u32,
+}
+
 /// Collects where the lines put each node, and each line's top and height (`lines`).
 struct RunSink<'a> {
     slot: &'a [u32],
@@ -434,9 +443,13 @@ struct RunSink<'a> {
     /// The current line's ruby columns, and their entries.
     ruby: inline::RubyLine,
     columns: Vec<u32>,
-    /// The lines a line clamp lets the run have (0: no clamp), and the forced break that ends the last of them: its node
-    /// and how far it is in the line's content.
+    /// The lines a line clamp has left for the run (0: no clamp, or none), the blocks on the run's lines that may take
+    /// several, the run's line that takes the last, and the forced break that ends it: its node and how far it is in the
+    /// line's content.
     clamp: u32,
+    blocks: &'a mut [ClampedBlock],
+    taken: u32,
+    clamped: u32,
     clamped_break: Option<(u32, f64)>,
 }
 
@@ -646,6 +659,10 @@ impl inline::Sink for RunSink<'_> {
 
     fn block(&mut self, node: u32, x: f64, top: f64) {
         self.atomic(node, x, top);
+        if let Some(block) = self.blocks.iter_mut().rev().find(|block| block.node == node) {
+            block.left = self.clamp;
+            self.taken = block.taken;
+        }
     }
 
     fn line(&mut self, top: f64, height: f64, baseline: f64) {
@@ -662,6 +679,13 @@ impl inline::Sink for RunSink<'_> {
         if self.baselines.try_reserve(1).is_ok() {
             self.baselines.push(baseline);
         }
+        if self.clamp > 0 {
+            self.clamp = self.clamp.saturating_sub(self.taken);
+            self.taken = 1;
+            if self.clamp == 0 {
+                self.clamped = self.line;
+            }
+        }
         self.line += 1;
         self.line_start = INFINITY;
     }
@@ -671,7 +695,7 @@ impl inline::Sink for RunSink<'_> {
         if flat && let Some(extent) = self.extent(node) {
             extent.flat = true;
         }
-        if self.line + 1 == self.clamp {
+        if self.clamp == 1 {
             self.clamped_break = Some((node, x - self.line_start));
         }
     }
@@ -1190,6 +1214,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // What is on a line spans no columns (`Pass::span_width`: a block in an inline box is not the columns' to
                     // split, the short check of the nested spanners, R3).
                     let outer_span = self.span_width.take();
+                    let clamp = self.clamp;
+                    if block && clamp.is_some_and(|left| left > 0) {
+                        self.clamp = Some(self.clamp_given(entry.node)?);
+                    }
                     let record = self.compute(
                         entry.node,
                         depth + 1,
@@ -1205,6 +1233,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         false,
                     )?;
                     self.span_width = outer_span;
+                    if self.clamp != clamp {
+                        let left = std::mem::replace(&mut self.clamp, clamp).unwrap_or(0);
+                        if let Some(of) = self.ws.clamped_blocks.iter_mut().rev().find(|of| of.node == entry.node) {
+                            of.taken = of.given - left.min(of.given);
+                        }
+                    }
                     let laid = self.ws.records[record as usize];
                     if block {
                         margins = self.collapsed_margins(&laid, margins);
@@ -1397,16 +1431,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             ruby: inline::RubyLine::EMPTY,
             columns: Vec::new(),
             clamp: self.clamp.unwrap_or(0),
+            blocks: &mut ws.clamped_blocks,
+            taken: 1,
+            clamped: NONE,
             clamped_break: None,
         };
         let lines = breaker.lay_out(&mut sink);
-        // The ellipsis of a clamp's last line is the box of the forced break that ends the line, when the line has room
-        // for both (Chromium 152, whose ellipsis takes the place of the line's last child; WPT css-overflow
-        // `line-clamp/webkit-line-clamp-034`).
+        // The line the clamp ends with an ellipsis: more follows it.
+        let clamped = if sink.clamped != NONE && lines.count > sink.clamped as usize + 1 { sink.clamped + 1 } else { 0 };
+        // The ellipsis is the box of the forced break that ends the line, when the line has room for both (Chromium 152,
+        // whose ellipsis takes the place of the line's last child; WPT css-overflow `line-clamp/webkit-line-clamp-034`).
         if let Some((node, at)) = sink.clamped_break
-            && lines.count > sink.clamp as usize
+            && clamped > 0
         {
-            let [top, height, _] = sink.lines.get(sink.clamp as usize - 1).copied().unwrap_or_default();
+            let [top, height, _] = sink.lines.get(clamped as usize - 1).copied().unwrap_or_default();
             let room = shape.as_ref().map_or(width, |shape| inline::Shape::room(&shape.inner, top, height).1);
             let ellipsis = measurer.map_or(0.0, |measurer| measurer.ellipsis(NodeId(owner)));
             if at + ellipsis <= room + EPSILON
@@ -1415,22 +1453,52 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 extent.right += ellipsis;
             }
         }
+        let left = sink.clamp;
+        let last = sink.clamped;
+        ws.run_clamp = (left, last);
         ws.run_places.sort_unstable_by_key(|placed| placed.node);
-        // The rooms the lines got go with the container, for the painter; none at all when one could not be kept.
-        if let Some(complete) = shape.map(|shape| !shape.failed.get()) {
+        // The rooms the lines got, and the line of the ellipsis, go with the container, for the painter; none at all when
+        // one could not be kept.
+        let complete = shape.map(|shape| !shape.failed.get());
+        if complete.is_some() || clamped > 0 {
             let count = ws.float_rooms.len() - rooms_at;
-            if complete && ws.float_lines.try_reserve(1).is_ok() {
+            if complete != Some(false) && ws.float_lines.try_reserve(1).is_ok() {
                 ws.float_lines.push(super::float::FloatLines {
                     children: NONE,
                     first,
                     start: rooms_at as u32,
                     count: count as u32,
+                    clamped,
                 });
             } else {
                 ws.float_rooms.truncate(rooms_at);
             }
         }
         lines
+    }
+
+    /// The lines a line clamp gives a block in an inline box: as many as it has, until the lines before it are known.
+    #[inline(never)]
+    fn clamp_given(&mut self, node: u32) -> Result<u32, PassError> {
+        if let Some(block) = self.ws.clamped_blocks.iter().rev().find(|block| block.node == node) {
+            return Ok(block.given);
+        }
+        push(&mut self.ws.clamped_blocks, ClampedBlock { node, given: u32::MAX, taken: 0, left: u32::MAX })?;
+        Ok(u32::MAX)
+    }
+
+    /// Gives each block in the inline boxes of the run just laid out (`Workspace::clamped_blocks` from `start`) the lines
+    /// the clamp has left where it is: whether one of them has to be laid out again.
+    #[inline(never)]
+    pub(super) fn share_clamp(&mut self, start: usize) -> bool {
+        let mut again = false;
+        for block in &mut self.ws.clamped_blocks[start..] {
+            if block.given != block.left && (block.taken >= block.left || block.left == 0) {
+                block.given = block.left;
+                again = true;
+            }
+        }
+        again
     }
 
     /// Forget the run's entries from `start`.
@@ -1842,10 +1910,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let run_lines = std::mem::take(&mut self.ws.run_lines);
         let run_baselines = std::mem::take(&mut self.ws.run_baselines);
         let run_places = std::mem::take(&mut self.ws.run_places);
+        let run_clamp = self.ws.run_clamp;
         let records = self.run_records((start, len), (inner_width, inner_height), offset_height, depth, (left, top), &run_baselines);
         self.ws.run_lines = run_lines;
         self.ws.run_baselines = run_baselines;
         self.ws.run_places = run_places;
+        self.ws.run_clamp = run_clamp;
         records?;
         // The container's inline-level children take their records; each float among them is anchored where the
         // content before it ends: that line's top and bottom and how far its content reaches (none before any).

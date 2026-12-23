@@ -137,13 +137,15 @@ fn opening(
 }
 
 /// The rooms a run's lines got beside floats (`FloatLines`): its container's record's children (its layout
-/// identity, [`NONE`] until the record is made), the run's first child, and its rooms in `Workspace::float_rooms`.
+/// identity, [`NONE`] until the record is made), the run's first child, and its rooms in `Workspace::float_rooms`. And
+/// which of its lines, from 1, ends with a line clamp's ellipsis (0: none), beside floats or not.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FloatLines {
     pub children: u32,
     pub first: u32,
     pub start: u32,
     pub count: u32,
+    pub clamped: u32,
 }
 
 /// One answer of a [`crate::inline::Shape`]: the room's left and width, and where it changes (NaN for never).
