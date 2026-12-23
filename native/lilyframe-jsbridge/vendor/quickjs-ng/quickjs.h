@@ -463,6 +463,9 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 /* allow top-level await in normal script. JS_Eval() returns a
    promise. Only allowed with JS_EVAL_TYPE_GLOBAL */
 #define JS_EVAL_FLAG_ASYNC (1 << 7)
+/* LilyFrame (graph): a module compiled, none of those it imports loaded: a module loader's (JS_SetModuleLoaderFunc), whose
+   caller loads them. With JS_EVAL_TYPE_MODULE and JS_EVAL_FLAG_COMPILE_ONLY. */
+#define JS_EVAL_FLAG_LILY_UNRESOLVED (1 << 8)
 
 typedef JSValue JSCFunction(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 typedef JSValue JSCFunctionMagic(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic);

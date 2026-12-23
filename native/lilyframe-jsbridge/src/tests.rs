@@ -40,6 +40,10 @@ mod pixel_sources;
 /// getElementById and `#id` queries answered by the native DOM's id index, through every change a script makes.
 mod id_index;
 
+/// Module graphs that cannot be loaded, linked or run.
+#[cfg(not(feature = "bellard"))]
+mod module_graph;
+
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;

@@ -1026,6 +1026,7 @@ These have tests that must fail if the protection goes:
 - `flet://` pages never run native code, never reach files, the environment or other programs.
 - A script cannot read the clipboard without the user's own paste.
 - Markup a script puts in a `<template>`, or parses with `DOMParser`, neither runs nor loads anything.
+- A module graph that fails to load leaves nothing of itself in use (QuickJS, below).
 
 ### Faults of safety found and mended
 
@@ -1045,6 +1046,27 @@ Each is written down with the versions that had it, how it was proven and the te
   fixture `frame-gone`.
 - **Collections shared by the windows of a page** (QuickJS, a fault of quickjs-ng 0.18.0): a page's `Map` lost its keys to an
   iframe's methods. Of 27,780 checks, 13,284 were wrong before and none now (`vendor/quickjs-ng/LILYFRAME.md`).
+
+### A module graph that fails, in QuickJS
+
+Mended on 2026-12-23. quickjs-ng 0.18.0, as its authors publish it, frees the modules of an import that failed while one
+that came with them can still point at one of those: the next import then read freed memory. Any page can have such an
+import.
+
+- **Concerned**: every version of ours that runs a page's scripts with QuickJS, from the bridge's first (2026-11-22): the
+  browser started with `--js quickjs` (0.3.x) and the light builds. A page's module workers use the same code.
+- **Not concerned**: V8, the default, which has none of this code.
+- Now the modules of a graph are marked together, loaded or not, and none is freed before its page: what failed is asked
+  for again by the next import.
+
+`tests/module_graph.rs` of the bridge checks it, in both engines and with the answers of Chromium 152: a file missing at
+each place of cycles of two and three modules, imported again from each of them and once the file is there; by a page's
+module scripts, by `import()`, by a module of the graph, by a page and its iframe; an export that is not there; a module
+that throws. One answer is not Chromium's: a file that was missing is asked for again, where Chromium never does in the
+same page (one run). The seven tests were also run with QuickJS alone under a memory checker (AddressSanitizer), one
+process each: five of them are stopped by it before the mend, none after.
+The `bellard` build of the bridge, in no version of ours, **is not known to be safe**: its engine stops on the same graph
+(a null pointer read), and it was not mended.
 
 Not protected yet: a page's own Content-Security-Policy is not enforced, and page processes are not in a system sandbox.
 **This must be said wherever the browser is presented.**
