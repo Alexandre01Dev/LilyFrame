@@ -1081,6 +1081,9 @@ pub mod margin_trim {
     /// what it holds go up (Quirks Mode §3.4): they are of its containing block's height; in one that fills its room, of
     /// that room less its own margins, borders and padding.
     pub const PASSES: u8 = 1 << 5;
+    /// Not CSS `margin-trim`: a table cell of a quirks-mode document, whose height counts its padding and its borders
+    /// (Quirks Mode §3.8), whatever its `box-sizing`.
+    pub const WHOLE_HEIGHT: u8 = 1 << 6;
 }
 
 /// CSS `vertical-align` (CSS 2.1 §10.8.1): an inline-level box's baseline raised (positive) or lowered from its

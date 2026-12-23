@@ -2483,13 +2483,13 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
 }
 
 /// `margin-trim` bits: any of the four `LF_UI_MARGIN_TRIM_*`, `LF_UI_MARGIN_FILLS` (document ABI 51, added to it) and
-/// `LF_UI_MARGIN_PASSES` (added to document ABI 52);
+/// `LF_UI_MARGIN_PASSES` and `LF_UI_MARGIN_WHOLE_HEIGHT` (added to document ABI 52);
 /// then `LF_UI_TEXT_BOX_*` (document ABI 52), a byte higher.
 fn margin_trim_bits(raw: u32) -> Option<(u8, u8)> {
-    use crate::flex::margin_trim::{ALL, FILLS, PASSES};
+    use crate::flex::margin_trim::{ALL, FILLS, PASSES, WHOLE_HEIGHT};
     use crate::flex::text_box;
     let [margins, text, _, _] = raw.to_le_bytes();
-    let known = raw >> 16 == 0 && margins & !(ALL | FILLS | PASSES) == 0 && text & !text_box::ALL == 0;
+    let known = raw >> 16 == 0 && margins & !(ALL | FILLS | PASSES | WHOLE_HEIGHT) == 0 && text & !text_box::ALL == 0;
     (known && text & (text_box::CAP | text_box::EX) != text_box::CAP | text_box::EX).then_some((margins, text))
 }
 

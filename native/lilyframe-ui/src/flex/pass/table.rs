@@ -2084,7 +2084,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 self.style(self.source_of(entry.node)).height
             };
             let extra = cell_style.border.vertical() + cell_padding.vertical();
-            let own = dimension(own_height, None, extra, &cell_style).unwrap_or(0.0);
+            let own = if cell_style.margin_trim & margin_trim::WHOLE_HEIGHT != 0 {
+                own_height.resolve(None).unwrap_or(0.0)
+            } else {
+                dimension(own_height, None, extra, &cell_style).unwrap_or(0.0)
+            };
             // A cell that holds no box takes no part in its row's baseline (as Blink:
             // `RowBaselineTabulator::ProcessCell`, `table_layout_utils.cc` @158.0.8127.100, BSD; Edge 158, WPT CSS2
             // `empty-cells-applies-to-014`: an empty cell 26 high beside a line of text makes a row 26 high, not 35).

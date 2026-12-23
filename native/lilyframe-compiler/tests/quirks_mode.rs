@@ -66,3 +66,58 @@ fn a_quirks_mode_html_element_and_body_fill_the_viewport() {
     assert_eq!(fills(&page(&body("body { margin: 20px; display: flex }"))), (true, true, false));
     assert_eq!(fills(&page(&body("html { height: 100% }"))), (false, true, false));
 }
+
+/// The style and the text style of the box `#name`'s first text.
+fn text_of(page: &CompiledPage, name: &str) -> (f64, u32) {
+    let tree = &page.tree;
+    let named = tree.descendants_and_self(page.root.unwrap()).into_iter().find(|&n| tree[n].name.as_deref() == Some(name)).expect(name);
+    let text = tree.descendants_and_self(named).into_iter().find(|&n| tree[n].text.is_some()).expect("a text");
+    (tree[text].text_style.font_size, tree[text].text_style.rgba)
+}
+
+#[test]
+fn an_old_page_s_tables_take_their_letters_from_the_body_alone() {
+    let html = |doctype: &str| {
+        format!(
+            "{doctype}<style>body {{ color: green }} @media (min-width: 1100px) {{ body {{ color: blue }} }} div {{ color: red; font-size: 30px }}</style>\
+             <body><div id=d>x<table><tr><td id=t>x</td></tr></table></div></body>"
+        )
+    };
+    let wide = |html: &str, width: f64| compile(html, CompileOptions { viewport_width: width, viewport_height: 700.0, states: true, best_effort: true, ..CompileOptions::default() });
+    let (old, new) = (html(""), html("<!DOCTYPE html>"));
+    let color = |page: &CompiledPage, name: &str| text_of(page, name).1;
+    let page = wide(&old, 1000.0);
+    assert_eq!((text_of(&page, "d").0, text_of(&page, "t").0), (30.0, 16.0));
+    assert_ne!(color(&page, "t"), color(&page, "d"));
+    let standard = wide(&new, 1000.0);
+    assert_eq!(text_of(&standard, "t"), text_of(&standard, "d"));
+    // The body's colour changes: the tables' follows, whatever is between.
+    let blue = wide(&old, 1200.0);
+    assert_ne!(color(&blue, "t"), color(&page, "t"));
+    for restructures in [false, true] {
+        let mut resized = wide(&old, 1000.0);
+        resized.set_restructures(restructures);
+        resized.resize(1200.0, 700.0);
+        assert_eq!(color(&resized, "t"), color(&blue, "t"), "restructures: {restructures}");
+    }
+}
+
+#[test]
+fn an_old_page_may_leave_out_units_and_hashes() {
+    use lilyframe_compiler::ui::UiLength;
+    let html = |doctype: &str| {
+        format!(
+            "{doctype}<style>div {{ width: 50px; width: 100; margin: 1 2; background-color: ff0000 }}</style>\
+             <body><div id=a>x</div><form id=f>x</form><table><tr><td id=c style='height: 40'>x</td></tr></table>\
+             <p id=p style='height: 7'>x</p></body>"
+        )
+    };
+    let style = |page: &CompiledPage, name: &str| page.tree.nodes.iter().find(|n| n.name.as_deref() == Some(name)).expect(name).style.clone();
+    let (old, new) = (page(&html("")), page(&html("<!DOCTYPE html>")));
+    let (a, b) = (style(&old, "a"), style(&new, "a"));
+    assert_eq!((a.width, a.margin.left, a.rgba != 0), (UiLength::Points(100.0), UiLength::Points(2.0), true));
+    assert_eq!((b.width, b.margin.left, b.rgba != 0), (UiLength::Points(50.0), UiLength::Points(0.0), false));
+    assert_eq!((style(&old, "p").height, style(&new, "p").height), (UiLength::Points(7.0), UiLength::Auto));
+    assert_eq!((style(&old, "f").margin.bottom, style(&new, "f").margin.bottom), (UiLength::Points(16.0), UiLength::Points(0.0)));
+    assert!(style(&old, "c").margin_trim.has(UiMarginTrim::WholeHeight));
+}

@@ -1208,6 +1208,9 @@ impl Compilation {
         {
             st.failed = Some(why);
         }
+        if std::mem::take(&mut self.body_recoloured) && st.failed.is_none() {
+            st.failed = Some("the body's colour, which the tables of a page in quirks mode take");
+        }
         let pass = self.pass.take().unwrap();
         set_states((None, None, None, false));
         if let Some(why) = st.failed {

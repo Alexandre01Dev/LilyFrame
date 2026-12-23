@@ -316,7 +316,8 @@ impl Compilation {
     }
 
     pub(crate) fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
-        self.apply_known(c, parent, d, &Facts::of(d), sink, not_drawn, is_root_element);
+        let quirky = super::facts::quirky(self.quirks, d);
+        self.apply_known(c, parent, d, &Facts::of(quirky.as_ref().unwrap_or(d)), sink, not_drawn, is_root_element);
     }
 
     /// `apply`, what the declaration says already read.
@@ -358,6 +359,9 @@ impl Compilation {
             return;
         }
         let mut value = d.value.trim().to_string();
+        if let Some(quirky) = super::facts::quirky(self.quirks, d) {
+            value = quirky.value;
+        }
         let mut substituted = false;
         if has_substitution(&value) {
             match self.substitute(&value, &c.custom, 0) {

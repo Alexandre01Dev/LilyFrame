@@ -32,6 +32,10 @@ impl Compilation {
         {
             style.margin_trim |= UiMarginTrim::Passes;
         }
+        // A cell's height counts its padding and its borders there (§3.8).
+        if self.quirks && c.display == "table-cell" && style.height.unit == UiLength::Points(0.0).unit {
+            style.margin_trim |= UiMarginTrim::WholeHeight;
+        }
         style
     }
 
@@ -65,7 +69,7 @@ impl Compilation {
                     | UiDisplay::InlineMath
             )
             && style.writing_mode == UiWritingMode::HorizontalTb
-            && !self.options.standards_mode.unwrap_or(self.options.xhtml || !crate::html::is_quirks_mode(&self.dom))
+            && self.quirks
     }
 }
 
@@ -79,7 +83,7 @@ impl Compilation {
     pub(crate) fn quirky_margins(&mut self, element: crate::html::ElementId, parent: &Computed, style: &mut UiStyle) {
         if !QUIRKY.contains(&self.dom[element].tag.as_str())
             || style.writing_mode != UiWritingMode::HorizontalTb
-            || self.options.standards_mode.unwrap_or(self.options.xhtml || !crate::html::is_quirks_mode(&self.dom))
+            || !self.quirks
         {
             return;
         }

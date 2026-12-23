@@ -496,6 +496,11 @@ pub struct Compilation {
     /// The document is in quirks mode; its lines are as high as what they hold (`html::has_line_quirk`).
     pub(crate) quirks: bool,
     pub(crate) line_quirk: bool,
+    /// The body's colour, which the tables of a page in quirks mode take (`quirks::BODY_COLOR`), whether one took it, and
+    /// whether it changed after: the page is then compiled again.
+    pub(super) body_color: Option<(u32, bool)>,
+    pub(super) body_color_taken: bool,
+    pub(super) body_recoloured: bool,
     pub(crate) root_parent: Computed,
     pub(crate) node_of: NumberOf<NodeId>,
     pub(crate) element_of: NumberOf<ElementId>,
@@ -737,11 +742,8 @@ impl Compilation {
         // What the document may take of the assembly glyphs: its own budget, or what its page and frames leave it.
         let start = options.math_budget.as_ref().map_or(mathml::MAX_PAGE_ASSEMBLY_GLYPHS, |(budget, key)| budget.left(*key));
         let options_window = options.match_window.clone().unwrap_or_default();
-        let (quirks, line_quirk) = match options.standards_mode {
-            Some(standards) => (!standards, !standards),
-            None if options.xhtml => (false, false),
-            None => (html::is_quirks_mode(&dom), html::has_line_quirk(&dom)),
-        };
+        let quirks = in_quirks_mode(&options, &dom);
+        let line_quirk = quirks || options.standards_mode.is_none() && !options.xhtml && html::has_line_quirk(&dom);
         Compilation {
             quirks,
             line_quirk,
@@ -757,6 +759,9 @@ impl Compilation {
             own_fonts: Default::default(),
             root_font_size: 16.0,
             root_text: None,
+            body_color: None,
+            body_color_taken: false,
+            body_recoloured: false,
             tree: Tree::default(),
             pseudo_of: HashMap::new(),
             pending_after: None,
@@ -1015,6 +1020,11 @@ pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<
     }
 }
 
+/// Whether a page is laid out in quirks mode: what the options say, else its doctype.
+fn in_quirks_mode(options: &CompileOptions, dom: &Dom) -> bool {
+    options.standards_mode.map_or_else(|| !options.xhtml && html::is_quirks_mode(dom), |standards| !standards)
+}
+
 /// The stylesheets a compilation adds, in order: the user agent's, the options', the page's (`<style>`, `<link
 /// rel=stylesheet>`) in document order; and the links it cannot load.
 /// `linked`: the linked sheets already read, by address (those read now are added; those the document links no more
@@ -1053,6 +1063,9 @@ pub(crate) fn sheet_inputs(
         SheetInput { css, origin, source: source.to_string(), media, sheets: 0 }
     };
     let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, DEFAULTS, None)];
+    if in_quirks_mode(options, dom) {
+        inputs.push(input(crate::quirks::CSS, Origin::UserAgent, DEFAULTS, None));
+    }
     // Chromium's sheet for Windows.
     if cfg!(windows) {
         inputs.push(input("textarea { font-family: Consolas, monospace; }", Origin::UserAgent, "the browser's defaults on Windows", None));

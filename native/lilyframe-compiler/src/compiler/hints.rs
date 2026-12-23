@@ -30,7 +30,9 @@ pub fn hints(dom: &Dom, element: ElementId, sized_by: ElementId) -> Vec<Declarat
         return super::mathml::math_hints(dom, element);
     }
     // An outer svg's width and height attributes are its CSS width and height too.
-    if matches!(e.tag.as_str(), "img" | "video" | "embed" | "object" | "svg") {
+    // (An image button's attributes are an image's: Chromium's `HTMLInputElement::CollectStyleForPresentationAttribute`.)
+    let image = e.tag == "img" || e.tag == "input" && e.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("image"));
+    if image || matches!(e.tag.as_str(), "video" | "embed" | "object" | "svg") {
         let mut dimensions = Vec::new();
         for name in ["width", "height"] {
             // An svg's are lengths with their units (SVG 2 §8.1: Bootstrap's icons, width="1em": read as an HTML
@@ -40,7 +42,7 @@ pub fn hints(dom: &Dom, element: ElementId, sized_by: ElementId) -> Vec<Declarat
                 add(&mut dimensions, name, size);
             }
         }
-        if e.tag == "img" {
+        if image {
             match attribute(element, "align").map(|a| super::lower_invariant(&a)).as_deref() {
                 Some(side @ ("left" | "right")) => add(&mut dimensions, "float", side.to_string()),
                 Some("middle" | "center" | "absmiddle" | "abscenter") => add(&mut dimensions, "vertical-align", "middle".into()),

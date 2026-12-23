@@ -209,11 +209,19 @@ impl Compilation {
 
     /// What `d` says, read once in a pass (`start_matched`).
     pub(super) fn facts_of(&mut self, d: &Rc<Declaration>) -> Rc<Facts> {
-        let Some(pass) = &mut self.matched else { return Rc::new(Facts::of(d)) };
+        let quirks = self.quirks;
+        let read = |d: &Declaration| Rc::new(quirky(quirks, d).map_or_else(|| Facts::of(d), |quirky| Facts::of(&quirky)));
+        let Some(pass) = &mut self.matched else { return read(d) };
         if pass.facts.len() >= MOST {
             pass.facts.clear();
         }
         // (By its address, which stays its own while the table holds it.)
-        pass.facts.entry(Rc::as_ptr(d) as usize).or_insert_with(|| (d.clone(), Rc::new(Facts::of(d)))).1.clone()
+        pass.facts.entry(Rc::as_ptr(d) as usize).or_insert_with(|| (d.clone(), read(d))).1.clone()
     }
+}
+
+/// `d` as a page in quirks mode has it, when that is not as written (`quirks::value`).
+pub(super) fn quirky(quirks: bool, d: &Declaration) -> Option<Declaration> {
+    let value = if quirks { crate::quirks::value(&d.property, &d.value)? } else { return None };
+    Some(Declaration { property: d.property.clone(), value, important: d.important })
 }

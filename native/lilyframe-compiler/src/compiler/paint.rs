@@ -53,6 +53,9 @@ impl Compilation {
                 if matches!(value, "inherit" | "unset" | "currentcolor" | "revert" | "revert-layer") {
                     c.color = parent.color;
                     c.color_canvas_text = parent.color_canvas_text;
+                } else if value == crate::quirks::BODY_COLOR && self.quirks {
+                    self.body_color_taken = true;
+                    (c.color, c.color_canvas_text) = self.body_color.unwrap_or((parent.color, parent.color_canvas_text));
                 } else if value == "initial" || value == "canvastext" {
                     // CanvasText: black here, white where the used colour scheme is dark (`apply`).
                     c.color = crate::computed::canvas_text(self.used_dark(c));

@@ -739,10 +739,13 @@ impl Compilation {
             parse_double(&v[..end])
         };
         let ratio = style.aspect_ratio != 0.0 || ratio_of("width").is_some() && ratio_of("height").is_some();
-        let standards = self.options.standards_mode.unwrap_or(self.options.xhtml || !crate::html::is_quirks_mode(&self.dom));
-        let replaced = if standards {
+        let replaced = if !self.quirks {
             (width && height || ratio && (width || height)) && e.attr("alt").is_none_or(str::is_empty)
         } else {
+            if style.aspect_ratio == 0.0 && width != height {
+                let side = if width { style.width } else { style.height };
+                (style.width, style.height) = (side, side);
+            }
             width || height
         };
         if replaced {
@@ -1891,6 +1894,11 @@ impl Compilation {
             // (Out of the root's zoom: rem is the root's font size in each element's own, `resolve_units`.)
             self.root_font_size = c.font_size / c.zoom as f64;
             self.root_text = Some(Rc::new(c.clone()));
+        }
+        if self.quirks && self.dom[element].tag == "body" {
+            let color = Some((c.color, c.color_canvas_text));
+            self.body_recoloured |= self.body_color_taken && self.body_color != color;
+            self.body_color = color;
         }
         // A query container: its size as far as its style gives it (`query_box`), for the container queries and units
         // of what it holds. Read from the viewport: compiled again as it changes, never kept in the cache. So is what a

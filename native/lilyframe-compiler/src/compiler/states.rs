@@ -566,8 +566,19 @@ impl Compilation {
         }
     }
 
+    /// Each element built again in the current state and viewport (`rebuild_once`); then, in quirks mode, the tables
+    /// when that changed the body's colour: they take it whatever is between (`quirks::BODY_COLOR`).
+    fn rebuild(&mut self, restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
+        let count = self.rebuild_once(restyled, patched);
+        if !std::mem::take(&mut self.body_recoloured) {
+            return count;
+        }
+        let tables = self.node_of.keys().filter(|&e| self.dom[e].tag == "table").collect();
+        count + self.rebuild_once(tables, patched)
+    }
+
     /// Each element built again in the current state and viewport, from the outermost, its node patched with what changed.
-    fn rebuild(&mut self, mut restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
+    fn rebuild_once(&mut self, mut restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
         self.include_legend_groups(&mut restyled);
         let owners: Vec<ElementId> = restyled.iter().filter_map(|e| self.line_owner(self.node_of.get(e)?)).collect();
         restyled.extend(owners);

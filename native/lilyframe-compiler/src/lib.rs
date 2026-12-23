@@ -39,6 +39,7 @@ pub mod node;
 pub mod number;
 pub mod picker;
 pub mod prepared;
+pub mod quirks;
 pub mod record;
 pub mod registered;
 pub mod anchor;
