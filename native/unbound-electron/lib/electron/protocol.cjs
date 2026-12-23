@@ -785,24 +785,34 @@ function headerOf(headers, name) {
   return key === undefined ? '' : headers[key];
 }
 
-/** The site a request is made for, by which the HTTP cache keeps its answer: its window's page's (Chromium's network
- *  isolation key), a window's page's own for the page itself. */
-function siteOf(url, wc, resourceType, initiator, coming) {
-  // (`coming`: the page on its way that names it, its window still on the one before.)
-  const page = resourceType === 'mainFrame' ? url : coming || (wc && wc.getURL && wc.getURL()) || initiator || url;
+/** An address's site: its scheme and its registrable domain. */
+function siteAt(address) {
   try {
-    const u = new URL(page);
+    const u = new URL(address);
     return `${u.protocol}//${require('./public-suffix.cjs').domainAndRegistry(u.hostname) || u.host}`;
   } catch {
     return '';
   }
 }
 
+/** The site of the page at `top`, and that of the iframe at `own` in it when it is another. */
+function sitesOf(top, own = top) {
+  return [...new Set([top, own].map(siteAt))].join(' ');
+}
+
+/** The sites a request is made for, by which the HTTP cache keeps its answer (Chromium's network isolation key): its
+ *  window's page's, a window's page's own for the page itself; and the iframe's it is for, or whose document it is. */
+function siteOf(url, context, initiator) {
+  const { webContents: wc, resourceType, frame, coming } = context || {};
+  // (`coming`: the page on its way that names it, its window still on the one before.)
+  const top = resourceType === 'mainFrame' ? url : coming || (wc && wc.getURL && wc.getURL()) || initiator || url;
+  return sitesOf(top, resourceType === 'subFrame' ? url : frame ? initiator : top);
+}
+
 /** Whose entries of the caches all pages share (keep.rs) the page at `top` has, or the iframe at `own` in it: 32
- *  hexadecimal digits of its site, or of both when they are not of one site, as Chromium keys its HTTP and code caches. */
+ *  hexadecimal digits of their sites (`sitesOf`), as the HTTP cache's. */
 function cacheSite(top, own = top) {
-  const sites = new Set([top, own].map((url) => siteOf(url, null, 'mainFrame')));
-  return require('node:crypto').createHash('sha256').update([...sites].join('\n')).digest('hex').slice(0, 32);
+  return require('node:crypto').createHash('sha256').update(sitesOf(top, own)).digest('hex').slice(0, 32);
 }
 
 /** An object of headers without the one named `name` (in any case). */
@@ -976,7 +986,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
       Object.assign(preflightHeaders, network.fetchMetadata(url, { chain: Array.isArray(init.urlChain) ? init.urlChain : [], initiator, mode: 'cors', destination: 'empty' }) || {});
       preflightHeaders['Accept-Encoding'] = network.acceptEncoding(url, preflightHeaders);
       // (One answered a moment ago for this origin and address is not asked again, if it allows this request too.)
-      const key = JSON.stringify([siteOf(url, wc, resourceType, initiator, context && context.coming), pageOrigin, credentials, url]);
+      const key = JSON.stringify([siteOf(url, context, initiator), pageOrigin, credentials, url]);
       const before = ses._preflights.get(key);
       if (!before || network.preflightCheck(url, pageOrigin, credentials, upper, names, before.status, before.headers)) {
         let pre;
@@ -1045,7 +1055,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
       };
       const signal = heard ? (init.signal ? AbortSignal.any([init.signal, refused.signal]) : refused.signal) : init.signal || null;
       const asked = { method: upper, headers: requestHeaders, body, cache, signal, stream: init.stream || false, heard: heard || null };
-      answer = await ses._http.send(siteOf(url, wc, resourceType, initiator, context && context.coming), url, asked, network.send);
+      answer = await ses._http.send(siteOf(url, context, initiator), url, asked, network.send);
       // (One that fails before it is read is its reader's to hear of, then.)
       if (answer.stream) answer.stream.on('error', () => {});
     } catch (e) {

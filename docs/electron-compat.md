@@ -1144,6 +1144,10 @@ its assets are streams, and an API proxy answers `POST`s. unbound-electron serve
   A session that keeps nothing (in memory, `setHttpCache(null)` or `setRestFiles(false)`) neither writes nor reads them: its
   pages compile their scripts at each visit, read the big ones from a file without a name, and have their fonts decoded in
   the page's own folder.
+- **The HTTP cache** (`session.setHttpCache`, `lib/electron/http-cache.cjs`) keeps an answer by the window's page's site,
+  and by the iframe's as well when it is of another (Chromium's network isolation key): neither can tell what the other
+  loaded, and a file both use is asked of the server by each. A page and the iframes of its own site share theirs. An
+  iframe of an opaque origin (a sandbox's) is kept by its address's site, where Chromium keeps nothing for it.
 - **The page keeps its address.** The window's INIT names the folder and the address it stands for (`schemeSite`),
   and `lilyframe-compiler`'s `site::set_scheme_site` maps one to the other. So the page's `location` is
   `fluxer-app://app/channels/@me`, not a file path, and a relative address (`assets/a.js`) goes back to the handler.
