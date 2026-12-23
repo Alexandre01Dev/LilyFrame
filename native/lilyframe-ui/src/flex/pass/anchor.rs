@@ -1,0 +1,590 @@
+//! CSS anchor positioning in layout (CSS Anchor Positioning 1): an absolute box's insets and sizes that read an
+//! anchor's box (`anchor()`, `anchor-size()`), resolved where its containing block lays it out, from the boxes laid
+//! out in that containing block (`Pass::anchored_box`); of its options (its rules as given, then each of its
+//! `position-try-fallbacks` flips), the first that keeps it inside its inset-modified containing block.
+//!
+//! The host gives a node its record between batches (`UiDocument::set_anchors`, `lf_ui_document_set_anchors`): the
+//! names it is an anchor by, its default anchor, its rules (the compiler's `AnchorSpec`, names interned as numbers)
+//! and its fallbacks. A page with none pays one test per absolute box (`LayoutSource::has_anchors`).
+//!
+//! The layout cache. An anchored box is laid out by its containing block, and the anchors it reads are boxes laid
+//! out below that block (an acceptable anchor is a descendant of the containing block, CSS Anchor Positioning 1 §2.4:
+//! `anchor_scope` walks nothing else). A change to a box, or to a node's record, forgets the cached layouts of the
+//! node and of every ancestor (`UiDocument::invalidate_ancestry`, `UiDocument::set_anchors`), the containing block
+//! included; so a containing block answered from its cache is one below which no anchor changed, and its anchored
+//! boxes are where that cached layout put them.
+
+use super::*;
+
+/// Most names a box is an anchor by in a record (`anchor-name`).
+pub const MAX_ANCHOR_NAMES: usize = 8;
+/// Most rules in a record: one an inset or a size (left, top, right, bottom, width, height).
+pub const MAX_ANCHOR_RULES: usize = 6;
+/// Most fallbacks in a record (`position-try-fallbacks`): each an option the box is laid out in until one fits.
+pub const MAX_ANCHOR_FALLBACKS: usize = 16;
+
+/// A record's tags (`Anchoring::from_record`).
+const TAG_NAMES: u8 = 1;
+const TAG_TARGET: u8 = 2;
+const TAG_RULE: u8 = 3;
+const TAG_FALLBACK: u8 = 4;
+
+/// A fallback's flips (`position-try-fallbacks`): `flip-block` swaps the block insets, `flip-inline` the inline ones.
+pub const FLIP_BLOCK: u8 = 1;
+pub const FLIP_INLINE: u8 = 2;
+
+/// An inset or a size read from an anchor's box.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AnchorRule {
+    /// 0 left, 1 top, 2 right, 3 bottom, 4 width, 5 height.
+    pub property: u8,
+    /// The anchor's name, 0 for the box's default anchor (`position-anchor`).
+    pub name: u32,
+    /// An edge: how far along the anchor's axis, 0 its left or top, 1 its right or bottom. A size: 0 the anchor's
+    /// width, 1 its height.
+    pub along: f64,
+    /// Pixels added (`calc(anchor(bottom) + 4px)`).
+    pub offset: f64,
+}
+
+/// A node's anchor positioning: the names it is an anchor by, and how it is placed by anchors.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Anchoring {
+    names: [u32; MAX_ANCHOR_NAMES],
+    name_count: u8,
+    /// The default anchor (`position-anchor`), 0 for none.
+    target: u32,
+    rules: [AnchorRule; MAX_ANCHOR_RULES],
+    rule_count: u8,
+    fallbacks: [u8; MAX_ANCHOR_FALLBACKS],
+    fallback_count: u8,
+}
+
+/// Why a record is refused (`Anchoring::from_record`): nothing of it is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorRecordError {
+    Malformed,
+    TooMany,
+}
+
+impl Anchoring {
+    pub fn names(&self) -> &[u32] {
+        &self.names[..self.name_count as usize]
+    }
+
+    pub fn target(&self) -> Option<u32> {
+        (self.target != 0).then_some(self.target)
+    }
+
+    pub fn rules(&self) -> &[AnchorRule] {
+        &self.rules[..self.rule_count as usize]
+    }
+
+    pub fn fallbacks(&self) -> &[u8] {
+        &self.fallbacks[..self.fallback_count as usize]
+    }
+
+    /// Whether anchors place its box: it has a rule.
+    pub fn places(&self) -> bool {
+        self.rule_count > 0
+    }
+
+    /// Adds a name it is an anchor by (not 0); false past [`MAX_ANCHOR_NAMES`].
+    pub fn add_name(&mut self, name: u32) -> bool {
+        let at = self.name_count as usize;
+        if name == 0 || at >= MAX_ANCHOR_NAMES {
+            return false;
+        }
+        self.names[at] = name;
+        self.name_count += 1;
+        true
+    }
+
+    pub fn set_target(&mut self, name: u32) {
+        self.target = name;
+    }
+
+    /// Adds a rule; false past [`MAX_ANCHOR_RULES`], for a second rule of its property, or for a property past 5 or a
+    /// fraction or offset out of range.
+    pub fn add_rule(&mut self, rule: AnchorRule) -> bool {
+        let at = self.rule_count as usize;
+        let valid = rule.property <= 5
+            && rule.along.is_finite()
+            && rule.along.abs() <= 1000.0
+            && rule.offset.is_finite()
+            && rule.offset.abs() <= crate::flex::LAYOUT_UNIT_MAX;
+        if !valid || at >= MAX_ANCHOR_RULES || self.rules().iter().any(|own| own.property == rule.property) {
+            return false;
+        }
+        self.rules[at] = rule;
+        self.rule_count += 1;
+        true
+    }
+
+    /// Adds a fallback's flips ([`FLIP_BLOCK`], [`FLIP_INLINE`]); false past [`MAX_ANCHOR_FALLBACKS`] or for another
+    /// bit.
+    pub fn add_fallback(&mut self, flips: u8) -> bool {
+        let at = self.fallback_count as usize;
+        if flips & !(FLIP_BLOCK | FLIP_INLINE) != 0 || at >= MAX_ANCHOR_FALLBACKS {
+            return false;
+        }
+        self.fallbacks[at] = flips;
+        self.fallback_count += 1;
+        true
+    }
+
+    /// A record read whole, little-endian: entries, each a tag then its fields. 1, names: a count from 1 then each name
+    /// (a `u32`, not 0); 2, the default anchor: a name; 3, a rule: its property (a byte, 0 to 5), its anchor's name (0
+    /// for the default anchor), its fraction and its offset (`f64`, finite); 4, a fallback: its flips (a byte, bits 0
+    /// and 1). A field cut short, an unknown tag, a name 0, a value out of range, names or a default anchor given twice,
+    /// or two rules of one property are `Malformed`; more names, rules or fallbacks than the bounds `TooMany`. An empty record is an empty anchoring.
+    pub fn from_record(bytes: &[u8]) -> Result<Anchoring, AnchorRecordError> {
+        use AnchorRecordError::{Malformed, TooMany};
+        struct Reader<'a> {
+            bytes: &'a [u8],
+        }
+        impl Reader<'_> {
+            fn take<const N: usize>(&mut self) -> Result<[u8; N], AnchorRecordError> {
+                let (head, rest) = self.bytes.split_first_chunk::<N>().ok_or(Malformed)?;
+                self.bytes = rest;
+                Ok(*head)
+            }
+            fn byte(&mut self) -> Result<u8, AnchorRecordError> {
+                Ok(self.take::<1>()?[0])
+            }
+            fn name(&mut self) -> Result<u32, AnchorRecordError> {
+                Ok(u32::from_le_bytes(self.take()?))
+            }
+            fn float(&mut self) -> Result<f64, AnchorRecordError> {
+                Ok(f64::from_le_bytes(self.take()?))
+            }
+        }
+        let mut reader = Reader { bytes };
+        let mut anchoring = Anchoring::default();
+        let (mut named, mut targeted) = (false, false);
+        while !reader.bytes.is_empty() {
+            match reader.byte()? {
+                TAG_NAMES => {
+                    let count = reader.byte()? as usize;
+                    if named || count == 0 {
+                        return Err(Malformed);
+                    }
+                    if count > MAX_ANCHOR_NAMES {
+                        return Err(TooMany);
+                    }
+                    named = true;
+                    for _ in 0..count {
+                        if !anchoring.add_name(reader.name()?) {
+                            return Err(Malformed);
+                        }
+                    }
+                }
+                TAG_TARGET => {
+                    let name = reader.name()?;
+                    if targeted || name == 0 {
+                        return Err(Malformed);
+                    }
+                    targeted = true;
+                    anchoring.target = name;
+                }
+                TAG_RULE => {
+                    let rule = AnchorRule { property: reader.byte()?, name: reader.name()?, along: reader.float()?, offset: reader.float()? };
+                    if anchoring.rule_count as usize >= MAX_ANCHOR_RULES {
+                        return Err(TooMany);
+                    }
+                    if !anchoring.add_rule(rule) {
+                        return Err(Malformed);
+                    }
+                }
+                TAG_FALLBACK => {
+                    let flips = reader.byte()?;
+                    if anchoring.fallback_count as usize >= MAX_ANCHOR_FALLBACKS {
+                        return Err(TooMany);
+                    }
+                    if !anchoring.add_fallback(flips) {
+                        return Err(Malformed);
+                    }
+                }
+                _ => return Err(Malformed),
+            }
+        }
+        Ok(anchoring)
+    }
+
+    /// Its record (`from_record` reads it back).
+    pub fn to_record(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if self.name_count > 0 {
+            bytes.extend([TAG_NAMES, self.name_count]);
+            for name in self.names() {
+                bytes.extend(name.to_le_bytes());
+            }
+        }
+        if self.target != 0 {
+            bytes.push(TAG_TARGET);
+            bytes.extend(self.target.to_le_bytes());
+        }
+        for rule in self.rules() {
+            bytes.extend([TAG_RULE, rule.property]);
+            bytes.extend(rule.name.to_le_bytes());
+            bytes.extend(rule.along.to_le_bytes());
+            bytes.extend(rule.offset.to_le_bytes());
+        }
+        for &flips in self.fallbacks() {
+            bytes.extend([TAG_FALLBACK, flips]);
+        }
+        bytes
+    }
+}
+
+/// What an anchored box's option gives its insets (left, top, right, bottom) and sizes (width, height), in its
+/// containing block's padding box: `None` where its style stands (no rule, or a rule whose anchor is not found: its
+/// style holds the declaration's fallback), `Some(None)` for `auto` (a flipped automatic inset).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct AnchorValues {
+    pub values: [Option<Option<f64>>; 6],
+}
+
+/// A box an anchor name names among those laid out in a containing block (`Pass::anchor_scope`): its border box from
+/// the containing block's border box, and its place in tree order (`AnchorScope`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AnchorBox {
+    name: u32,
+    order: u64,
+    rect: [f64; 4],
+}
+
+/// The anchor boxes of a containing block laying out its absolute boxes, from `start` in `Workspace::anchor_boxes`:
+/// its node and the base of its children's results. Each box's order is the index of the child of the containing
+/// block it is in, then the order it was found in: the walk finds a child's boxes in tree order, the absolute boxes
+/// placed later come after the others of their child (`note_anchor_box`). Sorted by name and order when read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AnchorScope {
+    cb: u32,
+    result_base: u32,
+    start: u32,
+    found: u32,
+    sorted: bool,
+}
+
+/// An absolute box placed in a containing block before its anchor boxes were found (`Pass::note_anchor_box`): the
+/// block's node and the base of its children's results, the child of the block it is in, the box's record and the
+/// border box it is placed from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlacedAbsolute {
+    cb: u32,
+    result_base: u32,
+    child: u32,
+    record: u32,
+    origin: (f64, f64),
+}
+
+/// Where an absolute box is laid out, for its anchors: its containing block's node, the base of that block's
+/// children's results and how many, the child of the block it is in (for its order among the anchors), and its
+/// containing block's origin (the padding box's, or a grid area's) in the block's border box.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AnchorSite {
+    pub cb: u32,
+    pub result_base: u32,
+    pub count: u32,
+    pub child: u32,
+    pub origin: (f64, f64),
+}
+
+impl<S: LayoutSource> Pass<'_, '_, '_, S> {
+    /// An absolute box's anchoring when anchors place it (`Anchoring::places`), in a pass of one frame (with writing
+    /// modes, its insets stay its style's: the host's resolution, `View::resolve_anchors`, stands).
+    pub(super) fn placing_anchoring(&self, node: u32) -> Option<Anchoring> {
+        if !self.source.has_anchors() || !self.uniform || node & VARIANT != 0 {
+            return None;
+        }
+        self.source.anchoring(node).filter(|anchoring| anchoring.places()).copied()
+    }
+
+    /// The scope of the containing block at `site`, when its anchor boxes are found.
+    fn anchor_scope_of(&self, cb: u32, result_base: u32) -> Option<usize> {
+        let at = self.ws.anchor_scopes.len().checked_sub(1)?;
+        let scope = self.ws.anchor_scopes[at];
+        (scope.cb == cb && scope.result_base == result_base).then_some(at)
+    }
+
+    /// The start of the anchor boxes of the containing block at `site`, sorted (`AnchorScope`), found the first time
+    /// one of its absolute boxes reads them by one walk of what is laid out in it: its children's boxes and
+    /// everything in them, and the absolute boxes placed in it so far that its results do not hold yet
+    /// (`note_anchor_box`).
+    fn anchor_scope(&mut self, site: AnchorSite) -> Result<usize, PassError> {
+        let at = match self.anchor_scope_of(site.cb, site.result_base) {
+            Some(at) => at,
+            None => {
+                let start = self.ws.anchor_boxes.len() as u32;
+                let scope = AnchorScope { cb: site.cb, result_base: site.result_base, start, found: 0, sorted: false };
+                push(&mut self.ws.anchor_scopes, scope)?;
+                let at = self.ws.anchor_scopes.len() - 1;
+                for index in 0..site.count {
+                    let record = self.ws.results[(site.result_base + index) as usize];
+                    if record != NONE {
+                        self.add_anchor_boxes(at, index, record, (0.0, 0.0))?;
+                    }
+                }
+                for index in 0..self.ws.anchor_placed.len() {
+                    let placed = self.ws.anchor_placed[index];
+                    if placed.cb == site.cb && placed.result_base == site.result_base {
+                        self.add_anchor_boxes(at, placed.child, placed.record, placed.origin)?;
+                    }
+                }
+                at
+            }
+        };
+        let scope = &mut self.ws.anchor_scopes[at];
+        if !scope.sorted {
+            // (Stable, and the boxes added since the last sort are a run after sorted ones: about one pass.)
+            self.ws.anchor_boxes[scope.start as usize..].sort_by_key(|anchor| (anchor.name, anchor.order));
+            scope.sorted = true;
+        }
+        Ok(scope.start as usize)
+    }
+
+    /// Adds to the scope `at` the anchor boxes of the box `record` (in its containing block's child `child`; its
+    /// parent's border box at `origin` of the containing block's) and of the boxes laid out in it, in tree order; not
+    /// the absolute boxes it leaves to the containing block (`PENDING`, placed later). Each record once: no longer
+    /// than the records.
+    fn add_anchor_boxes(&mut self, at: usize, child: u32, record: u32, origin: (f64, f64)) -> Result<(), PassError> {
+        // (A failed push fails the pass: the walk's stack, taken, is not given back then.)
+        let mut stack = std::mem::take(&mut self.ws.anchor_walk);
+        stack.clear();
+        push(&mut stack, (record, origin.0, origin.1))?;
+        let mut budget = self.ws.records.len();
+        let mut found = self.ws.anchor_scopes[at].found;
+        while let Some((record, x, y)) = stack.pop() {
+            if budget == 0 {
+                break;
+            }
+            budget -= 1;
+            let laid = self.ws.records[record as usize];
+            if laid.flags & PENDING != 0 {
+                continue;
+            }
+            let (x, y) = (x + laid.x, y + laid.y);
+            if let Some(anchoring) = self.source.anchoring(self.source_of(laid.node)) {
+                for &name in anchoring.names() {
+                    let order = (u64::from(child) << 32) | u64::from(found);
+                    found = found.saturating_add(1);
+                    push(&mut self.ws.anchor_boxes, AnchorBox { name, order, rect: [x, y, laid.width, laid.height] })?;
+                }
+            }
+            // (Last first: they come off the stack in order.)
+            for index in (0..laid.child_count).rev() {
+                push(&mut stack, (self.ws.record_children[(laid.children + index) as usize], x, y))?;
+            }
+        }
+        let scope = &mut self.ws.anchor_scopes[at];
+        scope.sorted &= scope.found == found;
+        scope.found = found;
+        self.ws.anchor_walk = stack;
+        Ok(())
+    }
+
+    /// An absolute box `record` placed in the containing block at `site` (its parent's border box at `origin` of the
+    /// block's): its anchor boxes join the block's, for the boxes placed after it (chains of anchors laid out in one
+    /// pass). Before the block's are found, only those its results will not hold when they are (`placed` false: a
+    /// box below one of its children, which their copies hold once the child is resolved, `settle_anchor_boxes`).
+    pub(super) fn note_anchor_box(&mut self, site: AnchorSite, record: u32, origin: (f64, f64), placed: bool) -> Result<(), PassError> {
+        if !self.source.has_anchors() || !self.uniform {
+            return Ok(());
+        }
+        match self.anchor_scope_of(site.cb, site.result_base) {
+            Some(at) => self.add_anchor_boxes(at, site.child, record, origin),
+            None if placed => Ok(()),
+            None => {
+                let placed = PlacedAbsolute { cb: site.cb, result_base: site.result_base, child: site.child, record, origin };
+                push(&mut self.ws.anchor_placed, placed)
+            }
+        }
+    }
+
+    /// How many absolute boxes wait for their containing block's anchor boxes (`note_anchor_box`).
+    pub(super) fn anchor_mark(&self) -> usize {
+        self.ws.anchor_placed.len()
+    }
+
+    /// The child of a containing block an absolute box was placed below is resolved (its copy in the block's results
+    /// holds the boxes noted since `mark`): they wait no longer.
+    pub(super) fn settle_anchor_boxes(&mut self, mark: usize) {
+        self.ws.anchor_placed.truncate(mark);
+    }
+
+    /// The containing block `cb` (its children's results from `result_base`) has laid out its absolute boxes, or
+    /// starts to: its anchor boxes go, and the boxes it noted since `mark`.
+    pub(super) fn end_anchor_scope(&mut self, cb: u32, result_base: usize, mark: usize) {
+        if !self.source.has_anchors() {
+            return;
+        }
+        self.ws.anchor_placed.truncate(mark);
+        if let Some(at) = self.anchor_scope_of(cb, result_base as u32) {
+            self.ws.anchor_boxes.truncate(self.ws.anchor_scopes[at].start as usize);
+            self.ws.anchor_scopes.truncate(at);
+        }
+    }
+
+    /// The border box of the anchor named `name` among the sorted boxes from `start` (`anchor_scope`): the last in
+    /// tree order (CSS Anchor Positioning 1 §2.4, as Chromium), in the containing block's (`origin` its origin).
+    fn anchor_rect(&self, start: usize, name: u32, origin: (f64, f64)) -> Option<[f64; 4]> {
+        let boxes = &self.ws.anchor_boxes[start..];
+        let end = boxes.partition_point(|anchor| anchor.name <= name);
+        let found = boxes[..end].last().filter(|anchor| anchor.name == name)?;
+        let [x, y, width, height] = found.rect;
+        Some([x - origin.0, y - origin.1, width, height])
+    }
+
+    /// What an option of `anchoring` (its fallback's `flips`, none for its own rules) gives its box's insets and sizes
+    /// in a containing block `cb` wide and high (`AnchorValues`). A flip swaps the box's insets in that axis, its
+    /// rules' edges too (`anchor(top)` for its bottom becomes `anchor(bottom)` for its top); its sizes stay.
+    fn anchor_values(&self, child: u32, anchoring: &Anchoring, flips: u8, start: usize, origin: (f64, f64), cb: (f64, f64)) -> AnchorValues {
+        let mut values = AnchorValues::default();
+        let style = self.own_style(child);
+        if flips & FLIP_INLINE != 0 {
+            values.values[0] = Some(style.inset.right.resolve(Some(cb.0)));
+            values.values[2] = Some(style.inset.left.resolve(Some(cb.0)));
+        }
+        if flips & FLIP_BLOCK != 0 {
+            values.values[1] = Some(style.inset.bottom.resolve(Some(cb.1)));
+            values.values[3] = Some(style.inset.top.resolve(Some(cb.1)));
+        }
+        let anchor = |name: u32| {
+            let name = if name != 0 { Some(name) } else { anchoring.target() };
+            name.and_then(|name| self.anchor_rect(start, name, origin))
+        };
+        for rule in anchoring.rules() {
+            let (mut property, mut along) = (rule.property, rule.along);
+            if flips & FLIP_INLINE != 0 && (property == 0 || property == 2) {
+                (property, along) = (2 - property, 1.0 - along);
+            }
+            if flips & FLIP_BLOCK != 0 && (property == 1 || property == 3) {
+                (property, along) = (4 - property, 1.0 - along);
+            }
+            let Some([x, y, width, height]) = anchor(rule.name) else {
+                continue;
+            };
+            let value = match property {
+                0 => x + along * width,
+                1 => y + along * height,
+                2 => cb.0 - (x + along * width),
+                3 => cb.1 - (y + along * height),
+                _ if along == 0.0 => width,
+                _ => height,
+            } + rule.offset;
+            values.values[property as usize] = Some(Some(value));
+        }
+        values
+    }
+
+    /// Whether an absolute box laid out at `x`, `y` (its border box `record`, its `margins`) in an option `values` keeps
+    /// its margin box inside its inset-modified containing block (CSS Anchor Positioning 1 §5.2: an option that
+    /// overflows it fails), its insets the option's or its style's, `cb` its containing block's padding box.
+    fn anchor_option_fits(&self, child: u32, values: &AnchorValues, (record, x, y, margins): (u32, f64, f64, Edges), cb: (f64, f64)) -> bool {
+        let style = self.own_style(child);
+        let inset = |property: usize, own: Length, reference: f64| values.values[property].unwrap_or_else(|| own.resolve(Some(reference)));
+        let laid = self.ws.records[record as usize];
+        let (left, right) = (inset(0, style.inset.left, cb.0).unwrap_or(0.0), inset(2, style.inset.right, cb.0).unwrap_or(0.0));
+        let (top, bottom) = (inset(1, style.inset.top, cb.1).unwrap_or(0.0), inset(3, style.inset.bottom, cb.1).unwrap_or(0.0));
+        let slack = 1.0 / 64.0;
+        x - margins.left >= left - slack
+            && x + laid.width + margins.right <= cb.0 - right + slack
+            && y - margins.top >= top - slack
+            && y + laid.height + margins.bottom <= cb.1 - bottom + slack
+    }
+
+    /// Lays out the anchored absolute box `child` as `absolute_box` does, in each of its options in turn until one fits
+    /// (`anchor_option_fits`), else in its own rules (CSS Anchor Positioning 1 §5.2: with no option that fits, the box
+    /// keeps its base style); its anchors read from the boxes laid out in its containing block (`anchor_scope`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn anchored_box(
+        &mut self,
+        child: u32,
+        depth: usize,
+        (cb_width, cb_height): (f64, f64),
+        parent_style: &Style,
+        frame: StaticFrame,
+        site: AnchorSite,
+        anchoring: Anchoring,
+    ) -> Result<(u32, f64, f64, Edges), PassError> {
+        let start = self.anchor_scope(site)?;
+        let cb = (cb_width, cb_height);
+        let mut first = None;
+        for option in 0..=anchoring.fallbacks().len() {
+            let flips = option.checked_sub(1).map_or(0, |at| anchoring.fallbacks()[at]);
+            let values = self.anchor_values(child, &anchoring, flips, start, site.origin, cb);
+            let laid = self.absolute_box_in(child, depth, cb, parent_style, frame, Some(&values))?;
+            if anchoring.fallbacks().is_empty() || self.anchor_option_fits(child, &values, laid, cb) {
+                return Ok(laid);
+            }
+            first.get_or_insert(laid);
+        }
+        // (Its first layout's record: a record never changes once made.)
+        Ok(first.unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record() -> Anchoring {
+        let mut anchoring = Anchoring::default();
+        assert!(anchoring.add_name(7) && anchoring.add_name(9));
+        anchoring.set_target(9);
+        assert!(anchoring.add_rule(AnchorRule { property: 1, name: 0, along: 1.0, offset: 4.0 }));
+        assert!(anchoring.add_rule(AnchorRule { property: 4, name: 7, along: 0.0, offset: 0.0 }));
+        assert!(anchoring.add_fallback(FLIP_BLOCK) && anchoring.add_fallback(FLIP_BLOCK | FLIP_INLINE));
+        anchoring
+    }
+
+    /// A record is read whole or refused: each entry checked before the next, any field cut short refuses it.
+    #[test]
+    fn an_anchor_record_is_read_whole_or_refused() {
+        let anchoring = record();
+        let bytes = anchoring.to_record();
+        assert_eq!(Anchoring::from_record(&bytes), Ok(anchoring));
+        assert_eq!(Anchoring::from_record(&[]), Ok(Anchoring::default()));
+        // Cut anywhere: a whole record of the entries before the cut (it ends between two), else refused.
+        let boundaries = [10usize, 15, 37, 59, 61, 63];
+        for cut in 0..bytes.len() {
+            let read = Anchoring::from_record(&bytes[..cut]);
+            if boundaries.contains(&cut) || cut == 0 {
+                assert_eq!(read.map(|read| read.to_record()), Ok(bytes[..cut].to_vec()), "{cut}");
+            } else {
+                assert_eq!(read, Err(AnchorRecordError::Malformed), "{cut}");
+            }
+        }
+        let refused = |bytes: &[u8]| Anchoring::from_record(bytes).unwrap_err();
+        // An unknown tag, a name 0, names or a default anchor twice, a property past 5, two rules of one property, a
+        // fraction not finite, another flip.
+        assert_eq!(refused(&[6, 0]), AnchorRecordError::Malformed);
+        assert_eq!(refused(&[1, 1, 0, 0, 0, 0]), AnchorRecordError::Malformed);
+        assert_eq!(refused(&[1, 0]), AnchorRecordError::Malformed);
+        assert_eq!(refused(&[1, 1, 1, 0, 0, 0, 1, 1, 2, 0, 0, 0]), AnchorRecordError::Malformed);
+        assert_eq!(refused(&[2, 1, 0, 0, 0, 2, 1, 0, 0, 0]), AnchorRecordError::Malformed);
+        let rule = |property: u8, along: f64| {
+            let mut bytes = vec![3, property, 1, 0, 0, 0];
+            bytes.extend(along.to_le_bytes());
+            bytes.extend(0f64.to_le_bytes());
+            bytes
+        };
+        assert_eq!(refused(&rule(6, 0.0)), AnchorRecordError::Malformed);
+        assert_eq!(refused(&[rule(2, 0.0), rule(2, 1.0)].concat()), AnchorRecordError::Malformed);
+        assert_eq!(refused(&rule(0, f64::NAN)), AnchorRecordError::Malformed);
+        assert_eq!(refused(&[4, 4]), AnchorRecordError::Malformed);
+        // Past the bounds: nine names, seven rules (the seventh, whatever it is), seventeen fallbacks.
+        let mut names = vec![1, 9];
+        for name in 1..=9u32 {
+            names.extend(name.to_le_bytes());
+        }
+        assert_eq!(refused(&names), AnchorRecordError::TooMany);
+        let rules: Vec<u8> = (0..7).flat_map(|property| rule(property % 6, 0.5)).collect();
+        assert_eq!(refused(&rules), AnchorRecordError::TooMany);
+        let fallbacks: Vec<u8> = (0..17).flat_map(|_| [4, FLIP_BLOCK]).collect();
+        assert_eq!(refused(&fallbacks), AnchorRecordError::TooMany);
+        let fallbacks: Vec<u8> = (0..16).flat_map(|_| [4, FLIP_BLOCK]).collect();
+        assert_eq!(Anchoring::from_record(&fallbacks).map(|read| read.fallbacks().len()), Ok(16));
+    }
+}

@@ -464,6 +464,28 @@ static int check_document(void *module)
         fputs("C11 smoke: unexpected display list for a text leaf\n", stderr);
         goto done;
     }
+    /* Anchor records (document ABI 52): read whole or refused, the node keeping its own; an empty batch lays the
+     * document out after one changed. */
+    __typeof__(&lf_ui_document_set_anchors) set_anchors =
+        (__typeof__(&lf_ui_document_set_anchors))dlsym(module, "lf_ui_document_set_anchors");
+    const uint8_t named[] = { 1, 1, 7, 0, 0, 0 };
+    uint8_t crowded[2 + 4 * (LF_UI_MAX_ANCHOR_NAMES + 1)] = { 1, LF_UI_MAX_ANCHOR_NAMES + 1 };
+    for (uint32_t index = 0; index <= LF_UI_MAX_ANCHOR_NAMES; index++) {
+        crowded[2 + 4 * index] = (uint8_t)(index + 1);
+    }
+    lf_ui_node_id stale = text_id;
+    stale.generation += 1;
+    const uint64_t revision = result.document_revision;
+    if (set_anchors == NULL || set_anchors(document, text_id, named, 5) != LF_UI_MALFORMED_OPERATION
+        || set_anchors(document, text_id, crowded, sizeof crowded) != LF_UI_INVALID_COUNT
+        || set_anchors(document, text_id, named, LF_UI_MAX_ANCHOR_RECORD + 1u) != LF_UI_INVALID_COUNT
+        || set_anchors(document, stale, named, 6) != LF_UI_STALE_ID
+        || set_anchors(document, text_id, named, 6) != LF_UI_OK
+        || apply(document, revision, NULL, 0, NULL, 0, NULL, 0, commands, 6, smoke_measure, &calls, &result) != LF_UI_OK
+        || result.document_revision != revision + 1u || set_anchors(document, text_id, NULL, 0) != LF_UI_OK) {
+        fputs("C11 smoke: anchor records were not checked whole\n", stderr);
+        goto done;
+    }
     status = 0;
 done:
     destroy(document);

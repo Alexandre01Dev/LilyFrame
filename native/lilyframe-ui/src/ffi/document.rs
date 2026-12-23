@@ -25,7 +25,7 @@ use crate::flex::{
 
 use crate::retained::grid_part;
 use crate::retained::{
-    Corners, Failure, GridText, KeyInput, Label, MAX_DOCUMENT_NODES, MAX_OPERATIONS,
+    AnchorError, Corners, Failure, GridText, KeyInput, Label, MAX_DOCUMENT_NODES, MAX_OPERATIONS,
     MAX_TEXT_BYTES, Measurer, Mutation, NodeId, NodeRef, PaintCommand, PaintGlyph, PaintSink,
     PointerInput, RetainedError, Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument,
     access, cursor, extras, fields, pointer_flags, semantic_fields, user_select,
@@ -1837,6 +1837,63 @@ pub unsafe extern "C" fn lf_ui_document_want_scene(document: *mut UiDocumentHand
     };
     handle.document.want_scene(wanted != 0);
     OK
+}
+
+/// The longest anchor record `lf_ui_document_set_anchors` reads: more than the bounds let one hold.
+pub(crate) const MAX_ANCHOR_RECORD: u32 = 512;
+
+/// Give a node its anchor record (CSS Anchor Positioning 1, `UiDocument::set_anchors`): the names it is an anchor by,
+/// its default anchor, the insets and sizes its anchors give it and its fallbacks, as `flex::Anchoring::from_record`
+/// reads them; `length` 0 takes its record away. The next `lf_ui_document_apply`, of no operation too, lays it out.
+/// The record is read whole before anything is kept: one cut short, with an unknown tag or a value out of range is
+/// `LF_UI_MALFORMED_OPERATION`, one past the bounds (or longer than `LF_UI_MAX_ANCHOR_RECORD`) `LF_UI_INVALID_COUNT`,
+/// and the node keeps the record it had. `LF_UI_WRONG_DOCUMENT` or `LF_UI_STALE_ID` for an identifier that names no
+/// live node of the document. A removed node's record goes with it. Added in version 52, no member changes.
+///
+/// # Safety
+/// `document` is a live handle from `lf_ui_document_create`; `record`, when `length` is not 0, `length` readable bytes
+/// apart from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_set_anchors(
+    document: *mut UiDocumentHandle,
+    node: RawNodeId,
+    record: *const u8,
+    length: u32,
+) -> u32 {
+    let Some(document_range) = checked_range(document, 1) else {
+        return INVALID_ARGUMENT;
+    };
+    if length > MAX_ANCHOR_RECORD {
+        return INVALID_COUNT;
+    }
+    let bytes: &[u8] = if length == 0 {
+        &[]
+    } else {
+        let Some(range) = checked_range(record, length as usize) else {
+            return INVALID_ARGUMENT;
+        };
+        if overlaps(&document_range, &range) {
+            return INVALID_ARGUMENT;
+        }
+        // SAFETY: shape-checked; the caller guarantees `length` initialized bytes, unmutated for the call.
+        unsafe { slice::from_raw_parts(record, length as usize) }
+    };
+    // SAFETY: shape-checked; the caller guarantees exclusive use for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    if handle.poisoned {
+        return DOCUMENT_POISONED;
+    }
+    let id = NodeId::from_parts(node.document, node.slot, node.generation);
+    match handle.document.set_anchors(id, bytes) {
+        Ok(()) => OK,
+        Err(AnchorError::Malformed) => MALFORMED_OPERATION,
+        Err(AnchorError::TooMany) => INVALID_COUNT,
+        Err(AnchorError::WrongDocument) => WRONG_DOCUMENT,
+        Err(AnchorError::StaleId) => STALE_ID,
+        Err(AnchorError::AllocationFailed) => ALLOCATION_FAILED,
+    }
 }
 
 /// Write the committed document's display list into caller buffers, in one call, allocating nothing.

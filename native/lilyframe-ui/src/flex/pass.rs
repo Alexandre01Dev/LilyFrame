@@ -25,6 +25,7 @@ use super::{
     MeasureRequest, NodeId, Size,
 };
 
+pub(crate) mod anchor;
 pub(crate) mod float;
 pub(crate) mod frame;
 mod fragment;
@@ -128,6 +129,14 @@ pub(crate) trait LayoutSource {
     fn annotated(&self) -> bool {
         false
     }
+    /// Whether some node has an anchor record (`anchor.rs`): without, no absolute box reads one.
+    fn has_anchors(&self) -> bool {
+        false
+    }
+    /// A node's anchor record (CSS Anchor Positioning 1): the names it is an anchor by, and how anchors place it.
+    fn anchoring(&self, _node: u32) -> Option<&crate::flex::Anchoring> {
+        None
+    }
     /// Whether a node's writing mode is not its parent's (the root's: not `horizontal-tb`): it is the root of a
     /// formatting context in its own (`frame.rs`).
     fn writing_root(&self, node: u32) -> bool {
@@ -221,6 +230,10 @@ struct ContainingBlock {
     top: f64,
     /// It lays out the fixed boxes too: the root, or a box with a transformation (`contains_fixed`).
     root: bool,
+    /// Its node, the base of its children's results and how many, and the child being resolved, for its anchors
+    /// (`anchor::AnchorSite`).
+    scope: (u32, u32, u32),
+    child: u32,
 }
 
 /// Whether a box of this style is an inline box: on its container's lines, and what it holds too.
@@ -797,6 +810,12 @@ pub(crate) struct Workspace {
     /// `share_columns` to its `position_absolute`: the index in `statics`, and the column's left from the content box's,
     /// what the single column's static block position moves by, the column's width (`multicol::OwnStatic`).
     static_columns: Vec<(usize, [f64; 3])>,
+    /// The anchor boxes of the containing blocks laying out anchored absolute boxes (`anchor::AnchorScope`), the
+    /// absolute boxes placed before theirs were found, and the walk that finds them (`anchor.rs`).
+    anchor_boxes: Vec<anchor::AnchorBox>,
+    anchor_scopes: Vec<anchor::AnchorScope>,
+    anchor_placed: Vec<anchor::PlacedAbsolute>,
+    anchor_walk: Vec<(u32, f64, f64)>,
     /// The floats inside a run's inline boxes the container has placed: each one's node and record (in the
     /// container's coordinates), for the run's next layout.
     nested_floats: Vec<(u32, u32)>,
@@ -1091,6 +1110,10 @@ impl Workspace {
         self.statics = Vec::new();
         self.static_xs = Vec::new();
         self.static_columns = Vec::new();
+        self.anchor_boxes = Vec::new();
+        self.anchor_scopes = Vec::new();
+        self.anchor_placed = Vec::new();
+        self.anchor_walk = Vec::new();
         self.unfrozen = Vec::new();
         // (Made again whole by the next layout: no node is computed in its pass yet.)
         self.computed_stamp = Vec::new();
@@ -1405,6 +1428,9 @@ impl Workspace {
         self.run_statics.clear();
         self.static_xs.clear();
         self.static_columns.clear();
+        self.anchor_boxes.clear();
+        self.anchor_scopes.clear();
+        self.anchor_placed.clear();
         self.nested_floats.clear();
         self.run_lines.clear();
         self.run_baselines.clear();
@@ -8839,6 +8865,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // The containing block is the padding box, less the scrollbars.
         let cb_width = (width - parent_style.border.horizontal() - gutters.0).max(0.0);
         let cb_height = (height - parent_style.border.vertical() - gutters.1).max(0.0);
+        // (Anchor boxes found for an earlier layout of it are not this one's; a grid's, found by its absolute children
+        // laid out in their areas, are: `grid_absolute`.)
+        let anchor_mark = self.anchor_mark();
+        if !fixed_only {
+            self.end_anchor_scope(parent, result_base, anchor_mark);
+        }
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             let style = self.style(child);
@@ -8907,8 +8939,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 inline_x,
                 rooms: None,
             };
-            let (record, x, y, margins) =
-                self.absolute_box(child, depth, cb_width, cb_height, &parent_style, frame)?;
+            let site = anchor::AnchorSite {
+                cb: parent,
+                result_base: result_base as u32,
+                count: child_count as u32,
+                child: index as u32,
+                origin: (parent_style.border.left, parent_style.border.top),
+            };
+            let (record, x, y, margins) = match self.placing_anchoring(child) {
+                Some(anchoring) => self.anchored_box(child, depth, (cb_width, cb_height), &parent_style, frame, site, anchoring)?,
+                None => self.absolute_box(child, depth, cb_width, cb_height, &parent_style, frame)?,
+            };
             let laid_out = self.ws.records[record as usize];
             let placed = self.push_record(BoxRecord {
                 x: x + parent_style.border.left,
@@ -8917,6 +8958,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 ..laid_out
             })?;
             self.ws.results[result_base + index] = placed;
+            self.note_anchor_box(site, placed, (0.0, 0.0), true)?;
+        }
+        // Without escaping boxes to resolve after these (`resolve_escaping`), its anchor boxes are done with.
+        if !contains {
+            self.end_anchor_scope(parent, result_base, anchor_mark);
         }
         Ok(())
     }
@@ -8933,13 +8979,43 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         parent_style: &Style,
         frame: StaticFrame,
     ) -> Result<(u32, f64, f64, Edges), PassError> {
+        self.absolute_box_in(child, depth, (cb_width, cb_height), parent_style, frame, None)
+    }
+
+    /// `absolute_box`, its insets and sizes those its anchors give where they give them (`anchor::AnchorValues`): an
+    /// anchored size as its `width` or `height` would be.
+    fn absolute_box_in(
+        &mut self,
+        child: u32,
+        depth: usize,
+        (cb_width, cb_height): (f64, f64),
+        parent_style: &Style,
+        frame: StaticFrame,
+        anchored: Option<&anchor::AnchorValues>,
+    ) -> Result<(u32, f64, f64, Edges), PassError> {
         let style = self.style(child);
         let style = &*style;
         let mut margins = style.margin.resolve(Some(cb_width));
-        let left = style.inset.left.resolve(Some(cb_width));
-        let right = style.inset.right.resolve(Some(cb_width));
-        let top = style.inset.top.resolve(Some(cb_height));
-        let bottom = style.inset.bottom.resolve(Some(cb_height));
+        let given = |property: usize| anchored.and_then(|values| values.values[property]);
+        let inset = |property: usize, length: Length, reference: f64| given(property).unwrap_or_else(|| length.resolve(Some(reference)));
+        let left = inset(0, style.inset.left, cb_width);
+        let right = inset(2, style.inset.right, cb_width);
+        let top = inset(1, style.inset.top, cb_height);
+        let bottom = inset(3, style.inset.bottom, cb_height);
+        // An anchored size, a border box (CSS Anchor Positioning 1 §5.1: `anchor-size()` is the size property's value).
+        let sized = |property: usize, row: bool| {
+            let size = given(property).flatten()?.max(0.0);
+            let (reference, extra) = if row {
+                (cb_width, style.border.horizontal() + style.padding.resolve(Some(cb_width)).horizontal())
+            } else {
+                (cb_height, style.border.vertical() + style.padding.resolve(Some(cb_width)).vertical())
+            };
+            let size = dimension(Length::Points(size), Some(reference), extra, style)?;
+            Some(clamp_dimension(size, style, row, Some(reference), extra))
+        };
+        let (anchored_width, anchored_height) = (sized(4, true), sized(5, false));
+        let width_auto = style.width.is_auto() && anchored_width.is_none();
+        let height_auto = style.height.is_auto() && anchored_height.is_none();
         // Insets that leave the inset-modified containing block a negative size: the weaker one, the end's (its
         // default bias is the start, whatever the alignment), gives way until that size is zero (CSS Position 3
         // §4.1; Chromium 158 `ComputeInsetModifiedContainingBlock` with `ResizeIMCBInOneAxis`, layout/absolute_utils.cc;
@@ -8951,8 +9027,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let right = clamp(cb_width, left, right);
         let bottom = clamp(cb_height, top, bottom);
-        let mut forced_width = None;
-        let mut forced_height = None;
+        let mut forced_width = anchored_width;
+        let mut forced_height = anchored_height;
         // A replaced box is sized as an inline one, not stretched between its insets (CSS 2.1 §10.3.8, §10.6.5, as
         // Edge 158): its automatic margins, else its right and bottom insets, give way.
         // So is a table (its width is its own, fit-content: auto margins center it between zero insets, as Edge 158).
@@ -8967,27 +9043,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // keeps its 30 of content).
         let (inline_alignment, block_alignment) = abspos_alignments(style);
         if let (true, true, AbsAlign::Fill | AbsAlign::Stretch, Some(left), Some(right)) =
-            (inline_stretches, style.width.is_auto(), inline_alignment.0, left, right)
+            (inline_stretches, width_auto, inline_alignment.0, left, right)
         {
             forced_width = Some((cb_width - left - right - margins.horizontal()).max(0.0));
         }
         if let (true, true, AbsAlign::Fill | AbsAlign::Stretch, Some(top), Some(bottom)) =
-            (block_stretches, style.height.is_auto(), block_alignment.0, top, bottom)
+            (block_stretches, height_auto, block_alignment.0, top, bottom)
         {
             forced_height = Some((cb_height - top - bottom - margins.vertical()).max(0.0));
         }
         // A `stretch` height with both block insets automatic fills from the static position to the containing block's
         // far edge (as Edge 158, WPT css-sizing `stretch/stretch-block-size-001`: in a block, 5 less than with zero
         // insets when the static position is 5 below the padding box's top).
-        if let (true, Length::Stretch, None, None, Some(block_y)) =
-            (stretches, style.height, top, bottom, frame.block_y)
+        if let (true, Length::Stretch, None, None, Some(block_y), None) =
+            (stretches, style.height, top, bottom, frame.block_y, anchored_height)
         {
             forced_height = Some((cb_height - block_y - margins.vertical()).max(0.0));
         }
         // So does a `stretch` width with both inline insets automatic, from the static position's inline offset (Edge
         // 158, WPT css-sizing `stretch/stretch-inline-size-001`: 50 where zero insets make 55, 5 of padding before
         // it).
-        if let (true, Length::Stretch, None, None) = (stretches, style.width, left, right) {
+        if let (true, Length::Stretch, None, None, None) = (stretches, style.width, left, right, anchored_width) {
             forced_width = Some((static_axis_room(parent_style, style, frame, true, cb_width) - margins.horizontal()).max(0.0));
         }
         // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height. With one
@@ -9000,16 +9076,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let (wide, high) = (written(inline_alignment), written(block_alignment));
             // (The size across the box's own lines is the ratio's: the width of a vertical box.)
             if forced_width.is_some() && forced_height.is_some() && !(wide && high) {
-                if high || !wide && orthogonal && style.height.is_auto() {
+                if high || !wide && orthogonal && height_auto {
                     forced_width = None;
-                } else if wide || style.width.is_auto() {
+                } else if (wide || width_auto) && anchored_height.is_none() {
                     forced_height = None;
                 }
             }
-            if style.width.is_auto() && !style.height.is_auto() && !wide {
+            if width_auto && !height_auto && !wide {
                 forced_width = None;
             }
-            if style.height.is_auto() && !style.width.is_auto() && !high {
+            if height_auto && !width_auto && !high {
                 forced_height = None;
             }
         }
@@ -9026,10 +9102,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         });
         if !style.replaced
             && !orthogonal
-            && style.width.is_auto()
+            && width_auto
             && forced_width.is_none()
             && !(style.aspect_ratio.is_some()
-                && (forced_height.is_some() || !style.height.is_auto()))
+                && (forced_height.is_some() || !height_auto))
         {
             let room = match (left, right) {
                 (None, None) => static_axis_room(parent_style, style, frame, true, cb_width),
@@ -9167,22 +9243,28 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         grid: Option<grid::GridBlock<'s>>,
     ) -> Result<(), PassError> {
         let style = self.style(node);
-        let cb = ContainingBlock {
+        let mut cb = ContainingBlock {
             width: (width - style.border.horizontal() - gutters.0).max(0.0),
             height: (height - style.border.vertical() - gutters.1).max(0.0),
             left: style.border.left,
             top: style.border.top,
             root: self.contains_fixed(node),
+            scope: (node, result_base as u32, count as u32),
+            child: 0,
         };
+        let anchor_mark = self.anchor_mark();
         for index in 0..count {
             let child = self.ws.results[result_base + index];
             let record = self.ws.records[child as usize];
             if record.flags & ESCAPING != 0 {
+                cb.child = index as u32;
                 let resolved =
                     self.resolve_below(child, depth + 1, cb, record.x, record.y, None, grid)?;
                 self.ws.results[result_base + index] = resolved;
+                self.settle_anchor_boxes(anchor_mark);
             }
         }
+        self.end_anchor_scope(node, result_base, anchor_mark);
         Ok(())
     }
 
@@ -9242,7 +9324,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             height: area[1].1,
                             left: cb.left + area[0].0,
                             top: cb.top + area[1].0,
-                            root: cb.root,
+                            ..cb
                         }
                     }
                     _ => cb,
@@ -9273,14 +9355,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         self.turned_rooms(&parent, &child_record, own, (x, y), (cb.width, cb.height))
                     }),
                 };
-                let (laid, box_x, box_y, margins) = self.absolute_box(
-                    child_record.node,
-                    depth,
-                    cb.width,
-                    cb.height,
-                    &parent_style,
-                    frame,
-                )?;
+                let site = anchor::AnchorSite {
+                    cb: cb.scope.0,
+                    result_base: cb.scope.1,
+                    count: cb.scope.2,
+                    child: cb.child,
+                    origin: (cb.left, cb.top),
+                };
+                let (laid, box_x, box_y, margins) = match self.placing_anchoring(child_record.node) {
+                    Some(anchoring) => {
+                        let size = (cb.width, cb.height);
+                        self.anchored_box(child_record.node, depth, size, &parent_style, frame, site, anchoring)?
+                    }
+                    None => self.absolute_box(child_record.node, depth, cb.width, cb.height, &parent_style, frame)?,
+                };
                 let laid_out = self.ws.records[laid as usize];
                 let in_cb = BoxRecord {
                     x: box_x + cb.left - x,
@@ -9292,6 +9380,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     Some(own) => self.turned_absolute(in_cb, &parent, &child_record, own),
                     None => in_cb,
                 })?;
+                self.note_anchor_box(site, placed, (x, y), false)?;
                 // At the root, the fixed boxes this box (laid out just now) left pending are laid out too.
                 if outer.root && laid_out.flags & ESCAPING != 0 {
                     let (box_left, box_top) = (box_x + cb.left, box_y + cb.top);

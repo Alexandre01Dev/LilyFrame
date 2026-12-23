@@ -2721,6 +2721,147 @@ fn content_keyword_limits_hold_between_an_absolute_box_s_insets() {
     assert_eq!(lay_out(50.0, Length::MaxContent, Length::Auto), 100.0);
 }
 
+/// An anchor record naming a box (`Anchoring::add_name`).
+fn anchor_named(names: &[u32]) -> Anchoring {
+    let mut anchoring = Anchoring::default();
+    for &name in names {
+        assert!(anchoring.add_name(name));
+    }
+    anchoring
+}
+
+/// An anchor record placing a box: its rules (property, anchor's name, fraction, offset) and its fallbacks' flips.
+fn anchor_placed(rules: &[(u8, u32, f64, f64)], fallbacks: &[u8]) -> Anchoring {
+    let mut anchoring = Anchoring::default();
+    for &(property, name, along, offset) in rules {
+        assert!(anchoring.add_rule(AnchorRule { property, name, along, offset }));
+    }
+    for &flips in fallbacks {
+        assert!(anchoring.add_fallback(flips));
+    }
+    anchoring
+}
+
+/// A relative block root 200 × `height` holding a spacer `above` high, then a box 40 × 10 at 20 from the left named
+/// 1, as an anchor.
+fn anchor_root(height: f64, above: f64) -> (FlexTree, NodeId) {
+    let mut tree = FlexTree::new(Style {
+        display: Display::Block,
+        position: Position::Relative,
+        width: p(200.0),
+        height: p(height),
+        ..Style::default()
+    });
+    tree.add(NodeId::ROOT, block(Style { height: p(above), ..Style::default() })).unwrap();
+    let mut margin = EdgeLengths::all(p(0.0));
+    margin.left = p(20.0);
+    let anchor = tree.add(NodeId::ROOT, block(Style { width: p(40.0), height: p(10.0), margin, ..Style::default() })).unwrap();
+    tree.set_anchoring(anchor, anchor_named(&[1])).unwrap();
+    (tree, anchor)
+}
+
+/// An absolute box 30 × `height` with `top: 5px`, its insets otherwise automatic.
+fn anchored_box(height: f64) -> Style {
+    let mut inset = EdgeLengths::all(Length::Auto);
+    inset.top = p(5.0);
+    block(Style { position: Position::Absolute, width: p(30.0), height: p(height), inset, ..Style::default() })
+}
+
+/// CSS Anchor Positioning 1 in layout (`pass/anchor.rs`): an absolute box's insets and sizes read from its anchor's box
+/// where its containing block lays it out. `left: anchor(--a left); top: anchor(--a bottom)` for an anchor 40 × 10 at
+/// 20, 30 put a box at 20, 40; `width: anchor-size(--a width)` makes it 40 wide; `right: anchor(--a right)` puts its
+/// right edge at the anchor's (200 - 60 from the right: at 30). An anchor that is not found leaves the declaration's
+/// fallback (the style's `top: 5px`).
+#[test]
+fn an_absolute_box_is_placed_and_sized_by_its_anchor() {
+    let lay_out = |rules: &[(u8, u32, f64, f64)]| {
+        let (mut tree, _) = anchor_root(200.0, 30.0);
+        let positioned = tree.add(NodeId::ROOT, anchored_box(30.0)).unwrap();
+        tree.set_anchoring(positioned, anchor_placed(rules, &[])).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, positioned);
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    assert_eq!(lay_out(&[(0, 1, 0.0, 0.0), (1, 1, 1.0, 0.0)]), (20.0, 40.0, 30.0, 30.0));
+    assert_eq!(lay_out(&[(0, 1, 0.0, 0.0), (1, 1, 1.0, 4.0), (4, 1, 0.0, 0.0)]), (20.0, 44.0, 40.0, 30.0));
+    assert_eq!(lay_out(&[(2, 1, 1.0, 0.0), (1, 1, 0.0, 0.0)]), (30.0, 30.0, 30.0, 30.0));
+    assert_eq!(lay_out(&[(0, 1, 0.0, 0.0), (1, 9, 1.0, 0.0)]), (20.0, 5.0, 30.0, 30.0));
+    // Its default anchor (`position-anchor`) for a rule that names none.
+    let (mut tree, _) = anchor_root(200.0, 30.0);
+    let positioned = tree.add(NodeId::ROOT, anchored_box(30.0)).unwrap();
+    let mut anchoring = anchor_placed(&[(1, 0, 1.0, 0.0)], &[]);
+    anchoring.set_target(1);
+    tree.set_anchoring(positioned, anchoring).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, positioned).y, 40.0);
+}
+
+/// Of two boxes by an anchor's name, the last in tree order is the anchor (CSS Anchor Positioning 1 §2.4, as
+/// Chromium); one outside the box's containing block is none (the style's `top: 5px` stands); an absolute box placed
+/// before is one, for a chain of anchors in one layout; and a box left to its containing block by a static parent
+/// reads the anchors laid out in that block, those after it in tree order too.
+#[test]
+fn an_anchor_is_the_last_acceptable_box_by_its_name() {
+    let top_of = |tree: &FlexTree, node: NodeId| compute_layout(tree, Constraints::default(), None).unwrap().node(node).bounds.y;
+    // A second box by its name, 20 lower.
+    let (mut tree, _) = anchor_root(200.0, 30.0);
+    tree.add(NodeId::ROOT, block(Style { height: p(10.0), ..Style::default() })).unwrap();
+    let second = tree.add(NodeId::ROOT, block(Style { width: p(40.0), height: p(10.0), ..Style::default() })).unwrap();
+    tree.set_anchoring(second, anchor_named(&[2, 1])).unwrap();
+    let positioned = tree.add(NodeId::ROOT, anchored_box(30.0)).unwrap();
+    tree.set_anchoring(positioned, anchor_placed(&[(1, 1, 1.0, 0.0)], &[])).unwrap();
+    assert_eq!(top_of(&tree, positioned), 60.0);
+    // Outside its containing block (a relative block 100 × 50 after the anchor).
+    let (mut tree, _) = anchor_root(200.0, 30.0);
+    let holder = tree.add(NodeId::ROOT, block(Style { position: Position::Relative, width: p(100.0), height: p(50.0), ..Style::default() })).unwrap();
+    let positioned = tree.add(holder, anchored_box(30.0)).unwrap();
+    tree.set_anchoring(positioned, anchor_placed(&[(1, 1, 1.0, 0.0)], &[])).unwrap();
+    assert_eq!(top_of(&tree, positioned), 5.0);
+    // A chain: the first absolute box below the anchor (40), named 2; the second below the first (70).
+    let (mut tree, _) = anchor_root(200.0, 30.0);
+    let first = tree.add(NodeId::ROOT, anchored_box(30.0)).unwrap();
+    let mut anchoring = anchor_placed(&[(1, 1, 1.0, 0.0)], &[]);
+    assert!(anchoring.add_name(2));
+    tree.set_anchoring(first, anchoring).unwrap();
+    let second = tree.add(NodeId::ROOT, anchored_box(30.0)).unwrap();
+    tree.set_anchoring(second, anchor_placed(&[(1, 2, 1.0, 0.0)], &[])).unwrap();
+    assert_eq!((top_of(&tree, first), top_of(&tree, second)), (40.0, 70.0));
+    // Below a static block first in the root, before the anchor in tree order (the block 0 high at the top).
+    let mut tree = FlexTree::new(Style {
+        display: Display::Block,
+        position: Position::Relative,
+        width: p(200.0),
+        height: p(200.0),
+        ..Style::default()
+    });
+    let holder = tree.add(NodeId::ROOT, block(Style { position: Position::Static, ..Style::default() })).unwrap();
+    let positioned = tree.add(holder, anchored_box(30.0)).unwrap();
+    tree.set_anchoring(positioned, anchor_placed(&[(1, 1, 1.0, 0.0)], &[])).unwrap();
+    tree.add(NodeId::ROOT, block(Style { height: p(30.0), ..Style::default() })).unwrap();
+    let anchor = tree.add(NodeId::ROOT, block(Style { width: p(40.0), height: p(10.0), ..Style::default() })).unwrap();
+    tree.set_anchoring(anchor, anchor_named(&[1])).unwrap();
+    assert_eq!(top_of(&tree, positioned), 40.0);
+}
+
+/// `position-try-fallbacks` (CSS Anchor Positioning 1 §5.2): the box is laid out in its own rules, then in each flip
+/// of them, until its margin box stays in its inset-modified containing block. Below an anchor at 80 to 90 in a block
+/// 100 high, a box 25 high overflows (90 to 115); flipped (`flip-block`, `bottom: anchor(top)`) it is at 55. Without
+/// an option that fits (a box 85 high), it keeps its own rules (at 90).
+#[test]
+fn an_anchored_box_takes_the_first_option_that_fits() {
+    let lay_out = |height: f64, fallbacks: &[u8]| {
+        let (mut tree, _) = anchor_root(100.0, 80.0);
+        let positioned = tree.add(NodeId::ROOT, anchored_box(height)).unwrap();
+        tree.set_anchoring(positioned, anchor_placed(&[(1, 1, 1.0, 0.0)], fallbacks)).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        bounds(&layout, positioned).y
+    };
+    assert_eq!(lay_out(25.0, &[]), 90.0);
+    assert_eq!(lay_out(25.0, &[FLIP_BLOCK]), 55.0);
+    assert_eq!(lay_out(25.0, &[FLIP_INLINE, FLIP_BLOCK]), 55.0);
+    assert_eq!(lay_out(85.0, &[FLIP_BLOCK]), 90.0);
+}
+
 /// Between both its insets, an absolute box fills the room they leave only when aligned `normal` (its `auto`) or
 /// `stretch` in that axis; otherwise it fits its content there and its alignment places it (Chromium 158
 /// `auto_size_behavior` and `ComputeInsets`; Edge 158, WPT css-grid `alignment/grid-baseline-align-001`). A 40 × 30

@@ -16479,6 +16479,64 @@ fn static_block(width: f64, height: f64) -> Style {
     style
 }
 
+/// CSS Anchor Positioning 1 through the retained document (`UiDocument::set_anchors`): a record changed between
+/// batches is laid out by the next one, an empty one too; an anchor that grows moves the box it places, though nothing
+/// of that box changed (the layout cache: its containing block, an ancestor of the anchor, is laid out again; the
+/// verifier checks each commit against a layout from nothing); a record refused whole leaves the node's own; one taken
+/// away leaves the box at its static position; a removed node's record goes with it.
+#[test]
+fn an_anchored_box_follows_its_anchor_through_the_layout_cache() {
+    use crate::flex::{AnchorRule, Anchoring, Position};
+    use crate::retained::AnchorError;
+    let (mut document, _) = document();
+    let mut root = sized(200.0, 200.0);
+    root.layout.display = Display::Block;
+    root.layout.position = Position::Relative;
+    let mut anchor = static_block(40.0, 10.0);
+    anchor.layout.margin.left = Length::Points(20.0);
+    let mut positioned = static_block(30.0, 30.0);
+    positioned.layout.position = Position::Absolute;
+    let operations = [
+        insert(None, root),
+        insert(Some(0), static_block(200.0, 30.0)),
+        insert(Some(0), anchor),
+        insert(Some(0), positioned),
+    ];
+    let ids = apply(&mut document, &operations, "");
+    let mut named = Anchoring::default();
+    assert!(named.add_name(1));
+    let mut placed = Anchoring::default();
+    assert!(placed.add_rule(AnchorRule { property: 0, name: 1, along: 0.0, offset: 0.0 }));
+    assert!(placed.add_rule(AnchorRule { property: 1, name: 1, along: 1.0, offset: 0.0 }));
+    document.set_anchors(ids[2], &named.to_record()).unwrap();
+    document.set_anchors(ids[3], &placed.to_record()).unwrap();
+    let box_of = |document: &UiDocument| rects_of(document, &ids[3..])[0];
+    assert_eq!(box_of(&document), (0.0, 40.0, 30.0, 30.0));
+    apply(&mut document, &[], "");
+    assert_eq!(box_of(&document), (20.0, 40.0, 30.0, 30.0));
+    // The anchor 20 taller: the box 20 lower.
+    let mut taller = anchor;
+    taller.layout.height = Length::Points(30.0);
+    apply(&mut document, &[patch(ids[2], fields::HEIGHT, taller)], "");
+    assert_eq!(box_of(&document), (20.0, 60.0, 30.0, 30.0));
+    // Refused whole (cut short, an unknown tag after a whole entry): the anchor keeps its name.
+    let record = named.to_record();
+    assert_eq!(document.set_anchors(ids[2], &record[..record.len() - 1]), Err(AnchorError::Malformed));
+    assert_eq!(document.set_anchors(ids[2], &[record.clone(), vec![9]].concat()), Err(AnchorError::Malformed));
+    let revision = document.document_revision();
+    apply(&mut document, &[], "");
+    assert_eq!((document.document_revision(), box_of(&document)), (revision, (20.0, 60.0, 30.0, 30.0)));
+    // Taken away: at its static position, below the anchor.
+    document.set_anchors(ids[3], &[]).unwrap();
+    apply(&mut document, &[], "");
+    assert_eq!(box_of(&document), (0.0, 60.0, 30.0, 30.0));
+    assert_eq!(document.anchors.len(), 1);
+    // The anchor removed: its record too.
+    apply(&mut document, &[Mutation::RemoveSubtree { target: NodeRef::Existing(ids[2]) }], "");
+    assert!(document.anchors.is_empty());
+    assert_eq!(document.set_anchors(ids[2], &record), Err(AnchorError::StaleId));
+}
+
 /// A multi-column container (document ABI 44) lays its children out at the width of a column and shares them out,
 /// balanced, as Edge 158 does (probed, `column-count: 3; column-gap: 12px` 300 wide): six blocks 20 high with 10 below
 /// each make three columns 92 wide at 0, 104 and 208, two blocks in each, the container 60 high (180 / 3).
