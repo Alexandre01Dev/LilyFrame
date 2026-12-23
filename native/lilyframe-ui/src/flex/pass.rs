@@ -6458,18 +6458,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             depth: depth + 1,
         };
         // The container's first baseline comes from its visually first line (the top one, wrap-reverse included):
-        // the line whose candidate starts highest in a row, the first line in a column.
-        // Its last baseline from its visually last line (the bottom one in a row, the last in a column): that line's
-        // endmost item's last baseline (Chromium's; no item is last-baseline aligned).
+        // the line whose candidate starts highest in a row, in a column the first line, the last with wrap-reverse
+        // (the one at the inline start: Chromium 152, WPT css-flexbox `alignment/flex-align-baseline-flex-001`, a
+        // column of two lines 50 high with wrap-reverse has the baseline of its left line's top item).
+        // Its last baseline from its visually last line (the bottom one in a row, the last in a column, the first with
+        // wrap-reverse): that line's endmost item's last baseline (Chromium's; no item is last-baseline aligned).
         let mut container_baseline: Option<(f64, f64)> = None;
         let mut container_last: Option<(f64, f64)> = None;
         for line in line_base..line_base + line_count {
             let candidate = self.place_line(line, (node, &style), &frame, line_cursor, result_base)?;
             if let Some(candidate) = candidate {
-                if container_baseline.is_none_or(|best| row && candidate.top < best.0) {
+                if container_baseline.is_none_or(|best| if row { candidate.top < best.0 } else { cross_reverse }) {
                     container_baseline = Some((candidate.top, candidate.first));
                 }
-                if container_last.is_none_or(|best| !row || candidate.top >= best.0) {
+                if container_last.is_none_or(|best| if row { candidate.top >= best.0 } else { !cross_reverse }) {
                     container_last = Some((candidate.top, candidate.last));
                 }
             }
@@ -9590,11 +9592,19 @@ struct FlexLine {
 }
 
 /// The items of a flex line that share a baseline: the largest distance from a margin edge on the group's side to its
-/// item's baseline, and from there to the other margin edge.
-#[derive(Clone, Copy, Debug, Default)]
+/// item's baseline, and from there to the other margin edge. Either may be negative (a baseline outside its item's
+/// margin box), as Blink's ascent and descent: an item 100 high whose text is 214 down makes a line 100 high, not 214
+/// (Chromium 152, probed; WPT css-flexbox `baseline-outside-flex-item`). None until an item joins it.
+#[derive(Clone, Copy, Debug)]
 struct BaselineGroup {
     own: f64,
     other: f64,
+}
+
+impl Default for BaselineGroup {
+    fn default() -> Self {
+        BaselineGroup { own: f64::NEG_INFINITY, other: f64::NEG_INFINITY }
+    }
 }
 
 impl FlexLine {

@@ -2430,6 +2430,65 @@ fn wrap_reverse_baselines_and_scroll_containers() {
     equal(0.0, bounds(&layout, tall).y);
 }
 
+/// Chromium 152 (probed; WPT css-flexbox `baseline-outside-flex-item`): an item's baseline may be outside its margin box,
+/// and how far past it is taken from the line's cross size: an item 100 high whose baseline is 208 down makes a line
+/// 100 high, not 208; beside an item 30 high whose baseline is 8 down, the line is the 208 above the baseline plus
+/// that item's 22 below it, the item 200 down.
+#[test]
+fn a_baseline_outside_its_item_does_not_grow_its_line() {
+    let laid = |beside: bool| {
+        let mut tree = baseline_root(Style { height: Length::Auto, ..container(300.0, 0.0) });
+        let block = |height: f64| Style { display: Display::Block, shrink: 0.0, ..leaf(50.0, height, Style::default()) };
+        let far = tree.add(NodeId::ROOT, block(100.0)).unwrap();
+        let margin = EdgeLengths { top: p(200.0), ..EdgeLengths::ZERO };
+        tree.add_measured(far, Style { margin, ..Style::default() }).unwrap();
+        let near = if beside {
+            let near = tree.add(NodeId::ROOT, block(30.0)).unwrap();
+            tree.add_measured(near, Style::default()).unwrap();
+            Some(near)
+        } else {
+            None
+        };
+        let layout = compute_layout(&tree, Constraints::default(), Some(&mut Baselined)).unwrap();
+        (bounds(&layout, NodeId::ROOT).height, near.map(|near| bounds(&layout, near).y))
+    };
+    assert_eq!(laid(false), (100.0, None));
+    assert_eq!(laid(true), (230.0, Some(200.0)));
+}
+
+/// Chromium 152 (WPT css-flexbox `alignment/flex-align-baseline-flex-001`): a column container's first baseline is its
+/// first line's, its last line's with `wrap-reverse` (the line at the inline start, on the left), and its last baseline
+/// its last line's, its first line's with `wrap-reverse`. Beside a box 20 high in a row 100 high, a column 50 high of
+/// two lines wrapped in reverse (items 20 and 30 high, the first with its baseline 18 down, then 10 and 35, baselines
+/// 8 below their tops) sits by its left line's top item's baseline, 8 down, and by its right line's bottom item's, 28.
+#[test]
+fn a_wrapped_column_s_baselines_come_from_its_lines_at_the_inline_start_and_end() {
+    let laid = |align: Align| {
+        let mut tree = FlexTree::new(Style { align_items: align, ..container(200.0, 100.0) });
+        let beside = tree.add(NodeId::ROOT, leaf(10.0, 20.0, Style { shrink: 0.0, ..Style::default() })).unwrap();
+        let column = tree
+            .add(
+                NodeId::ROOT,
+                Style { direction: FlexDirection::Column, wrap: FlexWrap::WrapReverse, height: p(50.0), shrink: 0.0, ..Style::default() },
+            )
+            .unwrap();
+        for (height, above) in [(10.0, 10.0), (30.0, 0.0), (10.0, 0.0), (35.0, 0.0)] {
+            let padding = EdgeLengths { top: p(above), ..EdgeLengths::ZERO };
+            let item = tree.add(column, Style { display: Display::Block, padding, shrink: 0.0, ..leaf(10.0, height, Style::default()) }).unwrap();
+            tree.add_measured(item, Style::default()).unwrap();
+        }
+        let layout = compute_layout(&tree, Constraints::default(), Some(&mut Baselined)).unwrap();
+        (bounds(&layout, beside).y, bounds(&layout, column).y)
+    };
+    let (beside, column) = laid(Align::Baseline);
+    equal(0.0, beside);
+    equal(12.0, column);
+    // The group at the end of the row: the baseline 22 above it, the column's bottom item's 28 below its top.
+    let (beside, column) = laid(Align::LastBaseline);
+    equal(58.0, beside);
+    equal(50.0, column);
+}
+
 /// Chromium 152 (probed): the items of a column share a baseline across it by the side their lines start at. A first
 /// baseline holds to that side of the container, a last one to the other; `wrap-reverse` turns both; the container's
 /// own direction says nothing of a vertical item, and is what an item without lines goes by.
