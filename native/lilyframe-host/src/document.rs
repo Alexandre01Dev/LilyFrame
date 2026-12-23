@@ -2486,16 +2486,16 @@ mod recolour_tests {
         assert!(!doc.owes_layout());
         doc.refresh_scene().unwrap();
         assert_eq!(y(doc, last) - y(doc, first), 3.0 * (last - first) as f64);
-        // Each box's maps: a hundred kilobytes.
+        // Each box's maps: fifteen kilobytes.
         let far = "perspective(123.45678901234px) translateX(12.345678901234%) ".repeat(127);
         let source = lilyframe_compiler::compiler::transform::TransformSource::of(Some(far.trim()), None, None, None, None, &lilyframe_compiler::compiler::transform::compiled_length).unwrap();
         let maps = source.factors().unwrap();
         assert!(maps.0.len() > 250, "{}", maps.0.len());
-        for n in first..first + 200 {
+        for n in first..first + 1200 {
             page.nodes[n].factors = Some(Box::new(maps.clone()));
             doc.restyle(page, n, field::POSITION, 0);
         }
-        let said: usize = (first..first + 200).map(|n| page.nodes[n].depth_text().len()).sum();
+        let said: usize = (first..first + 1200).map(|n| page.nodes[n].depth_text().len()).sum();
         assert!(said > 1 << 24, "{said}");
         doc.layout(page, 400.0, 300.0).unwrap();
         doc.start_afresh().unwrap();

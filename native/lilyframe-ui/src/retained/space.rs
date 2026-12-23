@@ -844,19 +844,20 @@ mod tests {
     #[test]
     fn many_planes_under_many_boxes_are_drawn_in_time() {
         const LEVELS: usize = 100;
+        const PLANES: usize = 9_000;
         let factor = " 1 0 0 0 0 1 0 0 0 0 1 0.001 0 0 0 1 0 0 0 0 0 0".repeat(250);
         let deep = |flags: u32| format!("{flags}{factor}");
-        // (One map each: a batch's text is 16 MiB at most.)
+        // (One map each: a batch's text is 16 MiB at most, its operations 10,000.)
         let near = format!("0{}", &factor[..factor.len() / 250]);
         let mut boxes = vec![root(), (Some(0), placed(0.0, 0.0, 400.0, 400.0), seen(0, 800.0, None))];
         boxes.extend((0..LEVELS).map(|level| (Some(level + 1), context(placed(0.0, 0.0, 400.0, 400.0)), deep(1))));
-        boxes.extend((0..10_000).map(|_| (Some(LEVELS + 1), placed(0.0, 0.0, 10.0, 10.0), near.clone())));
+        boxes.extend((0..PLANES).map(|_| (Some(LEVELS + 1), placed(0.0, 0.0, 10.0, 10.0), near.clone())));
         let (document, ids) = build(&boxes);
         let started = std::time::Instant::now();
         let mut list = DisplayList::default();
         document.paint(&mut list);
         let planes: Vec<_> = list.commands.iter().filter_map(|c| if let PaintCommand::PushPlane { map, .. } = c { Some(map) } else { None }).collect();
-        assert_eq!(planes.len(), LEVELS + 10_000);
+        assert_eq!(planes.len(), LEVELS + PLANES);
         // (100 boxes of a quarter pixel nearer each, then a thousandth: 25.001 of the eye's 800.)
         let w = planes.last().unwrap()[3][2];
         assert!((w - (1.0 - 25.001 / 800.0)).abs() < 1e-9, "{w}");
