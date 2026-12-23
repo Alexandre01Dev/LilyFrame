@@ -239,6 +239,19 @@ fn a_marker_takes_its_items_colour_or_its_marker_rule() {
     assert_eq!(marker_text(&p, "c"), "✓ ");
 }
 
+/// An item of `list-style-type: none` shows the content its `::marker` is given (WPT css-pseudo `marker-content-012`).
+#[test]
+fn an_item_without_a_type_shows_its_markers_content() {
+    let p = page(
+        r#"<style>ul { list-style: none } .tick::marker { content: "✓ "; } .red::marker { color: red; } .empty::marker { content: none; } .odd::marker { content: normal; }
+        #g::before { content: "g"; display: list-item; list-style-type: none } #g::before::marker { content: "+" }</style>
+        <ul><li id="a">a</li><li id="b" class="red">b</li><li id="c" class="tick">c</li><li id="d" class="empty">d</li><li id="e" class="odd">e</li></ul><p id="g"></p>"#,
+    );
+    let counts: Vec<usize> = ["a", "b", "c", "d", "e"].iter().map(|id| markers(&p, node(&p, id)).len()).collect();
+    assert_eq!(counts, [0, 0, 1, 0, 0]);
+    assert_eq!((marker_text(&p, "c"), marker_text(&p, "g")), ("✓ ".into(), "+".into()));
+}
+
 #[test]
 fn a_summary_has_its_triangle_on_the_baseline() {
     let p = page(

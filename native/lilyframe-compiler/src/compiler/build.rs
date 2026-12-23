@@ -543,7 +543,8 @@ impl Compilation {
         // takes a ratio box's height from its used width with its limits, as Chromium does.
         // A list item's marker is drawn (marker, place_marker): reported where it cannot be.
         // (An element that makes a box of its own kind is no list item: Blink's `Element::CreateLayoutObject`.)
-        let list_item = !inside && !shown && c.is_list_item() && c.list_markers && !block_container && (fallback.is_some() || !is_replaced(&self.dom, element));
+        let marked = c.is_list_item() && (c.list_markers || self.gives_marker_content(element, "marker"));
+        let list_item = !inside && !shown && marked && !block_container && (fallback.is_some() || !is_replaced(&self.dom, element));
         // Its outer shadows (drawn under its background: a transparent box still gets a fill command for them).
         let shadows = if inside { None } else { shadows_of(&c) };
         if shadows.is_some() && style.rgba & 0xFF == 0 {

@@ -184,10 +184,11 @@ impl Compilation {
             return;
         }
         let number = self.count_list_item(element, None, p);
-        if !p.list_markers {
+        let of = if which == "before" { "before::marker" } else { "after::marker" };
+        if !p.list_markers && !self.gives_marker_content(element, of) {
             return;
         }
-        if let Some(marker) = self.marker(element, if which == "before" { "before::marker" } else { "after::marker" }, p, number, sink) {
+        if let Some(marker) = self.marker(element, of, p, number, sink) {
             let mut children = std::mem::take(&mut self.tree[node].children);
             for &child in &children {
                 self.tree[child].parent = None;
@@ -1251,6 +1252,12 @@ impl Compilation {
             at = p;
         }
         owner
+    }
+
+    /// Whether the rules of a marker (`which`) of the element just computed give it a content, which an item of
+    /// `list-style-type: none` shows too (WPT css-pseudo `marker-content-012`).
+    pub(super) fn gives_marker_content(&self, element: ElementId, which: &str) -> bool {
+        self.pseudo_of.get(&element).is_some_and(|all| all.iter().any(|d| d.0 == which && d.1.declaration.property == "content"))
     }
 
     /// Whether the element just computed has `::first-letter` rules.
