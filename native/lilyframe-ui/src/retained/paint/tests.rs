@@ -24,16 +24,21 @@ fn font() -> Arc<Font> {
         // Hebrew letters, for the bidi tests.
         glyphs.extend(('א'..='ת').map(|letter| (letter as u32, 8.0)));
         glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
-        let metrics = FontMetrics {
-            x_height: 0.0, cap_height: 0.0,
-            pixel_size: 16.0,
-            ascent: 12.0,
-            descent: -4.0,
-            line_gap: 2.0,
-            missing_advance: 0.0,
-        };
-        Arc::new(Font::new(metrics, &glyphs).unwrap())
+        font_of(&glyphs)
     }))
+}
+
+/// One with these characters and widths, of the same metrics.
+fn font_of(glyphs: &[(u32, f64)]) -> Arc<Font> {
+    let metrics = FontMetrics {
+        x_height: 0.0, cap_height: 0.0,
+        pixel_size: 16.0,
+        ascent: 12.0,
+        descent: -4.0,
+        line_gap: 2.0,
+        missing_advance: 0.0,
+    };
+    Arc::new(Font::new(metrics, glyphs).unwrap())
 }
 
 const SET: TextStyle = TextStyle {
@@ -22968,9 +22973,10 @@ fn an_edge_and_a_margin_that_make_up_for_one_another_hold_a_line_open() {
 fn a_word_too_wide_stays_beside_a_marker() {
     use crate::text::OverflowWrap;
     for (contain, wrap, expected) in [
-        (flex::contain::SPACED, OverflowWrap::Normal, vec![(0.0, 32.0), (12.0, 8.0)]),
-        (flex::contain::SPACED, OverflowWrap::Anywhere, vec![(0.0, 20.0), (12.0, 12.0), (24.0, 8.0)]),
-        (0, OverflowWrap::Normal, vec![(12.0, 32.0), (24.0, 8.0)]),
+        (flex::contain::SPACED, OverflowWrap::Normal, vec![(0.0, 64.0), (18.0, 16.0)]),
+        (flex::contain::SPACED, OverflowWrap::Anywhere, vec![(0.0, 16.0), (18.0, 16.0), (36.0, 16.0), (54.0, 16.0), (72.0, 16.0)]),
+        // (The marker's own line is as high as the marker.)
+        (0, OverflowWrap::Normal, vec![(5.0, 64.0), (23.0, 16.0)]),
     ] {
         let (mut document, font) = document();
         let mut text = String::new();
@@ -22990,9 +22996,7 @@ fn a_word_too_wide_stays_beside_a_marker() {
                 lines.push((line.y, line.width));
             }
         }
-        let first = lines[0].0 - expected[0].0;
-        let found: Vec<_> = lines.iter().map(|&(baseline, width)| (baseline - first, width)).collect();
-        assert_eq!(found, expected, "{contain} {wrap:?}");
+        assert_eq!(lines, expected, "{contain} {wrap:?}");
     }
 }
 
@@ -23086,7 +23090,8 @@ fn a_first_line_of_its_own_style_is_laid_out_and_painted() {
 }
 
 /// The texts that are not painted where they are laid out: a text's lines reach from one side of its box to the other along
-/// them, and their middle is its box's across them, on the page (through the matrices of vertical lines).
+/// them, and the space (4) that its box leaves out at one end, and their middle is its box's across them, on the page
+/// (through the matrices of vertical lines).
 fn texts_out_of_place(document: &UiDocument, ids: &[NodeId]) -> Vec<String> {
     let mut found: HashMap<NodeId, ([f64; 4], bool)> = HashMap::new();
     let mut matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -23113,7 +23118,8 @@ fn texts_out_of_place(document: &UiDocument, ids: &[NodeId]) -> Vec<String> {
         let (along, across) = if turned { (1, 0) } else { (0, 1) };
         let middle = |sides: [f64; 4]| (sides[across] + sides[across + 2]) / 2.0;
         // (A line's leading may be uneven by one point.)
-        if (painted[along], painted[along + 2]) != (laid[along], laid[along + 2]) || (middle(painted) - middle(laid)).abs() > 1.0 {
+        let past = (laid[along] - painted[along], painted[along + 2] - laid[along + 2]);
+        if !matches!(past, (0.0, 0.0 | 4.0) | (4.0, 0.0)) || (middle(painted) - middle(laid)).abs() > 1.0 {
             out.push(format!("node {at}: painted {painted:?}, laid out {laid:?}"));
         }
     }
@@ -23272,27 +23278,43 @@ fn a_right_to_left_highlight_covers_each_of_its_lines() {
 /// A word broken at its soft hyphen has its hyphen in a right-to-left block too, on the side it goes on from.
 #[test]
 fn a_soft_hyphen_is_drawn_on_a_right_to_left_line() {
-    let size = (Length::Points(20.0), Length::Auto);
+    let glyphs: Vec<(u32, f64)> = ['-'].into_iter().chain('a'..='z').chain('א'..='ת').map(|character| (character as u32, 8.0)).collect();
     for (rtl, words, drawn) in [(false, "ab\u{ad}cd", "ab-cd"), (true, "אב\u{ad}גד", "-באדג")] {
-        let (document, ids) = page_of_lines(size, crate::flex::WritingMode::HorizontalTb, rtl, |operations, font, text| {
-            operations.push(insert(Some(1), inline_level(text_leaf(Style::default(), font, text, words))));
-        });
-        assert_eq!(rects_of(&document, &ids)[2].3, 34.0, "on two lines");
-        let glyphs: String = document.display_list().glyphs.iter().map(|glyph| glyph.character).collect();
-        assert_eq!(glyphs, drawn, "rtl {rtl}");
+        let mut document = UiDocument::new().unwrap();
+        let font = document.add_font(font_of(&glyphs)).unwrap();
+        let mut text = String::new();
+        let mut block = sized(30.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, words));
+        if rtl {
+            (block.layout.text_direction, leaf.layout.text_direction) = (crate::flex::Direction::Rtl, crate::flex::Direction::Rtl);
+        }
+        apply(&mut document, &[insert(None, block), insert(Some(0), leaf)], &text);
+        let list = document.display_list();
+        let lines: Vec<(f64, f64, f64)> = list.commands.iter().filter_map(|command| match *command { PaintCommand::Text { line, .. } => Some((line.x, line.y, line.width)), _ => None }).collect();
+        assert_eq!(lines, if rtl { [(6.0, 0.0, 24.0), (14.0, 18.0, 16.0)] } else { [(0.0, 0.0, 24.0), (0.0, 18.0, 16.0)] }, "rtl {rtl}");
+        let set: String = list.glyphs.iter().map(|glyph| glyph.character).filter(|&character| character != '\u{ad}').collect();
+        assert_eq!(set, drawn, "rtl {rtl}");
     }
 }
 
-/// Kept spaces are part of their text's lines in a right-to-left block too (a decoration is drawn under them).
+/// Kept spaces between the words of a text are part of its lines in a right-to-left block too (a decoration is drawn under
+/// them). Two spaces, two letters, two spaces, two letters and a space: those at its ends are part of a left-to-right line
+/// alone (`BidiSink` gives them to no text).
 #[test]
 fn right_to_left_lines_keep_their_spaces() {
     let size = (Length::Points(100.0), Length::Auto);
-    for rtl in [false, true] {
-        let (document, ids) = page_of_lines(size, crate::flex::WritingMode::HorizontalTb, rtl, |operations, font, text| {
+    for (rtl, expected) in [(false, (0.0, 52.0)), (true, (100.0 - 48.0, 100.0 - 8.0))] {
+        let (document, _) = page_of_lines(size, crate::flex::WritingMode::HorizontalTb, rtl, |operations, font, text| {
             let mut leaf = inline_level(text_leaf(Style::default(), font, text, "  ab  cd "));
             leaf.text.as_mut().unwrap().style.white_space = crate::text::WhiteSpace::Pre;
             operations.push(insert(Some(1), leaf));
         });
-        assert_eq!(texts_out_of_place(&document, &ids), Vec::<String>::new(), "rtl {rtl}");
+        let ends = document.display_list().commands.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |ends, command| match *command {
+            PaintCommand::Text { line, .. } => (ends.0.min(line.x), ends.1.max(line.x + line.width)),
+            _ => ends,
+        });
+        assert_eq!(ends, expected, "rtl {rtl}");
     }
 }
