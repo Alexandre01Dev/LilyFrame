@@ -152,7 +152,10 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   what an app's manifest says ("The app's name, id and icon" below).
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
   `--wheel chromium|instant|<px>|<pct>%`, `--states on|off`, `--color-scheme light|dark|system` (prefers-color-scheme;
-  system, the platform's theme, by default as Edge; a bench against headless Edge, which answers light, passes light).
+  system, the platform's theme, by default as Edge; a bench against headless Edge, which answers light, passes light),
+  `--reduced-motion on|off|system` (prefers-reduced-motion, in style sheets and `matchMedia`; system, the default, is the
+  user's setting on macOS and Windows, looked at once a second while the page runs; Linux and Android answer
+  no-preference).
 - **Device and phone layouts** ([mobile.md](mobile.md)): `--device mobile|tablet|desktop` (the root's
   `data-form-factor`, and `pointer: coarse` / `hover: none` for mobile and tablet), `--platform
   android|ios|windows|macos|linux|web` (the root's `data-platform`; the machine's by default), `--layout-width

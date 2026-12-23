@@ -1709,6 +1709,8 @@ pub struct Scripts {
     /// The viewport the page's scripts were last told of (`__lily_viewport`): its size in CSS pixels and its
     /// `devicePixelRatio`, which follows the view's (`View::device_pixel_ratio`) at each frame.
     viewport: (f64, f64, f64),
+    /// `prefers-reduced-motion`, as the page's scripts were last told of it.
+    less_motion: bool,
     /// Whether the world had news for the page at its last frame (`JsWorld::pending`: a fetch transport's answers
     /// waiting in it): not idle then, whatever its timers say.
     world_pending: bool,
@@ -1936,6 +1938,7 @@ impl Scripts {
             viewport: (viewport.0, viewport.1, view.device_pixel_ratio()),
             world_pending: false,
             records: 0,
+            less_motion: lilyframe_compiler::motion_preference::reduced_motion(),
             selection: None,
         };
         // E1 (audit 2026-11-25): the content's bytecode only when the host trusts it; else its sources are compiled.
@@ -2147,6 +2150,12 @@ impl Scripts {
         if self.live.is_some() && crate::electron::in_frame(web_frame.as_ref(), || view.bring_in_sheets()) {
             self.sync_view_rebase(view);
             view.wake_now();
+        }
+        // The user asked the system for less motion, or no longer does: the matchMedia lists that ask.
+        let less_motion = lilyframe_compiler::motion_preference::reduced_motion();
+        if less_motion != self.less_motion {
+            self.less_motion = less_motion;
+            self.call(world, view, "__lily_window", &format!("{{\"reducedMotion\":{less_motion}}}"));
         }
         // A window resized across a breakpoint that adds or removes boxes: the page compiled again for its size.
         if view.recompile_wanted && self.live.is_some() {
@@ -3216,6 +3225,10 @@ fn window_state(view: &View, width: f32) -> Option<String> {
     // them. Said only on a touch device, so a desktop page's load is as before.
     if lilyframe_compiler::device::get().touch {
         fields.push("\"touch\":true".into());
+    }
+    // As a finger's: said at the load only of a user who asked for less motion (`frame` says a change).
+    if lilyframe_compiler::motion_preference::reduced_motion() {
+        fields.push("\"reducedMotion\":true".into());
     }
     // (Reading the clipboard is the `clipboard-read` capability now, declared to the bridge with the others: not a field
     // of the window's that the page's own state could hold.)

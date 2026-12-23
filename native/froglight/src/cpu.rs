@@ -2000,6 +2000,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
             dirty = true;
         }
+        dirty |= theme.motion_changed();
         if CURRENT_CURSOR.with(|c| c.get()) != view.cursor {
             CURRENT_CURSOR.with(|c| c.set(view.cursor));
             crate::win_polish::apply_cursor_shape(view.cursor);

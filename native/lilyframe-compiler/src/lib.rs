@@ -33,6 +33,7 @@ pub mod math_font;
 pub mod math_operators;
 mod math_operators_data;
 pub mod motion;
+pub mod motion_preference;
 pub mod node;
 pub mod number;
 pub mod picker;

@@ -1895,6 +1895,13 @@ impl Page {
         self.take_restyled(restyled)
     }
 
+    /// A page compiled in the process, for a user who asked for less motion or no longer does: what that restyles.
+    pub fn set_less_motion(&mut self, less: bool) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let restyled = live.set_less_motion(less);
+        self.take_restyled(restyled)
+    }
+
     /// A page compiled in the process, for another colour scheme: what its `prefers-color-scheme` queries restyle.
     pub fn set_dark(&mut self, dark: bool) -> Vec<Changed> {
         let Some(live) = self.live.as_mut() else { return Vec::new() };

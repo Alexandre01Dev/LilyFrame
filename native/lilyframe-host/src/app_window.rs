@@ -659,11 +659,16 @@ fn draw_symbol(list: &mut DrawList, kind: u8, maximized: bool, r: Rect, ink: u32
 pub struct ThemeWatch {
     checked: std::time::Instant,
     dark: bool,
+    less_motion: bool,
 }
 
 impl Default for ThemeWatch {
     fn default() -> Self {
-        ThemeWatch { checked: std::time::Instant::now(), dark: lilyframe_compiler::site::platform_dark() }
+        ThemeWatch {
+            checked: std::time::Instant::now(),
+            dark: lilyframe_compiler::site::platform_dark(),
+            less_motion: lilyframe_compiler::motion_preference::reduced_motion(),
+        }
     }
 }
 
@@ -680,12 +685,20 @@ impl ThemeWatch {
             lilyframe_compiler::site::platform_dark()
         } else {
             self.checked = std::time::Instant::now();
+            lilyframe_compiler::motion_preference::reduced_motion_now();
             lilyframe_compiler::site::platform_dark_now()
         };
         (dark != self.dark).then(|| {
             self.dark = dark;
             dark
         })
+    }
+
+    /// Whether the user's wish for less motion changed since the last look (`changed` reads the system's setting): the
+    /// next frame of each page follows it by itself, so one is to be drawn.
+    pub fn motion_changed(&mut self) -> bool {
+        let less = lilyframe_compiler::motion_preference::reduced_motion();
+        std::mem::replace(&mut self.less_motion, less) != less
     }
 }
 

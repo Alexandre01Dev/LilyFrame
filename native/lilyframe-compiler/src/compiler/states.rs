@@ -408,6 +408,16 @@ impl Compilation {
         if all.is_empty() { 0 } else { self.rebuild(all, patched) }
     }
 
+    /// The page for a user who asked for less motion, or no longer does (`prefers-reduced-motion`): all of it styled
+    /// again when a rule asked; returns how many nodes changed.
+    fn set_less_motion(&mut self, less: bool, patched: &mut HashSet<NodeId>) -> usize {
+        if !self.cascade.set_less_motion(less) {
+            return 0;
+        }
+        let all: HashSet<ElementId> = self.node_of.keys().collect();
+        if all.is_empty() { 0 } else { self.rebuild(all, patched) }
+    }
+
     /// The page for another colour scheme (`prefers-color-scheme`): the rules whose media condition now answers otherwise,
     /// restyled; returns how many nodes changed.
     fn set_dark(&mut self, dark: bool, patched: &mut HashSet<NodeId>) -> usize {
@@ -1493,6 +1503,13 @@ impl CompiledPage {
     /// The density of the screen the page is styled for; None when nothing of it depends on one.
     pub fn pixel_ratio_asked(&self) -> Option<f64> {
         self.compilation.as_ref().and_then(|c| c.cascade.ratio_asked())
+    }
+
+    /// The page for a user who asked for less motion, or no longer does: how many nodes changed, and which.
+    pub fn set_less_motion(&mut self, less: bool) -> (usize, HashSet<NodeId>) {
+        let mut patched = HashSet::new();
+        let count = self.with_compilation("less motion", |c| c.set_less_motion(less, &mut patched)).unwrap_or(0);
+        (count, patched)
     }
 
     /// The page for another colour scheme (the system's theme changed): how many nodes changed, and which.

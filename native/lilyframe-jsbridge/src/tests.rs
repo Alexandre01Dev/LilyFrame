@@ -2670,6 +2670,16 @@ fn an_apps_window_controls_overlay_display_mode_and_colour_scheme_are_the_hosts(
     assert_eq!(w.eval(touch), "true,true,true");
     assert_eq!(w.eval(pointer), "false,true,true,false,false,true");
     assert!(w.eval("heard.join('; ')").ends_with("coarse true"));
+    // A user who asked the system for less motion, and who no longer does.
+    let motion = "['(prefers-reduced-motion: reduce)', '(prefers-reduced-motion)', '(prefers-reduced-motion: no-preference)', '(prefers-reduced-motion: other)'].map((q) => matchMedia(q).matches).join()";
+    assert_eq!(w.eval(motion), "false,false,true,false");
+    w.eval("heard.length = 0; matchMedia('(prefers-reduced-motion: reduce)').onchange = (e) => heard.push('less ' + e.matches);");
+    for (less, answers) in [("true", "true,true,false,false"), ("true", "true,true,false,false"), ("false", "false,false,true,false")] {
+        w.call("__lily_window", &format!("{{\"reducedMotion\":{less}}}"));
+        w.call("__lily_pump", "0");
+        assert_eq!(w.eval(motion), answers);
+    }
+    assert_eq!(w.eval("heard.join('; ')"), "less true; less false");
     // Only what a browser says of the screen: its size and work area; not where the window or the screen is on the desktop.
     assert_eq!(w.eval("[screenX, screenY, screenLeft, screenTop, outerWidth === innerWidth, outerHeight === innerHeight, Object.keys(Object.getPrototypeOf(screen)).length >= 0].join()"), "0,0,0,0,true,true,true");
     // A page loaded with nothing said of its window: a browser's tab, light, no overlay.

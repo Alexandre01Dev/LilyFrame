@@ -78,7 +78,7 @@ impl Opening {
     fn look(&self, layout: &Layout, zoom: f32) -> u64 {
         let numbers = [layout.width.to_bits(), layout.height.to_bits(), layout.scale.to_bits(), zoom.to_bits(), layout.background];
         let numbers: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
-        let dark = [u8::from(lilyframe_host::platform_dark())];
+        let dark = [u8::from(lilyframe_host::platform_dark()) | u8::from(lilyframe_host::reduced_motion()) << 1];
         hash(&[&self.html.to_le_bytes(), &numbers, self.options.as_bytes(), &dark, electron::page_language().as_bytes()])
     }
 

@@ -523,6 +523,8 @@ pub struct View {
     states_width: f32,
     /// The density of the screen they were last styled for (`set_screen_scale`).
     states_ratio: f64,
+    /// `prefers-reduced-motion`, as the page's states are styled for it.
+    states_less_motion: bool,
     states_height: f32,
     /// A page compiled in the process that a resize could not restyle in place (it adds or removes boxes): to be
     /// compiled again for the window's size.
@@ -1233,6 +1235,7 @@ impl View {
             plans_ms: 0.0,
             states_width: -1.0,
             states_ratio: lilyframe_compiler::device::get().pixel_ratio,
+            states_less_motion: lilyframe_compiler::motion_preference::reduced_motion(),
             states_height: -1.0,
             recompile_wanted: false,
             refusal_said: false,
@@ -3604,6 +3607,15 @@ impl View {
                 self.states_ratio = ratio;
                 self.wake_all_asleep();
                 let changes = self.page.set_pixel_ratio(ratio);
+                self.restyled(changes);
+                self.restructured();
+            }
+            // The user asked the system for less motion, or no longer does.
+            let less_motion = lilyframe_compiler::motion_preference::reduced_motion();
+            if self.states_less_motion != less_motion {
+                self.states_less_motion = less_motion;
+                self.wake_all_asleep();
+                let changes = self.page.set_less_motion(less_motion);
                 self.restyled(changes);
                 self.restructured();
             }

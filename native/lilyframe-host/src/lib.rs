@@ -100,6 +100,8 @@ pub use lilyframe_compiler::prepared;
 pub use lilyframe_compiler::cascade::kept;
 /// prefers-color-scheme for every page the process compiles or restyles (FrogLight's --color-scheme).
 pub use lilyframe_compiler::site::set_color_scheme;
+/// prefers-reduced-motion for every page the process shows (FrogLight's --reduced-motion).
+pub use lilyframe_compiler::motion_preference::{reduced_motion, set_reduced_motion};
 /// Whether the pages opened are shown as with their scripts running (their noscripts, `@media (scripting)`).
 pub use lilyframe_compiler::site::set_scripting;
 /// The pixels a CSS pixel covers on the window's screen (2 on a Retina one), the page's zoom apart: what its lines'

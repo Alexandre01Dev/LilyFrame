@@ -99,6 +99,8 @@ pub struct CompileOptions {
     pub color_scheme_dark: Option<bool>,
     /// The density of the screen it is compiled for; None: the device's (`device::set_pixel_ratio`).
     pub pixel_ratio: Option<f64>,
+    /// `prefers-reduced-motion` it is compiled for; None: the user's (`motion_preference::reduced_motion`).
+    pub less_motion: Option<bool>,
     /// The title bar area of a window with a Window Controls Overlay (an installed app drawing its own title bar):
     /// `env(titlebar-area-*)` then answer it; None (a browser's tab, a window with its system title bar): they are
     /// undefined and their fallbacks are used.
@@ -167,6 +169,7 @@ impl Default for CompileOptions {
             large_viewport: None,
             color_scheme_dark: None,
             pixel_ratio: None,
+            less_motion: None,
             titlebar_area: None,
             scripting: true,
             root_id: None,
@@ -681,6 +684,9 @@ impl Compilation {
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
         let mut cascade = Cascade::new(media, options.load_stylesheet.clone());
+        if let Some(less) = options.less_motion {
+            cascade.set_less_motion(less);
+        }
         if let Some(ratio) = options.pixel_ratio {
             cascade.set_ratio(ratio);
         }

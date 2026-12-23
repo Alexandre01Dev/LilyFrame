@@ -6,7 +6,8 @@
 //!
 //!   froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp [--frames n]] [--memory] [--trim on|off]
 //!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom|mobile|none]
-//!             [--color-scheme light|dark|system] [--system-bars shown|navigation|all]
+//!             [--color-scheme light|dark|system] [--reduced-motion on|off|system]
+//!             [--system-bars shown|navigation|all]
 //!             [--wheel chromium|instant|<px>|<pct>%] [--tab n] [--click x,y[;x,y…]] [--wheel-at x,y,n] [--key NAME]
 //!             [--move x,y] [--hover x,y] [--press x,y] [--select-all] [--select-word-at x,y] [--select x0,y0,x1,y1]
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
@@ -1536,6 +1537,16 @@ fn parse() -> Result<Args, String> {
                     _ => return Err("--color-scheme light|dark|system".into()),
                 };
                 lilyframe_host::set_color_scheme(dark);
+            }
+            "--reduced-motion" => {
+                // prefers-reduced-motion: on, off, or system (the default: the user's setting, followed while it runs).
+                let reduced = match value(&mut i)?.as_str() {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    "system" => None,
+                    _ => return Err("--reduced-motion on|off|system".into()),
+                };
+                lilyframe_host::set_reduced_motion(reduced);
             }
             "--scrollbar" => {
                 a.scrollbar =
@@ -5501,6 +5512,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
                 s.color_scheme(w, &mut view, dark);
             }
+        }
+        if theme.motion_changed() {
+            settle = 3;
         }
         // The CSS animations' and transitions' events of the last frame, to the page's scripts (kept until they start;
         // dropped without any).

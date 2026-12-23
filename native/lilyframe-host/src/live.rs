@@ -290,6 +290,16 @@ impl LiveStates {
         self.restyled(before, patched)
     }
 
+    /// The page for a user who asked for less motion, or no longer does; the records of the nodes that changed.
+    pub fn set_less_motion(&mut self, less: bool) -> Restyled {
+        if self.resume().is_err() {
+            return Restyled::Records(Vec::new());
+        }
+        let before = self.page.restructured();
+        let (_, patched) = self.page.set_less_motion(less);
+        self.restyled(before, patched)
+    }
+
     pub fn window_border(&self) -> lilyframe_compiler::compiler::WindowBorder {
         self.page.window_border()
     }
@@ -2000,7 +2010,7 @@ impl LiveSite {
         let mut data = b"LFEL\x03".to_vec();
         let canvas = WINDOW_CANVAS.load(std::sync::atomic::Ordering::Relaxed);
         data.extend_from_slice(&canvas.to_le_bytes());
-        data.push(self.color_scheme_dark() as u8);
+        data.push(self.color_scheme_dark() as u8 | (lilyframe_compiler::motion_preference::reduced_motion() as u8) << 1);
         for value in [self.width, self.height, o.scrollbar_width, o.thin_scrollbar_width] {
             if !value.is_finite() {
                 return None;
@@ -2073,6 +2083,7 @@ impl LiveSite {
             viewport_height: self.height,
             color_scheme_dark: Some(self.color_scheme_dark()),
             pixel_ratio: ratio,
+            less_motion: Some(lilyframe_compiler::motion_preference::reduced_motion()),
             ..self.options.clone()
         };
         let canvas = WINDOW_CANVAS.load(std::sync::atomic::Ordering::Relaxed);

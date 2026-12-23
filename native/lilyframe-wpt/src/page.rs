@@ -75,8 +75,9 @@ fn describe(dom: &Dom, e: ElementId) -> String {
 
 /// Lays `page` (a path from the checkout's root) out. Err: the page is not compiled, with the reason.
 pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String> {
-    // Edge's references are taken in the light scheme, whatever the system's.
+    // Edge's references are taken in the light scheme and with all motion, whatever the system's settings.
     lilyframe_host::set_color_scheme(Some(false));
+    lilyframe_host::set_reduced_motion(Some(false));
     // A headless shell has Blink's own generic families (sans-serif Arial, serif Times New Roman), not Chrome's.
     if std::env::var("LILYFRAME_WPT_SCROLLBAR").is_ok_and(|w| w == "0") {
         lilyframe_compiler::fallback::set_embedder_defaults(true);

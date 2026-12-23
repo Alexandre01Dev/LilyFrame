@@ -606,6 +606,10 @@ pub struct Cascade {
     viewport: Media,
     ratio: f64,
     ratio_asked: std::cell::Cell<bool>,
+    /// `prefers-reduced-motion`, which the page is styled for (`motion_preference`, when it was compiled), and whether a
+    /// rule of it asked.
+    less_motion: bool,
+    motion_asked: std::cell::Cell<bool>,
     load: Option<Loader>,
     entries: Vec<Rc<Entry>>,
     /// Each entry's rule by its number among the page's rules: those of one rule's selector list have the same. Kept
@@ -1584,6 +1588,8 @@ impl Cascade {
             viewport: media,
             ratio: crate::device::get().pixel_ratio,
             ratio_asked: std::cell::Cell::new(false),
+            less_motion: crate::motion_preference::reduced_motion(),
+            motion_asked: std::cell::Cell::new(false),
             load,
             entries: Vec::new(),
             orders: Vec::new(),
@@ -1776,6 +1782,23 @@ impl Cascade {
     /// The density the page is styled for; None when nothing of it asked it yet.
     pub fn ratio_asked(&self) -> Option<f64> {
         self.ratio_asked.get().then_some(self.ratio)
+    }
+
+    fn less_motion(&self) -> bool {
+        self.motion_asked.set(true);
+        self.less_motion
+    }
+
+    /// The user's wish for less motion is now `less`: whether a rule of the page asked for it and is answered otherwise.
+    pub fn set_less_motion(&mut self, less: bool) -> bool {
+        if less == self.less_motion {
+            return false;
+        }
+        self.less_motion = less;
+        self.holds.clear();
+        self.holding = moment();
+        self.forget_matches();
+        self.motion_asked.get()
     }
 
     pub fn set_media(&mut self, value: Media) {
@@ -2651,8 +2674,9 @@ impl Cascade {
             ("prefers-color-scheme", Some("dark")) => self.viewport.dark,
             ("scripting", Some("enabled")) => self.viewport.scripting,
             ("scripting", Some("none")) => !self.viewport.scripting,
-            ("prefers-reduced-motion", Some("no-preference"))
-            | ("prefers-reduced-transparency", Some("no-preference"))
+            ("prefers-reduced-motion", Some("no-preference")) => !self.less_motion(),
+            ("prefers-reduced-motion", Some("reduce") | None) => self.less_motion(),
+            ("prefers-reduced-transparency", Some("no-preference"))
             | ("prefers-contrast", Some("no-preference"))
             | ("forced-colors", Some("none"))
             | ("inverted-colors", Some("none"))

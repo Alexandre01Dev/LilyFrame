@@ -2503,6 +2503,8 @@
   // and the Window Controls Overlay (the title bar area the page draws in, beside the window's own buttons). ----
   let displayMode = 'browser';
   let forcedColors = false;
+  // The user asked the system for less motion (the host's `reducedMotion`): `prefers-reduced-motion: reduce`.
+  let reducedMotion = false;
   // A touch screen's finger as the primary pointer (the host's `touch`): `pointer: coarse`, `hover: none`.
   let touchPointer = false;
   let wcoVisible = false;
@@ -2529,6 +2531,7 @@
     if (typeof w.displayMode === 'string' && w.displayMode !== displayMode) { displayMode = w.displayMode; media = true; }
     if ((w.colorScheme === 'dark' || w.colorScheme === 'light') && w.colorScheme !== colorScheme) { colorScheme = w.colorScheme; media = true; }
     if (typeof w.forcedColors === 'boolean' && w.forcedColors !== forcedColors) { forcedColors = w.forcedColors; media = true; }
+    if (typeof w.reducedMotion === 'boolean' && w.reducedMotion !== reducedMotion) { reducedMotion = w.reducedMotion; media = true; }
     if (typeof w.touch === 'boolean' && w.touch !== touchPointer) { touchPointer = w.touch; touchHandlers(touchPointer); media = true; }
     if (Array.isArray(w.screen) && w.screen.length >= 6) screenInfo = w.screen.slice(0, 6).map((v) => Number(v) || 0);
     // (Reading the clipboard is the `clipboard-read` capability, declared by the host with the world: no field of the
@@ -2811,7 +2814,7 @@
           case 'height': return value === undefined ? h > 0 : h === px(value);
           case 'orientation': return value === (h >= w ? 'portrait' : 'landscape');
           case 'prefers-color-scheme': return value === colorScheme;
-          case 'prefers-reduced-motion': return value === 'no-preference';
+          case 'prefers-reduced-motion': return value === undefined ? reducedMotion : value === (reducedMotion ? 'reduce' : 'no-preference');
           case 'prefers-contrast': return value === 'no-preference';
           case 'prefers-reduced-transparency': return value === 'no-preference';
           case 'forced-colors': return value === undefined ? forcedColors : value === (forcedColors ? 'active' : 'none');
