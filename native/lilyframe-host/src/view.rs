@@ -831,7 +831,7 @@ pub struct View {
     view_anchored: Vec<usize>,
     /// The lengths an anchored box the view places was given (its insets, width and height), and those the view wrote
     /// it (`resolve_anchors`): while its style holds the second, the first are its own (an `anchor-center` box's
-    /// inset-modified containing block).
+    /// inset-modified containing block; what it gets back when the core takes it over: `restore_declared`).
     anchor_written: HashMap<usize, ([crate::style::Length; 6], [crate::style::Length; 6])>,
     /// The core places the absolute anchored boxes (`Document::sync_anchors`; `LILYFRAME_CORE_ANCHORS=0`: the view
     /// resolves them all after layout, as before).
@@ -3652,16 +3652,22 @@ impl View {
         // The core places an absolute box by its anchors where its containing block lays it out (`flex::pass::anchor`),
         // in a document without writing modes (`Document::frames_sent`): its record is sent, and the page laid out again
         // when one changed (`Document::sync_anchors`). The view resolves the others (`view_anchored`), found with them.
-        let mut sent = false;
+        let (mut sent, mut taken) = (false, Vec::new());
         if self.core_anchors && !self.doc.anchors_current(self.subtrees_version) {
             let core = !self.doc.frames_sent();
             let named = anchor_names(&self.page, &self.anchor_nodes);
             let placed: Vec<(usize, bool)> =
                 self.anchor_nodes.iter().map(|&n| (n, core && core_places(&self.page, n, &named))).collect();
+            let before = std::mem::take(&mut self.view_anchored);
             self.view_anchored = anchored.iter().copied().filter(|n| placed.binary_search(&(*n, true)).is_err()).collect();
+            taken = before.into_iter().filter(|n| self.view_anchored.binary_search(n).is_err()).collect();
             sent = self.doc.sync_anchors(&self.page, &placed, self.subtrees_version);
         }
         let anchored = if self.core_anchors { self.view_anchored.clone() } else { anchored.clone() };
+        // A box the core takes over gets back what the view wrote over (its record does not read those).
+        for n in taken {
+            sent |= self.restore_declared(n);
+        }
         if anchored.is_empty() {
             return sent;
         }
@@ -3830,6 +3836,20 @@ impl View {
             }
         }
         self.doc.restyle(&self.page, n, fields, 0);
+    }
+
+    /// Gives a box the view placed by its anchors back the lengths it was given, where its style still holds the view's
+    /// (`anchor_written`). Returns whether one changed.
+    fn restore_declared(&mut self, n: usize) -> bool {
+        let Some((given, written)) = self.anchor_written.remove(&n) else { return false };
+        let Some(node) = self.page.nodes.get(n) else { return false };
+        if anchor_lengths(&node.style) != written || given == written {
+            return false;
+        }
+        let writes: Vec<(u8, crate::style::Length)> =
+            (0..6u8).filter(|&p| given[p as usize] != written[p as usize]).map(|p| (p, given[p as usize])).collect();
+        self.write_anchor_lengths(n, &writes);
+        true
     }
 
     /// Puts each box on an offset path of its containing block's (CSS Motion Path 1: a ray, a basic shape, a coordinate
@@ -8766,6 +8786,44 @@ mod anchor_tests {
         assert!(!view.resolve_anchors(400.0, 300.0), "placed once");
         view.lay_out_as_shown(400.0, 300.0).unwrap();
         assert_eq!(placed(view), [(230.0, 0.0), (230.0, -15.0), (230.0, 0.0), (240.0, 100.0)]);
+    }
+
+    /// A box the view placed by its anchors, taken over by the core (here its anchor's scroll container no longer
+    /// scrolls), gets back the lengths it was given: the insets the view wrote are not its own (`restore_declared`).
+    #[test]
+    fn a_box_the_core_takes_over_gets_its_own_insets_back() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 }\
+            #cb { position: relative; width: 300px; height: 300px }\
+            #sc { overflow: auto; width: 200px; height: 100px }\
+            #a { anchor-name: --x; width: 50px; height: 20px; margin: 60px 0 0 30px }\
+            #p { position: absolute; position-anchor: --x; top: anchor(bottom); left: anchor(left); width: 10px; height: 10px }\
+            </style></head><body><div id=cb><div id=sc><div id=a></div></div><div id=p></div></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-anchor-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let (sc, p) = (named(view, "sc"), named(view, "p"));
+        let given = super::anchor_lengths(&view.page.nodes[p].style);
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert!(view.view_anchored.contains(&p));
+        assert_ne!(super::anchor_lengths(&view.page.nodes[p].style), given, "the view wrote its insets");
+        let at = |view: &mut super::View| {
+            let (laid, _) = view.doc.read_box(p).unwrap();
+            (laid.x, laid.y)
+        };
+        assert_eq!(at(view), (30.0, 80.0));
+        // Its anchor's block no longer scrolls: the core places it, in the lengths it was given.
+        let overflow = view.page.nodes[sc].style.u32_at(32) & !0xfff;
+        view.page.nodes[sc].style.set_u32(32, overflow | crate::style::OVERFLOW_VISIBLE);
+        view.doc.restyle(&view.page, sc, crate::style::field::OVERFLOW, 0);
+        view.subtrees_version += 1;
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert!(!view.view_anchored.contains(&p));
+        assert_eq!(super::anchor_lengths(&view.page.nodes[p].style), given);
+        assert_eq!(at(view), (30.0, 80.0));
     }
 
     /// An anchor in a scroll container that its anchored box's containing block is not in: the view places that box
