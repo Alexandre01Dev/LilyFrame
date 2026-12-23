@@ -1759,13 +1759,14 @@ impl Compilation {
     /// layout_text_control.cc), and the width of the box every glyph of the face fits in (head's xMax - xMin), rounded
     /// (simple_font_data.cc). The field is `ceil(A × (size - 1) + M)` wide: measured in Edge 158 on Windows 11, 9 families
     /// (Segoe UI, Arial, Times New Roman, Georgia, Verdana, Tahoma, Consolas, Courier New, Calibri) at 10 to 20 px, sizes
-    /// 1, 10 and 30, all 162 exact. None on another platform, or when the face cannot be measured.
-    fn windows_field_char_widths(&self, c: &Computed) -> Option<(f64, f64)> {
+    /// 1, 10 and 30, all 162 exact. None on another platform, or when the face cannot be measured. In the screen's pixels,
+    /// `scale` a CSS pixel, as the page is zoomed (Edge 159 at 90, 110, 125, 150 and 200 %).
+    fn windows_field_char_widths(&self, c: &Computed, scale: f64) -> Option<(f64, f64)> {
         if !self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == "windows")) {
             return None;
         }
         let measure = self.options.text_width.as_ref()?;
-        let (face, size) = (self.face_of(c), c.font_size);
+        let (face, size) = (self.face_of(c), c.font_size * scale);
         let x = measure(&face, size, "x")?;
         let widest = crate::site::font_box_width(&face, size)?;
         (x > 0.0 && widest > 0.0).then(|| (x.max(x.round()), widest.round()))
@@ -1779,14 +1780,15 @@ impl Compilation {
         // A number field of a known range is as wide as its longest number, its two buttons beside it.
         let digits = if area { None } else { number_field_digits(e) };
         let size = digits.filter(|&n| n > 0).unwrap_or_else(|| number("size", 20));
-        let windows = if area { None } else { self.windows_field_char_widths(c) };
+        let scale = lilyframe_truetype::screen_scale();
+        let windows = if area { None } else { self.windows_field_char_widths(c, scale) };
         // Its scrollbar's room, but where it cannot have one (Blink's TextAreaIntrinsicInlineSize).
         let bars = lot48::overflow_axes(s.overflow).1;
         let bar = |width: f64| if matches!(bars, UiOverflow::Hidden | UiOverflow::Clip) || c.scrollbar_keyword == "none" { 0.0 } else { width };
         let content = match self.mac_field_char_widths(c) {
             _ if windows.is_some() => {
                 let (average, widest) = windows.unwrap_or_default();
-                (average * (size - 1) as f64 + widest).ceil()
+                (average * (size - 1) as f64 + widest).ceil() / scale
             }
             // Blink's: `cols` average characters and its scrollbar's room for a text area, `size` average characters and
             // room for one wide character for a field, the whole rounded up (measured in Brave on macOS).
@@ -1794,15 +1796,15 @@ impl Compilation {
             Some((average, widest)) if widest > average => (average * size as f64 + widest - average).ceil(),
             Some((average, _)) => (average * size as f64).ceil(),
             // Elsewhere (and a face that cannot be measured), the fixed proportions of a 13.333 px Arial field.
-            None if area => (number("cols", 20) as f64 * font_size * 0.55).ceil() + bar(self.options.scrollbar_width),
+            None if area => (number("cols", 20) as f64 * font_size * 0.55 * scale).ceil() / scale + bar(self.options.scrollbar_width),
             None => (round(font_size * 0.525) * size as f64).ceil() + round(font_size * 2.7) - round(font_size * 0.525),
         } + if digits.is_some() { (SPIN_BUTTON_WIDTH * c.zoom as f64).ceil() } else { 0.0 };
         let line = match c.line_height_kind {
             LineHeightKind::Number => c.line_height * font_size,
             LineHeightKind::Length => c.line_height,
-            // Its font's own line, as its text is set (macOS's Menlo at 13.333 px: 15, and 15.5 on a Retina screen).
-            LineHeightKind::Normal if cfg!(target_os = "macos") => self.list_line_height(c),
-            LineHeightKind::Normal => round(font_size * 1.125),
+            // Its font's own line, as its text is set (macOS's Menlo at 13.333 px: 15, and 15.5 on a Retina screen; Edge 159
+            // on Windows: Segoe UI at 15 px, 20, Consolas at 20 px, 23).
+            LineHeightKind::Normal => self.list_line_height(c),
         };
         // (A field is as high as its text, but where it is size-contained.)
         let height = if area {
