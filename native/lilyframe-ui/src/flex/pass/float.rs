@@ -59,21 +59,51 @@ const BLOCK: usize = 64;
 /// What is known of [`BLOCK`] floats that follow each other, without looking at each.
 #[derive(Clone, Copy, Debug)]
 struct Block {
-    /// Their highest `top` and `bottom` (a float may end above its top).
+    /// Their highest `top` and `bottom` (a float may end above its top), and the least of each.
     top: f64,
     bottom: f64,
+    least: [f64; 2],
     /// The highest `bottom` on the left and on the right side, letters left out.
     ends: [f64; 2],
     /// The least and the most of what is `pinned`.
     pinned: [f64; 2],
     letters: bool,
+    /// Of those of some width: the least and the most `right` of the left ones and `left` of the right ones, and the least
+    /// `bottom`.
+    lefts: [f64; 2],
+    rights: [f64; 2],
+    ending: f64,
+    /// One of them has a shape or ends above its top.
+    odd: bool,
 }
 
 impl Block {
     fn of(floats: &[Exclusion]) -> Block {
-        let most = f64::NEG_INFINITY;
-        let mut block = Block { top: most, bottom: most, ends: [most; 2], pinned: [f64::INFINITY, most], letters: false };
+        let (least, most) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut block = Block {
+            top: most,
+            bottom: most,
+            least: [least; 2],
+            ends: [most; 2],
+            pinned: [least, most],
+            letters: false,
+            lefts: [least, most],
+            rights: [least, most],
+            ending: least,
+            odd: false,
+        };
+        let wider = |[least, most]: [f64; 2], one: f64| [least.min(one), most.max(one)];
         for float in floats {
+            block.least = [block.least[0].min(float.top), block.least[1].min(float.bottom)];
+            block.odd |= float.shape != NO_SHAPE || float.bottom < float.top;
+            if float.right > float.left {
+                block.ending = block.ending.min(float.bottom);
+                if float.right_side {
+                    block.rights = wider(block.rights, float.left);
+                } else {
+                    block.lefts = wider(block.lefts, float.right);
+                }
+            }
             block.top = block.top.max(float.top);
             block.bottom = block.bottom.max(float.bottom);
             block.letters |= float.letter;
@@ -82,7 +112,7 @@ impl Block {
                 *end = end.max(float.bottom);
             }
             // (NaN is neither the least nor the most.)
-            block.pinned = [block.pinned[0].min(float.pinned), block.pinned[1].max(float.pinned)];
+            block.pinned = wider(block.pinned, float.pinned);
         }
         block
     }
@@ -143,6 +173,10 @@ pub(super) struct Floats<'a> {
 }
 
 impl<'a> Floats<'a> {
+    fn of(all: &'a [Exclusion]) -> Floats<'a> {
+        Floats { all, blocks: &[], base: 0 }
+    }
+
     pub(super) fn len(self) -> usize {
         self.all.len() - self.base
     }
@@ -218,26 +252,39 @@ pub(super) struct Above {
 /// The floats a band of a context's height overlaps: the room they leave of `left..right`, and the highest of their
 /// bottoms (where the room changes), `None` when no float overlaps the band. With `shapes`, the room of a line, which
 /// comes up to a float's shape: it may change at every height beside one.
-fn opening<'a>(
-    exclusions: impl Iterator<Item = &'a Exclusion>,
+fn opening(
+    exclusions: Floats<'_>,
     shapes: Option<&super::shape::Shapes>,
     top: f64,
     height: f64,
     left: f64,
     right: f64,
 ) -> (f64, f64, Option<f64>) {
+    // Whether a float with this bottom has ended above the band, and one with this top starts below it (see below).
+    let ended = |bottom: f64| bottom <= top + EPSILON;
+    let after = |start: f64| start >= top + height - EPSILON && start > top + EPSILON;
+    let whole = std::cell::Cell::new((f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY));
+    let those = exclusions.those(|block| {
+        if ended(block.bottom) || after(block.least[0]) {
+            return false;
+        }
+        // All beside the band, and in its span.
+        if block.odd || ended(block.least[1]) || after(block.top) || block.lefts[0] <= left || block.rights[1] >= right {
+            return true;
+        }
+        let (from, to, next) = whole.get();
+        whole.set((from.max(block.lefts[1]), to.min(block.rights[0]), next.min(block.ending)));
+        false
+    });
     let (mut from, mut to, mut next) = (left, right, None::<f64>);
-    for exclusion in exclusions {
+    for exclusion in those {
         // (One of no width takes no room: Chromium 152, WPT CSS2 `float-avoider-next-to-float-with-empty-margin-box`.)
         if exclusion.right <= exclusion.left {
             continue;
         }
         // A float of no height narrows a band it is inside (Edge 158, WPT CSS2 `floats-zero-height-wrap-002`: a line
         // 20 to 40 high beside a zero-height float at 30), not one it ends or starts.
-        if exclusion.bottom < exclusion.top
-            || exclusion.bottom <= top + EPSILON
-            || (exclusion.top >= top + height - EPSILON && exclusion.top > top + EPSILON)
-        {
+        if exclusion.bottom < exclusion.top || ended(exclusion.bottom) || after(exclusion.top) {
             continue;
         }
         // A float outside the band's span takes nothing of it, and lowers nothing (CSS 2.1 §9.5.1 rules 3 and 7: a
@@ -279,7 +326,11 @@ fn opening<'a>(
         }
         next = Some(next.map_or(below, |next: f64| next.min(below)));
     }
-    (from, to, next)
+    let (starts, ends, below) = whole.get();
+    if below < f64::INFINITY {
+        next = Some(next.map_or(below, |next: f64| next.min(below)));
+    }
+    (from.max(starts), to.min(ends), next)
 }
 
 /// The rooms a run's lines got beside floats (`FloatLines`): its container's record's children (its layout
@@ -403,7 +454,7 @@ impl crate::inline::Shape for FloatShape<'_> {
     fn room(&self, top: f64, height: f64) -> (f64, f64, Option<f64>) {
         let at = self.top + top;
         let (from, to, next) = opening(
-            self.exclusions.those(|block| block.bottom > at + EPSILON),
+            self.exclusions,
             Some(self.shapes),
             at,
             height,
@@ -433,7 +484,7 @@ impl crate::inline::Shape for FloatShape<'_> {
         if near().any(|float| float.shape != NO_SHAPE) {
             return None;
         }
-        let (from, to, next) = opening(floats.iter(), None, at, height, left, right);
+        let (from, to, next) = opening(Floats::of(&floats), None, at, height, left, right);
         let beside = (to - from).max(0.0);
         // Whether a float under a first line at `line` takes room of `from..to` above `end`: the room changes there.
         let lower = |line: f64, end: f64| {
@@ -467,7 +518,7 @@ impl crate::inline::Shape for FloatShape<'_> {
             if !end.is_finite() || lower(line, end) {
                 return None;
             }
-            let (start, stop, next) = opening(floats.iter(), None, end, height, left, right);
+            let (start, stop, next) = opening(Floats::of(&floats), None, end, height, left, right);
             if (start - from).abs() > EPSILON || (stop - to).abs() > EPSILON {
                 let after = near().any(|float| float.top >= end + height - EPSILON && float.top > end + EPSILON);
                 return (next.is_none() && !after).then(|| Steps { beside, end: end - at, under: (stop - start).max(0.0) });
@@ -554,7 +605,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         left: f64,
         right: f64,
     ) -> (f64, f64, Option<f64>) {
-        opening(self.exclusions().those(|block| block.bottom > top + EPSILON), None, top, height, left, right)
+        opening(self.exclusions(), None, top, height, left, right)
     }
 
     /// Forget the floats from the `count`th of `Workspace::exclusions` on, and their shapes.
@@ -937,12 +988,13 @@ mod tests {
             assert_eq!(context.len(), each.len());
             assert!(context.those(|_| true).map(|float| std::ptr::from_ref(float)).eq(each.iter().map(|float| std::ptr::from_ref(float))));
             let at = (step / 4) as f64 + random(60) as f64 - 40.0;
+            let high = [0.0, 5.0, 60.0, 400.0][random(4) as usize];
             let shapes = super::super::shape::Shapes::default();
             let shape = FloatShape { exclusions: context, shapes: &shapes, left: 10.0, top: 3.0, width: 70.0 };
-            let (from, to, next) = opening(each.iter(), None, at + 3.0, 5.0, 10.0, 80.0);
+            let (from, to, next) = opening(Floats::of(each), None, at + 3.0, high, 10.0, 80.0);
             let pinned = each.iter().any(|float| (float.pinned - at - 3.0).abs() <= EPSILON);
             use crate::inline::Shape;
-            assert_eq!(shape.room(at, 5.0), (from - 10.0, (to - from).max(0.0), next.filter(|_| !pinned).map(|next| next - 3.0)));
+            assert_eq!(shape.room(at, high), (from - 10.0, (to - from).max(0.0), next.filter(|_| !pinned).map(|next| next - 3.0)));
             for clear in [Clear::None, Clear::Left, Clear::Right, Clear::Both] {
                 let most = |floats: &mut dyn Iterator<Item = &Exclusion>| floats.map(|float| float.clears(clear)).fold(f64::NEG_INFINITY, f64::max);
                 for from in [false, true] {
@@ -968,6 +1020,11 @@ mod tests {
             let float = Exclusion { left: 0.0, right: 5.0, top, bottom: top + 1.0, right_side: false, letter: false, pinned: top, shape: NO_SHAPE };
             floats.push(float).unwrap();
         }
+        // (A band across them all: the blocks say its room.)
+        let looked = std::cell::Cell::new(0);
+        assert_eq!(opening(floats.from(0), None, 0.0, 400.0, 0.0, 600.0), (5.0, 600.0, Some(1.0)));
+        floats.from(0).those(|_| false).for_each(|_| looked.set(looked.get() + 1));
+        assert!(looked.get() <= BLOCK, "{}", looked.get());
         let near = |at: f64| floats.from(0).those(|block| block.bottom > at + EPSILON).count();
         assert!(near(399.0) <= 3 * BLOCK, "{}", near(399.0));
         assert_eq!(near(-1.0), 40_000);

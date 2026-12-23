@@ -616,13 +616,17 @@ the browser's speed). Processor time, seconds:
 |---|---|---|
 | absolute boxes in a split inline box, the first ones | 46.2 | 2.9 |
 | the same, the last ones | 166.1 | 2.9 |
-| floats in one inline box | 27.4 | **23.6** |
+| floats in one inline box | 27.4 | 23.6, then 3.9 |
+| a list of 40,000 floating items | | 41.0, then 8.2 |
+| 20,000 lines beside a long column, a float in each | | 12.9, then 5.3 |
+| 20,000 floats, each cleared by a break | | 21.1, then 9.7 |
 | blocks and absolute boxes in inline boxes | | 6.0 |
 | split inline boxes in each other | | 6.6 |
 | empty inline boxes, between breaks, nested | | 2.3 to 3.1 |
 | 4,000 empty boxes, each followed by a space | 32.1 | 0.5 |
 
-The floats are still quadratic: each room asked reads every float again. Known, not mended.
+Each line and each float read every float of its context. Blocks of 64 now say at once that none of theirs is beside it, or
+what room they leave together ("then"; the boxes are the same to the last).
 
 ### The stack
 
