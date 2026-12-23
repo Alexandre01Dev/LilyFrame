@@ -841,9 +841,11 @@ pub fn storage_set(change: &str) -> bool {
 }
 
 /// A page from the web asked to go elsewhere (`{url, replace}` or `{url, reload}`, the bridge's): the main process's to
-/// do, as Electron's will-navigate and loadURL, the window started again on the new page. Whether it was asked.
-pub fn navigate(request_json: &str) -> bool {
-    network_page() && request(&format!("{{\"t\":\"navigate\",\"request\":{request_json}}}")).is_some()
+/// do, as Electron's will-navigate and loadURL, the window started again on the new page. Whether the page goes: the app's
+/// listeners were asked, and may keep it. None when the main process did not answer.
+pub fn navigate(request_json: &str) -> Option<bool> {
+    let answer = network_page().then(|| request(&format!("{{\"t\":\"navigate\",\"request\":{request_json}}}")))??;
+    Some(answer == "goes")
 }
 
 /// Whether `url` is of a scheme of the app's own (`vscode-file:`), which its main process's protocol handlers answer.

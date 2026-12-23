@@ -395,6 +395,31 @@ for its buttons and a search the width of its cross. Before, every text started 
 Not as Chromium (two of the 88): `text-align` on `::placeholder` itself is not followed; the field's is. A text area's
 `text-indent` is not followed either.
 
+### A page that writes its `location`
+
+`window-location.test.cjs`; what a page written `location = …`, `location.href = …`, `assign`, `replace` and a link do,
+then which addresses stop its reading.
+
+- `window.location = address` goes there and leaves `location` what it was. Before, the page kept the string in its place
+  and went nowhere.
+- A page that goes elsewhere is read no further: no script after that one runs, `DOMContentLoaded` and `load` do not
+  come. **It stops only once the window has said that the page goes.** One that is kept is read to its end, as if nothing
+  had been asked: an address of the same document (`#part`), one the app's `will-navigate` prevents, one this engine
+  refuses. The last of two addresses written in a row wins.
+- An address nobody answers (connection refused, host not found, a port browsers never ask) empties the window, which is
+  at that address; the page before it is not left half drawn. One answered with nothing to show (204, 205) leaves the
+  window at its page, read no further, as Chromium does; it showed an empty page.
+
+Not as Chromium:
+
+- After the stop, the elements that were already in the page's text are all drawn, where Chromium has not put in those
+  after the script.
+- `mailto:`, `tel:`, a scheme nobody handles, `about:blank` and `blob:` do not stop the page; Chromium stops there. For
+  the first three it then stays half read for good.
+- A page address then a `mailto:`, or then `stop()`: the page goes; Chromium gives the first up.
+- What a page in a sandbox or of another site may not reach comes to nothing, without the `SecurityError`.
+- `will-redirect` prevented by the app leaves the page as it stopped.
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first

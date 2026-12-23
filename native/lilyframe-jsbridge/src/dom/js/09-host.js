@@ -398,7 +398,7 @@
   }
   const globals = {
     window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false,
-    document: documentObject, location, history, navigator: navigatorObject, screen: screenObject, console: consoleObject,
+    document: documentObject, history, navigator: navigatorObject, screen: screenObject, console: consoleObject,
     performance: performanceObject, crypto: cryptoObject, customElements: (() => { allowConstruct++; try { return new CustomElementRegistry(); } finally { allowConstruct--; } })(),
     localStorage: makeStorage('local'), sessionStorage: makeStorage('session'), CSS, visualViewport: visualViewportObject, isSecureContext: true,
     crossOriginIsolated: false, origin: undefined, clientInformation: navigatorObject, styleMedia: { type: 'screen', matchMedium: (q) => evaluateMedia(q) },
@@ -459,6 +459,13 @@
   };
   for (const [name, value] of Object.entries(globals))
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
+  // `window.location = address` goes there, and nothing takes its place (WebIDL's [PutForwards=href, LegacyUnforgeable]):
+  // written over as the other globals are, it went nowhere, and the page lost its `location`. (Fixed once this realm is
+  // known to be a page's: a worker's has another, 0865-workers.js.)
+  Object.defineProperty(G, 'location', {
+    ...Object.getOwnPropertyDescriptor({ get location() { return location; }, set location(address) { location.href = address; } }, 'location'),
+    enumerable: true, configurable: !realmParent,
+  });
   // localStorage and sessionStorage: a SecurityError in an opaque origin's document (07-window.js's opaqueOrigin), read
   // only, as WebIDL's readonly attributes.
   for (const name of ['localStorage', 'sessionStorage']) {
@@ -1566,6 +1573,17 @@
   // The document being read (readPage), null once it is loaded; the host told that it waits for scripts on their way;
   // the async ones among them, which its load event waits for; whether it is there.
   let pageRead = null, readWaits = false, asyncComing = 0, loadWaits = false;
+  // Whether the page, still read, sent itself elsewhere (Chromium 152, HTML's "abort a document"): none of its scripts not
+  // run yet runs, it is `complete` then and there, and neither DOMContentLoaded nor `load` comes, even when there is
+  // nothing to show where it goes. What it set going goes on. (Its elements are all put in, unlike there: the host draws them.)
+  let readStopped = false;
+  stopReading = () => {
+    // (An iframe's page goes nowhere by itself yet.)
+    if (pageRead === null || readStopped || frameWorld) return;
+    readStopped = true;
+    readyState = 'complete';
+    fireEvent(documentObject, new Event('readystatechange'));
+  };
   const parseInsertedByScript = [];
   // What the attributes of the element `buildNode` made ask for besides being set (buildChildren): a name the window
   // gives (1), pictures (2), a handler's text (4), a customized built-in (8).
@@ -1730,6 +1748,7 @@
   }
   // HTML's script end tag: a microtask checkpoint first (observers hear of what the parser put in).
   function runParsedScript(id) {
+    if (readStopped) return;
     checkpoint();
     if (runScriptElement(id, false)) fireLoadOrError(id, 'load');
     checkpoint();
@@ -1737,6 +1756,7 @@
   // The name of a script of the page whose file is on its way, null for one that is there: a page from the web is shown,
   // and goes on, while its files come. (An iframe's waits for its own: its page is told of its load as it starts.)
   function scriptComing(id, module = false) {
+    if (readStopped) return null;
     const src = (N.getAttr(id, 'src') || '').trim();
     if (!networkPage || frameWorld || src === '' || /^(blob|data):/i.test(src)) return null;
     const name = askedName(id, src, module), coming = hostJson('script.coming', [name]);
@@ -1792,7 +1812,7 @@
         else {
           // HTML's script end tag: a microtask checkpoint first (observers hear of what the parser put in).
           checkpoint();
-          if (runScriptElement(c, false)) fireLoadOrError(c, 'load');
+          if (!readStopped && runScriptElement(c, false)) fireLoadOrError(c, 'load');
         }
         checkpoint();
         continue;
@@ -2716,9 +2736,18 @@
     reorderParseInserted();
     for (const host of declaredHosts.splice(0)) N.resend(host);
     updateTarget();
+    const read = () => {
+      currentScript = null;
+      reportTitle();
+      reportIcons();
+      documentFontsReady();
+      withdrawLilyframe();
+    };
+    if (readStopped) return read();
     readyState = 'interactive';
     timePage('domInteractive');
     const run = (id, module) => {
+      if (readStopped) return;
       if (runScriptElement(id, module) || module) fireLoadOrError(id, 'load');
       checkpoint();
     };
@@ -2732,6 +2761,7 @@
       if (name !== null) yield name;
       run(id, module);
     }
+    if (readStopped) return read();
     currentScript = null;
     fireEvent(documentObject, new Event('readystatechange'));
     checkpoint();
@@ -2742,8 +2772,10 @@
     checkpoint();
     settlePageLinks();
     documentFontsReady();
+    if (readStopped) return withdrawLilyframe();
     timePage('domContentLoadedEventEnd');
     if (asyncComing) yield null;
+    if (readStopped) return withdrawLilyframe();
     timePage('domComplete');
     readyState = 'complete';
     fireEvent(documentObject, new Event('readystatechange'));
@@ -2794,6 +2826,7 @@
       if (m.liveClock) runClock();
     },
     __lily_load(text) {
+      if (!workerOptions) Object.defineProperty(G, 'location', { configurable: false });
       const m = JSON.parse(text);
       const url = m.href || 'about:blank';
       mainState().url = url;

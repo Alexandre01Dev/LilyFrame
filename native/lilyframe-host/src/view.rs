@@ -733,6 +733,9 @@ pub struct View {
     /// The window of a site shown as an installed app (`open_app`): its display mode, and with a Window Controls
     /// Overlay the buttons drawn over the page and the title bar regions the host gives the window.
     pub app_window: Option<crate::app_window::AppWindow>,
+    /// Its host opens another page of its site in its place when its scripts ask (`Scripts::take_navigation`): said before
+    /// its scripts start. Else that is the host's to decide, later: the page goes on being read meanwhile.
+    pub opens_pages: bool,
     /// The main document's title as its scripts say it (the JS bridge's `title`), for the window's title.
     pub document_title: Option<String>,
     /// The main document's icons as its scripts say them (the JS bridge's `icons`): a JSON array of addresses.
@@ -1248,7 +1251,7 @@ impl View {
         #[rustfmt::skip]
         let View {
             // Who the page is, and what it may: its origin, who it asks as, its sandbox, what the user granted it, the caps it shares.
-            origin, asker, sandboxed, froglet_worlds, math_budget, math_budget_key, media_wanted,
+            origin, asker, sandboxed, opens_pages, froglet_worlds, math_budget, math_budget_key, media_wanted,
             // Its place among the pages around it and its iframes, what each is told of the others, their messages.
             parent_origin, ancestors, referrer, frame_withheld, frame_place, top_view, siblings, outer, far, frame_list,
             frame_serials, frames_ahead, frame_posts, frame_messages, frame_site, worlds, nested, retired_frames,
@@ -1286,7 +1289,7 @@ impl View {
             text_corrected: _, shown_rasters: _, twin_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
             images_decoding: _, previous: _, adoption: _, window_border: _,
         } = old;
-        (self.origin, self.asker, self.sandboxed) = (origin, asker, sandboxed);
+        (self.origin, self.asker, self.sandboxed, self.opens_pages) = (origin, asker, sandboxed, opens_pages);
         self.froglet_worlds = froglet_worlds;
         (self.math_budget, self.math_budget_key) = (math_budget, math_budget_key);
         self.media_wanted = media_wanted;
@@ -1619,6 +1622,7 @@ impl View {
             restyled_at_rest: false,
             refusal_said: false,
             app_window: None,
+            opens_pages: false,
             document_title: None,
             document_icons: None,
             screen: None,

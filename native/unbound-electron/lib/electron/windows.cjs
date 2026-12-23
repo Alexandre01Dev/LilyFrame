@@ -1077,7 +1077,7 @@ class BrowserWindow extends EventEmitter {
       resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page, coming: page, referrerPolicy: network().referrerPolicyOf(early.headers), document: folder }),
     );
     this._early = early;
-    const loaded = await lazy.protocol.loadPage(
+    let loaded = await lazy.protocol.loadPage(
       url,
       { webContents: wc, ...(how.initiator ? { initiator: how.initiator } : {}) },
       {
@@ -1102,9 +1102,13 @@ class BrowserWindow extends EventEmitter {
     );
     if (this._leaving === leaving) this._leaving = null;
     const aborted = navigation !== this._navigation || this._destroyed;
-    if (aborted || loaded.failed) {
+    let failed = null;
+    // (Answered with nothing to show, the window stays at its page, as it was when it went (navigation_request.cc's
+    // OnResponseStarted): it showed an empty one. No event tells of it, as in Electron, but the end of the loading.)
+    const nothing = !aborted && !loaded.failed && (loaded.status === 204 || loaded.status === 205);
+    if (aborted || loaded.failed || nothing) {
       lazy.protocol.dropDocument(folder);
-      const { errno, code } = aborted ? { errno: -3, code: 'ERR_ABORTED' } : loaded.failed;
+      const { errno, code } = aborted ? { errno: -3, code: 'ERR_ABORTED' } : nothing ? { errno: -2, code: 'ERR_FAILED' } : loaded.failed;
       const e = new Error(`${code} (${errno}) loading '${url}'`);
       e.code = code;
       e.errno = errno;
@@ -1112,17 +1116,24 @@ class BrowserWindow extends EventEmitter {
       this._endAhead(ahead);
       if (!this._destroyed) {
         if (!aborted) wc._loading = false;
-        emitNative(wc, 'did-fail-load', cancelable(), errno, code, url, true, frame.processId, frame.routingId);
+        if (!nothing) emitNative(wc, 'did-fail-load', cancelable(), errno, code, url, true, frame.processId, frame.routingId);
         if (!aborted) emitNative(wc, 'did-stop-loading');
       }
-      throw e;
+      // (Where a page sent itself, and that did not answer: an empty page at that address, as the one Chromium puts
+      // there, unless a listener of the above went elsewhere. The page before, read no further since it went, does not
+      // stay half there.)
+      const empty = how.byPage && !aborted && !nothing && code !== 'ERR_ABORTED' && navigation === this._navigation && !this._destroyed && lazy.protocol.emptyPage(url);
+      if (!empty) throw e;
+      failed = e;
+      loaded = empty;
     }
-    if (how.take && how.take({ url: loaded.url, status: loaded.status, headers: loaded.headers, file: loaded.file })) {
+    if (!failed && how.take && how.take({ url: loaded.url, status: loaded.status, headers: loaded.headers, file: loaded.file })) {
       this._endAhead(ahead);
       lazy.protocol.dropDocument(folder);
       return;
     }
     const resolved = remoteSite(loaded);
+    resolved.empty = !!failed;
     // (What this page's last compilation left, taken up by this one: compile-cache.cjs.)
     resolved.noStore = !mayKeep(loaded.headers);
     if (!posted && !resolved.noStore) resolved.kept = wc.session._compiled.args(loaded.url, how.cache === 'bypass');
@@ -1134,16 +1145,20 @@ class BrowserWindow extends EventEmitter {
     wc._referrerPolicy = network().referrerPolicyOf(loaded.headers);
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
-    emitNative(wc, 'did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
-    emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, true, frame.processId, frame.routingId);
+    if (!failed) {
+      emitNative(wc, 'did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
+      emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, true, frame.processId, frame.routingId);
+    }
     if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
-    const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
+    this._navigating = null;
+    const done = failed ? null : new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
     if (this._child || this._hostWindow) {
       this._respawning = true;
       this._kill();
     }
-    wc._keepDocument(folder);
+    wc._keepDocument(loaded.folder);
     await this._spawn(resolved);
+    if (failed) throw failed;
     return done;
   }
   /** Another navigation starts, or the window is gone: the page being asked for is asked for no more. Its number. */
@@ -1226,6 +1241,7 @@ class BrowserWindow extends EventEmitter {
     if (this._ahead === ahead) this._ahead = null;
   }
   async _spawn(resolved) {
+    this._emptyPage = !!resolved.empty;
     const s = await ensureServer();
     // A WebContentsView's page whose view is in a window: drawn in that window, at the view's bounds (_hostView). One
     // in no window runs in a FrogLight window of its own, never shown, until its view is put in one.
@@ -1724,8 +1740,10 @@ class BrowserWindow extends EventEmitter {
         this._frameLoad(msg, answer).catch((e) => answer(JSON.stringify({ error: e.message })));
         break;
       case 'navigate':
-        answer('1');
-        this._pageNavigation(msg.request || msg);
+        this._pageNavigation(msg.request || msg, (to) => {
+          if (to === 'goes' && link) link.goes = true;
+          answer(to);
+        });
         break;
       default:
         answer(JSON.stringify({ error: `no request ${msg && msg.t}` }));
@@ -1835,15 +1853,17 @@ class BrowserWindow extends EventEmitter {
   }
   /**
    * The page of the web asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
-   * will-frame-navigate and will-navigate, which the app may prevent, then the window loads the address.
+   * will-frame-navigate and will-navigate, which the app may prevent, then the window loads the address. The page waits
+   * for `answer`, whether it goes: it is read no further then, and one the app keeps must be read to its end. (Kept, and
+   * its window sent elsewhere by the listener itself, a browser's way: it goes.)
    */
-  _pageNavigation(msg) {
+  _pageNavigation(msg, answer = () => {}) {
     const wc = this.webContents;
     if (msg.reload) {
       // (location.reload(): the page's own navigation, its address the initiator and the referrer, the cache
       // validated (local_frame.cc, LocalFrame::Reload: ResourceRequestForReload, kClientRedirect, kValidateCache).)
+      answer(wc._url ? 'goes' : 'stays');
       if (!wc._url) return;
-      if (this._link) this._link.goes = true;
       this._navigate(wc._url, true, { httpReferrer: wc._url }, { initiator: wc._url, cache: 'validate', byPage: true }).catch((err) => {
         if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
       });
@@ -1853,16 +1873,19 @@ class BrowserWindow extends EventEmitter {
     try {
       url = new URL(String(msg.url || ''), wc._url || undefined).href;
     } catch {
+      answer('stays');
       return;
     }
     const frame = wc.mainFrame;
+    const before = this._navigation;
     const details = { url, isSameDocument: false, isMainFrame: true, frame, initiator: frame };
     const frameEvent = Object.assign(cancelable(), details);
     emitNative(wc, 'will-frame-navigate', frameEvent);
     const e = Object.assign(cancelable(), details);
     emitNative(wc, 'will-navigate', e, url, false, true, frame.processId, frame.routingId);
-    if (frameEvent.defaultPrevented || e.defaultPrevented) return;
-    if (this._link) this._link.goes = true;
+    const prevented = frameEvent.defaultPrevented || e.defaultPrevented;
+    answer(prevented && this._navigation === before ? 'stays' : 'goes');
+    if (prevented) return;
     this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url, referrerPolicy: wc._referrerPolicy, byPage: true }).catch((err) => {
       if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
     });
@@ -1877,8 +1900,9 @@ class BrowserWindow extends EventEmitter {
         this.close();
         break;
       case 'did-finish-load':
-        // (The blank page a window of views was started on is none of the app's: Electron's window loaded nothing.)
-        if (this._viewsOnly) break;
+        // (The blank page a window of views was started on is none of the app's: Electron's window loaded nothing. Nor is
+        // the one in the place of a page that did not come, whose did-fail-load it had.)
+        if (this._viewsOnly || this._emptyPage) break;
         wc._loading = false;
         emitNative(wc, 'dom-ready', cancelable());
         emitNative(wc, 'did-frame-finish-load', cancelable(), true, wc.mainFrame.processId, wc.mainFrame.routingId);
@@ -1917,7 +1941,7 @@ class BrowserWindow extends EventEmitter {
         break;
       }
       case 'page-title-updated': {
-        if (this._viewsOnly) break;
+        if (this._viewsOnly || this._emptyPage) break;
         const e = cancelable();
         wc._title = String(msg.title || '');
         this.emit('page-title-updated', e, wc._title, true);
