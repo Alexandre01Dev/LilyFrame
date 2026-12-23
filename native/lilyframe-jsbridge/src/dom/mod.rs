@@ -172,6 +172,7 @@ pub const BRINGS_IMG: u32 = 1;
 pub const BRINGS_PICTURE: u32 = 2;
 pub const BRINGS_SHADOW: u32 = 4;
 pub const BRINGS_WRAPPER: u32 = 8;
+pub const BRINGS_MEDIA: u32 = 16;
 /// How long a node `Dom::reclaim` freed stays out of use before its id is given to another node: a task the page queued
 /// with a node's raw id finds it free (refused by `ffi::valid`), not another node in its place.
 pub const QUARANTINE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -1378,6 +1379,7 @@ impl Dom {
     /// `BRINGS_IMG` and those after it.
     pub fn brings(&self, top: Id) -> u32 {
         let (img, image) = (self.atoms.find("img"), self.atoms.find("image"));
+        let (video, audio) = (self.atoms.find("video"), self.atoms.find("audio"));
         let mut brings = 0;
         for id in std::iter::once(top).chain(self.descendants(top)) {
             let node = &self.nodes[id as usize];
@@ -1389,6 +1391,9 @@ impl Dom {
             }
             if node.ns == NS_HTML && Some(node.name) == img {
                 brings |= BRINGS_IMG;
+            }
+            if node.ns == NS_HTML && (Some(node.name) == video || Some(node.name) == audio) {
+                brings |= BRINGS_MEDIA;
             }
             if (node.ns == NS_SVG && Some(node.name) == image) || self.get_attr_ns(id, NS_NONE, "style").is_some_and(|style| style.contains("url(")) {
                 brings |= BRINGS_PICTURE;

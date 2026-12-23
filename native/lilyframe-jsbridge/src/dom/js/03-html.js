@@ -2229,6 +2229,8 @@
         return r && { length: r.bytes.length, cut: (from, to) => [r.bytes.subarray(from, to)] };
       },
       hostOf: (id) => (inDocument(id) === mainDocument ? N.hostId(id) : 0),
+      // Whether its document is a page's or a frame's: one without a window (a template's contents, a parser's) loads nothing.
+      windowed: (id) => { const doc = N.owner(id); return doc === N.main() || isFrameDocument(doc); },
       newObjectURL: () => 'blob:' + G.location.origin + '/' + systemUUID(),
       matches: (query) => matchMedia(query).matches,
       bytesOf: (base64) => base64ToBytes(base64),
@@ -2294,6 +2296,12 @@
     if (tag === 'source' ? !(isHtml(e, 'video') || isHtml(e, 'audio')) || N.getAttr(e, 'src') !== null
       : N.getAttr(id, 'src') === null && !childIds(id).some((c) => isHtml(c, 'source'))) return;
     media().inserted(e);
+  }
+  // The media elements of a subtree (not its shadow trees) that changed document.
+  function mediaBrought(root) {
+    if (!mediaApi) return;
+    if (isHtml(root, 'video') || isHtml(root, 'audio')) mediaApi.adopted(root);
+    for (const tag of ['video', 'audio']) for (const e of N.elements(root, 1, tag)) mediaApi.adopted(e);
   }
   const MEDIA_ATTRIBUTES = new Set(['src', 'crossorigin', 'preload', 'autoplay', 'loop']);
   function mediaAttribute(e, local, value) {

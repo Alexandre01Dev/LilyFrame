@@ -1168,7 +1168,7 @@
     if (added.length || removed.length) queueChildList(parent, added, removed, 0, 0);
   }
   // What N.adopt and N.brings say a subtree has (dom/mod.rs names the same).
-  const BRINGS_IMG = 1, BRINGS_PICTURE = 2, BRINGS_SHADOW = 4, BRINGS_WRAPPER = 8;
+  const BRINGS_IMG = 1, BRINGS_PICTURE = 2, BRINGS_SHADOW = 4, BRINGS_WRAPPER = 8, BRINGS_MEDIA = 16;
   function adoptInto(id, doc) {
     const old = N.owner(id);
     if (N.kind(id) === 9) return;
@@ -1176,6 +1176,7 @@
     const brings = N.adopt(id, doc);
     rangesAdopted(old);
     if (brings & (BRINGS_IMG | BRINGS_PICTURE)) picturesBrought(id, brings);
+    if (brings & BRINGS_MEDIA) mediaBrought(id);
     // (Rows cloned from a template come here by the thousand: their nodes are gone through only when one may have
     // something of its own to see to.)
     if (!(brings & BRINGS_SHADOW || (brings & BRINGS_WRAPPER && attrsMade) || adoptedHooked())) return;
@@ -1183,7 +1184,11 @@
       const attrs = attrsOf(d);
       if (attrs) for (const a of attrs.values()) attrState.get(a).document = doc;
       const sr = shadowOf.get(d);
-      if (sr) picturesBrought(sr, N.adopt(sr, doc));
+      if (sr) {
+        const inside = N.adopt(sr, doc);
+        picturesBrought(sr, inside);
+        if (inside & BRINGS_MEDIA) mediaBrought(sr);
+      }
       adoptedSteps(d, old, doc);
     }
   }
