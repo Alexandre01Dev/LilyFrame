@@ -7023,3 +7023,30 @@ fn a_floated_row_is_as_wide_as_its_items_contribute() {
         assert_eq!(bounds(&layout, row).width, expected, "{grow} {shrink} {basis:?} {width:?}");
     }
 }
+
+/// A row group without rows counts its own height in its table, and shares a taller one; a table without a cell has no
+/// spacing (Edge 159, probed; WPT css-tables `tentative/tbody-height-redistribution`).
+#[test]
+fn a_row_group_without_rows_has_its_height() {
+    let part = |display| Style { display, ..Style::default() };
+    for (table_height, rows, group_height, expected) in [
+        (Length::Auto, true, p(20.0), (55.0, 15.0, 20.0)),
+        (p(100.0), true, p(20.0), (100.0, 50.0, 20.0)),
+        (p(100.0), true, Length::Percent(50.0), (100.0, 35.0, 35.0)),
+        (Length::Auto, false, Length::Auto, (0.0, 0.0, 0.0)),
+    ] {
+        let mut tree = FlexTree::new(Style { display: Display::Block, width: p(500.0), ..Style::default() });
+        let spacing = TableStyle { spacing_x: 6.0, spacing_y: 10.0, ..TableStyle::default() };
+        let table = tree.add(NodeId::ROOT, Style { height: table_height, table: spacing, ..part(Display::Table) }).unwrap();
+        let body = tree.add(table, part(Display::TableRowGroup)).unwrap();
+        let row = tree.add(body, part(Display::TableRow)).unwrap();
+        if rows {
+            let cell = tree.add(row, part(Display::TableCell)).unwrap();
+            tree.add(cell, Style { width: p(20.0), height: p(15.0), ..part(Display::Block) }).unwrap();
+        }
+        let empty = tree.add(table, Style { height: group_height, ..part(Display::TableRowGroup) }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let heights = [table, body, empty].map(|node| bounds(&layout, node).height);
+        assert_eq!((heights[0], heights[1], heights[2]), expected, "{table_height:?} {rows} {group_height:?}");
+    }
+}
