@@ -1355,9 +1355,9 @@ impl Compilation {
                 true
             }
             "font-size" => set!(c.font_size, font_size(value, parent.font_size)),
-            "math-depth" => super::mathml::math_depth_of(value, parent, c),
+            "math-depth" => super::mathml::math_depth_of(if value == "initial" { "0" } else { value }, parent, c),
             "math-style" | "math-shift" => {
-                if !matches!(value, "normal" | "compact") {
+                if !matches!(value, "normal" | "compact" | "initial") {
                     return false;
                 }
                 if property == "math-style" {
