@@ -3854,7 +3854,14 @@ impl View {
                 let mut found = None;
                 while let Some(p) = at {
                     if self.page.nodes[p].style.position() != 2 {
-                        found = self.doc.read_box(p).map(|(b, _)| (b.x + b.border[0], b.y + b.border[1], b.client_width, b.client_height));
+                        // (An inline box has no client size, CSSOM View §6: its padding box is what its borders leave.)
+                        let inline = self.page.nodes[p].style.display() == crate::style::DISPLAY_INLINE;
+                        found = self.doc.read_box(p).map(|(b, _)| {
+                            let [left, top, right, bottom] = b.border;
+                            let inner = ((b.width - left - right).max(0.0), (b.height - top - bottom).max(0.0));
+                            let (width, height) = if inline { inner } else { (b.client_width, b.client_height) };
+                            (b.x + left, b.y + top, width, height)
+                        });
                         break;
                     }
                     at = self.page.nodes[p].parent;
@@ -9060,6 +9067,36 @@ mod anchor_tests {
         assert!(shown.0 > none.0 + 10 && !shown.2, "{} {}", shown.0, none.0);
         assert_eq!(frame(&mut view, 50.0), hidden);
         assert!(frame(&mut open("position-visibility: always"), 50.0).0 > hidden.0 + 10);
+    }
+
+    /// A box anchored in an inline box is placed from that box's padding edges (Chromium 152, measured on each).
+    #[test]
+    fn a_box_is_anchored_in_an_inline_box() {
+        // (The box's style; where it is from the page's corner, and its size.)
+        let cases = [
+            ("left: anchor(right); right: 0; top: 0; height: 5px", [122.0, 2.0, 38.0, 5.0]),
+            ("right: anchor(left); width: 9px; top: 0; height: 5px", [83.0, 2.0, 9.0, 5.0]),
+            ("left: 0; width: 50%; bottom: anchor(top); height: 4px", [32.0, 3.0, 64.0, 4.0]),
+        ];
+        for (index, (style, [x, y, width, height])) in cases.into_iter().enumerate() {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} #c {{ position: relative; border: 2px solid }} i {{ display: inline-block; width: 128px;\
+                 height: 20px; vertical-align: top }} .a {{ position: absolute; left: 60px; top: 5px; width: 30px; height: 10px; anchor-name: --a }}\
+                 .b {{ position: absolute; anchor-name: --b; height: 1px }} #t {{ position: absolute; position-anchor: --a }}</style></head><body>\
+                 <div style='line-height: 20px; font-size: 16px; padding-left: 30px'><span id=c><i></i><b class=a></b><b class=b style='width: 7px'></b>\
+                 <b id=t style='{style}'></b><b class=b style='width: 11px'></b></span></div></body></html>"
+            );
+            let dir = std::env::temp_dir().join(format!("lf-inline-anchor-{}-{index}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
+            std::fs::remove_dir_all(&dir).ok();
+            view.lay_out_as_shown(800.0, 600.0).unwrap();
+            let named = |id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            let (c, t) = (view.doc.read_box(named("c")).unwrap().0, view.doc.read_box(named("t")).unwrap().0);
+            // (The span's own top is the font's: from its padding edge.)
+            assert_eq!([t.x, t.y - c.y, t.width, t.height], [x, y, width, height], "{style}");
+        }
     }
 
     /// An anchored box in a grid area is moved back inside the whole padding box of its grid, not its area (Chromium 152,
