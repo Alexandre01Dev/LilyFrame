@@ -111,8 +111,9 @@ pub(crate) enum Item<'a> {
     Break { strut: Option<LineMetrics> },
     /// A block-level box inside an inline box (CSS 2.1 §9.2.1.1): a line of its own, as wide as the line, as tall as
     /// its margin box (no strut); its top and bottom margins, in that height, collapse with a block's on the line
-    /// before; its first and last baselines from its margin box's top (NaN without: it has no line box).
-    Block { width: f64, height: f64, margins: [f64; 2], baselines: [f64; 2] },
+    /// before; its first and last baselines from its margin box's top (NaN without: it has no line box). `through`: its
+    /// margins adjoin one another, all of them its top one here.
+    Block { width: f64, height: f64, margins: [f64; 2], baselines: [f64; 2], through: bool },
     /// An inline box: its children are items in its place, after its start edge (its left margin, border and padding)
     /// and before its end edge (right); `strut` is its own font's line box, which the lines its edges are on hold, and
     /// `em` that font, which its children align to (its parent's without one).
@@ -1945,7 +1946,7 @@ enum Piece<'s> {
         mark: bool,
     },
     /// A block inside an inline box: alone on its line.
-    Block { node: u32, width: f64, height: f64, margins: [f64; 2], baselines: [f64; 2] },
+    Block { node: u32, width: f64, height: f64, margins: [f64; 2], baselines: [f64; 2], through: bool },
     /// A forced break: a `<br>` (its node, its font's extent), or a text run's newline (no node, no extent).
     Break {
         node: Option<u32>,
@@ -2977,7 +2978,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         breaks: self.wraps_around(node),
                     });
                 }
-                Item::Block { width, height, margins, baselines } => {
+                Item::Block { width, height, margins, baselines, through } => {
                     self.finish(node);
                     return Some(Piece::Block {
                         node,
@@ -2985,6 +2986,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         height,
                         margins,
                         baselines,
+                        through,
                     });
                 }
                 Item::Break { strut } => {
@@ -3107,11 +3109,13 @@ struct Line<'s, S: Source> {
 }
 
 /// A block in an inline box, on a line of its own: its top and bottom margins, its first and last baselines from its
-/// margin box's top (NaN without), the floats it clears.
+/// margin box's top (NaN without), whether its margins adjoin one another (its top one is all of them), the floats it
+/// clears.
 #[derive(Clone, Copy)]
 struct BlockLine {
     margins: [f64; 2],
     baselines: [f64; 2],
+    through: bool,
     clear: Clear,
 }
 
@@ -3234,10 +3238,6 @@ struct Cloned {
 }
 
 /// Two adjoining margins collapsed (CSS 2.1 §8.3.1): the largest positive one and the most negative one, added.
-fn collapse(a: f64, b: f64) -> f64 {
-    a.max(b).max(0.0) + a.min(b).min(0.0)
-}
-
 /// The room floats leave for lines (CSS 2.1 §9.5), in the run's coordinates.
 pub(crate) trait Shape {
     /// The room of a line at `top` at least `height` tall: its left offset and width, and the next place below `top`
@@ -3824,6 +3824,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     height,
                     margins,
                     baselines,
+                    through,
                 } => {
                     // A block in an inline box ends the line before it and takes one of its own, as tall as its
                     // margin box (CSS 2.1 §9.2.1.1, as Chromium's block-in-inline).
@@ -3837,7 +3838,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     }
                     width += block;
                     extent = Extent::of(None).with(height, 0.0, Place::LINE);
-                    block_margins = Some(BlockLine { margins, baselines, clear: self.source.clear(node) });
+                    block_margins = Some(BlockLine { margins, baselines, through, clear: self.source.clear(node) });
                     placed = true;
                     forced = true;
                     break;
@@ -5089,8 +5090,9 @@ impl<'s, S: Source> Breaker<'s, S> {
         // The first line starts `indent` in (`text-indent`); the others at the start.
         let mut next = self.line_at(&start, true, &mut top, self.indent, limit_width);
         let mut indent = self.indent;
-        // The bottom margin of the block on the line before, which the next block's top margin collapses with.
-        let mut block_bottom: Option<f64> = None;
+        // What the next block's top margin collapses with: the bottom margin of the block on the line before, and all those
+        // of the blocks they collapse through (the largest positive one, the most negative one).
+        let mut pending: Option<[f64; 2]> = None;
         // How far the annotations of the line before reach under it, or below zero the room under its content.
         let (annotated, columned) = (self.source.annotated(), self.source.columned());
         let mut before = 0.0;
@@ -5130,10 +5132,12 @@ impl<'s, S: Source> Breaker<'s, S> {
             // Blocks in inline boxes one after the other are block siblings: their margins collapse (CSS 2.1 §8.3.1;
             // Chromium 158 carries the margin strut from one to the next, WPT CSS2
             // `block-in-inlines-in-different-spans-margin-collapse`: 40 and 30 make a 40 px gap).
-            if let (Some(BlockLine { margins: [margin, _], clear: Clear::None, .. }), Some(before)) = (line.block, block_bottom) {
-                top -= before + margin - collapse(before, margin);
-            }
-            block_bottom = line.block.map(|block| block.margins[1]);
+            pending = line.block.map(|BlockLine { margins: [margin, bottom], through, clear, .. }| {
+                let before = pending.filter(|_| clear == Clear::None).unwrap_or([0.0; 2]);
+                let joined = [before[0].max(margin), before[1].min(margin)];
+                top -= before[0] + before[1] + margin - (joined[0] + joined[1]);
+                if through { joined } else { [bottom.max(0.0), bottom.min(0.0)] }
+            });
             let mut under = 0.0f64;
             if annotated {
                 let [over, after] = reader.reach(&line, forced_start, broken_in, indent);

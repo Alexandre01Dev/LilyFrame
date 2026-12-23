@@ -2173,6 +2173,7 @@ impl inline::Source for PaintSource<'_> {
                     height: height + margins.vertical(),
                     margins: [margins.top, margins.bottom],
                     baselines: [f64::NAN; 2],
+                    through: false,
                 }
             }
             InlineKind::Other | InlineKind::First => Item::Skip,

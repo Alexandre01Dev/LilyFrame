@@ -125,6 +125,55 @@ fn an_empty_inline_box_is_a_containing_block() {
     );
 }
 
+/// The margins of the blocks in an inline box go through the empty ones, to the block after them and out of the run.
+#[test]
+fn margins_go_through_empty_blocks_in_an_inline_box() {
+    check(
+        "margins",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:400px;margin-left:100px;border-top:1px solid}",
+        &[
+            ("<section><div id=a><span id=b><p id=c style='margin:20px 0 0'></p><p id=d style='margin:100px 0 0'></p>text</span></div></section>", &[[100.0, 101.0, 400.0, 20.0], [100.0, 102.0, 25.797, 17.0], [100.0, 101.0, 400.0, 0.0], [100.0, 101.0, 400.0, 0.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:20px 0 0'></p>text</span></div></section>", &[[100.0, 21.0, 400.0, 20.0], [100.0, 22.0, 25.797, 17.0], [100.0, 21.0, 400.0, 0.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:20px 0 0'></p><p id=d style='margin:100px 0 0'>abc</p>text</span></div></section>", &[[100.0, 101.0, 400.0, 40.0], [100.0, 101.0, 400.0, 38.0], [100.0, 101.0, 400.0, 0.0], [100.0, 101.0, 400.0, 20.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:20px 0 30px'></p><p id=d style='margin:10px 0 0'>abc</p>text</span></div></section>", &[[100.0, 31.0, 400.0, 40.0], [100.0, 31.0, 400.0, 38.0], [100.0, 31.0, 400.0, 0.0], [100.0, 31.0, 400.0, 20.0]]),
+            ("<section><div id=a>a<span id=b><p id=c style='margin:20px 0 0'></p><p id=d style='margin:100px 0 0'></p>text</span></div></section>", &[[100.0, 1.0, 400.0, 140.0], [100.0, 122.0, 25.797, 17.0], [100.0, 121.0, 400.0, 0.0], [100.0, 121.0, 400.0, 0.0]]),
+            ("<section><div id=a>a<span id=b><p id=c style='margin:20px 0 0'></p><p id=d style='margin:100px 0 0'>abc</p>text</span></div></section>", &[[100.0, 1.0, 400.0, 160.0], [100.0, 121.0, 400.0, 38.0], [100.0, 121.0, 400.0, 0.0], [100.0, 121.0, 400.0, 20.0]]),
+            ("<section><div id=a><span id=b>abc<p id=c style='margin:20px 0 0'></p><p id=d style='margin:100px 0 0'></p></span></div>def</section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 25.797, 17.0], [100.0, 121.0, 400.0, 0.0], [100.0, 121.0, 400.0, 0.0]]),
+            ("<section><div id=a><span id=b>abc<p id=c style='margin:20px 0 5px'></p></span></div><p id=d style='margin:10px 0 0'>def</section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 25.797, 17.0], [100.0, 41.0, 400.0, 0.0], [100.0, 41.0, 400.0, 20.0]]),
+            ("<section><div id=a><span id=b>abc<p id=c style='margin:20px 0 5px'></p><p id=d style='margin:100px 0 7px'></p></span></div><p id=e style='margin:10px 0 0'>def</section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 2.0, 25.797, 17.0], [100.0, 121.0, 400.0, 0.0], [100.0, 121.0, 400.0, 0.0], [100.0, 121.0, 400.0, 20.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:20px 0 5px'></p><p id=d style='margin:100px 0 7px'></p></span></div><p id=e style='margin:10px 0 0'>def</section>", &[[100.0, 101.0, 400.0, 0.0], [100.0, 101.0, 0.0, 0.0], [100.0, 101.0, 400.0, 0.0], [100.0, 101.0, 400.0, 0.0], [100.0, 101.0, 400.0, 20.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:20px 0 5px'></p></span></div><p id=d style='margin:10px 0 0'>def</section>", &[[100.0, 21.0, 400.0, 0.0], [100.0, 21.0, 0.0, 0.0], [100.0, 21.0, 400.0, 0.0], [100.0, 21.0, 400.0, 20.0]]),
+            ("<section><p id=a style='margin:0 0 30px'>def</p><div id=b><span id=c><p id=d style='margin:20px 0 0'></p><p id=e style='margin:100px 0 0'></p>text</span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 121.0, 400.0, 20.0], [100.0, 122.0, 25.797, 17.0], [100.0, 121.0, 400.0, 0.0], [100.0, 121.0, 400.0, 0.0]]),
+            ("<section><p id=a style='margin:0 0 30px'>def</p><div id=b><span id=c><p id=d style='margin:20px 0 0'></p>text</span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 51.0, 400.0, 20.0], [100.0, 52.0, 25.797, 17.0], [100.0, 51.0, 400.0, 0.0]]),
+            ("<section><p id=a style='margin:0 0 30px'>def</p><div id=b><span id=c><p id=d style='margin:-20px 0 0'></p><p id=e style='margin:-5px 0 0'></p>text</span></div></section>", &[[100.0, 1.0, 400.0, 20.0], [100.0, 31.0, 400.0, 20.0], [100.0, 32.0, 25.797, 17.0], [100.0, 31.0, 400.0, 0.0], [100.0, 31.0, 400.0, 0.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:20px 0 0'></p></span>abc<span id=d><p id=e style='margin:20px 0 10px'></p><p id=f style='margin:100px 0 0'></p>text</span></div></section>", &[[100.0, 21.0, 400.0, 140.0], [100.0, 22.0, 0.0, 17.0], [100.0, 21.0, 400.0, 0.0], [100.0, 142.0, 25.797, 17.0], [100.0, 141.0, 400.0, 0.0], [100.0, 141.0, 400.0, 0.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:20px 0 40px'>a</p><p id=d style='margin:10px 0 60px'></p><p id=e style='margin:100px 0 0'>b</p>text</span></div></section>", &[[100.0, 21.0, 400.0, 160.0], [100.0, 21.0, 400.0, 158.0], [100.0, 21.0, 400.0, 20.0], [100.0, 81.0, 400.0, 0.0], [100.0, 141.0, 400.0, 20.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:20px 0 40px'>a</p> <b id=d></b> <p id=e style='margin:10px 0 60px'></p> <p id=f style='margin:100px 0 0'>b</p>text</span></div></section>", &[[100.0, 21.0, 400.0, 160.0], [100.0, 21.0, 400.0, 158.0], [100.0, 21.0, 400.0, 20.0], [100.0, 81.0, 0.0, 0.0], [100.0, 141.0, 400.0, 0.0], [100.0, 141.0, 400.0, 20.0]]),
+        ],
+    );
+    check(
+        "margins1",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:400px;margin-left:100px;border-top:1px solid}",
+        &[
+            ("<section><div id=a><span id=b><p id=c style='margin:0'>a</p><p id=d style='margin:10px 0 60px'></p><p id=e style='margin:100px 0 0'>b</p></span></div></section>", &[[100.0, 1.0, 400.0, 140.0], [100.0, 1.0, 400.0, 140.0], [100.0, 1.0, 400.0, 20.0], [100.0, 31.0, 400.0, 0.0], [100.0, 121.0, 400.0, 20.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:0'>a</p><p id=d style='margin:10px 0 0'></p><p id=e style='margin:100px 0 0'>b</p></span></div></section>", &[[100.0, 1.0, 400.0, 140.0], [100.0, 1.0, 400.0, 140.0], [100.0, 1.0, 400.0, 20.0], [100.0, 31.0, 400.0, 0.0], [100.0, 121.0, 400.0, 20.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:0'>a</p><p id=d style='margin:10px 0 0'></p><p id=e style='margin:20px 0 0'></p><p id=f style='margin:100px 0 0'>b</p></span></div></section>", &[[100.0, 1.0, 400.0, 140.0], [100.0, 1.0, 400.0, 140.0], [100.0, 1.0, 400.0, 20.0], [100.0, 31.0, 400.0, 0.0], [100.0, 41.0, 400.0, 0.0], [100.0, 121.0, 400.0, 20.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:0'>a</p><p id=d style='margin:10px 0 0'></p><p id=e style='margin:20px 0 0'></p><p id=f style='margin:100px 0 0'></p>b</span></div></section>", &[[100.0, 1.0, 400.0, 140.0], [100.0, 1.0, 400.0, 138.0], [100.0, 1.0, 400.0, 20.0], [100.0, 31.0, 400.0, 0.0], [100.0, 41.0, 400.0, 0.0], [100.0, 121.0, 400.0, 0.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:0'>a</p><p id=d style='margin:10px 0 0'></p><p id=e style='margin:20px 0 0'></p>b</span></div></section>", &[[100.0, 1.0, 400.0, 60.0], [100.0, 1.0, 400.0, 58.0], [100.0, 1.0, 400.0, 20.0], [100.0, 31.0, 400.0, 0.0], [100.0, 41.0, 400.0, 0.0]]),
+            ("<section><div id=a>a<span id=b><p id=c style='margin:10px 0 0'></p><p id=d style='margin:20px 0 0'></p>b</span></div></section>", &[[100.0, 1.0, 400.0, 60.0], [100.0, 42.0, 8.906, 17.0], [100.0, 41.0, 400.0, 0.0], [100.0, 41.0, 400.0, 0.0]]),
+            ("<section><div id=a>a<span id=b><p id=c style='margin:10px 0 0'></p>b<p id=d style='margin:20px 0 0'></p>b</span></div></section>", &[[100.0, 1.0, 400.0, 90.0], [100.0, 32.0, 8.906, 57.0], [100.0, 31.0, 400.0, 0.0], [100.0, 71.0, 400.0, 0.0]]),
+            ("<section><div id=a>a<span id=b><p id=c style='margin:10px 0 0'></p><p id=d style='margin:20px 0 0'></p><p id=e style='margin:100px 0 0'>b</p></span></div></section>", &[[100.0, 1.0, 400.0, 140.0], [100.0, 121.0, 400.0, 20.0], [100.0, 121.0, 400.0, 0.0], [100.0, 121.0, 400.0, 0.0], [100.0, 121.0, 400.0, 20.0]]),
+            ("<section><div id=a>a<span id=b><p id=c style='margin:10px 0 0'></p><p id=d style='margin:20px 0 0'></p><i id=e></i><p id=f style='margin:100px 0 0'></p>b</span></div></section>", &[[100.0, 1.0, 400.0, 140.0], [100.0, 122.0, 8.906, 17.0], [100.0, 41.0, 400.0, 0.0], [100.0, 41.0, 400.0, 0.0], [100.0, 41.0, 0.0, 0.0], [100.0, 121.0, 400.0, 0.0]]),
+            ("<section><div id=a><p id=b style='margin:0'>a</p><p id=c style='margin:10px 0 0'></p><p id=d style='margin:20px 0 0'></p><p id=e style='margin:100px 0 0'>b</p></div></section>", &[[100.0, 1.0, 400.0, 140.0], [100.0, 1.0, 400.0, 20.0], [100.0, 31.0, 400.0, 0.0], [100.0, 41.0, 400.0, 0.0], [100.0, 121.0, 400.0, 20.0]]),
+            ("<section><div id=a>a<p id=b style='margin:10px 0 0'></p><p id=c style='margin:20px 0 0'></p><p id=d style='margin:100px 0 0'>b</p></div></section>", &[[100.0, 1.0, 400.0, 140.0], [100.0, 31.0, 400.0, 0.0], [100.0, 41.0, 400.0, 0.0], [100.0, 121.0, 400.0, 20.0]]),
+            ("<section><div id=a>a<p id=b style='margin:10px 0 0'></p><p id=c style='margin:20px 0 0'></p>b</div></section>", &[[100.0, 1.0, 400.0, 60.0], [100.0, 31.0, 400.0, 0.0], [100.0, 41.0, 400.0, 0.0]]),
+            ("<section><p id=a style=margin:5px>x</p><p id=b style='margin:10px 0 0'></p><p id=c style='margin:20px 0 0'></p><p id=d style='margin:100px 0 0'></p></section>", &[[105.0, 6.0, 390.0, 20.0], [100.0, 36.0, 400.0, 0.0], [100.0, 46.0, 400.0, 0.0], [100.0, 126.0, 400.0, 0.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:0'>a</p><p id=d style='margin:10px 0 60px'></p><p id=e style='margin:5px 0 70px'></p><p id=f style='margin:100px 0 0'>b</p></span></div></section>", &[[100.0, 1.0, 400.0, 140.0], [100.0, 1.0, 400.0, 140.0], [100.0, 1.0, 400.0, 20.0], [100.0, 31.0, 400.0, 0.0], [100.0, 81.0, 400.0, 0.0], [100.0, 121.0, 400.0, 20.0]]),
+            ("<section><div id=a><span id=b><p id=c style='margin:0'>a</p><p id=d style='margin:-10px 0 0'></p><p id=e style='margin:15px 0 0'></p>b</span></div></section>", &[[100.0, 1.0, 400.0, 45.0], [100.0, 1.0, 400.0, 43.0], [100.0, 1.0, 400.0, 20.0], [100.0, 11.0, 400.0, 0.0], [100.0, 26.0, 400.0, 0.0]]),
+        ],
+    );
+}
+
 /// A caption of its own width, and where its automatic margins put it.
 #[test]
 fn a_caption_has_its_own_width() {

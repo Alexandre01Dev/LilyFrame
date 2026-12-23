@@ -186,7 +186,8 @@ pub(super) struct InlineEntry {
     area: (f64, f64),
     size: f64,
     x_height: f64,
-    /// An inline box or a line break that gives its line nothing without a text of its own (`TextStyle::hollow`).
+    /// An inline box or a line break that gives its line nothing without a text of its own (`TextStyle::hollow`); a block
+    /// whose margins adjoin one another (`collapsed_margins`: its top one is all of them).
     hollow: bool,
     /// An inline box that holds a block (CSS 2.1 §9.2.1.1), at any depth through inline boxes: split by it.
     split: bool,
@@ -559,6 +560,7 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
                 height: entry.height,
                 margins: [entry.margins.top, entry.margins.bottom],
                 baselines: [entry.baseline, entry.last_baseline],
+                through: entry.hollow,
             },
             InlineKind::Other => self.place_of(node),
             InlineKind::First => Item::Skip,
@@ -1603,7 +1605,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let margins = self.collapsed_margins(&laid, Edges::default());
                 let from_top = |baseline: Option<f64>| baseline.map_or(f64::NAN, |baseline| margins.top + baseline);
                 let (first, last) = (from_top(laid.first_baseline()), from_top(self.ws.last_baseline(&laid)));
+                let through = self.collapse_of(&laid).through;
                 let entry = &mut self.ws.inline_entries[index];
+                entry.hollow = through;
                 (entry.margins, entry.width, entry.height) = (margins, inner_width.unwrap_or(laid.width), laid.height + margins.vertical());
                 (entry.baseline, entry.last_baseline, entry.record) = (first, last, record);
                 continue;
@@ -1689,6 +1693,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let laid = self.ws.records[record as usize];
                     if block {
                         margins = self.collapsed_margins(&laid, margins);
+                        // (Clearance is over its margins: CSS 2.1 §8.3.1.)
+                        self.ws.inline_entries[index].hollow = style.clear == crate::flex::Clear::None && self.collapse_of(&laid).through;
                         // Its automatic margins take the room it leaves on its line, as in its container's flow.
                         let auto = auto_count(&style.margin, true);
                         let free = inner_width.map_or(0.0, |width| width - laid.width - margins.horizontal());
@@ -2212,6 +2218,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let floats =
             (place && self.has_floats()).then_some((self.floats.x + left, self.floats.y + top));
         let mut lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats);
+        if place && self.split_run {
+            self.settle_empty_blocks(start, inner_width);
+        }
         let mode = self.line_mode(container);
         if mode.flipped {
             self.flip_lines(start, &mut lines);
@@ -3077,8 +3086,64 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
     }
 
-    /// What collapses at a laid out run's ends: a block on its first line, its top margin and what collapses through
-    /// its top; a block on its last line, its bottom margin and what collapses through its bottom. Its container
+    /// Where the blocks of the run from `start` that margins collapse through are, of no height: after a block, below what
+    /// adjoins their own top margin over them; after a line or at the run's start, where what adjoins their margins ends, as
+    /// the last of them and the block after them (Chromium 152, probed: of 10, 20 and a text after `a`, both are 20 below
+    /// it; after `<p>a</p>`, 10 and 20; WPT CSS2 `block-in-inline-margins-003`).
+    #[inline(never)]
+    fn settle_empty_blocks(&mut self, start: usize, inner_width: Option<f64>) {
+        // The block before: its line, its bottom border edge (none after such blocks alone) and what is pending under it.
+        let mut before: Option<(u32, Option<f64>, MarginSet)> = None;
+        // The first of the blocks that go where what follows them does, and where the last one is.
+        let mut waiting: Option<(usize, f64)> = None;
+        for index in start..=self.ws.inline_entries.len() {
+            let entry = self.ws.inline_entries.get(index).copied();
+            if entry.is_some_and(|entry| entry.kind != InlineKind::Block || entry.record == NONE || !self.ws.inline_extents[index].placed) {
+                continue;
+            }
+            let line = if entry.is_some() { self.ws.inline_extents[index].line } else { NONE };
+            let clears = entry.is_some_and(|entry| self.run_flow.around != Some(true) && self.own_style(entry.node).clear != crate::flex::Clear::None);
+            before = before.filter(|&(last, ..)| last.checked_add(1) == Some(line) && !clears);
+            if before.is_none()
+                && let Some((first, border_top)) = waiting.take()
+            {
+                self.stand_at(first..index, border_top);
+            }
+            let Some(entry) = entry else { break };
+            let border_top = self.ws.inline_extents[index].first + entry.margins.top;
+            if !entry.hollow {
+                if let Some((first, _)) = waiting.take() {
+                    self.stand_at(first..index, border_top);
+                }
+                let height = self.ws.records[entry.record as usize].height;
+                before = Some((line, Some(border_top + height), MarginSet::of(entry.margins.bottom)));
+                continue;
+            }
+            let (edge, pending) = before.map_or((None, MarginSet::ZERO), |(_, edge, pending)| (edge, pending));
+            match edge {
+                Some(edge) => {
+                    let own = self.own_style(entry.node).margin.resolve(inner_width).top;
+                    let over = self.collapse_of(&self.ws.records[entry.record as usize]).top.with(own);
+                    self.stand_at(index..index + 1, edge + pending.join(over).resolve());
+                }
+                None => waiting = Some((waiting.map_or(index, |(first, _)| first), border_top)),
+            }
+            before = Some((line, edge, pending.with(entry.margins.top)));
+        }
+    }
+
+    /// The blocks among the entries `among` that margins collapse through, their top border edges at `y`.
+    fn stand_at(&mut self, among: std::ops::Range<usize>, y: f64) {
+        for index in among {
+            let entry = self.ws.inline_entries[index];
+            if entry.kind == InlineKind::Block && entry.hollow {
+                self.ws.inline_extents[index].first = y - entry.margins.top;
+            }
+        }
+    }
+
+    /// What collapses at a laid out run's ends: the blocks on its first lines, their top margins and what collapses through
+    /// their tops, as far as margins go through them; those on its last lines, their bottom margins likewise. Its container
     /// collapses them as a block child's (Edge 158, probed: in `<div><span><div style="margin: 10px">` the block is
     /// at the top of the div, its margin above the div).
     /// A block that clears floats of the run (`floats`) is below them, its margins its own.
@@ -3094,6 +3159,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // (Not of a last line past a clamp's.)
         let cut = last > 0 && self.clamp == Some(0) || last > self.ws.run_clamp.1 as usize;
         let (mut empty, mut brought) = (0, MarginSet::ZERO);
+        // The line whose block's margins adjoin the run's start, with those before it; the last block's line, with what is
+        // pending under it.
+        let mut leading = (0, MarginSet::ZERO);
+        let mut under = (NONE, MarginSet::ZERO);
         for index in start..self.ws.inline_entries.len() {
             let entry = self.ws.inline_entries[index];
             let extent = self.ws.inline_extents[index];
@@ -3108,19 +3177,24 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // (Among floats, its clearance is in its place.)
             let around = self.run_flow.around == Some(true);
             let clear = if around { crate::flex::Clear::None } else { self.own_style(entry.node).clear };
-            if clear == crate::flex::Clear::None && self.collapse_of(&self.ws.records[entry.record as usize]).through {
+            let top = MarginSet::of(entry.margins.top);
+            if entry.hollow {
                 empty += 1;
-                brought = brought.join(MarginSet::of(entry.margins.top)).join(MarginSet::of(entry.margins.bottom));
+                brought = brought.join(top);
             }
-            if extent.line == 0 && !(floats && clear != crate::flex::Clear::None) {
-                self.ws.run_block_margins[0] =
-                    Some((entry.margins.top, MarginSet::of(entry.margins.top)));
-                self.ws.run_block_clear = clear;
+            if extent.line == leading.0 && clear == crate::flex::Clear::None || extent.line == 0 && !floats {
+                let set = leading.1.join(top);
+                self.ws.run_block_margins[0] = Some((set.resolve(), set));
+                if extent.line == 0 {
+                    self.ws.run_block_clear = clear;
+                }
                 self.ws.run_end_blocks[0] = Some(entry.node);
+                leading = (if entry.hollow { extent.line + 1 } else { NONE }, set);
             }
+            let pending = if under.0.checked_add(1) == Some(extent.line) && clear == crate::flex::Clear::None { under.1 } else { MarginSet::ZERO };
+            under = (extent.line, if entry.hollow { pending.join(top) } else { MarginSet::of(entry.margins.bottom) });
             if extent.line as usize == last && !cut {
-                self.ws.run_block_margins[1] =
-                    Some((entry.margins.bottom, MarginSet::of(entry.margins.bottom)));
+                self.ws.run_block_margins[1] = Some((under.1.resolve(), under.1));
                 self.ws.run_end_blocks[1] = Some(entry.node);
             }
         }
