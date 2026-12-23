@@ -76,7 +76,8 @@ pub(crate) struct Band {
 /// bound; WPT's css-multicol and css-break pages nest four levels at most).
 pub(crate) const MAX_BAND_LEVELS: u32 = 3;
 
-/// The most boxes below a nested multi-column container's spanners that `Pass::spanner_overflow` looks at.
+/// The most boxes below a nested multi-column container's spanners, or in it for its absolute boxes, that
+/// `Pass::spanner_overflow` and `Pass::absolute_overflow` look at.
 const SPANNER_OVERFLOW_WALK: usize = 4096;
 
 /// `ColumnBox::band` of a multi-column container nested in columns whose rows are not known yet (`Band`): one piece the
@@ -2314,8 +2315,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // Balanced over absolute boxes, columns nested in another container's are no higher than the room of its
         // columns (`outer_column_room`): Blink bounds them by the room left in the outer column, the absolute boxes'
         // overflow going on in further columns (WPT css-break `out-of-flow-in-multicolumn-020`: in columns 100 high,
-        // nested ones holding 200 of content and absolute boxes 350 high are 100 high).
-        let nested_room = if self.columns_depth > 1 && !absolutes.is_empty() { self.outer_column_room(node) } else { None };
+        // nested ones holding 200 of content and absolute boxes 350 high are 100 high); once the outer columns' first
+        // layout gave it (`Band`), by the room left below what is before it there (probed: wptfix/probe/oof/a1.html U,
+        // after a block 10 high, columns 90 high).
+        let nested_room = if self.columns_depth > 1 && !absolutes.is_empty() {
+            banded.map(|at| self.ws.bands[at].room).or_else(|| self.outer_column_room(node))
+        } else {
+            None
+        };
         let bounded = |limit: Option<f64>, flows: &[AbsoluteFlow]| match (limit, nested_room) {
             (Some(limit), Some(room)) if !flows.is_empty() => Some(limit.min(room)),
             (None, room) if !flows.is_empty() => room,
@@ -3272,6 +3279,44 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         lowest
     }
 
+    /// How far below a multi-column container's border-box top the absolute boxes broken in its columns reach, as they
+    /// were (`Pass::share_absolutes`: each the union of its fragments): those its content lays out, not its own (which
+    /// Chromium 152 breaks in the columns around: wptfix/probe/oof/a2.html; not yet here). Walked down to
+    /// `SPANNER_OVERFLOW_WALK` boxes, past which what is below them is not looked at.
+    fn absolute_overflow(&self, laid: &BoxRecord) -> f64 {
+        if laid.child_count == 0 || self.multicol_of(laid.node).is_none() {
+            return 0.0;
+        }
+        let children = |own: &BoxRecord| &self.ws.record_children[own.children as usize..][..own.child_count as usize];
+        let mut stack: Vec<(u32, f64)> = Vec::new();
+        let mut lowest = 0.0f64;
+        let mut walk = SPANNER_OVERFLOW_WALK;
+        for &child in children(laid) {
+            let own = &self.ws.records[child as usize];
+            if !self.laid_absolute(own) && !self.placeholder(own) && !self.not_rendered(own) && stack.try_reserve(1).is_ok() {
+                stack.push((child, 0.0));
+            }
+        }
+        while let Some((record, top)) = stack.pop() {
+            let own = &self.ws.records[record as usize];
+            let y = top + own.y;
+            if self.laid_absolute(own) {
+                lowest = lowest.max(y + own.height);
+            }
+            for &child in children(own) {
+                if walk == 0 {
+                    return lowest;
+                }
+                walk -= 1;
+                let inner = &self.ws.records[child as usize];
+                if !self.placeholder(inner) && !self.not_rendered(inner) && stack.try_reserve(1).is_ok() {
+                    stack.push((child, y));
+                }
+            }
+        }
+        lowest
+    }
+
     /// Where the forced breaks before the spanners of a multi-column container break the columns around it, from its
     /// border box's top, in order: before a spanner but its first in-flow child (its own: `spanner_edges`), with
     /// `break-before: column`, or after a spanner with `break-after: column`. Chromium 152 goes on in the next outer
@@ -3399,8 +3444,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let down = items[item].top - top_of(tops, start);
             let room = height - down - self.head_of(&laid);
             // (Not cut, but what overflows a spanner in it past the column's end goes on in the next ones: WPT
-            // css-multicol `spanner-fragmentation-004`.)
-            if (end <= start && down + self.spanner_overflow(&laid) <= height + 1e-9) || room < 1.0 / 64.0 {
+            // css-multicol `spanner-fragmentation-004`; or, below what is before it there, its absolute boxes broken in
+            // its columns reach past it, which the room left breaks: `nested_room`. At the column's top, that room is
+            // the column's, which it has without one.)
+            let past = |overflow: f64| down + overflow > height + 1e-9;
+            let below = room < height - 1e-9;
+            if (end <= start && !past(self.spanner_overflow(&laid)) && !(below && past(self.absolute_overflow(&laid)))) || room < 1.0 / 64.0 {
                 continue;
             }
             self.ws.bands.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;

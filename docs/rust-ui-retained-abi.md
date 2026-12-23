@@ -1414,8 +1414,9 @@ A nested one of automatic height filled in turn is as high as its own content, i
 high as the room of the outer columns but making it no higher, as Chromium 152 (probed on 2026-12-23: in columns 100
 high, nested ones around a relative block 30 high whose absolute box is 150 high are 30 high, the absolute box in their
 two columns 100 high; WPT css-break `out-of-flow-in-multicolumn-021`); not nested, its absolute boxes make it as high
-as they reach. Not yet: the room left below what comes before it in the outer column (its absolute boxes are broken in
-columns as high as the outer ones).
+as they reach. Below what comes before it in the outer column, they are broken in columns as high as the room left
+there (after a block 10 high in columns 100 high, 90): the outer columns' first layout asks for it (`Band`) when they
+reach past that column's end, and the second lays it out in that room.
 
 Two bounds keep that from growing with depth. Each layout of a container that nests others is a pass of its own for
 the boxes in it that hold columns: the layout cache keeps theirs for that layout only, once for each key
