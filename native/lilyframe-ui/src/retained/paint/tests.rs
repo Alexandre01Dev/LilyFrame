@@ -20329,6 +20329,39 @@ fn a_table_repeats_short_headers_only_and_with_their_first_row() {
     assert_eq!(rects[7..], [(25.0, 20.0, 25.0, 30.0), (25.0, 20.0, 25.0, 30.0), (25.0, 20.0, 25.0, 30.0), (25.0, 50.0, 25.0, 30.0), (25.0, 50.0, 25.0, 30.0), (25.0, 50.0, 25.0, 30.0)], "{rects:?}");
 }
 
+/// A table of bottom captions alone in columns: what its empty grid takes is looked for once a part and a piece, not
+/// again for each caption (review of breaks-land, item 4: 20,000 took 3.96 s, every part and piece before each caption
+/// looked at again). In two balanced columns, 2,000 captions 1 high are where they are as top captions (the grid of no
+/// height above or below them), at most four looks a caption.
+#[test]
+fn a_table_of_bottom_captions_in_columns_is_looked_at_once() {
+    use crate::flex::Multicol;
+    use crate::flex::pass::multicol::GRID_LOOKS;
+    let count = 2_000;
+    let lay_out = |bottom: bool| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = column_block(None);
+        container.layout.width = Length::Points(200.0);
+        container.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+        let mut table = Style::default();
+        table.layout.display = Display::Table;
+        let mut caption = column_block(Some(1.0));
+        caption.layout.display = Display::TableCaption;
+        caption.layout.table.caption_bottom = bottom;
+        let mut operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), table)];
+        operations.extend((0..count).map(|_| insert(Some(2), caption.clone())));
+        let (mut page, _) = document();
+        GRID_LOOKS.set(0);
+        let ids = apply(&mut page, &operations, "");
+        (rects_of(&page, &ids)[3..].to_vec(), GRID_LOOKS.get())
+    };
+    let (top, _) = lay_out(false);
+    let (bottom, looks) = lay_out(true);
+    assert_eq!(bottom, top);
+    assert!(looks <= 4 * count, "{looks} looks for {count} captions");
+}
+
 /// `break-before` and `break-after: avoid` between columns (document ABI 50): Blink 158 breaks at the latest earlier
 /// break nothing asks to avoid (WPT css-break `break-between-avoid-000`, `-009`, `flexbox/single-line-row-flex-
 /// fragmentation-019`). In two columns 160 high, of four blocks 50 high kept whole, the fourth with `break-before: avoid`

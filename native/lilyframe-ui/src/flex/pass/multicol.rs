@@ -34,6 +34,8 @@ thread_local! {
     /// Tests only: a walk budget for [`Pass::move_run_boxes`] in place of its own (twice the columns and the children),
     /// so that a few boxes reach the path past it; an inline box's content area covers too few lines for real ones to.
     pub(crate) static RUN_BOX_WALK_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Tests only: the boxes and pieces [`Pass::empty_grid`] has looked at, for the tests of its cost.
+    pub(crate) static GRID_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many siblings `Pass::float_stands_alone` may read for the floats of one parent, besides four per child.
@@ -3133,21 +3135,41 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// A table's grid box between its captions when no row is in it, before its bottom caption `child` (its record;
     /// the table `laid`, at `index` among the boxes): a piece cut anywhere, as an empty block's, as high as the table's
     /// height makes it (Blink 158 fragments the grid box; WPT css-break `table/specified-block-size-005`: a table 200
-    /// high between captions 100 high, in columns 100 high, takes the second and the third).
-    fn empty_grid(&self, laid: &BoxRecord, (index, child): (usize, u32), content_top: f64, boxes: &[ColumnBox], items: &mut Vec<ColumnItem>) -> Result<(), FlexError> {
+    /// high between captions 100 high, in columns 100 high, takes the second and the third). What it has looked at of
+    /// the table's boxes and pieces is kept in `scan`, each looked at once (its parts' are final when its next child
+    /// is visited; `repeat_costs` moves pieces only after).
+    #[allow(clippy::too_many_arguments)]
+    fn empty_grid(
+        &self,
+        laid: &BoxRecord,
+        (index, child): (usize, u32),
+        content_top: f64,
+        boxes: &[ColumnBox],
+        items: &mut Vec<ColumnItem>,
+        scan: &mut GridScan,
+    ) -> Result<(), FlexError> {
         let caption = &self.ws.records[child as usize];
         let style = self.own_style(caption.node);
-        if style.display != Display::TableCaption || !style.table.caption_bottom || laid.child_count == 0 {
+        if style.display != Display::TableCaption || !style.table.caption_bottom || laid.child_count == 0 || scan.parts {
             return Ok(());
         }
         // (Its parts so far: captions only.)
         let caption_of = |part: &ColumnBox| self.own_style(self.ws.records[part.record as usize].node).display == Display::TableCaption;
-        if boxes[index + 1..].iter().any(|part| part.last > part.first && !caption_of(part)) {
+        let from = (scan.boxes as usize).max(index + 1).min(boxes.len());
+        #[cfg(test)]
+        GRID_LOOKS.with(|looks| looks.set(looks.get() + boxes.len() - from));
+        scan.parts = boxes[from..].iter().any(|part| part.last > part.first && !caption_of(part));
+        scan.boxes = boxes.len() as u32;
+        if scan.parts {
             return Ok(());
         }
         let top = boxes[index].y - content_top;
         let end = top + caption.y - caption.margins.top;
-        let reached = items[(boxes[index].first as usize).min(items.len())..].iter().map(ColumnItem::bottom).fold(top, f64::max);
+        let from = (scan.items as usize).max(boxes[index].first as usize).min(items.len());
+        #[cfg(test)]
+        GRID_LOOKS.with(|looks| looks.set(looks.get() + items.len() - from));
+        let reached = items[from..].iter().map(ColumnItem::bottom).fold(scan.reached.max(top), f64::max);
+        (scan.items, scan.reached) = (items.len() as u32, reached);
         if end > reached + 1e-9 {
             items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
             items.push(ColumnItem { sliceable: true, tail: false, ..ColumnItem::tail(reached, end - reached, 0.0, 0) });
@@ -3682,10 +3704,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             } else if fragmentation == Fragmentation::Split {
                 open.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                 let spanners = spanners && pass.carries_spanners(laid.node, &pass.style(laid.node));
-                open.push(Open { index, next: 0, spanners, plan: NONE, set: NONE, depth, order });
+                open.push(Open { index, next: 0, spanners, plan: NONE, set: NONE, depth, order, grid: GridScan::default() });
             } else if plan != NONE {
                 open.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-                open.push(Open { index, next: 0, spanners: false, plan, set: NONE, depth: depth + 1, order });
+                open.push(Open { index, next: 0, spanners: false, plan, set: NONE, depth: depth + 1, order, grid: GridScan::default() });
             } else {
                 items.push(ColumnItem {
                     top: y - content_top,
@@ -3766,7 +3788,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 };
                 let child = self.ws.record_children[children + at as usize];
                 if plan != NONE && self.own_style(laid.node).display == Display::Table {
-                    self.empty_grid(&laid, (index, child), content_top, boxes, items)?;
+                    let scan = &mut open.last_mut().expect("an open box").grid;
+                    self.empty_grid(&laid, (index, child), content_top, boxes, items, scan)?;
                 }
                 visit(self, child, index as u32, origin, boxes, items, &mut open, spanners, parallels.as_deref_mut())?;
             } else {
@@ -4790,6 +4813,24 @@ struct Open {
     depth: u32,
     /// The order its children are visited in (`ColumnBox::order`).
     order: u32,
+    /// A table's: what `Pass::empty_grid` has looked at of its boxes and pieces.
+    grid: GridScan,
+}
+
+/// What `Pass::empty_grid` has looked at of a table's boxes and pieces: the boxes up to `boxes` (whether one of them is
+/// a part other than a caption, with pieces: `parts`), the pieces up to `items` and how far down they reach.
+#[derive(Clone, Copy, Debug)]
+struct GridScan {
+    boxes: u32,
+    parts: bool,
+    items: u32,
+    reached: f64,
+}
+
+impl Default for GridScan {
+    fn default() -> Self {
+        Self { boxes: 0, parts: false, items: 0, reached: f64::NEG_INFINITY }
+    }
 }
 
 /// A child of a container broken in parallel that starts a set (`Pass::plan_parallel`), and one that starts a flow.
