@@ -357,6 +357,18 @@ pub struct Dom {
     ids: HashMap<Id, HashMap<Box<str>, IdSlot>>,
     /// The atom of `id`.
     id_atom: u32,
+    /// The `<base>` elements of each document that has one, kept with `ids` (`insert`, `remove`); see `base_with_href`.
+    bases: HashMap<Id, Bases>,
+    /// The atom of `base`.
+    base_atom: u32,
+}
+
+/// One document's `<base>` elements: in its tree, out of template contents and shadow trees.
+#[derive(Debug, Default)]
+struct Bases {
+    count: usize,
+    /// They in tree order, once looked for; None since one came or went.
+    order: Option<Vec<Id>>,
 }
 
 /// The elements of one document holding one `id` value: one (the common case, answered at once) or several (the
@@ -418,8 +430,11 @@ impl Dom {
             weak_owed: 0,
             ids: HashMap::new(),
             id_atom: 0,
+            bases: HashMap::new(),
+            base_atom: 0,
         };
         dom.id_atom = dom.atoms.intern("id");
+        dom.base_atom = dom.atoms.intern("base");
         dom.main = dom.create_document();
         dom.html_documents.insert(dom.main);
         dom
@@ -874,14 +889,26 @@ impl Dom {
         }
     }
 
-    /// `root` and its subtree (out of the template contents and shadow trees in it) put in `doc`'s index, or taken out.
+    /// `root` and its subtree (out of the template contents and shadow trees in it) put in `doc`'s index and `bases`, or
+    /// taken out.
     fn index_subtree(&mut self, doc: Id, root: Id, add: bool) {
         let mut found: Vec<(Id, String)> = Vec::new();
+        let mut bases = 0;
         for e in std::iter::once(root).chain(self.descendants(root)) {
-            if self.nodes[e as usize].kind == ELEMENT
-                && let Some(v) = self.element_id(e)
-            {
+            if self.nodes[e as usize].kind != ELEMENT {
+                continue;
+            }
+            bases += usize::from(self.is_base(e));
+            if let Some(v) = self.element_id(e) {
                 found.push((e, v.to_owned()));
+            }
+        }
+        if bases > 0 {
+            let kept = self.bases.entry(doc).or_default();
+            kept.count = if add { kept.count + bases } else { kept.count.saturating_sub(bases) };
+            kept.order = None;
+            if kept.count == 0 {
+                self.bases.remove(&doc);
             }
         }
         for (e, v) in found {
@@ -929,6 +956,42 @@ impl Dom {
         if map.is_empty() {
             self.ids.remove(&doc);
         }
+    }
+
+    fn is_base(&self, e: Id) -> bool {
+        self.nodes[e as usize].name == self.base_atom && self.nodes[e as usize].ns == NS_HTML
+    }
+
+    /// The first `<base>` with an `href` in `doc`'s tree, whose addresses are read against it: NONE when it has none. The
+    /// tree is walked once each time a `<base>` came, went or moved (Blink's Document::ProcessBaseElement walks it then too),
+    /// up to the last one, and not at all without any; an `href` is looked at each time. (Before, the tree was walked after
+    /// every change of the document, to its end when no `<base>` had an `href`: `<base target=_blank>` made each image
+    /// added to a page of 2,000 rows cost 714,000 instructions more.)
+    pub fn base_with_href(&mut self, doc: Id) -> Id {
+        let Some(count) = self.bases.get(&doc).filter(|b| b.order.is_none()).map(|b| b.count) else {
+            return self.first_with_href(doc);
+        };
+        let (mut order, mut steps) = (Vec::new(), 0);
+        for e in self.descendants(doc) {
+            if out_of_budget(&mut steps) {
+                return NONE;
+            }
+            if self.is_base(e) {
+                order.push(e);
+                if order.len() == count {
+                    break;
+                }
+            }
+        }
+        if let Some(kept) = self.bases.get_mut(&doc) {
+            kept.order = Some(order);
+        }
+        self.first_with_href(doc)
+    }
+
+    fn first_with_href(&self, doc: Id) -> Id {
+        let known = self.bases.get(&doc).and_then(|b| b.order.as_ref());
+        known.and_then(|order| order.iter().copied().find(|&e| self.get_attr_ns(e, NS_NONE, "href").is_some())).unwrap_or(NONE)
     }
 
     /// Whether `a` comes before `b` in their tree's order.
@@ -1041,9 +1104,9 @@ impl Dom {
         }
         self.strengthen(node);
         let n = self.nodes[node as usize];
-        // Out of its document's tree: its ids too (a subtree out of every document has none indexed).
+        // Out of its document's tree: its ids and bases too (a subtree out of every document has none indexed).
         let doc = self.connected_document(n.parent);
-        if doc != NONE && self.ids.get(&doc).is_some_and(|m| !m.is_empty()) {
+        if doc != NONE && (self.ids.get(&doc).is_some_and(|m| !m.is_empty()) || self.bases.contains_key(&doc)) {
             self.index_subtree(doc, node, false);
         }
         self.changed_remove(n.parent, node);
@@ -1329,6 +1392,7 @@ impl Dom {
             self.quirks.remove(&id);
             self.html_documents.remove(&id);
             self.ids.remove(&id);
+            self.bases.remove(&id);
             self.inert_of.remove(&id);
             if let Some(inert) = self.inert.remove(&id) {
                 self.inert_of.insert(inert, NONE);

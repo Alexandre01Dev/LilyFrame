@@ -797,13 +797,18 @@ fn env_flag(name: &str, cell: &std::sync::OnceLock<bool>) -> bool {
 }
 
 /// Elements under `root` (in tree order): 0 every element, 1 of this qualified name (HTML ones lower-cased first),
-/// 2 having all these classes, 3 with this id (the first only), 4 the first HTML one of this name with an `href` (`base`).
+/// 2 having all these classes, 3 with this id (the first only), 4 the document `root`'s
+/// `<base>` (Dom::base_with_href; no `arg`).
 ///
 /// # Safety
 /// `w` came from `lfdom_new`; `arg` has `n` bytes; `length` is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, arg: *const c_char, n: usize, length: *mut usize) -> *const u32 {
     let w = world!(w);
+    if how == 4 {
+        let base = if valid(w, root) { w.dom.base_with_href(root) } else { NONE };
+        return out_ids(w, if base == NONE { Vec::new() } else { vec![base] }, length);
+    }
     let arg: &str = &unsafe { s(arg, n) };
     let dom = &w.dom;
     let lower = arg.to_ascii_lowercase();
@@ -818,7 +823,7 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
     }
     // A name without a colon is an element's local name, and that one has no prefix: names are compared by their atoms,
     // and nothing has one never met.
-    let named = (how == 1 && arg != "*" && !arg.contains(':')) || how == 4;
+    let named = how == 1 && arg != "*" && !arg.contains(':');
     let (plain, lower_atom) = if named { (dom.atoms.find(arg), dom.atoms.find(&lower)) } else { (None, None) };
     if valid(w, root) && !(named && plain.is_none() && lower_atom.is_none()) {
         let mut steps = 0;
@@ -831,7 +836,6 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
             }
             let keep = match how {
                 0 => true,
-                4 => dom.node(id).ns == super::NS_HTML && Some(dom.node(id).name) == plain && dom.get_attr_ns(id, NS_NONE, "href").is_some(),
                 1 if named => {
                     let node = dom.node(id);
                     let wanted = if plain != lower_atom && dom.html_in_html(id) { lower_atom } else { plain };

@@ -3,19 +3,32 @@
   /* global allowConstruct:writable, iteratorsRemoving:writable */
 
   const documentURL = (doc) => documents.get(doc)?.url ?? 'about:blank';
-  let baseElement = { doc: 0, version: -1, id: 0 };
+  let baseElement = { doc: 0, version: -1, id: 0 }, baseAddress = { href: null, fallback: null, url: '' };
+  // HTML's document base URL: its first `base` with an href, read against its fallback base URL; that one alone without a
+  // base, or with a data: or a javascript: one. As in Chromium, one that is no address leaves about:blank, which nothing
+  // relative can be read against (the standard says the fallback).
   function documentBaseURL(doc) {
-    // (Read for each address a script gives: the document's `base` stands until the document changes.)
+    // (Read for each address a script gives: the document's `base` stands until the document changes, its address until its
+    // text or the fallback does.)
     const version = N.version();
-    if (baseElement.doc !== doc || baseElement.version !== version) baseElement = { doc, version, id: N.elements(doc, 4, 'base')[0] ?? 0 };
-    const base = baseElement.id;
-    const url = documentURL(doc);
-    if (!base) {
-      const own = documents.get(doc)?.base;
-      if (own) return own;
-      return (url === 'about:blank' || url === 'about:srcdoc') && doc !== N.main() ? documentBaseURL(N.main()) : url;
+    if (baseElement.doc !== doc || baseElement.version !== version) baseElement = { doc, version, id: N.elements(doc, 4, '')[0] ?? 0 };
+    const base = baseElement.id, fallback = fallbackBaseURL(doc);
+    if (!base) return fallback;
+    const href = N.getAttr(base, 'href');
+    if (baseAddress.href !== href || baseAddress.fallback !== fallback) {
+      let url = 'about:blank';
+      try {
+        const read = new URL(href, fallback);
+        url = read.protocol === 'data:' || read.protocol === 'javascript:' ? fallback : read.href;
+      } catch { /* no address */ }
+      baseAddress = { href, fallback, url };
     }
-    try { return new URL(N.getAttr(base, 'href'), url).href; } catch { return url; }
+    return baseAddress.url;
+  }
+  function fallbackBaseURL(doc) {
+    const url = documentURL(doc), own = documents.get(doc)?.base;
+    if (own) return own;
+    return (url === 'about:blank' || url === 'about:srcdoc') && isFrameDocument(doc) ? documentBaseURL(N.main()) : url;
   }
   function documentElementOf(doc) {
     for (let c = N.first(doc); c; c = N.next(c)) if (N.kind(c) === 1) return c;

@@ -713,6 +713,12 @@ fn the_load_of_a_resource_is_heard_by_whoever_listens() {
     cases_as_chromium(include_str!("tests/load_listeners.js"), include_str!("tests/load_listeners.txt"));
 }
 
+/// The `<base>` a document's addresses are read against, whatever comes, goes, moves or changes.
+#[test]
+fn addresses_are_read_against_the_first_base_with_an_href() {
+    cases_as_chromium(include_str!("tests/base_element.js"), include_str!("tests/base_element.txt"));
+}
+
 /// A template the page's own markup has: its contents, made from what the host gives, are as inert.
 #[test]
 fn security_the_contents_of_a_template_in_the_page_are_inert() {
