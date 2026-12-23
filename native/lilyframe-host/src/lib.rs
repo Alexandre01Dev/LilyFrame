@@ -84,6 +84,7 @@ pub mod session;
 pub mod view_link;
 pub mod view_pages;
 pub mod shadow;
+mod slider;
 pub mod style;
 pub mod svg;
 pub mod svg_motion;

@@ -702,6 +702,22 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             });
             out
         }
+        "slider" => {
+            // A slider (input type=range), `<id>,<x>,<y>`: [whether its values go down (2 on lines turned to the left,
+            // `sideways-lr`), whether they start at the right or the bottom, how far the viewport's point is along its
+            // track from their start, across it from its middle, the track's length]; none for what shows no slider.
+            let mut parts = arg.split(',');
+            let node = *data.element_node.get(&parts.next()?.trim().parse::<i32>().ok()?)?;
+            let mut at = || parts.next().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite());
+            let place = view.slider_place(node, (at()?, at()?))?;
+            let style = &view.page.nodes[node].style;
+            let (vertical, back) = style.line_axis();
+            let sideways_lr = style.writing_mode() == lilyframe_compiler::ui::UiWritingMode::SidewaysLr.0;
+            let mut out = format!("[{},{},", vertical as u8 + sideways_lr as u8, back as u8);
+            push_numbers(&mut out, [place.along, place.across, place.long]);
+            out.push(']');
+            Some(out)
+        }
         "layouts" => {
             // Where many elements' boxes are, as a frame's observers read them in one question: `<ids>;<ids>`, the
             // second list's those that are only looked at for what they clip, then, for some, `;<left>,<top>,<right>,
@@ -2556,6 +2572,7 @@ impl Scripts {
     /// default action (typing in a text control, Tab…) took it: the host does nothing more with it.
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
         let _bb = crate::blackbox::span_named(crate::blackbox::scripts(), || format!("handler: {}", k.kind));
+        view.dom_slides = world.runs_host_scripts();
         if k.kind == "keydown" && k.key != "Escape" {
             self.data.borrow_mut().activate();
             // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert; V by its place too (KeyV), for a layout whose key
@@ -2650,6 +2667,7 @@ impl Scripts {
     ) -> bool {
         let _bb = crate::blackbox::span_named(crate::blackbox::scripts(), || format!("handler: {kind}"));
         self.sync_view_rebase(view);
+        view.dom_slides = world.runs_host_scripts();
         let target = {
             let data = self.data.borrow();
             node.and_then(|n| element_of(&view.page, &data.node_element, n))

@@ -743,7 +743,8 @@ pub enum Control {
 }
 
 /// A slider's, progress bar's or meter's value, its range and a meter's regions (HTML's defaults resolved); a colour
-/// well's colour in `rgba` (the C# `LilyGauge`).
+/// well's colour in `rgba` (the C# `LilyGauge`). A slider's `low` and `high` are its step (0 for any value) and where its
+/// steps start from (`slider::Slider`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Gauge {
     pub value: f64,

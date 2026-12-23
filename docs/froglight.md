@@ -690,6 +690,10 @@ More detail on the record-based sections:
   multiple list), the arrows move the choice while it has the focus. A slider, a colour well, a progress bar and a meter
   are drawn from their gauge as Edge 158 draws them (an 8 px round track, its fill by value or a meter's region, a
   slider's thumb, a colour well's swatch); a drop-down list's face and frame are a control's.
+  A slider follows the pointer and the keys (its gauge's `low` and `high` are its step, 0 for any value, and where its
+  steps start from): where a page's scripts run, its DOM moves it as the default action of the mouse's and the keys'
+  events, and asks the host where the pointer is on its track (`slider`); elsewhere the view does, a Froglet page hearing
+  `input` at each value and `change` at the release.
 - **Replaced elements** (format 5, as the C# host since lf-lily-desktop-host a4babebe): an image, a canvas, an inline
   svg or an iframe with a natural size is a leaf the core measures (`LF_UI_CONTENT_MEASURED`, its content a key per
   natural width, height and ratio, its text fields zero); the host answers the core's measure requests as the C#

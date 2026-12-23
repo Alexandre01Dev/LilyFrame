@@ -236,7 +236,7 @@ pub struct Iframe {
 }
 
 /// A slider's, progress bar's or meter's value, its range and a meter's regions; a colour well's colour in `rgba`
-/// (the C# `LilyGauge`).
+/// (the C# `LilyGauge`). A slider's `low` and `high` are its step (0 for any value) and where its steps start from.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Gauge {
     pub value: f64,
@@ -247,9 +247,19 @@ pub struct Gauge {
     pub optimum: f64,
     pub indeterminate: bool,
     pub rgba: u32,
+    /// The user moved it: `value` is no more the page's.
+    pub moved: bool,
 }
 
 impl Gauge {
+    /// A slider's record given again: where the user moved it, in the range it now has.
+    fn kept(&mut self, before: &Gauge) {
+        if before.moved {
+            let slider = lilyframe_compiler::slider::Slider { min: self.min, max: self.max, step: self.low, base: self.high };
+            (self.value, self.moved) = (slider.clamp(before.value), true);
+        }
+    }
+
     /// Where the value is in the range, 0 to 1.
     pub fn fraction(&self) -> f64 {
         if self.max > self.min { ((self.value - self.min) / (self.max - self.min)).clamp(0.0, 1.0) } else { 0.0 }
@@ -947,7 +957,7 @@ impl Node {
             prop::NATURAL => self.natural = Some(Box::new((r.f64()?, r.f64()?))),
             prop::GAUGE => {
                 let (value, min, max, low, high, optimum) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?);
-                self.gauge = Some(Box::new(Gauge { value, min, max, low, high, optimum, indeterminate: r.u8()? != 0, rgba: r.u32()? }));
+                self.gauge = Some(Box::new(Gauge { value, min, max, low, high, optimum, indeterminate: r.u8()? != 0, rgba: r.u32()?, moved: false }));
             }
             prop::CHOICE => {
                 let flags = r.u8()?;
@@ -2192,6 +2202,9 @@ impl Page {
             if kept.text.is_some() && kept.parent.is_some_and(|q| self.nodes[q].field.is_some()) {
                 (fresh.text, fresh.text_style.rgba) = (kept.text.clone(), kept.text_style.rgba);
             }
+            if let (Some(gauge), Some(before)) = (&mut fresh.gauge, &kept.gauge) {
+                gauge.kept(before);
+            }
             fresh.parent = kept.parent;
             fresh.style = if *fresh.style == *kept.style { kept.style.clone() } else { self.styles.intern(&fresh.style) };
             fresh.children = std::mem::take(&mut self.nodes[p].children);
@@ -2381,6 +2394,9 @@ impl Page {
             }
             if current.date_input.is_some() {
                 value.date_input = current.date_input.clone();
+            }
+            if let (Some(gauge), Some(before)) = (&mut value.gauge, &current.gauge) {
+                gauge.kept(before);
             }
             let differing = current.differing(&value);
             if differing.is_empty() {

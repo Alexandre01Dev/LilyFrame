@@ -47,6 +47,7 @@ pub mod anchor;
 pub mod selector;
 mod sheets_ahead;
 pub mod site;
+pub mod slider;
 pub mod states;
 pub mod truetype;
 pub mod ua;

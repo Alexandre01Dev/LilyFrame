@@ -1341,6 +1341,8 @@
       handlerAttributeChanged(e, local, ns, value);
       if (ns === null && local === 'src' && isHtml(e, 'script') && old === null && !alreadyStarted.has(e) && !parserInserted.has(e) && isConnected(e)) connectedSteps(e);
       if (ns === null && local === 'value' && isHtml(e, 'input')) hostProperty(e, 'value', inputValue(e));
+      // (A slider's value kept in the range it is given, as Blink sets it again.)
+      if (ns === null && (local === 'min' || local === 'max' || local === 'step') && isSlider(e) && controls.get(e)?.dirty) setInputValue(e, controls.get(e).value, false);
     };
   }
   // A link the page's source holds, once it is in its place; and the events of those, which the window's own `load` waits
@@ -1948,6 +1950,102 @@
     if (idOf(doc) !== mainDocument || !pointerLockHeld()) return null;
     return retarget(wrap(pointerLock), doc);
   }
+  // ---- A slider (input type=range) moved by the user, as Blink's RangeInputType and SliderThumbElement do it: the
+  // default action of a press on its track, of the mouse's moves while its thumb is held, and of the keys. ----
+  const HALF_THUMB = 8;
+  let sliderHeld = 0;
+  let sliderCaptured = 0;
+  // Held, it has the pointer: the page is told at once when the press moved it, else before the next pointer event.
+  function captureSlider(m) {
+    if (!sliderHeld || sliderCaptured || !isConnected(sliderHeld)) return;
+    sliderCaptured = sliderHeld;
+    fireEvent(wrap(sliderHeld), pointerEvent('gotpointercapture', m, { bubbles: true, cancelable: false }));
+  }
+  function freeSlider(m) {
+    const id = sliderCaptured;
+    sliderHeld = sliderCaptured = 0;
+    if (id && isConnected(id)) fireEvent(wrap(id), pointerEvent('lostpointercapture', m, { bubbles: true, cancelable: false }));
+  }
+  // Where a point of the viewport is on it, as the host shows it: [its values go down the page (2: on lines turned to the
+  // left), they start at the right or the bottom, how far along its track from their start, across it from its middle,
+  // the track's length].
+  function sliderAt(id, x, y) {
+    const h = N.hostId(id);
+    if (numberIsNaN(h)) return null;
+    forceLayout();
+    const at = hostJson('slider', `${h},${x},${y}`);
+    return Array.isArray(at) && at.length === 5 ? at : null;
+  }
+  // Its value as the user sets it, and its input event; false when that is its value already.
+  function slide(id, value) {
+    const from = inputValue(id), to = String(value);
+    if (to === from) return false;
+    if (!slid || slid.id !== id) slid = { id, from };
+    setInputValue(id, to, false);
+    fireSimple(id, 'input', { bubbles: true, composed: true });
+    return true;
+  }
+  // Its thumb to the pointer; whether its value changed.
+  function slideToPointer() {
+    const id = sliderHeld;
+    if (!isConnected(id) || !isSlider(id) || isDisabledControl(id)) return false;
+    const at = sliderAt(id, input.x, input.y);
+    if (!at) return false;
+    const s = sliderOf(id), range = s.max - s.min, way = at[4] - 2 * HALF_THUMB;
+    const to = way > 0 ? Math.max(0, Math.min(way, at[2] - HALF_THUMB)) : 0;
+    let value = sliderValue(s, s.min + (way > 0 ? to / way : 0) * range);
+    // The nearest of its datalist's values, within 5 px.
+    const list = wrap(id).list;
+    if (list && range > 0) {
+      let near = null;
+      for (const o of list.options) {
+        const v = numberOf(o.value);
+        if (v === null || v < s.min || v > s.max || sliderValue(s, v) !== v) continue;
+        if (near === null || Math.abs(v - value) < Math.abs(near - value)) near = v;
+      }
+      if (near !== null && Math.abs((near - s.min) / range * way - to) <= 5) value = near;
+    }
+    return slide(id, value);
+  }
+  function pressSlider(id) {
+    if (!isSlider(id) || isDisabledControl(id)) return false;
+    const at = sliderAt(id, input.x, input.y);
+    if (!at) return false;
+    sliderHeld = id;
+    const s = sliderOf(id), way = Math.max(0, at[4] - 2 * HALF_THUMB);
+    const middle = HALF_THUMB + (s.max > s.min ? (+inputValue(id) - s.min) / (s.max - s.min) : 0) * way;
+    // (On its thumb, it waits for the pointer to move.)
+    return (Math.abs(at[2] - middle) > HALF_THUMB || Math.abs(at[3]) > HALF_THUMB) && slideToPointer();
+  }
+  // Let go: its change event, then the capture's end; the other way round when the page cancelled the mouseup.
+  function releaseSlider(m, ok) {
+    if (slid && !isConnected(slid.id)) slid = null;
+    if (ok && slid) commitSlid();
+    freeSlider(m);
+    if (slid) commitSlid();
+  }
+  // A key on it: true for one that moves sliders, whether or not it can move this one any further (it does not scroll the
+  // page then either). The arrows along its lines go with its values; across them, up is more, and right too but on lines
+  // turned to the left.
+  function slideKey(id, key) {
+    const s = sliderOf(id), range = s.max - s.min, step = s.step || range / 100, far = Math.max(range / 10, step);
+    const [down, back] = sliderAt(id, 0, 0) ?? [0, 0];
+    const value = +inputValue(id);
+    let to;
+    switch (key) {
+      case 'ArrowUp': to = down && !back ? value - step : value + step; break;
+      case 'ArrowDown': to = down && !back ? value + step : value - step; break;
+      case 'ArrowRight': to = (down ? down === 2 : back) ? value - step : value + step; break;
+      case 'ArrowLeft': to = (down ? down === 2 : back) ? value + step : value - step; break;
+      case 'PageUp': to = value + far; break;
+      case 'PageDown': to = value - far; break;
+      case 'Home': to = s.min; break;
+      case 'End': to = s.max; break;
+      default: return false;
+    }
+    if (slide(id, sliderValue(s, to)) && slid) commitSlid();
+    return true;
+  }
   const BUTTON_BITS = [1, 4, 2, 8, 16];
   function pointerInput(m) {
     const i = m.init || {};
@@ -1964,17 +2062,24 @@
     }
     const hit = m.target === undefined || m.target === null || m.target === 'none' ? 0 : pointerTarget(N.byHostId(+m.target));
     const under = isElementId(hit) ? hit : bodyId();
-    const captured = locked || (pointerCapture && isConnected(pointerCapture) ? pointerCapture : 0);
+    // A held slider disabled since lets go of the pointer, and of the focus.
+    if (sliderHeld && isConnected(sliderHeld) && isDisabledControl(sliderHeld)) {
+      if (focused === sliderHeld) focusElement(0);
+      releaseSlider(m, true);
+    }
+    const captured = locked || (pointerCapture && isConnected(pointerCapture) ? pointerCapture : 0) || (sliderHeld && isConnected(sliderHeld) ? sliderHeld : 0);
     const target = captured || under;
     if (!target) return '';
     const button = i.button | 0;
     switch (m.type) {
       case 'move': {
         if (!captured) hoverTo(under, m);
+        captureSlider(m);
         const ev = pointerEvent('pointermove', m);
         coalescedMoves.set(ev, pointerEvent('pointermove', m));
         const ok = fireEvent(wrap(target), ev);
-        if (ok && !input.suppressMouse) fireEvent(wrap(target), mouseEvent('mousemove', m));
+        // (Cancelled, it keeps no mousemove from the page: only a pointerdown does.)
+        if (!input.suppressMouse && fireEvent(wrap(target), mouseEvent('mousemove', m)) && sliderHeld) slideToPointer();
         if (input.buttons & 1) dragEditing();
         captureEvents(m);
         return ok ? '' : 'prevented';
@@ -1991,13 +2096,17 @@
         const okPointer = fireEvent(wrap(target), pointerEvent('pointerdown', m, { button }));
         // A cancelled pointerdown keeps the mouse events (not click) from the page until the button goes up.
         input.suppressMouse = !okPointer;
-        const ok = okPointer && fireEvent(wrap(target), mouseEvent('mousedown', m, { button, detail: input.clicks }));
+        // (A disabled control hears no mousedown, mouseup nor click, but the moves.)
+        const ok = okPointer && (isDisabledControl(target) || fireEvent(wrap(target), mouseEvent('mousedown', m, { button, detail: input.clicks })));
         let editing = false;
-        if (ok && button === 0) {
+        if (ok) {
+          // (Any button's press moves the focus.)
+          const slides = button === 0 && pressSlider(target);
           let f = target;
           while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
           focusElement(f && N.kind(f) === 1 ? f : 0, null, 'press');
-          editing = pressEditing(target, input.clicks, !!i.shiftKey);
+          if (slides) captureSlider(m);
+          editing = button === 0 && pressEditing(target, input.clicks, !!i.shiftKey);
         }
         captureEvents(m);
         // ('editing': the caret is placed; the host selects nothing of its own.)
@@ -2007,8 +2116,10 @@
         input.buttons &= ~(BUTTON_BITS[button] || 0);
         if (button === 0) pressing = null;
         pressEnds(target, input.x, input.y);
+        if (button === 0) captureSlider(m);
         fireEvent(wrap(target), pointerEvent('pointerup', m, { button }));
-        if (!input.suppressMouse) fireEvent(wrap(target), mouseEvent('mouseup', m, { button, detail: input.clicks }));
+        const ok = input.suppressMouse || isDisabledControl(target) || fireEvent(wrap(target), mouseEvent('mouseup', m, { button, detail: input.clicks }));
+        if (button === 0 && sliderHeld) releaseSlider(m, ok);
         // click on what the press's target and the release's share (the release's own when nothing was pressed here).
         const pressed = input.down && isConnected(input.down) ? input.down : 0;
         let clickTarget = 0;
@@ -2405,6 +2516,7 @@
       }
     }
     if (!ctrl && isElementId(id) && isHtml(id, 'select') && selectKey(id, key, i.altKey)) return true;
+    if (isElementId(id) && isSlider(id) && !isDisabledControl(id) && slideKey(id, key)) return true;
     if (key === ' ' && !ctrl && !i.altKey && isElementId(id) && isHtml(id, 'input') &&
         ['checkbox', 'radio'].includes(inputType(id))) {
       if (!isDisabledControl(id) && !i.repeat) wrap(id).click();

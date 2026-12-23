@@ -428,6 +428,7 @@ impl View {
             self.cursor_point = None;
             return true;
         }
+        self.slider_pointer(&e, local, over);
         // (A text selection: its drag keeps the I-beam, `update_cursor` waits for its release.)
         if self.select_pointer(&e, local, over) {
             return true;
@@ -1069,7 +1070,7 @@ impl View {
                             || self.page.nodes[o].audio_controls()
                             || matches!(
                                 self.page.nodes[o].control,
-                                Control::Checkbox | Control::Radio | Control::Select | Control::ListBox | Control::ListOption
+                                Control::Checkbox | Control::Radio | Control::Select | Control::ListBox | Control::ListOption | Control::Range
                             )
                             || self.page.nodes[o].tag.as_deref() == Some("label")
                     })
@@ -1607,7 +1608,7 @@ impl View {
         if self.date_key(key, mods) {
             return;
         }
-        if self.list_box_key(key) {
+        if self.list_box_key(key) || self.slider_key(key) {
             return;
         }
         if mods & (MOD_CONTROL | MOD_ALT | MOD_SUPER) == 0

@@ -923,7 +923,15 @@
   // by Enter, it has its change event, as Blink's DispatchFormControlChangeEvent: not when its value is again what it
   // was, whoever set it.
   let typing = null;
+  // The slider the user moves and its value before (09-host.js's slide), told the same way.
+  let slid = null;
+  function commitSlid() {
+    const { id, from } = slid;
+    slid = null;
+    if (inputValue(id) !== from) fireSimple(id, 'change', { bubbles: true });
+  }
   function commitTyped(id) {
+    if (slid && slid.id === id) commitSlid();
     if (!typing || typing.id !== id) return;
     const { from } = typing;
     typing = null;
@@ -973,17 +981,41 @@
     if (type === 'file') return 'filename';
     return 'value';
   }
-  function sanitize(type, v) {
+  // A slider's numbers (input type=range): the rules of the compiler's slider.rs, as Blink's StepRange has them. Its
+  // range, its step (0: any value), where its steps start from (its least value, else the value it was given), and the
+  // most decimals its values have.
+  const numberOf = (text) => (text !== null && /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?$/i.test(text) && Number.isFinite(+text) ? +text + 0 : null);
+  const decimalsOf = (n) => { const [m, e] = String(n).split('e'); return Math.max(0, (m.split('.')[1] ?? '').length - (e | 0)); };
+  function sliderOf(id) {
+    const least = numberOf(getA(id, 'min')), min = least ?? 0, asked = getA(id, 'step'), given = numberOf(asked);
+    const step = asked !== null && asciiLower(asked) === 'any' ? 0 : given > 0 ? given : 1;
+    const base = least ?? numberOf(getA(id, 'value')) ?? 0;
+    return { min, max: Math.max(min, numberOf(getA(id, 'max')) ?? 100), step, base, decimals: Math.min(100, Math.max(decimalsOf(step), decimalsOf(base))) };
+  }
+  // The value nearest to `v` in the range and on the steps; in the range alone when no step falls there.
+  function sliderValue({ min, max, step, base, decimals }, v) {
+    const held = Math.max(min, Math.min(max, v));
+    if (!step) return held;
+    // (0.1 three times is 0.3; halfway goes away from the steps' start, whatever the division's last bit says.)
+    const tidy = (n) => +n.toFixed(decimals) + 0;
+    const n = (held - base) / step, far = Math.abs(n);
+    let on = tidy(base + Math.sign(n) * Math.round(far + 1e-12 * Math.max(1, far)) * step);
+    if (on > max) on = tidy(on - step);
+    else if (on < min) on = tidy(on + step);
+    return on < min || on > max ? held : on;
+  }
+  const isSlider = (id) => isHtml(id, 'input') && inputType(id) === 'range';
+  function sliderText(id, text) {
+    const s = sliderOf(id);
+    return String(sliderValue(s, numberOf(text) ?? s.min + (s.max - s.min) / 2));
+  }
+  function sanitize(type, v, id) {
     switch (type) {
       case 'text': case 'search': case 'tel': case 'password': return v.replace(/[\r\n]/g, '');
       case 'url': return v.replace(/[\r\n]/g, '').trim();
       case 'email': return v.replace(/[\r\n]/g, '').split(',').map((s) => s.trim()).join(',');
       case 'number': return /^-?(\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?$/i.test(v) && Number.isFinite(+v) ? v : '';
-      case 'range': {
-        const min = Number.parseFloat(getA(0, 'min') ?? '0');
-        void min;
-        return /^-?(\d+(?:\.\d*)?|\.\d+)$/.test(v) ? v : '50';
-      }
+      case 'range': return sliderText(id, v);
       case 'color': return /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : '#000000';
       case 'date': return /^\d{4,}-\d\d-\d\d$/.test(v) ? v : '';
       case 'month': return /^\d{4,}-\d\d$/.test(v) ? v : '';
@@ -997,7 +1029,7 @@
     const type = inputType(id);
     const mode = valueMode(type);
     const c = controls.get(id);
-    if (mode === 'value') return c && c.dirty ? c.value : sanitize(type, getA(id, 'value') ?? '');
+    if (mode === 'value') return c && c.dirty ? (type === 'range' ? sliderText(id, c.value) : c.value) : sanitize(type, getA(id, 'value') ?? '', id);
     if (mode === 'default') return getA(id, 'value') ?? '';
     if (mode === 'default/on') return getA(id, 'value') ?? 'on';
     return c && c.files && c.files.length ? 'C:\\fakepath\\' + c.files[0].name : '';
@@ -1008,7 +1040,7 @@
     if (mode === 'value') {
       const c = control(id);
       const old = inputValue(id);
-      c.value = sanitize(type, v);
+      c.value = sanitize(type, v, id);
       c.dirty = true;
       if (old !== c.value) c.selection = [c.value.length, c.value.length, 'none'];
       if (!fromUser) hostProperty(id, 'value', c.value);
@@ -2612,7 +2644,15 @@
         end = end === undefined ? e0 : Number(end) >>> 0;
         setInputValue(this[ID], v.slice(0, start) + text + v.slice(end), false);
       },
-      stepUp(n = 1) { const v = +inputValue(this[ID]) || 0; this.value = String(v + n * (+(getA(this[ID], 'step') ?? 1) || 1)); },
+      stepUp(n = 1) {
+        if (inputType(this[ID]) === 'range') {
+          const s = sliderOf(this[ID]);
+          if (!s.step) throw fail('InvalidStateError', 'This form element does not have an allowed value step.');
+          this.value = String(sliderValue(s, +inputValue(this[ID]) + (n | 0) * s.step));
+          return;
+        }
+        const v = +inputValue(this[ID]) || 0; this.value = String(v + n * (+(getA(this[ID], 'step') ?? 1) || 1));
+      },
       stepDown(n = 1) { this.stepUp(-n); },
       showPicker() {},
     });

@@ -2253,9 +2253,8 @@ pub fn gauge_of(dom: &crate::html::Dom, element: ElementId) -> Option<crate::nod
     let kind = if e.tag == "input" { format!("input-{}", input_type(dom, element).unwrap_or_default()) } else { e.tag.clone() };
     match kind.as_str() {
         "input-range" => {
-            let min = number("min").unwrap_or(0.0);
-            let max = min.max(number("max").unwrap_or(100.0));
-            Some(Gauge { value: clamp(number("value").unwrap_or((min + max) / 2.0), min, max), min, max, ..Default::default() })
+            let s = crate::slider::Slider::of(|name| e.attr(name));
+            Some(Gauge { value: s.value(e.attr("value")), min: s.min, max: s.max, low: s.step, high: s.base, ..Default::default() })
         }
         "input-color" => {
             let value = e.attr("value").unwrap_or("").trim();

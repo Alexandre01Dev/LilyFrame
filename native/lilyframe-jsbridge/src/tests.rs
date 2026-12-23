@@ -81,6 +81,9 @@ struct HostState {
     laid_out: std::collections::HashMap<&'static str, Laid>,
     /// Where the window (`null`) and each box are scrolled, as the host has them.
     scrolled: std::collections::HashMap<String, (f64, f64)>,
+    /// A slider of 129 px along its lines and 16 across, 50 px from both edges of the viewport, as `slider` answers for it:
+    /// whether its values go down (2 on lines turned to the left), and start at the right or the bottom.
+    slider: Option<(u8, bool)>,
     /// `layout` answers given as they are, by host id, before the model's.
     raw_layout: std::collections::HashMap<&'static str, String>,
     /// The host has no `layouts` answer.
@@ -311,6 +314,11 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         }
         // (An answer's: its address, and on the next line whether CORS let it through.)
         "image.bytes" => state.kept_images.get(arg.split('\n').next().unwrap()).cloned(),
+        "slider" => state.slider.map(|(down, back)| {
+            let at: Vec<f64> = arg.split(',').skip(1).map(|v| v.parse::<f64>().unwrap() - 50.0).collect();
+            let (along, across) = if down > 0 { (at[1], at[0]) } else { (at[0], at[1]) };
+            format!("[{down},{},{},{},129]", back as u8, if back { 129.0 - along } else { along }, across - 8.0)
+        }),
         // A page from the web's request of a picture of the web, sent to its network and answered at the next
         // `fetch.answers` (lilyframe-host's `fetch.later`, scripts.rs); None for an address it does not have.
         "fetch.later" if !state.web_pictures.is_empty() => {
@@ -5590,6 +5598,8 @@ mod composition;
 mod editing;
 #[path = "tests_fields.rs"]
 mod fields;
+#[path = "tests_slider.rs"]
+mod slider;
 #[path = "tests_top_layer.rs"]
 mod top_layer;
 

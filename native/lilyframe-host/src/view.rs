@@ -573,6 +573,9 @@ pub struct View {
     pub(crate) form_inputs: Vec<(usize, String)>,
     // The text the user typed into fields (not a date input's), for a Froglet page's input handlers.
     pub(crate) field_inputs: Vec<(usize, String)>,
+    // The slider the pointer holds, with its value before the press; whether the page's DOM moves its sliders itself.
+    pub(crate) slider_held: Option<(usize, f64)>,
+    pub(crate) dom_slides: bool,
     pub(crate) dates_touched: Vec<usize>,
     // The open picker of a date or time input (date_picker.rs).
     pub(crate) date_picker: Option<Box<crate::date_picker::OpenPicker>>,
@@ -1336,6 +1339,8 @@ impl View {
             date_typing: Default::default(),
             form_inputs: Vec::new(),
             field_inputs: Vec::new(),
+            slider_held: None,
+            dom_slides: false,
             dates_touched: Vec::new(),
             date_picker: None,
             editing: None,
@@ -3132,6 +3137,7 @@ impl View {
         self.sticky_for = (u64::MAX, u64::MAX);
         self.hovered = self.hovered.and_then(place);
         self.pressed = self.pressed.and_then(place);
+        self.slider_held = self.slider_held.and_then(|(n, before)| place(n).map(|p| (p, before)));
         // The boxes that scroll: their bars, scrollports and the thumb dragged on their new nodes; where the keys scroll from.
         remap_in_place(&mut self.box_bars, &place);
         remap_in_place(&mut self.scrollports, &place);

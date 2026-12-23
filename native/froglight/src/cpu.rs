@@ -2172,13 +2172,13 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 Some(s) => {
                     let events = view.take_css_events();
                     s.css_events(w, &mut view, &events);
-                    for (n, value) in view.take_form_inputs() {
-                        s.form_input(w, &mut view, n, &value);
-                    }
                     for (n, value) in view.take_field_inputs() {
                         if !lilyframe_host::scripts::JsWorld::runs_host_scripts(&*w) {
                             s.text_field_input(w, &mut view, n, &value);
                         }
+                    }
+                    for (n, value) in view.take_form_inputs() {
+                        s.form_input(w, &mut view, n, &value);
                     }
                     let size = (bounds.w as f64, bounds.h as f64);
                     if script_viewport != Some(size) {
