@@ -21953,6 +21953,51 @@ fn a_first_piece_kept_whole_below_the_columns_top_makes_them_as_high() {
     );
 }
 
+/// Margins around spanners as Chromium 152's (probed: wptfix/probe/span/s2.html; WPT css-multicol
+/// `multicol-span-all-margin-001`, `multicol-span-all-margin-bottom-001`): children of the container that span in turn,
+/// nothing between them, have their margins meet as siblings' do (20 and 20 apart are 20; 10 and 30 are 30), not
+/// through an empty block between them (40); the first content of the row after a spanner keeps its own top margin
+/// below the spanner's bottom one (20 and 20: 40 below it), in a block too, and the columns are as high as it reaches
+/// (`a_first_piece_kept_whole_below_the_columns_top_makes_them_as_high`). In two columns 50 wide, spanners 20 high.
+#[test]
+fn margins_meet_between_spanners_and_stay_below_them() {
+    use crate::flex::{Multicol, contain, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = column_block(None);
+    columns.layout.width = Length::Points(100.0);
+    columns.layout.column_gap = Length::Points(0.0);
+    columns.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    let spanner = |top: f64, bottom: f64| {
+        let mut spanner = column_block(Some(20.0));
+        (spanner.layout.margin.top, spanner.layout.margin.bottom) = (Length::Points(top), Length::Points(bottom));
+        spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        spanner
+    };
+    let unbreakable = |top: f64| {
+        let mut block = column_block(Some(20.0));
+        block.layout.contain = contain::SIZE;
+        block.layout.margin.top = Length::Points(top);
+        block
+    };
+    // (Case, the container's children by parent index, the box looked at, its rect.)
+    let cases: [(&str, Vec<(usize, Style)>, usize, (f64, f64, f64, f64)); 6] = [
+        ("20 and 20", vec![(1, spanner(20.0, 20.0)), (1, spanner(20.0, 20.0))], 3, (0.0, 60.0, 100.0, 20.0)),
+        ("10 and 30", vec![(1, spanner(20.0, 10.0)), (1, spanner(30.0, 0.0))], 3, (0.0, 70.0, 100.0, 20.0)),
+        ("an empty block", vec![(1, spanner(20.0, 20.0)), (1, column_block(None)), (1, spanner(20.0, 20.0))], 4, (0.0, 80.0, 100.0, 20.0)),
+        ("a block after", vec![(1, spanner(0.0, 20.0)), (1, unbreakable(20.0))], 3, (0.0, 60.0, 50.0, 20.0)),
+        ("in a block", vec![(1, spanner(0.0, 20.0)), (1, column_block(None)), (3, unbreakable(20.0))], 4, (0.0, 60.0, 50.0, 20.0)),
+        ("the columns below a block after", vec![(1, spanner(0.0, 20.0)), (1, unbreakable(20.0))], 1, (0.0, 0.0, 100.0, 80.0)),
+    ];
+    for (case, children, at, expected) in cases {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), columns.clone())];
+        operations.extend(children.into_iter().map(|(parent, style)| insert(Some(parent), style)));
+        let ids = apply(&mut page, &operations, "");
+        assert_eq!(rects_of(&page, &ids)[at], expected, "{case}");
+    }
+}
+
 /// Spanners deeper than the container's children (`column-span: all` in the blocks the columns split), as Edge 158
 /// lays them out (probed on 2026-11-25 with `getClientRects`, three columns 92 wide 12 apart in 300, empty blocks 20
 /// high cut at the columns' ends, spanners 30 high). The spanner goes across the content box, whatever the padding of

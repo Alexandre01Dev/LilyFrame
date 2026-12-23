@@ -1450,9 +1450,10 @@ fn balanced_height_flows(
         })
         .fold(0.0, f64::max)
         // A first piece kept whole below the first column's top (a top margin the container's start does not truncate,
-        // a block-start border and padding) takes that room of the column too, as Blink's balancing counts it
-        // (Chromium 152, probed: wptfix/probe/span/s4.html: a block 20 high below a top margin of 20, in two balanced
-        // columns, makes them 40 high; WPT css-multicol `multicol-fill-balance-009`, `-012`).
+        // a block-start border and padding, or a top margin kept below a spanner: `Pass::row_after_spanner`) takes that
+        // room of the column too, as Blink's balancing counts it (Chromium 152, probed: wptfix/probe/span/s4.html: a
+        // block 20 high below a top margin of 20, in two balanced columns, makes them 40 high; WPT css-multicol
+        // `multicol-fill-balance-009`, `-012`).
         .max(items.first().filter(|first| !first.sliceable && first.flags & TALL_AVOID == 0).map_or(0.0, ColumnItem::bottom));
     // An absolute box's pieces end the run its top is in no higher than their lowest bottom.
     if !absolutes.is_empty() {
@@ -2244,8 +2245,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // first of each row's, from the first row's.
         let mut row_absolutes: Vec<usize> = Vec::new();
         let mut absolute = 0usize;
+        // The spanner before the row (its box, its bottom in the single column and its bottom margin), and the last
+        // one's box and bottom margin when it is a child of the container.
+        let (mut after, mut previous): (Option<(usize, f64, f64)>, Option<(usize, f64)>) = (None, None);
         for &(at, spanner) in &breaks {
             let at = at as usize;
+            if let Some(after) = after.take()
+                && start < at
+                && let Some(top) = self.row_after_spanner(&boxes, &items, after, start)
+            {
+                flow_top = top;
+            }
             // The row before it, balanced however its container fills (only the last row is filled in turn).
             let own = absolute..absolute + absolutes[absolute..].partition_point(|&(index, _)| index < spanner);
             let mut flows_of_absolutes = if own.is_empty() {
@@ -2274,16 +2284,28 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // C3: `top: 1000px` moved the next row 1 000 px up).
             let laid = self.ws.records[boxes[spanner as usize].record as usize];
             let shift = self.style(laid.node).relative_offset(Some(available), definite);
-            let spanner = &mut boxes[spanner as usize];
+            let index = spanner as usize;
+            let spanner = &mut boxes[index];
             spanner.span_shift = shift;
             let single = spanner.y - shift.1 - content_top;
+            // Children of the container in turn with nothing between them: their margins meet, as siblings' do
+            // (Chromium 152, probed: wptfix/probe/span/s2.html: bottom and top margins of 20 and 20 are 20 apart, of 10
+            // and 30 are 30; WPT css-multicol `multicol-span-all-margin-001`).
             let gap = if spanner.parent == NONE {
-                laid.margins.top
+                match previous {
+                    Some((before, margin)) if before + 1 == index && at == start => {
+                        let top = laid.margins.top;
+                        margin.max(top).max(0.0) + margin.min(top).min(0.0) - margin
+                    }
+                    _ => laid.margins.top,
+                }
             } else {
                 let end = if at > start { items[at - 1].bottom() + flow_top } else { flow_top };
                 (single - end).max(0.0)
             };
             spanner.span_top = row_top + plan.height + gap;
+            previous = (spanner.parent == NONE).then_some((index, laid.margins.bottom));
+            after = Some((index, single + laid.height, laid.margins.bottom));
             row_top = spanner.span_top + laid.height + laid.margins.bottom;
             flow_top = single + laid.height + laid.margins.bottom;
             start = at;
@@ -2294,6 +2316,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let sequential =
             multicol.fills_sequentially().then(|| definite.map_or(f64::INFINITY, |definite| (definite - row_top).max(0.0)));
         let end = items.len();
+        if let Some(after) = after
+            && start < end
+            && let Some(top) = self.row_after_spanner(&boxes, &items, after, start)
+        {
+            flow_top = top;
+        }
         // The absolute boxes broken on their own take part in balancing the row they are in (`AbsoluteFlow`).
         if !absolutes.is_empty() {
             row_absolutes.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
@@ -2948,6 +2976,33 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             && !self.source.is_replaced(source)
             && !self.source.unbreakable(source)
             && self.multicol_of(node).is_none()
+    }
+
+    /// Where the row of columns after a spanner starts in the single column (`flow_top`) for its first content to keep
+    /// its top margin, which the single column made meet the spanner's bottom margin and Blink's rows do not (Chromium
+    /// 152, probed: wptfix/probe/span/s2.html: a block with a top margin of 20 after a spanner with a bottom margin of
+    /// 20 is 40 below it, in a block too; WPT css-multicol `multicol-span-all-margin-bottom-001`). `after`: the
+    /// spanner's box, its bottom in the single column and its bottom margin; `first`: the row's first piece. None
+    /// where the single column did not put that piece where those margins meet.
+    fn row_after_spanner(&self, boxes: &[ColumnBox], items: &[ColumnItem], (after, bottom, margin): (usize, f64, f64), first: usize) -> Option<f64> {
+        let item = items.get(first)?;
+        // The top margins that meet there, of the boxes that start with that piece, outermost first, down to one with
+        // a block-start border or padding (its own head below them).
+        let (mut most, mut least, mut head) = (0.0f64, 0.0f64, 0.0);
+        let mut index = after + 1;
+        for _ in 0..MAX_FLEX_DEPTH {
+            let laid_box = boxes.get(index).filter(|laid_box| laid_box.first as usize == first && laid_box.last > laid_box.first && !laid_box.spanner)?;
+            let laid = self.ws.records[laid_box.record as usize];
+            (most, least) = (most.max(laid.margins.top), least.min(laid.margins.top));
+            head = self.head_of(&laid);
+            if head > 0.0 || boxes.get(index + 1).is_none_or(|child| child.parent as usize != index || child.first as usize != first) {
+                break;
+            }
+            index += 1;
+        }
+        let met = margin.max(most).max(0.0) + margin.min(least).min(0.0);
+        let own = most + least;
+        ((item.top - (bottom + met + head)).abs() < 1e-6 && (met - own - margin).abs() > 1e-9).then_some(bottom + met - own)
     }
 
     /// Asks for the rows of the multi-column containers nested in these columns (`node`'s, `height` high) that one's

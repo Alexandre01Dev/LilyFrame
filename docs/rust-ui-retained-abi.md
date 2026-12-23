@@ -1303,7 +1303,10 @@ first containers'): 2 000 containers each filling 65 535 columns with one cut bl
 2026-11-25): each row balanced on its own, a spanner below the row before it with its margins its own, the next row
 below it; `column-fill: auto` fills only the last row, in the height left. Each row draws its own rules, as tall as
 the row. Six blocks 20 high, a spanner 30 high with margins of 10, three blocks, in three columns: rows 40 and 20 high,
-the spanner at 50, the container 110 high.
+the spanner at 50, the container 110 high. Margins meet as Chromium 152's (probed on 2026-12-23): two spanners in turn,
+children of the container with nothing between them, have their margins meet as siblings' do (10 and 30 are 30 apart),
+not through an empty block between them; the first content of the row after a spanner keeps its own top margin below
+the spanner's bottom one (20 and 20: 40 below it), in a block too.
 
 A spanner deeper in the container, in blocks the columns split, spans too: it is laid out across the content box, as
 wide whatever the padding of the blocks it is in, and each of them is split around it, in the row before and the row
