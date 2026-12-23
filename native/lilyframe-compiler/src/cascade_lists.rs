@@ -51,6 +51,8 @@ impl Declared {
 #[derive(Debug, Default)]
 pub struct Sheets {
     list: Box<[Cascaded]>,
+    /// The properties whose presentational hints they roll back too (`resolved`); none for nearly every element.
+    reverts: Box<[String]>,
     /// Of which declarations they are, not of what these say: two lists of the same ones have the same.
     pub(crate) hash: u64,
     /// What the cache of computed values asks of them, once asked (`MatchedKey`).
@@ -59,9 +61,15 @@ pub struct Sheets {
 }
 
 impl Sheets {
-    fn new(list: Vec<Cascaded>) -> Sheets {
-        let hash = identity(list.iter().map(|c| &c.declaration));
-        Sheets { list: list.into(), hash, ..Sheets::default() }
+    fn new((list, reverts): (Vec<Cascaded>, Vec<String>)) -> Sheets {
+        use std::hash::{BuildHasher, Hash};
+        let mut hash = identity(list.iter().map(|c| &c.declaration));
+        if !reverts.is_empty() {
+            let mut h = crate::fast::Seeded::default().build_hasher();
+            (hash, &reverts).hash(&mut h);
+            hash = std::hash::Hasher::finish(&h);
+        }
+        Sheets { list: list.into(), reverts: reverts.into(), hash, ..Sheets::default() }
     }
 }
 
@@ -77,6 +85,7 @@ impl PartialEq for Sheets {
     fn eq(&self, other: &Sheets) -> bool {
         self.hash == other.hash
             && self.list.len() == other.list.len()
+            && self.reverts == other.reverts
             && self.list.iter().zip(&other.list).all(|(a, b)| Rc::ptr_eq(&a.declaration, &b.declaration))
     }
 }
@@ -96,6 +105,19 @@ pub struct Own {
     pub(crate) inline: Option<Rc<[Rc<Declaration>]>>,
     /// Both together, when there is a style attribute.
     all: Option<Vec<Cascaded>>,
+    /// `Sheets::reverts` of both together, when one of them takes others' place.
+    reverts: Option<Box<[String]>>,
+}
+
+impl Own {
+    /// HTML's presentational hints without those a `revert` rolls back: they are the author's (CSS Cascade 5 §6.1, §7.3.1).
+    pub(crate) fn hinted(&self, mut hints: Vec<Declaration>) -> Vec<Declaration> {
+        let reverts = self.reverts.as_deref().unwrap_or(&self.sheets.reverts);
+        if !reverts.is_empty() {
+            hints.retain(|hint| !reverts.iter().any(|property| rolled_back(property, &hint.property)));
+        }
+        hints
+    }
 }
 
 impl std::ops::Deref for Own {
@@ -347,7 +369,7 @@ impl Cascade {
         let sheets = Rc::new(Sheets::new(if declared.resets {
             resolved(declared.at.iter().map(|&(rule, i)| self.found_at(rule, i)).collect())
         } else {
-            declared.at.iter().map(|&(rule, i)| self.cascaded(rule, i)).collect()
+            (declared.at.iter().map(|&(rule, i)| self.cascaded(rule, i)).collect(), Vec::new())
         }));
         if self.weighed.passing {
             *declared.kept.borrow_mut() = Some(sheets.clone());
@@ -361,9 +383,10 @@ impl Cascade {
     pub(super) fn own(&mut self, declared: &Rc<Declared>, style: Option<&str>) -> Own {
         let sheets = self.sheets(declared);
         let inline = style.filter(|s| !s.is_empty()).map(|text| self.inline_styles.read(text)).filter(|list| !list.is_empty());
-        let Some(inline) = inline else { return Own { sheets, inline: None, all: None } };
+        let Some(inline) = inline else { return Own { sheets, inline: None, all: None, reverts: None } };
         let source = self.inline_styles.source();
         let cascaded = |d: &Rc<Declaration>| Cascaded { declaration: d.clone(), source: source.clone() };
+        let mut reverts = None;
         let all = if declared.resets || inline.iter().any(|d| resets(d)) {
             // (Each list is in order (`weigh`): the style attribute's go between.)
             let of_rules = |at: &[(u32, u32)]| at.iter().map(|&(rule, i)| self.found_at(rule, i)).collect::<Vec<_>>();
@@ -372,7 +395,9 @@ impl Cascade {
                 of.map(|(i, d)| Found::inline(i, cascaded(d))).collect::<Vec<_>>()
             };
             let (normal, author) = (declared.normal, declared.author);
-            resolved([of_rules(&declared.at[..normal]), of_style(false), of_rules(&declared.at[normal..author]), of_style(true), of_rules(&declared.at[author..])].concat())
+            let (all, past) = resolved([of_rules(&declared.at[..normal]), of_style(false), of_rules(&declared.at[normal..author]), of_style(true), of_rules(&declared.at[author..])].concat());
+            reverts = Some(past.into());
+            all
         } else {
             let mut all = Vec::with_capacity(sheets.len() + inline.len());
             all.extend_from_slice(&sheets[..declared.normal]);
@@ -382,7 +407,7 @@ impl Cascade {
             all.extend_from_slice(&sheets[declared.author..]);
             all
         };
-        Own { sheets, inline: Some(inline), all: Some(all) }
+        Own { sheets, inline: Some(inline), all: Some(all), reverts }
     }
 
     /// The same from declarations found one by one, those of an inspector's edits: none is kept.
@@ -393,7 +418,7 @@ impl Cascade {
             found.extend(read.iter().enumerate().map(|(i, d)| Found::inline(i, Cascaded { declaration: d.clone(), source: source.clone() })));
         }
         found.sort_by(precedence);
-        Own { sheets: Rc::new(Sheets::new(resolved(found))), inline: None, all: None }
+        Own { sheets: Rc::new(Sheets::new(resolved(found))), inline: None, all: None, reverts: None }
     }
 
     pub(super) fn generated_edited(mut generated: Vec<(Atom, Found)>) -> OfPseudo {
@@ -404,7 +429,7 @@ impl Cascade {
 
 impl Own {
     pub(super) fn none() -> Own {
-        Own { sheets: Rc::default(), inline: None, all: None }
+        Own { sheets: Rc::default(), inline: None, all: None, reverts: None }
     }
 }
 

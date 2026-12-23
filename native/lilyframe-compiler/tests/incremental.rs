@@ -147,6 +147,12 @@ fn an_input_button_has_its_line_height_while_the_page_draws_it() {
 }
 
 #[test]
+fn a_reverted_attribute_comes_back_with_its_class() {
+    let markup = "<style>.r { width: revert }</style><table id=a width=90><td>a</table><table id=b width=90 class=r><td>a</table>";
+    same(markup, |dom| attributes(&[set(dom, "a", "class", Some("r")), set(dom, "b", "class", None)]));
+}
+
+#[test]
 fn a_marker_counts_what_comes_before_its_item_only() {
     let markup = "<style>li::marker { content: counters(list-item, '.') ' ' counter(n) } i { counter-increment: n }</style><ol id=o><li>x <i id=i>a</i><ol id=n><li id=l>x</li></ol></li><li>y</li></ol>";
     same(markup, |dom| attributes(&[set(dom, "i", "class", Some("hide"))]));

@@ -2061,7 +2061,7 @@ impl Compilation {
         let webkit_scrollbar = pseudo.read_by_element.then(|| webkit_scrollbar_width(&pseudo, sink)).flatten();
         let page_scrollbar = pseudo.iter().any(|(name, _)| *name == "-webkit-scrollbar");
         // HTML's presentational attributes: after the browser's style, under the page's.
-        let hints = self.hints(element);
+        let hints = declarations.hinted(self.hints(element));
         let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
         // The pass's cache (`MatchedCache`): an element matched as one before it, under a parent of the same values,
         // computes what that one computed. Not for what sets the root's font size or the viewport's overscroll, not for

@@ -1158,3 +1158,34 @@ fn an_unsafe_content_goes_over_its_blocks_start() {
         ],
     );
 }
+
+/// `revert` rolls the page's rules back to the browser's, HTML's presentational attributes with them; `revert-layer` stops
+/// at these.
+#[test]
+fn revert_goes_past_the_presentational_attributes() {
+    check(
+        "revert-hints",
+        "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:300px}@layer a{.la{width:revert}.ll{width:revert-layer}.lh{width:30px}}.r{width:revert}.s{width:revert-layer}.r.t{width:40px}.i{width:revert!important}.al{all:revert}.all{all:revert-layer}table{border-spacing:0}td{padding:0}.l2{width:20px}@layer a{.l3{width:20px;width:revert-layer}}",
+        &[
+            ("<section><table id=a width=100><td id=b>ab</table></section>", &[[0.0, 0.0, 100.0, 20.0], [0.0, 0.0, 100.0, 20.0]]),
+            ("<section><table id=a width=100 style='width:revert'><td id=b>ab</table></section>", &[[0.0, 0.0, 17.797, 20.0], [0.0, 0.0, 17.797, 20.0]]),
+            ("<section><table id=a width=100 style='width:revert-layer'><td id=b>ab</table></section>", &[[0.0, 0.0, 100.0, 20.0], [0.0, 0.0, 100.0, 20.0]]),
+            ("<section><table id=a width=100 class=r><td id=b>ab</table></section>", &[[0.0, 0.0, 17.797, 20.0], [0.0, 0.0, 17.797, 20.0]]),
+            ("<section><table id=a width=100 class=la><td id=b>ab</table></section>", &[[0.0, 0.0, 17.797, 20.0], [0.0, 0.0, 17.797, 20.0]]),
+            ("<section><table id=a width=100 class=ll><td id=b>ab</table></section>", &[[0.0, 0.0, 100.0, 20.0], [0.0, 0.0, 100.0, 20.0]]),
+            ("<section><table id=a width=100 class='r t'><td id=b>ab</table></section>", &[[0.0, 0.0, 40.0, 20.0], [0.0, 0.0, 40.0, 20.0]]),
+            ("<section><table id=a width=100 class=i style='width:50px'><td id=b>ab</table></section>", &[[0.0, 0.0, 17.797, 20.0], [0.0, 0.0, 17.797, 20.0]]),
+            ("<section><table id=a width=100 class=al><td id=b>ab</table></section>", &[[0.0, 0.0, 21.797, 24.0], [2.0, 2.0, 17.797, 20.0]]),
+            ("<section><table id=a width=100 class=all><td id=b>ab</table></section>", &[[0.0, 0.0, 100.0, 24.0], [2.0, 2.0, 96.0, 20.0]]),
+            ("<section><table id=a width=100 class='lh r'><td id=b>ab</table></section>", &[[0.0, 0.0, 17.797, 20.0], [0.0, 0.0, 17.797, 20.0]]),
+            ("<section><table id=a><td id=b height=50 style='height:revert'>ab</table></section>", &[[0.0, 0.0, 17.797, 20.0], [0.0, 0.0, 17.797, 20.0]]),
+            ("<section><table id=a><td id=b height=50 style='height:revert-layer'>ab</table></section>", &[[0.0, 0.0, 17.797, 50.0], [0.0, 0.0, 17.797, 50.0]]),
+            ("<section><p id=a align=right style='text-align:revert;margin:0'><b id=b>ab</b></p></section>", &[[0.0, 0.0, 300.0, 20.0], [0.0, 1.0, 18.672, 17.0]]),
+            ("<section><p id=a align=right style='text-align:revert-layer;margin:0'><b id=b>ab</b></p></section>", &[[0.0, 0.0, 300.0, 20.0], [281.328, 1.0, 18.672, 17.0]]),
+            ("<section><table id=a border=5 style='border:revert'><td id=b>ab</table></section>", &[[0.0, 0.0, 19.797, 22.0], [0.0, 0.0, 19.797, 22.0]]),
+            ("<section><table id=a border=5 style='border-width:revert'><td id=b>ab</table></section>", &[[0.0, 0.0, 25.797, 28.0], [3.0, 3.0, 19.797, 22.0]]),
+            ("<section><iframe id=a width=44 height=33 style='width:revert;height:revert'></iframe></section>", &[[0.0, 0.0, 304.0, 154.0]]),
+            ("<section><iframe id=a width=44 height=33 class=al></iframe></section>", &[[0.0, 0.0, 304.0, 154.0]]),
+        ],
+    );
+}

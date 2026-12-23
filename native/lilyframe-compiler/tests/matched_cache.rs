@@ -109,6 +109,8 @@ fn style_attributes_and_presentational_hints_are_keys_by_what_they_say() {
     same_with_and_without("<img width=10 height=10><img width=40 height=40><img width=10 height=10>");
     same_with_and_without("<table><tr><td width=10>a</td><td width=40>b</td><td width=10>c</td></tr></table>");
     same_with_and_without("<p>a<br clear=left>b<br clear=right>c<br clear=left></p>");
+    // (What a rule rolls back leaves no declaration of its own.)
+    same_with_and_without("<style>.r { width: revert }</style><table width=90><td>a</table><table width=90 class=r><td>a</table><table width=90 style='width: revert'><td>a</table><table width=90><td>a</table>");
 }
 
 #[test]
