@@ -1910,18 +1910,19 @@ fn collapses(leaf: &Node) -> bool {
 /// "name [integer]? ..." into its pairs (the integer defaulting to `fallback`).
 fn counter_pairs(value: Option<&str>, fallback: i32) -> Vec<(String, i32)> {
     let Some(value) = value else { return Vec::new() };
-    let tokens: Vec<&str> = value.split([' ', '\t', '\n']).filter(|t| !t.is_empty()).collect();
+    let tokens = super::paint::tokens(value);
+    let signed = |t: &str| signed(t).or_else(|| if t.contains('(') { super::paint::z_index(&lower_invariant(t)) } else { None });
     let mut out = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
-        let name = tokens[i];
+        let name = &tokens[i];
         if signed(name).is_some() {
             i += 1;
             continue;
         }
         let mut amount = fallback;
         if i + 1 < tokens.len() {
-            if let Some(n) = signed(tokens[i + 1]) {
+            if let Some(n) = signed(&tokens[i + 1]) {
                 amount = n;
                 i += 1;
             }
@@ -1943,7 +1944,8 @@ pub(crate) fn counter_text(n: i32, style: &str) -> Option<String> {
         "lower-greek" => alphabetic_or_decimal(n, "αβγδεζηθικλμνξοπρστυφχψω"),
         "disc" => "•".into(),
         "circle" => "◦".into(),
-        "square" => "▪".into(),
+        // (Blink's: a larger square than CSS Counter Styles 3's, U+25AA.)
+        "square" => "■".into(),
         "disclosure-open" => "▾".into(),
         "disclosure-closed" => "▸".into(),
         "none" => String::new(),

@@ -1826,7 +1826,7 @@ fn stacking_reason(property: &str, value: &str) -> Option<u32> {
 /// (CSSMathFunctionValue::ComputeInteger; CSS Values 4: a math function where only an integer is taken rounds to the
 /// nearest one). A math function with a length or a percentage in it is no integer. Before, only the literal was read:
 /// `calc(1 * -1)` left z-index auto, and a box meant to go under its context's content was painted over it.
-fn z_index(value: &str) -> Option<i32> {
+pub(super) fn z_index(value: &str) -> Option<i32> {
     let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
     if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
         // Past an int's range: clamped to it, as Blink holds it (an overlay's `z-index: 99999999999` is the topmost, not

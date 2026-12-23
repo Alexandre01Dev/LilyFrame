@@ -139,6 +139,15 @@ fn a_content_url_is_an_inline_block_of_the_images_natural_size_among_the_text() 
     assert!(page.elements.iter().any(|e| e.unsupported.iter().any(|r| r.starts_with("generated content: url("))));
 }
 
+#[test]
+fn a_counter_steps_by_a_math_function_and_a_square_is_blink_s() {
+    let page = page(
+        "<style>#a { counter-reset: a 1 b calc(3 + 5); counter-increment: b calc(4 * 1.6) a } #a::before { content: counter(a) ' ' counter(b) ' ' counter(b, square) }</style><p id=a></p>",
+        options(),
+    );
+    assert_eq!(text_under(&page, page.root.unwrap()), "2 14 ■");
+}
+
 /// A counter an element makes is its later siblings' too, not its parent's (CSS Lists 3 §4.4), and an unknown style is
 /// decimal where `symbols()`, which Chromium does not have, makes the declaration invalid.
 #[test]
