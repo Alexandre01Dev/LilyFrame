@@ -811,6 +811,8 @@ pub struct View {
     pub(crate) outer: Vec<(u64, std::rc::Rc<std::cell::RefCell<Vec<crate::frames::Sibling>>>)>,
     /// What it has of the messages for pages further than its own iframes and the page around it.
     pub(crate) far: crate::frames::FarPosts,
+    /// The documents of its iframes its own scripts read before their frames started.
+    pub(crate) frames_ahead: std::cell::RefCell<Vec<crate::frames::Ahead>>,
     /// The origin of its page, serialized (`frames::origin_of`: "null" for a file's, as a browser's file: pages have;
     /// "" for an opaque one, a sandbox's without allow-same-origin): what a message's target origin is checked against,
     /// and the origin its messages come from. An iframe's page's is set as it starts (a srcdoc's is its page's).
@@ -1133,6 +1135,7 @@ impl View {
         (self.siblings, self.frame_list, self.frame_serials) = (old.siblings.take(), old.frame_list.clone(), std::mem::take(&mut old.frame_serials));
         (self.outer, self.far) = (std::mem::take(&mut old.outer), std::mem::take(&mut old.far));
         (self.ancestors, self.referrer) = (std::mem::take(&mut old.ancestors), std::mem::take(&mut old.referrer));
+        self.frames_ahead = std::mem::take(&mut old.frames_ahead);
         (self.frame_posts, self.frame_messages) = (std::mem::take(&mut old.frame_posts), std::mem::take(&mut old.frame_messages));
         (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
         self.document_icons = icons;
@@ -1545,6 +1548,7 @@ impl View {
             ancestors: Vec::new(),
             outer: Vec::new(),
             far: Default::default(),
+            frames_ahead: Default::default(),
             referrer: String::new(),
             asker: Default::default(),
             sandboxed: Default::default(),

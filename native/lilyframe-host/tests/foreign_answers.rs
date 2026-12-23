@@ -540,12 +540,23 @@ fn resource(url: &str) -> Option<(&'static str, &'static str, Vec<u8>)> {
 /// The main process, answering as unbound-electron's: a page's request of its own origin whole (`basic`), another's that
 /// asks CORS refused but for `cors.test`, one that asks nothing opaque, its bytes given for what is decoded here alone (an
 /// img's, a film's: `destination`); a file the page names (a script, a sheet, a picture of the page) by its path, one
-/// asked with CORS (`cors`) from `cors.test` alone. What it refuses besides (orb.cjs: another site's JSON and HTML named as
-/// a script, a picture, a film) is given here: the page is told no more of it.
+/// asked with CORS (`cors`) from `cors.test` alone; an iframe's document by its file, for a frame of its own. What it
+/// refuses besides (orb.cjs: another site's JSON and HTML named as a script, a picture, a film) is given here: the page is
+/// told no more of it.
 fn main_process(mut main: UnixStream, dir: PathBuf, asked: Arc<Mutex<BTreeSet<String>>>) {
     std::thread::spawn(move || {
         assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
         write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+        let kept = |url: &str, cors: &str, bytes: &[u8]| {
+            let file = match url.strip_prefix("https://page.test/") {
+                Some(own) => dir.join(own),
+                None => dir.with_extension("others").join(cors).join(url.replacen("https://", "", 1)),
+            };
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, bytes).unwrap();
+            file
+        };
+        let mut frames = 0;
         while let Ok(Some((kind, body))) = read_frame(&mut main) {
             if kind != REQUEST || body.len() < 8 {
                 continue;
@@ -571,13 +582,15 @@ fn main_process(mut main: UnixStream, dir: PathBuf, asked: Arc<Mutex<BTreeSet<St
                     continue;
                 }
                 // (Kept where the mirror of its site has it, protocol.cjs's `spool`: a redirect's at the site it ended at.)
-                let file = match url.strip_prefix("https://page.test/") {
-                    Some(own) => dir.join(own),
-                    None => dir.with_extension("others").join(cors).join(url.replacen("https://", "", 1)),
-                };
-                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-                std::fs::write(&file, &bytes).unwrap();
-                reply(&format!(r#"{{"path":{:?}}}"#, plain(&file)));
+                reply(&format!(r#"{{"path":{:?}}}"#, plain(&kept(&url, &cors, &bytes))));
+                continue;
+            }
+            // (An iframe's document, its own frame's: another site's too, which the page around it is never to have.)
+            if text.contains(r#""t":"frame-load""#) {
+                frames += 1;
+                let (file, site) = (kept(&url, "", &bytes), url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/"));
+                let root = if url.starts_with("https://page.test/") { dir.clone() } else { dir.with_extension("others").join(&site["https://".len()..]) };
+                reply(&format!(r#"{{"frame":{frames},"url":"{url}","file":{:?},"root":{:?},"base":"{site}","status":200}}"#, plain(&file), plain(&root)));
                 continue;
             }
             if !text.contains(r#""t":"protocol-fetch""#) {

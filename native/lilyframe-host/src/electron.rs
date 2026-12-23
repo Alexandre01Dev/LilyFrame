@@ -332,14 +332,25 @@ impl ComingFrame {
         let answer = match state.replies.remove(&self.id) {
             Some(answer) => {
                 drop(state);
-                file_of(&self.link, "file", &answer);
-                loaded_frame(&answer)
+                self.read(&answer)
             }
             None if state.closed => Err("the main process did not answer".into()),
             None => return None,
         };
         self.taken = true;
         Some(answer)
+    }
+
+    /// Its answer, waited for, as `request` waits for its own.
+    pub fn wait(mut self) -> Result<LoadedFrame, String> {
+        let Some(answer) = wait_reply(&self.link, self.id) else { return Err("the main process did not answer".into()) };
+        self.taken = true;
+        self.read(&answer)
+    }
+
+    fn read(&self, answer: &str) -> Result<LoadedFrame, String> {
+        file_of(&self.link, "file", answer);
+        loaded_frame(answer)
     }
 }
 

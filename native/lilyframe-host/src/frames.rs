@@ -155,6 +155,29 @@ pub(crate) struct Frame {
     coming: Option<crate::electron::ComingFrame>,
     /// Whether the main process was told its document is up (`electron::frame_loaded`).
     web_loaded: bool,
+    /// Whether the page around it read that document too (`View::frame_document`).
+    read: bool,
+}
+
+/// The document of an iframe the page around it read before the iframe's frame started, which takes it: an iframe of the
+/// page's own origin, whose document its scripts reach. (Each asked for it, the page as any other file: a server saw two
+/// requests of one iframe where Chromium makes one, and a page that counts or signs its visits was run on the second.)
+pub(crate) struct Ahead {
+    /// Its `src` as written, which both know it by: the page's world and the host each write its address their own way (a
+    /// space in its query).
+    source: String,
+    name: String,
+    /// None once taken.
+    document: Option<Result<crate::electron::LoadedFrame, String>>,
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        // (No iframe came for it: gone before it started, or sent elsewhere.)
+        if let Some(Ok(web)) = &self.document {
+            crate::electron::frame_gone(web.frame.id);
+        }
+    }
 }
 
 impl Drop for Frame {
@@ -189,6 +212,7 @@ impl Frame {
             web: None,
             coming: None,
             web_loaded: false,
+            read: false,
         }
     }
 
@@ -719,14 +743,17 @@ impl View {
         if f.web.is_none()
             && let Some(address) = web_address(iframe)
         {
-            if f.coming.is_none() {
+            // (Read by this page already: that one.)
+            let ahead = if f.coming.is_none() && !is_opaque(f.opaque) { self.take_ahead(iframe) } else { None };
+            f.read |= ahead.is_some();
+            if f.coming.is_none() && ahead.is_none() {
                 match crate::electron::ask_frame(&address, iframe.name.as_deref().unwrap_or(""), is_opaque(f.opaque), iframe.referrer_policy) {
                     Ok(coming) => f.coming = Some(coming),
                     Err(e) => f.error = Some(format!("{address}: {e}")),
                 }
             }
             // (Not there yet: its answer wakes this page, which starts it then, `to_start`.)
-            let Some(loaded) = f.coming.as_mut().and_then(crate::electron::ComingFrame::take) else { return };
+            let Some(loaded) = ahead.or_else(|| f.coming.as_mut().and_then(crate::electron::ComingFrame::take)) else { return };
             f.coming = None;
             match loaded {
                 Ok(loaded) => f.web = Some(loaded),
@@ -858,6 +885,49 @@ impl View {
         }
     }
 
+    fn take_ahead(&self, iframe: &Iframe) -> Option<Result<crate::electron::LoadedFrame, String>> {
+        let mut all = self.frames_ahead.borrow_mut();
+        let i = all.iter().position(|a| Some(a.source.as_str()) == iframe.source.as_deref() && a.name == iframe.name.as_deref().unwrap_or(""))?;
+        all.remove(i).document.take()
+    }
+
+    /// The document of an iframe of this page at `address`, its `src` written `source`, for the page itself (its scripts
+    /// reach an iframe's document of their origin): the one its frame shows, asked for once for both. `node`: its iframe's,
+    /// when the page has it already; `policy`: as `ask_frame`'s. It is waited for, as a script the page loads. None when the
+    /// page read that frame's already (its iframe loaded again): it is to ask anew. Err for one refused, or of an opaque
+    /// origin.
+    pub(crate) fn frame_document(&mut self, node: Option<usize>, address: &str, source: &str, name: &str, policy: u8) -> Option<Result<crate::electron::LoadedFrame, String>> {
+        /// The most kept for iframes to come (a page's scripts may put in and take out as many as they like).
+        const MOST_AHEAD: usize = 32;
+        let ask = || crate::electron::ask_frame(address, name, false, policy).and_then(crate::electron::ComingFrame::wait);
+        let shown = |f: &&mut Frame| f.web.is_some() || f.coming.is_some() || f.started;
+        if let Some(f) = node.and_then(|n| self.iframes.get_mut(&n)).filter(|f| f.iframe.source.as_deref() == Some(source)).filter(shown) {
+            if is_opaque(f.opaque) {
+                return Some(Err("its origin is opaque".into()));
+            }
+            if std::mem::replace(&mut f.read, true) {
+                return None;
+            }
+            if let Some(coming) = f.coming.take() {
+                match coming.wait() {
+                    // (Its page starts at its next turn.)
+                    Ok(web) => (f.web, f.started) = (Some(web), false),
+                    Err(e) => f.error = Some(format!("{address}: {e}")),
+                }
+                self.wake_now();
+            }
+            let f = self.iframes.get(&node?)?;
+            return Some(f.web.clone().ok_or_else(|| f.error.clone().unwrap_or_default()));
+        }
+        let document = ask();
+        let all = self.frames_ahead.get_mut();
+        if all.len() >= MOST_AHEAD {
+            all.remove(0);
+        }
+        all.push(Ahead { source: source.to_owned(), name: name.to_owned(), document: Some(document.clone()) });
+        Some(document)
+    }
+
     /// After a frame is painted: the iframes not drawn in it loaded as Edge loads them (at once, a lazy one once near the
     /// view), the C# host's `IframeLoading.Browser`.
     pub(crate) fn load_undrawn_frames(&mut self, scale: f32) {
@@ -917,6 +987,8 @@ impl View {
             self.exchange_messages(n, &mut f);
             self.iframes.insert(n, f);
         }
+        // (Every iframe the page has took its own: what is left is for none, or for a lazy one still far.)
+        self.frames_ahead.get_mut().clear();
     }
 
     /// The pointer over an iframe, or pressed in one until it is released: its page's; true when an iframe took it.

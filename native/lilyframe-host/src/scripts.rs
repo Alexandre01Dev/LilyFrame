@@ -960,6 +960,35 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(decode_script)
         }
+        // An iframe's document of the page's own origin, for the page's scripts, which reach it (`View::frame_document`: the
+        // one its frame shows, asked for once): `{e: its element, url: its address, src: as written, name, policy: its
+        // referrerpolicy, metas: the page's <meta name=referrer>s}`. "1" then its text; "0" for one that is not theirs to
+        // reach (refused, sent on to another site); nothing for one to be asked for as any other file: no page from the web,
+        // or an iframe loaded again (`script.load`).
+        "frame.document" => {
+            if !page || !crate::electron::network_page() {
+                return None;
+            }
+            let asked = json::parse(arg)?;
+            let text = |key: &str| asked.get(key).and_then(Json::str);
+            let address = crate::electron::network_address(text("url")?)?;
+            let origin = asking_origin(view).to_owned();
+            if crate::frames::origin_of(&address) != origin {
+                return Some("0".into());
+            }
+            let node = asked.get("e").and_then(Json::int).and_then(|id| data.element_node.get(&(id as i32)).copied());
+            use lilyframe_compiler::node::{meta_referrer_policy, referrer_policy};
+            let policy = match referrer_policy(text("policy").unwrap_or("")) {
+                0 => asked.get("metas").into_iter().flat_map(Json::array).filter_map(Json::str).map(meta_referrer_policy).rfind(|&p| p != 0).unwrap_or(0),
+                own => own,
+            };
+            let loaded = view.frame_document(node, &address, text("src")?.trim(), text("name").unwrap_or(""), policy)?;
+            let file = loaded.ok().filter(|l| crate::frames::origin_of(&l.frame.url) == origin).map(|l| l.file);
+            Some(match file.and_then(|file| lilyframe_compiler::held::read(&file).ok()) {
+                Some(bytes) => format!("1{}", decode_script(bytes)),
+                None => "0".into(),
+            })
+        }
         // Whether a script that ran is another origin's, asked without CORS ("1"), by its name: what it throws is not the
         // page's to know (HTML's muted errors).
         "script.foreign" => {
