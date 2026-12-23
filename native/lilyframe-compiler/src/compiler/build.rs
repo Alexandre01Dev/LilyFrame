@@ -3377,10 +3377,9 @@ impl Compilation {
                 continue;
             }
             let Some(rules) = self.cascade.keyframes.get(name).cloned() else { continue };
+            // (One of no duration has its start until its delay is over and its end from then on, as its fill keeps them:
+            // `animation-duration: 0s` under reduced motion leaves what fades in shown.)
             let timing = lists.timing(i);
-            if timing.duration <= 0.0 {
-                continue;
-            }
             let mut by_offset = keyframes_by_offset(&rules);
             // Keyframes of registered custom properties alone: each interval sampled, as their values interpolate
             // (`registered_frames`).

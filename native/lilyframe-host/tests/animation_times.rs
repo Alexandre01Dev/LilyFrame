@@ -47,3 +47,52 @@ fn a_time_may_be_a_calculation() {
         ("animation-duration:calc(-2s);animation-fill-mode:both", 100.0),
     ]);
 }
+
+/// An animation of no duration has its start until its delay is over, then its end, as its fill keeps them.
+#[test]
+fn an_animation_of_no_duration_gives_its_ends() {
+    check("ends", &[
+        ("animation:a 0s", 10.0),
+        ("animation:a 0s forwards", 100.0),
+        ("animation:a 0s both", 100.0),
+        ("animation:a 0s backwards", 10.0),
+        ("animation:a 0s 5s both", 0.0),
+        ("animation:a 0s 5s forwards", 10.0),
+        ("animation:a 0s -5s both", 100.0),
+        ("animation:a 0s both infinite", 100.0),
+        ("animation:a 0s both reverse", 0.0),
+        ("animation:a 0s both alternate 2", 0.0),
+        ("animation:a 0s both 1.5", 80.234),
+        ("animation:a 0s both 0", 0.0),
+        ("animation:a 1s both 0", 0.0),
+        ("animation:a 0s both paused", 100.0),
+        ("animation:b 0s both", 10.0),
+        ("animation:c 0s both", 10.0),
+        ("animation:b 0s both reverse", 20.0),
+        ("animation:a 0s both,b 0s both", 100.0),
+        ("animation:b both", 10.0),
+    ]);
+    let mut view = open("ends-font", "<p id=p style='animation:m both;margin:0;font:16px/1.5 Arial'>abc</p>");
+    let node = named(&view, "p");
+    assert_eq!(view.box_shown(node).unwrap()[3], 45.0);
+}
+
+/// What fades in is shown when a page takes the time of its animations away.
+#[test]
+fn what_fades_in_is_shown_without_its_animation_s_time() {
+    let view = open("fades", "<p id=p style='opacity:0;animation:o 1s forwards;animation-duration:0s'>abc</p>");
+    assert_eq!(view.page.nodes[named(&view, "p")].group_opacity, Some(1.0));
+}
+
+/// A step function does not make its first step while the animation waits (CSS Easing 1 §3.1.1, the before flag).
+#[test]
+fn a_waiting_animation_is_before_its_first_step() {
+    check("steps", &[
+        ("animation:a 10s 5s steps(1,start) backwards", 0.0),
+        ("animation:a 10s 5s steps(2,jump-both) both", 0.0),
+        ("animation:a 10s 5s steps(4,end) both", 0.0),
+        ("animation:a 10s 5s steps(4,start) both reverse", 100.0),
+        ("animation:a 10s -10s steps(2,start) both", 100.0),
+        ("animation:a 10s -5s steps(2,start) both paused", 100.0),
+    ]);
+}

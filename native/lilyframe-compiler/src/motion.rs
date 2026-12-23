@@ -835,6 +835,8 @@ pub struct Sampled {
     pub phase: Phase,
     pub iteration: f64,
     pub progress: Option<f64>,
+    /// The before flag of a timing function there (`Easing::at_flagged`).
+    pub before: bool,
 }
 
 /// Whether two lists name the same animations with the same timing and values (a restyle that leaves them as they are; the C#
@@ -885,7 +887,7 @@ impl Animation {
         };
         let Some(active) = active else {
             // (No effect; its iteration as Blink keeps it, for the API's computed timing.)
-            return Sampled { phase, iteration: f64::NAN, progress: None };
+            return Sampled { phase, iteration: f64::NAN, progress: None, before: false };
         };
         let mut overall = if self.duration <= 0.0 {
             if phase == Phase::Before { 0.0 } else { self.iterations }
@@ -907,7 +909,7 @@ impl Animation {
         let reversed = self.reversed(iteration);
         let directed = if reversed { 1.0 - simple } else { simple };
         let before = (phase == Phase::Before && !reversed) || (phase == Phase::After && reversed);
-        Sampled { phase, iteration, progress: Some(self.easing.at_flagged(directed, before)) }
+        Sampled { phase, iteration, progress: Some(self.easing.at_flagged(directed, before)), before }
     }
 
     /// Its phase at local time `local` (§4.6.2): before its active interval, in it, or after it.
@@ -942,8 +944,20 @@ impl Animation {
         self.sample(time, true).progress
     }
 
-    /// The values at a directed progress: between the keyframes around it, eased by the earlier one's timing function.
+    /// Its values at local time `local`, playing `forwards` or not; None when it has no effect then.
+    pub fn values_at(&self, local: f64, forwards: bool) -> Option<Keyframe> {
+        let sampled = self.sample(local, forwards);
+        sampled.progress.map(|progress| self.at_flagged(progress, sampled.before))
+    }
+
     pub fn at(&self, progress: f64) -> Keyframe {
+        self.at_flagged(progress, false)
+    }
+
+    /// The values at a directed progress: between the keyframes around it, eased by the earlier one's timing function,
+    /// `before` its before flag (Blink's `InterpolationEffect` gives it the effect's: a `steps(1, start)` is not over
+    /// its first step while the animation waits).
+    pub fn at_flagged(&self, progress: f64, before: bool) -> Keyframe {
         let f = &self.frames;
         // Before 0 or after 1 (an effect's easing that overshoots: a script's), the first or the last interval goes on:
         // Blink's `InterpolationEffect` applies them from -∞ and to +∞, and interpolates past their ends.
@@ -956,7 +970,7 @@ impl Animation {
         for i in 1..f.len() {
             if progress <= f[i].offset || i == f.len() - 1 {
                 let (a, b) = (&f[i - 1], &f[i]);
-                let e = a.easing.at(interval_progress(a.offset, b.offset, progress, outside));
+                let e = a.easing.at_flagged(interval_progress(a.offset, b.offset, progress, outside), before);
                 return Keyframe::between(a, b, progress, e);
             }
         }
@@ -1635,7 +1649,7 @@ impl AnimationLists {
         fn at<'a>(list: &'a [String], i: usize, initial: &'a str) -> &'a str {
             if list.is_empty() { initial } else { &list[i % list.len()] }
         }
-        let duration = time(at(&self.durations, i, "0s")).unwrap_or(0.0);
+        let duration = time(at(&self.durations, i, "0s")).unwrap_or(0.0).max(0.0);
         let delay = time(at(&self.delays, i, "0s")).unwrap_or(0.0);
         let easing = Easing::parse(at(&self.easings, i, "ease")).unwrap_or_else(Easing::ease);
         let count = at(&self.iterations, i, "1");

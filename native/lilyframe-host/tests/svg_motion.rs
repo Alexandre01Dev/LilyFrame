@@ -84,12 +84,16 @@ fn the_tongue_comes_out_and_goes_back_as_the_moments_go() {
     assert_eq!(alpha(&half, 26, 20), 0, "the dash ends half way along");
 }
 
-/// Its delay a calculation with a custom property: begun 3.5 s before the page's first frame.
+/// Its delay a calculation with a custom property: begun 3.5 s before the page's first frame. Without a duration it has its
+/// end from then on.
 #[test]
-fn a_delay_is_calculated() {
+fn a_delay_is_calculated_and_no_duration_is_the_end() {
     let mut store = ImageStore::new(Default::default());
     let begun = PAGE.replace("5s ease-in-out infinite", "5s calc(var(--i) * -875ms) ease-in-out infinite").replace("<svg ", "<svg style=\"--i:4\" ");
     let out = drawn(&mut store, &format!("{}|40x40", address_in(&begun)), 0.0).expect("drawn");
+    assert_eq!((alpha(&out, 6, 20), alpha(&out, 28, 20)), (255, 255));
+    let ended = PAGE.replace("5s ease-in-out infinite", "0s forwards").replace(",100%{", ",99%{").replace("72%{", "72%,100%{");
+    let out = drawn(&mut store, &format!("{}|40x40", address_in(&ended)), 0.0).expect("drawn");
     assert_eq!((alpha(&out, 6, 20), alpha(&out, 28, 20)), (255, 255));
 }
 

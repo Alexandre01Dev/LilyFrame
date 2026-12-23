@@ -35,10 +35,6 @@ impl super::super::Compilation {
             }
             let Some(rules) = self.cascade.keyframes.get(name) else { continue };
             let timing = lists.timing(i);
-            // (As an element's: an animation of no duration has no effect to play.)
-            if timing.duration <= 0.0 {
-                continue;
-            }
             let easing = easing_text(if lists.easings.is_empty() { "ease" } else { &lists.easings[i % lists.easings.len()] }, "ease");
             let mut moved: Vec<&str> = Vec::new();
             let mut frames: Vec<String> = Vec::new();

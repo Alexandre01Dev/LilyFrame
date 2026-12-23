@@ -1311,7 +1311,7 @@ fn fill_name(f: Fill) -> &'static str {
 }
 
 fn ended(a: &Animation, time: f64) -> bool {
-    a.iterations != f64::INFINITY && time >= a.delay + a.duration * a.iterations
+    time >= a.delay + a.active_duration()
 }
 
 /// A node an animation writes to: its own values (what the page and its states give it, noted again whenever they differ
@@ -1955,7 +1955,7 @@ impl Animations {
             return;
         }
         let a = &p.animation;
-        let total = if a.iterations == f64::INFINITY { f64::INFINITY } else { a.duration * a.iterations };
+        let total = a.active_duration();
         events.add(target, "animationcancel", &a.name, (p.time(now) - a.delay).clamp(0.0, total));
     }
 
@@ -2114,7 +2114,7 @@ impl Animations {
         if active < 0.0 {
             return;
         }
-        let total = if a.iterations == f64::INFINITY { f64::INFINITY } else { a.duration * a.iterations };
+        let total = a.active_duration();
         let is_ended = active >= total;
         let iteration = if a.duration > 0.0 { (active.min(total) / a.duration).floor() } else { 0.0 };
         if p.phase == 0 {
@@ -2147,8 +2147,8 @@ impl Animations {
         }
         // The ended ones that keep their end, under the running ones (as CSS keeps their effect).
         for p in self.filled.iter_mut() {
-            if let Some(end) = p.animation.progress(p.time(now)) {
-                write_at(&mut self.held, &mut frame, page, p, Some(&p.animation.at(end)));
+            if let Some(end) = p.animation.values_at(p.time(now), true) {
+                write_at(&mut self.held, &mut frame, page, p, Some(&end));
             }
             p.dirty = false;
         }
@@ -2160,7 +2160,7 @@ impl Animations {
             if p.rate > 0.0 && (p.frozen.is_none() || p.scripted) {
                 Self::report(&mut self.events, p, time);
             }
-            let at = p.animation.sample(time, p.rate >= 0.0).progress.map(|d| p.animation.at(d));
+            let at = p.animation.values_at(time, p.rate >= 0.0);
             write_at(&mut self.held, &mut frame, page, p, at.as_ref());
             p.dirty = false;
             if p.frozen.is_none() && p.rate > 0.0 && ended(&p.animation, time) {
@@ -2176,7 +2176,7 @@ impl Animations {
             }
             let Some(local) = s.clock.local(now) else { continue };
             for part in &s.parts {
-                let at = part.animation.sample(local, s.clock.rate >= 0.0).progress.map(|d| part.animation.at(d));
+                let at = part.animation.values_at(local, s.clock.rate >= 0.0);
                 write_at(&mut self.held, &mut frame, page, part, at.as_ref());
             }
         }
