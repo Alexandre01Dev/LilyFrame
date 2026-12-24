@@ -20332,6 +20332,86 @@ fn a_column_height_makes_rows_of_columns() {
     assert_eq!(rects[2..], placed);
 }
 
+/// A spanner taller than a row of columns takes as many of the rows' places, and what follows goes on in the one it ends in
+/// (Edge 159, probed on 336 cases; WPT css-multicol `column-height-006` and `-019`). Rows of no height, a `column-height` of 0
+/// (a value below 1/64 px here), are their gap apart, their columns a pixel high (324 cases; `-021` and `-023`).
+#[test]
+fn a_spanner_may_take_several_rows_and_a_row_may_have_no_height() {
+    use crate::flex::{Multicol, multicol_flags};
+    let lay_out = |height: f64, gap: f64, spanner: Option<f64>, blocks: usize| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = columns_of_count(2);
+        container.multicol = Some(Multicol { count: 2, height, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        container.layout.row_gap = Length::Points(gap);
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        if let Some(spanner) = spanner {
+            let mut across = column_block(Some(spanner));
+            across.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+            operations.push(insert(Some(1), across));
+        }
+        operations.extend((0..blocks).map(|_| insert(Some(1), column_block(Some(20.0)))));
+        let (mut page, _) = document();
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[1..].iter().map(|rect| (rect.0, rect.1, rect.2, rect.3)).collect::<Vec<_>>()
+    };
+    // Rows 20 high: 45 of a spanner end 5 down the third; 15 of the block there, 5 in the second column.
+    let rects = lay_out(20.0, 0.0, Some(45.0), 1);
+    assert_eq!((rects[0].3, rects[2]), (60.0, (0.0, 45.0, 300.0, 15.0)));
+    // One that ends in a gap: the container ends with its row; where the next row starts, there.
+    assert_eq!(lay_out(40.0, 10.0, Some(45.0), 0)[0].3, 40.0);
+    assert_eq!(lay_out(40.0, 10.0, Some(50.0), 0)[0].3, 50.0);
+    // Two pixels of a block 20 high to a row: ten rows, 10 apart.
+    let rects = lay_out(1.0 / 1024.0, 10.0, None, 1);
+    assert_eq!((rects[0].3, rects[1]), (90.0, (0.0, 0.0, 300.0, 91.0)));
+    assert_eq!(lay_out(1.0 / 1024.0, 0.0, None, 1)[0].3, 0.0);
+}
+
+/// Spanners among such nested rows (Edge 159, probed on 576 cases; WPT css-gaps `multicol-gap-decorations-007`), in the same
+/// outer columns: one goes in what its row has left under the content before it, balanced, and what follows takes the rest;
+/// one that does not fit there starts the next row; an outer column's end cuts one, and a row that comes after it.
+#[test]
+fn spanners_go_among_the_rows_of_a_column_height_in_the_columns_around_them() {
+    use crate::flex::{Multicol, multicol_flags};
+    let lay_out = |above: f64, height: f64, before: usize, spanner: f64, after: usize| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut outer = columns_of_count(3);
+        outer.layout.width = Length::Points(320.0);
+        outer.layout.height = Length::Points(100.0);
+        outer.layout.column_gap = Length::Points(10.0);
+        outer.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut inner = columns_of_count(2);
+        inner.layout.width = Length::Auto;
+        inner.layout.column_gap = Length::Points(20.0);
+        inner.layout.row_gap = Length::Points(10.0);
+        inner.multicol = Some(Multicol { count: 2, height, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut across = column_block(Some(spanner));
+        across.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        let mut operations =
+            vec![insert(None, root), insert(Some(0), outer), insert(Some(1), column_block(Some(above))), insert(Some(1), inner)];
+        operations.extend((0..before).map(|_| insert(Some(3), column_block(Some(20.0)))));
+        operations.push(insert(Some(3), across));
+        operations.extend((0..after).map(|_| insert(Some(3), column_block(Some(20.0)))));
+        operations.push(insert(Some(1), column_block(Some(5.0))));
+        let (mut page, _) = document();
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        // The spanner's, those of what follows it, and the block's after the container.
+        rects[4 + before..].to_vec()
+    };
+    // 85 down rows 40 high: 15 of the first there, 25 in the next column, whose 10 left do not hold the spanner.
+    assert_eq!(lay_out(85.0, 40.0, 3, 12.0, 0), [(110.0, 35.0, 100.0, 12.0), (110.0, 75.0, 100.0, 5.0)]);
+    // One 30 high after 10 of content there: 5 in the first column, 25 in the next.
+    assert_eq!(lay_out(85.0, 40.0, 1, 30.0, 0), [(0.0, 0.0, 210.0, 100.0), (110.0, 25.0, 100.0, 5.0)]);
+    // The row after one that ends its row is cut: 20 in the first column, 20 in the next.
+    let rects = lay_out(30.0, 40.0, 1, 30.0, 4);
+    assert_eq!((rects[0], rects[1], rects[2]), ((0.0, 40.0, 100.0, 30.0), (0.0, 80.0, 40.0, 20.0), (60.0, 80.0, 40.0, 20.0)));
+    assert_eq!((rects[3], rects[5]), ((110.0, 0.0, 40.0, 20.0), (110.0, 20.0, 100.0, 5.0)));
+    // One whose row ends with the outer column is cut there, not moved: 10 and 2; a row starts at the next column's top.
+    assert_eq!(lay_out(30.0, 70.0, 6, 12.0, 0), [(0.0, 0.0, 210.0, 100.0), (110.0, 70.0, 100.0, 5.0)]);
+}
+
 /// The rows of columns `column-height` high of a container nested in another's columns go on in those (Edge 159, probed on
 /// 540 cases; WPT css-gaps `multicol-gap-decorations-fragmentation-001` and `-004`), in outer columns 100 high and 100
 /// wide, 10 apart, after a block of some height: the first row is cut where its outer column ends and goes on in the next

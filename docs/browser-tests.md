@@ -869,6 +869,11 @@ macOS draws every text in gray: nothing is to change there.
 
 - **`border-spacing`**: Chromium 152 cuts it to whole pixels of the screen (`1cm` spaces cells 37 px apart), Edge 159 keeps
   the fraction to 1/64 px (37.78). We follow Edge 159.
+- **The clock of `<input type=time>`** (the button that opens its picker): in Edge 159 on Windows its content box is
+  1.2em, in Chromium 152 1.05em and 2 px (`Compilation::picker_indicator`). Both come to 16 px at the default font size,
+  13.33 px. The field, 8 px higher than it, was measured in Edge at 10, 13.33, 20 and 40 px: 20, 24, 32 and 56 px high,
+  here 20.5, 24, 31 and 52. We follow Chromium 152. WPT `css-overflow/line-clamp/line-clamp-form-input-001.tentative`
+  (25 px) is lost against Edge 159, most likely by it. Whether it is Edge's own or a later Chromium's was not looked for.
 - **Where a line of `white-space: nowrap` and atomic inlines breaks** (about 960 lines of our own laid out by both): in a
   `nowrap` box there is no break between two atomic inlines, also when the box has no text; one in a `nowrap` parent gives
   none after it, the end of a `nowrap` box in a wrapping parent does. The trailing space of a `nowrap` box joins what follows

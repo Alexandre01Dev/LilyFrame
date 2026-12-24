@@ -1183,7 +1183,7 @@ fn what_a_details_holds_is_in_a_block_under_its_summary() {
 
 /// A time field's clock is 1.05em and 2 px, a date field's calendar 1em, with their padding and the fields', all zoomed. Their
 /// parts are those of the system's language: told for English with AM and PM, by Chromium 152, and for French with 24
-/// hours, by Edge 159 on Windows, whose clock is 1.2em less 2 px: only the sizes where both clocks come to the same.
+/// hours, by Edge 159 on Windows, whose clock is 1.2em: only the sizes where both clocks come to the same.
 #[test]
 fn date_and_time_fields_are_zoomed() {
     let (language, date, time) = lilyframe_compiler::dates::platform_formats();
