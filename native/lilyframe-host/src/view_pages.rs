@@ -564,6 +564,11 @@ impl ViewPages {
         self.remotes.iter().find(|p| p.id == id)
     }
 
+    /// Whether view `id` shows some of its page host's page in the window, whether or not anyone sees the window.
+    pub fn in_place(&self, id: u64) -> bool {
+        self.remote(id).is_some_and(|r| r.place.visible && !r.place.shown().is_empty())
+    }
+
     fn remote_mut(&mut self, id: u64) -> Option<&mut RemotePage> {
         self.remotes.iter_mut().find(|p| p.id == id)
     }
@@ -596,6 +601,11 @@ impl ViewPages {
             self.covered = covered;
             self.send_layouts();
         }
+    }
+
+    /// Whether nobody sees the window (`set_covered`).
+    pub fn covered(&self) -> bool {
+        self.covered
     }
 
     /// The frames a second of the screen the window is on, each turn: the page hosts told when that changes.
