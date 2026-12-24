@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Stand-ins for the parts of Unity that the package uses. -->
+  <PropertyGroup>
+    <TargetFramework>$(Framework)</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Run" />
+  </ItemGroup>
+</Project>
