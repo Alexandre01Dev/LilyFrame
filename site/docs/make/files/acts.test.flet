@@ -1,0 +1,16 @@
+test("click") { page.getByRole("button", { name: "Go" }).click(); expect(page.locator("#says")).toHaveText("Went"); }
+test("dblclick") { page.locator("#twice").dblclick(); expect(page.locator("#says")).toHaveText("Twice"); }
+test("hover") { page.locator("#hot").hover(); expect(page.locator("#says")).toHaveText("Hot"); }
+test("focus") { page.locator("#who").focus(); expect(page.locator("#who")).toBeFocused(); }
+test("check, uncheck") { page.locator("#coming").check(); expect(page.locator("#coming")).toBeChecked(); page.locator("#coming").uncheck(); expect(page.locator("#coming")).not.toBeChecked(); }
+test("fill, clear") { page.locator("#game").fill("Chess"); expect(page.locator("#game")).toHaveValue("Chess"); page.locator("#game").clear(); expect(page.locator("#game")).toHaveValue(""); }
+test("type adds, pressSequentially too") { page.locator("#who").type("Li"); page.locator("#who").pressSequentially("ly"); expect(page.locator("#who")).toHaveValue("Lily"); }
+test("press") { page.locator("#who").fill("Mint"); page.locator("#who").press("Enter"); expect(page.locator("#says")).toHaveText("Hello Mint"); }
+test("waitFor") { page.locator("#late").waitFor(); expect(page.locator("#late")).toBeVisible(); }
+test("scrolled into view") { page.locator("#far").click(); expect(page.locator("#says")).toHaveText("Found it"); }
+test("keyboard") { page.locator("#who").click(); page.keyboard.type("No"); page.keyboard.insertText("ur"); page.keyboard.press("Enter"); expect(page.locator("#says")).toHaveText("Hello Nour"); }
+test("mouse") { page.mouse.move(10, 10); page.mouse.click(10, 10); page.mouse.dblclick(10, 10); }
+test("the page's own") { page.goto("index.html"); page.waitForTimeout(100); page.waitForLoadState("load"); page.bringToFront(); page.setViewportSize({ width: 390, height: 700 }); expect(page.locator("#title")).toBeVisible(); }
+test("matchers") { expect(page.locator("#hidden")).toBeHidden(); expect(page.locator("#hidden")).toBeAttached(); expect(page.locator("#nobody")).not.toBeAttached(); expect(page.locator("#go")).toBeEnabled(); expect(page.getByRole("button", { name: "Closed" })).toBeDisabled(); expect(page.locator("#hidden")).not.toBeVisible(); expect(page.locator("#says")).toContainText("yet"); }
+test("the slider by the keyboard") { page.locator("#volume").press("ArrowRight"); expect(page.locator("#says")).toHaveText("Volume 5"); }
+test("a const") { const who = page.getByLabel("Your name"); who.fill("Théo"); expect(who).toHaveValue("Théo"); }

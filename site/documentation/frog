@@ -1,0 +1,10 @@
+#!/bin/zsh
+# frog, as the examples of this site are built: the newest one, with what it needs around it. Go into the folder of the example and
+# type the command of the page, with this in the place of frog:
+#
+#   cd examples/learn/01-window/froglet
+#   ../../../../frog build --target web notes -o out
+#
+# ./run-example does it for a whole example, on both sides and in both languages.
+export CC=$HOME/build/macos-shims/clang FROG_REPO_ROOT=$HOME/build/froglet-current
+exec /opt/homebrew/bin/timeout 120 nice -n 5 "${FROG:-$HOME/build/site-frog-3/frog}" "$@"

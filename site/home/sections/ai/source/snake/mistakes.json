@@ -1,0 +1,5 @@
+{
+  "name": { "right": "    snake.add(to);", "wrong": "    snake.push(to);" },
+  "look": { "by": "picture", "size": "700x500", "right": ".snake { fill: none; stroke-linejoin: round }", "wrong": ".snake { stroke-linejoin: round }" },
+  "window": "700x580"
+}

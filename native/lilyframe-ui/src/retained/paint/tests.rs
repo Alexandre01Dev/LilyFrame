@@ -18734,6 +18734,64 @@ fn an_absolute_box_of_an_inline_box_is_broken_between_columns() {
     assert_eq!(rect, (0.0, 0.0, 75.0, 100.0), "in a static span in it");
 }
 
+/// The absolute boxes a block lays out among its lines, or in a run of no line, are broken between the columns on their
+/// own, the block between its lines or cut as an empty one, as Chromium 152 breaks them (probed 2026-12-24, the cases
+/// below; WPT css-break `out-of-flow-in-multicolumn-051`, `-060`, `-061`): in two columns 50 wide and 100 high, no gap,
+/// filled in turn, each absolute box 25 by 200 at `top: 0` (but the last), in a relative block 50 wide: among its ten
+/// lines (inline-blocks 50 by 20 at the top of their lines), the block in both columns, the box 75 wide; alone in a
+/// relative span in a block 200 high, the same; after a block 20 high and an inline-block, before another, in both, the
+/// block 60 high; at its static position after six lines below that block (`top: auto`), from the second column on,
+/// 125 wide. Rects: the block's, then the absolute box's.
+#[test]
+fn an_absolute_box_a_block_lays_out_among_its_lines_is_broken_between_columns() {
+    use crate::flex::{Multicol, Position, VerticalAlign, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = static_block(100.0, 100.0);
+    columns.layout.column_gap = Length::Points(0.0);
+    columns.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut inline_block = static_block(50.0, 20.0);
+    (inline_block.layout.display, inline_block.layout.inline) = (Display::FlowRoot, true);
+    inline_block.layout.vertical_align = VerticalAlign::Top;
+    let mut absolute = static_block(25.0, 200.0);
+    absolute.layout.position = Position::Absolute;
+    absolute.layout.inset.top = Length::Points(0.0);
+    let mut block = column_block(None);
+    (block.layout.width, block.layout.position) = (Length::Points(50.0), Position::Relative);
+    let mut span = inline_level(Style::default());
+    (span.layout.display, span.layout.position) = (Display::Block, Position::Relative);
+    // (The block, a block 20 high first, inline-blocks before and after the absolute box, the absolute box in a span.)
+    let lay_out = |block: Style, above: bool, (before, after): (usize, usize), in_span: bool, absolute: Style| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), columns.clone()), insert(Some(1), block)];
+        if above {
+            operations.push(insert(Some(2), column_block(Some(20.0))));
+        }
+        operations.extend((0..before).map(|_| insert(Some(2), inline_block.clone())));
+        let parent = if in_span {
+            operations.push(insert(Some(2), span.clone()));
+            operations.len() - 1
+        } else {
+            2
+        };
+        operations.push(insert(Some(parent), absolute));
+        let own = operations.len() - 1;
+        operations.extend((0..after).map(|_| insert(Some(2), inline_block.clone())));
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        (rects[2], rects[own])
+    };
+    let (both, broken) = ((0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 75.0, 100.0));
+    assert_eq!(lay_out(block.clone(), false, (5, 5), false, absolute.clone()), (both, broken), "among its lines");
+    let mut tall = column_block(Some(200.0));
+    tall.layout.width = Length::Points(50.0);
+    assert_eq!(lay_out(tall, false, (0, 0), true, absolute.clone()), (both, broken), "in a run of no line");
+    assert_eq!(lay_out(block.clone(), true, (1, 1), false, absolute.clone()), ((0.0, 0.0, 50.0, 60.0), broken), "in a run");
+    let mut still = absolute;
+    still.layout.inset.top = Length::Auto;
+    assert_eq!(lay_out(block, true, (6, 1), false, still), (both, (50.0, 0.0, 125.0, 100.0)), "at its static position");
+}
+
 /// The absolute box of a relative inline box on a block's lines is broken between the columns where it would be without
 /// the inline box's relative offset, and moves with it, in any writing mode, as Chromium 152 breaks it (probed
 /// 2026-12-24; WPT css-position `multicol/static-position/vlr-ltr-ltr-in-multicol` and the others beside it): in two

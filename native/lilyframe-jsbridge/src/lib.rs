@@ -25,6 +25,7 @@ pub mod canvas2d;
 /// What the V8 bridge checks and changes in a WebAssembly module before compiling it (its size, its memories' maximum).
 pub mod wasm;
 mod json;
+mod panics;
 pub mod latin1;
 /// The memory a page's world and its workers share, and a site's grant of more (`capability scripts memory=…`).
 pub mod memory;

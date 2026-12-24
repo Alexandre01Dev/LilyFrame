@@ -5,6 +5,23 @@ use super::treebuilder::{parse_document, parse_fragment, stream_no_shadow_hosts,
 use super::*;
 use std::ffi::{c_char, c_int};
 
+macro_rules! world {
+    ($w:ident) => {
+        unsafe { &mut *$w }
+    };
+}
+
+/// Functions a script's call runs: a panic in one is caught (src/panics.rs), the world as between two calls, and the script
+/// gets an error. (Those out of these blocks read a node or a map, and V8's optimised code calls them straight.)
+macro_rules! entries {
+    ($($(#[$m:meta])* pub unsafe extern "C" fn $name:ident($w:ident: *mut DomWorld $(, $a:ident: $t:ty)*) $(-> $r:ty)? $body:block)*) => {$(
+        $(#[$m])*
+        pub unsafe extern "C" fn $name($w: *mut DomWorld $(, $a: $t)*) $(-> $r)? {
+            crate::panics::kept(stringify!($name), move || $body, move || world!($w).dom.settle())
+        }
+    )*};
+}
+
 /// A world's DOM and its scratch buffers.
 pub struct DomWorld {
     pub dom: Dom,
@@ -48,6 +65,7 @@ pub extern "C" fn lfdom_new() -> *mut DomWorld {
     }))
 }
 
+entries! {
 /// IndexedDB's one entry (`__dom.idb(op, ArrayBuffer)`): the response's bytes, valid until the next call.
 ///
 /// # Safety
@@ -59,6 +77,7 @@ pub unsafe extern "C" fn lfdom_idb(w: *mut DomWorld, realm: c_int, op: u32, data
     let out = w.idb.call_out(realm, op, request);
     unsafe { *length = out.len() };
     out.as_ptr()
+}
 }
 
 /// # Safety
@@ -94,12 +113,6 @@ fn out_ids(w: &mut DomWorld, ids: Vec<u32>, length: *mut usize) -> *const u32 {
 
 fn valid(w: &DomWorld, id: u32) -> bool {
     id != NONE && (id as usize) < w.dom.nodes.len() && w.dom.nodes[id as usize].flags & FREE == 0
-}
-
-macro_rules! world {
-    ($w:ident) => {
-        unsafe { &mut *$w }
-    };
 }
 
 #[cfg(test)]
@@ -176,6 +189,7 @@ pub unsafe extern "C" fn lfdom_root(w: *mut DomWorld, id: u32) -> u32 {
     world!(w).dom.root_of(id)
 }
 
+entries! {
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
@@ -305,6 +319,7 @@ pub unsafe extern "C" fn lfdom_get_attr(w: *mut DomWorld, id: u32, name: *const 
     unsafe { *found = value.is_some() as u32 };
     out_text(w, value.as_deref().unwrap_or(""), length)
 }
+}
 
 fn ns_code(uri: &str) -> u8 {
     NAMESPACES.iter().position(|n| *n == uri).map_or(NS_OTHER, |i| i as u8)
@@ -319,6 +334,7 @@ fn attr_ns(w: &mut DomWorld, uri: &str, intern: bool) -> Option<(u8, u32)> {
     }
 }
 
+entries! {
 /// # Safety
 /// `w` came from `lfdom_new`; the strings have their byte lengths; `found` and `length` are writable.
 #[unsafe(no_mangle)]
@@ -620,6 +636,7 @@ pub unsafe extern "C" fn lfdom_set_quirks(w: *mut DomWorld, doc: u32, mode: u32)
 pub unsafe extern "C" fn lfdom_set_host_id(w: *mut DomWorld, id: u32, host: f64) {
     world!(w).dom.set_host_id(id, host as i64);
 }
+}
 
 /// The host's id of a node (NaN when the host never saw it).
 ///
@@ -630,6 +647,7 @@ pub unsafe extern "C" fn lfdom_host_id(w: *mut DomWorld, id: u32) -> f64 {
     world!(w).dom.host_id_of(id).map_or(f64::NAN, |h| h as f64)
 }
 
+entries! {
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
@@ -653,6 +671,7 @@ pub unsafe extern "C" fn lfdom_take_records(w: *mut DomWorld, length: *mut usize
     let w = world!(w);
     let records = w.dom.take_records();
     out_text(w, &records, length)
+}
 }
 
 /// # Safety
@@ -695,6 +714,7 @@ pub fn user_agent_setting() -> Option<String> {
     (!agent.is_empty()).then(|| agent.to_owned())
 }
 
+entries! {
 /// [`user_agent_setting`] for the engines' glue: its text, or null when there is none.
 ///
 /// # Safety
@@ -819,6 +839,7 @@ pub unsafe extern "C" fn lfdom_reclaim(w: *mut DomWorld, length: *mut usize) -> 
     }
     out_ids(w, freed, length)
 }
+}
 
 static KEEP_NODES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static TRACE_RECLAIM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -828,6 +849,7 @@ fn env_flag(name: &str, cell: &std::sync::OnceLock<bool>) -> bool {
     *cell.get_or_init(|| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0"))
 }
 
+entries! {
 /// Elements under `root` (in tree order): 0 every element, 1 of this qualified name (HTML ones lower-cased first),
 /// 2 having all these classes, 3 with this id (the first only), 4 the document `root`'s
 /// `<base>` (Dom::base_with_href; no `arg`).
@@ -905,6 +927,7 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
     }
     out_ids(w, ids, length)
 }
+}
 
 /// The scripts' budget left at an entry point, in milliseconds (0: none), for the native operations to stop on (lilyjs.c,
 /// enter and leave).
@@ -919,6 +942,7 @@ pub extern "C" fn lfdom_past_budget() -> u32 {
     super::past_budget() as u32
 }
 
+entries! {
 /// The elements under `root` matching `selector` (all, or the first); `error` set for an invalid selector.
 ///
 /// # Safety
@@ -1025,4 +1049,5 @@ pub unsafe extern "C" fn lfdom_adopt_sheets(w: *mut DomWorld, root: u32, sheets:
 pub unsafe extern "C" fn lfdom_set_sheet_text(w: *mut DomWorld, sheet: u32, text: *const c_char, n: usize) {
     let w = world!(w);
     w.dom.set_sheet_text(sheet, &unsafe { s(text, n) });
+}
 }

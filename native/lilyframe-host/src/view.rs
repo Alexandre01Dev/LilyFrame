@@ -780,6 +780,10 @@ pub struct View {
     /// changes compiled into it (`rebase`). What a host keeps by node, such as its iframes' web views, is read again
     /// when it changes.
     pub page_serial: u64,
+    /// What it shows is not its page, which failed (failed.rs): 1, the page that says so; 2, nothing, that one failed too.
+    pub(crate) failed: u8,
+    /// Its host was told (`just_failed`).
+    pub(crate) failure_told: bool,
     // Selecting with the mouse.
     pub(crate) selecting: bool,
     pub(crate) held: bool,
@@ -1506,6 +1510,8 @@ impl View {
             bounds, screen_bounds, screen, pixel_ratio, zoom, scroll_x, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
             // What its next frame brings in view: what has the focus goes on with it.
             seen,
+            // Whether its page failed: what is compiled again is the page that says so.
+            failed, failure_told,
             // Its clock, and what goes on on its elements' new nodes.
             frames, motion_epoch, svg_motion_epoch, motion_virtual_clock, motion_clock, transitions, mut animations, mut shadow_textures,
             mut canvases, mut media, videos, retired_videos, page_serial, lazy,
@@ -1557,6 +1563,7 @@ impl View {
         (self.frame_site, self.worlds, self.nested) = (frame_site, worlds, nested);
         (self.app_window, self.screen) = (app_window, screen);
         (self.document_title, self.document_icons) = (document_title, document_icons);
+        (self.failed, self.failure_told) = (failed, failure_told);
         // The shadows' textures and script canvases' bitmaps go on with the page compiled again (`Scripts::recompile`
         // remaps `canvas_at` to the new page's nodes right after).
         std::mem::swap(&mut self.shadow_textures, &mut shadow_textures);
@@ -2013,6 +2020,22 @@ impl View {
         events
     }
 
+    /// Whether its page failed: what it shows is not the site's.
+    pub fn has_failed(&self) -> bool {
+        self.failed > 0
+    }
+
+    /// Whether its page failed since this was last asked: what else its host kept of that page is to be let go, and its
+    /// program told (`failed::tell`).
+    pub fn just_failed(&mut self) -> bool {
+        self.failure_untold() && !std::mem::replace(&mut self.failure_told, true)
+    }
+
+    /// Whether `just_failed` would say so.
+    pub fn failure_untold(&self) -> bool {
+        self.has_failed() && !self.failure_told
+    }
+
     pub fn new(page: Page, doc: Document, options: ViewOptions) -> View {
         let now = Instant::now();
         let media_nodes = page.nodes.iter().enumerate().filter(|(_, n)| n.media.is_some()).map(|(i, _)| i).collect();
@@ -2099,6 +2122,8 @@ impl View {
             focus_watch: None,
             seen: None,
             page_serial: 0,
+            failed: 0,
+            failure_told: false,
             selecting: false,
             held: false,
             presses: 0,
@@ -4090,6 +4115,7 @@ impl View {
     }
 
     fn restyle(&mut self, state: StateKey) -> bool {
+        let _stage = crate::failed::stage("restyle");
         let started = Instant::now();
         let changes = self.page.set_state(state);
         let count = changes.len();
@@ -4112,6 +4138,7 @@ impl View {
             app.dark = dark;
         }
         if self.page.is_live() {
+            let _stage = crate::failed::stage("restyle");
             let changes = self.page.set_dark(dark);
             self.restyled(changes);
             self.restructured();
@@ -4531,6 +4558,7 @@ impl View {
     /// The page laid out at this size, what its query containers hold styled for the sizes they are laid out at (CSS
     /// Conditional 5 §2).
     pub(crate) fn lay_out(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
+        let _stage = crate::failed::stage("layout");
         self.doc.layout(&self.page, viewport_w, viewport_h)?;
         if self.page.live().is_some_and(|l| l.containers_unmeasured(self.doc.geometry_revision())) {
             self.measure_containers(viewport_w, viewport_h)?;
@@ -5109,6 +5137,10 @@ impl View {
     }
 
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
+        if self.failed > 1 {
+            return Ok(());
+        }
+        let _stage = crate::failed::stage("frame");
         // What it draws is its own in the list's paint attribution (an iframe's view drawn in it, its own in turn).
         let before = list.owner_view_enter(self.inspect_id);
         let drawn = self.frame_drawn(host, list, bounds, pixel_scale);

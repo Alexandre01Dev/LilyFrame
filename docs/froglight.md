@@ -800,6 +800,33 @@ script runs from the package's library after `frog add`, not before nor after `f
 - `FROG_TRACE_COMPILES=1` prints each batch's kinds of change, how long compiling it in place took (the compiler's part
   apart), how many nodes are new and sent again, the process's private bytes; and, when a page is compiled again, why.
 
+## A page that fails
+
+A panic in the work on a page's content (its opening, its scripts' changes compiled, its styles, its layout, its
+drawing, the input it is given) ends that page, not the program (`lilyframe-host/src/failed.rs`). The page's view, half
+changed perhaps, is dropped with its scripts and their world, and never shown again. "This page has stopped working." is
+shown in its place, the window's title, title bar and zoom kept, until something loads a page there: a reload, `--watch`
+at its next change, the main process of an Electron app. Nothing is loaded again by itself; if the page shown instead
+fails too, nothing is drawn any more, and a third failure is not a page's and ends the program. The black box report is
+written as for any panic.
+
+- **Under a script**: a panic in a function of the DOM is an error of the script's (the bridge's README); one in the
+  page's own compilation or layout, asked by the script (`offsetHeight`), lets the script go on, and its turn is the
+  page's last.
+- **What goes with it**: its iframes, which are laid out in its document, as an iframe of the same process goes with its
+  page in Chromium. A `WebContentsView`'s page drawn in its window's process fails alone.
+- **Who is told**: the main process of an Electron app, by `render-process-gone` ([electron-compat](electron-compat.md)).
+- **Not covered**: the inspector's own UI; the program's work outside a page (its window, its menus, its network
+  threads). A capture, a test, `--bench` and `--batch` still end at the first panic: what they would say after it is
+  worth nothing.
+- **A test asks for one** with `LILYFRAME_FAULT="<stage> <after> <times>"` (`opening`, `recompile`, `restyle`, `layout`,
+  `frame`), which only a build with debug assertions knows (`native/froglight/tests/failed_page.rs`,
+  `lilyframe-host/src/failed_tests.rs`).
+- **The other programs**: a host of the C ABI (`lfh_*`) is told `LFH_PANIC` and its view takes no more calls;
+  `unbound-browser` runs the compiler as WebAssembly, where a trap fails that page only; `unbound-cef` and
+  `unbound-webview2` show their pages through FrogLight, which goes on, and do not tell the app
+  ([cef-runtime](cef-runtime.md), [webview2-runtime](webview2-runtime.md)).
+
 ## The web view (`frog add lilyframe.webview`)
 
 `froglight/src/webview.rs` loads `lilyframe_webview.dll` (ABI `lfwv_*`, with WebView2Loader.dll beside it) the same way:
@@ -1528,7 +1555,8 @@ Medians of five starts, in milliseconds; "before" is c6be8adb, "after" has the c
   with a field focused, the pinch's wheel kept or taken, `--pinch-zoom off`), `dialogs.rs` (a dialog on the user's
   gesture only, one a gesture, the chosen file the page's, a cancelled one, a folder chosen kept for the app's next
   start and no other app's), `user_agent.rs` (`--user-agent` is the page's `navigator.userAgent` and `appVersion`,
-  trimmed; blank or absent, the bridge's own).
+  trimmed; blank or absent, the bridge's own), `failed_page.rs` (a panic at each stage of a page's work: the program
+  goes on, its report written, "A page that fails").
 - **A real window's titles** (`native/froglight/tests/window_title.rs`, Windows, the engine in `FROG_ENGINE`): an
   app's window is watched from its process's start to its end, and the only title it has on screen is its page's
   `<title>`, else its manifest's name, else `--app-name`; it is shown at its first frame.

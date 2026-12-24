@@ -53,6 +53,9 @@ mod live_lists;
 #[cfg(not(feature = "bellard"))]
 mod module_graph;
 
+/// A panic in a native function a script called (panics.rs).
+mod panics;
+
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;

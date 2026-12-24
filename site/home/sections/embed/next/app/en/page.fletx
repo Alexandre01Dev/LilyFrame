@@ -1,0 +1,15 @@
+// The same lamp in a page of its own, for a program written in another language.
+import lamp.{Lamp, Light}
+
+export fun App(): Node { return <Lamp light={here} set={set} /> }
+store {
+    room: String = ""
+    light: Int = 100
+    colour: String = "#FFC24D"
+}
+extern "app" fun set(level: Int)
+export fun dim(by: Int): Int {
+    setLight(max(0, light() - by))
+    return light()
+}
+fun here(): Light { return Light(name: room(), level: light(), colour: colour()) }

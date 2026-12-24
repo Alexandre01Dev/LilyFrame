@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>An assistant at work, LilyFrame</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill='%234FB36B' d='M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z'/%3E%3Ccircle fill='%23F78BB6' cx='14.4' cy='5.6' r='2.9'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="../docs.css"><link rel="stylesheet" href="ai.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+<noscript><style>article{visibility:visible!important}</style></noscript>
+</head>
+<body>
+<main>
+
+<article lang="en">
+<h1>An assistant at work</h1>
+<p class="lead">One job, followed from the request to the finished page. The assistant writes HTML and CSS, tries what it wrote, finds two faults and mends them. You look at the result and decide.</p>
+
+<h2 id="ask">You ask</h2>
+<p>There is pizza at Nour’s on Saturday, and somebody has to know who is coming. You write to the assistant as you would to a person.</p>
+<p class="said">Make a page for pizza at Nour’s on Saturday. There are five of us. Everyone puts their name and what they bring. Draw the pizza, one slice each, so that we see who is still missing.</p>
+<p>It also reads a file that you wrote once for the whole project, <a href="set-up.html"><code>AGENTS.md</code></a>. That file says which commands to run before coming back to you.</p>
+
+<h2 id="write">It writes a page and two tests</h2>
+<p>The page is one file, with its HTML, its styles and its script. FrogLight, the program that shows pages, opens the folder as it is. There is nothing to build.</p>
+<pre data-file="pizza/index.html" data-type="html" data-from="1" data-fold="16">&lt;!doctype html>
+&lt;html lang="en">
+&lt;meta charset="utf-8">
+&lt;meta name="viewport" content="width=device-width">
+&lt;title>Pizza on Saturday&lt;/title>
+&lt;style>
+  body { margin: 0; padding: 32px; background: #CDE3EC; color: #152B45;
+         font: 17px/1.45 system-ui, sans-serif; }
+  main { display: grid; grid-template-columns: 240px 1fr; gap: 32px;
+         align-items: center; max-width: 700px; }
+  .pizza { position: relative; width: 21.6em; height: 21.6em; font-size: 10px;
+           border: 1.2em solid #C97B2E; border-radius: 50%;
+           background: #FFC94A; box-shadow: inset 0 0 0 .4em #D1382A; }
+  /* the toppings: one slice of sausage, and its shadows */
+  .pizza::before { content: ""; position: absolute; left: 16.4em; top: 8.2em;
+                   width: 3.4em; height: 3.4em; border-radius: 50%;
+                   background: #D1382A; color: #D1382A; box-shadow:
+    -6.1em 8.1em, -12.7em 5.6em, -12.8em -4.1em, -5.9em -6.1em,
+    -3.2em 1.9em 0 -.6em, -4.9em 4.9em 0 -.6em, -11.6em 2.5em 0 -.6em,
+    -11.4em -.7em 0 -.6em, -4.8em -2.9em 0 -.6em, .7em 3.5em 0 -.9em #2E8B4F,
+    -2.3em 7.7em 0 -.9em #2E8B4F, -15.3em 3.2em 0 -.9em #2E8B4F,
+    -15.2em -1.4em 0 -.9em #2E8B4F, -2.1em -5.7em 0 -.9em #2E8B4F; }
+  /* the cuts, and the slice that nobody has taken yet */
+  .pizza svg { position: absolute; inset: -1.3em; width: 24.2em; }
+  #cuts { stroke: #CDE3EC; stroke-width: .026; }
+  #free { fill: #EAF5F9; }
+  h1 { margin: 0; font-size: 30px; line-height: 1.2; }
+  p { margin: 0; }
+  #count { margin: 12px 0; font-size: 22px; font-weight: 600; }
+  form { display: flex; align-items: flex-end; gap: 10px; }
+  label { display: block; font-size: 14px; }
+  input { width: 104px; height: 42px; box-sizing: border-box; padding: 0 12px;
+          border: 1px solid #7FA3B4; border-radius: 8px; background: #F9FCFD;
+          color: inherit; font: inherit; }
+  #what { width: 132px; }
+  button { height: 42px; padding: 0 14px; border: 0; border-radius: 8px;
+           background: #152B45; color: #F9FCFD; font: inherit;
+           font-weight: 600; white-space: nowrap; }
+  ul { margin: 18px 0 0; padding: 0; list-style: none; }
+  li { padding: 3px 0; border-top: 1px solid #A3C3D1; }
+  #answers { margin: 0 -10px; padding: 4px 10px; border-radius: 8px;
+             background: #EAF5F9; }
+  #answers:empty { display: none; }
+&lt;/style>
+&lt;main>
+  &lt;div class="pizza">
+    &lt;svg viewBox="-1 -1 2 2">&lt;path id="free"/>&lt;path id="cuts"/>&lt;/svg>
+  &lt;/div>
+  &lt;div>
+    &lt;h1>Pizza on Saturday&lt;/h1>
+    &lt;p>Saturday 26 December, 19:30, at Nour’s&lt;/p>
+    &lt;p id="count" aria-live="polite">&lt;b id="coming">4&lt;/b> at the table&lt;/p>
+    &lt;form>
+      &lt;div>&lt;label for="who">Your name&lt;/label>
+        &lt;input id="who" autocomplete="off">&lt;/div>
+      &lt;div>&lt;label for="what">You bring&lt;/label>
+        &lt;input id="what" autocomplete="off">&lt;/div>
+      &lt;button>Count me in&lt;/button>
+    &lt;/form>
+    &lt;ul>&lt;li>Nour, the dough&lt;/li>&lt;li>Basile, the records&lt;/li>
+      &lt;li>Inès, the game&lt;/li>&lt;li>Théo, the cheese&lt;/li>&lt;/ul>
+    &lt;p id="answers" aria-live="polite">&lt;/p>
+  &lt;/div>
+&lt;/main>
+&lt;script>
+  const invited = 5, find = name => document.querySelector(name);
+
+  function show(coming) {
+    const missing = invited - coming, slices = Math.max(invited, coming);
+    find('#coming').textContent = coming;
+    find('#answers').textContent =
+      missing > 0 ? missing + ' answer still missing' : '';
+    const crust = n => {  // the point where the cut number n ends
+      const turn = 2 * Math.PI * (n / slices - .1);
+      return Math.cos(turn) + ' ' + Math.sin(turn);
+    };
+    const cuts = [...Array(slices).keys()].map(n => 'M0 0L' + crust(n));
+    find('#cuts').setAttribute('d', cuts.join(''));
+    find('#free').setAttribute('d', missing > 0 ?
+      `M0 0L${crust(0)}A1 1 0 0 1 ${crust(missing)}` : '');
+  }
+
+  find('form').addEventListener('submit', event => {
+    event.preventDefault();
+    const who = find('#who').value.trim(), what = find('#what').value.trim();
+    if (!who || !what) return;
+    const lines = [...find('ul').children];
+    if (lines.some(line => line.textContent.startsWith(who + ','))) {
+      find('#answers').textContent = who + ' has already answered';
+      return;
+    }
+    const line = document.createElement('li');
+    line.textContent = who + ', ' + what;
+    find('ul').append(line);
+    show(find('#coming').textContent + 1);
+  });
+  show(4);
+&lt;/script>
+&lt;/html></pre>
+<p>Then it writes down what the page must do, in two tests. Their words are those of Playwright, which it already knows.</p>
+<pre data-file="pizza.test.flet" data-type="flet" data-from="1">test("a fifth answer makes five at the table") {
+    page.getByLabel("Your name").fill("Lily");
+    page.getByLabel("You bring").fill("the dessert");
+    page.getByRole("button", { name: "Count me in" }).click();
+    expect(page.locator("#count")).toHaveText("5 at the table");
+    expect(page.getByRole("listitem")).toHaveCount(5);
+}
+
+test("nobody answers twice") {
+    page.getByLabel("Your name").fill("Nour");
+    page.getByLabel("You bring").fill("olives");
+    page.getByRole("button", { name: "Count me in" }).click();
+    expect(page.locator("#answers")).toHaveText("Nour has already answered");
+    expect(page.getByRole("listitem")).toHaveCount(4);
+}</pre>
+
+<h2 id="try">It tries the page</h2>
+<p>It runs the tests. No window opens. The page is drawn out of sight, and the first test fills in the form and presses the button.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet</kbd>
+froglight test: pizza.test.flet (2 tests)
+  FAIL  a fifth answer makes five at the table
+        pizza.test.flet:5: expect(locator("#count")).toHaveText("5 at the table") : got "41 at the table"
+[CAPTURE] 1440x840 -> pizza.test.flet.0.failure.bmp
+  ok  nobody answers twice (544 ms)
+froglight test: 1 passed, 1 failed, 2 in all, 1721 ms</pre>
+<p>Forty-one at the table. The failure names the file, the line, what was expected and what came. It also leaves a picture of the page at that moment.</p>
+<figure class="shot"><span class="on"><img src="pictures/pizza-en-failure.png" width="1440" height="840" alt="The page after the test. Lily has answered. The page says “41 at the table”, and the pizza is cut into forty-one thin slices."><span class="spot" style="left:41%;top:24.5%;width:22.4%;height:8.6%"></span></span><figcaption><code>pizza.test.flet.0.failure.bmp</code>. The pizza is cut for forty-one.</figcaption></figure>
+
+<h2 id="mend">It mends the page</h2>
+<p>What a script reads in a page is text. This one put the 4 and the 1 end to end, and found 41. The assistant turns the text into a number, then runs the tests again.</p>
+<pre class="change" data-file="pizza/index.html" data-type="js">     find('ul').append(line);
+-    show(find('#coming').textContent + 1);
++    show(Number(find('#coming').textContent) + 1);
+   });</pre>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet</kbd>
+froglight test: pizza.test.flet (2 tests)
+  ok  a fifth answer makes five at the table (197 ms)
+  ok  nobody answers twice (322 ms)
+froglight test: 2 passed, 0 failed, 2 in all, 521 ms</pre>
+
+<h2 id="look">It looks at the page</h2>
+<p>The tests pass, and they say nothing of what the eye would see. <code>AGENTS.md</code> asks for a picture at two sizes. The assistant takes one as wide as a phone.</p>
+<pre class="run"><kbd>froglight --site pizza --size 360x640 --capture narrow.bmp</kbd>
+[CAPTURE] 720x1280 -> narrow.bmp</pre>
+<div class="pair">
+<figure class="shot"><img src="pictures/pizza-en-narrow-1.png" width="720" height="1280" alt="The page in 360 pixels. The pizza takes most of the width, and the right edge cuts the title, the form and the names."><figcaption>First picture. The form is outside the screen.</figcaption></figure>
+<figure class="shot"><img src="pictures/pizza-en-narrow-2.png" width="720" height="1280" alt="The same page after the change. The pizza is on top, smaller, and the whole form is under it."><figcaption>Second picture, after the change.</figcaption></figure>
+</div>
+<p>The pizza and the form stand side by side, and they do not fit in 360 pixels. The assistant lets the form take a second line, puts the pizza above it on a narrow screen, takes the picture again, and runs the tests a last time.</p>
+<pre class="change" data-file="pizza/index.html" data-type="css">   #answers:empty { display: none; }
++  form { flex-wrap: wrap; }
++  @media (max-width: 560px) {
++    body { padding: 20px; }
++    main { grid-template-columns: 1fr; gap: 20px; }
++    .pizza { margin: auto; font-size: 6px; }
++  }</pre>
+
+<h2 id="decide">You decide</h2>
+<p>It comes back with the page, the pictures and the lines it changed. You keep them, you ask for something else, or you refuse.</p>
+<p>Here is the page. In this frame your own browser runs it. Write your name and a dessert in the first version, then in the last one. On a wide screen, make the frame narrower too.</p>
+<figure class="live" data-first="pizza/en-first.html" data-last="pizza/en-last.html"></figure>
+
+<h2 id="why">Why it goes well here</h2>
+<h3>It already knows the language</h3>
+<p>Pages are written in HTML, CSS and JavaScript. There is no new vocabulary to teach before the first line.</p>
+<h3>One file is one page</h3>
+<p>The assistant can read the whole page before it touches it, and you can read the whole of what it wrote.</p>
+<h3>A fault comes with its place</h3>
+<p>A failed test gives a file, a line, what was expected and what came. When the program of the page is written in Froglet, <code>frog check</code> also gives a code and a cure, before anything runs. Here, in a timer to code by:</p>
+<pre class="run"><kbd>frog check --dry-run main.flet</kbd>
+error FLET1771: The page 'index.html' has no element with the id 'timer' (3 id(s); nearest: time).
+  --> …/timer/main.flet:13:10
+   |
+13 |     page.timer.setText(clock(left));
+   |          ^^^^^
+  = help: 'index.html' has the id 'time': page.time.
+  = write: page.time.setText(clock(left));
+
+error: Compilation failed: 1 error(s)
+help: Froglet's rules in one page: frog brief</pre>
+<h3>It can try its work alone</h3>
+<p>Tests, pictures and questions about the page need neither a window nor your help. <a href="try.html">Let it try the page</a> and <a href="see.html">Let it look</a> explain how.</p>
+<p>LilyFrame itself is made with the help of AI. Its author says how in a letter, <a href="/en/ai.html">Where we stand on AI</a>.</p>
+
+<p class="run-note">We prepared this job. Both faults are common ones, and we put them there on purpose. The commands, the answers, the times and the pictures are real. They were made on 24 December 2026 with FrogLight <code>ab7d54bc</code>, on a Mac (macOS 26.1, Apple M2). FrogLight’s own log is left out.</p>
+</article>
+
+<article lang="fr">
+<h1>Un assistant au travail</h1>
+<p class="lead">Un travail suivi de la demande à la page finie. L’assistant écrit du HTML et du CSS, essaie ce qu’il a écrit, trouve deux défauts et les corrige. Vous regardez le résultat, et vous décidez.</p>
+
+<h2 id="ask">Vous demandez</h2>
+<p>Samedi, il y a pizza chez Nour, et il faut savoir qui vient. Vous écrivez à l’assistant comme à une personne.</p>
+<p class="said">Fais une page pour la pizza de samedi chez Nour. On est cinq. Chacun met son nom et ce qu’il apporte. Dessine la pizza, une part par personne, pour qu’on voie qui manque encore.</p>
+<p>Il lit aussi un fichier que vous avez écrit une fois pour tout le projet, <a href="set-up.html"><code>AGENTS.md</code></a>. Ce fichier dit quelles commandes lancer avant de revenir vers vous.</p>
+
+<h2 id="write">Il écrit une page et deux tests</h2>
+<p>La page tient dans un seul fichier, avec son HTML, ses styles et son script. FrogLight, le programme qui affiche les pages, ouvre le dossier tel quel. Il n’y a rien à compiler.</p>
+<pre data-file="pizza/index.html" data-type="html" data-from="1" data-fold="16">&lt;!doctype html>
+&lt;html lang="fr">
+&lt;meta charset="utf-8">
+&lt;meta name="viewport" content="width=device-width">
+&lt;title>Samedi, pizza&lt;/title>
+&lt;style>
+  body { margin: 0; padding: 32px; background: #CDE3EC; color: #152B45;
+         font: 17px/1.45 system-ui, sans-serif; }
+  main { display: grid; grid-template-columns: 240px 1fr; gap: 32px;
+         align-items: center; max-width: 700px; }
+  .pizza { position: relative; width: 21.6em; height: 21.6em; font-size: 10px;
+           border: 1.2em solid #C97B2E; border-radius: 50%;
+           background: #FFC94A; box-shadow: inset 0 0 0 .4em #D1382A; }
+  /* la garniture : une rondelle de saucisson, et ses ombres */
+  .pizza::before { content: ""; position: absolute; left: 16.4em; top: 8.2em;
+                   width: 3.4em; height: 3.4em; border-radius: 50%;
+                   background: #D1382A; color: #D1382A; box-shadow:
+    -6.1em 8.1em, -12.7em 5.6em, -12.8em -4.1em, -5.9em -6.1em,
+    -3.2em 1.9em 0 -.6em, -4.9em 4.9em 0 -.6em, -11.6em 2.5em 0 -.6em,
+    -11.4em -.7em 0 -.6em, -4.8em -2.9em 0 -.6em, .7em 3.5em 0 -.9em #2E8B4F,
+    -2.3em 7.7em 0 -.9em #2E8B4F, -15.3em 3.2em 0 -.9em #2E8B4F,
+    -15.2em -1.4em 0 -.9em #2E8B4F, -2.1em -5.7em 0 -.9em #2E8B4F; }
+  /* les coupes, et la part que personne n’a encore prise */
+  .pizza svg { position: absolute; inset: -1.3em; width: 24.2em; }
+  #cuts { stroke: #CDE3EC; stroke-width: .026; }
+  #free { fill: #EAF5F9; }
+  h1 { margin: 0; font-size: 30px; line-height: 1.2; }
+  p { margin: 0; }
+  #count { margin: 12px 0; font-size: 22px; font-weight: 600; }
+  form { display: flex; align-items: flex-end; gap: 10px; }
+  label { display: block; font-size: 14px; }
+  input { width: 104px; height: 42px; box-sizing: border-box; padding: 0 12px;
+          border: 1px solid #7FA3B4; border-radius: 8px; background: #F9FCFD;
+          color: inherit; font: inherit; }
+  #what { width: 132px; }
+  button { height: 42px; padding: 0 14px; border: 0; border-radius: 8px;
+           background: #152B45; color: #F9FCFD; font: inherit;
+           font-weight: 600; white-space: nowrap; }
+  ul { margin: 18px 0 0; padding: 0; list-style: none; }
+  li { padding: 3px 0; border-top: 1px solid #A3C3D1; }
+  #answers { margin: 0 -10px; padding: 4px 10px; border-radius: 8px;
+             background: #EAF5F9; }
+  #answers:empty { display: none; }
+&lt;/style>
+&lt;main>
+  &lt;div class="pizza">
+    &lt;svg viewBox="-1 -1 2 2">&lt;path id="free"/>&lt;path id="cuts"/>&lt;/svg>
+  &lt;/div>
+  &lt;div>
+    &lt;h1>Samedi, pizza&lt;/h1>
+    &lt;p>Samedi 26 décembre, 19 h 30, chez Nour&lt;/p>
+    &lt;p id="count" aria-live="polite">&lt;b id="coming">4&lt;/b> à table&lt;/p>
+    &lt;form>
+      &lt;div>&lt;label for="who">Votre nom&lt;/label>
+        &lt;input id="who" autocomplete="off">&lt;/div>
+      &lt;div>&lt;label for="what">Vous apportez&lt;/label>
+        &lt;input id="what" autocomplete="off">&lt;/div>
+      &lt;button>Je viens&lt;/button>
+    &lt;/form>
+    &lt;ul>&lt;li>Nour, la pâte&lt;/li>&lt;li>Basile, les disques&lt;/li>
+      &lt;li>Inès, le jeu&lt;/li>&lt;li>Théo, le fromage&lt;/li>&lt;/ul>
+    &lt;p id="answers" aria-live="polite">&lt;/p>
+  &lt;/div>
+&lt;/main>
+&lt;script>
+  const invited = 5, find = name => document.querySelector(name);
+
+  function show(coming) {
+    const missing = invited - coming, slices = Math.max(invited, coming);
+    find('#coming').textContent = coming;
+    find('#answers').textContent =
+      missing > 0 ? `Il manque encore ${missing} réponse` : '';
+    const crust = n => {  // le point où finit la coupe numéro n
+      const turn = 2 * Math.PI * (n / slices - .1);
+      return Math.cos(turn) + ' ' + Math.sin(turn);
+    };
+    const cuts = [...Array(slices).keys()].map(n => 'M0 0L' + crust(n));
+    find('#cuts').setAttribute('d', cuts.join(''));
+    find('#free').setAttribute('d', missing > 0 ?
+      `M0 0L${crust(0)}A1 1 0 0 1 ${crust(missing)}` : '');
+  }
+
+  find('form').addEventListener('submit', event => {
+    event.preventDefault();
+    const who = find('#who').value.trim(), what = find('#what').value.trim();
+    if (!who || !what) return;
+    const lines = [...find('ul').children];
+    if (lines.some(line => line.textContent.startsWith(who + ','))) {
+      find('#answers').textContent = who + ' a déjà répondu';
+      return;
+    }
+    const line = document.createElement('li');
+    line.textContent = who + ', ' + what;
+    find('ul').append(line);
+    show(find('#coming').textContent + 1);
+  });
+  show(4);
+&lt;/script>
+&lt;/html></pre>
+<p>Il écrit ensuite ce que la page doit faire, dans deux tests. Les mots sont ceux de Playwright, qu’il connaît déjà.</p>
+<pre data-file="pizza.test.flet" data-type="flet" data-from="1">test("une cinquième réponse, et on est cinq") {
+    page.getByLabel("Votre nom").fill("Lily");
+    page.getByLabel("Vous apportez").fill("le dessert");
+    page.getByRole("button", { name: "Je viens" }).click();
+    expect(page.locator("#count")).toHaveText("5 à table");
+    expect(page.getByRole("listitem")).toHaveCount(5);
+}
+
+test("personne ne répond deux fois") {
+    page.getByLabel("Votre nom").fill("Nour");
+    page.getByLabel("Vous apportez").fill("des olives");
+    page.getByRole("button", { name: "Je viens" }).click();
+    expect(page.locator("#answers")).toHaveText("Nour a déjà répondu");
+    expect(page.getByRole("listitem")).toHaveCount(4);
+}</pre>
+
+<h2 id="try">Il essaie la page</h2>
+<p>Il lance les tests. Aucune fenêtre ne s’ouvre. La page est dessinée à l’abri des regards ; le premier test remplit le formulaire et appuie sur le bouton.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet</kbd>
+froglight test: pizza.test.flet (2 tests)
+  FAIL  une cinquième réponse, et on est cinq
+        pizza.test.flet:5: expect(locator("#count")).toHaveText("5 à table") : got "41 à table"
+[CAPTURE] 1440x840 -> pizza.test.flet.0.failure.bmp
+  ok  personne ne répond deux fois (417 ms)
+froglight test: 1 passed, 1 failed, 2 in all, 1687 ms</pre>
+<p>Quarante et un à table. L’échec donne le fichier, la ligne, ce qui était attendu et ce qui est venu. Il laisse aussi une image de la page à cet instant.</p>
+<figure class="shot"><span class="on"><img src="pictures/pizza-fr-failure.png" width="1440" height="840" alt="La page après le test. Lily a répondu. La page dit « 41 à table », et la pizza est coupée en quarante et une parts très fines."><span class="spot" style="left:41%;top:24.5%;width:16.2%;height:8.6%"></span></span><figcaption><code>pizza.test.flet.0.failure.bmp</code>. La pizza est coupée pour quarante et un.</figcaption></figure>
+
+<h2 id="mend">Il corrige la page</h2>
+<p>Ce qu’un script lit dans une page est du texte. Celui-ci a mis bout à bout le 4 et le 1, et il a trouvé 41. L’assistant change le texte en nombre, puis relance les tests.</p>
+<pre class="change" data-file="pizza/index.html" data-type="js">     find('ul').append(line);
+-    show(find('#coming').textContent + 1);
++    show(Number(find('#coming').textContent) + 1);
+   });</pre>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet</kbd>
+froglight test: pizza.test.flet (2 tests)
+  ok  une cinquième réponse, et on est cinq (215 ms)
+  ok  personne ne répond deux fois (692 ms)
+froglight test: 2 passed, 0 failed, 2 in all, 917 ms</pre>
+
+<h2 id="look">Il regarde la page</h2>
+<p>Les tests passent, et ils ne disent rien de ce que l’œil verrait. <code>AGENTS.md</code> demande une image à deux tailles. L’assistant en prend une, large comme un téléphone.</p>
+<pre class="run"><kbd>froglight --site pizza --size 360x640 --capture narrow.bmp</kbd>
+[CAPTURE] 720x1280 -> narrow.bmp</pre>
+<div class="pair">
+<figure class="shot"><img src="pictures/pizza-fr-narrow-1.png" width="720" height="1280" alt="La page dans 360 pixels. La pizza prend presque toute la largeur, et le bord droit coupe le titre, le formulaire et les noms."><figcaption>Première image. Le formulaire sort de l’écran.</figcaption></figure>
+<figure class="shot"><img src="pictures/pizza-fr-narrow-2.png" width="720" height="1280" alt="La même page après le changement. La pizza est en haut, plus petite, et tout le formulaire est dessous."><figcaption>Seconde image, après le changement.</figcaption></figure>
+</div>
+<p>La pizza et le formulaire sont côte à côte, et ils ne tiennent pas dans 360 pixels. L’assistant laisse le formulaire passer à la ligne, met la pizza au-dessus sur un écran étroit, reprend l’image, et relance les tests une dernière fois.</p>
+<pre class="change" data-file="pizza/index.html" data-type="css">   #answers:empty { display: none; }
++  form { flex-wrap: wrap; }
++  @media (max-width: 560px) {
++    body { padding: 20px; }
++    main { grid-template-columns: 1fr; gap: 20px; }
++    .pizza { margin: auto; font-size: 6px; }
++  }</pre>
+
+<h2 id="decide">Vous décidez</h2>
+<p>Il revient avec la page, les images et les lignes qu’il a changées. Vous gardez, vous demandez autre chose, ou vous refusez.</p>
+<p>Voici la page. Dans ce cadre, c’est votre navigateur qui la fait marcher. Écrivez votre nom et un dessert dans la première version, puis dans la dernière. Sur un grand écran, rétrécissez aussi le cadre.</p>
+<figure class="live" data-first="pizza/fr-first.html" data-last="pizza/fr-last.html"></figure>
+
+<h2 id="why">Pourquoi cela marche bien ici</h2>
+<h3>Il connaît déjà la langue</h3>
+<p>Les pages s’écrivent en HTML, CSS et JavaScript. Il n’y a pas de vocabulaire nouveau à lui apprendre avant la première ligne.</p>
+<h3>Un fichier, une page</h3>
+<p>L’assistant peut lire toute la page avant d’y toucher, et vous pouvez lire tout ce qu’il a écrit.</p>
+<h3>Une faute arrive avec son adresse</h3>
+<p>Un test qui échoue donne un fichier, une ligne, ce qui était attendu et ce qui est venu. Quand le programme de la page est écrit en Froglet, <code>frog check</code> donne aussi un code et un remède, avant que rien ne soit lancé. Ici, dans un minuteur pour coder :</p>
+<pre class="run"><kbd>frog check --dry-run main.flet</kbd>
+error FLET1771: The page 'index.html' has no element with the id 'timer' (3 id(s); nearest: time).
+  --> …/timer/main.flet:13:10
+   |
+13 |     page.timer.setText(clock(left));
+   |          ^^^^^
+  = help: 'index.html' has the id 'time': page.time.
+  = write: page.time.setText(clock(left));
+
+error: Compilation failed: 1 error(s)
+help: Froglet's rules in one page: frog brief</pre>
+<h3>Il peut essayer seul</h3>
+<p>Les tests, les images et les questions à la page se passent de fenêtre, et de vous. <a href="try.html">Le laisser essayer la page</a> et <a href="see.html">Le laisser regarder</a> expliquent comment.</p>
+<p>LilyFrame est lui-même fait avec l’aide de l’IA. Son auteur en parle dans une lettre, <a href="/fr/ai.html">Notre rapport à l’IA</a>.</p>
+
+<p class="run-note">Nous avons préparé ce travail. Les deux défauts sont courants, et nous les avons mis exprès. Les commandes, les réponses, les durées et les images sont vraies. Elles ont été faites le 24 décembre 2026 avec FrogLight <code>ab7d54bc</code>, sur un Mac (macOS 26.1, Apple M2). Le journal de FrogLight n’est pas reproduit.</p>
+</article>
+</main>
+<script type="module" src="../docs.js"></script>
+<script type="module" src="live.js"></script>
+</body>
+</html>

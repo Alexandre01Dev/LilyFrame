@@ -116,7 +116,29 @@ const uint8_t *lfwebgl_source(size_t *length);
 const uint8_t *lfmedia_source(size_t *length); /* src/media.rs, ends with a NUL */
 
 #define W lilyjs_dom_of(ctx)
-#define FN(name) static JSValue js_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+
+/* src/panics.rs: how many of the functions above panicked in this process, and whether one did under this call. */
+extern volatile uint32_t lfjs_panics;
+uint32_t lfjs_panicked(void);
+
+/* A function's answer, unless one it called panicked (that one's answer is made of nothing): an error then, as V8's. */
+static JSValue told(JSContext *ctx, JSValue answer)
+{
+    if (lfjs_panics == 0 || !lfjs_panicked())
+        return answer;
+    JS_FreeValue(ctx, answer);
+    JSValue error = JS_NewError(ctx);
+    JS_SetPropertyStr(ctx, error, "message", JS_NewString(ctx, "internal error"));
+    return JS_Throw(ctx, error);
+}
+
+#define FN(name) \
+    static JSValue in_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv); \
+    static JSValue js_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) \
+    { \
+        return told(ctx, in_##name(ctx, this_val, argc, argv)); \
+    } \
+    static JSValue in_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 
 static uint32_t u(JSContext *ctx, int argc, JSValueConst *argv, int i)
 {

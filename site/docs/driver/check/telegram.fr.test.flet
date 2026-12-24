@@ -1,0 +1,300 @@
+test("compte les mots") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("écrit un mot sans s") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+
+test("2 without line 2") {
+    ;
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("3 without line 3") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    ;
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("4 without line 4") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    ;
+}
+
+test("5 Message cut") {
+    page.getByLabel("Messag").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("6 Message small") {
+    page.getByLabel("message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("7 Message nothing") {
+    page.getByLabel("").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("8 HERON RENTRE DIMANCHE cut") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCH");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("9 HERON RENTRE DIMANCHE small") {
+    page.getByLabel("Message").fill("heron rentre dimanche");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("10 HERON RENTRE DIMANCHE nothing") {
+    page.getByLabel("Message").fill("");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("11 button cut") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("butto", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("12 button small") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("13 button nothing") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("14 Compter cut") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compte" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("15 Compter small") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("16 Compter nothing") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("17 #count cut") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#coun")).toHaveText("3 mots");
+}
+
+test("18 #count small") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("19 #count nothing") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("")).toHaveText("3 mots");
+}
+
+test("20 3 mots cut") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mot");
+}
+
+test("21 3 mots small") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("22 3 mots nothing") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("");
+}
+
+test("23 not.toHaveText") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).not.toHaveText("3 mots");
+}
+
+test("24 toContainText") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toContainText("3 mots");
+}
+
+test("25 toHaveValue") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveValue("3 mots");
+}
+
+test("26 without line 8") {
+    ;
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("27 without line 9") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    ;
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("28 without line 10") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    ;
+}
+
+test("29 Message cut") {
+    page.getByLabel("Messag").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("30 Message small") {
+    page.getByLabel("message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("31 Message nothing") {
+    page.getByLabel("").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("32 ARRIVÉ cut") {
+    page.getByLabel("Message").fill("ARRIV");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("33 ARRIVÉ small") {
+    page.getByLabel("Message").fill("arrivé");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("34 ARRIVÉ nothing") {
+    page.getByLabel("Message").fill("");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("35 button cut") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("butto", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("36 button small") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("37 button nothing") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("38 Compter cut") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compte" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("39 Compter small") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("40 Compter nothing") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("41 #count cut") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#coun")).toHaveText("1 mot");
+}
+
+test("42 #count small") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("43 #count nothing") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("")).toHaveText("1 mot");
+}
+
+test("44 1 mot cut") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mo");
+}
+
+test("45 1 mot small") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}
+
+test("46 1 mot nothing") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("");
+}
+
+test("47 not.toHaveText") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).not.toHaveText("1 mot");
+}
+
+test("48 toContainText") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toContainText("1 mot");
+}
+
+test("49 toHaveValue") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveValue("1 mot");
+}

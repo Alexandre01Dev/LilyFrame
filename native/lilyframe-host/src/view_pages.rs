@@ -25,6 +25,7 @@ use std::time::Instant;
 
 use crate::composing::{Composing, TextCaret};
 use crate::draw::{DrawList, Rect};
+use crate::failed::Broken;
 use crate::frames::{FrameSite, Worlds};
 use crate::grants::Grants;
 use crate::images::ImageStore;
@@ -444,6 +445,29 @@ impl ViewPage {
     fn event(&self, json: &str) {
         if self.linked {
             crate::electron::with_page(self.id, || crate::electron::send_event(json));
+        }
+    }
+
+    /// Runs `f`, some of the page's work, as the page's when it is linked. None when it failed (failed.rs): the page that
+    /// says so is the view's from now on, and its main process is told.
+    fn run<R>(&mut self, f: impl FnOnce(&mut View, &mut LiveScripts) -> R) -> Option<R> {
+        let (linked, id, view, session) = (self.linked, self.id, &mut self.view, &mut self.session);
+        as_page(linked, id, || crate::failed::during(|| f(view, session))).map_err(|broken| self.fail(broken)).ok()
+    }
+
+    fn fail(&mut self, broken: Broken) {
+        let no_scripts = LiveScripts::new(None, None, Vec::new(), None, Grants::none());
+        crate::failed::replace(&mut self.view, &mut self.session, no_scripts, &mut None::<()>, broken);
+        self.failed();
+    }
+
+    /// Its page failed: nothing of it is still to load, and its main process is told.
+    fn failed(&mut self) {
+        if self.view.just_failed() {
+            self.loaded = true;
+            if self.linked {
+                crate::electron::with_page(self.id, crate::failed::tell);
+            }
         }
     }
 }
@@ -970,8 +994,10 @@ impl ViewPages {
         // (Zoomed as its main process says it is: `webPreferences.zoomFactor`, or the page before it in its view.)
         let zoom = if linked { crate::electron::with_page(id, crate::electron::zoom_factor) } else { None }.unwrap_or(1.0);
         let within = f64::from(zoom);
-        let open = || crate::open_site(site, page, size.0 / within, size.1 / within, Some(self.options.clone()));
-        let mut opened = if linked { crate::electron::with_page(id, open) } else { open() }?;
+        let own = (size.0 / within, size.1 / within);
+        let open = || crate::open_site(site, page, own.0, own.1, Some(self.options.clone()));
+        let mut opened = as_page(linked, id, || crate::failed::opening(Some(self.options.clone()), own, open))?;
+        let failed = opened.view.has_failed();
         // (Its page host's frames shown until now: this page drawn here instead.)
         if self.remotes.iter().any(|r| r.id == id) {
             self.remotes.retain(|r| r.id != id);
@@ -1007,17 +1033,18 @@ impl ViewPages {
         });
         images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
         view.motion_virtual_clock = self.virtual_clock;
-        let (world, frame_worlds) = match self.worlds.as_ref().and_then(|make| make()) {
+        let (world, frame_worlds) = match self.worlds.as_ref().filter(|_| !failed).and_then(|make| make()) {
             Some((w, f)) => (Some(w), f),
             None => (None, None),
         };
         view.worlds = frame_worlds;
         let mut session = LiveScripts::new(world, opened.dom.take(), std::mem::take(&mut opened.scripts), opened.live.take(), self.grants.clone());
-        if let Some(code) = preload {
+        if let Some(code) = preload.filter(|_| !failed) {
             session = session.with_preload("unbound-electron-preload.js", code);
         }
         let mut opened = ViewPage { id, view, session, images, place, linked, loaded: false, title: None, size, given_at: (0.0, 0.0) };
         opened.set_zoom(zoom, self.screen);
+        opened.failed();
         self.pages.push(opened);
         self.settle = 3;
         Ok(())
@@ -1100,8 +1127,7 @@ impl ViewPages {
             let id = self.hovered.take().unwrap();
             if let Some(page) = self.page_mut(id) {
                 let at = page.point((page.place.bounds.x - 1.0, page.place.bounds.y - 1.0));
-                let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-                as_page(linked, id, || session.leave(view, at));
+                page.run(|view, session| session.leave(view, at));
             } else if let Some(r) = self.remote_mut(id) {
                 r.pointer = None;
                 r.send(Input::Leave);
@@ -1166,8 +1192,12 @@ impl ViewPages {
                 }
             }
             let size = page.size();
-            let (view, session) = (&mut page.view, &mut page.session);
-            let navigation = page_turn(page.linked, id, view, session, size);
+            // Its scripts' turn before its frame: where it asked to go.
+            let navigation = page.run(|view, session| {
+                session.before_frame(view, size);
+                session.take_navigation()
+            });
+            let navigation = navigation.flatten();
             if !page.loaded && page.has_loaded() {
                 page.loaded = true;
                 page.event("{\"ev\":\"did-finish-load\"}");
@@ -1374,8 +1404,7 @@ impl ViewPages {
                 Some(id) => {
                     if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
                         let at = page.point((p.x, p.y));
-                        let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-                        as_page(linked, id, || session.leave(view, at));
+                        page.run(|view, session| session.leave(view, at));
                     } else if let Some(r) = self.remote_mut(id) {
                         r.pointer = None;
                         r.send(Input::Leave);
@@ -1422,8 +1451,7 @@ impl ViewPages {
         if let Some(id) = target {
             if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
                 let ((x, y), before) = (page.point((p.x, p.y)), page.view.zoom());
-                let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-                as_page(linked, id, || session.pointer(view, host, Pointer { x, y, ..p }, mods));
+                page.run(|view, session| session.pointer(view, host, Pointer { x, y, ..p }, mods));
                 page.say_zoom(before, screen);
                 route.taken = true;
                 self.settle = 3;
@@ -1464,8 +1492,7 @@ impl ViewPages {
         }
         if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
             let at = page.point(at);
-            let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-            as_page(linked, id, || session.precise_scroll(view, host, at, delta, phase, momentum, mods));
+            page.run(|view, session| session.precise_scroll(view, host, at, delta, phase, momentum, mods));
             self.settle = 3;
             return true;
         }
@@ -1486,8 +1513,7 @@ impl ViewPages {
         let screen = self.screen;
         if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
             let (at, before) = (page.point(at), page.view.zoom());
-            let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-            as_page(linked, id, || session.wheel(view, host, at, notches, mods));
+            page.run(|view, session| session.wheel(view, host, at, notches, mods));
             page.say_zoom(before, screen);
             self.settle = 3;
             return true;
@@ -1509,8 +1535,7 @@ impl ViewPages {
         }
         if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
             let at = page.point(at);
-            let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-            as_page(linked, id, || session.pinch(view, at, 1.0 + magnification, pinch_bits(phase), mods, false));
+            page.run(|view, session| session.pinch(view, at, 1.0 + magnification, pinch_bits(phase), mods, false));
             self.settle = 3;
             return true;
         }
@@ -1526,8 +1551,7 @@ impl ViewPages {
             Some(id) => {
                 if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
                     let at = page.point(at);
-                    let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-                    as_page(linked, id, || session.leave(view, at));
+                    page.run(|view, session| session.leave(view, at));
                 } else if let Some(r) = self.remote_mut(id) {
                     r.pointer = None;
                     r.send(Input::Leave);
@@ -1554,8 +1578,7 @@ impl ViewPages {
         let screen = self.screen;
         let page = self.pages.iter_mut().find(|q| q.id == id)?;
         let before = page.view.zoom();
-        let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-        let taken = as_page(linked, id, || session.key(view, host, key, action, mods, typed));
+        let taken = page.run(|view, session| session.key(view, host, key, action, mods, typed)).unwrap_or(false);
         page.say_zoom(before, screen);
         self.settle = 3;
         Some(taken)
@@ -1572,8 +1595,7 @@ impl ViewPages {
             return true;
         }
         let Some(page) = self.pages.iter_mut().find(|q| q.id == id) else { return false };
-        let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-        as_page(linked, id, || session.text(view, host, codepoint));
+        page.run(|view, session| session.text(view, host, codepoint));
         self.settle = 3;
         true
     }
@@ -1589,8 +1611,7 @@ impl ViewPages {
             return true;
         }
         let Some(page) = self.pages.iter_mut().find(|q| q.id == id) else { return false };
-        let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-        as_page(linked, id, || session.compose(view, host, c));
+        page.run(|view, session| session.compose(view, host, c));
         self.settle = 3;
         true
     }
@@ -1613,8 +1634,7 @@ impl ViewPages {
     /// The system's theme changed: every page restyled for it, its scripts told.
     pub fn color_scheme(&mut self, dark: bool) {
         for page in &mut self.pages {
-            let (linked, id, view, session) = (page.linked, page.id, &mut page.view, &mut page.session);
-            as_page(linked, id, || session.color_scheme(view, dark));
+            page.run(|view, session| session.color_scheme(view, dark));
         }
         self.settle = 3;
     }
@@ -1638,8 +1658,7 @@ impl ViewPages {
     /// Calls a page's function by name (a test's), None before its scripts start.
     pub fn call_function(&mut self, id: u64, name: &str, arg: &str) -> Option<String> {
         let page = self.pages.iter_mut().find(|q| q.id == id)?;
-        let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
-        as_page(linked, id, || session.call_function(view, name, arg))
+        page.run(|view, session| session.call_function(view, name, arg))?
     }
 }
 
@@ -1683,33 +1702,29 @@ fn draw_page(page: &mut ViewPage, host: &mut dyn Host, list: &mut DrawList, scal
     page.images.begin_frame();
     host.page_zoom(zoom);
     let swapped = host.swap_images(&mut page.images);
-    let (linked, id) = (page.linked, page.id);
-    let view = &mut page.view;
-    let drawn = if linked { crate::electron::with_page(id, || view.frame(host, target, bounds, scale)) } else { view.frame(host, target, bounds, scale) };
+    let drawn = page.run(|view, _| view.frame(host, target, bounds, scale));
     if swapped {
         host.swap_images(&mut page.images);
     }
-    target.pop_rounded_clip(rounded);
     host.page_zoom(1.0);
-    if seen && zoom != 1.0 {
-        list.append_zoomed(apart, zoom, (corner[0], corner[1]));
-    }
-    if let Err(e) = drawn {
-        eprintln!("electron: the page of view {id}: {}", e.0);
+    match drawn {
+        Some(drawn) => {
+            target.pop_rounded_clip(rounded);
+            if seen && zoom != 1.0 {
+                list.append_zoomed(apart, zoom, (corner[0], corner[1]));
+            }
+            if let Err(e) = drawn {
+                eprintln!("electron: the page of view {}: {}", page.id, e.0);
+            }
+        }
+        // (Stopped within its clips and its layers, which nothing closes: this frame has nothing, the next draws again.)
+        None => target.clear(),
     }
 }
 
 /// Runs `f` as page `id`'s when it is linked.
 fn as_page<R>(linked: bool, id: u64, f: impl FnOnce() -> R) -> R {
     if linked { crate::electron::with_page(id, f) } else { f() }
-}
-
-/// A page's scripts' turn before its frame, as its page's (its link's): where it asked to go.
-fn page_turn(linked: bool, id: u64, view: &mut View, session: &mut LiveScripts, size: (f64, f64)) -> Option<String> {
-    as_page(linked, id, || {
-        session.before_frame(view, size);
-        session.take_navigation()
-    })
 }
 
 #[cfg(test)]

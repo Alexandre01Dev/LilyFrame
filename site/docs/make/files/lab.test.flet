@@ -1,0 +1,22 @@
+test("a button named by aria-label") { expect(page.getByRole("button", { name: "Ring the bell" })).toHaveCount(1); }
+test("a field named by aria-label, by role") { expect(page.getByRole("textbox", { name: "Drink" })).toHaveCount(1); }
+test("a div with role=button") { expect(page.getByRole("button", { name: "Pretend" })).toHaveCount(1); }
+test("an image by its alt") { expect(page.getByRole("img", { name: "Pizza" })).toHaveCount(1); }
+test("heading by name") { expect(page.getByRole("heading", { name: "Names" })).toHaveCount(1); }
+test("link by name, click does what") { page.getByRole("link", { name: "Games" }).click(); page.waitForTimeout(300); expect(page.locator("#title")).toBeVisible(); }
+test("two classes") { expect(page.locator(".mark")).toHaveCount(1); }
+test("a list of selectors") { expect(page.locator("h1, h2")).toHaveCount(1); }
+test("first-child") { expect(page.locator("li:first-child")).toHaveCount(1); }
+test("type attribute") { expect(page.locator("input[type=radio]")).toHaveCount(2); }
+test("a tag and attribute") { expect(page.locator("a[href=/music]")).toHaveCount(1); }
+test("quoted attribute") { expect(page.locator("a[href='/music']")).toHaveCount(1); }
+test("double quoted attribute") { expect(page.locator('a[href="/music"]')).toHaveCount(1); }
+test("star") { expect(page.locator("nav *")).toHaveCount(2); }
+test("exact name") { expect(page.getByRole("button", { name: "Go", exact: true })).toHaveCount(1); }
+test("name is a part, case ignored") { expect(page.getByRole("button", { name: "TWI" })).toHaveCount(1); }
+test("toHaveText is the whole text") { expect(page.locator("#says")).toHaveText("Nothing"); }
+test("toHaveText several") { expect(page.getByRole("listitem")).toHaveText("Nour Call"); }
+test("shot of an element") { page.locator("#go").screenshot("go.bmp"); }
+test("shot of the page") { page.screenshot("page.bmp"); }
+test("shot of the page, path") { page.screenshot({ path: "page2.bmp" }); }
+test("the page as it was") { expect(page).toHaveScreenshot("as-it-was.bmp"); }

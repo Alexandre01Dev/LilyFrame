@@ -1,0 +1,251 @@
+test("finds the boats built in oak") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("says when there is none") {
+    page.getByLabel("Find").fill("plastic");
+    expect(page.locator("#none")).toHaveText("Nothing for plastic.");
+}
+
+
+test("2 without line 2") {
+    ;
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("3 without line 3") {
+    page.getByLabel("Find").fill("oak");
+    ;
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("4 without line 4") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    ;
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("5 without line 5") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    ;
+}
+
+test("6 Find cut") {
+    page.getByLabel("Fin").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("7 Find small") {
+    page.getByLabel("find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("8 Find nothing") {
+    page.getByLabel("").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("9 oak cut") {
+    page.getByLabel("Find").fill("oa");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("10 oak small") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("11 oak nothing") {
+    page.getByLabel("Find").fill("");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("12 listitem cut") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listite")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("13 listitem small") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("14 listitem nothing") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("15 4") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(4);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("16 Heron cut") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Hero")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("17 Heron small") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("18 Heron nothing") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("19 Kestrel cut") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestre")).toBeHidden();
+}
+
+test("20 Kestrel small") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("kestrel")).toBeHidden();
+}
+
+test("21 Kestrel nothing") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("")).toBeHidden();
+}
+
+test("22 toBeVisible()") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeVisible();
+}
+
+test("23 toBeAttached()") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeAttached();
+}
+
+test("24 without line 9") {
+    ;
+    expect(page.locator("#none")).toHaveText("Nothing for plastic.");
+}
+
+test("25 without line 10") {
+    page.getByLabel("Find").fill("plastic");
+    ;
+}
+
+test("26 Find cut") {
+    page.getByLabel("Fin").fill("plastic");
+    expect(page.locator("#none")).toHaveText("Nothing for plastic.");
+}
+
+test("27 Find small") {
+    page.getByLabel("find").fill("plastic");
+    expect(page.locator("#none")).toHaveText("Nothing for plastic.");
+}
+
+test("28 Find nothing") {
+    page.getByLabel("").fill("plastic");
+    expect(page.locator("#none")).toHaveText("Nothing for plastic.");
+}
+
+test("29 plastic cut") {
+    page.getByLabel("Find").fill("plasti");
+    expect(page.locator("#none")).toHaveText("Nothing for plastic.");
+}
+
+test("30 plastic small") {
+    page.getByLabel("Find").fill("plastic");
+    expect(page.locator("#none")).toHaveText("Nothing for plastic.");
+}
+
+test("31 plastic nothing") {
+    page.getByLabel("Find").fill("");
+    expect(page.locator("#none")).toHaveText("Nothing for plastic.");
+}
+
+test("32 #none cut") {
+    page.getByLabel("Find").fill("plastic");
+    expect(page.locator("#non")).toHaveText("Nothing for plastic.");
+}
+
+test("33 #none small") {
+    page.getByLabel("Find").fill("plastic");
+    expect(page.locator("#none")).toHaveText("Nothing for plastic.");
+}
+
+test("34 #none nothing") {
+    page.getByLabel("Find").fill("plastic");
+    expect(page.locator("")).toHaveText("Nothing for plastic.");
+}
+
+test("35 Nothing for plastic. cut") {
+    page.getByLabel("Find").fill("plastic");
+    expect(page.locator("#none")).toHaveText("Nothing for plastic");
+}
+
+test("36 Nothing for plastic. small") {
+    page.getByLabel("Find").fill("plastic");
+    expect(page.locator("#none")).toHaveText("nothing for plastic.");
+}
+
+test("37 Nothing for plastic. nothing") {
+    page.getByLabel("Find").fill("plastic");
+    expect(page.locator("#none")).toHaveText("");
+}
+
+test("38 not.toHaveText") {
+    page.getByLabel("Find").fill("plastic");
+    expect(page.locator("#none")).not.toHaveText("Nothing for plastic.");
+}
+
+test("39 toContainText") {
+    page.getByLabel("Find").fill("plastic");
+    expect(page.locator("#none")).toContainText("Nothing for plastic.");
+}
+
+test("40 toHaveValue") {
+    page.getByLabel("Find").fill("plastic");
+    expect(page.locator("#none")).toHaveValue("Nothing for plastic.");
+}

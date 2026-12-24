@@ -1,0 +1,5 @@
+{
+  "name": { "right": "    page.time.setText(text);", "wrong": "    page.timer.setText(text);" },
+  "look": { "by": "picture", "size": "390x600", "right": ".time { font: 750 min(236px, 33vw)/1 Inter, sans-serif }", "wrong": ".time { font: 750 236px/1 Inter, sans-serif }" },
+  "window": "700x580"
+}

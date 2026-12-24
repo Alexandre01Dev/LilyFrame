@@ -1,0 +1,11 @@
+test("counts the words") {
+    page.getByLabel("Message").fill("HERON HOME SUNDAY");
+    page.getByRole("button", { name: "Count" }).click();
+    expect(page.locator("#count")).toHaveText("3 words");
+}
+
+test("says one word, not one words") {
+    page.getByLabel("Message").fill("ARRIVED");
+    page.getByRole("button", { name: "Count" }).click();
+    expect(page.locator("#count")).toHaveText("1 word");
+}

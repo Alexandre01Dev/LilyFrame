@@ -1,0 +1,6 @@
+# The doors of the bar, and the parts under each. pages: a folder, or names of pages. The front is not in the bar.
+entry	part	title	pages
+Front	front	LilyFrame	search
+Learn	learn	Learn	learn/
+Guides	guides	Guides	guides/
+AI	ai	AI	ai/

@@ -1,0 +1,440 @@
+{
+    "language.name": [
+        "f11e7968"
+    ],
+    "language.label": [
+        "2b35bf7f"
+    ],
+    "language.offer": [
+        "57183fd7"
+    ],
+    "course.name": [
+        "f197807d"
+    ],
+    "menu.label": [
+        "9987b8b2"
+    ],
+    "menu.beside": [
+        "db53400c"
+    ],
+    "menu.button": [
+        "240997d9"
+    ],
+    "menu.skip": [
+        "741a23da"
+    ],
+    "menu.enterprise": [
+        "5d5cb32d"
+    ],
+    "site.stage": [
+        "143909f7"
+    ],
+    "site.stageNote": [
+        "3556abe5"
+    ],
+    "search.open": [
+        "596d001d"
+    ],
+    "search.field": [
+        "dbd269ae"
+    ],
+    "search.close": [
+        "61ee43c0"
+    ],
+    "search.tries": [
+        "9c5ec0ed"
+    ],
+    "search.try1": [
+        "8fe98928"
+    ],
+    "search.try2": [
+        "43d1ad7b"
+    ],
+    "search.try3": [
+        "227e79a0"
+    ],
+    "search.loading": [
+        "e193e4ba"
+    ],
+    "search.failed": [
+        "b7bd3671"
+    ],
+    "search.count": [
+        "b2c1dd55"
+    ],
+    "search.none": [
+        "7a594563"
+    ],
+    "search.closest": [
+        "e846de29"
+    ],
+    "search.instead": [
+        "73f22824"
+    ],
+    "search.here": [
+        "36926551"
+    ],
+    "search.move": [
+        "c62bab28"
+    ],
+    "search.go": [
+        "6ddb6bbc"
+    ],
+    "search.leave": [
+        "54fb2fbc"
+    ],
+    "search.help": [
+        "4a425366"
+    ],
+    "search.keys": [
+        "a41b95a8"
+    ],
+    "pages.label": [
+        "a9f82117"
+    ],
+    "pages.sections": [
+        "32169e13"
+    ],
+    "pages.link": [
+        "7d2f9bca"
+    ],
+    "page.soon": [
+        "f4500bdb"
+    ],
+    "page.notTranslated": [
+        "ccf847c4"
+    ],
+    "page.outdated": [
+        "bd612177"
+    ],
+    "page.english": [
+        "abbf7c05"
+    ],
+    "steps.label": [
+        "52228bd2"
+    ],
+    "steps.previous": [
+        "77a99dd4"
+    ],
+    "steps.next": [
+        "805c102a"
+    ],
+    "code.copy": [
+        "307bdad2"
+    ],
+    "code.copied": [
+        "b520e420"
+    ],
+    "code.all": [
+        "08f31e92"
+    ],
+    "code.less": [
+        "6553164d"
+    ],
+    "code.whole": [
+        "d6a858d8"
+    ],
+    "code.lines": [
+        "3f4eedbb"
+    ],
+    "code.reset": [
+        "b06ce4c1"
+    ],
+    "code.take": [
+        "29ee3bdb"
+    ],
+    "code.change": [
+        "b691874e"
+    ],
+    "code.loading": [
+        "02ab7aee"
+    ],
+    "code.unloaded": [
+        "fb6ac4b3"
+    ],
+    "written.choose": [
+        "280a065f"
+    ],
+    "written.froglet": [
+        "99df5216"
+    ],
+    "written.html": [
+        "16319c58"
+    ],
+    "window.width": [
+        "aabfca7e"
+    ],
+    "window.pixels": [
+        "8ee8fb23"
+    ],
+    "window.light": [
+        "ebaf6fdd"
+    ],
+    "yet.label": [
+        "330f588c"
+    ],
+    "install.notYet": [
+        "9638f9b3",
+        "3171eea3"
+    ],
+    "install.since": [
+        "59085434"
+    ],
+    "install.files": [
+        "275537ae"
+    ],
+    "theme.label": [
+        "dd98b398"
+    ],
+    "theme.dark": [
+        "0c0b7f9e"
+    ],
+    "theme.light": [
+        "936d9ff5"
+    ],
+    "theme.auto": [
+        "811ee8fc"
+    ],
+    "theme.turn": [
+        "dd98b398"
+    ],
+    "foot.say": [
+        "eb237b25"
+    ],
+    "foot.by": [
+        "9df9648e"
+    ],
+    "foot.docs": [
+        "cbcc31a4"
+    ],
+    "foot.around": [
+        "727e897a"
+    ],
+    "foot.project": [
+        "884c72d5"
+    ],
+    "foot.home": [
+        "b44f3cba"
+    ],
+    "foot.author": [
+        "bc173f9c"
+    ],
+    "foot.licence": [
+        "29bc3b8b"
+    ],
+    "foot.made": [
+        "a778b5b8"
+    ],
+    "markdown.output": [
+        "81d588c6"
+    ],
+    "part/front": [
+        "6c901c1c"
+    ],
+    "part/guides": [
+        "4b7dc524"
+    ],
+    "part/ai": [
+        "06aec811"
+    ],
+    "group/learn/The page": [
+        "84286dc6"
+    ],
+    "group/learn/The application": [
+        "a8d17f93"
+    ],
+    "group/learn/Hand it over": [
+        "c5896e95"
+    ],
+    "group/learn/A larger application": [
+        "9e9193d6"
+    ],
+    "chapters/I": [
+        "fe01e0b4"
+    ],
+    "chapters/II": [
+        "8729d5de"
+    ],
+    "chapters/III": [
+        "89c9be18"
+    ],
+    "chapters/IV": [
+        "998f0b2e",
+        "691a286d"
+    ],
+    "page/search": [
+        "596d001d"
+    ],
+    "page/learn/index": [
+        "6313ace5"
+    ],
+    "page/learn/01-window": [
+        "232980cd"
+    ],
+    "page/learn/02-change": [
+        "af3c2be5"
+    ],
+    "page/learn/03-layout": [
+        "bfd69169"
+    ],
+    "page/learn/04-scripts": [
+        "79b311ec",
+        "4365d93a"
+    ],
+    "page/learn/05-modules": [
+        "c69cda15"
+    ],
+    "page/learn/06-identity": [
+        "1312cfa7"
+    ],
+    "page/learn/07-files": [
+        "b68f0b45"
+    ],
+    "page/learn/08-keep": [
+        "6df02075"
+    ],
+    "page/learn/09-menu": [
+        "e4a0d92b"
+    ],
+    "page/learn/10-node": [
+        "a197d082"
+    ],
+    "page/learn/11-one-file": [
+        "0708c409"
+    ],
+    "page/learn/12-inside": [
+        "95f5756d"
+    ],
+    "page/learn/13-froglet": [
+        "6dac1969",
+        "b453effb"
+    ],
+    "page/learn/14-screens": [
+        "06f06619"
+    ],
+    "page/guides/index": [
+        "933c4704"
+    ],
+    "page/guides/open-save": [
+        "7195682e"
+    ],
+    "page/guides/title-bar": [
+        "8b322499"
+    ],
+    "page/guides/network": [
+        "95bf6bc8"
+    ],
+    "page/guides/permissions": [
+        "a79d33f8"
+    ],
+    "page/guides/frameworks": [
+        "5052fd90"
+    ],
+    "page/guides/dark": [
+        "66767077"
+    ],
+    "page/guides/every-screen": [
+        "64276c67"
+    ],
+    "page/guides/memory": [
+        "abe41e31"
+    ],
+    "page/guides/picture-of-a-page": [
+        "e55e13dc"
+    ],
+    "page/guides/package": [
+        "e1e4346a"
+    ],
+    "page/ai/index": [
+        "26e1a624"
+    ],
+    "page/ai/set-up": [
+        "6aef61f3"
+    ],
+    "page/ai/try": [
+        "565eaa26"
+    ],
+    "page/ai/see": [
+        "d49cb1bc"
+    ],
+    "page/ai/allow": [
+        "9e0f8dd4"
+    ],
+    "page/ai/studio": [
+        "9de310b0"
+    ],
+    "question/learn/01-window": [
+        "8897bd2d"
+    ],
+    "question/learn/02-change": [
+        "e94f7df8"
+    ],
+    "question/learn/03-layout": [
+        "507e872c"
+    ],
+    "question/learn/04-scripts": [
+        "f91fc2eb",
+        "1380b9cd"
+    ],
+    "question/learn/05-modules": [
+        "e8a3a78d"
+    ],
+    "question/learn/06-identity": [
+        "360c3566"
+    ],
+    "question/learn/07-files": [
+        "b7f183fa"
+    ],
+    "question/learn/08-keep": [
+        "b348fda8"
+    ],
+    "question/learn/09-menu": [
+        "414f1a80"
+    ],
+    "question/learn/10-node": [
+        "b47f4111"
+    ],
+    "question/learn/11-one-file": [
+        "5c52c0e8"
+    ],
+    "question/learn/12-inside": [
+        "ed2a323c"
+    ],
+    "question/learn/13-froglet": [
+        "02aed01a",
+        "9be07a7c"
+    ],
+    "question/learn/14-screens": [
+        "54b20b6f"
+    ],
+    "question/guides/open-save": [
+        "aaf06007"
+    ],
+    "question/guides/title-bar": [
+        "764cd443"
+    ],
+    "question/guides/network": [
+        "a85ed50a"
+    ],
+    "question/guides/permissions": [
+        "cd2e56f0"
+    ],
+    "question/guides/frameworks": [
+        "b630e2ad"
+    ],
+    "question/guides/dark": [
+        "fffa544e"
+    ],
+    "question/guides/every-screen": [
+        "c700328a"
+    ],
+    "question/guides/memory": [
+        "dc82f286"
+    ],
+    "question/guides/picture-of-a-page": [
+        "13fef2dc"
+    ],
+    "question/guides/package": [
+        "8cc9c271"
+    ]
+}

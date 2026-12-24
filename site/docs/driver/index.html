@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A test one can change</title>
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="driver.css">
+<style>
+/* the piece alone, on the night, as wide as the home page's sections */
+html{background:#07161B}
+body{min-height:100vh;display:grid;align-content:center;padding:44px max(clamp(18px,4vw,60px),calc(50% - 700px)) 40px;background:#07161B}
+@media(max-width:860px){body{padding-top:22px;align-content:start}}
+</style>
+</head>
+<body>
+<main id="driver"></main>
+<script type="module">
+// ?lang=fr, ?example=form, ?examples=form (one alone: no choice), ?width=700 (as in a narrower column), ?play (it starts by itself), ?speed=3
+import { driver } from './driver.js'
+const ask = new URLSearchParams(location.search), root = document.querySelector('#driver'), lang = ask.get('lang') ?? 'en'
+document.documentElement.lang = lang; if (ask.has('width')) root.style.width = `${ask.get('width')}px`
+window.d = driver(root, { lang, speed: Number(ask.get('speed') ?? 1), example: ask.get('example') ?? ask.get('examples')?.split(',')[0] ?? 'words', ...(ask.has('examples') && { examples: ask.get('examples').split(',') }) })
+if (ask.has('play')) window.d.ready.then(() => window.d.run())
+</script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><title>Telegram</title>
+<link rel="stylesheet" href="../fonts.css"><link rel="stylesheet" href="../telegram.css">
+</head>
+<body>
+<header>
+  <h1>Telegram</h1>
+  <div class="mark"><svg viewBox="0 0 104 104"><g fill="none" stroke="#5D7A76" stroke-width="2"><circle cx="52" cy="52" r="49"/><circle cx="52" cy="52" r="41"/></g></svg><b>Old Quay</b>24 Dec.<br>18:40</div>
+</header>
+<form>
+  <label for="message">Message</label>
+  <input id="message" autocomplete="off" placeholder="In a few words">
+  <button type="button">Count</button>
+</form>
+<ol id="strips"></ol>
+<p id="count">0 words</p>
+<script>
+const message = document.querySelector('#message'), strips = document.querySelector('#strips'), count = document.querySelector('#count')
+
+document.querySelector('button').addEventListener('click', () => {
+  const words = message.value.split(' ').filter(word => word !== '')
+  strips.replaceChildren(...words.map(word => Object.assign(document.createElement('li'), { textContent: word })))
+  count.textContent = words.length + (words.length === 1 ? ' word' : ' words')
+})
+</script>
+</body>
+</html>

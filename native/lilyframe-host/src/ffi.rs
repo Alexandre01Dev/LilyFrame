@@ -795,7 +795,8 @@ impl Call {
     /// caught poisons the view.
     fn run<T>(&self, host: *const LfhHost, fallback: T, f: impl FnOnce(&mut Inner) -> T) -> T {
         let previous = CURRENT_HOST.with(|h| h.replace(host));
-        let result = catch_unwind(AssertUnwindSafe(|| f(self.inner())));
+        // (A panic of the page's work under a script's question is caught by the bridge: it poisons the view as well.)
+        let result = crate::failed::attempt(|| f(self.inner()));
         CURRENT_HOST.with(|h| h.set(previous));
         match result {
             Ok(value) => value,

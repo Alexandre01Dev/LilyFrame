@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Let it try the page, LilyFrame</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill='%234FB36B' d='M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z'/%3E%3Ccircle fill='%23F78BB6' cx='14.4' cy='5.6' r='2.9'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="../docs.css"><link rel="stylesheet" href="ai.css"><link rel="stylesheet" href="../driver/driver.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+<noscript><style>article{visibility:visible!important}</style></noscript>
+</head>
+<body>
+<main>
+
+<article lang="en">
+<h1>Let it try the page</h1>
+<p class="lead">A test opens the page, uses it as a visitor would, and compares what the page answers with what was expected. The assistant writes it with Playwright’s names, which it already knows. FrogLight plays it without a window.</p>
+
+<h2 id="here">Try one here</h2>
+<p>Change a word in the test, or in the page, and run it.</p>
+<div class="wide"><div class="driver-here"></div></div>
+
+<h2 id="run">Run the tests</h2>
+<p>The tests stand beside the page’s folder, and <code>--test</code> plays them. Each test has the page to itself, opened again from its file.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet</kbd>
+froglight test: pizza.test.flet (2 tests)
+  ok  a fifth answer makes five at the table (216 ms)
+  ok  nobody answers twice (511 ms)
+froglight test: 2 passed, 0 failed, 2 in all, 729 ms</pre>
+<p>Give a folder instead of a file, and every test in it is played, with those of the folders inside. The files end in <code>.test.flet</code>, <code>.spec.flet</code>, <code>.test.ts</code> or <code>.spec.ts</code>.</p>
+<table>
+<thead><tr><th>Option</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>--test-list</code></td><td>Gives the names of the tests and their lines. Plays none.</td></tr>
+<tr><td><code>--test-grep nobody</code></td><td>Plays those whose name holds this word.</td></tr>
+<tr><td><code>--test-isolation file</code></td><td>Keeps one page for all the tests of a file.</td></tr>
+<tr><td><code>--test-workers 2</code></td><td>Plays the files of a folder two at a time.</td></tr>
+<tr><td><code>--test-reporter jsonl</code></td><td>Adds a line of JSON for each event, for a program to read.</td></tr>
+</tbody>
+</table>
+<p class="care">For a folder, FrogLight starts a test server and leaves it running for the next time. <span class="yet"></span> No command stops it. End the program <code>froglight --test-serve</code> yourself.</p>
+
+<h2 id="find">Find</h2>
+<p>These are Playwright’s names. A name between quotes is a part of the text, in capitals or not. Add <code>{ exact: true }</code> to ask for the whole of it.</p>
+<table>
+<thead><tr><th>Write</th><th>What it finds</th></tr></thead>
+<tbody>
+<tr><td><code>getByRole("button", { name: "Count me in" })</code></td><td>An element by what it is, then by its text or its label.</td></tr>
+<tr><td><code>getByLabel("Your name")</code></td><td>A text field, by its <code>&lt;label for="…"></code>.</td></tr>
+<tr><td><code>getByText("at the table")</code></td><td>The smallest element that holds this text. Also a field, by what it contains.</td></tr>
+<tr><td><code>getByPlaceholder("Your name")</code></td><td>A field, by the words it shows while it is empty.</td></tr>
+<tr><td><code>locator("#count")</code></td><td>An element by its <code>id</code>. Also by its tag, by <code>tag#id</code>, or by <code>[name=who]</code>, <code>[href=/games]</code>, <code>[placeholder=…]</code>. A space goes down the tree.</td></tr>
+<tr><td><code>getByTestId("count")</code></td><td>The element with this <code>id</code>.</td></tr>
+<tr><td><code>.first()</code> <code>.last()</code> <code>.nth(1)</code></td><td>One among several.</td></tr>
+<tr><td><code>.filter({ hasText: "Nour" })</code></td><td>Those that hold this text.</td></tr>
+</tbody>
+</table>
+<p>Twenty-two roles are known: <code>button</code>, <code>link</code>, <code>textbox</code>, <code>checkbox</code>, <code>radio</code>, <code>combobox</code>, <code>slider</code>, <code>progressbar</code>, <code>meter</code>, <code>heading</code>, <code>img</code>, <code>list</code>, <code>listitem</code>, <code>table</code>, <code>row</code>, <code>cell</code>, <code>columnheader</code>, <code>navigation</code>, <code>main</code>, <code>banner</code>, <code>contentinfo</code> and <code>dialog</code>. The role comes from the tag: <code>&lt;button></code> has one, a <code>&lt;div role="button"></code> has none.</p>
+
+<h2 id="act">Act</h2>
+<p>FrogLight brings the element into view, waits until it can be used, then acts with a pointer and a keyboard as a person would.</p>
+<table>
+<thead><tr><th>Write</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>click()</code> <code>dblclick()</code> <code>hover()</code> <code>focus()</code></td><td>What the name says.</td></tr>
+<tr><td><code>check()</code> <code>uncheck()</code></td><td>Sets a checkbox or a radio button.</td></tr>
+<tr><td><code>fill("Lily")</code></td><td>Writes in an empty field.</td></tr>
+<tr><td><code>type("Lily")</code> <code>pressSequentially("Lily")</code></td><td>Types letter after letter.</td></tr>
+<tr><td><code>press("Enter")</code></td><td>Clicks the element, then presses the key. <code>ArrowDown</code> and <code>Meta+A</code> are also read.</td></tr>
+<tr><td><code>waitFor()</code></td><td>Waits until the element is there.</td></tr>
+<tr><td><code>screenshot("pizza.bmp")</code></td><td>Takes a picture of an element, or of the page.</td></tr>
+<tr><td><code>page.keyboard</code></td><td><code>press</code>, <code>type</code>, <code>insertText</code></td></tr>
+<tr><td><code>page.mouse</code></td><td><code>click</code>, <code>dblclick</code>, <code>move</code></td></tr>
+<tr><td><code>page.setViewportSize({ width: 360, height: 640 })</code></td><td>Gives the page another size, until the end of the file.</td></tr>
+<tr><td><code>page.waitForTimeout(500)</code></td><td>Lets half a second go by.</td></tr>
+</tbody>
+</table>
+
+<h2 id="check">Check</h2>
+<p>A check waits for the page. It fails after five seconds of the page’s own time, or 300 frames.</p>
+<table>
+<thead><tr><th>Write</th><th>What it asks</th></tr></thead>
+<tbody>
+<tr><td><code>toHaveText("5 at the table")</code></td><td>Is this the whole text?</td></tr>
+<tr><td><code>toContainText("5")</code></td><td>Is this in the text?</td></tr>
+<tr><td><code>toHaveCount(5)</code></td><td>Are there this many?</td></tr>
+<tr><td><code>toHaveValue("Lily")</code></td><td>Does the field hold this?</td></tr>
+<tr><td><code>toBeVisible()</code> <code>toBeHidden()</code> <code>toBeAttached()</code></td><td>Can one see it? Is it in the page?</td></tr>
+<tr><td><code>toBeChecked()</code> <code>toBeEnabled()</code> <code>toBeDisabled()</code> <code>toBeFocused()</code></td><td>In what state is it?</td></tr>
+<tr><td><code>expect(page).toHaveScreenshot("pizza.bmp")</code></td><td>Does the page look as it did? <a href="see.html#compare">Let it look</a> tells more.</td></tr>
+<tr><td><code>.not</code></td><td>Asks for the contrary: <code>expect(count).not.toContainText("5")</code>.</td></tr>
+</tbody>
+</table>
+
+<h2 id="fail">When a test fails</h2>
+<p>Here is a file with three mistakes, and what comes back.</p>
+<pre data-file="wrong.test.flet" data-type="flet" data-from="1">test("too many") {
+    page.locator("input").click();
+}
+
+test("a class") {
+    expect(page.locator(".pizza")).toBeVisible();
+}
+
+test("a check that does not exist") {
+    expect(page.locator("#count")).toHaveClass("big");
+}
+
+test("a variable") {
+    const count = page.locator("#count");
+    expect(count).toHaveText("4 at the table");
+    expect(count).not.toContainText("5");
+}</pre>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test wrong.test.flet</kbd>
+froglight test: wrong.test.flet (4 tests)
+  FAIL  too many
+        wrong.test.flet:2: locator("input"): 2 elements (strict mode: add .first() or narrow it)
+[CAPTURE] 1440x840 -> wrong.test.flet.0.failure.bmp
+  FAIL  a class
+        wrong.test.flet:6: expect(locator(".pizza")).toBeVisible() : got no element
+[CAPTURE] 1440x840 -> wrong.test.flet.1.failure.bmp
+  FAIL  a check that does not exist
+        wrong.test.flet:10: expect(locator).toHaveClass is not supported
+[CAPTURE] 1440x840 -> wrong.test.flet.2.failure.bmp
+  ok  a variable (367 ms)
+froglight test: 1 passed, 3 failed, 4 in all, 2008 ms</pre>
+<p>Two fields match <code>input</code>, so the test must say which one, or add <code>.first()</code>. A class is not read here, so <code>.pizza</code> finds nothing. The third check exists in Playwright and not here.</p>
+<p>With <code>--test-reporter jsonl</code>, the same thing also comes on one line.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet --test-reporter jsonl</kbd>
+PWTEST {"event":"fail","index":0,"name":"a fifth answer makes five at the table","ms":913.7,"file":"pizza.test.flet","line":5,"message":"expect(locator(\"#count\")).toHaveText(\"5 at the table\") : got \"41 at the table\"","screenshot":"pizza.test.flet.0.failure.bmp"}</pre>
+
+<h2 id="missing">What is not there</h2>
+<p><span class="yet"></span> These names are refused, and the message says so: <code>test.beforeEach</code>, <code>test.only</code>, <code>if</code>, <code>for</code>, <code>selectOption</code>, <code>dragTo</code>, <code>setInputFiles</code>, <code>tap</code>, <code>getByAltText</code>, <code>getByTitle</code>, <code>page.evaluate</code>, <code>page.route</code>, <code>page.reload</code>, <code>toHaveURL</code>, <code>toHaveTitle</code>, <code>toHaveClass</code>, <code>toHaveAttribute</code>, <code>toHaveCSS</code>.</p>
+<p>The rest is worth knowing, because nothing tells you.</p>
+<ul>
+<li>A class, <code>a > b</code>, <code>[type=…]</code> and <code>[aria-label=…]</code> find nothing. Give an <code>id</code> to what you test.</li>
+<li><code>getByLabel</code> does not read <code>aria-label</code>, and does not find a checkbox. Use its <code>id</code>.</li>
+<li><code>getByTestId</code> reads the <code>id</code>. It does not read <code>data-testid</code>.</li>
+<li><code>page.goto</code> does nothing. The page is the one named by <code>--site</code>.</li>
+<li>On a Mac, <code>fill</code> writes in front of the words that a field already holds, and <code>clear</code> does nothing. Use <code>press("Meta+A")</code>, then <code>type</code>.</li>
+<li>After the <code>Tab</code> key, what is typed still goes to the field before. Click each field.</li>
+</ul>
+<h3 id="again">A failure that goes away</h3>
+<p>We played the two tests of the pizza page 404 times on 24 December 2026. Once, one of them failed although the page was right, and it passed the next time. Play a failed test again before you change the page.</p>
+
+<p class="run-note">Every name on this page was tried on 24 December 2026 with FrogLight <code>ab7d54bc</code>, on a Mac (macOS 26.1, Apple M2). FrogLight’s own log is left out.</p>
+</article>
+
+<article lang="fr">
+<h1>Le laisser essayer la page</h1>
+<p class="lead">Un test ouvre la page, s’en sert comme un visiteur, et compare ce qu’elle répond à ce qui était attendu. L’assistant l’écrit avec les noms de Playwright, qu’il connaît déjà. FrogLight le joue sans fenêtre.</p>
+
+<h2 id="here">Essayez ici</h2>
+<p>Changez un mot dans le test, ou dans la page, et lancez-le.</p>
+<div class="wide"><div class="driver-here"></div></div>
+
+<h2 id="run">Lancer les tests</h2>
+<p>Les tests sont à côté du dossier de la page, et <code>--test</code> les joue. Chaque test a la page pour lui seul, rouverte depuis son fichier.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet</kbd>
+froglight test: pizza.test.flet (2 tests)
+  ok  une cinquième réponse, et on est cinq (230 ms)
+  ok  personne ne répond deux fois (449 ms)
+froglight test: 2 passed, 0 failed, 2 in all, 680 ms</pre>
+<p>Donnez un dossier au lieu d’un fichier, et tous ses tests sont joués, avec ceux des dossiers qu’il contient. Les fichiers finissent par <code>.test.flet</code>, <code>.spec.flet</code>, <code>.test.ts</code> ou <code>.spec.ts</code>.</p>
+<table>
+<thead><tr><th>Option</th><th>Ce qu’elle fait</th></tr></thead>
+<tbody>
+<tr><td><code>--test-list</code></td><td>Donne le nom des tests et leur ligne. N’en joue aucun.</td></tr>
+<tr><td><code>--test-grep personne</code></td><td>Joue ceux dont le nom contient ce mot.</td></tr>
+<tr><td><code>--test-isolation file</code></td><td>Garde une seule page pour tous les tests d’un fichier.</td></tr>
+<tr><td><code>--test-workers 2</code></td><td>Joue les fichiers d’un dossier deux par deux.</td></tr>
+<tr><td><code>--test-reporter jsonl</code></td><td>Ajoute une ligne de JSON à chaque étape, pour qu’un programme la lise.</td></tr>
+</tbody>
+</table>
+<p class="care">Pour un dossier, FrogLight lance un serveur de tests et le laisse en marche pour la fois suivante. <span class="yet"></span> Aucune commande ne l’arrête. Fermez vous-même le programme <code>froglight --test-serve</code>.</p>
+
+<h2 id="find">Trouver</h2>
+<p>Ce sont les noms de Playwright. Un nom entre guillemets est une partie du texte, en majuscules ou non. Ajoutez <code>{ exact: true }</code> pour le demander en entier.</p>
+<table>
+<thead><tr><th>Écrire</th><th>Ce que cela trouve</th></tr></thead>
+<tbody>
+<tr><td><code>getByRole("button", { name: "Je viens" })</code></td><td>Un élément par ce qu’il est, puis par son texte ou son étiquette.</td></tr>
+<tr><td><code>getByLabel("Votre nom")</code></td><td>Un champ de texte, par son <code>&lt;label for="…"></code>.</td></tr>
+<tr><td><code>getByText("à table")</code></td><td>Le plus petit élément qui contient ce texte. Aussi un champ, par ce qu’il contient.</td></tr>
+<tr><td><code>getByPlaceholder("Votre nom")</code></td><td>Un champ, par les mots qu’il montre tant qu’il est vide.</td></tr>
+<tr><td><code>locator("#count")</code></td><td>Un élément par son <code>id</code>. Aussi par sa balise, par <code>balise#id</code>, ou par <code>[name=who]</code>, <code>[href=/games]</code>, <code>[placeholder=…]</code>. Une espace descend dans l’arbre.</td></tr>
+<tr><td><code>getByTestId("count")</code></td><td>L’élément qui a cet <code>id</code>.</td></tr>
+<tr><td><code>.first()</code> <code>.last()</code> <code>.nth(1)</code></td><td>Un parmi plusieurs.</td></tr>
+<tr><td><code>.filter({ hasText: "Nour" })</code></td><td>Ceux qui contiennent ce texte.</td></tr>
+</tbody>
+</table>
+<p>Vingt-deux rôles sont connus : <code>button</code>, <code>link</code>, <code>textbox</code>, <code>checkbox</code>, <code>radio</code>, <code>combobox</code>, <code>slider</code>, <code>progressbar</code>, <code>meter</code>, <code>heading</code>, <code>img</code>, <code>list</code>, <code>listitem</code>, <code>table</code>, <code>row</code>, <code>cell</code>, <code>columnheader</code>, <code>navigation</code>, <code>main</code>, <code>banner</code>, <code>contentinfo</code> et <code>dialog</code>. Le rôle vient de la balise : <code>&lt;button></code> en a un, <code>&lt;div role="button"></code> n’en a pas.</p>
+
+<h2 id="act">Agir</h2>
+<p>FrogLight amène l’élément à l’écran, attend qu’on puisse s’en servir, puis agit avec un pointeur et un clavier, comme une personne.</p>
+<table>
+<thead><tr><th>Écrire</th><th>Ce que cela fait</th></tr></thead>
+<tbody>
+<tr><td><code>click()</code> <code>dblclick()</code> <code>hover()</code> <code>focus()</code></td><td>Un clic, deux clics, un passage du pointeur, le curseur dans l’élément.</td></tr>
+<tr><td><code>check()</code> <code>uncheck()</code></td><td>Coche ou décoche une case, choisit un bouton radio.</td></tr>
+<tr><td><code>fill("Lily")</code></td><td>Écrit dans un champ vide.</td></tr>
+<tr><td><code>type("Lily")</code> <code>pressSequentially("Lily")</code></td><td>Tape lettre après lettre.</td></tr>
+<tr><td><code>press("Enter")</code></td><td>Clique sur l’élément, puis appuie sur la touche. <code>ArrowDown</code> et <code>Meta+A</code> sont lus aussi.</td></tr>
+<tr><td><code>waitFor()</code></td><td>Attend que l’élément soit là.</td></tr>
+<tr><td><code>screenshot("pizza.bmp")</code></td><td>Prend l’image d’un élément, ou de la page.</td></tr>
+<tr><td><code>page.keyboard</code></td><td><code>press</code>, <code>type</code>, <code>insertText</code></td></tr>
+<tr><td><code>page.mouse</code></td><td><code>click</code>, <code>dblclick</code>, <code>move</code></td></tr>
+<tr><td><code>page.setViewportSize({ width: 360, height: 640 })</code></td><td>Donne une autre taille à la page, jusqu’à la fin du fichier.</td></tr>
+<tr><td><code>page.waitForTimeout(500)</code></td><td>Laisse passer une demi-seconde.</td></tr>
+</tbody>
+</table>
+
+<h2 id="check">Vérifier</h2>
+<p>Une vérification attend la page. Elle échoue au bout de cinq secondes du temps de la page, soit 300 images.</p>
+<table>
+<thead><tr><th>Écrire</th><th>Ce que cela demande</th></tr></thead>
+<tbody>
+<tr><td><code>toHaveText("5 à table")</code></td><td>Est-ce le texte entier ?</td></tr>
+<tr><td><code>toContainText("5")</code></td><td>Est-ce dans le texte ?</td></tr>
+<tr><td><code>toHaveCount(5)</code></td><td>Y en a-t-il autant ?</td></tr>
+<tr><td><code>toHaveValue("Lily")</code></td><td>Le champ contient-il cela ?</td></tr>
+<tr><td><code>toBeVisible()</code> <code>toBeHidden()</code> <code>toBeAttached()</code></td><td>Le voit-on ? Est-il dans la page ?</td></tr>
+<tr><td><code>toBeChecked()</code> <code>toBeEnabled()</code> <code>toBeDisabled()</code> <code>toBeFocused()</code></td><td>Dans quel état est-il ?</td></tr>
+<tr><td><code>expect(page).toHaveScreenshot("pizza.bmp")</code></td><td>La page est-elle restée la même à l’œil ? <a href="see.html#compare">Le laisser regarder</a> en dit plus.</td></tr>
+<tr><td><code>.not</code></td><td>Demande le contraire : <code>expect(count).not.toContainText("5")</code>.</td></tr>
+</tbody>
+</table>
+
+<h2 id="fail">Quand un test échoue</h2>
+<p>Voici un fichier avec trois erreurs, et ce qui revient.</p>
+<pre data-file="wrong.test.flet" data-type="flet" data-from="1">test("trop de champs") {
+    page.locator("input").click();
+}
+
+test("une classe") {
+    expect(page.locator(".pizza")).toBeVisible();
+}
+
+test("une vérification qui n’existe pas") {
+    expect(page.locator("#count")).toHaveClass("big");
+}
+
+test("une variable") {
+    const count = page.locator("#count");
+    expect(count).toHaveText("4 à table");
+    expect(count).not.toContainText("5");
+}</pre>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test wrong.test.flet</kbd>
+froglight test: wrong.test.flet (4 tests)
+  FAIL  trop de champs
+        wrong.test.flet:2: locator("input"): 2 elements (strict mode: add .first() or narrow it)
+[CAPTURE] 1440x840 -> wrong.test.flet.0.failure.bmp
+  FAIL  une classe
+        wrong.test.flet:6: expect(locator(".pizza")).toBeVisible() : got no element
+[CAPTURE] 1440x840 -> wrong.test.flet.1.failure.bmp
+  FAIL  une vérification qui n’existe pas
+        wrong.test.flet:10: expect(locator).toHaveClass is not supported
+[CAPTURE] 1440x840 -> wrong.test.flet.2.failure.bmp
+  ok  une variable (476 ms)
+froglight test: 1 passed, 3 failed, 4 in all, 2347 ms</pre>
+<p>Deux champs répondent à <code>input</code> : le test doit dire lequel, ou ajouter <code>.first()</code>. Les classes ne sont pas lues ici, donc <code>.pizza</code> ne trouve rien. La troisième vérification existe dans Playwright, et pas ici.</p>
+<p>Avec <code>--test-reporter jsonl</code>, la même chose arrive aussi en une ligne.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet --test-reporter jsonl</kbd>
+PWTEST {"event":"fail","index":0,"name":"une cinquième réponse, et on est cinq","ms":553.9,"file":"pizza.test.flet","line":5,"message":"expect(locator(\"#count\")).toHaveText(\"5 à table\") : got \"41 à table\"","screenshot":"pizza.test.flet.0.failure.bmp"}</pre>
+
+<h2 id="missing">Ce qui n’y est pas</h2>
+<p><span class="yet"></span> Ces noms sont refusés, et le message le dit : <code>test.beforeEach</code>, <code>test.only</code>, <code>if</code>, <code>for</code>, <code>selectOption</code>, <code>dragTo</code>, <code>setInputFiles</code>, <code>tap</code>, <code>getByAltText</code>, <code>getByTitle</code>, <code>page.evaluate</code>, <code>page.route</code>, <code>page.reload</code>, <code>toHaveURL</code>, <code>toHaveTitle</code>, <code>toHaveClass</code>, <code>toHaveAttribute</code>, <code>toHaveCSS</code>.</p>
+<p>Le reste est à savoir, parce que rien ne vous le dit.</p>
+<ul>
+<li>Une classe, <code>a > b</code>, <code>[type=…]</code> et <code>[aria-label=…]</code> ne trouvent rien. Donnez un <code>id</code> à ce que vous testez.</li>
+<li><code>getByLabel</code> ne lit pas <code>aria-label</code> et ne trouve pas une case à cocher. Prenez son <code>id</code>.</li>
+<li><code>getByTestId</code> lit l’<code>id</code>. Il ne lit pas <code>data-testid</code>.</li>
+<li><code>page.goto</code> ne fait rien. La page est celle que nomme <code>--site</code>.</li>
+<li>Sur un Mac, <code>fill</code> écrit devant les mots déjà présents dans un champ, et <code>clear</code> ne fait rien. Employez <code>press("Meta+A")</code>, puis <code>type</code>.</li>
+<li>Après la touche <code>Tab</code>, ce qu’on tape va encore dans le champ d’avant. Cliquez dans chaque champ.</li>
+</ul>
+<h3 id="again">Un échec qui s’en va</h3>
+<p>Nous avons joué 404 fois les deux tests de la page de la pizza, le 24 décembre 2026. Une fois, l’un des deux a échoué alors que la page était juste ; la fois suivante, il a passé. Rejouez un test en échec avant de changer la page.</p>
+
+<p class="run-note">Chaque nom de cette page a été essayé le 24 décembre 2026 avec FrogLight <code>ab7d54bc</code>, sur un Mac (macOS 26.1, Apple M2). Le journal de FrogLight n’est pas reproduit.</p>
+</article>
+</main>
+<script type="module" src="../docs.js"></script>
+<script type="module" src="try.js"></script>
+</body>
+</html>

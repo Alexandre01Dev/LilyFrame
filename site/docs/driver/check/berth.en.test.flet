@@ -1,0 +1,448 @@
+test("refuses a boat that is too long") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("takes a boat of 9 metres") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+
+test("2 without line 2") {
+    ;
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("3 without line 3") {
+    page.getByLabel("Boat").fill("Petrel");
+    ;
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("4 without line 4") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    ;
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("5 without line 5") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    ;
+}
+
+test("6 Boat cut") {
+    page.getByLabel("Boa").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("7 Boat small") {
+    page.getByLabel("boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("8 Boat nothing") {
+    page.getByLabel("").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("9 Petrel cut") {
+    page.getByLabel("Boat").fill("Petre");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("10 Petrel small") {
+    page.getByLabel("Boat").fill("petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("11 Petrel nothing") {
+    page.getByLabel("Boat").fill("");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("12 Length cut") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Lengt").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("13 Length small") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("14 Length nothing") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("15 14 cut") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("1");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("16 14 small") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("17 14 nothing") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("18 button cut") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("butto", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("19 button small") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("20 button nothing") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("21 Book cut") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Boo" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("22 Book small") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("23 Book nothing") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("24 #answer cut") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answe")).toHaveText("12 metres at most.");
+}
+
+test("25 #answer small") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("26 #answer nothing") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("")).toHaveText("12 metres at most.");
+}
+
+test("27 12 metres at most. cut") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most");
+}
+
+test("28 12 metres at most. small") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("29 12 metres at most. nothing") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("");
+}
+
+test("30 not.toHaveText") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).not.toHaveText("12 metres at most.");
+}
+
+test("31 toContainText") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toContainText("12 metres at most.");
+}
+
+test("32 toHaveValue") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveValue("12 metres at most.");
+}
+
+test("33 without line 9") {
+    ;
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("34 without line 10") {
+    page.getByLabel("Boat").fill("Heron");
+    ;
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("35 without line 11") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    ;
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("36 without line 12") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    ;
+}
+
+test("37 Boat cut") {
+    page.getByLabel("Boa").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("38 Boat small") {
+    page.getByLabel("boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("39 Boat nothing") {
+    page.getByLabel("").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("40 Heron cut") {
+    page.getByLabel("Boat").fill("Hero");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("41 Heron small") {
+    page.getByLabel("Boat").fill("heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("42 Heron nothing") {
+    page.getByLabel("Boat").fill("");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("43 Length cut") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Lengt").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("44 Length small") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("45 Length nothing") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("46 9 cut") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("47 9 small") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("48 9 nothing") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("49 button cut") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("butto", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("50 button small") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("51 button nothing") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("52 Book cut") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Boo" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("53 Book small") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("54 Book nothing") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("55 #answer cut") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answe")).toHaveText("Heron has berth 12.");
+}
+
+test("56 #answer small") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}
+
+test("57 #answer nothing") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("")).toHaveText("Heron has berth 12.");
+}
+
+test("58 Heron has berth 12. cut") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12");
+}
+
+test("59 Heron has berth 12. small") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("heron has berth 12.");
+}
+
+test("60 Heron has berth 12. nothing") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("");
+}
+
+test("61 not.toHaveText") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).not.toHaveText("Heron has berth 12.");
+}
+
+test("62 toContainText") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toContainText("Heron has berth 12.");
+}
+
+test("63 toHaveValue") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveValue("Heron has berth 12.");
+}
