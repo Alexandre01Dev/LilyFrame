@@ -5030,13 +5030,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// The breaks to avoid a box kept whole carries from its first and last in-flow descendants, as their container
     /// carries them (CSS Fragmentation 3 §3.1; WPT css-break `break-between-avoid-009`: a block with `break-before:
-    /// avoid` first in a box with `break-inside: avoid`): none from inside a scroll container.
-    fn carried_avoids(&self, record: &BoxRecord) -> u32 {
+    /// avoid` first in a box with `break-inside: avoid`): none from inside a scroll container. With `forced`, their forced
+    /// breaks too, whatever its overflow, but not from columns of its own: those of a box with no height, which has no break
+    /// inside it, and of a grid's or a flex line's item (Edge 159, probed; WPT css-break
+    /// `grid/grid-item-fragmentation-045`: `break-after: column` on the empty child of an empty block; not a block's child
+    /// kept whole, `monolithic-content-with-forced-break-001`).
+    fn carried_breaks(&self, record: &BoxRecord, forced: bool) -> u32 {
+        use multicol_flags::{AVOID_BREAK_AFTER, AVOID_BREAK_BEFORE, BREAK_AFTER, BREAK_BEFORE};
         let mut carried = 0;
-        for (bit, last) in [(multicol_flags::AVOID_BREAK_BEFORE, false), (multicol_flags::AVOID_BREAK_AFTER, true)] {
+        for (bit, last) in [(AVOID_BREAK_BEFORE, false), (AVOID_BREAK_AFTER, true), (BREAK_BEFORE, false), (BREAK_AFTER, true)] {
+            let force = matches!(bit, BREAK_BEFORE | BREAK_AFTER);
+            if force && !forced {
+                continue;
+            }
             let mut at = *record;
             for _ in 0..MAX_CARRIED_DEPTH {
-                if at.node & VARIANT != 0 || !matches!(self.style(at.node).overflow_y(), Overflow::Visible | Overflow::Clip) {
+                let within = if force { self.multicol_of(at.node).is_some() } else { !matches!(self.style(at.node).overflow_y(), Overflow::Visible | Overflow::Clip) };
+                if at.node & VARIANT != 0 || within {
                     break;
                 }
                 let children = &self.ws.record_children[at.children as usize..(at.children + at.child_count) as usize];
@@ -5908,8 +5918,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let mut flags = pass.break_flags(laid.node) | pass.spanner_edges(&laid);
             // A forced break before an empty box that only empty ones precede in its parent: none, as they are at no place
             // to break at yet (Chromium 152, probed; WPT css-break `grid/grid-lanes/overflow-clip-003`).
+            let mut leads = false;
             if let Some(around) = open.last_mut() {
                 let hollow = pass.is_hollow(&laid);
+                leads = around.led == Some(true) && laid.height <= 0.0;
                 if hollow && around.led == Some(true) {
                     flags &= !multicol_flags::BREAK_BEFORE;
                 }
@@ -5960,6 +5972,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     None => {}
                 }
             }
+            // Whether it carries its content's forced breaks when it is kept whole.
+            let carries = laid.height <= 0.0
+                || open.last().is_some_and(|own| {
+                    own.plan != NONE
+                        && matches!(pass.own_style(pass.ws.records[boxes[own.index].record as usize].node).display, Display::Grid | Display::Flex)
+                });
             // (Split with `break-inside: avoid`: taller than the columns, its first piece pushed on: `TALL_AVOID`.)
             let tall_avoid = if fragmentation != Fragmentation::Whole && flags & multicol_flags::AVOID_BREAK_INSIDE != 0 { TALL_AVOID } else { 0 };
             // A multi-column container nested in these columns (`Band`): in rows that go on in them, once they are known.
@@ -6118,7 +6136,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     margin_after: laid.margins.bottom,
                     flags: before.get()
                         | (flags & AFTER)
-                        | if fragmentation == Fragmentation::Whole { pass.carried_avoids(&laid) } else { tall_avoid }
+                        | if fragmentation == Fragmentation::Whole { pass.carried_breaks(&laid, carries) & if leads { !multicol_flags::BREAK_BEFORE } else { !0 } } else { tall_avoid }
                         // (A float of no children is one piece, its own: `IN_FLOAT` here, not when it closes.)
                         | match (fragmentation, pass.floating(laid.node)) {
                             (Fragmentation::Whole, true) => MARGIN_FITS | IN_FLOAT,
@@ -6179,6 +6197,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     if mark & SET_STARTS != 0 {
                         if set != NONE {
                             found.close(items, boxes, set as usize, bottom)?;
+                            // (No break after a grid's first rows when the next one is at its top all the same: nothing is above it.)
+                            let at = if order == NONE { next } else { found.orders[(order + next) as usize] };
+                            if self.rows_of(&laid).is_some_and(|rows| rows[at as usize].top <= self.head_of(&laid) + 1e-6)
+                                && let Some(join) = items.last_mut()
+                            {
+                                join.flags &= !multicol_flags::BREAK_AFTER;
+                            }
                         }
                         // The room above a grid's first row with an item, as above.
                         let at = if order == NONE { next } else { found.orders[(order + next) as usize] };

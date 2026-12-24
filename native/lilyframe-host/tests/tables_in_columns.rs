@@ -452,3 +452,33 @@ fn a_grid_s_absolute_child_is_aligned_in_its_height_in_columns() {
         ],
     );
 }
+
+/// A box with no height hands its first and last children's forced breaks to its container, a block or a grid; a grid's item
+/// kept whole does too, a block's child kept whole does not; nothing breaks after empty rows at a grid's top (Edge 159).
+#[test]
+fn an_empty_box_hands_on_the_forced_breaks_in_it() {
+    let page = |display: &str, before: &str, held: &str| {
+        format!(r#"<section><div style="display:{display}">{before}{held}<p id=a></p></div></section>"#)
+    };
+    let (after, start) = ("<div><div style='break-after:column'></div></div>", "<div><div style='break-before:column'></div></div>");
+    let whole = "<div style='contain:size;height:20px'><div style='break-after:column'></div></div>";
+    let contents = [
+        (page("block", "", after), 110.0, 0.0),
+        (page("block", "<p></p>", after), 110.0, 0.0),
+        (page("block", "<p></p>", start), 110.0, 0.0),
+        (page("block", "<div></div>", start), 0.0, 0.0),
+        (page("block", "", whole), 0.0, 20.0),
+        (page("grid", "<p></p>", after), 110.0, 0.0),
+        (page("grid", "<p></p>", start), 110.0, 0.0),
+        (page("grid", "", after), 0.0, 0.0),
+        (page("grid;row-gap:10px", "", after), 110.0, 0.0),
+        (page("grid", "", whole), 110.0, 0.0),
+    ];
+    let told: Vec<[[f64; 4]; 1]> = contents.iter().map(|&(_, x, y)| [[x, y, 100.0, 40.0]]).collect();
+    let contents: Vec<(&str, &[[f64; 4]])> = contents.iter().zip(&told).map(|(content, told)| (content.0.as_str(), &told[..])).collect();
+    check(
+        "empty-breaks",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} p{margin:0;height:40px;contain:size}",
+        &contents,
+    );
+}
