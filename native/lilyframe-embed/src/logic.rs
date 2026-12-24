@@ -442,7 +442,11 @@ pub fn world(program: &Program, side: &Rc<Side>) -> Result<(FrogletWorld, Place)
     let place = Place::free()?;
     NEXT.with(|n| *n.borrow_mut() = Some((running, side.clone())));
     let world = FrogletWorld::open(&place.path, "lfe_froglet");
-    NEXT.with(|n| n.borrow_mut().take());
+    // (Not taken: what the engine opened is not this library. Its file was replaced, and that name brought the new one.)
+    if NEXT.with(|n| n.borrow_mut().take()).is_some() {
+        let file = library::own_file().unwrap_or_else(|| place.path.clone());
+        return Err(format!("{} was replaced or moved while it is in use: start the program again", file.display()));
+    }
     Ok((world?, place))
 }
 
