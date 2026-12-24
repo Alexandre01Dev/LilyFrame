@@ -2683,12 +2683,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         holds
     }
 
-    /// Whether a child is a block in its parent's flow that holds a multi-column container (`holds_columns`).
+    /// Whether a child is a block in its parent's flow that holds a multi-column container (`holds_columns`), or a
+    /// container that stacks its children as blocks (`multicol::stacks_blocks`).
     fn flows_columns(&mut self, child: u32, depth: usize) -> bool {
         self.in_flow(child)
             && !self.floating(child)
             && !self.inline_level(child)
-            && self.own_style(child).display.is_block()
+            && multicol::stacks_blocks(self.own_style(child))
             && self.holds_columns(child, depth)
     }
 
@@ -9323,7 +9324,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     columns,
                     (child_base, child_count, result_base, runs_at_entry, statics),
                     (content_top, content_left, available_width),
-                    inner_height,
+                    (inner_height, sizes.given_height),
                     maximum,
                     ends,
                 )?;

@@ -113,6 +113,14 @@ impl Workspace {
     }
 }
 
+/// Whether a box's in-flow children stack in its block direction as blocks do: a block container's, or a single-line
+/// column flex container's items (`Pass::fragmentation` breaks them as blocks). Chromium 152 lets a multi-column
+/// container among them go on in rows in the columns around as in a block (probed: wptfix/probe/fx/p012.html; WPT
+/// css-break `flexbox/single-line-column-flex-fragmentation-012`).
+pub(super) fn stacks_blocks(style: &Style) -> bool {
+    style.display.is_block() || style.display == Display::Flex && style.direction == FlexDirection::Column && style.wrap == FlexWrap::NoWrap
+}
+
 /// The most multi-column containers around one that lays those nested in it out in rows (`Band`, `Pass::compute_core`):
 /// each of its layouts is a pass of its own for the boxes in it that hold columns (`Pass::band_stamp`), so a box under
 /// k of them may be laid out 2^k times as often as elsewhere; deeper ones stay as in one column (Chromium has no such
@@ -2359,7 +2367,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// and how many columns hold content (at most `u16::MAX`, which the display list's rules use: audit of 2026-11-25,
     /// A1), and with spanners, its entry of rows (`Workspace::column_rows`), which its record completes. `definite` is
     /// the content box's definite height (then the columns are that tall when `column-fill: auto`, at most that tall
-    /// when balanced), `maximum` its maximum. Its own runs between blocks broken between their lines come back with the
+    /// when balanced), `given` whether that height is one its parent gave it (flexed, stretched: `Sizing::given_height`),
+    /// `maximum` its maximum. Its own runs between blocks broken between their lines come back with the
     /// frame the painter breaks them again in ([`OwnRuns`]). Its own absolute children's static positions (theirs in
     /// `Workspace::statics` from `statics`) go to their columns ([`OwnStatic`]). `ends`: what `text-box-trim` its first and
     /// last lines have.
@@ -2372,7 +2381,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         columns: Columns,
         (child_base, child_count, result_base, runs_at, statics): (usize, usize, usize, usize, usize),
         (content_top, content_left, available): (f64, f64, f64),
-        definite: Option<f64>,
+        (definite, given): (Option<f64>, bool),
         maximum: Option<f64>,
         ends: u8,
     ) -> Result<(f64, u16, Option<usize>, Option<OwnRuns>, [Option<f64>; 2]), PassError> {
@@ -2430,8 +2439,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let banding = band_height.map(|_| (node, probe));
         self.trims_columns = style.text_box & text_box::BOTH != 0;
         // In such rows with spanners, in an automatic height, its spanners' pieces too (`Pass::share_banded_spans`),
-        // when what they hold lets them.
-        let mut span_pieces = banded.is_some() && definite.is_none() && column_height.is_none() && !wraps;
+        // when what they hold lets them. (A height its parent gave it is one these rows gave it first: an item of a
+        // single-line column flex container, flexed to its content's height, `stacks_blocks`.)
+        let mut span_pieces = banded.is_some() && (definite.is_none() || given) && column_height.is_none() && !wraps;
         loop {
             let mut budget = FLOAT_BAND_BUDGET.saturating_add(child_count.saturating_mul(4));
             // Its own runs between its blocks, still pending (`Pass::keep_run`), in the order of their children.
@@ -4254,10 +4264,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
     }
 
-    /// Whether `node` is in `outer`'s flow through in-flow blocks alone (`Pass::flows_columns`). Not yet in a flex or
-    /// grid item, a float or an inline block: their pieces are broken in parallel or kept whole, not as the rows' are
-    /// (Chromium 152 goes on with the rows of one in a flex item too, probed: wptfix/probe/nest/n3.html; laid out in
-    /// rows there, WPT css-break `flexbox/single-line-column-flex-fragmentation-046` lost its boxes).
+    /// Whether `node` is in `outer`'s flow through in-flow blocks alone, or items of single-line column flex containers,
+    /// which stack as blocks do (`stacks_blocks`, `Pass::flows_columns`). Not yet in other flex or grid items, a float or
+    /// an inline block: their pieces are broken in parallel or kept whole, not as the rows' are (Chromium 152 goes on
+    /// with the rows of one in a flex item too, probed: wptfix/probe/nest/n3.html).
     fn flows_from(&self, outer: u32, node: u32) -> bool {
         let outer = self.source_of(outer);
         let mut at = self.source.parent(self.source_of(node));
@@ -4268,7 +4278,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     if self.in_flow(parent)
                         && !self.floating(parent)
                         && !self.inline_level(parent)
-                        && self.own_style(parent).display.is_block() =>
+                        && stacks_blocks(self.own_style(parent)) =>
                 {
                     at = self.source.parent(parent);
                 }
