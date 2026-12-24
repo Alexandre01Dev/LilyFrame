@@ -13,6 +13,7 @@ use crate::test_alloc::allocations;
 use crate::text::{Font, FontMetrics, TextStyle};
 
 mod nesting;
+mod wrapped_boxes;
 
 /// The text tests' font: 16 px, letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2 (lines of 18).
 fn font() -> Arc<Font> {

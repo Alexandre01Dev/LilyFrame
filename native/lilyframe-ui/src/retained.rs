@@ -1468,6 +1468,7 @@ impl UiDocument {
                 "outputs",
                 vec(&self.inserted_by_op) + vec(&self.inserted) + vec(&self.commands),
             ),
+            ("lines", self.kept_lines.borrow().heap_bytes()),
         ];
         report.extend(self.engine.heap_report());
         report
@@ -1765,6 +1766,8 @@ pub struct UiDocument {
     /// The painter's inline runs of each block container as it last drew them (`paint::CachedRuns`): drawn again from
     /// here while the block's layout, content box and place are the same and no node in it was touched since.
     pub(crate) run_cache: std::cell::RefCell<std::collections::HashMap<u32, paint::CachedRuns>>,
+    /// The lines of the containers last asked where something in them is (`lines`).
+    kept_lines: std::cell::RefCell<lines::KeptLines>,
     /// Hit-testing's list of the stacking contexts it gathers (`pointer::Hit::layers_of`), kept between hit tests as
     /// the painter's.
     pub(crate) hit_layers: std::cell::RefCell<Vec<pointer::GatheredHit>>,
@@ -1923,6 +1926,7 @@ impl UiDocument {
             extents: std::cell::RefCell::default(),
             scroll_rooms: std::cell::RefCell::new((u64::MAX, u64::MAX, Vec::new())),
             run_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            kept_lines: std::cell::RefCell::default(),
             hit_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,
             ruby_columns: 0,
@@ -5146,6 +5150,7 @@ mod perf_tests;
 mod taffy_layout;
 pub use paint::{CommandBudget, DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
 
+mod lines;
 mod space;
 
 mod strings;

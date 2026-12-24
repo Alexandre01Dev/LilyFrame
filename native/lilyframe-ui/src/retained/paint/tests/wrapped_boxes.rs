@@ -1,0 +1,123 @@
+//! Inline boxes that go over several lines: where each line has them, for a press and for their background.
+
+use super::*;
+use crate::flex::VerticalAlign;
+use crate::retained::Strut;
+
+/// A block `width` wide whose lines are in `font`.
+fn block(width: f64, font: u32) -> Style {
+    let mut block = sized(width, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    block
+}
+
+fn inline_box(font: u32) -> Style {
+    let mut boxed = inline_level(Style::default());
+    boxed.strut = Some(Strut { font, style: SET });
+    boxed
+}
+
+/// `ab cd <box>ef gh ij</box> kl` in 64: `ab cd ef` (the box from 40 to 56), then `gh ij kl` (the box from 0 to 36). The
+/// rectangle of the box, from 0 to 56 on both lines, holds `ab cd` and what is after it: a press there is not on the box,
+/// nor between its lines (Chromium 152 hit-tests an inline box's fragments, one a line).
+#[test]
+fn a_press_beside_a_wrapped_inline_box_is_not_on_it() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let leaf = |text: &mut String, string: &str| inline_level(text_leaf(Style::default(), font, text, string));
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block(64.0, font)),
+            insert(Some(0), leaf(&mut text, "ab cd ")),
+            insert(Some(0), inline_box(font)),
+            insert(Some(2), leaf(&mut text, "ef gh ij")),
+            insert(Some(0), leaf(&mut text, " kl")),
+        ],
+        &text,
+    );
+    let [block, before, _, linked, after] = ids[..] else { panic!("{ids:?}") };
+    let found = [(4.0, 9.0), (44.0, 9.0), (60.0, 9.0), (4.0, 18.0), (4.0, 27.0), (30.0, 27.0), (48.0, 27.0)].map(|(x, y)| document.hit_test(x, y));
+    assert_eq!(found, [before, linked, block, block, linked, linked, after].map(Some));
+}
+
+/// Its lines are set once for all the points asked about, and again only once the scene changed: a pointer that moves over a
+/// paragraph of a thousand wrapped boxes looks for each point in what it knows.
+#[test]
+fn the_lines_of_a_paragraph_are_set_once_for_many_points() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut operations = vec![insert(None, block(40.0, font))];
+    for at in 0..1000 {
+        operations.push(insert(Some(0), inline_box(font)));
+        operations.push(insert(Some(1 + 2 * at), inline_level(text_leaf(Style::default(), font, &mut text, "ef gh ij "))));
+    }
+    let ids = apply(&mut document, &operations, &text);
+    let set = |document: &UiDocument| {
+        LINES_TOLD.with(|told| told.set(0));
+        for at in 0..200 {
+            assert!(document.hit_test(4.0, 9.0 + 18.0 * f64::from(at)).is_some());
+        }
+        LINES_TOLD.with(std::cell::Cell::get)
+    };
+    assert_eq!(set(&document), 1);
+    assert_eq!(set(&document), 0);
+    apply(&mut document, &[patch(ids[0], fields::WIDTH, sized(80.0, 0.0))], "");
+    assert_eq!(set(&document), 1, "another layout");
+}
+
+/// A thousand paragraphs over one another, each with a box on two lines: a press between those lines asks for the lines of some
+/// of them, not of them all.
+#[test]
+fn a_press_asks_for_the_lines_of_so_many_paragraphs() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut flat = block(64.0, font);
+    flat.layout.height = Length::Points(0.0);
+    let mut operations = vec![insert(None, block(64.0, font))];
+    for at in 0..1000 {
+        operations.push(insert(Some(0), flat.clone()));
+        operations.push(insert(Some(1 + 3 * at), inline_box(font)));
+        operations.push(insert(Some(2 + 3 * at), inline_level(text_leaf(Style::default(), font, &mut text, "ab cd ef gh ij"))));
+    }
+    apply(&mut document, &operations, &text);
+    LINES_TOLD.with(|told| told.set(0));
+    assert!(document.hit_test(4.0, 18.0).is_some());
+    let told = LINES_TOLD.with(std::cell::Cell::get);
+    assert!((1..=256).contains(&told), "{told}");
+}
+
+/// A box raised by its `vertical-align` is raised on each of its lines: its background is around its own text on all of
+/// them, not around the line's baseline on those it goes on from (Chromium 152: `<sup>` over two lines, both 5.4 px up).
+#[test]
+fn a_raised_inline_box_has_its_background_around_its_text_on_each_line() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut raised = inline_box(font);
+    raised.rgba = 0xff00_00ff;
+    raised.layout.vertical_align = VerticalAlign::Super;
+    let leaf = |text: &mut String, string: &str| inline_level(text_leaf(Style::default(), font, text, string));
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block(64.0, font)),
+            insert(Some(0), leaf(&mut text, "ab cd ")),
+            insert(Some(0), raised),
+            insert(Some(2), leaf(&mut text, "ef gh ij kl mn")),
+        ],
+        &text,
+    );
+    let list = document.display_list();
+    let fills: Vec<(f64, f64)> = list.commands.iter().filter_map(|command| match *command {
+        PaintCommand::Fill { node, rect, .. } if node == ids[2] => Some((rect.y, rect.height)),
+        _ => None,
+    }).collect();
+    let texts: Vec<(f64, f64)> = list.commands.iter().filter_map(|command| match *command {
+        PaintCommand::Text { node, baseline, .. } if node == ids[3] => Some((baseline - 12.0, 16.0)),
+        _ => None,
+    }).collect();
+    assert_eq!(texts.len(), 3, "{texts:?}");
+    assert_eq!(fills, texts);
+}

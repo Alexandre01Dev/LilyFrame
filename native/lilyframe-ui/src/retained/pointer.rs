@@ -347,6 +347,7 @@ impl UiDocument {
             settling: self.settling > 0,
             origin: (x, y),
             root_clipped: false,
+            beside: std::cell::Cell::new(0),
         };
         let target = self.root.and_then(|root| {
             hit.root_clipped = !hit.inside(root, (x, y));
@@ -748,7 +749,13 @@ struct Hit<'d> {
     /// The point, and whether the root's clip cuts it off (for fixed boxes).
     origin: Point,
     root_clipped: bool,
+    /// The boxes whose rectangle held the point and whose lines did not, so far.
+    beside: std::cell::Cell<u32>,
 }
+
+/// The most boxes on several lines a search finds the point beside: past them, one is where its rectangle is. (Each may ask for
+/// the lines of another container; a page can have any number of paragraphs over one another.)
+const MOST_BESIDE: u32 = 256;
 
 /// Where a walk stands: the point in the coordinates of the boxes it looks at, and whether a clip on the way cuts them
 /// off (then only the boxes below that are out of it can be hit).
@@ -996,8 +1003,17 @@ impl Hit<'_> {
                         clamped_radii(self.document, slot, rect),
                         spot.at.0,
                         spot.at.1,
-                    )
+                    ) && self.on_its_lines(slot, rect, spot.at)
                 })
+    }
+
+    /// `UiDocument::on_its_lines`, up to [`MOST_BESIDE`].
+    fn on_its_lines(&self, slot: u32, rect: Rect, at: Point) -> bool {
+        if self.beside.get() >= MOST_BESIDE || self.document.on_its_lines(slot, rect, at) {
+            return true;
+        }
+        self.beside.set(self.beside.get() + 1);
+        false
     }
 
     /// It clips what is inside it and has no room inside.
