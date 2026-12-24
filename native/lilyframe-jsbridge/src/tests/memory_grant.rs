@@ -145,3 +145,30 @@ fn a_worker_under_a_grant_makes_the_webassembly_memory_of_a_dotnet_runtime() {
     assert_eq!(probe("capability scripts memory=384M"), format!("ok {}", 3072 * 65536));
     assert!(probe("").starts_with("refused"), "the host's 64 MB");
 }
+
+/// A page of the browser has no limit of ours (`LFJS_MEMORY_MB=0`): its scripts may hold what Chromium lets them hold, half
+/// the computer's memory and 4 GB at most, where V8's own limit ended the page's process (1.4 GB; 48 MB here, so that the
+/// test is a small one).
+#[cfg(feature = "v8")]
+#[test]
+fn a_page_without_a_limit_goes_past_the_engines_own() {
+    crate::tests::passes_in_a_child("tests::memory_grant::child_a_page_without_a_limit", "LFJS_TEST_NO_LIMIT");
+}
+
+#[cfg(feature = "v8")]
+#[test]
+#[ignore = "run by a_page_without_a_limit_goes_past_the_engines_own"]
+fn child_a_page_without_a_limit() {
+    if std::env::var_os("LFJS_TEST_NO_LIMIT").is_none() {
+        return;
+    }
+    // SAFETY: the only test of this process, before its first world.
+    unsafe {
+        std::env::set_var("LFJS_MEMORY_MB", "0");
+        std::env::set_var("LFJS_V8_FLAGS", "--max-old-space-size=48");
+    }
+    let w = page("");
+    let held = w.eval("held = Array.from({ length: 400 }, (_, i) => Array.from({ length: 5000 }, (_, k) => ({ i, k }))); String(held.length)");
+    assert_eq!(held, "400");
+    assert_eq!(w.eval("String(held[399][4999].k)"), "4999");
+}

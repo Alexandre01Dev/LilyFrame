@@ -726,6 +726,21 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             });
             out
         }
+        "rects" => {
+            // An element's boxes where they show (`getClientRects`): [x, y, width, height] for each line an inline element is on,
+            // else for its border box, in the viewport as `box` has it; [] without a box.
+            let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
+            view.ensure_viewport_layout();
+            let dy = view.shift(Some(node)) as f64;
+            let mut out = String::from("[");
+            for [x, y, width, height] in view.doc.client_rects(node) {
+                out.push_str(if out.len() == 1 { "[" } else { ",[" });
+                push_numbers(&mut out, [x, y + dy, width, height]);
+                out.push(']');
+            }
+            out.push(']');
+            Some(out)
+        }
         "slider" => {
             // A slider (input type=range), `<id>,<x>,<y>`: [whether its values go down (2 on lines turned to the left,
             // `sideways-lr`), whether they start at the right or the bottom, how far the viewport's point is along its

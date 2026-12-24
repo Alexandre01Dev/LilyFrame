@@ -13,6 +13,7 @@ use crate::test_alloc::allocations;
 use crate::text::{Font, FontMetrics, TextStyle};
 
 mod nesting;
+mod wrapped_boxes;
 
 /// The text tests' font: 16 px, letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2 (lines of 18).
 fn font() -> Arc<Font> {
@@ -25988,6 +25989,9 @@ mod many_in_inline_boxes;
 /// Rows of images and inline blocks, and the empty boxes among them, where their lines break.
 mod rows_of_atomics;
 
+/// Tab stops, in the font of the block that lays its lines out.
+mod tab_stops;
+
 /// Lines whose text grows or shrinks to their room.
 mod text_fit;
 /// Boxes painted from a whole device pixel.
@@ -26446,8 +26450,12 @@ fn a_box_over_many_columns_is_walked_within_its_budget() {
         assert_eq!((first[0], first[35], second[0], second[39]), (0.0, 728.0, 728.0, 1560.0), "budget {budget:?}");
         assert_eq!(tall.len(), 1);
         assert_eq!(tall[0].0, 1560.0, "the tall line after the second span, in its last column");
-        let rects = rects_of(&document, &ids);
+        // What the layout says of them, not what is read (`UiDocument::set_at`: exact, from the lines themselves).
+        let told = rects_of(&document, &ids);
+        let rects: Vec<(f64, f64, f64, f64)> =
+            ids.iter().map(|id| document.slots[id.slot as usize].node.as_ref().unwrap().rect.unwrap()).map(|rect| (rect.x, rect.y, rect.width, rect.height)).collect();
         let (first, second) = (rects[2], rects[4]);
+        assert_eq!((told[2].3, told[4].3), (first.3, first.3), "budget {budget:?}: {told:?}");
         assert_eq!((first.0, second.0), (0.0, 728.0), "budget {budget:?}: {rects:?}");
         assert_eq!(first.0 + first.2, second.0 + second.2 - 832.0, "budget {budget:?}: {rects:?}");
         assert_eq!(first.1, second.1, "budget {budget:?}: {rects:?}");

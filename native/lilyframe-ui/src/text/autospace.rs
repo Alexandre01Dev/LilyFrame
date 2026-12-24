@@ -16,6 +16,15 @@ pub(crate) fn between(left: char, right: char) -> f64 {
     if is(WIDE, left) && is(NARROW, right) || is(NARROW, left) && is(WIDE, right) { 0.125 } else { 0.0 }
 }
 
+/// Whether there is such room between two letters of `text`, the marks after a letter passed over.
+pub(crate) fn inside(text: &str) -> bool {
+    if text.is_ascii() {
+        return false;
+    }
+    let mut last = None;
+    text.chars().filter(|&c| !crate::inline::holds_to_previous(c)).any(|c| last.replace(c).is_some_and(|last| between(last, c) > 0.0))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

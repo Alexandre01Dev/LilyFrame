@@ -54,7 +54,8 @@ areas and one-line fields:
 | `pre-line` | collapse | forced breaks | yes | — |
 | `break-spaces` | kept | forced breaks | yes | take room |
 
-- A kept space or tab takes a space's advance (a tab is one space for now, not a tab stop); kept spaces before a
+- A kept space takes a space's advance, a tab goes to the next tab stop, half a space on at least (`tab-size`): the stops
+  are counted in the spaces of the block's own font, with its letter and word spacing. Kept spaces before a
   paragraph's first word indent it, and a line that wraps starts at its next word, the spaces before it hanging on
   the line before.
 - Newlines (`\n`, `\r\n`, `\r`) split the text into paragraphs, each with lines of its own. A newline at the very end
@@ -77,7 +78,7 @@ deliberate difference: FrogEngine's `MeasureText` reports the tallest glyph bitm
 needs line boxes, so the core uses the font's line metrics, as CSS does.
 
 Not yet: shaping beyond kerning pairs (ligatures, contextual kerning, complex scripts), bidirectional text, UAX #14 line breaking beyond spaces
-(CJK, hyphens, `overflow-wrap: anywhere`), tab stops (`tab-size`), `break-spaces` spaces at a soft wrap (they are
+(CJK, hyphens, `overflow-wrap: anywhere`), tabs past a line's start with `break-spaces`, `break-spaces` spaces at a soft wrap (they are
 dropped there, as in `pre-wrap`, rather than taking room and wrapping), right-to-left start and end, `text-align-last`, several fonts or styles inside one leaf
 (inline runs, `rust-ui-inline.md`).
 

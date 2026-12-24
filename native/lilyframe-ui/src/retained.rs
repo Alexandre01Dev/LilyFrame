@@ -616,6 +616,10 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
         strut(&self.styles[node.0 as usize], self.fonts)
     }
 
+    fn stops(&self, node: flex::NodeId) -> Option<text::Stops> {
+        stops(&self.styles[node.0 as usize], self.fonts)
+    }
+
     fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {
         fitted_strut(&self.styles[node.0 as usize], self.fonts, fit)
     }
@@ -661,6 +665,12 @@ fn ellipsis(style: &Style, fonts: &[Option<Arc<Font>>]) -> f64 {
     };
     let plain = text::TextStyle { letter_spacing: 0.0, word_spacing: 0.0, ..strut.style };
     crate::inline::ellipsis_of(font, &plain).1
+}
+
+/// The tab stops of a container's lines, in its own font.
+fn stops(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<text::Stops> {
+    let strut = style.strut.as_ref()?;
+    Some(text::Stops::of(font_at(fonts, strut.font)?, &strut.style))
 }
 
 /// Whether the lines of a box of this style do not wrap.
@@ -1468,6 +1478,7 @@ impl UiDocument {
                 "outputs",
                 vec(&self.inserted_by_op) + vec(&self.inserted) + vec(&self.commands),
             ),
+            ("lines", self.kept_lines.borrow().heap_bytes()),
         ];
         report.extend(self.engine.heap_report());
         report
@@ -1765,6 +1776,8 @@ pub struct UiDocument {
     /// The painter's inline runs of each block container as it last drew them (`paint::CachedRuns`): drawn again from
     /// here while the block's layout, content box and place are the same and no node in it was touched since.
     pub(crate) run_cache: std::cell::RefCell<std::collections::HashMap<u32, paint::CachedRuns>>,
+    /// The lines of the containers last asked where something in them is (`lines`).
+    kept_lines: std::cell::RefCell<lines::KeptLines>,
     /// Hit-testing's list of the stacking contexts it gathers (`pointer::Hit::layers_of`), kept between hit tests as
     /// the painter's.
     pub(crate) hit_layers: std::cell::RefCell<Vec<pointer::GatheredHit>>,
@@ -1923,6 +1936,7 @@ impl UiDocument {
             extents: std::cell::RefCell::default(),
             scroll_rooms: std::cell::RefCell::new((u64::MAX, u64::MAX, Vec::new())),
             run_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            kept_lines: std::cell::RefCell::default(),
             hit_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,
             ruby_columns: 0,
@@ -2083,6 +2097,7 @@ impl UiDocument {
     /// The committed scene in painter (pre)order, read directly from the committed arena.
     pub(crate) fn committed_scene(&self) -> CommittedScene<'_> {
         CommittedScene {
+            document: self,
             slots: &self.slots,
             styles: &self.styles,
             epoch: self.epoch,
@@ -4519,6 +4534,11 @@ impl UiDocument {
                 strut(&self.document.styles[slot], &self.document.fonts)
             }
 
+            fn stops(&self, node: flex::NodeId) -> Option<text::Stops> {
+                let slot = *self.slots.get(node.0 as usize)? as usize;
+                stops(&self.document.styles[slot], &self.document.fonts)
+            }
+
             fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {
                 let slot = *self.slots.get(node.0 as usize)? as usize;
                 fitted_strut(&self.document.styles[slot], &self.document.fonts, fit)
@@ -4644,6 +4664,7 @@ impl UiDocument {
 
 /// Iterator over the committed scene in painter (pre)order, without allocation.
 pub(crate) struct CommittedScene<'a> {
+    document: &'a UiDocument,
     slots: &'a [Slot],
     styles: &'a StyleTable,
     epoch: u64,
@@ -4693,7 +4714,7 @@ impl Iterator for CommittedScene<'_> {
                 next
             }
         };
-        let rect = node.rect?;
+        let rect = self.document.set_at(slot, node.rect?);
         Some(RetainedRect {
             id: NodeId {
                 epoch: self.epoch,
@@ -5146,6 +5167,7 @@ mod perf_tests;
 mod taffy_layout;
 pub use paint::{CommandBudget, DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
 
+mod lines;
 mod space;
 
 mod strings;

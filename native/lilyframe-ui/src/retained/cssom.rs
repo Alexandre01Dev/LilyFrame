@@ -229,6 +229,7 @@ impl UiDocument {
 
     /// The place of the box of `slot`, laid out at `rect` with the scrollbars of `scroller`.
     fn placed(&self, slot: u32, rect: Rect, scroller: [f32; 4], way: WayUp) -> NodePlace {
+        let rect = self.set_at(slot, rect);
         let style = &self.styles[slot as usize].layout;
         let mut flags = box_flags::LAID_OUT;
         if style.scroll_container() {
@@ -309,6 +310,7 @@ impl UiDocument {
             return Some(NodeBoxes::default());
         }
         let NodePlace { flags, border_box, drawn_box, border, client } = self.placed(slot, rect, entry.scroller, self.way_walked(slot));
+        let rect = self.set_at(slot, rect);
         let (margin, padding) = self.used_edges(slot, rect.width);
         let [across, down] = if flags & (box_flags::INLINE | box_flags::SCROLLS) != 0 {
             self.scroll_range(slot)
@@ -409,6 +411,19 @@ impl UiDocument {
             return scrolled;
         }
         around(corners)
+    }
+
+    /// Where `part` of the box of `slot`, laid out at `rect` and at `place`, is drawn.
+    pub(super) fn part_drawn(&self, slot: u32, rect: Rect, part: Rect, place: &NodePlace) -> crate::flex::Rect {
+        let (dx, dy) = (rect.x - place.border_box.x, rect.y - place.border_box.y);
+        self.drawn_box(slot, part, crate::flex::Rect { x: part.x - dx, y: part.y - dy, width: part.width, height: part.height })
+    }
+
+    /// A placed box's content box, its padding as its layout resolved it; None for one that is not shown.
+    pub(super) fn content_box_of(&self, slot: u32) -> Option<super::paint::PaintRect> {
+        let rect = self.slots.get(slot as usize)?.node.as_ref()?.rect?;
+        let (_, padding) = self.used_edges(slot, rect.width);
+        self.content_box_within(slot, padding)
     }
 
     fn committed_boxes(&self) -> Boxes<'_> {
