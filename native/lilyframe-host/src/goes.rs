@@ -66,7 +66,8 @@ pub(crate) struct Go {
     pub posted: bool,
     /// On the user's gesture.
     pub user: bool,
-    /// The referrer policy of the link or the form it comes from; empty: its document's.
+    /// What the document that asks lets say of its address, by the link's or the form's own word or its page's as it asked
+    /// (`electron::page_word`); empty: what its answer said. Unread for a `record`, whose iframe says it.
     pub policy: String,
     /// The document that asks: who it asks the main process as, and its origin ("": opaque).
     pub asker: crate::electron::Asker,

@@ -8,7 +8,7 @@ use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, Do
 use lilyframe_compiler::html::{Dom, Element, ElementId, DOCUMENT};
 use lilyframe_compiler::node::{NodeId, Tree};
 use lilyframe_compiler::record::{node_records, record};
-use lilyframe_compiler::site::{asked_for, decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in, AskedFor};
+use lilyframe_compiler::site::{AskedAs, asking, decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
 
 use crate::bundle::Bundle;
 use crate::json::{self, Json};
@@ -2386,10 +2386,12 @@ impl LiveSite {
             if e.tag == "script" && read && !module {
                 // The site's own files only, found as its style sheets and images are (`site::resolve`: from its root or
                 // the page's folder, inside it by `within_root`); one outside it is not read, as one missing is not.
-                if let Some(src) = e.attr("src")
-                    && let Some(text) = asked_for(AskedFor::Script, || lilyframe_compiler::site::resolve(&self.root, directory, src)).and_then(|path| read_site_file(&self.root, &path).ok())
-                {
-                    sources.insert(src.to_string(), decode_text(&text));
+                // (An svg's names its file by its `href`: each of the two reads its own word.)
+                for src in ["src", "href", "xlink:href"].into_iter().filter_map(|word| e.attr(word)) {
+                    let file = asking(AskedAs::Script, || lilyframe_compiler::site::resolve(&self.root, directory, src));
+                    if let Some(text) = file.and_then(|path| read_site_file(&self.root, &path).ok()) {
+                        sources.insert(src.to_string(), decode_text(&text));
+                    }
                 }
             }
         }
@@ -4504,8 +4506,8 @@ mod tests {
         let elements: HashMap<usize, i32> = opened.dom.unwrap().map.iter().map(|&(e, n)| (n as usize, e)).collect();
         let iframe = view.page.nodes.iter().position(|n| n.iframe.is_some()).unwrap();
         (view.parent_origin, view.frame_withheld) = (Some("https://around.test".into()), true);
-        let frame = crate::electron::WebFrame { id: 7, url: "https://page.test/a".into(), root: String::new() };
-        let asker = crate::electron::Asker { frame: Some(frame), apart: true };
+        let frame = crate::electron::WebFrame { id: 7, url: "https://page.test/a".into(), root: String::new(), policy: 0 };
+        let asker = crate::electron::Asker { frame: Some(frame), apart: true, says: None };
         let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true, kept: 3 };
         (view.asker, view.sandboxed) = (asker.clone(), sandboxed);
         assert!(view.post_to_frame(iframe, "https://page.test", "hello".into()));

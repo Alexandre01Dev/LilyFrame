@@ -12,7 +12,7 @@ const FILES = {
   8: 'js own', 9: 'js other', 10: 'js own', 11: 'js other', 12: 'js other', 13: 'js other', 14: 'js other', 15: 'js own-other',
   16: 'img own', 17: 'img other', 18: 'img own-other', 19: 'img other-own', 20: 'img other', 21: 'img other', 22: 'img other',
   23: 'json own', 24: 'json other', 25: 'json own-other', 26: 'json other', 27: 'json other',
-  28: 'page own', 29: 'page other', 30: 'page own-other', 31: 'film other', 32: 'film own', 33: 'css own-other', 34: 'img other',
+  28: 'page own', 29: 'page other', 30: 'page own-other', 31: 'film other', 32: 'film own', 33: 'css own-other', 34: 'img other', 35: 'js own',
 };
 const TYPES = { css: 'text/css', font: 'font/ttf', img: 'image/svg+xml', js: 'text/javascript', json: 'application/json', page: 'text/html', film: 'video/mp4' };
 const POLICIES = {
@@ -49,6 +49,7 @@ async function site(header) {
       for (const a of ["${at(18)}", "${at(20)}"]) new Image().src = a;
       for (const a of ["${at(23)}", "${at(24)}", "${at(25)}"]) fetch(a).catch(() => {});
       const x = new XMLHttpRequest(); x.open('GET', "${at(26)}"); x.send(); navigator.sendBeacon("${at(27)}", 'x');
+      new Worker("${at(35)}");
     </script>`;
   port = await onLoopbacks((req, res) => {
     const url = new URL(req.url, 'http://x');

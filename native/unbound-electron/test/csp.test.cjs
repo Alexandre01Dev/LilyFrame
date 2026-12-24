@@ -7,7 +7,7 @@
 // text will be judged by the same table.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { policiesOf, refusal } = require('../lib/electron/csp.cjs');
+const { FOR, policiesOf, refusal } = require('../lib/electron/csp.cjs');
 const CHROMIUM = require('./fixtures/csp/chromium.json');
 
 /** Whether `header` lets the page at `self` go to `url`, and on to where that sends it. */
@@ -34,6 +34,14 @@ for (const name of ['connect-src', 'frame-src', 'form-action']) {
     assert.deepEqual(wrong(CHROMIUM[name], (list) => [`${name} ${list}`, name]), []);
   });
 }
+
+test("a worker's script is judged as a worker's, by child-src before script-src", () => {
+  // (fixtures/policy, « by their fallback »: Chromium 152 says `worker-src`; the page's scripts were let through.)
+  const judged = (what, header) => refusal(policiesOf(header), FOR[what], 'http://page.test/a.js', 'http://page.test/dir/page')?.name;
+  assert.equal(judged('worker', "script-src 'self'; child-src 'none'"), 'child-src');
+  assert.equal(judged('worker', "worker-src 'self'; child-src 'none'; script-src 'none'"), undefined);
+  assert.equal(judged('script', "script-src 'self'; child-src 'none'"), undefined);
+});
 
 test('a source is read by the origin of the page that asks', () => {
   assert.deepEqual(wrong(CHROMIUM.selves, (key) => [`connect-src ${key.slice(key.indexOf(' ') + 1)}`, 'connect-src', key.split(' ')[0]]), []);

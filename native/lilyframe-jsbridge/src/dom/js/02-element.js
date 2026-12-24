@@ -27,6 +27,12 @@
     if (key <= 1) return key === 1 && N.ns(id) === 1 && N.string(id, 0) === local;
     return (key & 1) === 1 && (localNames[key >> 2] ?? nameKept(localNames, key >> 2, id, 0)) === local;
   };
+  // A script: HTML's, or an svg's. (Asked of each node put in: for one that is none, one question to the native side.)
+  const isScriptElement = (id) => {
+    const key = N.nameKey(id);
+    if (key <= 1) return key === 1 && (N.ns(id) === 1 || N.ns(id) === 2) && N.string(id, 0) === 'script';
+    return (localNames[key >> 2] ?? nameKept(localNames, key >> 2, id, 0)) === 'script' && ((key & 1) === 1 || N.ns(id) === 2);
+  };
 
   // The attribute of this qualified name: its index, or -1.
   function findQualified(e, qn) {

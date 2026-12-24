@@ -359,7 +359,8 @@ impl Compilation {
             }
         }
         let source = self.image_source(element).filter(|s| !s.is_empty());
-        if let Some(address) = source.and_then(|src| self.options.resolve_image.as_ref().and_then(|r| r(&src))) {
+        let says = self.referrer.of_element(&self.dom, element);
+        if let Some(address) = source.and_then(|src| self.options.resolve_image.as_ref().and_then(|r| crate::site::saying(says, || r(&src)))) {
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
             }
@@ -915,7 +916,7 @@ impl Compilation {
     pub(crate) fn natural_size(&mut self, element: ElementId, c: &Computed) -> Option<Natural> {
         // A srcset candidate's file at its density: a 1900w file shown for 1000 CSS px is 1000 wide (HTML §4.8.4.3.6).
         if let Some((src, density)) = self.image_choice(element)
-            && let Some(natural) = self.natural_of(&src, density, c)
+            && let Some(natural) = crate::site::saying(self.referrer.of_element(&self.dom, element), || self.natural_of(&src, density, c))
         {
             return Some(natural);
         }
@@ -1145,7 +1146,7 @@ impl Compilation {
         let followed = (!images.is_empty()).then(|| self.viewport_elements.clone());
         for image in images {
             if let Some(source) = self.image_source(image) {
-                crate::site::image_ahead(&site, &directory, &source);
+                crate::site::saying(self.referrer.of_element(&self.dom, image), || crate::site::image_ahead(&site, &directory, &source));
             }
         }
         if let Some(followed) = followed {

@@ -1,0 +1,37 @@
+# What a request says of the page it is from: <policy, - for none> <the page> <the address asked> <its Referer, - for none>.
+# The rule is written twice, for each of the two networks a page's requests go by: the main process's (lib/electron/network.cjs,
+# `referrerFor`) and the bridge's own (native/lilyframe-jsbridge/src/net/cors.rs). Both are tested with these lines.
+- https://user:key@a.test/dir/page?q=1#part https://a.test/x https://a.test/dir/page?q=1
+- https://user:key@a.test/dir/page?q=1#part https://b.test/x https://a.test/
+- https://user:key@a.test/dir/page?q=1#part http://b.test/x -
+strict-origin-when-cross-origin https://user:key@a.test/dir/page?q=1#part https://a.test/x https://a.test/dir/page?q=1
+strict-origin-when-cross-origin https://user:key@a.test/dir/page?q=1#part https://b.test/x https://a.test/
+strict-origin-when-cross-origin https://user:key@a.test/dir/page?q=1#part http://b.test/x -
+no-referrer https://user:key@a.test/dir/page?q=1#part https://a.test/x -
+no-referrer https://user:key@a.test/dir/page?q=1#part https://b.test/x -
+no-referrer https://user:key@a.test/dir/page?q=1#part http://b.test/x -
+no-referrer-when-downgrade https://user:key@a.test/dir/page?q=1#part https://a.test/x https://a.test/dir/page?q=1
+no-referrer-when-downgrade https://user:key@a.test/dir/page?q=1#part https://b.test/x https://a.test/dir/page?q=1
+no-referrer-when-downgrade https://user:key@a.test/dir/page?q=1#part http://b.test/x -
+same-origin https://user:key@a.test/dir/page?q=1#part https://a.test/x https://a.test/dir/page?q=1
+same-origin https://user:key@a.test/dir/page?q=1#part https://b.test/x -
+same-origin https://user:key@a.test/dir/page?q=1#part http://b.test/x -
+origin https://user:key@a.test/dir/page?q=1#part https://a.test/x https://a.test/
+origin https://user:key@a.test/dir/page?q=1#part https://b.test/x https://a.test/
+origin https://user:key@a.test/dir/page?q=1#part http://b.test/x https://a.test/
+strict-origin https://user:key@a.test/dir/page?q=1#part https://a.test/x https://a.test/
+strict-origin https://user:key@a.test/dir/page?q=1#part https://b.test/x https://a.test/
+strict-origin https://user:key@a.test/dir/page?q=1#part http://b.test/x -
+origin-when-cross-origin https://user:key@a.test/dir/page?q=1#part https://a.test/x https://a.test/dir/page?q=1
+origin-when-cross-origin https://user:key@a.test/dir/page?q=1#part https://b.test/x https://a.test/
+origin-when-cross-origin https://user:key@a.test/dir/page?q=1#part http://b.test/x https://a.test/
+unsafe-url https://user:key@a.test/dir/page?q=1#part https://a.test/x https://a.test/dir/page?q=1
+unsafe-url https://user:key@a.test/dir/page?q=1#part https://b.test/x https://a.test/dir/page?q=1
+unsafe-url https://user:key@a.test/dir/page?q=1#part http://b.test/x https://a.test/dir/page?q=1
+unsafe-url http://a.test/page https://b.test/x http://a.test/page
+strict-origin http://a.test/page http://b.test/x http://a.test/
+- https://a.test:8443/page https://a.test/x https://a.test:8443/
+unsafe-url file:///etc/hosts https://b.test/x -
+unsafe-url about:blank https://b.test/x -
+unsafe-url nonsense https://b.test/x -
+unsafe-url https://a.test https://b.test/x https://a.test/

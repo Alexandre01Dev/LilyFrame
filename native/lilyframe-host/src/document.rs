@@ -359,6 +359,12 @@ impl BySlot {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// How many times `Document::is_at` was asked.
+    pub(crate) static BOXES_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod by_slot_tests {
     use super::{BySlot, NodeId};
 
@@ -2512,6 +2518,8 @@ impl Document {
     /// Whether a node whose rectangle in the scene holds a point is there: an inline box or a text on one of its lines (the
     /// rectangle of a wrapped link holds the text beside it too), a box broken by the columns in one of its fragments.
     pub fn is_at(&self, id: NodeId, x: f64, y: f64) -> bool {
+        #[cfg(test)]
+        BOXES_ASKED.with(|asked| asked.set(asked.get() + 1));
         let mut there = 1;
         // SAFETY: a live document, and one value to fill.
         let status = unsafe { core::lf_ui_document_is_at(self.doc, id, x, y, &mut there) };

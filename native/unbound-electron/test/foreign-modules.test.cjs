@@ -85,8 +85,7 @@ const OTHERS = new Set(['a: own classic', 'a: own worker']);
 
 test("another origin's module is its page's as CORS lets it, as in Chromium 152", { skip: !built && 'FrogLight, the engine or the JS bridge is not built', timeout: 90000 }, async () => {
   const { read, asked } = await appReport('foreign-modules', 'MODULES');
-  // (An inline module whose import is refused does not run here either, but its element is told of no error.)
-  assert.deepEqual(read, { ...READ, 'inline silent': 'unheard' });
+  assert.deepEqual(read, READ);
   const others = Object.fromEntries(Object.entries(asked).filter(([k]) => !OTHERS.has(k)));
   assert.deepEqual(others, { ...Object.fromEntries(Object.keys(others).map((k) => [k, '[] from a cross-site cors script'])), ...ASKED });
 });

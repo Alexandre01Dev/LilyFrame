@@ -30,6 +30,9 @@ mod media_elements;
 
 /// An `<img>` of another origin, asked for by the host once (dom/js/03-html.js).
 mod foreign_images;
+/// What a page's requests say of it, by its `<meta name=referrer>` and its elements' `referrerpolicy`.
+mod referrer_policies;
+mod svg_scripts;
 
 /// Full screen (dom/js/0898-fullscreen.js).
 mod fullscreen;
@@ -248,6 +251,8 @@ impl HostState {
 /// The name a script of `web_scripts` is asked by: as said, or without the word before a module's or a worker's (`module`, `own`) where the test
 /// names it by its address alone.
 fn web_name(state: &HostState, arg: &str) -> String {
+    // (What its element says of the page, before its name: `referrer_policies`.)
+    let arg = arg.strip_prefix("says ").and_then(|said| said.split_once('\n')).map_or(arg, |said| said.1);
     if state.web_scripts.contains_key(arg) { arg } else { arg.trim_start_matches("module+\n").trim_start_matches("module\n").trim_start_matches("own\n") }.to_owned()
 }
 
@@ -541,8 +546,9 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.scrolled.insert(v[0].to_string(), (x, y));
             Some(format!("[{x},{y}]"))
         }
-        // The style sheets of /sheets/ and the images of /img/ the host has: all but the missing ones.
-        "resource.exists" if arg.starts_with("/sheets/") || arg.starts_with("/img/") => Some(if arg.contains("missing") { "0" } else { "1" }.to_string()),
+        // The style sheets of /sheets/ and the images of /img/ the host has: all but the missing ones. (A page from the web says
+        // which is a sheet.)
+        "resource.exists" if arg.trim_start_matches("sheet\n").starts_with("/sheets/") || arg.starts_with("/img/") => Some(if arg.contains("missing") { "0" } else { "1" }.to_string()),
         "frame.loads" => state.frame_loads.map(|n| format!("[{}]", vec![n.to_string(); arg.matches('[').count() - 1].join(","))),
         // (A page asked for at …/turned is sent on to …/there/.)
         "frame.document" => state.frame_document.map(|text| match arg.split_once("\"url\":\"").and_then(|(_, url)| url.split_once("/turned\"")) {
@@ -550,7 +556,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             None => format!("1{text}"),
         }),
         "script.coming" if !state.web_scripts.is_empty() => {
-            let names: Vec<String> = arg.trim_matches(['[', ']']).split(',').map(|n| web_name(state, &n.trim_matches('"').replace("\\n", "\n"))).collect();
+            let names: Vec<String> = arg.trim_matches(['[', ']']).split(',').map(|n| web_name(state, n.trim_matches('"').replace("\\n", "\n").trim_start_matches("sheet\n"))).collect();
             Some(format!("[{}]", names.iter().map(|n| if state.web_scripts.get(n).is_some_and(|s| s.1) { "1" } else { "0" }).collect::<Vec<_>>().join(",")))
         }
         "script.load" if state.web_scripts.contains_key(&web_name(state, arg)) => {
@@ -786,6 +792,94 @@ fn a_templates_scripts_run_once_put_in_the_page() {
         let differing: Vec<_> = chromium.lines().zip(said.lines()).filter(|(want, got)| want != got).map(|(want, got)| format!("Chromium {want}\n    here {got}")).collect();
         assert!(asked.is_empty() && differing.is_empty() && said.lines().count() == chromium.lines().count(), "{href}: asked as the page was read: {asked:?}\n{}\n{:?}", differing.join("\n"), w.host.console);
     }
+}
+
+/// The files of `module_scripts.js`: each says that it ran, and gives how many times it has.
+fn module_files(w: &mut World) {
+    let counts = |n: &str| (n.to_owned(), format!("globalThis.times_{0} = (globalThis.times_{0} ?? 0) + 1; ran.push('{n}'); export const times = globalThis.times_{0};", &n[..1]));
+    let files = ["m.js", "o.js", "p.js", "q.js", "slow.js"].map(counts).into_iter().chain([
+        ("n.js".to_owned(), "import './p.js'; ran.push('n.js');".to_owned()),
+        ("bad.js".to_owned(), "ran.push('bad.js'); throw new Error('bad');".to_owned()),
+        ("lone.js".to_owned(), "import './nothing.js'; ran.push('lone.js');".to_owned()),
+        ("upper.js".to_owned(), "import './good.js'; import './lower.js'; ran.push('upper.js');".to_owned()),
+        ("lower.js".to_owned(), "import './nothing2.js'; ran.push('lower.js');".to_owned()),
+        ("good.js".to_owned(), "ran.push('good.js');".to_owned()),
+    ]);
+    for (name, text) in files {
+        for query in ["", "?2"] {
+            for address in [format!("/site/{name}{query}"), format!("/app/{name}{query}"), format!("https://net.test/app/{name}{query}")] {
+                w.host.web_scripts.insert(address, (text.clone(), false));
+            }
+        }
+    }
+}
+
+const MODULE_PAGE: &str = r##"{"href":"HREF"FLAG,"viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[SCRIPTS]}]}]}}"##;
+
+/// A module runs once in a page, however many scripts and imports name it, and is asked for once, there or not; an inline
+/// one runs after the insertion, of the text it had then, without a `load`.
+#[test]
+fn a_module_runs_once_whatever_names_it() {
+    let script = include_str!("tests/module_scripts.js");
+    let script = script[script.find("(async").unwrap()..].trim_end();
+    for (href, flag) in [("https://net.test/app/page", r#","network":true"#), ("file:///site/page.html", "")] {
+        let mut w = World::new();
+        module_files(&mut w);
+        w.call("__lily_load", &MODULE_PAGE.replace("HREF", href).replace("FLAG", flag).replace("SCRIPTS", ""));
+        w.call("__lily_run", "");
+        let said = settle(&w, &format!("return await {script};"));
+        let said = w.eval(&format!("JSON.parse({})", crate::json::quote(&said)));
+        let chromium = include_str!("tests/module_scripts.txt");
+        let differing: Vec<_> = chromium.lines().zip(said.lines()).filter(|(want, got)| want != got).map(|(want, got)| format!("Chromium {want}\n    here {got}")).collect();
+        assert!(differing.is_empty() && said.lines().count() == chromium.lines().count(), "{href}:\n{}\n{:?}", differing.join("\n"), w.host.console);
+        // (By its address. In a folder's page a file is asked for as its script names it too, before.)
+        let asked = |name: &str| w.host.asked.iter().filter(|(op, arg)| op == "script.load" && arg.ends_with(&format!("/{name}"))).count();
+        assert_eq!(["m.js", "m.js?2", "o.js", "p.js", "q.js", "bad.js"].map(asked), [2, 1, 1, 1, 1, 1], "{href}: `m.js` and `m.js#here`");
+        let mut missing: Vec<_> = w.host.asked.iter().filter(|(op, arg)| op == "script.load" && arg.contains("missing")).collect();
+        let all = missing.len();
+        missing.sort();
+        missing.dedup();
+        assert_eq!(missing.len(), all, "{href}: {missing:?}");
+    }
+}
+
+/// The module scripts of a page's own markup: an inline one has no `load`, one that imports a module that is not there does
+/// not run and has an `error` (Chromium 152: "ran | no dep error | data | data load").
+#[test]
+fn the_module_scripts_of_the_markup_tell_what_became_of_them() {
+    let inline = |i: usize, text: &str| format!(r#"{{"i":{i},"t":"script","a":{{"type":"module","onload":"said.push('{i} load')","onerror":"said.push('{i} error')"}},"r":"{text}"}}"#);
+    let of = |i: usize, src: &str| format!(r#"{{"i":{i},"t":"script","a":{{"type":"module","src":"{src}","onload":"said.push('{i} load')","onerror":"said.push('{i} error')"}},"c":[]}}"#);
+    let scripts = [r#"{"i":4,"t":"script","a":{},"r":"globalThis.said = []; globalThis.ran = said;"}"#.to_owned(), inline(5, "said.push('5')"), inline(6, "import './nothing.js'; said.push('6')"), of(7, "m.js"), of(8, "lone.js"), of(9, "missing.js"), of(10, "m.js")];
+    let mut w = World::new();
+    module_files(&mut w);
+    w.call("__lily_load", &MODULE_PAGE.replace("HREF", "file:///site/page.html").replace("FLAG", "").replace("SCRIPTS", &scripts.join(",")));
+    w.call("__lily_run", "");
+    w.call("__lily_pump", "50");
+    let mut said: Vec<_> = w.eval("said.join()").split(',').map(str::to_owned).collect();
+    // (An error's event is a task later than a load's.)
+    said.sort();
+    assert_eq!(said.join(","), "10 load,5,6 error,7 load,8 error,9 error,m.js", "{:?}", w.host.console);
+}
+
+/// The scripts that say `async = false` run in the order they were put in: an inline module waits for the file before it.
+#[test]
+fn an_inline_module_waits_for_the_ordered_file_before_it() {
+    let mut w = World::new();
+    module_files(&mut w);
+    w.call("__lily_load", &MODULE_PAGE.replace("HREF", "https://net.test/app/page").replace("FLAG", r#","network":true"#).replace("SCRIPTS", ""));
+    w.call("__lily_run", "");
+    let on_its_way = |w: &mut World, yes: bool| w.host.web_scripts.iter_mut().filter(|(n, _)| n.ends_with("slow.js")).for_each(|(_, s)| s.1 = yes);
+    on_its_way(&mut w, true);
+    w.eval(
+        "globalThis.ran = []; for (const [src, async, text] of [['slow.js', false], [null, false, 'in order'], [null, true, 'any time']]) {
+           const s = document.createElement('script'); s.type = 'module'; s.async = async; if (src) s.src = src; else s.textContent = `ran.push('${text}')`; document.body.append(s); }",
+    );
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("ran.join()"), "any time");
+    on_its_way(&mut w, false);
+    w.call("__lily_pump", "200");
+    w.call("__lily_pump", "300");
+    assert_eq!(w.eval("ran.join()"), "any time,slow.js,in order");
 }
 
 /// A handler attribute (`onclick`) is a text until its element is in a document with a window.
@@ -5950,6 +6044,11 @@ fn an_inserted_sheets_load_waits_for_its_file() {
     w.host.web_scripts.get_mut("https://net.test/sheets/a.css").unwrap().1 = false;
     w.call("__lily_pump", "1050");
     assert_eq!(said(&w), "/sheets/a.css:load");
+    // (Each asked for as a style sheet, its request being one, and nothing else is.)
+    let named = |op: &str| w.host.asked.iter().filter(|(o, a)| o == op && a.contains(".css")).map(|(_, a)| a.clone()).collect::<Vec<_>>();
+    let (coming, there) = (named("script.coming"), named("resource.exists"));
+    assert!(!coming.is_empty() && coming.iter().all(|a| a.matches(".css").count() == a.matches("sheet\\n").count()), "{coming:?}");
+    assert!(!there.is_empty() && there.iter().all(|a| a.starts_with("sheet\n")), "{there:?}");
 }
 
 /// The links written in the page have their events as those a script adds, before the window's: the `media="print"` whose
@@ -6682,28 +6781,55 @@ fn match_media_reads_math_as_the_compiler_does() {
 fn a_long_native_walk_stops_at_the_scripts_budget() {
     // The audit's counter-check of 2026-11-25: of the native operations only the selector queries looked at the scripts'
     // budget. A tree's text, its serialisations, a deep copy, its elements and a parse walk all of it: on a tree of a
-    // quarter of a million nodes each stops past the budget (1 ms here) and the script is stopped, instead of running on.
-    let w = World::new();
+    // quarter of a million nodes or more each stops past the budget (1 ms here) and the script is stopped, instead of
+    // running on.
+    let w = World::with_memory(1 << 30);
     w.call("__lily_load", PAGE);
     w.call("__lily_run", "");
-    // A quarter of a million nodes, built by copies (each one native; 30 s for them).
-    unsafe { lfjs_set_budget(w.js, 30_000) };
-    w.eval("globalThis.big = document.createElement('div'); big.innerHTML = '<p>x</p>'; for (let i = 0; i < 17; i++) big.appendChild(big.cloneNode(true)); document.body.appendChild(big); big.getElementsByTagName('p').length");
-    let html = w.eval("big.innerHTML.length > 1000 ? 'ok' : 'small'");
-    assert_eq!(html, "ok");
-    unsafe { lfjs_set_budget(w.js, 1) };
+    // The tree is built by copies, out of the page, whose steps for each element put in are the bridge's own JavaScript.
+    const AMPLE: u32 = 30_000;
+    unsafe { lfjs_set_budget(w.js, AMPLE) };
+    let mut doublings = 17;
+    w.eval(&format!("globalThis.many = 2 ** {doublings}; globalThis.big = document.createElement('div'); big.innerHTML = '<p>x</p>'; for (let i = 0; i < {doublings}; i++) big.appendChild(big.cloneNode(true)); ''"));
+    let walk = |code: &str, budget: u32| {
+        // (One element more each time: what a collection counted is kept as long as no element comes or goes.)
+        unsafe { lfjs_set_budget(w.js, AMPLE) };
+        w.eval("big.append(document.createElement('i')); ''");
+        unsafe { lfjs_set_budget(w.js, budget) };
+        let t = std::time::Instant::now();
+        let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"walk.js".as_ptr(), 0) };
+        (status, t.elapsed())
+    };
     for code in [
         "big.textContent.length",
         "big.innerHTML.length",
         "big.outerHTML.length",
         "big.cloneNode(true) ? 1 : 0",
         "big.getElementsByTagName('p').length",
-        "document.createElement('div').innerHTML = '<b>x</b>'.repeat(2000000)",
+        "document.createElement('div').innerHTML = '<b>x</b>'.repeat(many)",
     ] {
-        let t = std::time::Instant::now();
-        let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"walk.js".as_ptr(), 0) };
-        assert_ne!(status, LFJS_OK, "{code}: ran to its end ({})", w.text());
-        assert!(t.elapsed() < std::time::Duration::from_secs(3), "{code}: {:?}", t.elapsed());
+        // (The best of three: a busy machine makes any walk look long.)
+        let best = |budget: u32, ends: bool| {
+            let took = (0..3).map(|_| {
+                let (status, took) = walk(code, budget);
+                assert_eq!(status == LFJS_OK, ends, "{code}, a budget of {budget} ms: {} {} in {took:?}", w.text(), w.error());
+                took
+            });
+            took.min().unwrap()
+        };
+        // A walk that ends about its budget proves nothing (V8's in release went through this tree's elements in less than the
+        // millisecond): the tree is doubled, four times at most, until it takes five times as long on this machine.
+        let mut whole = best(AMPLE, true);
+        while whole < std::time::Duration::from_millis(5) {
+            assert!(doublings < 21, "{code}: {whole:?}, too quick on this machine for a budget of 1 ms, 2^{doublings} paragraphs");
+            unsafe { lfjs_set_budget(w.js, AMPLE) };
+            w.eval("many *= 2; big.appendChild(big.cloneNode(true)); ''");
+            doublings += 1;
+            whole = best(AMPLE, true);
+        }
+        // The script is stopped once the call is back, however long that took: the walk itself must have stopped.
+        let stopped = best(1, false);
+        assert!(stopped < whole / 2, "{code}: {stopped:?} with a budget of 1 ms, {whole:?} without");
     }
     unsafe { lfjs_set_budget(w.js, 2000) };
     assert_eq!(w.eval("1 + 1"), "2");

@@ -237,6 +237,11 @@ impl Multicol {
             && self.rule_style <= RULE_STYLE_LAST
     }
 
+    /// Whether it makes its box a multi-column container (the core's `Multicol::is_container`).
+    pub fn is_container(&self) -> bool {
+        self.column_count > 0 || self.column_width > 0.0 || self.column_height > 0.0
+    }
+
     /// The extras word for a node's columns (none without them).
     pub fn extras_of(multicol: Option<&Multicol>) -> u32 {
         if multicol.is_some_and(|m| *m != Multicol::default()) { EXTRA_MULTICOL } else { 0 }
