@@ -254,6 +254,9 @@ impl Drop for Ahead {
 
 impl Drop for Frame {
     fn drop(&mut self) {
+        if let Some(view) = &self.view {
+            view.forget_frames();
+        }
         if let Some((budget, key)) = &self.budget {
             budget.release(*key);
         }
@@ -722,6 +725,12 @@ impl View {
             eprintln!("an iframe's page that came by a form is not loaded again: its form would be sent once more");
             return;
         }
+        // (Chromium shows none of an address over 2 MB, a `data:` one's text too: an empty page, whose steps would each hold it.)
+        let go = if go.url.len() > crate::goes::MOST_ADDRESS {
+            Go { url: "about:blank#blocked".into(), reload: false, post: None, ..go }
+        } else {
+            go
+        };
         // (Where it was going before this, if it was: not any more.)
         (f.next, f.coming, f.stays) = (None, None, false);
         let Some(own) = self.page.nodes.get(n).and_then(|x| x.iframe.as_deref()).cloned() else { return };
@@ -789,6 +798,9 @@ impl View {
                 s.scripts.page_left(s.world.as_mut(), view, Instant::now() + crate::electron::LAST_EVENTS);
                 Some(name)
             });
+        }
+        if let Some(view) = &f.view {
+            view.forget_frames();
         }
         (f.view, f.scripts, f.refresh) = (None, None, None);
         if let Some(web) = f.web.take() {
@@ -1003,8 +1015,17 @@ impl View {
         }
         self.frame_messages.retain_mut(|(n, _)| node_of(*n).map(|p| *n = p).is_some());
         self.frames_went.retain_mut(|n| node_of(*n).map(|p| *n = p).is_some());
+        let joint = self.joint.clone();
+        self.frame_serials.retain(|&n, s| node_of(n).is_some() || { joint.borrow_mut().forget(*s); false });
         self.frame_serials = self.frame_serials.drain().filter_map(|(n, s)| node_of(n).map(|p| (p, s))).collect();
         self.frames_listed = false;
+    }
+
+    /// This page goes, its iframes with it: what the window's history kept of them does too.
+    pub(crate) fn forget_frames(&self) {
+        for serial in self.frame_serials.values() {
+            self.joint.borrow_mut().forget(*serial);
+        }
     }
 
     /// The messages waiting for frame `n`'s world given to it, and what its page posted out taken (before and after its

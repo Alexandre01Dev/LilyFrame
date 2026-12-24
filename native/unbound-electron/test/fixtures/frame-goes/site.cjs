@@ -39,6 +39,9 @@ const then = (act) => `f.addEventListener('load', () => setTimeout(() => { ${act
 /** A real click at the middle of the iframe, on what covers it. */
 const COVER = (act) => `document.body.style.margin = 0; document.body.innerHTML = '<div id=cover style="height: 200px; background: #ddd"></div>'; document.getElementById('cover').onclick = () => { ${act} };`;
 
+/** A link of the page's whose address gives the text of a page, which says that it is there. */
+const WRITES = `a.href = "javascript:'<p>written</p><script>parent.postMessage(document.body.textContent.slice(0, 7), \`*\`)</" + "script>'"; a.click()`;
+
 /**
  * The cases: `own` and `other` are the two sites. `act`: what the iframe's page does; `now`: as it is read; `at`: its site;
  * `attributes`: the iframe's; `around`: the script of the page around; `click`: a real click in it; `src`: in place of its page.
@@ -125,8 +128,15 @@ const CASES = (own, other) => ({
   'javascript: from around': { around: then(`f.src = "javascript:parent.postMessage('ran in ' + who, '*')"`) },
   'javascript: that writes': { around: then(`f.src = "javascript:'<p>written</p>'"; setTimeout(() => say('text ' + safe(() => f.contentDocument.body.textContent.trim())), 300)`) },
   'javascript: in another site\'s': { at: other, around: then(`say(safe(() => { f.contentWindow.location = "javascript:parent.postMessage('ran', '*')"; return 'set'; }))`) },
+  'javascript: that writes, by its own link': { act: WRITES },
+  'javascript: that writes, by its own link, of another site': { at: other, act: WRITES },
+  'sandboxed: no script, a javascript: link': { attributes: 'sandbox="allow-same-origin"', html: `<style>a { position: fixed; inset: 0; background: #ddd }</style><a href="javascript:'<p>written</p>'">kept</a>`, around: then(`say('ready'); setTimeout(() => say('text ' + f.contentDocument.body.textContent.trim()), 600)`), click: true },
   'data: in it': { act: `location.href = 'data:text/html,<script>parent.postMessage("data, " + origin, "*")</' + 'script>'` },
   'data: around it': { act: `top.location.href = 'data:text/html,<p>data'; setTimeout(() => say('still there'), 300)` },
+  // Addresses over 2 MB.
+  'data: in it, over 2 MB': { act: `location.href = 'data:text/html,<p>' + 'a'.repeat(3e6)` },
+  'an address over 2 MB': { act: `location.href = END + '&' + 'a'.repeat(3e6)` },
+  'written over 2 MB': { act: `history.pushState(1, '', '#' + 'a'.repeat(3e6)); const long = location.hash.length; say('wrote ' + long + ', length ' + history.length); onpopstate = () => say('back, ' + location.hash.length + ', length ' + history.length); history.back()` },
   'about:blank': { act: `location.href = 'about:blank'` },
   'a scheme of nobody': { act: `location.href = 'nowhere://at/all'; setTimeout(() => say('still there'), 300)` },
   // What may not be shown, or is nothing to show.
