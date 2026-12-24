@@ -481,6 +481,32 @@ fn styled_node(view: &View, node: Option<usize>, pseudo: Option<&str>) -> Option
     view.page.nodes.get(node?)?.children.iter().copied().find(named)
 }
 
+/// A margin, a padding or an inset an animation or a transition moves, in pixels as its box is laid out now: what the
+/// compiler has of it is where it starts, which may be a length of pixels when what it moves to is a percentage. `now`: a
+/// relatively positioned box's own value, its percentages of the box around it. None for another property, and for an inset
+/// the compiler reads of the box already.
+fn used_edge(property: &str, used: &UsedBox, now: Option<&String>) -> Option<f64> {
+    let (edges, side) = match property.rsplit_once('-') {
+        Some(("margin", side)) => (Some(used.margin), side),
+        Some(("padding", side)) => (Some(used.padding), side),
+        None if used.insets.is_none() => (None, property),
+        _ => return None,
+    };
+    let at = ["left", "top", "right", "bottom"].iter().position(|s| *s == side)?;
+    match edges {
+        Some(edges) => Some(edges[at]),
+        None => {
+            let number = |unit: &str| now?.strip_suffix(unit)?.parse::<f64>().ok();
+            let (px, percent) = match (number("px"), number("%")) {
+                (Some(px), _) => (px, 0.0),
+                (None, Some(percent)) => (0.0, percent),
+                _ => lilyframe_compiler::values::pixels_and_percent(now?)?,
+            };
+            Some(px + percent / 100.0 * used.container[at % 2])
+        }
+    }
+}
+
 /// The box an element's node has in the layout (or its pseudo-element's, a child of it), as the resolved values read it.
 fn used_box(view: &mut View, node: Option<usize>, pseudo: Option<&str>) -> Option<UsedBox> {
     use crate::core::{BOX_INLINE, BOX_SCROLLS};
@@ -562,6 +588,7 @@ pub fn reflow_records(records: &mut Vec<Record>) -> bool {
     if !records.is_empty() {
         scripts.apply(view, &records);
     }
+    view.bring_clocks();
     view.reflow();
     scripts.sync_view_rebase(view);
     true
@@ -679,6 +706,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"reflow: changes");
             scripts.apply_text(view, arg);
         }
+        view.bring_clocks();
         view.reflow();
         scripts.sync_view_rebase(view);
         return Some("1".into());
@@ -945,17 +973,29 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             if let Some(name) = only.filter(|p| p.starts_with("--")) {
                 return Some(json::quote(&view.page.live_mut()?.resolved_custom(element, pseudo, name).unwrap_or_default()));
             }
+            // (The transitions its last change starts.)
+            view.start_declared();
             let used = if only.is_none_or(asks_a_box) { used_box(view, data.element_node.get(&id).copied(), pseudo) } else { None };
             let mut values = view.page.live_mut()?.resolved_style(element, pseudo, used.as_ref(), only)?;
             // What an animation or a transition moves: as it is this moment (the compiler's is without it, or its end), but
             // what is read of the box laid out, which moves with it.
             if let Some(node) = styled_node(view, data.element_node.get(&id).copied(), pseudo) {
-                view.start_declared();
                 let boxed = used.as_ref().filter(|b| !b.inline);
+                let relative = view.page.nodes[node].style.position() == crate::style::POSITION_RELATIVE;
                 for (name, value) in values.iter_mut() {
-                    let laid_out = boxed.is_some() && asks_a_box(name) && !name.starts_with("transform");
-                    if !laid_out && let Some(now) = view.value_in_motion(node, name, boxed.map(|b| b.size)) {
-                        *value = now;
+                    let laid_out = boxed.filter(|_| asks_a_box(name) && !name.starts_with("transform"));
+                    // (A width and a height are the box's own already.)
+                    if matches!((*name, laid_out), ("width" | "height", Some(_))) {
+                        continue;
+                    }
+                    let Some(now) = view.value_in_motion(node, name, boxed.map(|b| b.size)) else { continue };
+                    match laid_out {
+                        None => *value = now,
+                        Some(used) => {
+                            if let Some(px) = used_edge(name, used, relative.then_some(&now)) {
+                                *value = format!("{}px", lilyframe_compiler::motion::css_number(px));
+                            }
+                        }
                     }
                 }
             }
@@ -3870,6 +3910,7 @@ impl Scripts {
             for m in animations {
                 self.animation_record(view, m, lead);
             }
+            view.clocks_set = true;
         }
         // (Its text may have moved to other nodes, or in its own.)
         if selected || self.selection.is_some() {

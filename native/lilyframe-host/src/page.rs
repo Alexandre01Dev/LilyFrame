@@ -1472,8 +1472,9 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
                 }
                 let mut list = Vec::with_capacity(n as usize);
                 for _ in 0..n {
-                    let unit = UiLengthUnit(r.u32()?);
-                    list.push(UiLength { unit, reserved: 0, value: r.f64()? });
+                    let unit = r.u32()?;
+                    let reserved = if unit & lilyframe_compiler::record::LENGTH_WHOLE != 0 { r.u32()? } else { 0 };
+                    list.push(UiLength { unit: UiLengthUnit(unit & !lilyframe_compiler::record::LENGTH_WHOLE), reserved, value: r.f64()? });
                 }
                 values = (!list.is_empty()).then_some(list);
             }
@@ -2841,6 +2842,21 @@ mod animation_record_tests {
         let read = Node::from_record(&record(animation())).expect("the record reads");
         let animations = read.motion.clone().and_then(|m| m.animations).expect("its animations");
         assert_eq!(animations, vec![animation()]);
+    }
+
+    #[test]
+    fn a_keyframe_s_sum_of_pixels_and_a_percentage_reads_as_written() {
+        // `width: calc(10px + 10%)` in a keyframe lost its percentage on the way to the host.
+        let mut sums = animation();
+        for (k, sum) in sums.frames.iter_mut().zip([UiLength::Calc(10.0, 10.0), UiLength::Calc(20.0, 50.0)]) {
+            if let Some(list) = &mut k.lengths {
+                list[0] = sum;
+            }
+        }
+        let read = Node::from_record(&record(sums.clone())).expect("the record reads");
+        let animations = read.motion.clone().and_then(|m| m.animations).expect("its animations");
+        assert_eq!(animations, vec![sums]);
+        assert_eq!(animations[0].at(0.5).lengths.map(|l| l[0]), Some(UiLength::Calc(15.0, 30.0)));
     }
 
     #[test]

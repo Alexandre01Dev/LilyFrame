@@ -7,6 +7,7 @@ fn open(name: &str, content: &str) -> View {
     std::fs::create_dir_all(&dir).unwrap();
     let style = "body{margin:0}@keyframes a{0%{width:0}100%{width:100px}}@keyframes b{from{width:20px}}@keyframes c{40%{width:60px}}\
         @keyframes m{from,to{font-size:30px}}@keyframes o{to{opacity:1}}\
+        @keyframes w{0%{width:calc(10px + 10%)}100%{width:80%}}@keyframes x{0%{width:20%}100%{width:100px}}\
         i{display:block;width:10px;height:5px;animation:a 4s linear paused}";
     std::fs::write(dir.join("index.html"), format!("<!doctype html><style>{style}</style>{content}")).unwrap();
     let mut view = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 1000.0, 1000.0, None).unwrap().view;
@@ -223,4 +224,14 @@ fn a_generated_box_moves() {
         found.push((width.round(), angle));
     }
     assert_eq!(found, [(25.0, 0.0), (75.0, 45.0), (10.0, 90.0)]);
+}
+
+/// Pixels and a percentage of the box around it (1,000 px) move together: the percentage of a sum is not lost.
+#[test]
+fn a_sum_of_pixels_and_a_percentage_moves_whole() {
+    check("sums", &[
+        ("animation:w 10s linear -3s paused both", 317.0),
+        ("animation:w 10s linear paused both", 110.0),
+        ("animation:x 10s linear -3s paused both", 170.0),
+    ]);
 }

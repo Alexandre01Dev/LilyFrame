@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use lilyframe_host::draw::{DrawList, Rect};
-use lilyframe_host::scripts::{JsWorld, Scripts};
+use lilyframe_host::scripts::{JsWorld, Scripts, host_op};
 use lilyframe_host::view::{View, ViewOptions};
 
 #[path = "support/fake_host.rs"]
@@ -275,5 +275,64 @@ fn the_bridges_css_animation_is_paused_sought_and_cancelled_by_script() {
     let held = seen.iter().position(|&x| (x - 50.0).abs() < 1e-6).expect(&format!("held at 50 px: {seen:?}"));
     assert!(seen[held..held + 8].iter().all(|&x| (x - 50.0).abs() < 1e-6), "held while frames go on: {seen:?}");
     assert!(seen[30..].iter().all(|&x| x == 0.0), "cancelled: the box's own, not started again: {seen:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A world whose page sets a clock and measures in the same turn, once a frame while there are records to give.
+struct Measures {
+    records: Vec<String>,
+    element: i32,
+    told: Vec<String>,
+}
+
+impl JsWorld for Measures {
+    fn call(&mut self, name: &str, _: &str) -> Result<String, String> {
+        Ok(match name {
+            "__lily_next" | "__lily_pump" => {
+                for record in std::mem::take(&mut self.records) {
+                    host_op("reflow", &format!("[{record}]"));
+                    let place = host_op("box", &self.element.to_string()).unwrap_or_default();
+                    let read = |property: &str| host_op("computed", &format!("{}\t\t{property}", self.element)).unwrap_or_default();
+                    self.told.push(format!("{place} {} {} {}", read("width"), read("margin-left"), read("left")).replace('"', ""));
+                }
+                "0".into()
+            }
+            "__lily_mutations" => "[]".into(),
+            _ => String::new(),
+        })
+    }
+    fn run_jobs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn load_bytecode(&mut self, _: &[u8]) -> bool {
+        false
+    }
+}
+
+/// `anim.currentTime = t`, then a measure in the same turn: the box as it is at `t`, not as the last frame had it, and
+/// its margin and inset in pixels though they move to a percentage of the box around (400 px).
+#[test]
+fn a_script_measures_what_the_clock_it_set_gives() {
+    let page = "<!doctype html><html><body style=\"margin:0\"><div style=\"position:relative;width:50px;height:40px\"></div><script>1</script></body></html>";
+    let dir = site("measures", page);
+    let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    opened.view.motion_virtual_clock = true;
+    let dom = opened.dom.take().unwrap();
+    let (_, element) = the_box(&opened.view, &dom);
+    let mut world = Measures { records: Vec::new(), element, told: Vec::new() };
+    let mut scripts = Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    scripts.frame(&mut world, &mut opened.view);
+    draw(&mut opened.view);
+    let at = |t: u32| format!(r#"{{"o":"anim","k":"state","u":"s1","s":{{"st":null,"h":{t},"r":1}}}}"#);
+    world.records = vec![
+        format!(
+            r#"{{"o":"anim","k":"set","u":"s1","i":{element},"f":[{{"o":0,"e":"linear","d":[["width","0%"],["margin-left","0px"],["left","0px"]]}},{{"o":1,"e":"linear","d":[["width","50%"],["margin-left","10%"],["left","20%"]]}}],"t":{{"d":1000,"de":0,"ed":0,"n":1,"s":0,"di":"normal","fi":"both","e":"linear"}},"s":{{"st":null,"h":300,"r":1}}}}"#
+        ),
+        at(500),
+        at(0),
+    ];
+    world.told.clear();
+    scripts.frame(&mut world, &mut opened.view);
+    assert_eq!(world.told, ["[36,0,60,40] 60px 12px 24px", "[60,0,100,40] 100px 20px 40px", "[0,0,0,40] 0px 0px 0px"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

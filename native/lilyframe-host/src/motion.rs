@@ -614,6 +614,11 @@ impl Transitions {
         self.running.iter().any(|r| r.frozen.is_none() || r.dirty || r.cancelled)
     }
 
+    /// How many run.
+    pub fn count(&self) -> usize {
+        self.running.count()
+    }
+
     /// What runs, for FROGLIGHT_TRACE_ANIMATING: how many, and the first few (node, properties, start, duration).
     pub fn describe(&self) -> String {
         let mut s = format!("{} running", self.running.count());
@@ -1901,6 +1906,11 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
 
 impl Animations {
     /// Whether an animation still changes something, or has values to write: the window must be drawn again.
+    /// How many there are to work out at a moment, those kept at their end among them.
+    pub fn count(&self) -> usize {
+        self.playing.len() + self.filled.len() + self.scripted.len()
+    }
+
     pub fn active(&self) -> bool {
         !self.removed.is_empty()
             || self.playing.iter().any(|p| p.frozen.is_none() || p.dirty)

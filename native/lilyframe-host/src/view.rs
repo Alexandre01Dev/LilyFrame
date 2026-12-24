@@ -1057,6 +1057,10 @@ pub struct View {
     transitions: crate::motion::Transitions,
     animations: crate::motion::Animations,
     animations_started: bool,
+    /// A script set an animation's clock since the last moment worked out, and how much was worked out between two frames
+    /// for such (`bring_clocks`).
+    pub(crate) clocks_set: bool,
+    late_moments: usize,
     motion_epoch: Instant,
     /// When the page's first animations started (`motion_now`'s ms), which the inline svgs' animations count from
     /// (`Host::svg_motion_time`): kept by a page compiled again, as its animations carry on.
@@ -1541,7 +1545,7 @@ impl View {
             frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
             sticky_for: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, own_fonts: _, fonts_changed: _,
-            animations_started: _, motion_stale: _, motion_core_transformed: _, frame_step: _,
+            animations_started: _, clocks_set: _, late_moments: _, motion_stale: _, motion_core_transformed: _, frame_step: _,
             text_corrected: _, shown_rasters: _, twin_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
             images_decoding: _, previous: _, adoption: _, window_border: _,
         } = old;
@@ -2265,6 +2269,8 @@ impl View {
             transitions: Default::default(),
             animations: Default::default(),
             animations_started: false,
+            clocks_set: false,
+            late_moments: 0,
             motion_epoch: now,
             svg_motion_epoch: None,
             motion_stale: HashMap::new(),
@@ -2540,6 +2546,19 @@ impl View {
         self.restructured();
         self.transitions.still = false;
         restyled
+    }
+
+    /// A script that set an animation's or a transition's clock (`anim.currentTime`, `pause`, `Element.animate`) and measures
+    /// in the same turn: every animation as it is now, before the page is laid out for what it asks (Chromium's
+    /// `UpdateAnimationTimingIfNeeded`). `MOST_LATE`: how much of it is done between two frames; past it, a script that sets
+    /// and measures thousands of them in turn reads what the last frame had.
+    pub(crate) fn bring_clocks(&mut self) {
+        const MOST_LATE: usize = 1 << 18;
+        if !std::mem::take(&mut self.clocks_set) || self.late_moments > MOST_LATE {
+            return;
+        }
+        self.late_moments += 64 + self.animations.count() + self.transitions.count();
+        self.advance_motion();
     }
 
     /// What the page's changes gave the properties the host does not move by itself (`Page::take_changes`), moved from
@@ -5164,6 +5183,7 @@ impl View {
     fn frame_drawn(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         // (Outside every script's call: their worlds can go now.)
         self.retired_frames.clear();
+        self.late_moments = 0;
         // The textures of the canvases let go (their views gone, those of the frames just dropped too) given back.
         let retired = RETIRED_CANVAS_TEXTURES.lock().map(|mut keys| std::mem::take(&mut *keys)).unwrap_or_default();
         for key in retired {

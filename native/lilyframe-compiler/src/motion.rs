@@ -1363,7 +1363,7 @@ impl ScriptTiming {
 
 /// A number as CSS serializes it (at most six significant digits, no trailing zeros: Blink's
 /// `FormatNumber`).
-pub(crate) fn css_number(x: f64) -> String {
+pub fn css_number(x: f64) -> String {
     if x == 0.0 || !x.is_finite() {
         return "0".into();
     }

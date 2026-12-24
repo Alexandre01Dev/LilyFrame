@@ -931,6 +931,10 @@ fn write_animations(b: &mut Writer, animated_opacity: Option<f64>, animations: &
     }
 }
 
+/// On the unit of a keyframe's length: what the length has beside its number follows (`UiLength::reserved`: the percentage
+/// of `calc(10px + 10%)`), before the number. Without it, it has nothing.
+pub const LENGTH_WHOLE: u32 = 1 << 31;
+
 /// An animation's keyframe in ANIMATIONS: its offset, colours, transformation, opacity, easing, lengths and font.
 fn write_keyframe(b: &mut Writer, k: &crate::motion::Keyframe) {
     b.f64(k.offset);
@@ -947,7 +951,13 @@ fn write_keyframe(b: &mut Writer, k: &crate::motion::Keyframe) {
     let lengths = k.lengths.as_deref().unwrap_or(&[]);
     b.i32(lengths.len() as i32);
     for l in lengths {
-        b.u32(l.unit.0);
+        // (A sum's percentage, and what else a length has beside its number: `LENGTH_WHOLE`.)
+        if l.reserved != 0 {
+            b.u32(l.unit.0 | LENGTH_WHOLE);
+            b.u32(l.reserved);
+        } else {
+            b.u32(l.unit.0);
+        }
         b.f64(l.value);
     }
     // Its font's size, line height and letter spacing (format 12), when it has one.
