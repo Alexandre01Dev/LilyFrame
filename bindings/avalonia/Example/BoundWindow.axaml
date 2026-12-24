@@ -1,0 +1,24 @@
+<!-- A site (../../site/shop.html) bound to a view model that Avalonia's own controls show too. The purse and the prices are
+     the view model's: the site shows the gold, and asks to buy by name. -->
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:lf="using:LilyFrame.Embed"
+        xmlns:game="using:Example"
+        x:Class="Example.BoundWindow"
+        x:DataType="game:Shop"
+        Title="{Binding #Site.Title}" Width="640" Height="300">
+  <Grid ColumnDefinitions="260,*">
+    <StackPanel Margin="24" Spacing="16">
+      <TextBlock Text="Avalonia's own controls" FontWeight="SemiBold" />
+      <TextBlock Name="Gold" Text="{Binding Gold, StringFormat='{}{0} gold'}" />
+      <TextBlock Name="Bought" Text="{Binding Bought}" TextWrapping="Wrap" />
+      <Button Name="Discount" Content="25% off" Click="OnDiscount" />
+      <TextBlock Text="{Binding #Site.Address}" Opacity="0.6" TextWrapping="Wrap" />
+    </StackPanel>
+    <lf:LilyFrameView Name="Site" Grid.Column="1" Source="{Binding Address}">
+      <lf:Allow Origin="{Binding Site}" Functions="buy" Values="gold" />
+      <lf:Bind Name="gold" Value="{Binding Gold, Mode=OneWay}" />
+      <lf:Define Name="buy" Function="{Binding Buy}" />
+    </lf:LilyFrameView>
+  </Grid>
+</Window>
