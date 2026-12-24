@@ -599,6 +599,13 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     {
         s.column_gap = UiLength::Points(c.font_size);
     }
+    // So is row-gap: normal, between the rows of its columns (Edge 159, probed).
+    if s.row_gap.unit == UiLengthUnit::Auto
+        && (c.column_count > 0 || c.column_width > 0.0 || c.column_height > 0.0)
+        && matches!(s.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::InlineBlock)
+    {
+        s.row_gap = UiLength::Points(c.font_size);
+    }
     // orphans and widows (document ABI 45), inherited: the core reads them on a block container.
     (s.orphans, s.widows) = (c.orphans, c.widows);
     // text-box-trim, and the edges of its lines (document ABI 52). (A fieldset's lines are in its anonymous content box,
