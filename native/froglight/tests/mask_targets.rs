@@ -206,7 +206,7 @@ fn a_border_alone_under_a_clip_path_leaves_its_inside_as_it_is() {
 /// (YouTube's); beside it the same ring turned with its box, and one upright.
 const TURNED: &str = "<!DOCTYPE html><html><head><style>
   .box { position: absolute; top: 60px; width: 100px; height: 100px; overflow: hidden }
-  .ring { box-sizing: border-box; width: 100px; height: 100px; border: 6px solid #0000ff; border-radius: 50% }
+  .ring { box-sizing: border-box; width: 100px; height: 100px; border: 6px solid; border-color: #0000ff transparent transparent #0000ff; border-radius: 50% }
 </style></head><body style=\"margin:0;background:#00ff00\">
 <div class=box style=\"left:30px;transform:rotate(20deg)\"><div class=ring style=\"transform:rotate(45deg)\"></div></div>
 <div class=box style=\"left:150px;transform:rotate(20deg)\"><div class=ring style=\"transform:rotate(-20deg)\"></div></div>
@@ -214,22 +214,23 @@ const TURNED: &str = "<!DOCTYPE html><html><head><style>
 </body></html>";
 
 #[test]
-fn a_ring_turned_in_a_turned_clip_leaves_the_clips_corners_as_they_are() {
-    let Some((text, picture)) = run(TURNED, "turned-ring") else { return };
+fn an_arc_turned_in_a_turned_clip_leaves_the_clips_corners_as_they_are() {
+    let Some((text, picture)) = run(TURNED, "turned-arc") else { return };
     let (green, blue) = ((0, 255, 0), (0, 0, 255));
     let turned = 20f32.to_radians();
     for (name, x) in [("turned more", 80.0), ("upright", 200.0), ("turned with it, moved", 320.0)] {
-        // The clip's own corners, 4 px inside each of them: no part of the ring reaches there.
+        // The clip's own corners, 4 px inside each of them: no part of the arc reaches there.
         for (sx, sy) in [(-46.0, -46.0), (46.0, -46.0), (46.0, 46.0), (-46.0, 46.0)] {
             let at = (x + sx * turned.cos() - sy * turned.sin(), 110.0 + sx * turned.sin() + sy * turned.cos());
-            // (White, the clip's coverage, before: the ring's quad, turned otherwise, does not reach them.)
+            // (White, the clip's coverage, before: the arc's quad, turned otherwise, does not reach them.)
             assert!(is(picture.at(at.0, at.1), green), "{name}, the clip's corner {sx},{sy}: {:?}: {text}", picture.at(at.0, at.1));
         }
-        assert!(is(picture.at(x + if name.ends_with("moved") { 9.4 } else { 0.0 }, 110.0), green), "{name}, inside the ring");
+        assert!(is(picture.at(x + if name.ends_with("moved") { 9.4 } else { 0.0 }, 110.0), green), "{name}, inside the arc");
     }
-    for (name, x) in [("turned more", 80.0), ("upright", 200.0)] {
-        for (dx, dy) in [(47.0, 0.0), (-47.0, 0.0), (0.0, 47.0), (0.0, -47.0)] {
-            assert!(is(picture.at(x + dx, 110.0 + dy), blue), "{name}, the ring at {dx},{dy}: {:?}", picture.at(x + dx, 110.0 + dy));
+    // The arc where it is, the two sides of it that are not transparent.
+    for (name, x, y, dx, dy) in [("turned more", 80.0, 110.0, 47.0, 0.0), ("upright", 200.0, 110.0, -47.0, 0.0), ("turned with it, moved", 329.4, 113.4, -46.0, 9.0)] {
+        for (dx, dy) in [(0.0, -47.0), (dx, dy)] {
+            assert!(is(picture.at(x + dx, y + dy), blue), "{name}, the arc at {dx},{dy}: {:?}", picture.at(x + dx, y + dy));
         }
     }
 }
