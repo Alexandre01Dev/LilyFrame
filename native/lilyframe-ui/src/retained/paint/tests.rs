@@ -18734,6 +18734,79 @@ fn an_absolute_box_of_an_inline_box_is_broken_between_columns() {
     assert_eq!(rect, (0.0, 0.0, 75.0, 100.0), "in a static span in it");
 }
 
+/// The absolute box of a relative inline box on a block's lines is broken between the columns where it would be without
+/// the inline box's relative offset, and moves with it, in any writing mode, as Chromium 152 breaks it (probed
+/// 2026-12-24; WPT css-position `multicol/static-position/vlr-ltr-ltr-in-multicol` and the others beside it): in two
+/// columns 100 wide and 100 high, no gap, filled in turn, a block of an inline-block 100 by 20, then a span
+/// `position: relative`, `inset-block-start: 15px`, `inset-inline-start: 20px`, of an inline-block 30 by 20 and an
+/// absolute box 25 wide at its static position, 40 down: 30 high, it is 55 down, 20 along; 150 high, its pieces are
+/// 40 down the first column and at the second's top, both 15 lower. Rects: the absolute box's, from the columns'.
+#[test]
+fn a_relative_inline_boxs_absolute_box_moves_with_it_in_columns() {
+    use crate::flex::{Multicol, Position, VerticalAlign, WritingMode, multicol_flags};
+    // (Sizes and offsets across and along the lines: `(inline, block)`.)
+    let lay_out = |mode: WritingMode, tall: f64| {
+        let vertical = mode != WritingMode::HorizontalTb;
+        let sized_as = |inline: f64, block: f64| {
+            let mut style = if vertical { sized(block, inline) } else { sized(inline, block) };
+            style.layout.writing_mode = mode;
+            style
+        };
+        let mut root = sized_as(1000.0, 1000.0);
+        root.layout.display = Display::Block;
+        let mut columns = sized_as(200.0, 100.0);
+        columns.layout.display = Display::Block;
+        columns.layout.position = Position::Static;
+        columns.layout.column_gap = Length::Points(0.0);
+        columns.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut block = column_block(None);
+        block.layout.writing_mode = mode;
+        let inline_block = |inline: f64| {
+            let mut style = sized_as(inline, 20.0);
+            style.layout.display = Display::FlowRoot;
+            style.layout.inline = true;
+            style.layout.position = Position::Static;
+            style.layout.vertical_align = VerticalAlign::Top;
+            style
+        };
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        span.layout.writing_mode = mode;
+        span.layout.position = Position::Relative;
+        let inset = &mut span.layout.inset;
+        match mode {
+            WritingMode::VerticalRl => (inset.right, inset.top) = (Length::Points(15.0), Length::Points(20.0)),
+            WritingMode::VerticalLr => (inset.left, inset.top) = (Length::Points(15.0), Length::Points(20.0)),
+            _ => (inset.top, inset.left) = (Length::Points(15.0), Length::Points(20.0)),
+        }
+        let mut absolute = sized_as(25.0, tall);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        let (mut page, _) = document();
+        let operations = [
+            insert(None, root),
+            insert(Some(0), columns),
+            insert(Some(1), block),
+            insert(Some(2), inline_block(100.0)),
+            insert(Some(2), span),
+            insert(Some(4), inline_block(30.0)),
+            insert(Some(4), absolute),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        let (own, columns) = (rects[6], rects[1]);
+        (own.0 - columns.0, own.1 - columns.1, own.2, own.3)
+    };
+    for (mode, short, broken) in [
+        (WritingMode::HorizontalTb, (20.0, 55.0, 25.0, 30.0), (20.0, 15.0, 125.0, 100.0)),
+        (WritingMode::VerticalLr, (55.0, 20.0, 30.0, 25.0), (15.0, 20.0, 100.0, 125.0)),
+        (WritingMode::VerticalRl, (15.0, 20.0, 30.0, 25.0), (-15.0, 20.0, 100.0, 125.0)),
+    ] {
+        assert_eq!(lay_out(mode, 30.0), short, "{mode:?}, whole");
+        assert_eq!(lay_out(mode, 150.0), broken, "{mode:?}, broken");
+    }
+}
+
 /// Lines in an inline box, or beside an absolute box an ancestor lays out or the inline box does, are broken between
 /// columns as any, the atomic inlines and the absolute box moved with their lines, as Chromium 152 breaks them (probed
 /// 2026-12-23; WPT css-anchor-position `anchor-position-inline-004`, css-break
