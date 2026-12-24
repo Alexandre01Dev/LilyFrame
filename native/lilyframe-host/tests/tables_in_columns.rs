@@ -578,3 +578,31 @@ fn a_flex_line_is_broken_at_its_items_offsets() {
         ],
     );
 }
+
+/// A flex line that a break made higher takes the items stretched to it along, and a container of a height of its own ends as
+/// high as that, whatever its lines took (Edge 159; not compared with Chromium 152).
+#[test]
+fn a_flex_line_made_higher_stretches_its_items() {
+    check(
+        "flex-stretch",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;contain:size} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><div id=a class=f><div id=b><div style="height:30px"></div><div style="height:50px;break-before:column"></div></div><div id=c></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [20.0, 0.0, 130.0, 100.0], [110.0, 50.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=x><div id=b><div style="height:30px"></div><div style="height:50px;break-before:column"></div></div><div id=c></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 160.0, 100.0], [50.0, 0.0, 160.0, 100.0], [110.0, 50.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=f style="height:120px"><div id=b><div style="height:30px"></div><div style="height:50px;break-before:column"></div></div><div id=c></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [20.0, 0.0, 130.0, 100.0], [110.0, 20.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=f style="align-items:start"><div id=b><div style="height:30px"></div><div style="height:50px;break-before:column"></div></div><div id=c></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [20.0, 0.0, 20.0, 0.0], [110.0, 50.0, 100.0, 5.0]],
+            ),
+        ],
+    );
+}

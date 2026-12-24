@@ -4903,6 +4903,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     && !matches!(style.margin.top, Length::Auto)
                     && !matches!(style.margin.bottom, Length::Auto)
             }
+            Display::Flex => self.stretched_in_line(parent, laid),
             _ => false,
         }
     }
@@ -6555,7 +6556,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // `table/section-with-overflow-001`: a footer after a row 40 high whose cell's child overflows it).
                 let own_end = boxes[index].y - content_top + laid.height;
                 let flex = |own: &BoxRecord| self.own_style(own.node).display == Display::Flex;
-                let in_set = parallels.as_deref().is_some_and(|found| !found.open.is_empty()) || plan != NONE && flex(&laid);
+                let in_set = parallels.as_deref().is_some_and(|found| !found.open.is_empty()) || plan != NONE && flex(&laid) && self.rows_of(&laid).is_none();
                 let overflows = !in_set && lowest > own_end + 1e-9;
                 if lowest > own_end + 1e-9 && self.holds_height(&laid).is_some() {
                     let first = &mut items[boxes[index].first as usize];
