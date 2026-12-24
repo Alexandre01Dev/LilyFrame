@@ -1585,7 +1585,7 @@ no rule defines, and did not run; `@container Box`, an area `Main` of a grid bes
 were wrong too. The names a tool makes of a style's file and a hash (`corner-dot-chase__aZ6slS` at github.com, `YX15kq_introShineSweep` at
 linear.app) nearly always have capitals: none of those animations ran, in any version up to 0.3.19. No test had a name with a capital.
 
-17 boxes sized or placed by such names, of animations, containers, grids and anchors: 5 as in Chromium 152 before, 17 after
+17 boxes sized or placed by such names, of animations, containers, grids and anchors: 7 as in Chromium 152 before, 17 after
 (`page_names.rs` of the host). Names of counters and of lists' styles were right already.
 
 ## Equal to itself
