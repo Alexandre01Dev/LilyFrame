@@ -151,13 +151,18 @@ lines name all the same (CSS Grid 1 §9.1, as Chromium; the grid keeps its track
   tracks are not in the keys).
 - **Baselines**: a subgrid's baseline-aligned items in its parent's rows share their row's baseline with its parent's
   items, offset by the subgrid's edges and gutters before them; the subgrid aligns its items on the larger of its own
-  and its parent's (each track's shared baselines come with its lines).
+  and its parent's (each track's shared baselines come with its lines). So in its parent's columns, and in a subgrid
+  whose writing mode crosses its parent's (`a_subgrids_items_share_baselines_in_both_axes`).
+  Known difference (2026-12-24): of 1,536 cases probed in Edge 159 (an item of the grid and one of a subgrid in the same
+  track, by alignment, writing mode, direction and padding), 430 are placed otherwise. In 128 Edge puts the item
+  33,554,432 px away, an overflow of its own (a subgrid of the other direction, mostly). The other 302 are in subgrids
+  turned or reversed, most with a `first` baseline beside a `last` one; their rule was not found, and no WPT page that
+  is counted here is known to depend on it.
 - **Not yet**: subgrids across writing modes or directions, a subgrid's scrollbar gutter as an edge, percentage gaps in
   its parent's sizing, its standalone axis's min-content size as Edge sums its percentage tracks.
 
 ## Not yet
 
-- Baseline alignment in columns (`justify-self: baseline`), last-baseline alignment.
 - Items with an aspect ratio filling their area's other size (`grid_aspect_ratio_fill_child_*`): two of Taffy's grid
   fixtures. The other two, automatic repeats over a list of 21,000 tracks, and three more not
   compiled yet (`repeat(10001, …)`, `repeat(32768, …)`, `repeat(40000, …)`), wait for the host to send such strings;
