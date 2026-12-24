@@ -6,7 +6,7 @@
 use lilyframe_compiler::html::ElementId;
 use lilyframe_compiler::motion::{css_value_in, fields_of};
 use lilyframe_compiler::node::NodeId;
-use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
+use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage, Moment};
 
 const PAIRS: &str = include_str!("data/animated_values.txt");
 
@@ -81,7 +81,7 @@ fn values_on_the_way_are_chromiums() {
         let [property, expected] = [row[5], row[6]];
         let animations = p.tree[node].motion.as_ref().and_then(|m| m.animations.clone()).unwrap_or_default();
         let given: Vec<(String, String)> = animations.iter().flat_map(|a| &a.discrete).filter_map(|d| Some((d.property.clone(), d.at(0.3, None)?))).collect();
-        p.animate_declarations(node, &given);
+        p.animate_declarations(vec![Moment { node, animations: given.clone(), ..Default::default() }]);
         // (A matrix's percentages are of the box: 200 by 100 there.)
         let size = (property == "transform").then_some([200.0, 100.0]);
         let moves = |a: &&lilyframe_compiler::motion::Animation| a.fields & fields_of(property) != 0 && !given.iter().any(|(p, _)| p == property);

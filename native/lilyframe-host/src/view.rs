@@ -2009,6 +2009,7 @@ impl View {
         }
         let mut events = self.animations.events.take();
         events.extend(self.transitions.events.take());
+        crate::motion::in_order(&mut events);
         events
     }
 
@@ -2371,6 +2372,7 @@ impl View {
     /// The page's animations started with its first frame, then the animated nodes and those transitions move given their
     /// values of this moment, sent to the core (the C# host's frame). Whether one was given another.
     fn advance_motion(&mut self) -> bool {
+        self.start_declared();
         let now = self.motion_now();
         // A page compiled again carries on its previous page's (`adopted`, after its states).
         if !self.animations_started {
@@ -2479,29 +2481,73 @@ impl View {
     }
 
     /// The elements an animation gives other declarations (`Animations::declarations_wanted`, its discrete
-    /// properties): restyled by their page's compilation (`Page::animate_declarations`), what that restyled told the
-    /// document; whether one was. A change that gives the page another tree places its nodes again: the rest wait for
-    /// the next frame, which asks for them again.
+    /// properties): restyled at once by their page's compilation (`Page::animate_declarations`), what that restyled told
+    /// the document; whether one was.
+    ///
+    /// Those its transitions give with them (`Transitions::declarations_wanted`), but for what an animation gives too
+    /// (CSS Transitions 1 §3: an animation's value is over a transition's).
     fn draw_declarations_wanted(&mut self) -> bool {
-        let mut wanted = std::mem::take(&mut self.animations.declarations_wanted).into_iter();
-        let mut restyled = false;
-        while let Some((n, declarations)) = wanted.next() {
-            if n >= self.page.nodes.len() {
+        let mut moving = self.transitions.declarations_wanted(self.motion_now());
+        let mut wanted = std::mem::take(&mut self.animations.declarations_wanted);
+        let told: std::collections::HashSet<usize> = wanted.iter().map(|w| w.0).collect();
+        wanted.extend(moving.keys().filter(|n| !told.contains(n)).map(|&n| (n, self.animations.declarations_of(n))));
+        let mut moments = Vec::with_capacity(wanted.len());
+        for (node, animations) in wanted {
+            if node >= self.page.nodes.len() {
                 continue;
             }
-            let changes = self.page.animate_declarations(n, &declarations);
-            restyled |= self.restyled(changes);
-            if self.restructured() {
-                self.animations.declarations_untold(wanted.collect());
-                break;
-            }
+            let mut transitions = match moving.remove(&node) {
+                Some(list) => {
+                    self.transitions.declarations_given(node, list.clone());
+                    list
+                }
+                None => self.transitions.declarations_of(node),
+            };
+            transitions.retain(|(property, _)| !animations.iter().any(|(p, _)| p == property));
+            moments.push(crate::live::Moment { node, animations, transitions });
         }
+        if moments.is_empty() {
+            return false;
+        }
+        let changes = self.page.animate_declarations(moments);
+        self.transitions.still = true;
+        let restyled = self.restyled(changes);
+        self.restructured();
+        self.transitions.still = false;
         restyled
+    }
+
+    /// What the page's changes gave the properties the host does not move by itself (`Page::take_changes`), moved from
+    /// what they were where their elements' transitions name them (`Transitions::intercept_declared`); not what an
+    /// animation gives. Whether there was one.
+    pub(crate) fn intercept_declared(&mut self) -> bool {
+        let now = self.motion_now();
+        let changes = self.page.take_changes();
+        let any = !changes.is_empty();
+        for (n, property, before, after) in changes {
+            if n >= self.page.nodes.len()
+                || self.restyled_at_rest && !self.transitions.moves(n)
+                || self.animations.declarations_of(n).iter().any(|(p, _)| *p == property)
+            {
+                continue;
+            }
+            let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+            self.transitions.intercept_declared(now, n, specs.as_deref(), &property, &before, &after);
+        }
+        any
+    }
+
+    /// The transitions of such properties a change of the page starts, at their first moment at once: neither the frame
+    /// drawn next nor a script that measures sees their end.
+    pub(crate) fn start_declared(&mut self) {
+        if self.intercept_declared() && !self.transitions.still {
+            self.draw_declarations_wanted();
+        }
     }
 
     /// What an animation or a transition gives a property of the element at `node` now (`Animations::computed_value`,
     /// `Transitions::computed_value`): an animation's is over a transition's.
-    pub(crate) fn value_in_motion(&self, node: usize, property: &str, size: Option<[f64; 2]>) -> Option<String> {
+    pub fn value_in_motion(&self, node: usize, property: &str, size: Option<[f64; 2]>) -> Option<String> {
         self.animations.computed_value(node, property, size).or_else(|| self.transitions.computed_value(self.motion_now(), node, property, size))
     }
 
@@ -4084,6 +4130,8 @@ impl View {
         if let Err(e) = self.rebase(&change) {
             eprintln!("froglight: a restyle's new tree cannot be shown ({e}); the page is compiled again");
             self.recompile_wanted = true;
+        } else {
+            self.start_declared();
         }
         true
     }
@@ -4260,6 +4308,7 @@ impl View {
         if changes.is_empty() {
             return false;
         }
+        let declared = self.intercept_declared() && !self.transitions.still;
         self.cursor_generation = self.cursor_generation.wrapping_add(1);
         // A state giving an element animations or taking them away (CSS Animations 1 §3): the new ones started, those
         // still listed carried on, the others cancelled (before the first frame, the page's are all started then).
@@ -4333,6 +4382,9 @@ impl View {
         // Date inputs the user changed or focused: their fields' texts and highlight back over what was restyled.
         if !self.dates_touched.is_empty() {
             self.redo_dates();
+        }
+        if declared {
+            self.draw_declarations_wanted();
         }
         true
     }

@@ -108,15 +108,37 @@ const MOVING: &[(&str, Kind)] = &[
     ("zoom", Kind::Positive),
 ];
 
+/// Properties beside `MOVING`'s that move by rules of their own (`between`).
+const MOVING_APART: &[&str] = &[
+    "aspect-ratio",
+    "backdrop-filter",
+    "background-position",
+    "background-position-x",
+    "background-position-y",
+    "background-size",
+    "clip-path",
+    "content-visibility",
+    "display",
+    "filter",
+    "grid-template-columns",
+    "grid-template-rows",
+    "mask-position",
+    "mask-size",
+    "offset-path",
+    "shape-outside",
+    "stroke-dasharray",
+    "text-shadow",
+];
+
+/// Their names without a prefix (`moves`).
+pub(super) fn moving_names() -> impl Iterator<Item = &'static str> {
+    MOVING.iter().map(|&(name, _)| name).chain(MOVING_APART.iter().copied()).map(|name| name.strip_prefix("-webkit-").unwrap_or(name))
+}
+
 /// Whether some values of `property` have one between them.
 pub(crate) fn moves(property: &str) -> bool {
     MOVING.binary_search_by_key(&property, |&(name, _)| name).is_ok()
-        || matches!(
-            property,
-            "aspect-ratio" | "backdrop-filter" | "background-position" | "background-position-x" | "background-position-y" | "background-size" | "clip-path" | "content-visibility" | "display" | "filter"
-                | "grid-template-columns" | "grid-template-rows" | "mask-position" | "mask-size" | "offset-path" | "shape-outside" | "stroke-dasharray"
-                | "text-shadow"
-        )
+        || MOVING_APART.contains(&property)
 }
 
 /// The value of `property` between two computed ones, `p` of the way (eased: it may be past them); None where they do
@@ -143,7 +165,15 @@ pub fn between(property: &str, from: &str, to: &str, p: f64) -> Option<String> {
         _ => {
             let kind = MOVING[MOVING.binary_search_by_key(&property, |&(name, _)| name).ok()?].1;
             // (`normal` spacing is none: Blink's length types.)
-            let plain = |v: &str| parse(if v == "normal" && matches!(property, "word-spacing" | "letter-spacing") { "0px" } else { v });
+            let plain = |v: &str| {
+                let mut lists = parse(if v == "normal" && matches!(property, "word-spacing" | "letter-spacing") { "0px" } else { v });
+                // (One spacing is both.)
+                if property == "border-spacing" && let [list] = &mut lists[..] && let [both] = &list[..] {
+                    let other = both.clone();
+                    list.push(other);
+                }
+                lists
+            };
             write_lists(&mix_lists(&plain(from), &plain(to), p)?, kind)
         }
     }

@@ -336,6 +336,11 @@ impl Compilation {
         let given = moment.into_iter().flatten().cloned().map(Rc::new).chain(self.keyframe.iter().flatten().cloned());
         let at = ordered.iter().position(|d| d.important).unwrap_or(ordered.len());
         ordered.splice(at..at, given.collect::<Vec<_>>());
+        // Over all of them, one read as if it won (`changes.rs`), then what its transitions give it at this moment.
+        if let Some(of) = super::moments::moved(element, pseudo) {
+            ordered.extend(self.last_word.iter().filter(|(whose, _)| *whose == of).map(|(_, d)| d.clone()));
+            ordered.extend(self.moving_over.get(&of).into_iter().flatten().cloned().map(Rc::new));
+        }
         // (`font` says font-variant too, which the text has no use for: small-caps or normal.)
         let mut with_variant = Vec::with_capacity(ordered.len());
         for d in ordered {
@@ -702,6 +707,8 @@ impl Compilation {
         put!("flex-shrink", css_number(s.shrink));
         put!("flex-basis", match declared!(&["flex-basis", "flex"]) {
             Some((_, v)) if v.split_whitespace().next_back().is_some_and(|w| w.eq_ignore_ascii_case("content")) => "content".into(),
+            // (`flex: 1`: none of its lengths, a percentage of nothing, Blink's `flex` shorthand.)
+            Some((1, v)) if v.split_whitespace().all(|w| crate::number::parse_double(w).is_some()) && v.split_whitespace().count() < 3 => "0%".into(),
             _ => size_of(&s.basis, "auto"),
         });
         put!("order", s.order.to_string());

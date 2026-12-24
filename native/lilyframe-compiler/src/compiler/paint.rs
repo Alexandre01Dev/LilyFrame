@@ -1617,29 +1617,7 @@ impl Compilation {
             background = 0x5A5A5AFF;
         }
         s.rgba = if image_drawn && background & 0xFF == 0 && alpha > 0.0 { FILL_MARKER } else { fade(background, alpha) };
-        // The core has one border colour: the first visible side's (top, right, bottom, left).
-        let sides = [
-            (c.styled_top && c.border_top > 0.0, c.border_color_top),
-            (c.styled_right && c.border_right > 0.0, c.border_color_right),
-            (c.styled_bottom && c.border_bottom > 0.0, c.border_color_bottom),
-            (c.styled_left && c.border_left > 0.0, c.border_color_left),
-        ];
-        // None wide yet: the first styled side's, which a border width an animation or a transition widens is drawn in.
-        let styled = [
-            (c.styled_top, c.border_color_top),
-            (c.styled_right, c.border_color_right),
-            (c.styled_bottom, c.border_color_bottom),
-            (c.styled_left, c.border_color_left),
-        ];
-        // A side that shows first: the core draws no border in a transparent colour, and a triangle made of borders
-        // (`border-left: 10px solid; border-top: 6px solid transparent`, Tadpole's pins) has its transparent sides
-        // first. The sides' own colours travel apart (BORDER_SIDES) whenever they differ.
-        let shows = |x: &&(bool, Option<u32>)| x.0 && x.1.unwrap_or(c.color) & 0xFF != 0;
-        let border = match sides.iter().find(shows).or_else(|| sides.iter().find(|x| x.0)) {
-            Some(x) => x.1.unwrap_or(c.color),
-            None => styled.iter().find(|x| x.0).map_or(c.color, |x| x.1.unwrap_or(c.color)),
-        };
-        s.border_rgba = fade(border, alpha);
+        s.border_rgba = fade(border_drawn(c).0.unwrap_or(c.color), alpha);
         s.radii = c.radii;
         s.radii_y = radii_y_of(c);
     }
@@ -2274,6 +2252,32 @@ fn empty_clip_path(value: &str) -> bool {
 /// function (`css_color.rs`, within its bounds); Some(None) for currentcolor.
 pub fn try_color(value: &str) -> Option<Option<u32>> {
     lilyframe_css_color::try_color(value, crate::css_color::LIMITS)
+}
+
+/// The core has one border colour: the first visible side's (top, right, bottom, left); None for the text's own
+/// (`currentcolor`). And whether a side has a width.
+pub(super) fn border_drawn(c: &Computed) -> (Option<u32>, bool) {
+    let sides = [
+        (c.styled_top && c.border_top > 0.0, c.border_color_top),
+        (c.styled_right && c.border_right > 0.0, c.border_color_right),
+        (c.styled_bottom && c.border_bottom > 0.0, c.border_color_bottom),
+        (c.styled_left && c.border_left > 0.0, c.border_color_left),
+    ];
+    // None wide yet: the first styled side's, which a border width an animation or a transition widens is drawn in.
+    let styled = [
+        (c.styled_top, c.border_color_top),
+        (c.styled_right, c.border_color_right),
+        (c.styled_bottom, c.border_color_bottom),
+        (c.styled_left, c.border_color_left),
+    ];
+    // A side that shows first: the core draws no border in a transparent colour, and a triangle made of borders
+    // (`border-left: 10px solid; border-top: 6px solid transparent`, Tadpole's pins) has its transparent sides
+    // first. The sides' own colours travel apart (BORDER_SIDES) whenever they differ.
+    let shows = |x: &&(bool, Option<u32>)| x.0 && x.1.unwrap_or(c.color) & 0xFF != 0;
+    match sides.iter().find(shows).or_else(|| sides.iter().find(|x| x.0)) {
+        Some(x) => (x.1, true),
+        None => (styled.iter().find(|x| x.0).and_then(|x| x.1), false),
+    }
 }
 
 #[cfg(test)]

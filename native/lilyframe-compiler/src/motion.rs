@@ -33,6 +33,12 @@ pub fn top_level(value: &str, separator: char) -> Vec<&str> {
     out
 }
 
+/// What a border's colour that is the text's moves by, and a background's, among an element's transitions: no property's name
+/// (a page cannot write one with a space).
+pub const BORDER_OF_TEXT: &str = "border-color of color";
+pub const FILL_OF_TEXT: &str = "background-color of color";
+const JUST_NOW: &str = " just now";
+
 /// One transition of an element (CSS Transitions 1 §2): a property, its duration and delay in milliseconds, its timing
 /// function.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +96,31 @@ impl TransitionSpec {
             return None;
         }
         (!properties.is_empty()).then_some((properties, durations, easings, delays))
+    }
+
+    /// `specs`, with what a colour that is the text's own (`currentcolor`) moves by: no transition of its property starts
+    /// (Chromium 152: `currentcolor` stays one, and only `color` has events), it goes with the text's, or at once when that
+    /// has none. `follows`: BORDER_OF_TEXT, FILL_OF_TEXT.
+    pub fn following(specs: &mut Vec<TransitionSpec>, follows: &'static str) {
+        let of_text = specs.iter().rev().find(|s| s.covers("color"));
+        let (duration, delay, easing) = of_text.map_or_else(|| (0.0, 0.0, Easing::linear()), |s| (s.duration, s.delay, s.easing.clone()));
+        specs.push(TransitionSpec { property: follows.to_string(), duration, delay, easing });
+    }
+
+    /// `specs`, with a colour that is the text's own and does not show: it changes at once.
+    pub fn at_once(specs: &mut Vec<TransitionSpec>, follows: &'static str) {
+        specs.push(TransitionSpec { property: follows.to_string(), duration: 0.0, delay: 0.0, easing: Easing::linear() });
+    }
+
+    /// The after-change style's transitions `fresh`, where a colour became the text's own only now: from a colour of its
+    /// own to `currentcolor`, a transition of its property does start, once.
+    pub fn just_following(old: Option<&[TransitionSpec]>, fresh: &mut [TransitionSpec]) {
+        let Some(old) = old else { return };
+        for spec in fresh.iter_mut().filter(|s| [BORDER_OF_TEXT, FILL_OF_TEXT].contains(&&*s.property)) {
+            if !old.iter().any(|o| o.property.strip_suffix(JUST_NOW).unwrap_or(&o.property) == spec.property) {
+                spec.property.push_str(JUST_NOW);
+            }
+        }
     }
 
     /// Whether this transition is for a CSS property (by its name, or `all`).

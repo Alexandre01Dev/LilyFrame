@@ -3,7 +3,7 @@
 //! effect easing reaches, and a script's keyframes (`Element.animate`) compiled as CSS's are, property by property
 //! (Blink's `KeyframeEffectModelBase`: each property between the keyframes that give it), what cannot be interpolated
 //! applied discretely, what Blink ignores in keyframes ignored.
-use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
+use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage, Moment};
 use lilyframe_compiler::motion::{field, length, Animation, Direction, Easing, Fill, Phase, ScriptKeyframe, ScriptTiming, StepPosition};
 use lilyframe_compiler::node::NodeId;
 
@@ -263,16 +263,17 @@ fn animated_declarations_restyle_the_element_over_its_own_and_go_away() {
     assert_eq!((p.tree[s].style.width.value, p.tree[c].style.width.value), (10.0, 10.0));
     // The animations origin: over the rules and the style attribute, under !important; what inherits follows.
     let given = [("--w", "30px"), ("height", "40px"), ("padding-left", "7px")].map(|(a, b)| (a.to_string(), b.to_string()));
-    let (count, _) = p.animate_declarations(s, &given);
+    let moment = |animations: &[(String, String)]| vec![Moment { node: s, animations: animations.to_vec(), ..Default::default() }];
+    let (count, _) = p.animate_declarations(moment(&given));
     assert!(count > 0);
     assert_eq!(p.tree[s].style.width.value, 30.0, "its var() follows the animated custom property");
     assert_eq!(p.tree[c].style.width.value, 30.0, "and its child's, which inherits it");
     assert_eq!(p.tree[s].style.height.value, 20.0, "an important declaration is over the animations");
     assert_eq!(p.tree[s].style.padding.left.value, 7.0, "the style attribute is under them");
     // The same again: nothing to do.
-    assert_eq!(p.animate_declarations(s, &given).0, 0);
+    assert_eq!(p.animate_declarations(moment(&given)).0, 0);
     // None any more: its own values.
-    p.animate_declarations(s, &[]);
+    p.animate_declarations(moment(&[]));
     assert_eq!((p.tree[s].style.width.value, p.tree[c].style.width.value), (10.0, 10.0));
     assert_eq!(p.tree[s].style.padding.left.value, 4.0);
 }

@@ -396,11 +396,12 @@ impl Compilation {
         self.coming.remove(&element);
         self.coming_struts.remove(&element);
         self.waiting_images.remove(&element);
-        if hidden {
+        let was_hidden = if hidden {
             self.hidden_elements.insert(element);
+            true
         } else {
-            self.hidden_elements.remove(&element);
-        }
+            self.hidden_elements.remove(&element)
+        };
         // What this element alone cannot be compiled with, and what of its paint is not drawn.
         let mut own: HashSet<String> = HashSet::new();
         let mut paint: HashSet<String> = HashSet::new();
@@ -413,6 +414,10 @@ impl Compilation {
         };
         if self.pass.is_some() {
             self.recomputed(element, &c);
+        }
+        if self.options.states {
+            let movable = self.movable_now.take();
+            self.values_changed((element, 0), movable, !was_hidden, &c, parent);
         }
         let tag = self.dom[element].tag.clone();
         // An embed that names nothing to show makes no box (Blink's HTMLEmbedElement::LayoutObjectIsNeeded), nor a replaced
@@ -3078,13 +3083,25 @@ pub(super) struct Animated<'a> {
 
 /// A node's transitions and animations (None when it has neither); the opacity an animation moves only with animations.
 pub(super) fn node_motion(c: &Computed, animations: Option<Vec<crate::motion::Animation>>, animated_opacity: Option<f64>) -> Option<Box<crate::node::NodeMotion>> {
+    use crate::motion::{BORDER_OF_TEXT, FILL_OF_TEXT, TransitionSpec};
     let m = c.motion.as_deref();
-    let transitions = crate::motion::TransitionSpec::of(
+    let mut transitions = TransitionSpec::of(
         m.and_then(|m| m.transition_properties.as_deref()),
         m.and_then(|m| m.transition_durations.as_deref()),
         m.and_then(|m| m.transition_easings.as_deref()),
         m.and_then(|m| m.transition_delays.as_deref()),
     );
+    if let Some(specs) = &mut transitions {
+        // (One of no width moves nothing that shows: at once, and no transition for each element whose text's colour changes.)
+        match super::paint::border_drawn(c) {
+            (None, true) => TransitionSpec::following(specs, BORDER_OF_TEXT),
+            (None, false) => TransitionSpec::at_once(specs, BORDER_OF_TEXT),
+            _ => {}
+        }
+        if c.background.is_none() {
+            TransitionSpec::following(specs, FILL_OF_TEXT);
+        }
+    }
     let animated_opacity = if animations.is_some() { animated_opacity } else { None };
     (transitions.is_some() || animations.is_some()).then(|| Box::new(crate::node::NodeMotion { transitions, animations, animated_opacity }))
 }

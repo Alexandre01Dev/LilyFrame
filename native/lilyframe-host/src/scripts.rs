@@ -938,6 +938,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // What an animation or a transition moves: as it is this moment (the compiler's is without it, or its end), but
             // what is read of the box laid out, which moves with it.
             if let Some(node) = styled_node(view, data.element_node.get(&id).copied(), pseudo) {
+                view.start_declared();
                 let boxed = used.as_ref().filter(|b| !b.inline);
                 for (name, value) in values.iter_mut() {
                     let laid_out = boxed.is_some() && asks_a_box(name) && !name.starts_with("transform");

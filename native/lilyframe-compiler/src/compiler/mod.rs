@@ -3,7 +3,10 @@
 
 mod apply;
 mod between;
-pub(crate) use between::between;
+mod changes;
+pub use between::between;
+pub(crate) use changes::{is_movable, movable, Movable};
+pub use changes::{covers, Change};
 mod border_image;
 pub(crate) use apply::{computed_where_declared, siblings_counted};
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
@@ -28,6 +31,7 @@ pub mod motion_path;
 pub(crate) mod mathml;
 pub use mathml::MathBudget;
 mod moments;
+pub use moments::Moment;
 pub use moments::longhands;
 pub(crate) mod paint;
 pub(crate) mod pseudo;
@@ -597,12 +601,28 @@ pub struct Compilation {
     /// element's normal declarations and under its important ones (`CompiledPage::animate_declarations`).
     pub(crate) animated: HashMap<moments::Moved, Vec<crate::css_parser::Declaration>>,
     /// The animations that give declarations of the moment, by whose they are, as they were last compiled: a restyle
-    /// for another moment of them (`moment`: the element it is for) compiles none of their keyframes again. With each,
+    /// for another moment of them (`moment`: the elements it is for) compiles none of their keyframes again. With each,
     /// whether its keyframes read the viewport's size.
     pub(crate) moving: HashMap<moments::Moved, (Vec<crate::motion::Animation>, bool)>,
-    pub(crate) moment: Option<ElementId>,
+    pub(crate) moment: HashSet<ElementId>,
     /// The keyframe's declarations whose computed values are being read (`moving_values`), over its element's own.
     pub(crate) keyframe: Option<Vec<Rc<crate::css_parser::Declaration>>>,
+    /// The declarations the host's transitions give an element at this moment: the cascade's transitions origin, over
+    /// all others (CSS Cascade 5 §6.1).
+    pub(crate) moving_over: HashMap<moments::Moved, Vec<crate::css_parser::Declaration>>,
+    /// The declarations each element had, when it was last computed, of what a transition may move by such ones
+    /// (`changes.rs`); those of the element being computed.
+    pub(crate) movable_of: HashMap<moments::Moved, Movable>,
+    pub(crate) movable_now: Option<Movable>,
+    /// The elements whose `::before` or `::after` has transitions: their values are kept for it (`trim`).
+    pub(crate) pseudo_moves: HashSet<moments::Moved>,
+    /// What the changes since the host last asked gave them, before and after (`CompiledPage::take_changes`).
+    pub(crate) changes: Vec<(moments::Moved, String, String, String)>,
+    /// Whether what is built again is for another moment of the host's animations and transitions: no change of the
+    /// page.
+    pub(crate) momentary: bool,
+    /// The declaration of an element whose computed value is being read as if it won over all of its own.
+    pub(crate) last_word: Option<(moments::Moved, Rc<crate::css_parser::Declaration>)>,
     pub(crate) holds_visibility: bool,
     /// How many changes added or took out boxes.
     pub(crate) restructured: u32,
@@ -907,8 +927,15 @@ impl Compilation {
             visibility_set: HashSet::new(),
             animated: HashMap::new(),
             moving: HashMap::new(),
-            moment: None,
+            moment: HashSet::new(),
             keyframe: None,
+            moving_over: HashMap::new(),
+            movable_of: HashMap::new(),
+            movable_now: None,
+            pseudo_moves: HashSet::new(),
+            changes: Vec::new(),
+            momentary: false,
+            last_word: None,
             holds_visibility: false,
             restructured: 0,
             reparented: Vec::new(),

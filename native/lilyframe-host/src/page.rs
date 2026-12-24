@@ -3,6 +3,7 @@
 //! computed in advance.
 
 use crate::bundle::{Bundle, Reader};
+use crate::live::Moment;
 use crate::style::{SharedStyle, Style, field};
 use lilyframe_compiler::node::{Always, Apart, Look, Looks, OrNone, SharedLook, shared_name};
 use std::rc::Rc;
@@ -2117,13 +2118,25 @@ impl Page {
         self.take_restyled(restyled)
     }
 
-    /// A page compiled in the process: the declarations a script animation gives an element (`node`, its node) for the
+    /// A page compiled in the process: the declarations its animations give elements (`Moment`, by node) for the
     /// properties the runner does not interpolate, at this moment (`CompiledPage::animate_declarations`); what that
     /// restyled. A bundle's page has no compilation: nothing.
-    pub fn animate_declarations(&mut self, node: usize, declarations: &[(String, String)]) -> Vec<Changed> {
+    ///
+    /// `transitions`: those its transitions give it, over all of its own.
+    pub fn animate_declarations(&mut self, moments: Vec<Moment>) -> Vec<Changed> {
         let Some(live) = self.live.as_mut() else { return Vec::new() };
-        let restyled = live.animate_declarations(node, declarations);
+        let restyled = live.animate_declarations(moments);
         self.take_restyled(restyled)
+    }
+
+    /// What the page's changes since the last call gave the properties a transition moves by declarations
+    /// (`CompiledPage::take_changes`): by node, the property, its value before and after.
+    pub fn take_changes(&mut self) -> Vec<(usize, String, String, String)> {
+        // (Its new tree not taken yet: its nodes are not those the view knows.)
+        if self.tree_change.is_some() {
+            return Vec::new();
+        }
+        self.live.as_mut().map(|live| live.take_changes()).unwrap_or_default()
     }
 
     /// A page compiled in the process: a script's keyframes (`Element.animate`) compiled for an element (`node`, its

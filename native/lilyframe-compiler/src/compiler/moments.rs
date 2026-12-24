@@ -12,6 +12,16 @@ use crate::motion::{css_number, fields_of, field, ignored_in_keyframes, Animatio
 use std::collections::HashSet;
 use std::rc::Rc;
 
+/// What the animations and the transitions of an element give it at a moment (`CompiledPage::animate_declarations`).
+#[derive(Debug, Clone, Default)]
+pub struct Moment {
+    /// Its node, one of its text leaves or its pseudo-element's box.
+    pub node: NodeId,
+    /// Each a property and its value; none: none any more.
+    pub animations: Vec<(String, String)>,
+    pub transitions: Vec<(String, String)>,
+}
+
 /// Whose declarations an animation gives: an element's own (0), its `::before`'s or its `::after`'s.
 pub(crate) type Moved = (ElementId, u8);
 
@@ -27,6 +37,41 @@ pub(super) fn moved(element: ElementId, pseudo: Option<&str>) -> Option<Moved> {
 
 /// A keyframe as its animation gives it: its offset, its easing, its declarations.
 pub(super) type Key = (f64, Easing, Vec<Declaration>);
+
+/// The shorthands `longhands` splits, without a prefix.
+pub(super) const SHORTHANDS: &[&str] = &[
+    "background",
+    "border",
+    "border-bottom",
+    "border-image",
+    "border-left",
+    "border-radius",
+    "border-right",
+    "border-style",
+    "border-top",
+    "column-rule",
+    "columns",
+    "flex",
+    "flex-flow",
+    "grid-area",
+    "grid-column",
+    "grid-row",
+    "grid-template",
+    "list-style",
+    "mask",
+    "outline",
+    "overflow",
+    "overscroll-behavior",
+    "place-content",
+    "place-items",
+    "place-self",
+    "scroll-margin",
+    "scroll-padding",
+    "text-decoration",
+    "text-emphasis",
+    "text-stroke",
+    "text-wrap",
+];
 
 /// The longhands a property of a keyframe sets, of those the host does not move by itself; the property when it is one.
 pub fn longhands(property: &str) -> Vec<&str> {
@@ -156,7 +201,7 @@ impl Compilation {
     }
 
     /// A longhand's computed value in some values of an element, as `getComputedStyle` writes it before the layout.
-    fn value_in(&mut self, of: &Animated, c: &Computed, parent: &Computed, name: &str) -> Option<String> {
+    pub(super) fn value_in(&mut self, of: &Animated, c: &Computed, parent: &Computed, name: &str) -> Option<String> {
         let table = if c.zoom == 1.0 {
             self.resolved_table(of.element, of.pseudo, c, parent, None, Some(name))
         } else {
@@ -168,7 +213,7 @@ impl Compilation {
     }
 
     /// An element's computed values from its own declarations alone, whatever its animations give it.
-    fn computed_unmoved(&mut self, of: &Animated, before: &Computed, parent: &Computed, is_root: bool) -> Computed {
+    pub(super) fn computed_unmoved(&mut self, of: &Animated, before: &Computed, parent: &Computed, is_root: bool) -> Computed {
         let list = self.declared_list(of.element, of.pseudo);
         let mut c = Computed::inherit(parent);
         self.apply_declarations(&mut c, parent, &list, &mut HashSet::new(), &mut HashSet::new(), is_root);
@@ -179,7 +224,7 @@ impl Compilation {
     /// The animations an element was last compiled with, for a restyle that only gives it the declarations of another
     /// moment (`animate_declarations`): its keyframes are what they were.
     pub(super) fn animations_kept(&mut self, of: &Animated) -> Option<Vec<Animation>> {
-        if self.moment != Some(of.element) {
+        if !self.moment.contains(&of.element) {
             return None;
         }
         let kept = self.moving.get(&moved(of.element, of.pseudo)?)?;
@@ -202,12 +247,15 @@ impl Compilation {
 
     /// Nothing kept of an element's moments: it goes, or its box does.
     pub(super) fn forget_moments(&mut self, element: ElementId) {
-        if self.animated.is_empty() && self.moving.is_empty() {
+        if self.animated.is_empty() && self.moving.is_empty() && self.moving_over.is_empty() && self.movable_of.is_empty() && self.pseudo_moves.is_empty() {
             return;
         }
         for which in 0..3 {
             self.animated.remove(&(element, which));
             self.moving.remove(&(element, which));
+            self.moving_over.remove(&(element, which));
+            self.movable_of.remove(&(element, which));
+            self.pseudo_moves.remove(&(element, which));
         }
     }
 

@@ -327,7 +327,7 @@ mod tests {
             ("transform-box", "fill-box", "view-box", 0.5, None),
             ("r", "4px", "0px", 1.5, Some("0px")),
             ("cx", "4px", "50%", 0.5, Some("calc(2px + 25%)")),
-            ("d", "path(\"M0 0L10-5a1 1 0 0110 10\")", "path(\"M 2,0 L 20 5 a 3 1 0 1 1 20 10\")", 0.5, Some("path(\"M1 0L15 0a2 1 0 1 1 15 10\")")),
+            ("d", "path(\"M0 0L10-5a1 1 0 0110 10\")", "path(\"M 2,0 L 20 5 a 3 1 0 1 1 20 10\")", 0.5, Some("path(\"M 1 0 L 15 0 a 2 1 0 1 1 15 10\")")),
             ("d", "path(\"M0 0L1 1\")", "path(\"M0 0H1\")", 0.5, None),
         ] {
             assert_eq!(between(property, from, to, p).as_deref(), told, "{property}: {from} to {to}");
