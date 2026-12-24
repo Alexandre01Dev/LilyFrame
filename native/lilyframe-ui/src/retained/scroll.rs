@@ -280,6 +280,7 @@ impl UiDocument {
                 && (absolutes || !absolute(child_style))
                 && let Some(rect) = self.slots[current as usize].node.as_ref().and_then(|node| node.rect)
             {
+                let rect = self.set_at(current, rect);
                 let [left, top, right, bottom] = if !child_style.position.out_of_flow() { end } else { [0.0; 4] };
                 reach = around(reach, [rect.x - left, rect.y - top, rect.x + rect.width + right, rect.y + rect.height + bottom]);
                 reach = around(reach, self.reach(current, 0, absolutes));
@@ -302,6 +303,7 @@ impl UiDocument {
         let Some(rect) = node.rect else {
             return NOTHING;
         };
+        let rect = self.set_at(slot, rect);
         let own = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
         let mut reach = own;
         // An axis it clips keeps its descendants within its own box on that axis only (`overflow-x: clip` beside

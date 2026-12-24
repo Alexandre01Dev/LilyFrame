@@ -904,7 +904,8 @@ impl Hit<'_> {
         if node.fixed_inside {
             return Some(spot);
         }
-        ((!spot.clipped && self.bounds_hold(node, spot.at)) || self.holds_out(slot, spot)).then_some(spot)
+        // (What the columns moved with its line is not in the bounds its layout gave it.)
+        ((!spot.clipped && (self.bounds_hold(node, spot.at) || self.document.moved_on_lines(slot))) || self.holds_out(slot, spot)).then_some(spot)
     }
 
     /// Whether a point can be on something in `node`, by its subtree's bounds, as laid out: what is in it can be painted a
@@ -997,6 +998,7 @@ impl Hit<'_> {
             && self
                 .node(slot)
                 .and_then(|node| node.rect)
+                .map(|rect| self.document.set_at(slot, rect))
                 .is_some_and(|rect| {
                     contains_rounded(
                         rect,

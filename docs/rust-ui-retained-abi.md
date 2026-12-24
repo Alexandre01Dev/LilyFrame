@@ -1344,8 +1344,10 @@ the display list, its `Text` lines (one command per line) and its inline boxes' 
 An atomic inline and an absolute box on the lines, in the block or in its inline boxes, move with the line their top is
 on, as Chromium 152 breaks them (probed 2026-12-23: in three columns 50 high, below a block 90 high, a block of two
 inline-blocks 10 high in an inline box, `orphans` and `widows` 1, leaves its first line at the end of the second column,
-an absolute box after them at the third's top with the second line). An inline box broken this way is still where its
-first fragment is, not the union of its fragments.
+an absolute box after them at the third's top with the second line). The place of a text or an inline box on such lines
+(`UiDocument::placed`, so `lf_ui_document_read_boxes`, the accessibility tree, what a box scrolls to and what a paint window
+leaves out) is what surrounds its lines in their columns (`UiDocument::set_at`), read from the painter's own walk of the lines
+the first time it is asked for: a layout pays nothing for it, and an inline box of a run that no column moved asks no line.
 
 **Step 2c: decorated boxes split between columns.** A box with a background, a border or padding is split as any other
 (`box-decoration-break: slice`, the initial value): its block-start border and padding in its first fragment, its
@@ -1385,8 +1387,10 @@ Kept whole for now, though Edge splits them:
   containers and tables, MathML boxes, replaced or measured content, nested multi-column containers but those of step 2d.
   Block-level flex containers, tables and grids are broken (step 2e).
 
-Not yet either: `orphans` and `widows` other than 2, a split line's or fragment's hit-testing (text in a later column
-hits its block, the union), a box below its `max-height` that breaks push past it (Chromium clamps it there), a
+A press is on a split line where it is drawn, and on a split box in its fragments alone, not between them; the client rects of
+such a box are its fragments (4,096 of them at most, then the union alone).
+
+Not yet either: `orphans` and `widows` other than 2, a box below its `max-height` that breaks push past it (Chromium clamps it there), a
 spanner in a block the columns keep whole
 for other reasons than its style (one with both inline and block children, or a float among them: laid out across the
 content box all the same, inside that block), floats and absolute boxes inside the columns (left where

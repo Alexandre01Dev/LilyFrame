@@ -26367,8 +26367,12 @@ fn a_box_over_many_columns_is_walked_within_its_budget() {
         assert_eq!((first[0], first[35], second[0], second[39]), (0.0, 728.0, 728.0, 1560.0), "budget {budget:?}");
         assert_eq!(tall.len(), 1);
         assert_eq!(tall[0].0, 1560.0, "the tall line after the second span, in its last column");
-        let rects = rects_of(&document, &ids);
+        // What the layout says of them, not what is read (`UiDocument::set_at`: exact, from the lines themselves).
+        let told = rects_of(&document, &ids);
+        let rects: Vec<(f64, f64, f64, f64)> =
+            ids.iter().map(|id| document.slots[id.slot as usize].node.as_ref().unwrap().rect.unwrap()).map(|rect| (rect.x, rect.y, rect.width, rect.height)).collect();
         let (first, second) = (rects[2], rects[4]);
+        assert_eq!((told[2].3, told[4].3), (first.3, first.3), "budget {budget:?}: {told:?}");
         assert_eq!((first.0, second.0), (0.0, 728.0), "budget {budget:?}: {rects:?}");
         assert_eq!(first.0 + first.2, second.0 + second.2 - 832.0, "budget {budget:?}: {rects:?}");
         assert_eq!(first.1, second.1, "budget {budget:?}: {rects:?}");

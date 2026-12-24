@@ -799,11 +799,12 @@ impl UiDocument {
         const NOWHERE: (f64, f64) = (f64::INFINITY, f64::NEG_INFINITY);
         let join = |a: (f64, f64), b: (f64, f64)| (a.0.min(b.0), a.1.max(b.1));
         let style = &self.styles[slot as usize];
-        let own = match node.rect {
+        let rect = node.rect.map(|rect| self.set_at(slot, rect));
+        let own = match rect {
             Some(r) if r.y.is_finite() && r.height.is_finite() => (r.y, r.y + r.height.max(0.0)),
             _ => NOWHERE,
         };
-        let set = match node.rect {
+        let set = match rect {
             Some(r) => (own.0, own.1.max(own.0 + self.text_reach(slot, r))),
             None => own,
         };
@@ -1330,7 +1331,7 @@ impl UiDocument {
     }
 
     /// The fragments of a box the columns placed over several (runs of them, `Workspace::box_fragments`), no more than `most`.
-    fn fragments_of(&self, slot: u32, most: usize) -> Option<&[crate::flex::pass::multicol::FragmentRun]> {
+    pub(super) fn fragments_of(&self, slot: u32, most: usize) -> Option<&[crate::flex::pass::multicol::FragmentRun]> {
         let identity = self.slots[slot as usize].node?.layout?;
         let runs = self.engine.box_fragments(identity.era, identity.children)?;
         (runs.iter().fold(0usize, |all, run| all.saturating_add(run.count as usize)) <= most).then_some(runs)
