@@ -445,7 +445,15 @@ after the other in each, 23 December 2026, a Mac of 8 cores and 16 GB with build
 
 Chromium 152 shows no hole at that speed, by what its page is told (`complete`); headless, it draws 62 frames a second,
 which leaves it more time from one to the next. "Now" was measured with the first version of this mend, which painted
-those pictures out of the window; the one here asks for the same ones and paints nothing, and is **not measured yet**.
+those pictures out of the window. The one here asks for the same ones and paints nothing. Measured in turn with the old
+code on 24 December 2026 (`3509e5c4`, three runs, the same Mac with builds beside it, a load of 91 to 126):
+
+| Pictures not lazy, the final code | Before | Now |
+|---|---|---|
+| 12,000 px a second | 4 of 613, 8 of 565, 0 of 601 | 0 of 602, 0 of 601, 0 of 567 |
+| 24,000 px a second | 53 of 596, 54 of 577, 68 of 613 | 0 of 605, 0 of 626, 2 of 574 |
+| 24,000, files of 900 by 900 px (one run) | 91 of 600 | 1 of 603 |
+| Drawing its frames at 24,000, in all | 190, 183, 183 ms | 185, 193, 185 ms |
 
 **Memory.** The pictures ahead take what the others leave of the 64 million pixels a page's textures may hold: those
 scrolled past are given back first, then those ahead, to a picture that is seen; past that, one is not decoded, nor is it
@@ -519,12 +527,12 @@ lost on the way is an empty box on the screen. The page is that of the section a
 in 40 ms by a server on this machine; a hole is a picture in the window in a frame drawn before its texture was there. (We
 first counted `complete`, which said 321 holes where the screen had 556: the screen is what counts.)
 
-Where the time went, picture by picture at 24,000 px a second (medians, then the most):
+Where the time went, picture by picture at 24,000 px a second (the medians of three runs, then the most):
 
 | From | to | Before | Now |
 |---|---|---|---|
-| its answer | brought into the page | 30 ms, 66 | 7 ms, 20 |
-| its answer | its `load` event | 30 ms, 62 | 7 ms, 15 |
+| its answer | brought into the page | 26 to 30 ms, 61 | 5 to 7 ms, 44 |
+| its answer | its `load` event | 27 to 28 ms, 61 | 7 to 8 ms, 44 |
 | 1250 px away | asked for | the next frame, a frame later still after each layout | the same frame (tested, not timed) |
 | in the page | its decode | as it came within 128 px of the window | see "Pictures ready before they come into view" |
 
@@ -533,31 +541,40 @@ Where the time went, picture by picture at 24,000 px a second (medians, then the
 - An image waiting for its picture asked again by a timer, 50 ms later and up to 800. The host now names the pictures that
   came, and only the images that wait for those ask again. A page that shows a picture on its `load` gains it too.
 
-Holes on the screen, of pictures seen, frame by frame (three runs, or as many as there are figures; the two versions one
-after the other in each run; the real FrogLight, a hidden window of 1,000 by 700, 120 frames a second, V8; 23 December
-2026, a Mac of 8 cores and 16 GB with builds beside it, a load of 30 to 39):
+Holes on the screen, of pictures seen, frame by frame, on the final code (`3509e5c4`; three runs, the two versions one
+after the other in each; the real FrogLight, a hidden window of 1,000 by 700, 120 frames a second, V8; 24 December 2026, a
+Mac of 8 cores and 16 GB with builds beside it, a load of 91 to 126):
 
 | Speed, px a second | Before | Now |
 |---|---|---|
-| 3,000 and 6,000 | 0 | 0 |
-| 12,000 | 28 of 619, 59 of 610, 26 of 611, 24 of 603 | 1 of 611 (one run) |
-| 24,000 | 556 of 671, 549 of 628, 541 of 646 | 242 of 604, 204 of 613, 188 of 620 |
-| 36,000 | 753 of 772, 489 of 499, 529 of 544 | not measured |
+| 12,000 | 22 of 603, 23 of 628, 20 of 603 | 0 of 600, 0 of 611, 1 of 598 |
+| 24,000 | 520 of 632, 582 of 738, 471 of 602 | 76 of 611, 112 of 577, 116 of 596 |
+| 36,000 | 730 of 747, 697 of 715, 530 of 544 | 574 of 610, 474 of 531, 510 of 570 |
+| 24,000, files of 900 by 900 px (one run) | 517 of 664 | 176 of 608 |
+| Drawing its frames at 24,000, in all | 124, 109, 104 ms | 167, 150, 162 ms |
 
-"Now" was measured before the last two mends: asking in the same frame, and the decode ahead as it is now. (The first was
-thought to be in those runs. It asked for nothing: an image that still waits has no address to give, which its test found
-after the measure.) **What the whole gives is not measured yet.** Chromium 152 with its 4G distance, by `complete`: 0 of 309 at 24,000, 10
-of 320 at 36,000. Headless, it draws 62 frames a second and FrogLight 120: from one frame that asks to one that shows, it
-has 48 to 64 ms where FrogLight has 44 to 52.
+**The bar was not met at 24,000**: no more holes than pictures that are not lazy had before, 62 to 88 of about 530. One run
+of three is under it. A picture that is late is so by one frame (8 ms, the median). It has 52 ms from where it is asked for
+to the window; its answer takes 40, and it is on the screen 14 to 16 ms after that: a frame to be brought in, a decode and
+a frame to be drawn. At 12,000 px a second one hole in all, a frame long, for 1,809 pictures seen. The frames cost more because
+the pictures are there to be drawn: 0.9 ms each in place of 0.6, none over the 8.3 ms a screen of 120 frames a second gives.
+
+An earlier count, with a load of 30 to 39, had 242 of 604, 204 of 613 and 188 of 620 at 24,000: without the last two mends,
+asking in the same frame and the decode ahead as it is now. (The first was thought to be in those runs. It asked for
+nothing: an image that still waits has no address to give, which its test found after the measure.) Chromium 152 with its
+4G distance, by `complete`: 0 of 309 at 24,000, 10 of 320 at 36,000; by that same count, 0, 4 and 3 at 24,000 here.
+Headless, it draws 62 frames a second and FrogLight 120: from one frame that asks to one that shows, it has 48 to 64 ms
+where FrogLight has 44 to 52.
 
 Forty thousand lazy images that come near together are found once each and asked for in one pass. Their folder is asked
 of the system once: it was for each of them, and asking took 13.5 s in a build made for tests, where the page compiled in
 3.3 (`lazy_images_near_together_ask_for_their_folder_once`, `many_images_come_near_together`).
 
-What it costs, by the first two mends, three runs: opening a page of 130 pictures, all its frames together took 60, 60 and
-62 ms before, 58, 58 and 62 after; in a page of 30,000 more elements, 445, 528 and 442 ms before, 520, 530 and 440 after,
-too far apart from one run to the next to conclude. Waiting up to 2 ms a frame for a small picture's decode was tried and
-left out: with it that first opening took 79, 88 and 92 ms, against 57, 61 and 62 in the same runs.
+What it costs, on the same three runs: opening a page of 130 pictures, all its frames together took 41, 33 and 33 ms before,
+34, 33 and 34 after. In a page of 30,000 more elements, 427, 509 and 485 ms before, 505, 540 and 516 after, 10 % more, the
+longest frame alike (202 to 224 ms before, 210 to 223 after): probably because its pictures are brought in as they come, in
+more layouts of a page where each is long (not checked). Waiting up to 2 ms a frame for a small picture's decode was tried
+and left out: that first opening then took 79, 88 and 92 ms, against 57, 61 and 62 in the same runs.
 
 Tests: `a_lazy_image_is_asked_for_as_it_comes_near` (compiler), `pictures_pace.rs` and `view_lazy.rs` (host),
 `an_image_is_told_as_its_picture_comes` (bridge), `lazy_images.rs` (host, through the bridge).
