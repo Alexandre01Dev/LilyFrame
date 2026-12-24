@@ -1120,9 +1120,16 @@
 
   // ---- Scripts: those of the page (run as the page is put in) and those script inserts. ----
 
+  // What the element of a script says of it. An svg's script is a script as HTML's (Blink's ScriptLoader runs both), its file
+  // named by its `href`, or `xlink:href`; but for `type` and `async` the words of HTML's say nothing there: not `src`, `defer`,
+  // `nomodule`, `language`, `crossorigin` or `referrerpolicy` (Chromium 152).
+  function scriptSays(id, name) {
+    if (!isSvg(id, 'script')) return N.getAttr(id, name);
+    return name === 'src' ? svgHref(id) : name === 'type' || name === 'async' ? N.getAttr(id, name) : null;
+  }
   function scriptKind(id) {
-    const type = N.getAttr(id, 'type');
-    const language = N.getAttr(id, 'language');
+    const type = scriptSays(id, 'type');
+    const language = scriptSays(id, 'language');
     const t = (type ?? (language !== null && language !== '' ? 'text/' + language : '')).trim().toLowerCase();
     if (t === '' || /^(text|application)\/(x-)?(javascript|ecmascript|jscript|livescript)(1\.[0-5])?$/.test(t) || t === 'text/javascript1.0') return 'classic';
     if (t === 'module') return 'module';
@@ -1198,13 +1205,17 @@
     try { return new URL(name, page).href; } catch { return name; }
   }
   const inlineNames = new Set(); // its inline modules, as the engine names them
-  function resolveModule(specifier, base) {
-    const page = currentURL(), asker = base;
+  function resolutionsNow() {
+    const page = currentURL();
     if (resolvedFor !== page) {
       resolvedModules.clear();
       moduleNames.clear();
       resolvedFor = page;
     }
+    return page;
+  }
+  function resolveModule(specifier, base) {
+    const page = resolutionsNow(), asker = base;
     // (Asked by the page's own code, an inline script's or a handler's: from its document's base URL, its `<base>` or, a
     // srcdoc's, the page around it. An address has no space in it.)
     if (base === page || base.endsWith(' (inline script)') || inlineNames.has(base)) base = sitePath(documentBaseURL(mainDocument));
@@ -1220,6 +1231,8 @@
       resolvedModules.set(key, name);
     }
     if (withCookies.size && withCookies.has(asker)) withCookies.add(name);
+    const says = moduleSays.get(asker) ?? scriptsSay.get(asker);
+    if (says !== undefined && !moduleSays.has(name)) moduleSays.set(name, says);
     return name;
   }
   // Most of a module graph, exactly and without a URL parsed: a relative specifier of plain characters (nothing to
@@ -1297,27 +1310,89 @@
       return href === src ? null : href;
     } catch { return null; }
   }
+  // A module script's name by its `src`: its address's (moduleName), the `src` itself when it is none.
+  const scriptModuleName = (src) => { try { return moduleName(new URL(src.trim(), documentBaseURL(mainDocument)).href); } catch { return src; } };
   // What the host is asked for a module with, in a page from the web and its documents of no address: its own words
   // (`module`, `script.load`), for its page reads what a module exports, another origin's only as CORS lets it: without
   // the user's cookies there (`module+`: with them), but for a script whose element says crossorigin="use-credentials",
   // and for what it imports (`withCookies`, by their names).
   const withCookies = new Set();
-  const asksCookies = (id) => (N.getAttr(id, 'crossorigin') || '').toLowerCase() === 'use-credentials';
+  const asksCookies = (id) => (scriptSays(id, 'crossorigin') || '').toLowerCase() === 'use-credentials';
   // (So is a script with a `crossorigin` attribute, whose errors its page reads.)
-  const underCors = (id, module) => module || N.getAttr(id, 'crossorigin') !== null;
+  const underCors = (id, module) => module || scriptSays(id, 'crossorigin') !== null;
   const asModule = (name, cookies) => (shared.network ? (cookies ? 'module+\n' : 'module\n') + name : name);
+  // What an element says of its page to what it asks for (`referrerpolicy`): the host's own words before the name it is
+  // asked by (`says origin`, 'script.load'), none for an element that says nothing, or no policy: the page's then
+  // (metaReferrer). `older`: an img's, which has the words of older pages too (Chromium 152). A module's hold for what it
+  // imports (`moduleSays`, by their names).
+  const POLICIES = new Set(['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url']);
+  const OLDER_POLICIES = new Map([['never', 'no-referrer'], ['default', 'strict-origin-when-cross-origin'], ['always', 'unsafe-url'], ['origin-when-crossorigin', 'origin-when-cross-origin']]);
+  const policyNamed = (word, older) => {
+    if (word === null || word === '') return '';
+    const name = asciiLower(word), policy = (older && OLDER_POLICIES.get(name)) || name;
+    return POLICIES.has(policy) ? policy : '';
+  };
+  const policyOf = (id, older = false) => policyNamed(scriptSays(id, 'referrerpolicy'), older);
+  // (And a link or a form of where it goes: `rel=noreferrer` over what a link's `referrerpolicy` says, which a form has not.
+  // As in Chromium.)
+  const policyToGo = (id) => (/(^|[\t\n\f\r ])noreferrer([\t\n\f\r ]|$)/i.test(N.getAttr(id, 'rel') ?? '') ? 'no-referrer' : isHtml(id, 'form') ? '' : policyOf(id));
+  const saysOf = (id, older) => { const policy = shared.network ? policyOf(id, older) : ''; return policy === '' ? '' : 'says ' + policy + '\n'; };
+  const moduleSays = new Map();
+  // (What a classic script says, for its import(): by its name, never the policy of a module of the same address.)
+  const scriptsSay = new Map();
+  const importsSay = (id, name, module) => {
+    if (shared.network && asksCookies(id)) withCookies.add(name);
+    const says = saysOf(id);
+    if (says !== '') (module ? moduleSays : scriptsSay).set(name, says);
+    return name;
+  };
+  // An inline script's name: the page's, which they all share, but for one that says something of what it imports.
+  const inlineName = (id) => currentURL() + (saysOf(id) !== '' || shared.network && asksCookies(id) ? ' ' + ++inlineModules : '') + ' (inline script)';
+  const moduleAsked = (name, says = '', cookies = false) =>
+    (moduleSays.get(name) ?? says) + asModule(name.startsWith('/') ? name : sitePath(name), cookies || withCookies.has(name));
+  // The page says of itself what its last `<meta name=referrer>` does, put in or changed, whoever did it: one taken out
+  // still holds, one that names no policy changes nothing (Chromium 152, HTMLMetaElement::ProcessContent).
+  // (`pageSays`: what it says now, '' before any; null where the host is told by nobody, a worker's realm or an iframe's.)
+  let pageSays = null;
+  function metaReferrer(id) {
+    if (pageSays === null || !isHtml(id, 'meta') || asciiLower(N.getAttr(id, 'name') ?? '') !== 'referrer' || N.root(id) !== mainDocument) return false;
+    const policy = policyNamed(N.getAttr(id, 'content'), true);
+    if (policy !== '') hostCall('page.policy', pageSays = policy);
+    return policy !== '';
+  }
+  // (The number of the last one read that said one: a table puts before itself one it does not take, read after its cells'.)
+  let metaRead = 0;
+  // The modules this page has or has looked for, by their names (its module map): each is asked for and run once, whatever
+  // names it first, a script element or an import; false for one that is not there, not looked for again (Chromium 152).
+  const modulesHad = new Map();
+  const missingErrors = new WeakSet();
+  // The module the engine has just asked the host for itself, in vain (`__lily_module_place`): not asked for again.
+  let askedInPlace = null;
+  // What came of a module the page has, for one more script that names it: an import of it by its very name (no import map
+  // is read for a script's src).
+  const moduleAgain = (name) => {
+    resolutionsNow();
+    resolvedModules.set('#again\u0000' + name, name);
+    return evalScript(`import(${JSON.stringify(name)})`, '#again');
+  };
   const moduleSources = (url) => {
     // (A blob: module is the page's own bytes, a data: one its URL's: VS Code's import map of its style sheets gives
     // each one a blob: module that adds its <link>.)
-    let code = /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', asModule(url.startsWith('/') ? url : sitePath(url), withCookies.has(url)));
+    const known = modulesHad.get(url) === false || askedInPlace === url;
+    let code = known ? null : /^(blob|data):/i.test(url) ? workerScriptText(url) : hostCall('script.load', moduleAsked(url));
+    askedInPlace = null;
     // (A module of a page of an Electron app's own scheme is named by its path too, which the host reads as one of this
     // disk: its address is what it is asked for then, as a script element's.)
-    if ((code === undefined || code === null) && url.startsWith('/') && !/^(https?|file):/i.test(currentURL())) {
+    if ((code === undefined || code === null) && modulesHad.get(url) !== false && url.startsWith('/') && !/^(https?|file):/i.test(currentURL())) {
       try { code = hostCall('script.load', new URL(url, currentURL()).href); } catch { /* not a URL */ }
     }
     // (Blink's words.)
-    if (code === undefined || code === null) throw new TypeError(`Failed to fetch dynamically imported module: ${url.startsWith('/') && /^https?:/i.test(currentURL()) ? new URL(url, currentURL()).href : url}`);
-    return code;
+    const there = code !== undefined && code !== null;
+    modulesHad.set(url, there);
+    if (there) return code;
+    const error = new TypeError(`Failed to fetch dynamically imported module: ${url.startsWith('/') && /^https?:/i.test(currentURL()) ? new URL(url, currentURL()).href : url}`);
+    missingErrors.add(error);
+    throw error;
   };
   // Scripts a page from the web will load soon, asked of the host now, all at once (`script.ahead`): its Electron main
   // process fetches them at the same time, each `script.load` then taking its answer, as Chromium fetches a module graph
@@ -1325,13 +1400,12 @@
   // Before, each was fetched when it was loaded, one after the other: Claude's sign-in page spent 7 s of a white window
   // on its 174 modules, and its challenge's frame (on the same thread) stood still while 137 more came. Names as
   // moduleSources is given them (a site path, or a URL). Nothing for a page of this disk or of an app's own scheme.
-  function scriptsAhead(names, module, cookies) {
+  function scriptsAhead(names, module, cookies, says = '') {
     if (!/^https?:/i.test(currentURL())) return;
     const srcs = [];
     for (const name of names) {
       if (typeof name !== 'string' || name === '' || /^(blob|data):/i.test(name)) continue;
-      const path = name.startsWith('/') ? name : sitePath(name);
-      srcs.push(module ? asModule(path, cookies || withCookies.has(name)) : path);
+      srcs.push(module ? moduleAsked(name, says, cookies) : says + (name.startsWith('/') ? name : sitePath(name)));
     }
     if (srcs.length) try { hostCall('script.ahead', srcs); } catch { /* a host without it */ }
   }
@@ -1343,14 +1417,14 @@
       const rel = (N.getAttr(id, 'rel') || '').toLowerCase().split(/\s+/);
       if (rel.includes('modulepreload') || (rel.includes('preload') && (N.getAttr(id, 'as') || '').trim().toLowerCase() === 'script')) href = N.getAttr(id, 'href');
       module = rel.includes('modulepreload');
-    } else if (isHtml(id, 'script')) {
-      href = N.getAttr(id, 'src');
+    } else if (isScriptElement(id)) {
+      href = scriptSays(id, 'src');
       module = scriptKind(id) === 'module';
     }
     if (href === null || href.trim() === '' || inDocument(id) !== mainDocument) return;
     let url;
     try { url = new URL(href.trim(), documentBaseURL(mainDocument)).href; } catch { return; }
-    scriptsAhead([url], underCors(id, module), asksCookies(id));
+    scriptsAhead([url], underCors(id, module), asksCookies(id), saysOf(id));
   }
   // An icon a script gave the loaded document (a page counting its messages on its icon): said anew.
   function iconMoved(id) {
@@ -1360,22 +1434,41 @@
   // waits for the outermost one's end. Any other ends with its microtask checkpoint, still `document.currentScript`, and
   // before its `load`, as HTML's "clean up after running script" is a part of running it: Next.js reads the address of
   // its files from the element of the last of its chunks, in what that chunk's coming resolves.
-  function runScriptElement(id, module, errorNow, nested) {
+  // (`put`: the address and the text the element had when it was put in, for one that runs later: what a script makes of them
+  // since is not run.)
+  function runScriptElement(id, module, nested, put) {
     const previous = currentScript;
     currentScript = module || shadowRoots.has(N.root(id)) ? null : wrap(id);
     let code, name, asked, foreign = false;
-    const src = N.getAttr(id, 'src');
-    if (src !== null) {
-      name = src;
+    const src = put ? put.src : scriptSays(id, 'src'), text = put?.text;
+    // (A file that is not there is told where it would have run, before the script after it; an address with nothing in it, for
+    // which nothing is asked, in a task. As in Chromium.)
+    const missing = () => {
+      currentScript = previous;
+      if (src?.trim()) fireLoadOrError(id, 'error');
+      else queueTask(() => fireLoadOrError(id, 'error'));
+      return false;
+    };
+    if (src !== null && src.trim() === '') return missing();
+    // A module is named by its address, as the modules it imports are: they are read against it (`js/main.mjs`, importing
+    // `./dep.mjs`), and one a script and an import name is one module.
+    const had = module && src !== null ? modulesHad.get(name = scriptModuleName(src)) : undefined;
+    if (had === false) return missing();
+    if (src !== null && !had) {
+      name ??= src;
       if (/^\s*data:/i.test(src)) {
         const r = hostFetch(src.trim(), 'GET', new Headers(), null);
         code = r ? new TextDecoderImpl().decode(r.bytes) : null;
+      } else if (/^\s*blob:/i.test(src)) {
+        // (Its bytes are the page's own: `text`, those it had as the script was put in the page, which may let go of the
+        // address at once, as in Chromium.)
+        code = text ?? workerScriptText(src.trim());
       } else {
         // (A page from the web's by its address; as written, it is one of the folder the page is kept in.)
         // (Its text goes from the host to the engine through this one variable: nothing a page can replace is given it.)
         const cors = shared.network === true && underCors(id, module);
         const first = cors ? asModule(comingName(src), asksCookies(id)) : networkPage ? comingName(src) : src;
-        code = hostCall('script.load', asked = first);
+        code = hostCall('script.load', asked = saysOf(id) + first);
         const address = code === undefined || code === null ? scriptAddress(src) : null;
         const again = address === null || cors ? null : networkPage ? src : sitePath(address);
         if (again !== null && again !== first) code = hostCall('script.load', asked = again);
@@ -1384,60 +1477,64 @@
       }
       if (code === undefined || code === null) {
         hostCall('console', ['error', `Failed to load the script ${src}.`]);
-        currentScript = previous;
-        if (errorNow) fireLoadOrError(id, 'error');
-        else queueTask(() => fireLoadOrError(id, 'error'));
-        return false;
+        if (module) modulesHad.set(name, false);
+        return missing();
       }
-    } else {
-      name = module ? currentURL().split('#')[0] + '#inline-module-' + ++inlineModules : currentURL() + ' (inline script)';
+      if (module) modulesHad.set(name, true);
+    } else if (src === null) {
+      name = module ? currentURL().split('#')[0] + '#inline-module-' + ++inlineModules : inlineName(id);
       if (module) inlineNames.add(name);
-      code = N.string(id, 4);
+      code = text ?? N.string(id, 4);
     }
-    // A module's imports are read against its own address, not the document's: one whose src is a relative path into
-    // another folder (`js/main.mjs`, importing `./dep.mjs`) is named by its address, as the modules it imports are.
-    if (module && src !== null && /\//.test(src) && !/^\s*(\/|[a-zA-Z][a-zA-Z0-9+.-]*:)/.test(src)) {
-      const address = scriptAddress(src);
-      if (address !== null) name = moduleName(address);
-    }
-    if (shared.network && asksCookies(id)) withCookies.add(name);
+    importsSay(id, name, module);
     const outer = foreignRuns;
+    let whole = true;
     foreignRuns = foreign;
     try {
       // (`asked`: whose answer it is, whatever `src` the page gave it.)
-      const evaluation = evalScript(code, name, module, asked);
-      // A module evaluates to a promise: its rejection is the module script's error.
-      if (module && evaluation && typeof evaluation.then === 'function') evaluation.then(undefined, reportException);
-    } catch (e) { reportException(e); }
+      // (A module that imports one that is not there does not run: its script's `error` event says so, not the window's.)
+      if (had) {
+        const told = (kind) => queueTask(() => fireLoadOrError(id, kind));
+        moduleAgain(name).then(() => told('load'), (e) => { if (missingErrors.has(e)) return told('error'); reportException(e); told('load'); });
+      } else {
+        const evaluation = evalScript(code, name, module, asked);
+        // A module evaluates to a promise: its rejection is the module script's error.
+        if (module && evaluation && typeof evaluation.then === 'function') evaluation.then(undefined, reportException);
+      }
+    } catch (e) {
+      whole = !module || !missingErrors.has(e);
+      if (whole) reportException(e);
+    }
     foreignRuns = outer;
+    if (!whole) return missing();
     if (!nested) checkpoint();
     currentScript = previous;
-    return src !== null;
+    return src !== null && !had;
   }
   // The scripts with a src a page from the web inserted, their files on their way (`script.coming`): each runs in a task
   // of its own once its file is there, the page going on meanwhile, as in a browser; those the page made not `async`
   // in the order they were inserted. (Elsewhere a file is read at once: the script runs in the next task.)
-  const askedName = (id, src, module) => (underCors(id, module) ? asModule(comingName(src), asksCookies(id)) : comingName(src));
+  const askedName = (id, src, module) => saysOf(id) + (underCors(id, module) ? asModule(comingName(src), asksCookies(id)) : comingName(src));
   const comingName = (src) => (src = src.trim(), src.startsWith('/') || /^https?:/i.test(src) ? src : sitePath(scriptAddress(src) || src));
+  // (An inline module too, in its turn: it runs in a task, never inside the insertion.)
   function runInsertedScript(id, module) {
-    const run = () => { if (runScriptElement(id, module)) fireLoadOrError(id, 'load'); };
-    const ordered = wrap(id).async === false;
-    const src = N.getAttr(id, 'src').trim();
-    if (/^https?:/i.test(currentURL()) && src !== '' && !/^(blob|data):/i.test(src)) {
-      const name = askedName(id, src, module);
-      const coming = hostJson('script.coming', [name]);
-      if ((coming && coming[0]) || (ordered && comingScripts.some((s) => s.ordered))) {
-        comingScripts.push({ name, ordered, run });
-        return;
-      }
-    }
-    queueTask(run);
+    const src = scriptSays(id, 'src')?.trim() ?? null, text = src === null ? N.string(id, 4) : /^blob:/i.test(src) ? workerScriptText(src) : undefined;
+    const run = () => { if (runScriptElement(id, module, false, { src, text })) fireLoadOrError(id, 'load'); };
+    const ordered = isHtml(id, 'script') && wrap(id).async === false;
+    const file = /^https?:/i.test(currentURL()) && src !== null && src !== '' && !/^(blob|data):/i.test(src) && !(module && modulesHad.has(scriptModuleName(src)));
+    const name = file ? askedName(id, src, module) : null;
+    const coming = file ? hostJson('script.coming', [name]) : null;
+    if ((coming && coming[0]) || (ordered && comingScripts.some((s) => s.ordered))) comingScripts.push({ name, ordered, run });
+    else queueTask(run);
   }
   comingScriptsPoll = () => {
-    const coming = hostJson('script.coming', comingScripts.map((s) => s.name));
+    // (Without a name, one that waits for those before it alone.)
+    const files = comingScripts.filter((s) => s.name !== null);
+    const coming = files.length ? hostJson('script.coming', files.map((s) => s.name)) : null;
+    const onTheirWay = new Set(files.filter((s, i) => coming && coming[i]));
     let held = false;
-    comingScripts = comingScripts.filter((s, i) => {
-      const waits = !!(coming && coming[i]) || (s.ordered && held);
+    comingScripts = comingScripts.filter((s) => {
+      const waits = onTheirWay.has(s) || (s.ordered && held);
       if (waits) held ||= s.ordered;
       else queueTask(s.run);
       return waits;
@@ -1448,28 +1545,28 @@
     const previous = connectedSteps;
     connectedSteps = (id) => {
       previous(id);
-      if (!isHtml(id, 'script') || alreadyStarted.has(id) || parserInserted.has(id) || inDocument(id) !== mainDocument) return;
+      if (!isScriptElement(id) || alreadyStarted.has(id) || parserInserted.has(id) || inDocument(id) !== mainDocument) return;
       const kind = scriptKind(id);
       if (!kind) return;
       // An import map a script inserts is registered then, as HTML's are, merged with those before it (VS Code's
       // workbench maps each style sheet it imports so); one with src is an error, as in a browser.
       if (kind === 'importmap') {
         alreadyStarted.add(id);
-        if (N.getAttr(id, 'src') !== null) queueTask(() => fireLoadOrError(id, 'error'));
+        if (scriptSays(id, 'src') !== null) queueTask(() => fireLoadOrError(id, 'error'));
         else addImportMap(N.string(id, 4));
         return;
       }
-      if (N.getAttr(id, 'src') === null && N.string(id, 4) === '') return;
+      if (scriptSays(id, 'src') === null && N.string(id, 4) === '') return;
       alreadyStarted.add(id);
-      if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) return;
-      if (N.getAttr(id, 'src') !== null) runInsertedScript(id, kind === 'module');
-      else runScriptElement(id, kind === 'module', false, true);
+      if (kind === 'classic' && scriptSays(id, 'nomodule') !== null) return;
+      if (scriptSays(id, 'src') !== null || kind === 'module') runInsertedScript(id, kind === 'module');
+      else runScriptElement(id, false, true);
     };
     const previousChildren = childrenChanged;
     childrenChanged = (parent) => {
       previousChildren(parent);
       // A script given its text after being connected runs then.
-      if (isHtml(parent, 'script') && !alreadyStarted.has(parent) && !parserInserted.has(parent) && isConnected(parent)) connectedSteps(parent);
+      if (isScriptElement(parent) && !alreadyStarted.has(parent) && !parserInserted.has(parent) && isConnected(parent)) connectedSteps(parent);
     };
   }
   {
@@ -1477,7 +1574,7 @@
     attributeSteps = (e, local, ns, old, value) => {
       previous(e, local, ns, old, value);
       handlerAttributeChanged(e, local, ns, value);
-      if (ns === null && local === 'src' && isHtml(e, 'script') && old === null && !alreadyStarted.has(e) && !parserInserted.has(e) && isConnected(e)) connectedSteps(e);
+      if (old === null && ((local === 'src' && ns === null && isHtml(e, 'script')) || (local === 'href' && (ns === null || ns === XLINK_NS) && isSvg(e, 'script'))) && !alreadyStarted.has(e) && !parserInserted.has(e) && isConnected(e)) connectedSteps(e);
       if (ns === null && local === 'value' && isHtml(e, 'input')) {
         if (controls.get(e)?.kept !== undefined) controls.get(e).kept = undefined;
         hostProperty(e, 'value', inputValue(e));
@@ -1522,15 +1619,20 @@
       let url;
       try { url = new URL(href, documentBaseURL(mainDocument)).href; } catch { return null; }
       if (!/^https?:/.test(url)) return null;
-      return (module || as === 'script') && underCors(id, module) ? asModule(sitePath(url), asksCookies(id)) : sitePath(url);
+      if (module || as === 'script') return underCors(id, module) ? moduleAsked(sitePath(url), saysOf(id), asksCookies(id)) : saysOf(id) + sitePath(url);
+      if (as === 'style') return sheetName(id, url);
+      const cors = N.getAttr(id, 'crossorigin');
+      return saysOf(id) + (cors === null ? 'image\n' : asciiLower(cors) === 'use-credentials' ? 'image cors+\n' : 'image cors\n') + url;
     };
+    // (Of the web: a page of an app's own scheme asks for its sheets by their paths.)
+    const sheetName = (id, url) => saysOf(id) + 'sheet\n' + url;
     const said = (answer) => answer !== '0' && answer !== 0 && answer !== false;
     const linkEvent = (id, href) => {
       const ahead = aheadName(id, href);
-      const good = ahead !== null ? said(hostCall('resource.exists', ahead)) : !readNow(id) || sheetExists(href);
+      const good = ahead !== null ? said(hostCall('resource.exists', ahead)) : !readNow(id) || sheetExists(id, href);
       fireLoadOrError(id, good ? 'load' : 'error');
     };
-    const sheetExists = (href) => {
+    const sheetExists = (id, href) => {
       let url, page;
       try {
         url = new URL(href, documentBaseURL(mainDocument));
@@ -1540,7 +1642,7 @@
       if (url.protocol === 'blob:') return blobURLs.has(url.href);
       // (Another origin's, in a page that is not the web's: the bridge cannot tell, and says it loaded.)
       if ((url.protocol !== page.protocol || url.host !== page.host) && !(shared.network === true && /^https?:$/.test(url.protocol))) return true;
-      return said(hostCall('resource.exists', sitePath(url.href)));
+      return said(hostCall('resource.exists', shared.network ? sheetName(id, sitePath(url.href)) : sitePath(url.href)));
     };
     // A sheet of the web, or what is asked ahead, still on its way: its event waits for it, as the window's `load` does for
     // a sheet, and the page goes on meanwhile.
@@ -1551,6 +1653,7 @@
         if (!readNow(id)) return null;
         try { name = new URL(href, documentBaseURL(mainDocument)).href; } catch { return null; }
         if (!/^https?:/.test(name)) return null;
+        if (shared.network) name = sheetName(id, name);
       }
       const coming = hostJson('script.coming', [name]);
       return coming && coming[0] ? name : null;
@@ -1596,11 +1699,13 @@
     const previousConnected = connectedSteps;
     connectedSteps = (id) => {
       previousConnected(id);
+      metaReferrer(id);
       loadSheet(id);
     };
     const previousAttribute = attributeSteps;
     attributeSteps = (e, local, ns, old, value) => {
       previousAttribute(e, local, ns, old, value);
+      if (ns === null && (local === 'content' || local === 'name') && old !== value) metaReferrer(e);
       if (ns === null && (local === 'href' || local === 'rel' || (local === 'disabled' && value === null)) && old !== value && isConnected(e)) loadSheet(e);
     };
   }
@@ -1781,6 +1886,7 @@
           if (registered.size) queueChildList(parent, [id], [], N.prev(id), before);
         }
         if (tag === null) continue;
+        if (tag === 'meta' && c.i > metaRead && metaReferrer(id)) metaRead = c.i;
         // (Scanned otherwise as the element is first wrapped.)
         if (asks & 4) materializeHandlersOf(id);
         if (asks & 1) trackNamed(id);
@@ -1799,7 +1905,7 @@
         if (isHtml(id, 'iframe')) { loadFrame(id, true); syncFrameIndices(); }
         if (isHtml(id, 'link')) elementAhead(id);
         if (isHtml(id, 'link')) linkInserted(id);
-        if (isHtml(id, 'script')) {
+        if (isScriptElement(id)) {
           // (What a template holds is no script of the page, and stays as new: the parser prepares only one that is
           // connected, as Chromium's does. It runs once a script puts it in the page, itself or a copy.)
           if (inDocument(id) !== mainDocument) continue;
@@ -1808,9 +1914,9 @@
           if (kind === 'importmap') { addImportMap(N.string(id, 4)); continue; }
           if (!kind) continue;
           alreadyStarted.add(id);
-          if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) continue;
-          const external = N.getAttr(id, 'src') !== null;
-          if (kind === 'module' || (external && (N.getAttr(id, 'defer') !== null || N.getAttr(id, 'async') !== null))) {
+          if (kind === 'classic' && scriptSays(id, 'nomodule') !== null) continue;
+          const external = scriptSays(id, 'src') !== null;
+          if (kind === 'module' || (external && (scriptSays(id, 'defer') !== null || scriptSays(id, 'async') !== null))) {
             if (external) elementAhead(id);
             later.push([id, kind === 'module']);
             checkpoint();
@@ -1840,7 +1946,7 @@
   // and goes on, while its files come. (An iframe's waits for its own: its page is told of its load as it starts.)
   function scriptComing(id, module = false) {
     if (readStopped) return null;
-    const src = (N.getAttr(id, 'src') || '').trim();
+    const src = (scriptSays(id, 'src') || '').trim();
     if (!networkPage || frameWorld || src === '' || /^(blob|data):/i.test(src)) return null;
     const name = askedName(id, src, module), coming = hostJson('script.coming', [name]);
     return coming && coming[0] ? name : null;
@@ -1877,7 +1983,8 @@
       if (definitions.size || validCustomElementName(localNameOf(c))) tryUpgrade(c);
       if (isHtml(c, 'iframe')) { loadFrame(c, true); syncFrameIndices(); }
       if (isHtml(c, 'link')) { elementAhead(c); linkInserted(c); }
-      if (isHtml(c, 'script')) {
+      metaReferrer(c);
+      if (isScriptElement(c)) {
         for (const k of kids) N.insert(c, k, 0);
         // Its text, put in after it as the parser does (observers see it).
         if (registered.size && kids.length) queueChildList(c, kids, [], 0, 0);
@@ -1886,9 +1993,9 @@
         if (kind === 'importmap') { addImportMap(N.string(c, 4)); continue; }
         if (!kind) continue;
         alreadyStarted.add(c);
-        if (kind === 'classic' && N.getAttr(c, 'nomodule') !== null) continue;
-        const external = N.getAttr(c, 'src') !== null;
-        if (kind === 'module' || (external && (N.getAttr(c, 'defer') !== null || N.getAttr(c, 'async') !== null))) {
+        if (kind === 'classic' && scriptSays(c, 'nomodule') !== null) continue;
+        const external = scriptSays(c, 'src') !== null;
+        if (kind === 'module' || (external && (scriptSays(c, 'defer') !== null || scriptSays(c, 'async') !== null))) {
           if (external) elementAhead(c);
           later.push([c, kind === 'module']);
         }
@@ -1969,7 +2076,7 @@
     const ahead = [[], [], []]; // (Asked as a classic script, with CORS, and with CORS and the user's cookies.)
     for (const s of N.elements(fragment, 1, 'script')) {
       alreadyStarted.delete(s);
-      const src = N.getAttr(s, 'src');
+      const src = scriptSays(s, 'src');
       const cors = underCors(s, scriptKind(s) === 'module'), how = cors ? (asksCookies(s) ? 2 : 1) : 0;
       if (src !== null && src.trim() !== '') try { ahead[how].push(new URL(src.trim(), documentBaseURL(mainDocument)).href); } catch { /* not a URL */ }
     }
@@ -1990,9 +2097,9 @@
         return;
       }
       const c = nodes[i];
-      const kind = isHtml(c, 'script') ? scriptKind(c) : null;
-      const external = kind === 'classic' && N.getAttr(c, 'src') !== null;
-      const blocking = external && N.getAttr(c, 'async') === null && N.getAttr(c, 'defer') === null;
+      const kind = isScriptElement(c) ? scriptKind(c) : null;
+      const external = kind === 'classic' && scriptSays(c, 'src') !== null;
+      const blocking = external && scriptSays(c, 'async') === null && scriptSays(c, 'defer') === null;
       const inline = kind === 'classic' && !external;
       if (blocking || inline) { parserInserted.add(c); alreadyStarted.add(c); }
       if (isHtml(w.parent, 'head') && !staysInHead(c) && openBody()) {
@@ -2004,7 +2111,7 @@
       preInsert(c, w.parent, tail ? N.next(tail) : N.first(w.parent));
       w.last = c;
       if (w.opened) writtenFromHead = c;
-      if (!(blocking || inline) || N.getAttr(c, 'nomodule') !== null) continue;
+      if (!(blocking || inline) || scriptSays(c, 'nomodule') !== null) continue;
       if (inline) runWritten(w, c);
       else w.blocked = c;
     }
@@ -2033,12 +2140,12 @@
   }
   {
     const run = runScriptElement;
-    runScriptElement = (id, module, errorNow, nested) => {
+    runScriptElement = (id, module, nested, put) => {
       const outer = scriptDepth === 0;
       if (outer) writeState = null;
       scriptDepth++;
       let r;
-      try { r = run(id, module, errorNow, nested || !outer); } finally { scriptDepth--; }
+      try { r = run(id, module, nested || !outer, put); } finally { scriptDepth--; }
       if (outer) finishWrites();
       return r;
     };
@@ -2820,6 +2927,8 @@
   function* readPage(model, source) {
     const later = [];
     parsing = treeRead = true;
+    // (What the compile was told of the whole page holds from each `<meta name=referrer>` on alone.)
+    if (shared.network && !realmParent) hostCall('page.policy', pageSays = '');
     try {
       if (source !== null) {
         const scratch = N.createDocument();
@@ -2868,13 +2977,12 @@
     timePage('domInteractive');
     const run = (id, module) => {
       if (readStopped) return;
-      // (An inline module says it too; one whose file did not come has said `error`.)
-      if (runScriptElement(id, module) || (module && N.getAttr(id, 'src') === null)) fireLoadOrError(id, 'load');
+      if (runScriptElement(id, module)) fireLoadOrError(id, 'load');
       checkpoint();
     };
     for (const [id, module] of later) {
       const name = scriptComing(id, module);
-      if (name !== null && N.getAttr(id, 'async') !== null) {
+      if (name !== null && scriptSays(id, 'async') !== null) {
         asyncComing++;
         comingScripts.push({ name, ordered: false, run: () => { run(id, module); if (--asyncComing === 0 && loadWaits && !loadHeld()) readOn(); } });
         continue;
@@ -3253,7 +3361,12 @@
   // itself: the text then goes from the host's answer to the engine's without being a JS string in between
   // (VsCompiled's 18.9 MB workbench: 60 ms, and 38 MB made and thrown away). null when only moduleSources can tell (a
   // blob: or data: module); the engine calls moduleSources too when the host has nothing there.
-  hostFunctions.__lily_module_place = (url) => (/^(blob|data):/i.test(url) ? null : asModule(url.startsWith('/') ? url : sitePath(url), withCookies.has(url)));
+  // (Told of each module the engine loads, it notes that the page has it: moduleSources says when it has not.)
+  hostFunctions.__lily_module_place = (url) => {
+    if (modulesHad.get(url) === false || /^(blob|data):/i.test(url)) return null;
+    modulesHad.set(askedInPlace = url, true);
+    return moduleAsked(url);
+  };
   // A module's imports, from the engine's loader as soon as it is compiled (its specifiers, its name): asked ahead.
   hostFunctions.__lily_module_ahead = (specifiers, base) => {
     if (!/^https?:/i.test(currentURL())) return;

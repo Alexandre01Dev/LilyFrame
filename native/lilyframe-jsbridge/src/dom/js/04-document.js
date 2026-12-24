@@ -573,8 +573,6 @@
       const doc = newDocument('xml', type, url, true);
       documents.get(doc).flavor = 'plain';
       parseXml(doc, string);
-      // XML scripting support disabled: its scripts never run, wherever they go.
-      for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
       return wrap(doc);
     }
   }
@@ -701,6 +699,9 @@
       N.insert(pe, N.createText(doc, 3, 'XML Parsing Error: ' + e.message), 0);
       N.insert(doc, pe, 0);
     }
+    // XML scripting support disabled: its scripts never run, wherever they go, those whose name has a prefix (`svg:script`)
+    // among them.
+    for (const e of N.elements(doc, 0, '')) if (isScriptElement(e)) alreadyStarted.add(e);
   }
 
   // The XML serialization algorithm (namespaces kept well-formed: prefixes recorded, generated when missing).

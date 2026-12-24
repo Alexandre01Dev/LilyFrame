@@ -739,6 +739,7 @@ impl View {
         let mut go = go;
         if let Some(view) = f.view.as_ref().filter(|_| go.reload) {
             (go.asker, go.origin) = (view.asker.clone(), view.origin.clone());
+            go.policy = crate::electron::asked_by(&go.asker, || crate::electron::page_word(None)).to_owned();
         }
         let record = match (go.record, go.reload && !web) {
             (_, true) => f.record().clone(),
@@ -1312,9 +1313,14 @@ impl View {
         self.enter_history(n, f);
         // Who its page asks as: the frame made for its document; without one (a srcdoc's, a data: URL's), as the page
         // around it does, but from no origin when its own is opaque.
+        // (What it says of itself, its own `<meta name=referrer>`'s to say: without an answer, what the page around it does.)
         let asker = match &f.web {
-            Some(web) => crate::electron::Asker { frame: Some(web.frame.clone()), apart: false },
-            None => crate::electron::Asker { frame: self.asker.frame.clone(), apart: is_opaque(f.opaque) || self.asker.apart },
+            Some(web) => crate::electron::Asker { frame: Some(web.frame.clone()), apart: false, says: Some(Default::default()) },
+            None => crate::electron::Asker {
+                frame: self.asker.frame.clone(),
+                apart: is_opaque(f.opaque) || self.asker.apart,
+                says: Some(crate::electron::asked_by(&self.asker, crate::electron::Says::within)),
+            },
         };
         let live = crate::electron::asked_by(&asker, || match &f.web {
             Some(web) => {
@@ -2511,7 +2517,7 @@ mod data_tests {
         view.frame(&mut crate::test_host::FakeHost, &mut crate::draw::DrawList::new(), crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
         let n = *view.iframes.keys().next().unwrap();
         let address = "https://page.test/child.html";
-        let frame = crate::electron::WebFrame { id: 7, url: address.into(), root: folder.clone() };
+        let frame = crate::electron::WebFrame { id: 7, url: address.into(), root: folder.clone(), policy: 0 };
         let shown = crate::electron::LoadedFrame { frame, file: "child.html".into(), root: folder.clone(), base: folder.clone(), status: 200, referrer: String::new(), posted: false };
         for (record, once) in [(None, true), (Some(false), true), (Some(true), false)] {
             let f = view.iframes.get_mut(&n).unwrap();

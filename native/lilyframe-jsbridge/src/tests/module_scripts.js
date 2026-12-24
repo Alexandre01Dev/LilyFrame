@@ -1,0 +1,51 @@
+// A page's module scripts put in by a script (tests.rs's MODULE_FILES): a module runs once however many scripts and imports
+// name it, and never inside the insertion. One line for each step; Chromium 152's are in module_scripts.txt.
+(async () => {
+  const lines = [], ran = globalThis.ran = [], wait = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+  const errors = []; addEventListener('error', (e) => { errors.push(e.error instanceof SyntaxError ? 'SyntaxError' : e.error.message); e.preventDefault(); });
+  const made = (attributes, text) => { const s = document.createElement('script'), n = made.n = (made.n ?? 0) + 1; s.type = 'module';
+    for (const [k, v] of Object.entries(attributes ?? {})) if (k === 'async') s.async = v; else s.setAttribute(k, v);
+    if (text) s.textContent = text; for (const k of ['load', 'error']) s.addEventListener(k, () => ran.push(k)); return s; };
+  const step = async (what, act) => { errors.length = ran.length = 0; const r = await act(); await wait(); lines.push(`${what}: ${ran.join(', ') || 'nothing'}${errors.length ? ` | errors: ${errors.join(', ')}` : ''}${r === undefined ? '' : ` | ${r}`}`); };
+  const put = (...all) => document.body.append(...all);
+  await step('a file', () => put(made({ src: 'm.js' })));
+  await step('again', () => put(made({ src: 'm.js' })));
+  await step('named another way', () => put(made({ src: './m.js' }), made({ src: new URL('m.js', document.baseURI).href })));
+  await step('with a fragment', () => put(made({ src: 'm.js#here' })));
+  await step('with a query', () => put(made({ src: 'm.js?2' })));
+  await step('imported after', async () => { const { times } = await import('./m.js'); return times; });
+  await step('imported first', async () => { const { times } = await import('./o.js'); put(made({ src: 'o.js' })); await wait(); return times; });
+  await step('one another imports', () => put(made({ src: 'n.js' })));
+  await step('then that one', () => put(made({ src: 'p.js' })));
+  await step('two at once', () => put(made({ src: 'q.js' }), made({ src: 'q.js' })));
+  await step('one that throws', () => put(made({ src: 'bad.js' })));
+  await step('one that throws, again', () => put(made({ src: 'bad.js' })));
+  await step('one that is missing, twice', async () => { put(made({ src: 'missing.js' })); await wait(); put(made({ src: 'missing.js' })); });
+  await step('a missing one, imported twice', async () => { for (const n of [1, 2]) await import('./missing2.js').catch((e) => ran.push(e.name)); });
+  await step('a missing one, imported, then a script', async () => { await import('./missing3.js').catch((e) => ran.push(e.name)); put(made({ src: 'missing3.js' })); });
+  await step('a missing one, then imported', () => import('./missing.js').catch((e) => { ran.push(e.name); }));
+  await step('one that imports a missing one, twice', async () => { put(made({ src: 'lone.js' })); await wait(); put(made({ src: 'lone.js' })); });
+  await step('one that imports that one, then that one', async () => { put(made({ src: 'upper.js' })); await wait(); put(made({ src: 'lower.js' })); });
+  await step('a good one of that graph', () => put(made({ src: 'good.js' })));
+  await step('a data: one twice', async () => { const src = "data:text/javascript,ran.push('data')"; put(made({ src })); await wait(); put(made({ src })); });
+  await step('a blob: one twice', async () => { const src = URL.createObjectURL(new Blob(["ran.push('blob')"], { type: 'text/javascript' })); put(made({ src })); await wait(); put(made({ src })); });
+  const blob = (text) => URL.createObjectURL(new Blob([text], { type: 'text/javascript' }));
+  await step('a blob: one, revoked at once', () => { const src = blob("ran.push('blob')"); put(made({ src })); URL.revokeObjectURL(src); });
+  await step('a blob: one, revoked before', () => { const src = blob("ran.push('blob')"); URL.revokeObjectURL(src); put(made({ src })); });
+  await step('a classic blob: one, then one revoked at once', async () => { for (const revoke of [false, true]) { const s = made({ src: blob("ran.push('blob ' + (document.currentScript !== null))") }); s.type = ''; put(s); if (revoke) URL.revokeObjectURL(s.src); ran.push('put'); await wait(); } });
+  await step('a classic blob: one, revoked before', () => { const src = blob("ran.push('blob')"), s = made({ src }); s.type = ''; URL.revokeObjectURL(src); put(s); });
+  await step('classic blob: ones in order', () => { for (const n of [1, 2]) { const s = made({ src: blob(`ran.push(${n})`), async: false }); s.type = ''; put(s); } });
+  await step('a blob: one that throws, and one that is no script', () => put(made({ src: blob("throw new Error('thrown')") }), made({ src: blob('ran.push(') })));
+  await step('an inline one', () => { put(made({}, "ran.push('inline')")); ran.push('put'); queueMicrotask(() => ran.push('microtask')); });
+  await step('the same text twice', () => put(made({}, "ran.push('inline')"), made({}, "ran.push('inline')")));
+  await step('an inline one taken out at once', () => { const s = made({}, "ran.push('inline')"); put(s); s.remove(); });
+  await step('its text changed at once', () => { const s = made({}, "ran.push('inline')"); put(s); s.textContent = "ran.push('changed')"; });
+  await step('its text given after', () => { const s = made(); put(s); s.append("ran.push('inline')"); ran.push('given'); });
+  await step('currentScript', () => put(made({}, 'ran.push(String(document.currentScript))')));
+  await step('an inline one that throws', () => put(made({}, "ran.push('inline'); throw new Error('thrown')")));
+  await step('one that is no script', () => put(made({}, 'ran.push(')));
+  await step('an inline one of a module there is', () => put(made({}, "import { times } from './m.js'; ran.push('inline ' + times)")));
+  await step('a classic one after it', () => { const s = document.createElement('script'); s.textContent = "ran.push('classic')"; put(made({}, "ran.push('inline')"), s); });
+  await step('in order', () => put(made({ src: 'slow.js', async: false }), made({ async: false }, "ran.push('inline')")));
+  return lines.join('\n');
+})()

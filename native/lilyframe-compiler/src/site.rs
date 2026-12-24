@@ -620,74 +620,119 @@ pub fn set_scheme_files_ahead(ahead: fn(&str)) {
     let _ = SCHEME_AHEAD.set(ahead);
 }
 
-/// What a page asks a file for: its authority judges the address by the directive of that kind in the page's
-/// Content-Security-Policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AskedFor {
-    Script,
-    Style,
-    Image,
-    Font,
-    Media,
+/// Whether an authority on addresses fetches ahead (`resolve_ahead`): a page's files are then asked for together.
+pub fn asks_ahead() -> bool {
+    SCHEME_AHEAD.get().is_some()
 }
 
-impl AskedFor {
-    /// Its name in the request.
-    pub fn name(self) -> &'static str {
+thread_local! {
+    /// What the request this thread makes says for itself (`saying`).
+    static SAYS: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `ask`, what it asks the authority for saying of its page what `policy` lets it (`node::REFERRER_POLICIES`, from 1, or
+/// `node::ANSWERS_POLICY`): an element's own word, or its page's where the element is. None: as the page says once it is asked.
+/// (Beside the names, which are the same whatever a request says: one that is asked for twice has its first asker's word, as
+/// Chromium's.)
+pub fn saying<R>(policy: Option<u8>, ask: impl FnOnce() -> R) -> R {
+    struct Restore(Option<u8>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SAYS.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(SAYS.with(|s| s.replace(policy)));
+    ask()
+}
+
+/// What the request this thread makes says for itself (`saying`).
+pub fn said() -> Option<u8> {
+    SAYS.with(std::cell::Cell::get)
+}
+
+/// What a file is asked for as: its request says so (what it is for, what it accepts, whether CORS lets it be read), by what
+/// asks for it and never by how its address ends: a sheet at `/css?family=…`, a script at `/collect.png`. A picture's name
+/// says it already (`IMAGE`), and a module's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskedAs {
+    Style,
+    Script,
+    Worker,
+    Font,
+    Video,
+    Audio,
+}
+
+impl AskedAs {
+    /// Fetch's name for it (its destination), as the main process is told.
+    pub fn word(self) -> &'static str {
         match self {
-            AskedFor::Script => "script",
-            AskedFor::Style => "style",
-            AskedFor::Image => "image",
-            AskedFor::Font => "font",
-            AskedFor::Media => "media",
+            AskedAs::Style => "style",
+            AskedAs::Script => "script",
+            AskedAs::Worker => "worker",
+            AskedAs::Font => "font",
+            AskedAs::Video => "video",
+            AskedAs::Audio => "audio",
         }
     }
 }
 
 thread_local! {
-    static ASKED_FOR: std::cell::Cell<Option<AskedFor>> = const { std::cell::Cell::new(None) };
+    /// What the files this thread asks for are for (`asking`).
+    static ASKED_AS: std::cell::Cell<Option<AskedAs>> = const { std::cell::Cell::new(None) };
 }
 
-/// Runs `ask`, whose files are for `what`.
-pub fn asked_for<R>(what: AskedFor, ask: impl FnOnce() -> R) -> R {
-    struct Back(Option<AskedFor>);
-    impl Drop for Back {
+/// Runs `ask`, what it asks the authority for being `what`, whoever asks around it. (Beside the names, as `saying`: a file
+/// asked for as two things is asked for once, as the first.)
+pub fn asking<R>(what: AskedAs, ask: impl FnOnce() -> R) -> R {
+    struct Restore(Option<AskedAs>);
+    impl Drop for Restore {
         fn drop(&mut self) {
-            ASKED_FOR.set(self.0);
+            ASKED_AS.with(|a| a.set(self.0));
         }
     }
-    let _back = Back(ASKED_FOR.replace(Some(what)));
+    let _restore = Restore(ASKED_AS.with(|a| a.replace(Some(what))));
     ask()
 }
 
-/// What this thread's request is for; None when its asker does not say.
-pub fn what_for() -> Option<AskedFor> {
-    ASKED_FOR.get()
+/// What the file this thread asks for is for (`asking`); None where nobody said.
+pub fn asked_as() -> Option<AskedAs> {
+    ASKED_AS.with(std::cell::Cell::get)
 }
 
-/// Whether an authority on addresses fetches ahead (`resolve_ahead`): a page's files are then asked for together.
-pub fn asks_ahead() -> bool {
-    SCHEME_AHEAD.get().is_some()
+/// Who is told what a page says of itself to all it asks for (`page_says`).
+static PAGE_SAYS: std::sync::OnceLock<fn(u8)> = std::sync::OnceLock::new();
+
+/// Installs who is told of a page's `<meta name=referrer>` as it is read; a second one is ignored.
+pub fn set_page_says(says: fn(u8)) {
+    let _ = PAGE_SAYS.set(says);
+}
+
+/// The page being read says `policy` of itself (`node::REFERRER_POLICIES`, from 1) with all it asks for from now on.
+pub(crate) fn page_says(policy: u8) {
+    if let Some(says) = PAGE_SAYS.get() {
+        says(policy);
+    }
 }
 
 /// Asks the authority now for the file `href` names, when `resolve` would ask it (an address of an application's
 /// scheme, a page from the web's), its answer taken when `resolve` asks: the page's files it will read one after the
 /// other (its @font-face fonts) fetched at the same time, as a browser fetches them. Before, each waited for the one
 /// before it: Claude's sign-in page read its 38 fonts one at a time, its window white meanwhile. Nothing for a file of
-/// this disk, and without such an authority. A picture, unless its asker says otherwise (`asked_for`).
-pub fn resolve_ahead(root: &str, directory: &str, href: &str) {
-    asked_for(what_for().unwrap_or(AskedFor::Image), || script_ahead(root, directory, href, ""));
-}
-
-/// `resolve_ahead` of a style sheet.
-pub fn sheet_ahead(root: &str, directory: &str, href: &str) {
-    asked_for(AskedFor::Style, || resolve_ahead(root, directory, href));
+/// this disk, and without such an authority.
+pub fn resolve_ahead(root: &str, directory: &str, href: &str, what: AskedAs) {
+    asking(what, || name_ahead(root, directory, href, ""));
 }
 
 /// `resolve_ahead` for a script: `mark` goes before its address, the words its page's world asks for a module with
 /// (09-host.js's `asModule`); empty for a classic one. Asked for otherwise than it is taken, a module was fetched twice, once
 /// as a classic script, with the user's cookies for another site.
 pub fn script_ahead(root: &str, directory: &str, href: &str, mark: &str) {
+    asking(AskedAs::Script, || name_ahead(root, directory, href, mark));
+}
+
+/// Asks ahead for the file `href` names, `mark` before its address.
+fn name_ahead(root: &str, directory: &str, href: &str, mark: &str) {
     let Some(ahead) = SCHEME_AHEAD.get() else { return };
     if is_data(href) || file_url_path(href).is_some() {
         return;
@@ -724,7 +769,7 @@ pub(crate) fn image_with_cors(source: String, crossorigin: Option<&str>) -> Stri
 /// `resolve_ahead` for a picture, asked for as it will be taken.
 pub(crate) fn image_ahead(root: &str, directory: &str, source: &str) {
     let (mark, source) = image_asked(source);
-    asked_for(AskedFor::Image, || script_ahead(root, directory, source, mark));
+    name_ahead(root, directory, source, mark);
 }
 
 /// What the authority on addresses says of a picture's address now (`set_scheme_pictures`).
@@ -798,8 +843,8 @@ fn scheme_picture(mark: &str, address: &str) -> Option<String> {
     }
     let address = &format!("{mark}{address}");
     let late = COMING.with(|c| c.borrow().is_some());
-    let Some(pictures) = SCHEME_PICTURES.get().filter(|_| late) else { return asked_for(AskedFor::Image, || scheme_file(address)) };
-    match asked_for(AskedFor::Image, || pictures(address)) {
+    let Some(pictures) = SCHEME_PICTURES.get().filter(|_| late) else { return scheme_file(address) };
+    match pictures(address) {
         PictureAnswer::Known(file) => file.map(|f| answered(&f)),
         PictureAnswer::Coming => {
             LAST_COMING.with(|l| l.set(true));
@@ -909,7 +954,7 @@ pub(crate) fn font_there(root: &str, directory: &str, address: &str, hides: bool
         }
     }
     loop {
-        match asked_for(AskedFor::Font, || pictures(address)) {
+        match asking(AskedAs::Font, || pictures(address)) {
             PictureAnswer::Known(file) => return file.map(|_| true),
             PictureAnswer::Coming => {}
         }
@@ -943,7 +988,7 @@ pub(crate) fn sheet_coming(site: Option<&(String, String)>, href: &str) -> Optio
     let pictures = SCHEME_PICTURES.get()?;
     let Some(Resolved::Address(address)) = resolve_to(root, directory, href) else { return None };
     let address = address.trim();
-    (asked_for(AskedFor::Style, || pictures(address)) == PictureAnswer::Coming).then(|| address.to_string())
+    (asking(AskedAs::Style, || pictures(address)) == PictureAnswer::Coming).then(|| address.to_string())
 }
 
 /// Notes an address the element being built is to be built again for (`take_coming`).
@@ -1202,7 +1247,7 @@ pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String>
     }
     let file = match file_url_path(address) {
         Some(path) => Some(full_path(&path)).filter(|f| within_root(root, f)),
-        None => asked_for(AskedFor::Font, || resolve(root, directory, address)),
+        None => asking(AskedAs::Font, || resolve(root, directory, address)),
     }?;
     // Opened in the platform's form: on macOS `\Users\…\codicon.ttf` names no file, `/Users/…/codicon.ttf` does (the
     // face's file is then that path, as the engine and the host open it).
@@ -1298,7 +1343,7 @@ pub fn media_address(root: &str, directory: &str, src: &str) -> Option<(String, 
             if late && (lower.starts_with("http://") || lower.starts_with("https://")) {
                 return Some((address.to_string(), true));
             }
-            Some((asked_for(AskedFor::Media, || scheme_file(address))?, false))
+            Some((scheme_file(address)?, false))
         }
     }
 }
@@ -2825,7 +2870,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     let (r3, d3) = (root.clone(), directory.clone());
     CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
-            crate::prepared::linked(d1.strip_prefix(&r1).unwrap_or(&d1), href, || Some(match asked_for(AskedFor::Style, || resolve(&r1, &d1, href)) {
+            crate::prepared::linked(d1.strip_prefix(&r1).unwrap_or(&d1), href, || Some(match asking(AskedAs::Style, || resolve(&r1, &d1, href)) {
                 Some(css) => match crate::held::read(&css).map(|b| decode_text(&b)).inspect(|text| crate::keep::fonts_of(&css, text)) {
                     // (A sheet kept outside the page's folder: one of another origin (a page from the web's CDN), and every
                     // sheet of a document that has a folder of its own, its other files being in the mirror all share. Its

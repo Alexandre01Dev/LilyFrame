@@ -197,7 +197,7 @@ const KEPT_ALIVE = { bytes: 65536, requests: 256, after: 30000, unread: 65536 };
 class Page {
   constructor(wc, processId) {
     this.url = wc._url;
-    this.referrerPolicy = wc._referrerPolicy;
+    this._referrerPolicy = wc._referrerPolicy;
     this._policies = wc._policies;
     this.processId = processId;
     /** Whether it listens to one of its last events. */
@@ -257,6 +257,10 @@ class WebContents extends EventEmitter {
     this._nextExec = 1;
     // Its pages' sessionStorage, by origin: the window's for as long as it lives.
     this._sessionStorage = new DomStorage();
+    // How much of its address its page lets go with what it asks for: by its answer's Referrer-Policy, and by its own
+    // `<meta name=referrer>` ('': it says nothing).
+    this._referrerPolicy = '';
+    this._pagePolicy = '';
     this._windowOpenHandler = null;
     this._audioMuted = false;
     this._userAgent = null; // (its session's until it is set)
@@ -329,6 +333,14 @@ class WebContents extends EventEmitter {
   _subframe(id) {
     return this._subframes.find((f) => f.routingId === Number(id)) || null;
   }
+  /**
+   * How much of its page's address goes with what the page asks for: by `word`, a link's own `referrerpolicy` as its markup
+   * has it; else its page's `<meta name=referrer>`; else its answer's. (For what the page opens in another window, whose
+   * navigation knows nothing of this one: `_navigate`'s `how.referrerPolicy`.)
+   */
+  _policyOf(word = '') {
+    return network().policyFor(this, network().policyNamed(word) || this._pagePolicy);
+  }
   /** The page's iframes gone with it (another page loaded, the contents destroyed): each WebFrameMain detached. */
   _dropSubframes() {
     const link = this._win._link;
@@ -338,16 +350,17 @@ class WebContents extends EventEmitter {
     this._askers.clear();
   }
   /**
-   * Who sends a page elsewhere (`by`, an iframe's routing id, 0 the window's page; `byOpaque`, it has no origin; `byPolicy`,
-   * the link's or the form's own referrer policy), as its request says it: { initiator, referrer, referrerPolicy }.
+   * Who sends a page elsewhere (`by`, an iframe's routing id, 0 the window's page; `byOpaque`, it has no origin; `policy`,
+   * what the link, the form or that document's own markup says of its address), as its request says it: { initiator, referrer,
+   * referrerPolicy }.
    */
-  _askedBy({ by, byOpaque, byPolicy }) {
-    const asker = by ? this._askers.get(Number(by)) : { url: this._url, policy: this._referrerPolicy };
+  _askedBy({ by, byOpaque, policy }) {
+    const asker = by ? this._askers.get(Number(by)) : { url: this._url, _referrerPolicy: this._referrerPolicy };
     const opaque = byOpaque === true || !asker || asker.opaque;
     return {
       initiator: opaque ? 'null' : asker.url,
       referrer: opaque ? '' : asker.url,
-      referrerPolicy: network().REFERRER_POLICIES.has(byPolicy) ? byPolicy : (asker && asker.policy) || '',
+      referrerPolicy: network().policyFor(asker, policy),
     };
   }
   /** The page shown is the one kept in `folder` (none: it is gone): the documents before it are read no more. */
@@ -413,7 +426,7 @@ class WebContents extends EventEmitter {
   _reload(cache) {
     if (!this._url) return;
     const entry = this._entry || {};
-    this._win._navigate(this._url, true, entry.referrer ? { httpReferrer: entry.referrer } : {}, { initiator: entry.initiator, cache }).catch(() => {});
+    this._win._navigate(this._url, true, entry.referrer ? { httpReferrer: entry.referrer } : {}, { initiator: entry.initiator, referrerPolicy: entry.referrerPolicy || '', cache }).catch(() => {});
   }
   /** The page being asked for is given up; the one shown stays. (What a page already shown still loads goes on.) */
   stop() {
@@ -1019,16 +1032,19 @@ class BrowserWindow extends EventEmitter {
   }
   /**
    * `how`: what the network is told of the navigation (a page from the web's): { initiator (the address of the
-   * document that started it; none for the app's own loadURL), cache ('validate' or 'bypass': a reload's), byPage (its
+   * document that started it; none for the app's own loadURL), referrerPolicy (how much of that address is said, when the
+   * caller knows better than its page: `_navigationPolicy`), cache ('validate' or 'bypass': a reload's), byPage (its
    * script goes there: its document heard `beforeunload` from it) }; and `take`,
    * for an answer the app may show by other means: given { url, status, headers, file } once it is all here, it says
    * whether it took it. The page before it then stays until the app loads another.
    */
   async _navigate(url, reload, options = {}, how = {}) {
     if (this._destroyed) throw new Error('unbound-electron: the window was destroyed');
+    // (Before anything is awaited: the page that asks, and what it says, are those of now.)
+    const referrerPolicy = this._navigationPolicy(how.referrerPolicy ?? options?.httpReferrer?.policy, how.initiator);
     this._askToGo(!how.byPage);
     // (A page from the web: the main process is its network, lib/electron/network.cjs.)
-    if (/^https?:/i.test(url)) return this._navigateRemote(url, options || {}, { ...how, cache: reload ? how.cache || 'validate' : how.cache });
+    if (/^https?:/i.test(url)) return this._navigateRemote(url, options || {}, { ...how, referrerPolicy, cache: reload ? how.cache || 'validate' : how.cache });
     this._leave();
     const wc = this.webContents;
     const navigation = this._navigation;
@@ -1048,6 +1064,7 @@ class BrowserWindow extends EventEmitter {
       resolved = { site: path.join(__dirname, 'blank'), page: 'index.html', empty: true };
     }
     wc._url = url;
+    wc._referrerPolicy = wc._pagePolicy = '';
     this._ownSite = resolved.empty ? null : resolved.site;
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
@@ -1066,6 +1083,20 @@ class BrowserWindow extends EventEmitter {
     await this._spawn(resolved);
     if (failed) throw failed;
     return done;
+  }
+  /**
+   * How much of its page's address a navigation says: `said`, its caller's word ('' for none); else, asked for by the document
+   * the app is being asked about (`_following`, `_askedBy`'s: an address of its origin, a script may have changed the rest of
+   * it), what that one said; else, by the page shown, what its `<meta name=referrer>` or its answer does. (An app that
+   * prevents will-navigate to load the address itself, as a browser does, says who asked and not by what policy: the link's
+   * own was lost there.)
+   */
+  _navigationPolicy(said, initiator) {
+    const wc = this.webContents;
+    const { originOf, policyFor } = network();
+    const origin = said === undefined && initiator && originOf(initiator);
+    if (origin && this._following && origin === originOf(this._following.initiator)) return this._following.referrerPolicy;
+    return origin && origin === originOf(wc._url) ? wc._policyOf() : policyFor(null, said);
   }
   /**
    * A page from the web (`loadURL('https://…')`), loaded by this process as Chromium's network service loads one: its
@@ -1102,14 +1133,13 @@ class BrowserWindow extends EventEmitter {
     const folder = lazy.protocol.documentFolder();
     // (Asked by that page, whose answer's policy is the one that holds: the window still has the one's before it.)
     let earlyPolicies;
-    const early = new Early((address, kind, page) =>
+    const early = new Early((address, kind, page, said) =>
       resolvePage(address, {
         webContents: wc,
-        resourceType: resourceTypeOf(address),
-        asksFor: kind === 'sheet' ? 'style' : kind,
+        resourceType: TYPES[kind],
         initiator: page,
         coming: page,
-        referrerPolicy: network().referrerPolicyOf(early.headers),
+        referrerPolicy: network().policyFor(null, said) || network().referrerPolicyOf(early.headers),
         policies: (earlyPolicies ??= lazy.protocol.policiesHeld(early.headers, page) || []),
         document: folder,
       }),
@@ -1125,7 +1155,7 @@ class BrowserWindow extends EventEmitter {
         body: posted,
         headers,
         referrer: httpReferrer || '',
-        referrerPolicy: how.referrerPolicy || '',
+        referrerPolicy: how.referrerPolicy,
         cache,
         userActivation: how.userActivation === true,
         signal: leaving.signal,
@@ -1179,10 +1209,11 @@ class BrowserWindow extends EventEmitter {
     wc._url = loaded.url;
     this._ownSite = null;
     // (What a reload asks again: the navigation's initiator and referrer, as Chromium's NavigationEntry keeps them.)
-    wc._entry = { initiator: how.initiator, referrer: httpReferrer || '' };
+    wc._entry = { initiator: how.initiator, referrer: httpReferrer || '', referrerPolicy: how.referrerPolicy };
     // (Its `document.referrer`, and what its answer lets its own requests say of it.)
     wc._referrer = loaded.referrer || '';
     wc._referrerPolicy = network().referrerPolicyOf(loaded.headers);
+    wc._pagePolicy = '';
     wc._policies = lazy.protocol.policiesHeld(loaded.headers, loaded.url);
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
@@ -1469,6 +1500,8 @@ class BrowserWindow extends EventEmitter {
       network: !!(this._site && this._site.network),
       // (Where that page's request said it came from.)
       ...(this._site && this._site.network && wc._referrer ? { referrer: wc._referrer } : {}),
+      // (What its answer lets go of its address: what its bridge asks for over its own network is judged there.)
+      ...(this._site && this._site.network && wc._referrerPolicy ? { referrerPolicy: wc._referrerPolicy } : {}),
       // (webPreferences.webSecurity: false, which the app alone sets: its page reads other origins' answers without CORS.)
       ...(this._prefs.webSecurity === false ? { noWebSecurity: true } : {}),
       // (The schemes registered as privileged: a standard one's addresses have an origin of their own in the page, as
@@ -1731,7 +1764,9 @@ class BrowserWindow extends EventEmitter {
     const initiator = frame ? frame.url : wc._url;
     // (A frame that is gone asks from no origin either: its page's script, still running, was answered as the window's.)
     const opaque = !!(frame && frame._opaque) || !!(msg && (msg.opaque || (msg.frame && !frame)));
-    const by = { ...(frame ? { frame } : {}), ...(opaque ? { opaque } : {}) };
+    // (How much of its page's address may go with it, by its own word or its page's: network.cjs, `policyFor`.)
+    const said = msg && network().policyFor(frame || wc, msg.policy);
+    const by = { ...(frame ? { frame } : {}), ...(opaque ? { opaque } : {}), ...(said ? { said } : {}) };
     // (The address whose cookies a script of its page has, and how it stands to it.)
     const cookiesOf = msg && pageCookieURL(wc, msg.url, frame);
     const script = () => ({ http: false, site: lazy.protocol.sameSiteOf(cookiesOf, { webContents: wc, initiator, ...by }) });
@@ -1748,10 +1783,11 @@ class BrowserWindow extends EventEmitter {
         // module's credentials. `image`: a picture, whatever its address ends with, `no-cors` or an img's credentials under
         // CORS. What was asked before the page came is the page's alone, a sheet or a font: never the answer of a picture,
         // whose own says whether the page may read it.)
-        ((!frame && !opaque && !msg.module && !msg.image && !msg.document && this._early && this._early.take(String(msg.url), initiator)) ||
+        ((!frame && !opaque && !msg.module && !msg.image && !msg.document && this._early && this._early.take(String(msg.url), initiator, msg.for)) ||
           resolvePage(String(msg.url), {
             webContents: wc,
-            resourceType: msg.module ? 'script' : msg.image ? 'image' : resourceTypeOf(String(msg.url)),
+            resourceType: typeAsked(msg),
+            askedAs: msg.for,
             initiator,
             document: (frame && frame._document) || (this._site && this._site.network && wc._documents[0]),
             // (`document`: an iframe's of the page's own origin, which that page's script holds.)
@@ -1759,7 +1795,6 @@ class BrowserWindow extends EventEmitter {
             ...by,
             ...(msg.module ? { module: msg.module === 'include' ? 'include' : 'same-origin' } : {}),
             ...(msg.image ? { picture: ['include', 'same-origin'].includes(msg.image) ? msg.image : 'no-cors' } : {}),
-            asksFor: msg.document ? 'iframe' : msg.for,
           })
         ).then(
           (r) => answer(JSON.stringify(r ? { path: r.file, keep: !!r.keep, ...r.picture, ...(lazy.protocol.isNameless(r.file) ? { hold: true } : {}) } : { error: 'not found' })),
@@ -1803,7 +1838,7 @@ class BrowserWindow extends EventEmitter {
         this._pageNavigation(msg.request || msg, (to) => {
           if (to === 'goes' && link) link.goes = true;
           answer(to);
-        });
+        }, msg.policy);
         break;
       default:
         answer(JSON.stringify({ error: `no request ${msg && msg.t}` }));
@@ -1824,7 +1859,7 @@ class BrowserWindow extends EventEmitter {
       answer('null');
       return;
     }
-    const context = { webContents: wc, page, resourceType: 'xhr', initiator: frame ? frame.url : page.url, fromPage: true, ...(frame ? { frame } : {}), ...(opaque ? { opaque } : {}) };
+    const context = { webContents: wc, page, resourceType: 'xhr', initiator: frame ? frame.url : page.url, fromPage: true, ...(frame ? { frame } : {}), ...(opaque ? { opaque } : {}), said: network().policyFor(frame || page, msg.policy) };
     protocolFetch(request, context, raw, stop.signal)
       .then((text) => text === null || answer(text), (e) => answer(JSON.stringify({ error: e.message })))
       .finally(over);
@@ -1894,7 +1929,7 @@ class BrowserWindow extends EventEmitter {
         // (It says whose page shows it, as every browser's does: a game's or a player's server that is told nothing takes its
         // page for stolen and answers another. A page of an opaque origin says nothing of itself.)
         referrer: asked ? asked.referrer : parent._opaque || msg.apart === true ? '' : parent.url,
-        referrerPolicy: network().REFERRER_POLICIES.has(msg.policy) ? msg.policy : asked ? asked.referrerPolicy : (parent === wc.mainFrame ? wc : parent)._referrerPolicy || '',
+        referrerPolicy: asked ? asked.referrerPolicy : network().policyFor(parent === wc.mainFrame ? wc : parent, msg.policy),
         ancestors: originsAround(frame),
         // (Whose policy says what is shown in it: the document it is in.)
         heldBy: { policies: (parent === wc.mainFrame ? wc : parent)._policies, url: parent.url, opaque: !!parent._opaque },
@@ -1922,7 +1957,7 @@ class BrowserWindow extends EventEmitter {
     frame._referrerPolicy = network().referrerPolicyOf(loaded.headers);
     frame._policies = lazy.protocol.policiesHeld(loaded.headers, loaded.url);
     if (wc._askers.size >= MOST_ASKERS) wc._askers.delete(wc._askers.keys().next().value);
-    wc._askers.set(frame.routingId, { url: loaded.url, policy: frame._referrerPolicy, opaque: !!frame._opaque });
+    wc._askers.set(frame.routingId, { url: loaded.url, _referrerPolicy: frame._referrerPolicy, opaque: !!frame._opaque });
     // (The folder that stands for its origin in the spool, as a page from the web's: its relative addresses its own.)
     const mirror = lazy.protocol.spoolSite(loaded.url, loaded.folder);
     let root, base, files;
@@ -1936,22 +1971,23 @@ class BrowserWindow extends EventEmitter {
     }
     emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, false, frame.processId, frame.routingId);
     const keeps = wc.session._keeps;
-    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, referrer: loaded.referrer || '', disk: { root, folder: loaded.folder, keeps, site: lazy.protocol.cacheSite(wc._url, loaded.url), ...(keeps && !loaded.posted && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(loaded.posted ? { posted: true } : {}), ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
+    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, referrer: loaded.referrer || '', ...(frame._referrerPolicy ? { referrerPolicy: frame._referrerPolicy } : {}), disk: { root, folder: loaded.folder, keeps, site: lazy.protocol.cacheSite(wc._url, loaded.url), ...(keeps && !loaded.posted && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(loaded.posted ? { posted: true } : {}), ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
   }
   /**
    * The page asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
    * will-frame-navigate and will-navigate, which the app may prevent, then the window loads the address. The page waits
    * for `answer`, whether it goes: it is read no further then, and one the app keeps must be read to its end. (Kept, and
    * its window sent elsewhere by the listener itself, a browser's way: it goes.)
+   * `policy`: what the link, or the page, says of how much of the page's address goes with it.
    */
-  _pageNavigation(msg, answer = () => {}) {
+  _pageNavigation(msg, answer = () => {}, policy = '') {
     const wc = this.webContents;
     if (msg.reload) {
       // (location.reload(): the page's own navigation, its address the initiator and the referrer, the cache
       // validated (local_frame.cc, LocalFrame::Reload: ResourceRequestForReload, kClientRedirect, kValidateCache).)
       answer(wc._url ? 'goes' : 'stays');
       if (!wc._url) return;
-      this._navigate(wc._url, true, { httpReferrer: wc._url }, { initiator: wc._url, cache: 'validate', byPage: true, site: this._ownSite }).catch((err) => {
+      this._navigate(wc._url, true, { httpReferrer: wc._url }, { initiator: wc._url, referrerPolicy: network().policyFor(wc, policy), cache: 'validate', byPage: true, site: this._ownSite }).catch((err) => {
         if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
       });
       return;
@@ -1966,7 +2002,7 @@ class BrowserWindow extends EventEmitter {
     // (Asked by the page itself; or by one of its iframes, which the window found it may (goes.rs): that one's address and
     // policy are the request's, its site what the cookies are judged by, and what it may reach its own.)
     const inner = msg.by !== undefined;
-    const by = wc._askedBy(msg);
+    const by = wc._askedBy({ ...msg, policy });
     const from = (inner ? by.initiator : wc._url) || '';
     // (An opaque iframe's: to the web alone.)
     const own = from !== 'null' && !/^https?:/i.test(from);
@@ -1979,10 +2015,15 @@ class BrowserWindow extends EventEmitter {
     const before = this._navigation;
     const details = { url, isSameDocument: false, isMainFrame: true, frame, initiator: (msg.by ? wc._subframe(msg.by) : frame) || undefined };
     const frameEvent = Object.assign(cancelable(), details);
-    emitNative(wc, 'will-frame-navigate', frameEvent);
     const e = Object.assign(cancelable(), details);
-    // (Prevented there, it is not told again: electron_navigation_throttle.cc.)
-    if (!frameEvent.defaultPrevented) emitNative(wc, 'will-navigate', e, url, false, true, frame.processId, frame.routingId);
+    this._following = by;
+    try {
+      emitNative(wc, 'will-frame-navigate', frameEvent);
+      // (Prevented there, it is not told again: electron_navigation_throttle.cc.)
+      if (!frameEvent.defaultPrevented) emitNative(wc, 'will-navigate', e, url, false, true, frame.processId, frame.routingId);
+    } finally {
+      this._following = null;
+    }
     const prevented = frameEvent.defaultPrevented || e.defaultPrevented;
     answer((prevented || may !== 'goes') && this._navigation === before ? 'stays' : 'goes');
     if (prevented) return;
@@ -2028,6 +2069,10 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'close':
         this.close();
+        break;
+      case 'referrer-policy':
+        // (What its `<meta name=referrer>` says now, '' for none: read by `_navigationPolicy`.)
+        wc._pagePolicy = String(msg.policy || '');
         break;
       case 'did-finish-load':
         // (The blank page a window of views was started on is none of the app's: Electron's window loaded nothing. Nor is
@@ -2893,19 +2938,14 @@ function viewWindow(view) {
   return null;
 }
 
-/** A resource's type by its address's extension, as webRequest names the types (what a page's file is for). */
-function resourceTypeOf(url) {
-  let ext = '';
-  try {
-    ext = path.extname(new URL(url).pathname).toLowerCase();
-  } catch {}
-  if (['.js', '.mjs', '.cjs'].includes(ext)) return 'script';
-  if (ext === '.css') return 'stylesheet';
-  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.bmp', '.avif'].includes(ext)) return 'image';
-  if (['.woff', '.woff2', '.ttf', '.otf'].includes(ext)) return 'font';
-  if (['.mp4', '.webm', '.mp3', '.ogg', '.wav', '.m4a'].includes(ext)) return 'media';
-  if (['.html', '.htm'].includes(ext)) return 'subFrame';
-  return 'other';
+/** What a file its page names is for, as webRequest names the types: by what asks for it, which the window's host says
+ * (`msg.for`, lilyframe-compiler's `site::AskedAs`; a module and a picture have a member of their own), never by how its address
+ * ends: a sheet at `/css?family=…` is one, and a script at `/collect.png`. */
+const TYPES = { __proto__: null, style: 'stylesheet', script: 'script', worker: 'script', font: 'font', video: 'media', audio: 'media' };
+function typeAsked(msg) {
+  if (msg.document) return 'subFrame';
+  if (msg.module) return 'script';
+  return msg.image ? 'image' : TYPES[msg.for] || 'other';
 }
 
 /**
@@ -3187,7 +3227,16 @@ async function protocolFetch(request, context = null, raw = null, signal = null)
   }
 }
 
-async function fetchForPage({ url, method, headers, body, body64, credentials, mode, destination, cache }, context, raw, signal) {
+/** What a page's fetch says it comes from (`referrer`): nobody when it is empty, an address of its page's own origin; of
+ *  any other, and when it says nothing, its page. */
+function fetchReferrer(referrer, context) {
+  if (typeof referrer !== 'string' || !context) return {};
+  if (referrer === '') return { referrer: '' };
+  const origin = lazy.protocol.originOf(referrer);
+  return !context.opaque && origin && origin === lazy.protocol.originOf(context.initiator) ? { referrer } : {};
+}
+
+async function fetchForPage({ url, method, headers, body, body64, credentials, mode, destination, cache, referrer }, context, raw, signal) {
   const said = (answer, bytes) => {
     if (!raw) return JSON.stringify({ ...answer, body64: bytes.toString('base64') });
     raw.bytes(JSON.stringify(answer), bytes);
@@ -3200,7 +3249,7 @@ async function fetchForPage({ url, method, headers, body, body64, credentials, m
   // (video, audio: a media element's, asked piece by piece for its player, answered as an img's is.)
   const image = ['image', 'video', 'audio'].includes(destination) ? { destination } : {};
   if (raw) raw.link.widenSoon();
-  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, cache: FETCH_CACHE.has(cache) ? cache : null, ...image, ...(raw ? { stream: 'page', signal: raw.signal } : signal ? { signal } : {}) });
+  const r = await lazy.protocol.respond(String(url), { method, headers: headers || {}, body: sent, context, credentials, mode, cache: FETCH_CACHE.has(cache) ? cache : null, ...image, ...fetchReferrer(referrer, context), ...(raw ? { stream: 'page', signal: raw.signal } : signal ? { signal } : {}) });
   const notFound = JSON.stringify({ status: 404, statusText: 'Not Found', headers: {} });
   // (An img's request cancelled or failed: an answer that says so, which the bridge tells from a host that does not
   // fetch the web, and fires the img's error event for, as Blink's does on CORS's refusal; a fetch's, none: a TypeError.)
@@ -3270,4 +3319,4 @@ const webFrameMainModule = {
   fromFrameToken: (processId, frameToken) => allFrames().find((f) => f.processId === processId && f.frameToken === frameToken) || null,
 };
 
-module.exports = { setColorScheme, BrowserWindow, WebContents, webContents: webContentsModule, webFrameMain: webFrameMainModule, resolvePage, resourceTypeOf, protocolFetch, ensureServer, prepareWindow, viewWebContents, viewWindow, viewsChanged, _windows: windows, _pageHosts: pageHosts };
+module.exports = { setColorScheme, BrowserWindow, WebContents, webContents: webContentsModule, webFrameMain: webFrameMainModule, resolvePage, typeAsked, protocolFetch, ensureServer, prepareWindow, viewWebContents, viewWindow, viewsChanged, _windows: windows, _pageHosts: pageHosts };

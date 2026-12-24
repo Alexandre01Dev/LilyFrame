@@ -143,15 +143,15 @@ function refusal(policies, name, url, self, sent = false) {
   return null;
 }
 
-/** The directive a request is judged by, by what it is for: what its page said (`site::AskedFor`), or its destination. */
+/** The directive a request is judged by, by what it is for, as Fetch names it (protocol.cjs, `destinationOf`). */
 const FOR = {
   script: 'script-src-elem',
   style: 'style-src-elem',
   image: 'img-src',
   font: 'font-src',
-  media: 'media-src',
   video: 'media-src',
   audio: 'media-src',
+  worker: 'worker-src',
   iframe: 'frame-src',
   empty: 'connect-src',
 };

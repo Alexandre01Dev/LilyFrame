@@ -30,12 +30,14 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use lilyframe_compiler::keep;
-use lilyframe_compiler::site::{IMAGE, IMAGE_COOKIES, IMAGE_CORS, PictureAnswer};
+use lilyframe_compiler::node::{ANSWERS_POLICY, REFERRER_POLICIES};
+use lilyframe_compiler::site::{IMAGE, IMAGE_COOKIES, IMAGE_CORS, PictureAnswer, asked_as, said};
 
 /// Frame kinds, main process to window.
 pub const TO_PAGE: u8 = 1;
@@ -93,6 +95,9 @@ pub struct Init {
     pub user_agent: Option<String>,
     /// What the request of a page from the web said it came from (its Referer): its `document.referrer`.
     pub referrer: String,
+    /// How much of its address that page lets go by its answer's Referrer-Policy (`node::REFERRER_POLICIES`, from 1; 0: it says
+    /// none).
+    pub policy: u8,
     /// The app's locale (`app.getLocale()`), navigator's language in the page; none from an older main process.
     pub locale: Option<String>,
     /// The page's site's folder, as the compiler names it: what it may leave on the disk is known by it (keep.rs).
@@ -140,6 +145,8 @@ struct Link {
     asked: Condvar,
     /// What the main process said of the pictures among `files`, when there was something to say (`picture_told`).
     told: Mutex<HashMap<String, PictureTold>>,
+    /// What its page says of itself to what it asks for (`Says::now`).
+    says: AtomicU8,
     /// Ends the connection (a page's, when the window drops the page); None for streams that cannot say.
     closer: Option<Closer>,
 }
@@ -213,6 +220,8 @@ pub struct WebFrame {
     pub url: String,
     /// The folder that stands for its origin, as the compiler names it (`Init::root`).
     pub root: String,
+    /// What its answer's Referrer-Policy says (`Init::policy`).
+    pub policy: u8,
 }
 
 /// Who a page asks the main process as: the iframe it is the document of (`frame`; None: the window's page, its main
@@ -224,6 +233,24 @@ pub struct WebFrame {
 pub struct Asker {
     pub frame: Option<WebFrame>,
     pub apart: bool,
+    /// What it says of itself to what it asks for; None: the window's page (`Link::says`).
+    pub says: Option<Rc<Says>>,
+}
+
+/// How much of a page's address goes with what it asks for, by its `<meta name=referrer>` (`node::REFERRER_POLICIES`, from 1; 0:
+/// none says). The answer it came with has the first word, which the main process has; for one without an answer of its own,
+/// a srcdoc's, the page it is in as it was made (`first`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Says {
+    first: Cell<u8>,
+    now: Cell<u8>,
+}
+
+impl Says {
+    /// For a page without an answer of its own, made in the page this thread's calls are for: it says what that one does.
+    pub fn within() -> Rc<Says> {
+        Rc::new(Says { first: Cell::new(policy_of(None)), now: Cell::new(0) })
+    }
 }
 
 thread_local! {
@@ -231,20 +258,24 @@ thread_local! {
     static FRAME: std::cell::RefCell<Option<WebFrame>> = const { std::cell::RefCell::new(None) };
     /// Whether they are for a page of an opaque origin within it (`Asker::apart`).
     static APART: Cell<bool> = const { Cell::new(false) };
+    /// What the page they are for says of itself (`Asker::says`).
+    static PAGE_SAYS: std::cell::RefCell<Option<Rc<Says>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Runs `f` with this thread's calls for the page `asker` says, whatever they were for. Nested calls restore the one
 /// before them.
 pub fn asked_by<R>(asker: &Asker, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<WebFrame>, bool);
+    struct Restore(Option<WebFrame>, bool, Option<Rc<Says>>);
     impl Drop for Restore {
         fn drop(&mut self) {
             let before = self.0.take();
             FRAME.with(|c| *c.borrow_mut() = before);
             APART.with(|c| c.set(self.1));
+            PAGE_SAYS.with(|c| c.replace(self.2.take()));
         }
     }
-    let _restore = Restore(FRAME.with(|c| c.replace(asker.frame.clone())), APART.with(|c| c.replace(asker.apart)));
+    let says = PAGE_SAYS.with(|c| c.replace(asker.says.clone()));
+    let _restore = Restore(FRAME.with(|c| c.replace(asker.frame.clone())), APART.with(|c| c.replace(asker.apart)), says);
     f()
 }
 
@@ -253,12 +284,14 @@ pub fn asked_by<R>(asker: &Asker, f: impl FnOnce() -> R) -> R {
 /// `details.frame`). A page's own calls are made by `asked_by`: this is for a document that has no view yet.
 pub fn in_frame<R>(frame: Option<&WebFrame>, f: impl FnOnce() -> R) -> R {
     let Some(frame) = frame else { return f() };
-    asked_by(&Asker { frame: Some(frame.clone()), apart: false }, f)
+    let same = current_frame().is_some_and(|f| f.id == frame.id);
+    let says = same.then(|| PAGE_SAYS.with(|c| c.borrow().clone())).flatten().unwrap_or_default();
+    asked_by(&Asker { frame: Some(frame.clone()), apart: false, says: Some(says) }, f)
 }
 
 /// Runs `f` with this thread's calls for the same page, but from no origin: a data: URL's worker's, whatever its page's.
 pub fn from_no_origin<R>(f: impl FnOnce() -> R) -> R {
-    asked_by(&Asker { frame: current_frame(), apart: true }, f)
+    asked_by(&Asker { frame: current_frame(), apart: true, says: PAGE_SAYS.with(|c| c.borrow().clone()) }, f)
 }
 
 /// Whether this thread's calls are from no origin (`Asker::apart`).
@@ -269,6 +302,70 @@ pub fn apart() -> bool {
 /// The iframe this thread's calls are for (`in_frame`), None for the page's main frame.
 pub fn current_frame() -> Option<WebFrame> {
     FRAME.with(|c| c.borrow().clone())
+}
+
+/// The page this thread's calls are for says `policy` of itself from now on (`Says`): its last `<meta name=referrer>`; 0 as it
+/// is read from its start.
+pub fn set_page_policy(policy: u8) {
+    PAGE_SAYS.with(|c| match &*c.borrow() {
+        Some(says) => says.now.set(policy),
+        // (The window's page: the main process is told too, for a navigation it is not told the policy of.)
+        None => link().into_iter().filter(|l| l.says.swap(policy, Ordering::Relaxed) != policy).for_each(|l| {
+            let word = REFERRER_POLICIES.get(usize::from(policy).wrapping_sub(1)).copied().unwrap_or_default();
+            send_on(&l, EVENT, format!("{{\"ev\":\"referrer-policy\",\"policy\":\"{word}\"}}").as_bytes());
+        }),
+    });
+}
+
+/// What a request of this thread's page lets say of it: `own`, its own word (`site::saying`), else the page's now; 0 for its
+/// answer's, which the main process has.
+fn policy_of(own: Option<u8>) -> u8 {
+    let (first, now) = PAGE_SAYS.with(|c| match &*c.borrow() {
+        Some(says) => (says.first.get(), says.now.get()),
+        None => (0, link().map_or(0, |l| l.says.load(Ordering::Relaxed))),
+    });
+    match own {
+        Some(ANSWERS_POLICY) => first,
+        Some(own) => own,
+        None if now == 0 => first,
+        None => now,
+    }
+}
+
+/// The policy a request of this thread's page goes by where the main process does not judge it, the bridge's own network (its
+/// net/cors.rs): `policy_of`, else what the page's answer said; "" for none.
+pub fn policy_said(own: Option<u8>) -> &'static str {
+    let policy = match policy_of(own) {
+        0 => current_frame().map_or_else(|| link().map_or(0, |l| l.init.policy), |f| f.policy),
+        policy => policy,
+    };
+    REFERRER_POLICIES.get(usize::from(policy).wrapping_sub(1)).copied().unwrap_or_default()
+}
+
+/// What the main process says a page's answer did (`referrerPolicy`: the word its network.cjs read from its headers).
+fn answers_policy(json: &crate::json::Json) -> u8 {
+    json.get("referrerPolicy").and_then(|p| p.str()).map_or(0, lilyframe_compiler::node::referrer_policy)
+}
+
+/// The policy a request of this thread's page goes by, by its own word (`own`) or its page's (`policy_of`): a name of
+/// `REFERRER_POLICIES`; "" when neither says one: its page's answer's, which the main process has.
+pub(crate) fn page_word(own: Option<u8>) -> &'static str {
+    REFERRER_POLICIES.get(usize::from(policy_of(own)).wrapping_sub(1)).copied().unwrap_or_default()
+}
+
+/// `page_word` of what an iframe shows, by its own `referrerpolicy` (`node::Iframe::referrer_policy`; 0 for none).
+fn word_of(iframe: u8) -> &'static str {
+    page_word(Some(iframe).filter(|&p| p != 0))
+}
+
+/// `,"policy":"origin"` for a request that says so: the main process judges what goes out by it (network.cjs, `policyFor`),
+/// alone.
+fn says_policy(word: &str) -> String {
+    if word.is_empty() { String::new() } else { format!(",\"policy\":\"{word}\"") }
+}
+
+fn policy_member(own: Option<u8>) -> String {
+    says_policy(page_word(own))
 }
 
 /// `,"frame":<id>` for a request made for an iframe (`in_frame`), empty for the main frame's; `,"opaque":true` after it for
@@ -321,7 +418,7 @@ pub fn ask_frame(url: &str, name: &str, opaque: bool, policy: u8) -> Result<Comi
     }
     let parent = current_frame().map_or(0, |f| f.id);
     let link = link().ok_or("no main process")?;
-    let id = send_request(&link, &frame_load_request(url, name, parent, opaque, apart(), policy), false).ok_or("the main process is gone")?;
+    let id = send_request(&link, &frame_load_request(url, name, parent, opaque, apart(), word_of(policy)), false).ok_or("the main process is gone")?;
     Ok(ComingFrame { link, id, taken: false })
 }
 
@@ -334,7 +431,7 @@ pub(crate) fn send_frame(url: &str, name: &str, opaque: bool, policy: u8, into: 
     }
     let parent = current_frame().map_or(0, |f| f.id);
     let link = link().ok_or("no main process")?;
-    let mut ask = frame_load_request(url, name, parent, opaque, apart(), policy);
+    let mut ask = frame_load_request(url, name, parent, opaque, apart(), if go.record { word_of(policy) } else { "" });
     ask.pop();
     ask.push_str(&format!(",\"into\":{into}{}}}", going_fields(go)));
     let id = send_request(&link, &ask, false).ok_or("the main process is gone")?;
@@ -348,7 +445,7 @@ pub(crate) fn may_go(go: &crate::goes::Go) -> bool {
 }
 
 /// What the main process is told of a page asked to go elsewhere, but its address: who asks (`by`: its frame, 0 the
-/// window's; `byOpaque`: it has no origin), how, and with what.
+/// window's; `byOpaque`: it has no origin; `policy`: what it says of its address, `page_word`), how, and with what.
 fn going_fields(go: &crate::goes::Go) -> String {
     let by = go.asker.frame.as_ref().map_or(0, |f| f.id);
     let mut out = format!(",\"by\":{by}");
@@ -361,7 +458,7 @@ fn going_fields(go: &crate::goes::Go) -> String {
         }
     }
     if !go.policy.is_empty() {
-        out.push_str(&format!(",\"byPolicy\":{}", crate::json::quote(&go.policy)));
+        out.push_str(&format!(",\"policy\":{}", crate::json::quote(&go.policy)));
     }
     if let Some((kind, body)) = &go.post {
         out.push_str(&format!(",\"post\":{{\"type\":{},\"body\":{}}}", crate::json::quote(kind), crate::json::quote(body)));
@@ -373,7 +470,7 @@ fn going_fields(go: &crate::goes::Go) -> String {
 /// process's to do, as `navigate`, the iframe its initiator.
 pub(crate) fn navigate_top(go: &crate::goes::Go) -> bool {
     let request = format!("{{\"url\":{},\"replace\":{}{}}}", crate::json::quote(&go.url), go.replace, going_fields(go));
-    navigate(&request).is_some()
+    navigate_saying(&request, &go.policy).is_some()
 }
 
 /// An iframe's document asked of the main process (`ask_frame`), its answer not taken yet. The answer wakes the host's
@@ -451,17 +548,15 @@ fn frame_gone_event(id: u64) -> String {
 
 /// What `ask_frame` asks of the main process.
 /// `apart`: the page it is in is of an opaque origin its frame does not say (`Asker::apart`), so another site's to it.
-/// `policy`: what its iframe or its page's markup lets the request say of that page (`REFERRER_POLICIES`, from 1; 0: what
-/// the page's answer said, which the main process has).
-fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool, apart: bool, policy: u8) -> String {
-    let policy = lilyframe_compiler::node::REFERRER_POLICIES.get(usize::from(policy).wrapping_sub(1));
+/// `policy`: what the request may say of that page, as `page_word` has it ("": what the page's answer said).
+fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool, apart: bool, policy: &str) -> String {
     format!(
         "{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}{}{}{}}}",
         crate::json::quote(url),
         crate::json::quote(name),
         if opaque { ",\"opaque\":true" } else { "" },
         if apart { ",\"apart\":true" } else { "" },
-        policy.map(|p| format!(",\"policy\":\"{p}\"")).unwrap_or_default()
+        says_policy(policy)
     )
 }
 
@@ -478,7 +573,7 @@ fn loaded_frame(answer: &str) -> Result<LoadedFrame, String> {
     if let Some(files) = json.get("files").and_then(|v| v.str()) {
         lilyframe_compiler::site::set_scheme_site(files, &text("base")?);
     }
-    let frame = WebFrame { id, url: text("url")?, root: page_on_disk(json.get("disk"), true) };
+    let frame = WebFrame { id, url: text("url")?, root: page_on_disk(json.get("disk"), true), policy: answers_policy(&json) };
     Ok(LoadedFrame { frame, file: text("file")?, root: text("root")?, base: text("base")?, status, referrer: json.get("referrer").and_then(|v| v.str()).unwrap_or_default().to_owned(), posted: json.get("posted").and_then(|v| v.boolean()) == Some(true) })
 }
 
@@ -711,13 +806,14 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 let root = page_on_disk(json.get("disk"), network);
                 let no_web_security = json.get("noWebSecurity").and_then(|n| n.boolean()).unwrap_or(false);
                 let referrer = json.get("referrer").and_then(|r| r.str()).unwrap_or_default().to_owned();
+                let policy = answers_policy(&json);
                 let user_agent = json.get("userAgent").and_then(|u| u.str()).filter(|u| !u.trim().is_empty()).map(str::to_owned);
                 let locale = json.get("locale").and_then(|l| l.str()).and_then(crate::language::tag);
                 // (The app's `nativeTheme.themeSource`, when it is not the system's.)
                 if let Some(dark) = json.get("colorScheme").and_then(|s| s.str()).and_then(color_scheme) {
                     crate::set_color_scheme(dark);
                 }
-                break Init { text, preload, url, standard_schemes, secure_schemes, zoom, network, no_web_security, user_agent, referrer, locale, root };
+                break Init { text, preload, url, standard_schemes, secure_schemes, zoom, network, no_web_security, user_agent, referrer, policy, locale, root };
             }
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
             None => return Err("electron: the main process closed the connection before INIT".into()),
@@ -732,6 +828,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
         files: Mutex::new(HashMap::new()),
         ahead: Mutex::new(HashMap::new()),
         told: Mutex::new(HashMap::new()),
+        says: AtomicU8::new(0),
         asking: Mutex::default(),
         asked: Condvar::new(),
         closer,
@@ -749,6 +846,7 @@ fn listen(link: Arc<Link>, reader: Box<dyn Read + Send>) -> Result<(), String> {
         lilyframe_compiler::site::set_scheme_files(scheme_file);
         lilyframe_compiler::site::set_scheme_files_ahead(scheme_file_ahead);
         lilyframe_compiler::site::set_scheme_pictures(picture_file);
+        lilyframe_compiler::site::set_page_says(set_page_policy);
     }
     Ok(())
 }
@@ -830,7 +928,7 @@ pub fn module_of(name: &str) -> (Option<&'static str>, &str) {
 }
 
 /// `module_of` of a file asked as a module or as a picture (`site::IMAGE` and the two others).
-fn mark_of(name: &str) -> (Option<&'static str>, &str) {
+pub(crate) fn mark_of(name: &str) -> (Option<&'static str>, &str) {
     let marks = [MODULE, MODULE_COOKIES, IMAGE, IMAGE_CORS, IMAGE_COOKIES];
     marks.into_iter().find_map(|mark| Some((Some(mark), name.strip_prefix(mark)?))).unwrap_or((None, name))
 }
@@ -936,7 +1034,12 @@ pub fn storage_set(change: &str) -> bool {
 /// do, as Electron's will-navigate and loadURL, the window started again on the new page. Whether the page goes: the app's
 /// listeners were asked, and may keep it. None when the main process did not answer.
 pub fn navigate(request_json: &str) -> Option<bool> {
-    let answer = request(&format!("{{\"t\":\"navigate\",\"request\":{request_json}}}"))?;
+    navigate_saying(request_json, page_word(said()))
+}
+
+/// `navigate` for who says `policy` of its address (`page_word`).
+fn navigate_saying(request_json: &str, policy: &str) -> Option<bool> {
+    let answer = request(&format!("{{\"t\":\"navigate\",\"request\":{request_json}{}}}", says_policy(policy)))?;
     Some(answer == "goes")
 }
 
@@ -1022,7 +1125,7 @@ impl Link {
 }
 
 /// The request for the file an address of the app's own scheme is (`scheme_file`), as the page's (or its frame's), with
-/// what it is for (`site::asked_for`).
+/// what it is for (`site::asking`).
 fn protocol_request(url: &str) -> String {
     let (mark, url) = mark_of(url);
     let kind = match mark {
@@ -1031,10 +1134,10 @@ fn protocol_request(url: &str) -> String {
         Some(IMAGE) => ",\"image\":\"no-cors\"",
         Some(IMAGE_CORS) => ",\"image\":\"same-origin\"",
         Some(IMAGE_COOKIES) => ",\"image\":\"include\"",
-        _ => "",
+        // (What it is for, by what asks: `site::asking`.)
+        _ => &asked_as().map(|what| format!(",\"for\":\"{}\"", what.word())).unwrap_or_default(),
     };
-    let what = lilyframe_compiler::site::what_for().map_or_else(String::new, |w| format!(",\"for\":\"{}\"", w.name()));
-    format!("{{\"t\":\"protocol\",\"url\":{}{}{kind}{what}}}", crate::json::quote(url), frame_member())
+    format!("{{\"t\":\"protocol\",\"url\":{}{}{kind}{}}}", crate::json::quote(url), frame_member(), policy_member(said()))
 }
 
 /// The file of an iframe's document at `url`, of the page's own origin (`script.load`'s `document`). Asked each time, its
@@ -1045,7 +1148,7 @@ pub fn document_file(url: &str) -> Option<String> {
     if !answers(url) {
         return None;
     }
-    let answer = request(&format!("{{\"t\":\"protocol\",\"url\":{},\"document\":true{}}}", crate::json::quote(url), frame_member()))?;
+    let answer = request(&format!("{{\"t\":\"protocol\",\"url\":{},\"document\":true{}{}}}", crate::json::quote(url), frame_member(), policy_member(said())))?;
     file_for(&*link()?, url, &answer)
 }
 
@@ -1362,7 +1465,7 @@ fn initial_address(url: &str, address: &str) -> Option<String> {
 /// it (`{status, statusText, headers, body64}`), None when the main process does not answer. Not cached: a request may
 /// carry a body (an API's POST) and its answer change.
 pub fn protocol_fetch(request_json: &str) -> Option<String> {
-    request(&format!("{{\"t\":\"protocol-fetch\",\"request\":{request_json}{}}}", frame_member()))
+    request(&format!("{{\"t\":\"protocol-fetch\",\"request\":{request_json}{}{}}}", frame_member(), policy_member(said())))
 }
 
 fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
@@ -1643,7 +1746,7 @@ pub fn protocol_fetch_raw_later(request_json: &str) -> Option<Later> {
 fn later(request_json: &str, raw: bool) -> Option<Later> {
     let link = link()?;
     let how = if raw { "\"raw\":true," } else { "" };
-    let id = send_request(&link, &format!("{{\"t\":\"protocol-fetch\",{how}\"request\":{request_json}{}}}", frame_member()), raw)?;
+    let id = send_request(&link, &format!("{{\"t\":\"protocol-fetch\",{how}\"request\":{request_json}{}{}}}", frame_member(), policy_member(said())), raw)?;
     Some(Later { link, id, taken: false, raw, traced: None, keep: None, image: None })
 }
 
@@ -1810,13 +1913,13 @@ mod tests {
     #[test]
     fn a_frame_load_says_when_the_frames_origin_is_opaque() {
         assert_eq!(
-            frame_load_request("https://other.example/f?a=\"b\"", "challenge", 7, true, false, 0),
+            frame_load_request("https://other.example/f?a=\"b\"", "challenge", 7, true, false, ""),
             r#"{"t":"frame-load","url":"https://other.example/f?a=\"b\"","name":"challenge","parent":7,"opaque":true}"#
         );
-        assert_eq!(frame_load_request("https://other.example/", "", 0, false, false, 0), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0}"#);
-        assert_eq!(frame_load_request("https://other.example/", "", 0, false, true, 0), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0,"apart":true}"#);
-        let policy = lilyframe_compiler::node::referrer_policy(" Same-Origin");
-        assert_eq!(frame_load_request("https://other.example/", "", 0, false, false, policy), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0,"policy":"same-origin"}"#);
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, false, ""), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0}"#);
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, true, ""), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0,"apart":true}"#);
+        let policy = lilyframe_compiler::node::referrer_policy("Same-Origin");
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false, false, word_of(policy)), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0,"policy":"same-origin"}"#);
         assert!(crate::frames::is_opaque(Some(true)) && crate::frames::is_opaque(None), "a record that does not say: opaque");
         assert!(!crate::frames::is_opaque(Some(false)));
     }
@@ -1825,11 +1928,11 @@ mod tests {
     /// that iframe, from no origin; what the main process answered it is kept for it alone.
     #[test]
     fn a_page_asks_as_itself_and_its_answers_are_its_own() {
-        let frame = |id| Some(WebFrame { id, url: "https://other.example/".into(), root: String::new() });
+        let frame = |id| Some(WebFrame { id, url: "https://other.example/".into(), root: String::new(), policy: 0 });
         let told = || (frame_member(), kept_as("https://a.example/x.js").into_owned());
         let plain = (String::new(), "https://a.example/x.js".to_owned());
         assert_eq!(told(), plain);
-        asked_by(&Asker { frame: frame(7), apart: true }, || {
+        asked_by(&Asker { frame: frame(7), apart: true, says: None }, || {
             assert_eq!(told(), (r#","frame":7,"opaque":true"#.into(), "https://a.example/x.js\n,\"frame\":7,\"opaque\":true".into()));
             asked_by(&Asker::default(), || assert_eq!(told(), plain, "the window's page, in the turn of a page in it"));
             in_frame(frame(9).as_ref(), || assert_eq!(frame_member(), r#","frame":9"#, "a frame of its own says its origin itself"));
@@ -1846,10 +1949,6 @@ mod tests {
         assert_eq!(protocol_request("https://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js"}"#);
         assert_eq!(protocol_request("module\nhttps://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js","module":"same-origin"}"#);
         assert_eq!(protocol_request("module+\nhttps://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js","module":"include"}"#);
-        // What it is for, while its asker says so.
-        let asked = lilyframe_compiler::site::asked_for(lilyframe_compiler::site::AskedFor::Image, || protocol_request("https://a.example/x"));
-        assert_eq!(asked, r#"{"t":"protocol","url":"https://a.example/x","for":"image"}"#);
-        assert_eq!(protocol_request("https://a.example/x"), r#"{"t":"protocol","url":"https://a.example/x"}"#);
     }
 
     #[test]
@@ -2716,5 +2815,140 @@ mod tests {
         });
         drop_page(9312);
         assert_eq!(main.join().unwrap(), ["no-cors", "same-origin", "include", "nothing"].map(|mode| format!("https://other.test/a.png {mode}")));
+    }
+
+    /// What `page`, a window's of the web, asks of the main process as `f` runs: each request's or event's name, and its policy.
+    #[cfg(unix)]
+    fn asked_of_main(page: u64, f: impl FnOnce()) -> Vec<String> {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let main = std::thread::spawn(move || {
+            assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            main.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            let mut asked = Vec::new();
+            while let Ok(Some((kind, body))) = read_frame(&mut main) {
+                // (An event is its text alone; a request's number is before it.)
+                let ask = crate::json::parse(std::str::from_utf8(if kind == EVENT { &body } else { &body[8..] }).unwrap()).unwrap();
+                let says = |member: &str| ask.get(member).and_then(|m| m.str()).unwrap_or("nothing").to_owned();
+                asked.push(format!("{} {}", says(if kind == EVENT { "ev" } else { "t" }), says("policy")));
+                if kind == REQUEST {
+                    write_frame(&mut main, REPLY, &[&body[..8], br#"{"path":"/spool/a.png"}"# as &[u8]].concat()).unwrap();
+                }
+            }
+            asked
+        });
+        connect_page_streams(page, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        with_page(page, f);
+        drop_page(page);
+        main.join().unwrap().into_iter().filter(|a| !a.starts_with("nothing")).collect()
+    }
+
+    /// What a page says of itself (`Says`) goes with each of its requests, whichever way they are made, unless the element that
+    /// asks has its own word; nothing goes when neither says anything, the main process having the page's answer.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_page_says_of_itself_goes_with_all_it_asks_for() {
+        use lilyframe_compiler::node::referrer_policy;
+        use lilyframe_compiler::site::saying;
+        let asked = asked_of_main(9313, || {
+            let ask = |n: &str| {
+                scheme_file(&format!("https://other.test/{n}.js"));
+                scheme_file_ahead(&format!("https://other.test/{n}-ahead.js"));
+                document_file(&format!("https://page.test/{n}.html"));
+                protocol_fetch("{}");
+                drop(protocol_fetch_later("{}"));
+                navigate("{}");
+                ask_frame("https://other.test/", "", false, 0).unwrap().wait().unwrap_err();
+            };
+            ask("a");
+            set_page_policy(referrer_policy("origin"));
+            ask("b");
+            saying(Some(referrer_policy("no-referrer")), || ask("c"));
+            saying(Some(ANSWERS_POLICY), || scheme_file("https://other.test/before.js"));
+            // (The same file, whatever is said with it: asked for once.)
+            saying(Some(referrer_policy("unsafe-url")), || ask_frame("https://other.test/", "", false, referrer_policy("same-origin"))).unwrap().wait().unwrap_err();
+            saying(Some(referrer_policy("unsafe-url")), || scheme_file("https://other.test/a.js"));
+            set_page_policy(0);
+            scheme_file("https://other.test/again.js");
+        });
+        let all = |says: &str, frame: &str| ["protocol", "protocol", "protocol", "protocol-fetch", "protocol-fetch", "navigate"].map(|t| format!("{t} {says}")).into_iter().chain([format!("frame-load {frame}")]).collect::<Vec<_>>();
+        // (The main process hears of the page's word as it changes, for what it is asked without it.)
+        let last = ["protocol nothing", "frame-load same-origin", "referrer-policy ", "protocol nothing"].map(String::from).to_vec();
+        let expected = [all("nothing", "nothing"), vec!["referrer-policy origin".into()], all("origin", "origin"), all("no-referrer", "origin"), last].concat();
+        assert_eq!(asked, expected);
+    }
+
+    /// An iframe or the window sent elsewhere goes by what the document that sends it says, never by what the page around does,
+    /// but for the `src` that page writes: its iframe's own word, then its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_sent_elsewhere_goes_by_the_word_of_who_sends_it() {
+        use crate::goes::Go;
+        use lilyframe_compiler::node::referrer_policy;
+        let asked = asked_of_main(9315, || {
+            set_page_policy(referrer_policy("origin"));
+            let go = |policy: &str, record: bool| Go { url: "https://other.test/".into(), policy: policy.into(), record, ..Default::default() };
+            let send = |go: Go, iframe: &str| drop(send_frame("https://other.test/", "", false, referrer_policy(iframe), 0, &go).unwrap().wait());
+            send(go("no-referrer", false), "");
+            send(go("", false), "");
+            send(go("", true), "");
+            send(go("", true), "same-origin");
+            for policy in ["unsafe-url", ""] {
+                may_go(&go(policy, false));
+                navigate_top(&go(policy, false));
+            }
+        });
+        let expected = ["referrer-policy origin", "frame-load no-referrer", "frame-load nothing", "frame-load origin", "frame-load same-origin", "frame-asks unsafe-url", "navigate unsafe-url", "frame-asks nothing", "navigate nothing"];
+        assert_eq!(asked, expected);
+    }
+
+    /// A file is asked for as what asks for it says (`site::asking`), a picture and a module by the mark of their names.
+    #[test]
+    fn a_request_says_what_its_file_is_for() {
+        use lilyframe_compiler::site::{AskedAs, asking};
+        let asked = |name: &str| protocol_request(name).replace(r#"{"t":"protocol","url":"https://a.example/x.png""#, "");
+        for what in [AskedAs::Style, AskedAs::Script, AskedAs::Worker, AskedAs::Font, AskedAs::Video, AskedAs::Audio] {
+            assert_eq!(asking(what, || asked("https://a.example/x.png")), format!(r#","for":"{}"}}"#, what.word()));
+            assert_eq!(asking(what, || asked("image\nhttps://a.example/x.png")), r#","image":"no-cors"}"#);
+        }
+        assert_eq!(asking(AskedAs::Style, || asking(AskedAs::Font, || asked("https://a.example/x.png"))), r#","for":"font"}"#, "the one that asks, not the one around it");
+        assert_eq!(asking(AskedAs::Script, || asked("module\nhttps://a.example/x.png")), r#","module":"same-origin"}"#);
+        assert_eq!(asked("https://a.example/x.png"), "}");
+    }
+
+    /// Each page of an iframe says it of itself alone: one with an answer of its own from nothing, one without (a srcdoc's)
+    /// from what the page around it says as it is made.
+    #[test]
+    fn each_page_says_it_of_itself() {
+        use lilyframe_compiler::node::referrer_policy;
+        let frame = |id| Some(WebFrame { id, url: "https://other.example/".into(), root: String::new(), policy: 0 });
+        let says = || REFERRER_POLICIES.get(usize::from(policy_of(None)).wrapping_sub(1)).copied().unwrap_or("nothing");
+        let outer = Asker { frame: frame(7), apart: false, says: Some(Default::default()) };
+        asked_by(&outer, || {
+            assert_eq!((says(), policy_member(None)), ("nothing", String::new()));
+            set_page_policy(referrer_policy("origin"));
+            in_frame(frame(7).as_ref(), || assert_eq!(says(), "origin", "the same page"));
+            in_frame(frame(8).as_ref(), || {
+                assert_eq!(says(), "nothing", "another's");
+                set_page_policy(referrer_policy("unsafe-url"));
+            });
+            assert_eq!(says(), "origin");
+            let srcdoc = Asker { says: Some(Says::within()), ..outer.clone() };
+            asked_by(&srcdoc, || {
+                assert_eq!(says(), "origin");
+                set_page_policy(referrer_policy("no-referrer"));
+                assert_eq!((says(), policy_of(Some(ANSWERS_POLICY))), ("no-referrer", referrer_policy("origin")));
+                from_no_origin(|| assert_eq!(says(), "no-referrer"));
+                set_page_policy(0);
+                assert_eq!(says(), "origin", "read again from its start");
+            });
+            asked_by(&srcdoc, || set_page_policy(referrer_policy("no-referrer")));
+            assert_eq!(says(), "origin");
+            assert_eq!(protocol_request("module\nhttps://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js","frame":7,"module":"same-origin","policy":"origin"}"#);
+        });
+        // (Asked again in a later turn, it says so still.)
+        asked_by(&outer, || assert_eq!(says(), "origin"));
+        assert_eq!(says(), "nothing");
     }
 }

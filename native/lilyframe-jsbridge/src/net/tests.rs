@@ -33,6 +33,9 @@ struct HostLog {
     said: Vec<(String, String)>,
     /// What the host was given to show in canvases ('canvas': host id, width, height, RGBA in base64).
     canvases: Vec<String>,
+    /// What the page's answer, then its `<meta name=referrer>`, let be said of it.
+    answers_policy: String,
+    page_policy: String,
 }
 
 unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
@@ -60,6 +63,11 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             log.fetched.push(url.clone());
             (url == "file:///site/data.json").then(|| r#"{"status":200,"statusText":"OK","headers":{"content-type":"application/json"},"body":"{\"local\":true}"}"#.to_string())
         }
+        "page.policy" => {
+            log.page_policy = arg;
+            None
+        }
+        "page.says" => Some([&arg, &log.page_policy, &log.answers_policy].into_iter().find(|p| !p.is_empty()).cloned().unwrap_or_default()),
         _ => None,
     };
     if let Some(text) = answer {
@@ -351,6 +359,7 @@ fn handle(mut s: TcpStream, port: u16) -> std::io::Result<()> {
         // status of an OPTIONS), each request kept for the test (`cors_seen`).
         "/cors" => {
             let line = |k: &str| req.header(k).unwrap_or("-").to_string();
+            REFERERS_SEEN.lock().unwrap().push((port, format!("{} {}", req.method, line("referer"))));
             CORS_SEEN.lock().unwrap().push((
                 port,
                 format!("{} {} {} {} {}", req.method, line("origin"), line("access-control-request-method"), line("access-control-request-headers"), line("cookie")),
@@ -363,6 +372,7 @@ fn handle(mut s: TcpStream, port: u16) -> std::io::Result<()> {
                 ("Access-Control-Expose-Headers", "expose"),
                 ("Access-Control-Max-Age", "age"),
                 ("Location", "to"),
+                ("Referrer-Policy", "policy"),
             ] {
                 if let Some(v) = req.query(key) {
                     headers.push((name, v));
@@ -696,7 +706,57 @@ fn cors_seen(s: &Server) -> Vec<String> {
     mine
 }
 
+/// What `/cors` was told of the page that asked, by the server's port: `<method> <referer>`.
+static REFERERS_SEEN: Mutex<Vec<(u16, String)>> = Mutex::new(Vec::new());
+
+fn referers_seen(s: &Server) -> Vec<String> {
+    let mut all = REFERERS_SEEN.lock().unwrap();
+    let mine = all.iter().filter(|(p, _)| *p == s.port).map(|(_, t)| t.clone()).collect();
+    all.retain(|(p, _)| *p != s.port);
+    mine
+}
+
 // ---- What works. ----
+
+/// What a page's fetch and XMLHttpRequest say of its address to another origin, over the bridge's own network: what their
+/// policy lets, the request's own, else the page's as its script asks, else its answer's. (Chromium 152's lines, as
+/// unbound-electron's test/fixtures/referrer-policies/chromium.txt has them. It was the page's origin, whatever the policy.)
+#[test]
+fn security_a_page_from_the_web_says_of_itself_what_its_policy_lets_it() {
+    let (s, other) = (server(), server());
+    let at = |query: &str| format!("http://127.0.0.1:{}/cors?allow=*{query}", s.port);
+    const WHOLE: &str = "http://page.test/a/index.html?q=1";
+    const ORIGIN: &str = "http://page.test/";
+    let ask = |answer: &str, script: &str| {
+        let p = Page::web(&format!("{WHOLE}#part"));
+        p.log.lock().unwrap().answers_policy = answer.into();
+        p.run(&format!("const at = '{}'; {script}; return 0;", at("")));
+        p.assert_no_leak();
+        referers_seen(&s)
+    };
+    let xhr = "await new Promise((d) => { const x = new XMLHttpRequest(); x.open('GET', at); x.onloadend = d; x.send(); })";
+    let meta = |policy: &str| format!("{{ const m = document.createElement('meta'); m.name = 'referrer'; m.content = '{policy}'; document.head.append(m); }}");
+    for (policy, said) in [("", ORIGIN), ("no-referrer", "-"), ("same-origin", "-"), ("origin", ORIGIN), ("strict-origin", ORIGIN), ("unsafe-url", WHOLE), ("no-referrer-when-downgrade", WHOLE)] {
+        let twice = [format!("GET {said}"), format!("GET {said}")];
+        assert_eq!(ask(policy, &format!("await fetch(at); {xhr}")), twice, "its answer's, {policy:?}");
+        assert_eq!(ask("same-origin", &format!("{} await fetch(at); {xhr}", meta(policy))), if policy.is_empty() { ["GET -", "GET -"].map(String::from) } else { twice }, "its page's, {policy:?}");
+        let own = format!("await fetch(at, {{ referrerPolicy: '{policy}' }}); await fetch(new Request(at, {{ referrerPolicy: '{policy}' }}))");
+        assert_eq!(ask("", &own), [format!("GET {said}"), format!("GET {said}")], "its own, {policy:?}");
+    }
+    // As its script asks, not once its body is read.
+    let later = format!("const asked = fetch(at, {{ method: 'POST', body: new Blob(['a']).stream(), duplex: 'half' }}); {} await asked", meta("unsafe-url"));
+    assert_eq!(ask("no-referrer", &later), ["POST -"]);
+    // An address its script says instead, of the page's own origin; nobody.
+    assert_eq!(ask("unsafe-url", "await fetch(at, { referrer: '/other?of=mine#x' }); await fetch(at, { referrer: '' })"), ["GET http://page.test/other?of=mine", "GET -"]);
+    // The question asked first says it too.
+    assert_eq!(ask("unsafe-url", &format!("await fetch('{}', {{ method: 'PUT' }})", at("&methods=PUT"))), [format!("OPTIONS {WHOLE}"), format!("PUT {WHOLE}")]);
+    // Sent on, by the policy of the answer that sends it, and never more than was said.
+    let to = |policy: &str| format!("{}&to=http%3A%2F%2F127.0.0.1%3A{}%2Fcors%3Fallow%3D*", at(&format!("&policy={policy}")), other.port);
+    for (page, policy, first, then) in [("unsafe-url", "origin", WHOLE, ORIGIN), ("unsafe-url", "no-referrer", WHOLE, "-"), ("origin", "unsafe-url", ORIGIN, ORIGIN), ("unsafe-url", "nonsense", WHOLE, WHOLE)] {
+        assert_eq!(ask(page, &format!("await fetch('{}')", to(policy))), [format!("GET {first}")]);
+        assert_eq!(referers_seen(&other), [format!("GET {then}")], "{page}, then {policy}");
+    }
+}
 
 /// A page from the web (the host's `network`, an address of the web) reads of another origin what that origin lets it,
 /// as in a browser: natively checked on each answer, a question asked first for a request no form could send, and why it

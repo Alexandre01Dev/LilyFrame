@@ -98,7 +98,6 @@
     const base = N.elements(N.owner(id), 0, '').find((e) => isHtml(e, 'base') && N.getAttr(e, 'target') !== null);
     return base ? N.getAttr(base, 'target') : '';
   }
-  const policyOf = (id) => /(?:^|\s)noreferrer(?:\s|$)/i.test(N.getAttr(id, 'rel') ?? '') ? 'no-referrer' : asciiLower(N.getAttr(id, 'referrerpolicy') ?? '');
   // A link or a form that goes to `way`: said in the console when it may not.
   function followTo(way, href, how) {
     if (way === OWN_PAGE) { navigate(href, false, how); return; }
@@ -119,7 +118,7 @@
     let url;
     try { url = new URL(of('action', '') || currentURL(), documentBaseURL(mainDocument)); } catch { return true; }
     if (!isWebAddress(url.href)) return false;
-    const data = new FormData(wrap(form), submitter ? wrap(submitter) : undefined), how = { form: true, policy: /(?:^|\s)noreferrer(?:\s|$)/i.test(N.getAttr(form, 'rel') ?? '') ? 'no-referrer' : '' };
+    const data = new FormData(wrap(form), submitter ? wrap(submitter) : undefined), how = { form: true, policy: policyToGo(form) };
     const lines = (s) => s.replace(/\r\n?|\n/g, '\r\n');
     const pairs = () => [...data].map(([k, v]) => [lines(k), typeof v === 'string' ? lines(v) : v.name]);
     if (asciiLower(of('method', 'get')) !== 'post') url.search = new URLSearchParams(pairs()).toString();
