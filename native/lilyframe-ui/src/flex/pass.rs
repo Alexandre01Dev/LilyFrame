@@ -746,8 +746,13 @@ struct Baseline {
     measures: usize,
     /// The era's slack (see `ERA_SLACK_MIN`).
     slack: usize,
-    /// What the era may hold, in bytes and in entries (`Workspace::era_limit`).
+    /// What the era might hold when it began, in bytes and in entries (`Workspace::era_limit`; now: `most_held`).
     limit: [usize; 2],
+    /// What the pools held when it began, and how many nodes the tree had.
+    held: [usize; 2],
+    nodes: usize,
+    /// The most boxes the tree was found to have since (`Workspace::grow`).
+    grown: usize,
     /// With how much a compaction is tried: two thirds of that at first.
     full: [usize; 2],
 }
@@ -760,6 +765,12 @@ struct Baseline {
 /// the tree for every pool made a page of 2,400 nodes reserve 9 times the layout entries it used and 270 KB of flex
 /// variants it had none of.
 const ERA_FACTOR: usize = 3;
+
+/// A tree that grew may hold more, for each box it has over its nodes when the era began (`Workspace::most_held`): as much as
+/// one of those held, at most this, in bytes and in entries (two records and an entry of each kind: a few dear boxes
+/// make no room for many cheap ones).
+const MOST_A_BOX: [usize; 2] = [512, 8];
+
 const ERA_SLACK_MIN: usize = 4;
 const ERA_SLACK_MAX: usize = 1024;
 
@@ -970,9 +981,11 @@ pub(crate) struct Workspace {
     /// their order), and where those of each of their items start and end.
     grid_rows: Vec<multicol::GridRows>,
     row_areas: Vec<multicol::RowArea>,
-    /// The areas of the absolute boxes that grids laid out inside columns contain, by their nodes, as their lines name them:
-    /// where each starts down and across the grid's border box, and where it ends (`Pass::absolute_in_broken`).
-    contained_areas: std::collections::HashMap<u32, [[f64; 2]; 2]>,
+    /// The areas of the absolute boxes that grids laid out inside columns contain (`multicol::ContainedArea`, era-scoped, by the
+    /// grid's record's children and the box's node, in that order; `pending_areas`: those of the grids being laid out, by the
+    /// box's node, which their records complete).
+    contained_areas: Vec<multicol::ContainedArea>,
+    pending_areas: Vec<(u32, [[f64; 2]; 2])>,
     /// The placed cells inside columns whose content is lower than their top for their alignment, in order, each with its
     /// record with that content at its top (`Pass::at_top`).
     top_cells: Vec<(u32, u32)>,
@@ -1024,7 +1037,7 @@ pub(crate) struct Workspace {
     laid_out: usize,
 }
 
-/// An era ends once the tree holds this many times fewer nodes than its opening layout had boxes (beyond a chunk's
+/// An era ends once the tree holds this many times fewer nodes than it had boxes, at its opening or since (beyond a chunk's
 /// worth): a page that shrank, most of it taken out (offscreen dormancy left 6,800 of 57,000 nodes), gives back the
 /// pools sized for it at the next layout, which lays out the whole tree as it is now.
 const SPARSE_FACTOR: usize = 4;
@@ -1181,7 +1194,7 @@ impl Workspace {
         self.statics = Vec::new();
         self.static_xs = Vec::new();
         self.static_columns = Vec::new();
-        self.contained_areas = Default::default();
+        self.pending_areas = Vec::new();
         self.run_absolute_origins = Vec::new();
         self.bands = Vec::new();
         self.band_nodes = Vec::new();
@@ -1245,6 +1258,7 @@ impl Workspace {
         fit(&mut self.run_extents);
         fit(&mut self.grid_rows);
         fit(&mut self.row_areas);
+        fit(&mut self.contained_areas);
         fit(&mut self.top_cells);
         fit(&mut self.column_lines);
         fit(&mut self.column_shifts);
@@ -1588,6 +1602,7 @@ impl Workspace {
         self.float_children.clear();
         self.float_anchors.clear();
         self.run_statics.clear();
+        self.pending_areas.clear();
         self.static_xs.clear();
         self.static_columns.clear();
         self.run_absolute_origins.clear();
@@ -1650,7 +1665,7 @@ impl Workspace {
             self.clear();
         }
         // (What the layouts can still take up is moved together before, `compact`: here it is too much itself.)
-        let sparse = |baseline: Baseline| self.live_nodes > 0 && baseline.records > SPARSE_FACTOR * self.live_nodes + CHUNK;
+        let sparse = |baseline: Baseline| self.live_nodes > 0 && baseline.records.max(baseline.grown) > SPARSE_FACTOR * self.live_nodes + CHUNK;
         if self.outgrown() || self.baseline.is_some_and(sparse) {
             self.clear();
         }
@@ -1692,6 +1707,9 @@ impl Workspace {
             measures: self.measures.len(),
             slack: self.sources.len().clamp(ERA_SLACK_MIN, ERA_SLACK_MAX),
             limit,
+            held: self.held(),
+            nodes: self.live_nodes,
+            grown: self.live_nodes,
             full: limit.map(|limit| limit / 3 * 2),
         };
         self.baseline = Some(baseline);
@@ -4986,8 +5004,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     ) -> Result<u32, PassError> {
         crate::breaks::step();
         let placed = self.ws.records[record as usize];
-        let style = self.style(placed.node);
-        if style.position == Position::Relative {
+        if self.own_style(placed.node).position == Position::Relative {
+            let style = self.style(placed.node);
             x += style
                 .inset
                 .left
@@ -9695,13 +9713,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
-            let style = self.style(child);
-            let style = &*style;
-            let fixed = style.position == Position::Fixed;
-            if !style.position.out_of_flow()
-                || style.display == Display::None
-                || (fixed_only && !fixed)
-            {
+            let own = self.own_style(child);
+            let fixed = own.position == Position::Fixed;
+            if !own.position.out_of_flow() || own.display == Display::None || (fixed_only && !fixed) {
                 continue;
             }
             // In a multi-column container: the column its static position is in, its left from the content box's,
@@ -10182,7 +10196,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // A row's pending boxes are those of its anonymous cells (CSS 2.1 §17.2.1), left where they stand in
                 // their cell.
                 let in_row = parent_style.display == Display::TableRow;
-                let in_area = parent_style.display == Display::Grid && column_x(child_record.flags);
+                // (Or a flex container's that the columns broke, `Pass::place_pieces`.)
+                let in_area = match parent_style.display {
+                    Display::Grid => column_x(child_record.flags),
+                    Display::Flex => column_x(child_record.flags) && child_record.padding.bottom > 0.0,
+                    _ => false,
+                };
                 let frame = StaticFrame {
                     x: x + border.left + padding.left - cb.left
                         + if in_row || column_x(child_record.flags) { child_record.x } else { 0.0 },

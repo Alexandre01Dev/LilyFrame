@@ -254,6 +254,9 @@ impl Drop for Ahead {
 
 impl Drop for Frame {
     fn drop(&mut self) {
+        if let Some(view) = &self.view {
+            view.forget_frames();
+        }
         if let Some((budget, key)) = &self.budget {
             budget.release(*key);
         }
@@ -722,6 +725,12 @@ impl View {
             eprintln!("an iframe's page that came by a form is not loaded again: its form would be sent once more");
             return;
         }
+        // (Chromium shows none of an address over 2 MB, a `data:` one's text too: an empty page, whose steps would each hold it.)
+        let go = if go.url.len() > crate::goes::MOST_ADDRESS {
+            Go { url: "about:blank#blocked".into(), reload: false, post: None, ..go }
+        } else {
+            go
+        };
         // (Where it was going before this, if it was: not any more.)
         (f.next, f.coming, f.stays) = (None, None, false);
         let Some(own) = self.page.nodes.get(n).and_then(|x| x.iframe.as_deref()).cloned() else { return };
@@ -730,6 +739,7 @@ impl View {
         let mut go = go;
         if let Some(view) = f.view.as_ref().filter(|_| go.reload) {
             (go.asker, go.origin) = (view.asker.clone(), view.origin.clone());
+            go.policy = crate::electron::asked_by(&go.asker, || crate::electron::page_word(None)).to_owned();
         }
         let record = match (go.record, go.reload && !web) {
             (_, true) => f.record().clone(),
@@ -789,6 +799,9 @@ impl View {
                 s.scripts.page_left(s.world.as_mut(), view, Instant::now() + crate::electron::LAST_EVENTS);
                 Some(name)
             });
+        }
+        if let Some(view) = &f.view {
+            view.forget_frames();
         }
         (f.view, f.scripts, f.refresh) = (None, None, None);
         if let Some(web) = f.web.take() {
@@ -1003,8 +1016,17 @@ impl View {
         }
         self.frame_messages.retain_mut(|(n, _)| node_of(*n).map(|p| *n = p).is_some());
         self.frames_went.retain_mut(|n| node_of(*n).map(|p| *n = p).is_some());
+        let joint = self.joint.clone();
+        self.frame_serials.retain(|&n, s| node_of(n).is_some() || { joint.borrow_mut().forget(*s); false });
         self.frame_serials = self.frame_serials.drain().filter_map(|(n, s)| node_of(n).map(|p| (p, s))).collect();
         self.frames_listed = false;
+    }
+
+    /// This page goes, its iframes with it: what the window's history kept of them does too.
+    pub(crate) fn forget_frames(&self) {
+        for serial in self.frame_serials.values() {
+            self.joint.borrow_mut().forget(*serial);
+        }
     }
 
     /// The messages waiting for frame `n`'s world given to it, and what its page posted out taken (before and after its
@@ -1291,9 +1313,14 @@ impl View {
         self.enter_history(n, f);
         // Who its page asks as: the frame made for its document; without one (a srcdoc's, a data: URL's), as the page
         // around it does, but from no origin when its own is opaque.
+        // (What it says of itself, its own `<meta name=referrer>`'s to say: without an answer, what the page around it does.)
         let asker = match &f.web {
-            Some(web) => crate::electron::Asker { frame: Some(web.frame.clone()), apart: false },
-            None => crate::electron::Asker { frame: self.asker.frame.clone(), apart: is_opaque(f.opaque) || self.asker.apart },
+            Some(web) => crate::electron::Asker { frame: Some(web.frame.clone()), apart: false, says: Some(Default::default()) },
+            None => crate::electron::Asker {
+                frame: self.asker.frame.clone(),
+                apart: is_opaque(f.opaque) || self.asker.apart,
+                says: Some(crate::electron::asked_by(&self.asker, crate::electron::Says::within)),
+            },
         };
         let live = crate::electron::asked_by(&asker, || match &f.web {
             Some(web) => {
@@ -2387,14 +2414,17 @@ mod data_tests {
         std::fs::write(folder.join("site/next.html"), "<p>next").unwrap();
         std::fs::write(folder.join("beside.html"), "<p>beside").unwrap();
         let root = std::fs::canonicalize(folder.join("site")).unwrap().to_string_lossy().into_owned();
-        let site = FrameSite { root: root.clone(), directory: root.clone() };
+        // (Windows says it `\\?\C:\…`, which no address is written as.)
+        let root = root.trim_start_matches(r"\\?\").to_owned();
+        let address = format!("file:///{}", root.replace('\\', "/").trim_start_matches('/'));
+        let site = FrameSite { root: root.clone(), directory: root };
         let sent = |url: &str, site: Option<&FrameSite>| sent_to(&Iframe { source: Some("first.html".into()), ..Default::default() }, url, site);
-        let next = format!("file://{root}/next.html?a#b");
+        let next = format!("{address}/next.html?a#b");
         let there = sent(&next, Some(&site));
         assert!(there.file.as_deref().is_some_and(|f| f.ends_with("next.html")) && is_native(&there), "{there:?}");
         assert_eq!(there.source.as_deref(), Some(&*next));
         assert_eq!(sent(&next, None).file, None);
-        for other in [format!("file://{root}/../beside.html"), format!("file://{root}/none.html"), "file:///etc/hosts".into(), "about:blank".into(), "data:text/html,x".into()] {
+        for other in [format!("{address}/../beside.html"), format!("{address}/none.html"), "file:///etc/hosts".into(), "about:blank".into(), "data:text/html,x".into()] {
             assert_eq!(sent(&other, Some(&site)).file, None, "{other}");
         }
         assert!(may_name("null", &next) && may_name("null", "app://host/x.html") && may_name("app://host", "app://host/x.html"));
@@ -2487,7 +2517,7 @@ mod data_tests {
         view.frame(&mut crate::test_host::FakeHost, &mut crate::draw::DrawList::new(), crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
         let n = *view.iframes.keys().next().unwrap();
         let address = "https://page.test/child.html";
-        let frame = crate::electron::WebFrame { id: 7, url: address.into(), root: folder.clone() };
+        let frame = crate::electron::WebFrame { id: 7, url: address.into(), root: folder.clone(), policy: 0 };
         let shown = crate::electron::LoadedFrame { frame, file: "child.html".into(), root: folder.clone(), base: folder.clone(), status: 200, referrer: String::new(), posted: false };
         for (record, once) in [(None, true), (Some(false), true), (Some(true), false)] {
             let f = view.iframes.get_mut(&n).unwrap();

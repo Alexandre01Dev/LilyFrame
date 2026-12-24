@@ -66,7 +66,8 @@ pub(crate) struct Go {
     pub posted: bool,
     /// On the user's gesture.
     pub user: bool,
-    /// The referrer policy of the link or the form it comes from; empty: its document's.
+    /// What the document that asks lets say of its address, by the link's or the form's own word or its page's as it asked
+    /// (`electron::page_word`); empty: what its answer said. Unread for a `record`, whose iframe says it.
     pub policy: String,
     /// The document that asks: who it asks the main process as, and its origin ("": opaque).
     pub asker: crate::electron::Asker,
@@ -123,6 +124,13 @@ pub(crate) enum Move {
     To(Go),
 }
 
+/// The longest address an iframe goes to and the history keeps, as Chromium's (`url::kMaxURLChars`): 2 MB.
+pub(crate) const MOST_ADDRESS: usize = 2 << 20;
+/// What the addresses of a window's history take at most, together: past it, the steps the furthest behind are let go of.
+/// (49 steps of whatever length a page gave `pushState`, or of the `data:` its iframe was sent to, were all held: 100 MB
+/// at 2 MB each.)
+const MOST_ADDRESSES: usize = 8 << 20;
+
 impl Joint {
     /// The most steps kept, as Chromium's (kMaxSessionHistoryEntries, 50, the first page one of them).
     const MOST: usize = 49;
@@ -155,6 +163,7 @@ impl Joint {
         } else {
             self.push(who, entry);
         }
+        self.trim(go.url.len());
     }
 
     /// Page `who` changed its own address without another document (a fragment, `pushState`).
@@ -165,24 +174,27 @@ impl Joint {
         }
         // (Loaded again one day, it is asked for at that address, by itself; a fragment's is still the form's page.)
         let was = own.entries[own.at].clone();
+        // (One too long is the page's own to read; here it stays at the address it had.)
+        let url = if url.len() > MOST_ADDRESS { was.go.url.as_str() } else { url };
         let posted = was.go.posted && url.split('#').next() == was.go.url.split('#').next();
         let entry = Entry { document: was.document, go: Go { url: url.to_owned(), record: false, step: true, replace: true, posted, ..was.go } };
+        let long = entry.go.url.len();
         if replace {
             own.entries[own.at] = entry;
         } else {
             self.push(who, entry);
         }
+        self.trim(long);
+    }
+
+    /// Page `who` is gone, its iframe with it: its steps still count, and go nowhere.
+    pub fn forget(&mut self, who: u64) {
+        self.own.remove(&who);
     }
 
     fn push(&mut self, who: u64, entry: Entry) {
-        self.steps.truncate(self.at);
-        if self.steps.len() >= Self::MOST {
-            let first = self.steps.remove(0);
-            self.at -= 1;
-            if let Some(own) = self.own.get_mut(&first).filter(|o| o.entries.len() > 1) {
-                own.entries.remove(0);
-                own.at = own.at.saturating_sub(1);
-            }
+        while self.steps.len() > self.at {
+            self.drop_last();
         }
         let own = self.own.entry(who).or_default();
         own.entries.truncate(own.at + 1);
@@ -190,6 +202,35 @@ impl Joint {
         own.at = own.entries.len() - 1;
         self.steps.push(who);
         self.at += 1;
+    }
+
+    /// Lets go of the steps past the most of them, and past the most their addresses take together, once one of `long`
+    /// bytes came: the furthest behind, then, for a page that wrote on those it went back over, the furthest ahead.
+    fn trim(&mut self, long: usize) {
+        let heavy = |j: &Self| {
+            let of = |o: &Own| o.entries.iter().map(|e| e.go.url.len()).sum::<usize>();
+            j.own.values().filter(|o| o.entries.len() > 1).map(of).sum::<usize>() > MOST_ADDRESSES
+        };
+        // (So many short ones take less in all: nothing is counted for them.)
+        while self.steps.len() > Self::MOST || (long > MOST_ADDRESSES / (Self::MOST + 1) && !self.steps.is_empty() && heavy(self)) {
+            if self.at == 0 {
+                self.drop_last();
+                continue;
+            }
+            let first = self.steps.remove(0);
+            self.at -= 1;
+            if let Some(own) = self.own.get_mut(&first).filter(|o| o.entries.len() > 1) {
+                own.entries.remove(0);
+                own.at = own.at.saturating_sub(1);
+            }
+        }
+    }
+
+    /// The last step, ahead of where the window is, let go of with its entry.
+    fn drop_last(&mut self) {
+        if let Some(own) = self.steps.pop().and_then(|who| self.own.get_mut(&who)).filter(|o| o.entries.len() > o.at + 1) {
+            own.entries.pop();
+        }
     }
 
     /// `history.go(delta)`: each page's part of it is its next turn's (`moves`). Nothing past either end, nor, for a page
@@ -340,6 +381,55 @@ mod tests {
         j.shows(2, to("third"));
         assert_eq!(j.length(), 2);
         j.go(1, None);
+        assert!(j.moves.is_empty());
+    }
+
+    #[test]
+    fn a_history_holds_a_few_megabytes_of_addresses_at_most() {
+        let held = |j: &Joint| j.own.values().flat_map(|o| &o.entries).map(|e| e.go.url.len()).sum::<usize>();
+        let long = |n: usize| "a".repeat(n);
+        let mut j = Joint::default();
+        j.shows(0, to("page"));
+        for _ in 0..Joint::MOST {
+            j.wrote(0, &long(MOST_ADDRESS), false);
+        }
+        assert!(held(&j) <= MOST_ADDRESSES && j.length() == 4, "{} bytes in {}", held(&j), j.length());
+        j.go(-3, None);
+        assert_eq!(j.take(0, true), [Move::Within(-3)], "the last ones are there");
+        // Those gone back over, a long one written on each.
+        let mut j = Joint::default();
+        j.shows(0, to("page"));
+        for _ in 0..10 {
+            j.wrote(0, "short", false);
+        }
+        j.go(-10, None);
+        for _ in 0..10 {
+            j.go(1, None);
+            j.wrote(0, &long(MOST_ADDRESS), true);
+        }
+        assert!(held(&j) <= MOST_ADDRESSES, "{}", held(&j));
+        // Another page's documents, with it: one history.
+        j.shows(1, to("first"));
+        for _ in 0..9 {
+            j.shows(1, to(&long(MOST_ADDRESS)));
+        }
+        assert!(held(&j) <= MOST_ADDRESSES + MOST_ADDRESS, "{}", held(&j));
+        // One too long: a step, at the address it had. Short ones: as many as ever.
+        let mut j = Joint::default();
+        j.shows(0, to("page"));
+        j.wrote(0, &long(MOST_ADDRESS + 1), false);
+        assert_eq!((j.length(), held(&j)), (2, 8));
+        for _ in 0..60 {
+            j.wrote(0, &long(4000), false);
+        }
+        assert_eq!(j.length(), Joint::MOST + 1);
+        // An iframe's go with it, its steps still counted.
+        j.shows(1, to("first"));
+        j.shows(1, to("second"));
+        let (had, length) = (held(&j), j.length());
+        j.forget(1);
+        assert_eq!((held(&j), j.length()), (had - 11, length));
+        j.go(-1, None);
         assert!(j.moves.is_empty());
     }
 

@@ -80,6 +80,8 @@ struct Tree {
     fonts: Vec<bool>,
     /// Every box takes nothing of its font on a line without a text of its own (`TextStyle::hollow`).
     hollow: bool,
+    /// Boxes may have their edges on each line (none does): a word is not counted the short way then.
+    clones: bool,
     /// How many times a node of it was looked at: its item, or the way to another.
     read: std::cell::Cell<usize>,
 }
@@ -92,6 +94,7 @@ impl Tree {
             aligns: vec![VerticalAlign::Baseline],
             fonts: vec![false],
             hollow: false,
+            clones: false,
             read: std::cell::Cell::new(0),
         }
     }
@@ -175,6 +178,10 @@ impl Source for Tree {
 
     fn edged(&self, _node: u32, _end: bool) -> bool {
         false
+    }
+
+    fn clones(&self) -> bool {
+        self.clones
     }
 
     fn first_child(&self, node: u32) -> Option<u32> {
@@ -2242,4 +2249,103 @@ fn the_room_between_an_ideograph_and_a_letter_is_in_one_of_their_boxes() {
     tree.add(second, Node::KernedWith("A", SPACED));
     let (lines, collect) = lay_out(&tree, 500.0, None, TextAlign::Start);
     assert_eq!((collect.words[1].2, lines.widest), (18.0, 26.0));
+}
+
+/// A breaker of all the tree's nodes in lines `width` wide, the first one `indent` in.
+fn breaker_of(tree: &Tree, width: f64, indent: f64) -> Breaker<'_, Tree> {
+    Breaker {
+        source: tree,
+        run: Run { container: 0, first: tree.first_child(0).unwrap(), end: None, fit: 1.0 },
+        width,
+        shape: None,
+        strut: None,
+        align: TextAlign::Start,
+        align_last: Default::default(),
+        justify: Default::default(),
+        wrap_style: Default::default(),
+        em: EM,
+        indent,
+        rtl: false,
+        bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
+    }
+}
+
+/// The min-content width of a text is counted without a copy of the cursor for each of its words, and its max-content
+/// width reads it once.
+#[test]
+fn the_widths_of_a_long_text_are_counted_without_copies() {
+    let copies = |words: usize, width: &dyn Fn(&Breaker<'_, Tree>) -> f64| {
+        let mut tree = Tree::new();
+        tree.add(0, Node::Text(Box::leak("some words of it ".repeat(words / 4).into_boxed_str()), STYLE));
+        let breaker = breaker_of(&tree, f64::INFINITY, 0.0);
+        let before = COPIES.get();
+        let width = width(&breaker);
+        (width, COPIES.get() - before)
+    };
+    let least = |breaker: &Breaker<'_, Tree>| breaker.widest_segment();
+    let ((few, some), (many, more)) = (copies(40, &least), copies(4_000, &least));
+    assert_eq!((few, many), (40.0, 40.0));
+    assert!(more <= some && more < 20, "{some} copies, then {more}");
+    let most = |breaker: &Breaker<'_, Tree>| breaker.measure().widest;
+    let (measured, put) = (copies(4_000, &most), copies(4_000, &|breaker| breaker.lay_out(&mut Collect::default()).widest));
+    assert_eq!(measured.0, put.0);
+    assert!(measured.1 < put.1, "{} copies measuring, {} putting", measured.1, put.1);
+}
+
+/// Whatever a run holds, its widths are the ones counted piece after piece, and those of its lines put somewhere.
+#[test]
+fn the_short_ways_to_a_run_s_widths_change_nothing() {
+    use crate::text::{OverflowWrap, TextWrap, WordBreak};
+    const TEXTS: [&str; 20] = [
+        "ab ", "ab", " ", "wide words in it", " and more-of it ", "a\u{ad}b c", "ab\u{ad} cd", "\u{200b}", "a\u{200b}b ", "\u{200b} a",
+        "\n", "a\nb c", "\ta  b", "字平水 a", "a字 b、", "x\u{3000}y z", "\u{3000}", "", "P A a ", "one two three four five",
+    ];
+    let mut seed = 0x9e37_79b9_u32;
+    let mut pick = |count: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % count
+    };
+    for round in 0..20_000 {
+        let mut trees = [Tree::new(), Tree::new()];
+        let mut open = vec![0u32];
+        for _ in 0..1 + pick(9) {
+            let parent = open[open.len() - 1];
+            let kind = pick(12);
+            let style = TextStyle {
+                white_space: [WhiteSpace::Normal, WhiteSpace::Normal, WhiteSpace::Normal, WhiteSpace::NoWrap, WhiteSpace::Pre, WhiteSpace::PreWrap, WhiteSpace::PreLine, WhiteSpace::BreakSpaces][pick(8)],
+                letter_spacing: [0.0, 0.0, 0.3, -1.0][pick(4)],
+                wrap: TextWrap {
+                    overflow: [OverflowWrap::Normal, OverflowWrap::Normal, OverflowWrap::BreakWord, OverflowWrap::Anywhere][pick(4)],
+                    word_break: [WordBreak::Normal, WordBreak::Normal, WordBreak::BreakAll, WordBreak::KeepAll, WordBreak::BreakWord][pick(5)],
+                    ..TextWrap::NORMAL
+                },
+                ..STYLE
+            };
+            let (text, sides) = (TEXTS[pick(TEXTS.len())], [(0.0, 0.0), (3.0, 5.25), (-2.0, -4.0), (0.0, 7.0)][pick(4)]);
+            for tree in &mut trees {
+                match kind {
+                    0..=5 => tree.add(parent, Node::Text(text, style)),
+                    6 => tree.add(parent, Node::KernedWith(text, style)),
+                    7 => tree.add(parent, Node::Atomic(9.0 + sides.1, 10.0, 8.0)),
+                    8 => tree.add(parent, Node::Break),
+                    _ => tree.add(parent, Node::Boxed(sides.0, sides.1)),
+                };
+            }
+            match kind {
+                9.. => open.push((trees[0].nodes.len() - 1) as u32),
+                _ if open.len() > 1 && pick(3) == 0 => drop(open.pop()),
+                _ => {}
+            }
+        }
+        trees[1].clones = true;
+        let indent = [0.0, 0.0, 0.0, 6.0, -3.0][pick(5)];
+        let [short, long] = [0, 1].map(|at| breaker_of(&trees[at], f64::INFINITY, indent).widest_segment());
+        assert_eq!(short, long, "round {round}");
+        let breaker = breaker_of(&trees[0], f64::INFINITY, indent);
+        let (measured, put) = (breaker.measure(), breaker.lay_out(&mut Collect::default()));
+        assert_eq!(measured, put, "round {round}");
+    }
 }

@@ -10,6 +10,7 @@ use crate::node::{
     shared_name, TableParts};
 use crate::number::{parse_double, parse_int};
 use crate::selector::{self, eq_ci};
+use crate::site::AskedAs;
 use crate::ui::*;
 use crate::values::{is_collapsible, pre_text, text_of};
 use std::collections::HashSet;
@@ -2320,10 +2321,7 @@ impl Compilation {
         let sandbox = crate::node::Sandbox::of(e.attr("sandbox"));
         let scripts = self.options.iframe_scripts && !sandbox.scriptless;
         let is = |name: &str, value: &str| e.attr(name).unwrap_or("").trim().eq_ignore_ascii_case(value);
-        let referrer_policy = match crate::node::referrer_policy(e.attr("referrerpolicy").unwrap_or("")) {
-            0 => self.meta_referrer_policy(),
-            own => own,
-        };
+        let referrer_policy = self.referrer.of_element(&self.dom, element).unwrap_or(0);
         crate::node::Iframe {
             source: src.filter(|s| !s.is_empty()).map(str::to_string),
             file,
@@ -2341,19 +2339,6 @@ impl Compilation {
             kept: sandbox.kept,
             ..Default::default()
         }
-    }
-
-    /// The page's own policy for what its requests say of it: its last `<meta name=referrer>` that says one
-    /// (`Iframe::referrer_policy`).
-    fn meta_referrer_policy(&self) -> u8 {
-        let said = |id: ElementId| {
-            let e = &self.dom[id];
-            if e.tag != "meta" || !e.attr("name").is_some_and(|n| n.trim().eq_ignore_ascii_case("referrer")) {
-                return None;
-            }
-            Some(crate::node::meta_referrer_policy(e.attr("content")?)).filter(|&p| p != 0)
-        };
-        self.dom.descendants_and_self(crate::html::DOCUMENT).into_iter().filter_map(said).last().unwrap_or(0)
     }
 
     /// A video's first <source> child with an address and not of an Ogg type.
@@ -2381,7 +2366,10 @@ impl Compilation {
         // video audit's E1 and E2); one of the web's that the host asks its authority for (`site::media_address`). The
         // poster is an image, decoded here.
         let address = match (&src, &self.options.site) {
-            (Some(s), Some((root, directory))) if !s.is_empty() => crate::site::media_address(root, directory, s),
+            (Some(s), Some((root, directory))) if !s.is_empty() => {
+                let what = if e.tag == "audio" { AskedAs::Audio } else { AskedAs::Video };
+                crate::site::asking(what, || crate::site::media_address(root, directory, s))
+            }
             _ => None,
         };
         let on_play = address.as_ref().is_some_and(|(_, web)| *web)

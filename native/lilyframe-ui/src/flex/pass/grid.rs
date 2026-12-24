@@ -1004,6 +1004,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.finish(depth, child_base, child_count, result_base)?;
         // Absolute descendants whose containing block it is take the areas their lines name: the frame lives until
         // they are laid out.
+        let areas_at = self.ws.pending_areas.len();
         if self.contains_absolutes(node, &style) {
             let grid = GridBlock {
                 frame,
@@ -1057,8 +1058,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.ws.records[record as usize].baseline = first.map_or(f64::NAN, clip);
         self.set_last_baseline(record, last.map(clip))?;
         if let Some(rows) = rows {
-            self.ws.grid_rows[rows].children = self.ws.records[record as usize].children;
+            let children = self.ws.records[record as usize].children;
+            self.ws.grid_rows[rows].children = children;
+            self.keep_contained_areas(children, areas_at);
         }
+        self.ws.pending_areas.truncate(areas_at);
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
@@ -1112,12 +1116,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// Keeps the area `area` (across and down, each its start and its size) that the lines of `child` name in the grid that
-    /// contains it, whose padding box starts at `origin` in its border box (`Workspace::contained_areas`): inside columns only.
+    /// contains it, whose padding box starts at `(left, top)` in its border box, for its record (`keep_contained_areas`): inside columns only.
     /// None when there is no room for it (it then stays as it is laid out).
     pub(super) fn keep_contained_area(&mut self, child: u32, [(x, width), (y, height)]: [(f64, f64); 2], (left, top): (f64, f64)) {
-        if self.columns_depth > 0 && self.ws.contained_areas.try_reserve(1).is_ok() {
-            self.ws.contained_areas.insert(child, [[left + x, width], [top + y, top + y + height]]);
+        if self.columns_depth > 0 && self.ws.pending_areas.try_reserve(1).is_ok() {
+            self.ws.pending_areas.push((child, [[left + x, width], [top + y, top + y + height]]));
         }
+    }
+
+    /// Keeps the areas pending from `from` with the layout of the grid they are in, whose record's children start at
+    /// `children`, past those of every grid before (`Workspace::contained_areas`): laid out at another width, it has others.
+    fn keep_contained_areas(&mut self, children: u32, from: usize) {
+        let super::Workspace { pending_areas, contained_areas, .. } = &mut *self.ws;
+        let areas = &mut pending_areas[from..];
+        if areas.is_empty() || contained_areas.last().is_some_and(|last| last.children >= children) || contained_areas.try_reserve(areas.len()).is_err() {
+            return;
+        }
+        areas.sort_by_key(|&(node, _)| node);
+        contained_areas.extend(areas.iter().map(|&(node, area)| super::multicol::ContainedArea { children, node, area }));
     }
 
     /// Keeps the rows of a grid that no item is in, from the top, after its items' (`keep_grid_rows`): how many. Rows with

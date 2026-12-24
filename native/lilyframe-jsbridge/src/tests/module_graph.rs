@@ -2,8 +2,9 @@
 //! missing at each place of it, an export that is not there, a module that throws, in a page, its iframe, an import()
 //! inside a module. quickjs-ng kept a pointer to a module it had freed when an import of a cycle failed (its
 //! vendor/quickjs-ng/LILYFRAME.md, "A module graph"). What each case answers is Chromium 152's, as measured
-//! (chrome-headless-shell 152.0.7977.30, the same files from a server of this machine), but for one: Chromium keeps for the
-//! page's life that a file was missing, here it is asked for again.
+//! (chrome-headless-shell 152.0.7977.30, the same files from a server of this machine). A file that was missing is so for the
+//! page's life: it is not asked for again, there or not. `forget` has these tests go on from there all the same, for only
+//! then does the engine link and run the modules that a failed graph left.
 
 use super::*;
 
@@ -49,8 +50,13 @@ fn imports(w: &World, names: &[&str]) -> String {
 
 const FAILED: &str = "TypeError";
 
+/// The page forgets which files were missing (hooks.js, in the tests' build alone).
+fn forget(w: &World) {
+    w.eval("globalThis[Symbol.for('forget the missing modules')](); ''");
+}
+
 /// Two modules that import each other, one of them a file that is not there: none of the two can be imported, whatever is
-/// asked first and however often, until the file is.
+/// asked first and however often, though the file comes.
 #[test]
 fn a_cycle_with_a_missing_file_fails_from_each_of_its_modules() {
     let files = [module("a", &["b", "missing"]), module("b", &["a"])];
@@ -58,6 +64,9 @@ fn a_cycle_with_a_missing_file_fails_from_each_of_its_modules() {
         let mut w = page_with(&files);
         assert_eq!(imports(&w, &order), format!("\"{FAILED} | {FAILED} | {FAILED} | {FAILED} | \""), "{order:?}: {:?}", w.host.console);
         serve(&mut w, &[module("missing", &[])]);
+        assert_eq!(imports(&w, &["b", "a"]), format!("\"{FAILED} | {FAILED} | \""), "{order:?}: {:?}", w.host.console);
+        assert_eq!(w.host.asked.iter().filter(|(op, arg)| op == "script.load" && arg.ends_with("/missing.js")).count(), 1, "{order:?}: {:?}", w.host.asked);
+        forget(&w);
         assert_eq!(imports(&w, &["b", "a"]), r#""came b | came a | missing,a,b""#, "{order:?}: {:?}", w.host.console);
     }
 }
@@ -80,7 +89,19 @@ fn a_module_that_came_for_a_failed_import_runs_when_it_is_asked_for() {
     assert_eq!(imports(&w, &["a"]), format!("\"{FAILED} | \""));
     assert_eq!(imports(&w, &["b", "a", "b"]), format!("\"came b | {FAILED} | came b | b\""), "{:?}", w.host.console);
     serve(&mut w, &[module("missing", &[])]);
+    assert_eq!(imports(&w, &["a"]), format!("\"{FAILED} | b\""), "{:?}", w.host.console);
+    forget(&w);
     assert_eq!(imports(&w, &["a"]), r#""came a | b,missing,a""#, "{:?}", w.host.console);
+}
+
+/// Two modules of the failed graph that need nothing missing import each other: a page's own way to a cycle that such a graph
+/// left. Each runs once.
+#[test]
+fn a_cycle_that_came_for_a_failed_import_runs_when_it_is_asked_for() {
+    let mut w = page_with(&[module("a", &["b", "missing"]), module("b", &["c"]), module("c", &["b"])]);
+    assert_eq!(imports(&w, &["a", "b", "c", "a"]), format!("\"{FAILED} | came b | came c | {FAILED} | c,b\""), "{:?}", w.host.console);
+    serve(&mut w, &[module("missing", &[])]);
+    assert_eq!(imports(&w, &["a", "c"]), format!("\"{FAILED} | came c | c,b\""), "{:?}", w.host.console);
 }
 
 /// A cycle of three, the missing file imported by each of them in turn; then the file comes: each module runs once, after
@@ -92,6 +113,8 @@ fn a_longer_cycle_with_the_missing_file_at_each_place() {
         let mut w = page_with(&files);
         assert_eq!(imports(&w, &["a", "b", "c", "b"]), format!("\"{FAILED} | {FAILED} | {FAILED} | {FAILED} | \""), "{place}: {:?}", w.host.console);
         serve(&mut w, &[module("missing", &[])]);
+        assert_eq!(imports(&w, &["c", "a", "b"]), format!("\"{FAILED} | {FAILED} | {FAILED} | \""), "{place}: {:?}", w.host.console);
+        forget(&w);
         assert_eq!(imports(&w, &["c", "a", "b"]), format!("\"came c | came a | came b | {ran}\""), "{place}: {:?}", w.host.console);
     }
 }
@@ -125,6 +148,8 @@ fn an_import_inside_a_module_of_a_graph_that_fails() {
     assert_eq!(imports(&w, &["e", "b"]), format!("\"came e | {FAILED} | f,e {FAILED}\""), "{:?}", w.host.console);
     serve(&mut w, &[module("missing", &[])]);
     w.eval("log.length = 0");
+    assert_eq!(imports(&w, &["b"]), format!("\"{FAILED} | \""), "{:?}", w.host.console);
+    forget(&w);
     assert_eq!(imports(&w, &["b"]), r#""came b | missing,a,b""#, "{:?}", w.host.console);
 }
 
@@ -146,13 +171,13 @@ fn a_page_and_its_iframe_import_the_failing_graph_each_for_itself() {
     );
     assert_eq!(framed, format!("\"true,{}\"", [FAILED; 8].join(",")), "{:?}", w.host.console);
     serve(&mut w, &[module("missing", &[])]);
-    assert_eq!(
-        settle(&w, "globalThis.child = f.contentWindow; const r = [await child.get('b'), child.log.join(), log.join()]; f.remove(); r.push(await get('b'), log.join()); return r.join(' | ');"),
-        r#""came b | missing,a,b |  | came b | missing,a,b""#,
-        "{} {:?}",
-        w.eval("JSON.stringify([why, child.why])"),
-        w.host.console
-    );
+    let both = "const child = f.contentWindow; return [await child.get('b'), child.log.join(), await get('b'), log.join()].join(' | ');";
+    assert_eq!(settle(&w, both), format!("\"{FAILED} |  | {FAILED} | \""), "{:?}", w.host.console);
+    // (What was missing is each page's own to know, and to forget.)
+    w.eval("f.contentWindow[Symbol.for('forget the missing modules')](); ''");
+    assert_eq!(settle(&w, both), format!("\"came b | missing,a,b | {FAILED} | \""), "{:?}", w.host.console);
+    forget(&w);
+    assert_eq!(settle(&w, "f.remove(); return [await get('b'), log.join()].join(' | ');"), r#""came b | missing,a,b""#, "{:?}", w.host.console);
 }
 
 /// What a page's own code imports by a relative name is read against its document's base URL: its `<base>`'s, else its

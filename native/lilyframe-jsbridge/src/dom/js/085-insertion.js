@@ -318,33 +318,25 @@
   function streamedScriptTiming(id) {
     parserInserted.delete(id);
     if (!isConnected(id) || alreadyStarted.has(id) || inDocument(id) !== mainDocument) return null;
-    if (!isHtml(id, 'script')) return 'inline';
     const kind = scriptKind(id);
     if (!kind || kind === 'importmap') return null;
-    if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) {
+    if (kind === 'classic' && scriptSays(id, 'nomodule') !== null) {
       alreadyStarted.add(id);
       return null;
     }
-    const src = N.getAttr(id, 'src') !== null;
-    if (kind === 'module') return N.getAttr(id, 'async') !== null ? 'async' : 'defer';
+    const src = scriptSays(id, 'src') !== null;
+    if (kind === 'module') return scriptSays(id, 'async') !== null ? 'async' : 'defer';
     if (!src) return 'inline';
-    if (N.getAttr(id, 'async') !== null) return 'async';
-    if (N.getAttr(id, 'defer') !== null) return 'defer';
+    if (scriptSays(id, 'async') !== null) return 'async';
+    if (scriptSays(id, 'defer') !== null) return 'defer';
     return 'blocking';
   }
   // (`nested`: from the page's own call, as runScriptElement's.)
   function executeStreamedScript(id, nested) {
     if (alreadyStarted.has(id)) return;
     alreadyStarted.add(id);
-    if (!isHtml(id, 'script')) {
-      // An SVG script: its text, as a classic script.
-      try { evalScript(N.string(id, 4), currentURL() + ' (inline script)', false); } catch (e) { reportException(e); }
-      return;
-    }
     const module = scriptKind(id) === 'module';
-    if (N.getAttr(id, 'src') !== null) {
-      if (runScriptElement(id, module, true, nested)) fireLoadOrError(id, 'load');
-    } else runScriptElement(id, module, false, nested);
+    if (runScriptElement(id, module, nested)) fireLoadOrError(id, 'load');
   }
   function streamInto(context, parent, reference, options, safe) {
     options = options || {};
@@ -490,7 +482,6 @@
       },
     });
   }
-  const isScriptElement = (id) => N.kind(id) === 1 && (isHtml(id, 'script') || (N.ns(id) === 2 && N.string(id, 0) === 'script'));
   // The parent a positional streaming method streams into: an element (not html, template or script), a shadow root or
   // a template's contents.
   function childStreamParent(id) {

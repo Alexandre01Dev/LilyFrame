@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::flex::Direction;
-use crate::text::{FontTraits, UnicodeBidi, WhiteSpace};
+use crate::text::{FontTraits, WhiteSpace};
 
 /// Letters 8 wide and spaces 4; `PA` 1.5 closer, `AP` 2, a space before `A` 0.5.
 fn kerning_font(split_kerning: bool) -> Arc<Font> {

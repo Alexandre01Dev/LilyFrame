@@ -1527,13 +1527,30 @@
     },
   };
   const requestState = new WeakMap();
+  // Who a request says it comes from, `given` by a script: nobody (''), an address of the page's own origin, or the page
+  // (about:client, and any address that is not its to give).
+  function referrerGiven(given) {
+    if (given === '') return '';
+    let url;
+    try { url = new URL(given, documentBaseURL(N.main())); } catch { throw new TypeError(`Failed to construct 'Request': Referrer '${given}' is not a valid URL.`); }
+    return url.protocol === 'about:' || originOfAddress(url.href) !== ownOrigin() ? 'about:client' : url.href;
+  }
+  // What the host is told of a request's referrer: by the policy its script gives it, else by the page's as the script asks
+  // (`pageSays`): it goes out a little later, when another `<meta name=referrer>` may have been read.
+  const referrerSaid = (s) => {
+    const policy = s.referrerPolicy === '' ? pageSays : s.referrerPolicy;
+    return { ...(policy === null ? {} : { policy }), ...(s.referrer === 'about:client' ? {} : { referrer: s.referrer }) };
+  };
   class Request {
     constructor(input, init = {}) {
       let url, method = 'GET', headers, body = null, signal = null, credentials = 'same-origin', mode = 'cors', cache = 'default', redirect = 'follow', keepalive = false;
+      let referrer = 'about:client', referrerPolicy = '';
       let inputStream;
       if (input instanceof Request) {
         const s = requestState.get(input);
         ({ url, method, credentials, mode, cache, redirect, keepalive } = s);
+        // (Made again with anything else, it comes from this page again, by its policy.)
+        if (Object.keys(init).length === 0) ({ referrer, referrerPolicy } = s);
         headers = new Headers(s.headers);
         body = bodies.get(input).bytes;
         inputStream = bodies.get(input).stream;
@@ -1553,6 +1570,13 @@
       if (init.cache !== undefined) cache = init.cache;
       if (init.redirect !== undefined) redirect = init.redirect;
       if (init.keepalive !== undefined) keepalive = !!init.keepalive;
+      if (init.referrer !== undefined) referrer = referrerGiven(String(init.referrer));
+      if (init.referrerPolicy !== undefined) {
+        referrerPolicy = String(init.referrerPolicy);
+        if (referrerPolicy !== '' && !POLICIES.has(referrerPolicy)) {
+          throw new TypeError(`Failed to construct 'Request': Failed to read the 'referrerPolicy' property from 'RequestInit': The provided value '${referrerPolicy}' is not a valid enum value of type ReferrerPolicy.`);
+        }
+      }
       let b = { bytes: body, stream: inputStream, type: null };
       if (init.body !== undefined && init.body !== null) {
         if (method === 'GET' || method === 'HEAD') throw new TypeError('A GET or HEAD request cannot have a body.');
@@ -1561,7 +1585,7 @@
         b = extractBody(init.body);
         if (b.type && !headers.has('content-type')) headers.set('content-type', b.type);
       }
-      requestState.set(this, { url, method, headers, signal: signal || new AbortController().signal, credentials, mode, cache, redirect, keepalive });
+      requestState.set(this, { url, method, headers, signal: signal || new AbortController().signal, credentials, mode, cache, redirect, keepalive, referrer, referrerPolicy });
       bodies.set(this, { bytes: b.bytes, used: false, stream: b.stream });
     }
     get url() { return requestState.get(this).url; }
@@ -1573,7 +1597,8 @@
     get cache() { return requestState.get(this).cache; }
     get redirect() { return requestState.get(this).redirect; }
     get keepalive() { return requestState.get(this).keepalive; }
-    get referrer() { return 'about:client'; }
+    get referrer() { return requestState.get(this).referrer; }
+    get referrerPolicy() { return requestState.get(this).referrerPolicy; }
     get destination() { return ''; }
     clone() {
       const b = bodies.get(this);
@@ -1732,6 +1757,8 @@
     try { request = new Request(input, init); } catch (e) { return Promise.reject(e); }
     const s = requestState.get(request);
     if (s.signal.aborted) return Promise.reject(s.signal.reason);
+    // Another origin over the network, when the host granted it (076-net.js): from the page as it is now, not once its body is read.
+    const overNet = netRoute(s.url, s), from = overNet ? asksFrom(s) : null;
     return new Promise((resolve, reject) => {
       let done = false;
       abortAlgorithms(s.signal).push(() => { if (!done) { done = true; reject(s.signal.reason); } });
@@ -1746,10 +1773,9 @@
           resolve = then(resolve);
           reject = then(reject);
         }
-        // Another origin over the network, when the host granted it (076-net.js).
-        if (!done && netRoute(s.url, s)) {
+        if (!done && overNet) {
           done = true;
-          netFetch(s, bytes).then(resolve, reject);
+          netFetch(s, bytes, from).then(resolve, reject);
           return;
         }
         if (done) return;
@@ -1761,7 +1787,7 @@
         }
         queueTask(() => fetchFromHost(bytes));
       }, (e) => { if (!done) { done = true; reject(e); } });
-      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }), ...(s.keepalive ? { keepalive: true } : {}) };
+      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }), ...(s.keepalive ? { keepalive: true } : {}), ...referrerSaid(s) };
       const fetchFromHost = (bytes) => {
         if (done) return;
         done = true;
@@ -2125,16 +2151,17 @@
     if (def.stack.length === 0) {
       const doc = constructingDocument || N.main();
       const id = N.createElement(doc, HTML_NS, def.localName);
-      bind(self, id);
+      const element = bind(nodeObject(self, id), id);
       ceStates.set(id, { state: 'custom', definition: def });
+      if (def.formAssociated) formAssociations++;
       N.setState(id, STATE_DEFINED, true);
       if (def.name !== def.localName) isValues.set(id, def.name);
-      return self;
+      return element;
     }
     const top = def.stack[def.stack.length - 1];
     if (top === ALREADY_CONSTRUCTED) throw new TypeError('This element was already constructed.');
     def.stack[def.stack.length - 1] = ALREADY_CONSTRUCTED;
-    const element = liveWrapper(top) || bind(Object.create(newTarget.prototype), top);
+    const element = liveWrapper(top) || bind(nodeObject(Object.create(newTarget.prototype), top), top);
     Object.setPrototypeOf(element, newTarget.prototype);
     return element;
   };
@@ -2172,6 +2199,7 @@
     }
     def.stack.pop();
     ceStates.set(id, { state: 'custom', definition: def });
+    if (def.formAssociated) formAssociations++;
     N.setState(id, STATE_DEFINED, true);
     const element = wrap(id);
     if (def.callbacks.attributeChangedCallback) {
@@ -2305,14 +2333,15 @@
     try { code = decodeURIComponent(code); } catch { /* as it is written */ }
     try { text = evalScript(code, 'javascript: URL'); } catch (e) { reportException(e); return; }
     if (typeof text !== 'string') return;
-    documentObject.open();
-    documentObject.write(text);
-    documentObject.close();
+    const { open, write, close } = Document.prototype;
+    open.call(documentObject);
+    write.call(documentObject, text);
+    close.call(documentObject);
   }
   // The document on its way elsewhere is read no further (09-host.js): once the host answered that it `goes`. One it
   // keeps is read to its end, as if nothing had been asked.
   let stopReading = () => {}, beingRead = () => false;
-  // `how`: a link's or a form's own (0863-goes.js).
+  // `how`: a link's or a form's own (0863-goes.js); `how.policy`: what it says of this page to where it goes.
   function navigate(url, replace, how = {}) {
     // (As a USVString is made: a Symbol is a TypeError.)
     url = `${url}`;
@@ -2360,7 +2389,7 @@
     // (An address of the web opened from an app's own page is another program's to show: this page stays.)
     if (!/^mailto:/i.test(target.href) && (!/^https?:/i.test(target.href) || /^https?:/i.test(currentURL()))) askedToGo();
     try {
-      if (hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}') === 'goes') stopReading();
+      if (hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + (how.policy ? ',"policy":' + hostString(how.policy) : '') + '}') === 'goes') stopReading();
     } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
   }
   followHyperlink = (id) => {
@@ -2368,7 +2397,7 @@
     if (href === null) return;
     const target = hostGoes ? targetOf(id, N.getAttr(id, 'target')) : N.getAttr(id, 'target');
     const way = hostGoes && target ? pageNamed(target) : null;
-    if (way !== null && !isScriptAddress(href.trim())) { followTo(way, href, { policy: policyOf(id) }); return; }
+    if (way !== null && !isScriptAddress(href.trim())) { followTo(way, href, { policy: policyToGo(id) }); return; }
     // Another window (the system's browser): on a gesture only (a script's click() without one is blocked, as popups are).
     if (target && target !== '_self' && way === null) {
       if (hasCapability('open-external') || consumeActivation()) {
@@ -2381,7 +2410,7 @@
       if (!scriptless(N.owner(id))) runScriptAddress(href);
       return;
     }
-    navigate(href, false, hostGoes ? { policy: policyOf(id) } : {});
+    navigate(href, false, { policy: policyToGo(id) });
   };
   // :target follows the URL's fragment.
   let targetElement = 0;
@@ -2789,7 +2818,7 @@
     // The window's title is the top realm's document's: an iframe's realm (a frame's scripts in a realm of their own)
     // says nothing, whatever its document's title (the audit's N4).
     if (realmMain) return;
-    const t = documentObject.title;
+    const t = titleOf(mainDocument);
     if (t === reportedTitle) return;
     reportedTitle = t;
     hostCall('title', windowTitle(t));
@@ -3731,7 +3760,7 @@
 
   // What the window shows of the page: all of it, as the user cannot pinch it larger (09-host.js tells its resizes).
   // (The element whose client box is the window's without its scrollbars, CSSOM View's: the body in quirks mode.)
-  const shownBox = () => documentObject.compatMode === 'BackCompat' ? documentObject.body : documentObject.documentElement;
+  const shownBox = () => wrap((N.quirks(mainDocument) === 1 ? bodyOf : documentElementOf)(mainDocument));
   const visualViewportObject = platformObject('VisualViewport', {
     offsetLeft: 0, offsetTop: 0, scale: 1,
     get pageLeft() { return windowScroll.x; }, get pageTop() { return windowScroll.y; },
@@ -3817,13 +3846,50 @@
     namedCounts.delete(name);
     delete windowProperties[name];
   }
+  // The document's own (`document.login`), which hide its members: its forms, images, iframes, embeds and objects by name, an
+  // object by its id, an image too when it has a name. As Blink's (HTMLDocument::AddNamedItem), an accessor of the document's for each.
+  const documentNamed = new Map(); // name -> { ids, get }
+  function documentNamesOf(e) {
+    if (N.ns(e) !== 1 || !NAMED_BY_NAME.has(localNameOf(e))) return [];
+    const name = N.getAttrNS(e, '', 'name'), id = N.getAttrNS(e, '', 'id');
+    const out = id && (isHtml(e, 'object') || (name && isHtml(e, 'img'))) ? [id] : [];
+    if (name && name !== out[0]) out.push(name);
+    return out;
+  }
+  function nameDocument(e, names, had) {
+    for (const name of had) {
+      const kept = documentNamed.get(name);
+      if (!kept || !kept.ids.delete(e) || kept.ids.size) continue;
+      documentNamed.delete(name);
+      if (Object.getOwnPropertyDescriptor(documentObject, name)?.get === kept.get) delete documentObject[name];
+    }
+    for (const name of names) {
+      const kept = documentNamed.get(name);
+      if (kept) { kept.ids.add(e); continue; }
+      const ids = new Set([e]), listed = () => Array.from(ids).sort((a, b) => (N.compare(a, b) & 2 ? 1 : -1));
+      const get = () => {
+        if (ids.size > 1) return cachedCollection(mainDocument, '\u0007' + name, () => liveList(HTMLCollection.prototype, () => documentNamed.get(name)?.listed() ?? []));
+        const [only] = ids;
+        return isHtml(only, 'iframe') && N.getAttrNS(only, '', 'name') === name ? windowOf(only) : wrap(only);
+      };
+      documentNamed.set(name, { ids, listed, get });
+      // (What the page gives it is lost, and one the page takes out is out: Chromium 152.)
+      Object.defineProperty(documentObject, name, { get, set() {}, enumerable: true, configurable: true });
+    }
+  }
+  const documentNames = new Map(); // element id -> the names it gives the document
   function trackNamed(e) {
     const old = namedElements.get(e);
-    const now = N.kind(e) === 1 && inDocument(e) === N.main() ? namesOf(e) : [];
+    const inPage = N.kind(e) === 1 && inDocument(e) === N.main(), now = inPage ? namesOf(e) : [];
     if (old) for (const name of old) dropName(name);
     for (const name of now) addName(name);
     if (now.length) namedElements.set(e, now);
     else namedElements.delete(e);
+    const had = documentNames.get(e) ?? [], names = inPage ? documentNamesOf(e) : [];
+    if (!had.length && !names.length) return;
+    nameDocument(e, names.filter((name) => !had.includes(name)), had.filter((name) => !names.includes(name)));
+    if (names.length) documentNames.set(e, names);
+    else documentNames.delete(e);
   }
   {
     const previousConnected = connectedSteps;

@@ -1,3 +1,1 @@
-# The cases that are not as in Chromium 152 (chromium.txt), each with why.
-# A style sheet is asked for by the type its address ends with, here a picture's (lib/electron/windows.cjs, resourceTypeOf).
-named as a style sheet, then an img's | 2: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+# The cases that are not as in Chromium 152 (chromium.txt), each with why: none.

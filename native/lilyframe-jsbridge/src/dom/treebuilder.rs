@@ -254,6 +254,7 @@ impl Sink for Builder<'_> {
             // (No two have the same name: the tokenizer drops the second.)
             let attrs: Vec<Attr> = tag.attributes().map(|(name, value)| self.attribute(namespace, name, value)).collect();
             *self.dom.attrs_mut(id) = attrs;
+            self.dom.note_field(id);
         }
         id
     }
@@ -275,6 +276,7 @@ impl Sink for Builder<'_> {
         let attrs = saved.as_deref().unwrap_or_else(|| self.dom.attrs(node)).to_vec();
         let again = self.dom.create_element(self.doc, NS_HTML, "", &name);
         *self.dom.attrs_mut(again) = attrs;
+        self.dom.note_field(again);
         again
     }
 
