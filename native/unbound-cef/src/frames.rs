@@ -35,6 +35,15 @@ pub fn texture_name(name: &str, width: u32, height: u32) -> String {
 }
 /// A slot holds a 3840 x 2160 frame (the pages are mapped as they are written).
 pub const CAPACITY: usize = 3840 * 2160 * 4;
+/// The longest side of a frame: Direct3D 11's largest texture.
+const LONGEST: u32 = 16_384;
+
+/// How many bytes a frame of these sides takes. The page's process writes them: `None` for sides no frame has, whose product
+/// could come round to a length that fits while the app is told the sides.
+fn frame_len(width: u32, height: u32) -> Option<usize> {
+    let side = 1..=LONGEST;
+    (side.contains(&width) && side.contains(&height)).then(|| width as usize * height as usize * 4)
+}
 pub const INPUT_MAGIC: u32 = u32::from_le_bytes(*b"UBI1");
 /// The input records the section holds, and the bytes of each (its length's 4, then its JSON).
 pub const INPUT_RECORDS: usize = 256;
@@ -183,16 +192,13 @@ impl Section {
             let number = self.word(at + 8).load(Ordering::Acquire);
             let (width, height) = (self.word(at).load(Ordering::Relaxed), self.word(at + 4).load(Ordering::Relaxed));
             let kind = self.word(at + 12).load(Ordering::Relaxed);
+            let len = frame_len(width, height)?;
             if kind == KIND_TEXTURE {
-                if width == 0 || height == 0 {
-                    return None;
-                }
                 into.clear();
                 let texture = Some(texture_name(&self.name, width, height));
                 return Some(Frame { width, height, kind, number, pixels: into, texture });
             }
-            let len = width as usize * height as usize * 4;
-            if len == 0 || len > CAPACITY {
+            if len > CAPACITY {
                 return None;
             }
             into.resize(len, 0);
@@ -221,6 +227,16 @@ impl Drop for Section {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_s_sides_are_checked_before_they_are_multiplied() {
+        assert_eq!(frame_len(1920, 1080), Some(1920 * 1080 * 4));
+        assert_eq!(frame_len(LONGEST, LONGEST), Some(1 << 30));
+        // The product of the first two comes round to 5,171,456 bytes, which fits.
+        for (width, height) in [(1_110_164_256, 4_154_057_378), (u32::MAX, u32::MAX), (LONGEST + 1, 1), (0, 1080), (1920, 0)] {
+            assert_eq!(frame_len(width, height), None, "{width} x {height}");
+        }
+    }
 
     /// A frame written as FrogLight's frames_out.rs writes one (slot 1, its header, then `slot` and `published`) is
     /// read back whole.
