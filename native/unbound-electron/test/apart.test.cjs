@@ -74,9 +74,8 @@ const READ = {
 const SHEET = { "the page's sheet": 'refused', "a sheet's rules": 'refused' }; // (`sheet.cssRules` is not made here.)
 const OURS = {
   'its page': SHEET,
-  // (A srcdoc's own address is not its page's here: its `origin` is `null`, it has no storage nor cookies of its own, and
-  // the pixels of a picture of its page's site are not its.)
-  srcdoc: { ...SHEET, "a picture's pixels": 'refused', "a crossorigin picture's": 'refused', 'document.cookie': 'refused', localStorage: 'refused' },
+  // (A srcdoc's own address is not its page's here: its `origin` is `null`, it has no storage nor cookies of its own.)
+  srcdoc: { ...SHEET, 'document.cookie': 'refused', localStorage: 'refused' },
   // (Neither runs a script here.)
   'about:blank': NOT_RUN,
   'blob:': NOT_RUN,

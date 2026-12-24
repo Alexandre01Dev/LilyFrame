@@ -36,6 +36,27 @@ The same suites on the engine of version 0.3.15 (`7d09b5a4`, 2026-12-23, evening
 
 (The browser's 42 are the checks of its new window alone; the 90 of the table above count the older ones too.)
 
+And on the engine that follows it (`0afa3114`, 2026-12-24, 01:05 to 01:31, the machine busy with other builds), each once:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,128 | 0 | |
+| Compiler | 1,073 | 0 | |
+| Host | 1,317 | 0 | |
+| FrogLight | 237 | 0 | |
+| HTML parser | 15 | 0 | |
+| V8 bridge (on `e5bc907e`, the same bridge) | 733 | 1 | |
+| QuickJS bridge (on `e5bc907e`, the same bridge) | 719 | 0 | |
+| Electron side | 621 | 2 | 14 |
+
+The V8 one that failed is the one named below; alone, it passed 3 times of 3. The two of the Electron side fail each time:
+
+- `apart`: the test still expected an old limit. A `srcdoc` document may now read the pixels of a picture of its own page's
+  site, as in Chromium 152. The test is brought up to date and passes with V8 and with QuickJS; its two others, on what
+  isolated documents and other sites must not read, had passed.
+- `address-names`: on macOS, a page at `/a:b/c:d/` or at `/a%5Cb` closes its window. Version 0.3.15 does so too: the test is
+  new, the fault is not. **Not mended yet.**
+
 Of the Electron side, the 38 tests of the views and of the page hosts were run again on `ab65f564` (one host test of that
 lot failed at first, a page that did not follow the user's wish for less motion: mended, and run again). The pictures of
 other sites as scripts see them, the page's fetches, its cache and its early requests (30 tests) were run on `7d5c550b`:
