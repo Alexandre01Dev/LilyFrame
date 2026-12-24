@@ -3,6 +3,17 @@
 //! the `lfjs_` names and installs the DOM, so any host (FrogEngine's C# host, FrogLight without .NET, a C program) loads
 //! one library. See `include/lilyframe_jsbridge.h` for the protocol.
 
+// As std's, but a line to a stream nobody reads any more is dropped: std's stop the program there, and the browser that
+// started this one may have ended (its pipe is then closed).
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        let line = ::std::format!($($arg)*) + "\n";
+        let _ = ::std::io::Write::write_all(&mut ::std::io::stderr(), line.as_bytes());
+    }};
+}
+
 pub mod caps;
 pub mod code_cache;
 pub mod private_dir;
@@ -637,6 +648,13 @@ fn pump_options() -> Option<&'static std::ffi::CStr> {
 /// `js` comes from `lfjs_new` and is not used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
+    // (A panic would cross the C interface, and end the program with the world.)
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { free_world(js) }));
+}
+
+/// # Safety
+/// As [`lfjs_free`].
+unsafe fn free_world(js: *mut Lfjs) {
     // What the bridge keeps for the world is keyed by its id, never reused, and let go before the engine's world: a
     // world made on another thread meanwhile may get this address, never this one's grants, keys or jobs (the
     // integration's F3-e). The World itself goes last: the engine's host calls, while its world goes, still reach it.
