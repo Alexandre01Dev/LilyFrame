@@ -1577,6 +1577,17 @@ What an animation still cannot move here, and does in Chromium: `filter`, `backd
 Tests: `svg_motion.rs`, `animation_times.rs` (host), `transform_animation.rs`, `svg_values.rs` (compiler), `draw.rs` (clips),
 `css_transform.rs`, `ink.rs` (lilyframe-svg). Those of the first three files were seen to fail on the program before.
 
+### Names with capitals
+
+Found on 24 December 2026 by comparing the animations of real sites (`document.getAnimations()`, in Chromium 152 and in the browser): the
+value of a property was read in small letters whole, the names a page makes with it. `animation: fadeIn 1s` looked for `fadein`, which
+no rule defines, and did not run; `@container Box`, an area `Main` of a grid beside another `main`, `anchor(--Foo)` and `transition: --myVar`
+were wrong too. The names a tool makes of a style's file and a hash (`corner-dot-chase__aZ6slS` at github.com, `YX15kq_introShineSweep` at
+linear.app) nearly always have capitals: none of those animations ran, in any version up to 0.3.19. No test had a name with a capital.
+
+17 boxes sized or placed by such names, of animations, containers, grids and anchors: 5 as in Chromium 152 before, 17 after
+(`page_names.rs` of the host). Names of counters and of lists' styles were right already.
+
 ## Equal to itself
 
 Several shortcuts are only allowed because a test shows that they change nothing:

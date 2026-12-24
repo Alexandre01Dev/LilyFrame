@@ -2058,12 +2058,98 @@ fn overflow_position(value: &str) -> (bool, &str) {
     }
 }
 
-/// A property's value in lower case, but for the tags of a font's axes and features, which tell capitals from small letters:
-/// `"FILL" 1, "GRAD" 0`.
+/// A property's value in lower case, but for what CSS tells capitals from small letters in: the tags of a font's axes and
+/// features (`"FILL" 1, "GRAD" 0`), and the names a page makes (CSS Values 4 §4.2, <custom-ident> and <dashed-ident>):
+/// `animation: fadeIn 1s` is of `@keyframes fadeIn`, not of `fadein`.
 pub(super) fn lower_value(property: &str, value: &str) -> String {
     match property {
         "font-variation-settings" | "font-feature-settings" => lower_but_strings(value),
-        _ => lower_invariant(value),
+        // (Most values have none.)
+        _ if !value.bytes().any(|b| b.is_ascii_uppercase()) && value.is_ascii() => value.to_string(),
+        _ => match words_of(property) {
+            Some(words) => lower_but_names(value, Some(words)),
+            None if value.contains("--") => lower_but_names(value, None),
+            None => lower_invariant(value),
+        },
+    }
+}
+
+/// The keywords of a property whose other words are names the page made; None for a property that takes none, but
+/// dashed ones.
+fn words_of(property: &str) -> Option<&'static [&'static str]> {
+    Some(match property {
+        "animation" => &[
+            "none", "auto", "infinite", "normal", "reverse", "alternate", "alternate-reverse", "forwards", "backwards", "both", "running",
+            "paused", "linear", "ease", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end",
+        ],
+        "animation-name" | "container-name" => &["none"],
+        "container" => &["none", "normal", "size", "inline-size", "scroll-state"],
+        "grid" | "grid-template" | "grid-template-columns" | "grid-template-rows" | "grid-template-areas" | "grid-area" | "grid-row" | "grid-column"
+        | "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
+            &["none", "auto", "span", "subgrid", "masonry", "auto-flow", "dense", "row", "column", "min-content", "max-content"]
+        }
+        _ => return None,
+    })
+}
+
+/// A value in lower case but for the names in it: what begins with two hyphens and, when `words` says the property's
+/// keywords, its strings, what is between square brackets (a grid's lines) and every other word that is none of them.
+fn lower_but_names(value: &str, words: Option<&[&str]>) -> String {
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '\\') || !c.is_ascii();
+    let mut out = String::with_capacity(value.len());
+    let mut lines = false;
+    let mut rest = value;
+    while let Some(c) = rest.chars().next() {
+        let end = match c {
+            '"' | '\'' => {
+                // (Up to its own quote; an escaped one is not it.)
+                let mut escaped = false;
+                let close = rest[1..].find(|q| {
+                    let ends = q == c && !escaped;
+                    escaped = q == '\\' && !escaped;
+                    ends
+                });
+                close.map_or(rest.len(), |at| at + 2)
+            }
+            _ if part(c) => rest.find(|c| !part(c)).unwrap_or(rest.len()),
+            _ => {
+                lines = c == '[' || lines && c != ']';
+                c.len_utf8()
+            }
+        };
+        let (word, after) = rest.split_at(end);
+        // (A number and its unit: `1S`, `-5S`; `.5S` begins at its point.)
+        let number = word.trim_start_matches('-').starts_with(|c: char| c.is_ascii_digit()) && !word.starts_with("--");
+        let keyword = || WIDE_KEYWORDS.iter().chain(words.into_iter().flatten()).any(|k| k.eq_ignore_ascii_case(word));
+        let name = word.starts_with("--") || words.is_some() && (c == '"' || c == '\'' || lines || !number && !after.starts_with('(') && !keyword());
+        if name { out.push_str(word) } else { out.push_str(&lower_invariant(word)) }
+        rest = after;
+    }
+    out
+}
+
+#[cfg(test)]
+mod names_tests {
+    use super::lower_value;
+
+    #[test]
+    fn a_name_the_page_made_keeps_its_capitals_and_keywords_do_not() {
+        for (property, written, read) in [
+            ("animation", "1S INFINITE Fade-In, spinOnce -.5S Ease-In-Out Both", "1s infinite Fade-In, spinOnce -.5s ease-in-out both"),
+            ("animation", "slideUp 1s Cubic-Bezier(.1,.2,.3,1) 2E0s", "slideUp 1s cubic-bezier(.1,.2,.3,1) 2e0s"),
+            ("animation-name", "\"Fade In\", NONE, Épanouir", "\"Fade In\", none, Épanouir"),
+            ("animation-name", "\"A \\\" B\", C", "\"A \\\" B\", C"),
+            ("animation-name", "\"never closed", "\"never closed"),
+            ("container", "Side / Inline-Size", "Side / inline-size"),
+            ("grid-area", "Main / SPAN 2 / AUTO", "Main / span 2 / auto"),
+            ("grid-template-columns", "[Full-Start] MinMax(10PX, 1FR) [Full-End Auto]", "[Full-Start] minmax(10px, 1fr) [Full-End Auto]"),
+            ("grid-template-areas", "\"Head Head\"", "\"Head Head\""),
+            ("transition", "--mySize 1S EASE, Width 2s", "--mySize 1s ease, width 2s"),
+            ("left", "ANCHOR(--Menu Right)", "anchor(--Menu right)"),
+            ("display", "Inline-Block", "inline-block"),
+        ] {
+            assert_eq!(lower_value(property, written), read, "{property}: {written}");
+        }
     }
 }
 
