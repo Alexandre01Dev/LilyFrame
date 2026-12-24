@@ -48,6 +48,11 @@ pub(super) struct ScrollOffset {
     pub(super) y: f64,
 }
 
+/// Where a slot's offset is in the list, or would be: in the slots' order, once each.
+pub(super) fn entry_of(scrolls: &[ScrollOffset], slot: u32) -> Result<usize, usize> {
+    scrolls.binary_search_by_key(&slot, |entry| entry.slot)
+}
+
 /// An absolute box (a `display: contents` node has none).
 fn absolute(layout: &Style) -> bool {
     layout.position == Position::Absolute && layout.display != Display::Contents
@@ -118,20 +123,17 @@ impl UiDocument {
         }
         let [(min_x, max_x), (min_y, max_y)] = self.scroll_range(node.slot);
         let (x, y) = (x.clamp(min_x, max_x), y.clamp(min_y, max_y));
-        let index = self
-            .scrolls
-            .iter()
-            .position(|entry| entry.slot == node.slot);
+        let index = entry_of(&self.scrolls, node.slot);
         // The boxes anchored to one it scrolls follow, at the next batch (`stage_anchors`).
         if self.scroll_of(node.slot) != (x, y) && self.holds_anchor(node.slot) && !self.anchor_dirty.contains(&node.slot) {
             self.anchor_dirty.try_reserve(1).map_err(|_| ScrollError::AllocationFailed)?;
             self.anchor_dirty.push(node.slot);
         }
         match (index, x == 0.0 && y == 0.0) {
-            (Some(index), true) => {
-                self.scrolls.swap_remove(index);
+            (Ok(index), true) => {
+                self.scrolls.remove(index);
             }
-            (Some(index), false) => {
+            (Ok(index), false) => {
                 self.scrolls[index] = ScrollOffset {
                     slot: node.slot,
                     generation: node.generation,
@@ -139,10 +141,10 @@ impl UiDocument {
                     y,
                 };
             }
-            (None, true) => {}
-            (None, false) => {
+            (Err(_), true) => {}
+            (Err(index), false) => {
                 self.reserve_scrolls(1)?;
-                self.scrolls.push(ScrollOffset {
+                self.scrolls.insert(index, ScrollOffset {
                     slot: node.slot,
                     generation: node.generation,
                     x,
@@ -155,13 +157,7 @@ impl UiDocument {
 
     /// A committed slot's own scroll offset.
     pub(super) fn scroll_of(&self, slot: u32) -> (f64, f64) {
-        if self.scrolls.is_empty() {
-            return (0.0, 0.0);
-        }
-        self.scrolls
-            .iter()
-            .find(|entry| entry.slot == slot)
-            .map_or((0.0, 0.0), |entry| (entry.x, entry.y))
+        entry_of(&self.scrolls, slot).map_or((0.0, 0.0), |index| (self.scrolls[index].x, self.scrolls[index].y))
     }
 
     /// How far a committed slot is drawn up and left of where it is laid out: its ancestors' offsets, up to the
@@ -366,9 +362,8 @@ impl UiDocument {
 
     /// After a batch: forget the offsets of removed nodes, and clamp the others to how far their nodes scroll now.
     pub(super) fn clamp_scrolls(&mut self) {
-        let mut index = 0;
-        while index < self.scrolls.len() {
-            let entry = self.scrolls[index];
+        let mut scrolls = std::mem::take(&mut self.scrolls);
+        scrolls.retain_mut(|entry| {
             let live = self
                 .slots
                 .get(entry.slot as usize)
@@ -381,14 +376,9 @@ impl UiDocument {
             } else {
                 [(0.0, 0.0); 2]
             };
-            let (x, y) = (entry.x.clamp(across.0, across.1), entry.y.clamp(down.0, down.1));
-            if x == 0.0 && y == 0.0 {
-                self.scrolls.swap_remove(index);
-            } else {
-                self.scrolls[index].x = x;
-                self.scrolls[index].y = y;
-                index += 1;
-            }
-        }
+            (entry.x, entry.y) = (entry.x.clamp(across.0, across.1), entry.y.clamp(down.0, down.1));
+            entry.x != 0.0 || entry.y != 0.0
+        });
+        self.scrolls = scrolls;
     }
 }

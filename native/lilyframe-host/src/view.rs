@@ -1460,16 +1460,16 @@ impl View {
     /// What the user is in the middle of on the page's nodes, taken out of the view before they change.
     fn let_go(&mut self) -> Hands {
         use std::mem::take;
-        let at = |n: usize| self.doc.scroll_offsets().find(|o| o.0 == n).map_or((0.0, 0.0), |o| (o.1, o.2));
+        let offsets: HashMap<usize, (f64, f64)> = self.doc.scroll_offsets().map(|(n, x, y)| (n, (x, y))).collect();
         // (One put back already and moved since is where it was moved to. As it was put here says nothing of the next nodes,
         // laid out anew: kept, two compilations in one turn of a script left every box at its start.)
         let still = |s: PutBack| {
-            let now = at(s.node);
+            let now = offsets.get(&s.node).copied().unwrap_or_default();
             PutBack { to: if s.put.is_some_and(|put| put != now) { now } else { s.to }, put: None, ..s }
         };
         let dormant_scrolls: Vec<PutBack> = take(&mut self.dormant_scrolls).into_iter().map(still).collect();
-        let waits = |n: usize| dormant_scrolls.iter().any(|s| s.node == n);
-        let scrolls = self.doc.scroll_offsets().filter(|o| !waits(o.0)).map(|(node, x, y)| PutBack { node, to: (x, y), put: None }).collect();
+        let waits: HashSet<usize> = dormant_scrolls.iter().map(|s| s.node).collect();
+        let scrolls = self.doc.scroll_offsets().filter(|o| !waits.contains(&o.0)).map(|(node, x, y)| PutBack { node, to: (x, y), put: None }).collect();
         let dates = self.dates_touched.drain(..).filter_map(|n| Some((n, self.page.nodes.get(n)?.date_input.clone()?))).collect();
         let selected = (self.selection.anchor, self.selection.focus);
         self.selection.reset();
@@ -1608,23 +1608,16 @@ impl View {
     /// and may give a box less to scroll. One moved since goes no more. No scroll event: nothing moved for the scripts.
     pub(crate) fn put_scrolls_back(&mut self) {
         let mut scrolls = std::mem::take(&mut self.dormant_scrolls);
-        scrolls.retain_mut(|s| {
-            let now = self.doc.scroll_offsets().find(|o| o.0 == s.node).map_or((0.0, 0.0), |o| (o.1, o.2));
-            if s.put.is_some_and(|put| put != now) {
-                return false;
-            }
-            if now != s.to {
-                let told = self.doc.scrolled.contains(&s.node);
-                let put = self.doc.scroll(s.node, s.to.0, s.to.1).map_or(now, |state| (state.x, state.y));
-                s.put = Some(put);
-                if !told {
-                    self.doc.scrolled.retain(|&m| m != s.node);
-                }
-            } else {
-                s.put = Some(now);
-            }
-            true
-        });
+        // (Found once for them all: a page of 40,000 boxes scrolled is compiled again too.)
+        let offsets: HashMap<usize, (f64, f64)> = self.doc.scroll_offsets().map(|(n, x, y)| (n, (x, y))).collect();
+        let at = |n: usize| offsets.get(&n).copied().unwrap_or_default();
+        scrolls.retain(|s| s.put.is_none_or(|put| put == at(s.node)));
+        let away: Vec<(usize, f64, f64)> = scrolls.iter().filter(|s| at(s.node) != s.to).map(|s| (s.node, s.to.0, s.to.1)).collect();
+        let mut put = self.doc.scroll_back(&away).into_iter();
+        for s in &mut scrolls {
+            let now = at(s.node);
+            s.put = Some(if now == s.to { now } else { put.next().flatten().unwrap_or(now) });
+        }
         if self.adoption.is_some() {
             self.dormant_scrolls = scrolls;
         }

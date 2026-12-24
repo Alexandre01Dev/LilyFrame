@@ -4592,6 +4592,47 @@ mod tests {
         assert_eq!((at(&view, "a"), at(&view, "b"), at(&view, "c")), ((30.0, 50.0), (0.0, 5.0), (0.0, 0.0)));
     }
 
+    /// A page of forty thousand boxes, each scrolled, compiled again: how long until its first frame. (Run by hand, in
+    /// release: `--release -- --ignored forty_thousand --nocapture`.)
+    #[test]
+    #[ignore = "a time"]
+    fn a_page_of_forty_thousand_boxes_scrolled_is_compiled_again() {
+        let count = 40_000;
+        let (mut live, mut view, elements) = laid_out(&"<div class=box><div style='height: 90px'></div></div>".repeat(count));
+        // (Not the page itself, which scrolls with its window.)
+        let boxes: Vec<usize> = (1..view.page.nodes.len()).filter(|&n| view.page.nodes[n].style.scroll_container()).collect();
+        let since = |from: std::time::Instant| from.elapsed().as_secs_f64() * 1000.0;
+        let from = std::time::Instant::now();
+        let scrolled = boxes.iter().filter(|&&n| view.doc.scroll(n, 0.0, 1.0 + (n % 40) as f64).is_some_and(|s| s.y != 0.0)).count();
+        eprintln!("{scrolled} boxes scrolled one after the other: {:.0} ms", since(from));
+        assert_eq!(scrolled, count);
+        view.doc.take_scrolled();
+        let where_they_are = |view: &crate::view::View| {
+            let mut all: Vec<_> = view.doc.scroll_offsets().collect();
+            all.sort_by_key(|o| o.0);
+            all
+        };
+        let before = where_they_are(&view);
+        for _ in 0..3 {
+            let mut times = Vec::new();
+            let from = std::time::Instant::now();
+            recompile_into(&mut live, &mut view, &elements).unwrap();
+            times.push(since(from));
+            // (A script reads a box, twice.)
+            for _ in 0..2 {
+                let from = std::time::Instant::now();
+                view.lay_out_as_shown(400.0, 300.0).unwrap();
+                times.push(since(from));
+            }
+            let (from, bounds) = (std::time::Instant::now(), view.bounds);
+            view.frame(&mut crate::test_host::Glyphless, &mut crate::draw::DrawList::new(), bounds, 1.0).unwrap();
+            times.push(since(from));
+            eprintln!("compiled again, laid out, laid out, drawn: {times:.0?} ms, {:.0} in all", times.iter().sum::<f64>());
+            assert_eq!(where_they_are(&view), before);
+        }
+        assert_eq!(view.doc.take_scrolled(), Vec::<usize>::new());
+    }
+
     /// What the user is in the middle of goes on on its elements: the text typed, its caret and what it undoes, a selection
     /// being dragged, a press, the wheel's turn and the pinch of the window.
     #[test]

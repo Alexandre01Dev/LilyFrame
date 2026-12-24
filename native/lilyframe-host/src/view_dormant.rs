@@ -340,8 +340,8 @@ impl View {
         match change {
             Ok(Some(change)) => {
                 // (By their places before it: `rebase` gives them their new ones.)
-                let waits = |n: usize| self.dormant_scrolls.iter().any(|s| s.node == n);
-                let before = self.doc.scroll_offsets().filter(|o| !waits(o.0)).map(|(node, x, y)| PutBack { node, to: (x, y), put: None });
+                let waits: std::collections::HashSet<usize> = self.dormant_scrolls.iter().map(|s| s.node).collect();
+                let before = self.doc.scroll_offsets().filter(|o| !waits.contains(&o.0)).map(|(node, x, y)| PutBack { node, to: (x, y), put: None });
                 let before: Vec<PutBack> = before.collect();
                 self.dormant_scrolls.extend(before);
                 if let Err(e) = self.rebase(&change) {

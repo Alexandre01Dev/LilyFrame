@@ -2161,6 +2161,44 @@ impl Document {
         Some(state)
     }
 
+    /// `scroll` for many boxes at once, where each was put (None: a node with no box). It is said of none that it moved
+    /// (`take_scrolled`): they are put back where they were.
+    pub(crate) fn scroll_back(&mut self, boxes: &[(usize, f64, f64)]) -> Vec<Option<(f64, f64)>> {
+        /// What the core takes in one call.
+        const MOST: usize = 10_000;
+        let mut put = Vec::with_capacity(boxes.len());
+        for boxes in boxes.chunks(MOST) {
+            let entry = |&(n, x, y): &(usize, f64, f64)| core::Scroll { node: self.ids.get(n).copied().unwrap_or_default(), x, y, ..Default::default() };
+            let entries: Vec<core::Scroll> = boxes.iter().map(entry).collect();
+            let mut states = vec![core::Scroll::default(); entries.len()];
+            let mut out = core::PointerResult::default();
+            let count = entries.len() as u32;
+            // SAFETY: as many entries as said, and room for a state each.
+            let status = unsafe { core::lf_ui_document_set_scroll(self.doc, entries.as_ptr(), count, states.as_mut_ptr(), count, &mut out) };
+            let has_box = |state: &core::Scroll| status == core::OK && state.node != core::NodeId::default();
+            put.extend(states.iter().map(|state| has_box(state).then_some((state.x, state.y))));
+        }
+        if put.iter().all(Option::is_none) {
+            return put;
+        }
+        self.scrolled_since_read = true;
+        self.layout_owed |= !self.anchor_records.is_empty();
+        let moved = |(&(n, ..), put): (&(usize, f64, f64), &Option<(f64, f64)>)| Some((self.ids[n], (*put)?));
+        let mut moved: std::collections::HashMap<NodeId, (f64, f64)> = boxes.iter().zip(&put).filter_map(moved).collect();
+        for (id, x, y) in &mut self.offsets {
+            if let Some(to) = moved.remove(id) {
+                (*x, *y) = to;
+            }
+        }
+        // (In the order asked for, those that had none.)
+        let new = boxes.iter().filter_map(|&(n, ..)| moved.remove_entry(self.ids.get(n)?)).map(|(id, (x, y))| (id, x, y));
+        self.offsets.extend(new);
+        self.offsets.retain(|&(_, x, y)| x != 0.0 || y != 0.0);
+        self.offsets_serial += 1;
+        self.offsets_when = Some(std::time::Instant::now());
+        put
+    }
+
     /// A scroll container's offset as the core has it now (none at the origin).
     fn set_offset(&mut self, id: NodeId, x: f64, y: f64) {
         let at = self.offsets.iter().position(|o| o.0 == id);
