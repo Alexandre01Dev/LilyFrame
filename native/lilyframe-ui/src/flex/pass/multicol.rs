@@ -58,8 +58,8 @@ const FLOAT_BAND_BUDGET: usize = 4096;
 /// column's end (`BAND_PROBE`), which gives the room its first row has, from its content box's top; the second, it is
 /// laid out in those rows (`Pass::share_banded`) and the outer columns move each row as a piece (`Fragmentation`
 /// `Bands`). `outer` and `node`, that room, the outer columns' height and pitch; once laid out, how many rows it took and
-/// how high its last is (`rows` 0 before), and whether its first piece did not fit that room (`pushed`: the outer columns
-/// break before it, its first row a column high but for its block-start border and padding).
+/// how high its last is (`rows` 0 before). Where its first piece did not fit that room, it is a column's height less its
+/// block-start border and padding, and the outer columns take the row on as anything that does not fit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Band {
     pub(crate) outer: u32,
@@ -69,7 +69,6 @@ pub(crate) struct Band {
     pub(crate) pitch: f64,
     pub(crate) rows: u32,
     pub(crate) last: f64,
-    pub(crate) pushed: bool,
 }
 
 impl Workspace {
@@ -2755,7 +2754,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let lists = (&mut items[..], &mut placement[..], &mut tops, &mut [][..]);
             let (rows, last, filled, room, _) =
                 self.share_banded(node, lists, count, band, head, definite, (!multicol.fills_sequentially(), &mut []))?;
-            let band = Band { rows, last, room, pushed: band.pushed || room > band.room + 1e-9, ..band };
+            let band = Band { rows, last, room, ..band };
             self.ws.bands[at] = band;
             let shift = |column: u32| f64::from(column % count) * pitch + f64::from(column / count) * band.pitch;
             let lift = |column: u32| if column >= count { band.room - band.height } else { 0.0 };
@@ -3130,8 +3129,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if !shifts.is_empty() {
                 shift_pieces(&mut items, &mut boxes, &shifts);
             }
-            let pushed = band.pushed || shared.room > band.room + 1e-9;
-            let band = Band { rows: shared.outers, last: shared.last, room: shared.room, pushed, ..band };
+            let band = Band { rows: shared.outers, last: shared.last, room: shared.room, ..band };
             self.ws.bands[at] = band;
             for own in &mut own_statics {
                 own.row = own.row.saturating_mul(2).min(shared.rows.len().saturating_sub(1) as u32);
@@ -3167,8 +3165,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if !shifts.is_empty() {
                 shift_pieces(&mut items, &mut boxes, &shifts);
             }
-            let pushed = band.pushed || room > band.room + 1e-9;
-            let band = Band { rows: outer, last, room, pushed, ..band };
+            let band = Band { rows: outer, last, room, ..band };
             self.ws.bands[at] = band;
             // (Its own absolute boxes' rows of columns, a spanner after each: `OwnStatic::row`.)
             for own in &mut own_statics {
@@ -3214,8 +3211,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if !shifts.is_empty() {
                 shift_pieces(&mut items, &mut boxes, &shifts);
             }
-            let pushed = band.pushed || room > band.room + 1e-9;
-            let band = Band { rows, last, room, pushed, ..band };
+            let band = Band { rows, last, room, ..band };
             self.ws.bands[at] = band;
             let tops_end = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
             let plan = RowPlan { first: 0, end: items.len() as u32, tops_start: 0, tops_end, row_top: 0.0, height: band.height, delta: 0.0, band: None, parts: 0 };
@@ -4344,7 +4340,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let content = items[start..end].iter().map(ColumnItem::bottom).fold(0.0, f64::max);
             let mut own_tops: Vec<Tops> = Vec::new();
             let (own_rows, last, own_filled, own_room, _) = if start < end {
-                let band = Band { outer: NONE, node, room, height: height.min(most), pitch: 0.0, rows: 0, last: 0.0, pushed: false };
+                let band = Band { outer: NONE, node, room, height: height.min(most), pitch: 0.0, rows: 0, last: 0.0 };
                 let lists = (&mut items[start..end], &mut placement[start..end], &mut own_tops, &mut [][..]);
                 self.share_banded(node, lists, count, band, 0.0, None, (balance, &mut []))?
             } else {
@@ -5253,7 +5249,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             }
             self.ws.bands.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
-            self.ws.bands.push(Band { outer: node, node: laid.node, room, height, pitch: columns.width + columns.gap, rows: 0, last: 0.0, pushed: false });
+            self.ws.bands.push(Band { outer: node, node: laid.node, room, height, pitch: columns.width + columns.gap, rows: 0, last: 0.0 });
         }
         self.ws.index_bands().map_err(|error| self.fail(node, error))
     }
@@ -7596,9 +7592,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         top,
                         height,
                         margin_after: if end { laid.margins.bottom } else { 0.0 },
-                        // (Its first piece did not fit the room: the columns break before it, `Band::pushed`.)
-                        flags: if row == 0 { before.get() | if own.pushed { multicol_flags::BREAK_BEFORE } else { 0 } } else { 0 }
-                            | if end { flags & AFTER } else { 0 },
+                        // (No break is asked before its first row where that did not fit the room: it breaks for want of room, as
+                        // a flex item does without its line, and as columns that are balanced may grow for it.)
+                        flags: if row == 0 { before.get() } else { 0 } | if end { flags & AFTER } else { 0 },
                         sliceable: false,
                         head: if row == 0 { head } else { 0.0 },
                         lead: 0.0,
@@ -9885,7 +9881,7 @@ mod tests {
     #[test]
     fn bands_and_fragments_are_found_without_a_walk() {
         let mut ws = Workspace::default();
-        let band = |outer, node, room| Band { outer, node, room, height: 100.0, pitch: 50.0, rows: 0, last: 0.0, pushed: false };
+        let band = |outer, node, room| Band { outer, node, room, height: 100.0, pitch: 50.0, rows: 0, last: 0.0 };
         ws.bands.extend([band(3, 8, 10.0), band(1, 5, 20.0), band(3, 5, 30.0), band(1, 9, 40.0)]);
         ws.index_bands().unwrap();
         assert_eq!(ws.band_of_node(5, None), Some(2), "the last asked for");
