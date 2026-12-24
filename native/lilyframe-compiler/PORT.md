@@ -419,6 +419,13 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   - An unregistered custom property in keyframes switches at 0.5 of each interval, as a script's discrete properties do
     (`motion::Discrete`; `ANIMATION_CUSTOM`, 70). The host has the element restyled at a switch only, and keyframes of
     one that no rule, keyframe or attribute under the element reads record nothing (`Compilation::custom_keys`).
+  - Each property has its own keyframes, those that give it (`0%{left:0} 50%{opacity:.5} 100%{left:9px}` moves `left` through
+    half way), and an end that none gives is neutral: what the animations before this one, a script's over CSS ones, make of
+    the element at that time, not its own value (`fadeIn 1s both, fadeOut 1s 3s forwards`). A transition is not under them:
+    Chromium 152 starts from where it goes. What each keyframe leaves out is recorded when one does (`motion::Gap`;
+    `ANIMATION_GAPS`, 72), and read again over the values below only when an animation under it moves the same one
+    (`Animation::at_over`). Not yet: `translate`, `rotate`, `scale` and `transform` are one value here, `commitStyles` reads
+    the element's own values for a neutral end, and a registered custom property's neutral ends are its own values.
   - Scroll snapping (CSS Scroll Snap 1; the C# ignores it): `scroll-snap-*`, `scroll-margin` and `scroll-padding` computed to
     physical sides and recorded where a box snaps or is snapped to (`compiler/snap.rs`; `SCROLL_SNAP`, 71). The host finds
     where a container rests (`snap.rs`), as Chromium 152 does.

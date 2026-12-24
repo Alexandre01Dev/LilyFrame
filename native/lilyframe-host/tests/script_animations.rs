@@ -161,6 +161,38 @@ fn a_discrete_property_restyles_the_element_at_half_way_and_commit_styles_reads_
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A script's animation is over its element's CSS ones: an end it does not give is what they make of the box, 175 wide half
+/// way from 50 to 300 (the values are Chromium 152's).
+#[test]
+fn a_script_animation_starts_from_what_the_css_one_makes() {
+    let page = "<!doctype html><html><head><style>@keyframes e{to{width:300px}}div{width:50px;height:5px;animation:e 4s -2s linear paused}</style></head>\
+        <body><div></div><script>1</script></body></html>";
+    let dir = site("over", page);
+    let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    opened.view.motion_virtual_clock = true;
+    let dom = opened.dom.take().unwrap();
+    let (node, element) = the_box(&opened.view, &dom);
+    let queue = Rc::new(RefCell::new(Vec::new()));
+    let mut world = Records(queue.clone());
+    let mut scripts = Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    let mut widths = Vec::new();
+    // `el.animate([{width: '0px', offset}], {duration: 4000, fill: 'both'})`, held at a time.
+    for (offset, time) in [(0, 2000), (0, 1000), (1, 2000), (1, 1000)] {
+        queue.borrow_mut().push(format!(
+            r#"{{"o":"anim","k":"set","u":"s1","i":{element},"f":[{{"o":{offset},"e":"linear","d":[["width","0px"]]}}],"t":{{"d":4000,"de":0,"ed":0,"n":1,"s":0,"di":"normal","fi":"both","e":"linear"}},"s":{{"st":null,"h":{time},"r":1}}}}"#
+        ));
+        scripts.frame(&mut world, &mut opened.view);
+        draw(&mut opened.view);
+        widths.push(opened.view.page.nodes[node].style.length_of(lilyframe_compiler::motion::length::WIDTH).value);
+    }
+    queue.borrow_mut().push(r#"{"o":"anim","k":"cancel","u":"s1"}"#.into());
+    scripts.frame(&mut world, &mut opened.view);
+    draw(&mut opened.view);
+    widths.push(opened.view.page.nodes[node].style.length_of(lilyframe_compiler::motion::length::WIDTH).value);
+    assert_eq!(widths, [87.5, 43.75, 87.5, 131.25, 175.0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The real bridge (`LFH_JSBRIDGE`, skipped without it): `el.animate` from the page's script moves the box a frame
 /// after another at the capture's clock, leaves it at its own value after its end (no fill), and its `finished`
 /// resolves then, with the animation finished at its end time.

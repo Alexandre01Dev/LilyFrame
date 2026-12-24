@@ -3550,28 +3550,32 @@ impl Compilation {
             let mut fields = field::NONE;
             // The lengths its keyframes move, in the order of their kinds (a SortedSet in the C#).
             let mut lengths: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
-            let mut frame = |this: &mut Self,
-                             offset: f64,
-                             declarations: &[crate::css_parser::Declaration],
-                             fields: &mut u32,
-                             lengths: &mut std::collections::BTreeSet<u8>|
-             -> Keyframe {
+            // What each keyframe gives.
+            let mut keys: Vec<(f64, u64)> = Vec::new();
+            let mut frame = |this: &mut Self, offset: f64, declarations: &[crate::css_parser::Declaration]| -> Keyframe {
                 let easing = keyframe_easing(declarations, timing.easing.clone(), not_drawn);
                 let declarations: Vec<&crate::css_parser::Declaration> =
                     declarations.iter().filter(|d| d.property != "animation-timing-function").collect();
-                this.keyframe_of(before, parent, is_root, tag, own_opacity, offset, &declarations, easing, fields, lengths, &dependents, &important)
+                let (mut own, mut moved) = (field::NONE, std::collections::BTreeSet::new());
+                let made =
+                    this.keyframe_of(before, parent, is_root, tag, own_opacity, offset, &declarations, easing, &mut own, &mut moved, &dependents, &important);
+                let key = (offset, crate::motion::given(own, moved.iter().copied()));
+                keys.insert(if offset > 0.0 { keys.len() } else { 0 }, key);
+                fields |= own;
+                lengths.extend(moved);
+                made
             };
             let mut frames: Vec<Keyframe> = Vec::new();
             for (offset, declarations) in &by_offset {
-                frames.push(frame(self, *offset, declarations, &mut fields, &mut lengths));
+                frames.push(frame(self, *offset, declarations));
             }
             // The implicit first and last keyframes: the element's own values (§4).
             if frames.is_empty() || frames[0].offset > 0.0 {
-                let first = frame(self, 0.0, &[], &mut fields, &mut lengths);
+                let first = frame(self, 0.0, &[]);
                 frames.insert(0, first);
             }
             if frames[frames.len() - 1].offset < 1.0 {
-                let last = frame(self, 1.0, &[], &mut fields, &mut lengths);
+                let last = frame(self, 1.0, &[]);
                 frames.push(last);
             }
             let discrete = self.custom_keys(element, &rules, &timing.easing);
@@ -3594,6 +3598,7 @@ impl Compilation {
                 end_delay: 0.0,
                 easing: Easing::linear(),
                 discrete,
+                gaps: crate::motion::gaps_of(&keys),
             });
         }
         result
@@ -3708,6 +3713,7 @@ impl Compilation {
                 end_delay: 0.0,
                 easing: Easing::linear(),
                 discrete: Vec::new(),
+                gaps: Vec::new(),
             });
         }
         (!out.is_empty()).then_some(out)
@@ -3984,23 +3990,31 @@ impl Compilation {
             let mut fields = field::NONE;
             let mut lengths: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
             let mut frames: Vec<crate::motion::Keyframe> = Vec::new();
+            // What each keyframe gives.
+            let mut keys: Vec<(f64, u64)> = Vec::new();
             for k in keyframes {
                 let declarations = group_declarations(k, &names);
                 if declarations.is_empty() {
                     continue;
                 }
                 let refs: Vec<&crate::css_parser::Declaration> = declarations.iter().collect();
-                let frame = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), k.offset, &refs, k.easing.clone(), &mut fields, &mut lengths, &[], &important);
+                let (mut own, mut moved) = (field::NONE, std::collections::BTreeSet::new());
+                let frame = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), k.offset, &refs, k.easing.clone(), &mut own, &mut moved, &[], &important);
+                keys.push((k.offset, crate::motion::given(own, moved.iter().copied())));
+                fields |= own;
+                lengths.extend(moved);
                 frames.push(frame);
             }
             // The neutral keyframes: the element's own values (Blink's synthetic keyframes, eased linearly).
             if frames.first().is_none_or(|f| f.offset > 0.0) {
                 let first = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 0.0, &[], Easing::linear(), &mut fields, &mut lengths, &[], &important);
                 frames.insert(0, first);
+                keys.insert(0, (0.0, 0));
             }
             if frames.last().is_none_or(|f| f.offset < 1.0) {
                 let last = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[], &important);
                 frames.push(last);
+                keys.push((1.0, 0));
             }
             if !transformable {
                 fields &= !field::TRANSFORM;
@@ -4024,6 +4038,7 @@ impl Compilation {
                 end_delay: timing.end_delay,
                 easing: timing.easing.clone(),
                 discrete: Vec::new(),
+                gaps: crate::motion::gaps_of(&keys),
             });
         }
         Ok(effect)
