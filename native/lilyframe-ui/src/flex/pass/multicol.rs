@@ -159,6 +159,10 @@ pub(crate) struct ColumnItem {
     /// Their block-end border and padding when the piece is not one of theirs (theirs is their last fragment's):
     /// every fragment of theirs ends with them, so the piece's column holds them after it.
     pub clone_tail: f64,
+    /// The block-end border and padding of its own `clone` box in the piece: at the end of one that may be cut, whose last
+    /// cut needs none of `clone_tail` for them, or the piece itself, which no break comes before, as every fragment ends
+    /// with them (Chromium 152, WPT css-break `box-decoration-break-clone-011`, `-018`).
+    pub clone_end: f64,
     /// What `text-box-trim` takes over a line that is its column's first and under one that ends a column, off `clone_head`
     /// and `clone_tail` (`Pass::trim_costs`).
     pub trims: [f64; 2],
@@ -453,6 +457,7 @@ impl ColumnItem {
             tail: true,
             clone_head: 0.0,
             clone_tail: 0.0,
+            clone_end: 0.0,
             trims: [0.0; 2],
             trimmed: false,
         }
@@ -937,7 +942,7 @@ impl Filling<'_, '_> {
                         || top >= at.top + height - reserve - 1e-9
                         || top + item.head > at.top + height - reserve + 1e-9 && top > at.top + 1e-9
                 } else {
-                    forced || used > height + 1e-9
+                    forced || used > height + 1e-9 && !(item.tail && item.clone_end > 0.0)
                 };
                 if breaks {
                     // A line of a split block may take lines before it along (`orphans`, `widows`): the column starts
@@ -998,7 +1003,8 @@ impl Filling<'_, '_> {
                 let (reserve, repeat) =
                     if height - item.clone_tail - item.clone_head < crate::text::unit() { (0.0, 0.0) } else { (item.clone_tail, item.clone_head) };
                 let step = height - reserve - repeat;
-                let over = item.bottom() + at.shift - at.top - (height - reserve) - 1e-9;
+                let own = item.clone_end.min(reserve);
+                let over = item.bottom() + at.shift - at.top - (height - reserve + own) - 1e-9;
                 if over > 0.0 {
                     let cuts = (over / step).ceil().min(f64::from(MAX_SLICED_COLUMNS.saturating_sub(at.column))) as u32;
                     if cuts > 0 {
@@ -1279,6 +1285,7 @@ fn rest_piece() -> ColumnItem {
         tail: false,
         clone_head: 0.0,
         clone_tail: 0.0,
+        clone_end: 0.0,
         trims: [0.0; 2],
         trimmed: false,
     }
@@ -1836,6 +1843,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             tail: false,
             clone_head: 0.0,
             clone_tail: 0.0,
+            clone_end: 0.0,
             trims: [0.0; 2],
             trimmed: false,
         };
@@ -4050,11 +4058,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let broken = laid_box.split || laid_box.lines != NONE;
             let (head, tail) = (self.head_of(record), self.tail_of(record));
             let last = pieces.end - 1;
+            // What of a border box's height is past its content counts them in every fragment (Chromium 152, probed: one 130
+            // high in columns 100 high goes 30 into the second, its content box as high, 100, goes 60 into it).
+            let border_box = self.own_style(record.node).box_sizing == BoxSizing::BorderBox;
             for (index, item) in items[pieces.clone()].iter_mut().enumerate() {
+                if border_box && (!broken || item.flags & OWN_HEIGHT != 0 && item.line == laid_box.first) {
+                    continue;
+                }
                 item.clone_head += head;
                 // (Its own block-end border and padding, a piece of their own after its content, end it once.)
-                if !(broken && tail > 0.0 && pieces.start + index == last) {
+                if broken && tail > 0.0 && pieces.start + index == last {
+                    item.clone_end = tail;
+                } else {
                     item.clone_tail += tail;
+                    if !broken {
+                        item.clone_end = tail;
+                    }
                 }
             }
         }
@@ -4211,14 +4230,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// The block-start and block-end border and padding of the `clone` boxes around `laid_box`: where its fragments
     /// after its first start, below their row's top, and where those before its last end, above their row's bottom.
     /// Its first piece's costs less its own (none at all on a page without `clone`).
-    fn clone_around(&self, laid_box: &ColumnBox, items: &[ColumnItem]) -> (f64, f64) {
+    fn clone_around(&self, boxes: &[ColumnBox], laid_box: &ColumnBox, items: &[ColumnItem]) -> (f64, f64) {
         let Some(item) = items.get(laid_box.first as usize).filter(|_| laid_box.last > laid_box.first) else {
             return (0.0, 0.0);
         };
         if item.clone_head == 0.0 && item.clone_tail == 0.0 && item.trims == [0.0; 2] {
             return (0.0, 0.0);
         }
-        let (head, tail) = self.own_clone(laid_box, items);
+        let (head, mut tail) = self.own_clone(laid_box, items);
+        // (A table's repeated footer is in it: its first piece may be of the rows, which keep the room for that. Its header,
+        // before them, keeps none.)
+        if laid_box.repeated[0] == NONE && let Some(footer) = boxes.get(laid_box.repeated[1] as usize) && item.clone_tail > 0.0 {
+            let style = self.own_style(self.ws.records[laid_box.record as usize].node);
+            tail += footer.height + if style.table.collapse { 0.0 } else { style.table.spacing_y.max(0.0) };
+        }
         ((item.clone_head + item.trims[0] - head).max(0.0), (item.clone_tail + item.trims[1] - tail).max(0.0))
     }
 
@@ -4275,6 +4300,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             if let Some(footer) = footer {
                 boxes[footer].repeated = [header.map_or(start, |header| boxes[header].first), start];
+                boxes[table].repeated[1] = footer as u32;
             }
             // Its header goes on with its first row, never alone at a column's end (Chromium 152, probed: a header 20
             // high 70 down columns 100 high, before a row 30 high, goes to the next column with it), and the grid's
@@ -4578,6 +4604,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 tail: false,
                 clone_head: 0.0,
                 clone_tail: 0.0,
+                clone_end: 0.0,
                 trims: [0.0; 2],
                 trimmed: false,
             });
@@ -4852,6 +4879,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         tail: false,
                         clone_head: 0.0,
                         clone_tail: 0.0,
+                        clone_end: 0.0,
                         trims: [0.0; 2],
                         trimmed: false,
                     });
@@ -4916,6 +4944,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         tail: false,
                         clone_head: 0.0,
                         clone_tail: 0.0,
+                        clone_end: 0.0,
                         trims: [0.0; 2],
                         trimmed: false,
                     });
@@ -4964,6 +4993,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     tail: false,
                     clone_head: 0.0,
                     clone_tail: 0.0,
+                    clone_end: 0.0,
                     trims: [0.0; 2],
                     trimmed: false,
                 });
@@ -5070,6 +5100,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         tail: false,
                         clone_head: 0.0,
                         clone_tail: 0.0,
+                        clone_end: 0.0,
                         trims: [0.0; 2],
                         trimmed: false,
                     });
@@ -5491,7 +5522,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let end = placement[last as usize - 1].1;
                 if row_first != row_last || end > placement[first as usize].0 {
                     let row = &rows[row_last];
-                    let (above, _) = self.clone_around(laid_box, items);
+                    let (above, _) = self.clone_around(boxes, laid_box, items);
                     runs.push((from, from));
                     rects.push(Rect {
                         x: layout_unit(laid_box.x + shift(row, end)),
@@ -5513,8 +5544,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // In `clone` boxes: its fragments after its first start below their border and padding, those before its
             // last end above them; one of its own repeats its own in each fragment (Blink 158, WPT css-break
             // `box-decoration-break-clone-001`: a child 140 high in a box of 15 at both ends, 70 in each column).
-            let (above, below) = self.clone_around(laid_box, items);
-            let (own_head, own_tail) = self.own_clone(laid_box, items);
+            let (above, below) = self.clone_around(boxes, laid_box, items);
+            let (own_head, own_tail) = match self.own_style(laid.node).box_sizing {
+                BoxSizing::BorderBox => (0.0, 0.0),
+                BoxSizing::ContentBox => self.own_clone(laid_box, items),
+            };
             let [over, under] = trimmed(laid_box);
             let own_end = (row_first == row_last).then(|| {
                 let row = &rows[row_first];
@@ -5865,7 +5899,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     own.iter().map(|&(row, start, end, _)| shift(&rows[row as usize], start).min(shift(&rows[row as usize], end))).fold(f64::INFINITY, f64::min);
                 let start = self.ws.fragment_runs.len();
                 self.ws.fragment_runs.try_reserve(own.len()).map_err(|_| allocation_failed())?;
-                let (above, below) = self.clone_around(&laid_box, items);
+                let (above, below) = self.clone_around(boxes, &laid_box, items);
                 for (at, &(row, first, last, piece)) in own.iter().enumerate() {
                     let row = &rows[row as usize];
                     let (row_top, row_bottom) = row_box(row, first);
@@ -6178,7 +6212,7 @@ struct ColumnBox {
     order: u32,
     /// A table's footer group repeated in each of its fragments (`Pass::repeat_costs`): the piece its table's grid
     /// starts with, in whose column its box is, that of its first fragment, and its grid's first piece below its header
-    /// (`NONE`: none).
+    /// (`NONE`: none). Its table's: no piece, and the footer.
     repeated: [u32; 2],
     /// A multi-column container nested in these columns, in rows that go on in them: its `Band` in `Workspace::bands`,
     /// or `BAND_PROBE` before they are known (`NONE`: none).
@@ -6509,6 +6543,7 @@ mod tests {
             tail: false,
             clone_head: 0.0,
             clone_tail: 0.0,
+            clone_end: 0.0,
             trims: [0.0; 2],
             trimmed: false,
         }

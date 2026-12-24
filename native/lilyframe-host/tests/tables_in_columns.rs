@@ -100,3 +100,38 @@ fn an_outlined_box_is_broken_as_another() {
         ],
     );
 }
+
+/// With `box-decoration-break: clone` each fragment has the border and padding of both ends, in the height told of a border box.
+#[test]
+fn a_box_that_clones_its_decorations_ends_in_each_fragment() {
+    check(
+        "cloned",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .c{box-decoration-break:clone;border:solid;border-width:10px 0 12px;padding:3px 0 5px;} .b{box-sizing:border-box} .r{break-inside:avoid} .m{contain:size} .a{height:10px}",
+        &[
+            (r#"<section><div id=a class=c style="height:70px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 100.0, 100.0], [110.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=c style="height:140px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [220.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=c style="height:200px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 320.0, 100.0], [220.0, 90.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=c style="height:210px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 320.0, 100.0], [330.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=c style="height:280px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 430.0, 100.0], [440.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:100px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 100.0, 100.0], [110.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:101px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [110.0, 1.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:110px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [110.0, 10.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:130px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [110.0, 30.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:150px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [110.0, 50.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:200px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [220.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:210px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 320.0, 100.0], [220.0, 10.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:230px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 320.0, 100.0], [220.0, 30.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:270px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 320.0, 100.0], [220.0, 70.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:300px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 320.0, 100.0], [330.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:330px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 430.0, 100.0], [330.0, 30.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:150px"><p id=b style="margin:0;height:40px"></div><div id=c class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 13.0, 100.0, 40.0], [110.0, 50.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class="c b" style="height:200px"><p id=b style="margin:0;height:40px"></div><div id=c class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 13.0, 100.0, 40.0], [220.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=c><div id=b class=m style="height:100px"></div></div><div id=c class=a></div></section>"#, &[[0.0, 0.0, 100.0, 130.0], [0.0, 13.0, 100.0, 100.0], [110.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=c><div id=b class=a></div><div id=c class=m style="height:150px"></div></div><div id=d class=a></div></section>"#, &[[0.0, 0.0, 210.0, 180.0], [0.0, 13.0, 100.0, 10.0], [110.0, 13.0, 100.0, 150.0], [220.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=c><div id=b class=c style="height:200px"></div></div><div id=c class=a></div></section>"#, &[[0.0, 0.0, 540.0, 100.0], [0.0, 13.0, 540.0, 70.0], [550.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=c style="margin-bottom:30px;height:70px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 100.0, 100.0], [110.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=c style="margin-bottom:30px;height:60px"></div><div id=b class=a></div></section>"#, &[[0.0, 0.0, 100.0, 90.0], [110.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a style="height:60px"></div><div id=b class=c style="height:140px"></div><div id=c class=a></div></section>"#, &[[0.0, 0.0, 100.0, 60.0], [0.0, 0.0, 320.0, 100.0], [220.0, 90.0, 100.0, 10.0]]),
+        ],
+    );
+}
