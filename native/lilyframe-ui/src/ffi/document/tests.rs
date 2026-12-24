@@ -3107,6 +3107,40 @@ fn a_box_is_said_at_a_point_or_its_error() {
     assert_eq!(ask(&doc, ids[0], (5.0, 5.0)), failed(STALE_REVISION));
 }
 
+/// `lf_ui_document_read_client_rects`: a box for each line, their count alone when there is no room for them; and each error.
+#[test]
+fn client_rects_are_read_or_their_error_said() {
+    let (mut doc, ids) = box_over_two_lines();
+    let ask = |doc: &Doc, node: RawNodeId, room: usize| {
+        let (mut rects, mut count) = ([[-7.0f64; 4]; 4], 7);
+        // SAFETY: a live document, and writable ranges apart from it.
+        let status = unsafe { lf_ui_document_read_client_rects(doc.handle, node, rects.as_mut_ptr().cast(), room as u32, &mut count) };
+        (status, count, rects[..room].to_vec())
+    };
+    let untouched = [-7.0f64; 4];
+    assert_eq!(ask(&doc, ids[1], 2), (OK, 2, vec![[0.0, 10.0, 80.0, 0.0], [0.0, 20.0, 40.0, 0.0]]));
+    assert_eq!(ask(&doc, ids[1], 1), (BUFFER_TOO_SMALL, 2, vec![untouched]));
+    assert_eq!(ask(&doc, ids[1], 0), (BUFFER_TOO_SMALL, 2, Vec::new()));
+    assert_eq!(ask(&doc, ids[4], 2), (OK, 1, vec![[0.0, 10.0, 40.0, 10.0], untouched]));
+    assert_eq!(ask(&doc, RawNodeId::default(), 1), (WRONG_DOCUMENT, 7, vec![untouched]));
+    let (mut rects, mut count) = ([0.0f64; 8], 7);
+    let within = (&raw mut rects[1]).cast::<u32>();
+    // SAFETY: refused before any read or write, but the third, which asks for the count alone.
+    unsafe {
+        assert_eq!(lf_ui_document_read_client_rects(null_mut(), ids[1], rects.as_mut_ptr(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_client_rects(doc.handle, ids[1], null_mut(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_client_rects(doc.handle, ids[1], null_mut(), 0, &mut count), BUFFER_TOO_SMALL);
+        assert_eq!(lf_ui_document_read_client_rects(doc.handle, ids[1], rects.as_mut_ptr(), 2, null_mut()), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_client_rects(doc.handle, ids[1], rects.as_mut_ptr(), 2, within), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_client_rects(doc.handle, ids[1], doc.handle.cast(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_hold_layout(doc.handle, 1), OK);
+    }
+    assert_eq!(count, 2);
+    doc.apply_ok(&[remove_op(existing(ids[4]))]);
+    assert_eq!(ask(&doc, ids[4], 1), (STALE_ID, 7, vec![untouched]));
+    assert_eq!(ask(&doc, ids[1], 1), (STALE_REVISION, 7, vec![untouched]));
+}
+
 /// `lf_ui_document_inline_containing_block`: the block of an inline box over two lines, and each error, which leaves `out`
 /// as it was.
 #[test]

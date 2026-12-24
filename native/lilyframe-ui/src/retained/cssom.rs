@@ -411,6 +411,12 @@ impl UiDocument {
         around(corners)
     }
 
+    /// Where `part` of the box of `slot`, laid out at `rect` and at `place`, is drawn.
+    pub(super) fn part_drawn(&self, slot: u32, rect: Rect, part: Rect, place: &NodePlace) -> crate::flex::Rect {
+        let (dx, dy) = (rect.x - place.border_box.x, rect.y - place.border_box.y);
+        self.drawn_box(slot, part, crate::flex::Rect { x: part.x - dx, y: part.y - dy, width: part.width, height: part.height })
+    }
+
     /// A placed box's content box, its padding as its layout resolved it; None for one that is not shown.
     pub(super) fn content_box_of(&self, slot: u32) -> Option<super::paint::PaintRect> {
         let rect = self.slots.get(slot as usize)?.node.as_ref()?.rect?;

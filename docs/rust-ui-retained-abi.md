@@ -1692,6 +1692,17 @@ pages whose box starts above the page, which the scrolled page draws and the oth
 Known differences: Chromium's point is a rectangle of 1 px by 1, so that a box that starts at 87.906 is hit at 87, and here
 its edges are exact; a text under `display: contents` ends before its trailing space.
 
+`lf_ui_document_read_client_rects(document, node, rects, capacity, out_count)` gives a node's boxes where they are drawn, as
+`getClientRects` (CSSOM View 1 §6): x, y, width and height each, one for each line of an inline box or a text, from the first,
+else the box alone; none for a node without a box. `out_count` is their number, written for `LF_UI_OK` and for
+`LF_UI_BUFFER_TOO_SMALL`, which writes no rectangle (a null `rects` with a capacity of 0 asks for the count). A new call alone,
+as the one above.
+
+Known difference, kept: Chromium makes no box for an inline element that draws nothing itself, and its `getClientRects` then
+gives a rectangle for each of its children on a line: two for `<a>one <b>two</b></a>`, one for each run of a bidirectional
+text, one 0 wide for a `<br>`. The specification asks for one for each of the element's boxes, one a line: that is what is
+given here, and what Chromium gives as soon as the element has a border or a background.
+
 The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
 `stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is
 placed by its containing block, an ancestor of every anchor it may read, so a containing block answered from the cache is

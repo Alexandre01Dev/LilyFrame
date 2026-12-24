@@ -1,6 +1,6 @@
 //! Where an inline box or a text is on each of the lines it goes over: its rectangle is what surrounds them all, which
 //! holds what is beside it on its first and last lines. The lines of a container are broken for it when somebody asks
-//! (a press in such a box), as the painter breaks them (`UiDocument::told_lines`), and the last ones asked for
+//! (a press in such a box, `getClientRects`), as the painter breaks them (`UiDocument::told_lines`), and the last ones asked for
 //! are kept until the layout changes: no page pays for it at its layout.
 
 use super::paint::{LineBox, PaintRect};
@@ -135,6 +135,24 @@ impl UiDocument {
             x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height
         };
         self.look_at_lines(slot, |boxes| boxes.iter().any(holds)).unwrap_or(true)
+    }
+
+    /// A live node's boxes where they are drawn, as `getClientRects` gives them (CSSOM View 1 §6): one for each line an
+    /// inline box or a text is on, else its box (`NodePlace::drawn_box`); none for a node without a box, and for an
+    /// identifier naming no live node of this document.
+    pub fn client_rects(&self, node: NodeId) -> Vec<crate::flex::Rect> {
+        let slot = node.slot;
+        let Some(rect) = committed_node(&self.slots, self.epoch, node).and_then(|entry| entry.rect) else { return Vec::new() };
+        let place = self.node_place(node, &mut super::cssom::WaysUp::default()).unwrap_or_default();
+        if place.flags & super::box_flags::LAID_OUT == 0 {
+            return Vec::new();
+        }
+        let whole = |part: &LineBox| Rect { x: part.rect.x, y: part.rect.y, width: part.rect.width, height: part.rect.height };
+        let parts: Vec<Rect> = self.look_at_lines(slot, |boxes| boxes.iter().map(whole).collect()).unwrap_or_default();
+        if parts.len() < 2 {
+            return vec![place.drawn_box];
+        }
+        parts.into_iter().map(|part| self.part_drawn(slot, rect, part, &place)).collect()
     }
 
     /// Whether the box of a live node is at a point, as it is laid out (its rounded corners aside): its rectangle, and for an

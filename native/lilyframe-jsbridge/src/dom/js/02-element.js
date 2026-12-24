@@ -382,10 +382,7 @@
     getHTML(options) { return serializeChildren(this[ID], options); }
     setHTMLUnsafe(html) { this.innerHTML = html; }
     getBoundingClientRect() { return boxOf(this[ID]); }
-    getClientRects() {
-      const r = boxOf(this[ID]);
-      return r.width === 0 && r.height === 0 && !N.hostId(this[ID]) ? [] : [r];
-    }
+    getClientRects() { return rectsOf(this[ID]); }
     get clientWidth() { const w = windowSize(this[ID], 0); if (w !== undefined) return w; const l = layoutOf(this[ID]); return Math.round(l ? l.clientWidth : boxOf(this[ID]).width); }
     get clientHeight() { const w = windowSize(this[ID], 1); if (w !== undefined) return w; const l = layoutOf(this[ID]); return Math.round(l ? l.clientHeight : boxOf(this[ID]).height); }
     get clientTop() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(l.border[1]) : 0; }
@@ -715,6 +712,16 @@
     const coords = Array.isArray(r) ? [r[0], r[1], r[2], r[3]] : [0, 0, 0, 0];
     if (canCache) boxCache.set(id, coords);
     return new DOMRect(coords[0], coords[1], coords[2], coords[3]);
+  }
+
+  // An element's boxes where they show: one for each line an inline element is on (from the host's lines; an older host's: its
+  // border box), none for an element without a box.
+  function rectsOf(id) {
+    const h = N.hostId(id);
+    if (numberIsNaN(h)) return [];
+    forceLayout();
+    const rects = hostJson('rects', String(h));
+    return Array.isArray(rects) && rects.every(Array.isArray) ? rects.map(([x, y, width, height]) => new DOMRect(x, y, width, height)) : [boxOf(id)];
   }
 
   // ---- DOMRect, DOMPoint (geometry the layout gives). ----

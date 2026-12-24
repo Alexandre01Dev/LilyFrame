@@ -513,6 +513,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         }
         // #outer (host id 7) a box 60 px tall that scrolls, #go (8) below its bottom in the layout; others anywhere.
         "box" => Some(match arg { "7" => "[0,100,200,60]", "8" => "[10,180,30,20]", _ => "[10,20,30,40]" }.to_string()),
+        // #go on two lines, #outer in no box, the others as an older host answers.
+        "rects" => match arg { "7" => Some("[]".to_string()), "8" => Some("[[10,180,20,10],[0,190,30,10]]".to_string()), _ => None },
         "layout" => (arg == "7").then(|| "[0,100,200,60,1,0,0,0,0,0,0,0,0,0,0,0,0,200,60,200,300,0,0,-1,0,100]".to_string()),
         // A scroll asked by a script: where it got, the window clamped at 1000, a box at how far it scrolls (50 for one
         // not laid out); kept.
@@ -2190,6 +2192,22 @@ fn selectors_html_classes_and_styles() {
     assert_eq!(w.eval("document.getElementById('outer').innerHTML"), "<ul><li>1</li><li class=\"x\">2 &amp; 3</li></ul><br>");
     assert_eq!(w.eval("document.querySelector('li.x').textContent"), "2 & 3");
     assert_eq!(w.eval("document.getElementById('label').getBoundingClientRect().width"), "30");
+}
+
+/// `getClientRects`: the boxes the host gives, one for each line an inline element is on, for the element and for a range over
+/// it; none for one that has no box or is in no document; its border box from a host that does not know its lines.
+#[test]
+fn client_rects_are_the_boxes_an_element_is_on() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let rects = |of: &str| w.eval(&format!("Array.from({of}.getClientRects(), (r) => [r.x, r.y, r.width, r.height, r instanceof DOMRect].join()).join(' ')"));
+    assert_eq!(rects("document.getElementById('go')"), "10,180,20,10,true 0,190,30,10,true");
+    assert_eq!(rects("document.getElementById('outer')"), "");
+    assert_eq!(rects("document.getElementById('label')"), "10,20,30,40,true");
+    assert_eq!(rects("document.createElement('p')"), "");
+    let range = "(() => { const r = document.createRange(); r.selectNode(document.getElementById('go')); return r; })()";
+    assert!(rects(range).starts_with("10,180,20,10,true 0,190,30,10,true"), "{}", rects(range));
 }
 
 #[test]
