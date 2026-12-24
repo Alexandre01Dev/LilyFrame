@@ -759,6 +759,44 @@ error heard `load`, a module in error both, a `modulepreload` nothing, and a pic
 | V8 | 103 of 173 | 173 of 173 |
 | QuickJS | 103 of 173 | 173 of 173 |
 
+### What a form and a document give by name
+
+`document.login.user` is the field `user` of the form `login`: old pages read their forms so, and a script that found nothing
+there stopped. A form gives its fields by name, by id and by place, and its images by a name that is no field's; several of one
+name are a list that has a `value`; a field renamed is still given by its last name. A document gives its forms, images,
+iframes, embeds and objects. Each hides a member it has the name of, as `<input name=action>` hides the form's `action`.
+
+`a_form_and_a_document_give_what_the_page_names_as_chromium` (the bridge's tests, both engines) runs 75 cases of a page's
+script and compares each answer with Chromium 152's (`src/tests/named.json`, two runs alike): what is given, what `in`, the keys
+and the descriptors say, what an assignment and a `delete` do, and what changes as fields are put in, renamed, moved or
+taken out. Not compared: the keys that are symbols.
+
+A form's object is a Proxy for that, the document's names are accessors of its own, as Blink makes them. No name is kept up as the
+page changes: the DOM's core keeps the hashes of the names that fields ever had, so that a member's name (`className`)
+is known not to be one without a look at the form, and a form's fields are listed when one is read by name, once for as
+long as no field changes. `what_the_names_of_fields_cost`, in
+milliseconds, the middle one of three runs, the build before and the one after in turn, on a machine at a load of 124 to 150
+(Chromium 152's headless shell: the same lines, one run, a load of 110):
+
+| | QuickJS before | after | V8 before | after | Chromium |
+| --- | --- | --- | --- | --- | --- |
+| 1,000,000 `div.className` | 244 | 309 | 251 | 122 | 16 |
+| 1,000,000 `form.className` | 313 | 1,606 | 249 | 609 | 87 |
+| 1,000,000 `form.parentNode` | 352 | 2,007 | 34 | 379 | 100 |
+| 40,000 fields put in a form | 2,595 | 2,233 | 390 | 363 | 159,782 |
+| the first read by name | | 133 | | 80 | 32 |
+| each by name | | 146 | | 162 | 139 |
+| each by place, up to `form.length` | 402 | 187 | 89 | 49 | 50,792 |
+| `form.elements` gone through | 105 | 115 | 25 | 38 | 55 |
+| 1,000 fields renamed, a member read after each | 19 | 12 | 2 | 5 | 7,229 |
+| 20 fields renamed, one read by name after each | | 3,190 | | 2,344 | 116 |
+
+So a member of a form costs 0.4 µs more in V8 and 1.3 to 1.7 µs more in QuickJS, a form alone: no other element is a Proxy. And
+the fields are listed again after a rename: 0.1 s for 40,000 of them, where Chromium keeps a list by name.
+
+What is written in a `<form>` that a `<table>` splits is not in it here, nor sent with it: the parser gives such a field its
+form in Chromium.
+
 ### A window scrolled sideways
 
 `sideways.test.cjs`, 19 steps gone through at two places of a page of 3,000 by 3,000 pixels scrolled both ways, two runs of

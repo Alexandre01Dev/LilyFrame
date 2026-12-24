@@ -189,6 +189,7 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
     }),
     ("version", Place::Dom, |w, _| Ret::Num(unsafe { dom::lfdom_version(w.dom) })),
     ("moved", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_moved(w.dom, a.u32(0)) })),
+    ("fieldName", Place::Dom, field_name),
     ("userAgent", Place::Dom, |w, _| {
         let mut n = 0usize;
         let p = unsafe { dom::lfdom_user_agent(w.dom, &mut n) };
@@ -572,6 +573,12 @@ fn matches(w: &mut World, a: &mut dyn Args) -> Ret {
     let (p, n) = pn(&sel);
     let r = unsafe { dom::lfdom_matches(w.dom, id, p, n) };
     checked(if r == 2 { Ret::Null } else { Ret::Bool(r != 0) })
+}
+
+fn field_name(w: &mut World, a: &mut dyn Args) -> Ret {
+    let name = arg_string!(a, 0);
+    let (p, n) = pn(&name);
+    Ret::Bool(unsafe { dom::lfdom_field_name(w.dom, p, n) } != 0)
 }
 
 fn closest(w: &mut World, a: &mut dyn Args) -> Ret {

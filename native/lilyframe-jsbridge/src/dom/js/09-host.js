@@ -2086,7 +2086,7 @@
   }
   const pointerEvent = (type, m, extra) => new PointerEvent(type, pointerInit(m, Object.assign({}, POINTER, { pressure: input.buttons ? 0.5 : 0 }, extra)));
   const mouseEvent = (type, m, extra) => new MouseEvent(type, pointerInit(m, extra));
-  const bodyId = () => { const b = documentObject.body || documentObject.documentElement; return b ? idOf(b) : 0; };
+  const bodyId = () => bodyOf(mainDocument) || documentElementOf(mainDocument) || 0;
   function hoverTo(id, m) {
     const old = input.hovered;
     if (old === id) return;
@@ -2531,7 +2531,7 @@
   function clipboardAction(id, type, selected, after) {
     // The user's own copy or cut (their Ctrl+C), or a script's with `clipboard-write` during a gesture (07-window.js).
     if (!clipboardWriteAllowed()) return false;
-    const target = id ? wrap(id) : (documentObject.body || documentObject);
+    const target = id ? wrap(id) : (wrap(bodyOf(mainDocument)) || documentObject);
     const data = clipboardData(null);
     const ok = fireEvent(target, new G.ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true, clipboardData: data }));
     if (!ok) {
@@ -2551,7 +2551,7 @@
     // gesture; never a script's alone.
     if (!clipboardReadAllowed()) return false;
     const text = hostCall('clipboard.read') ?? '';
-    const target = id ? wrap(id) : (documentObject.body || documentObject);
+    const target = id ? wrap(id) : (wrap(bodyOf(mainDocument)) || documentObject);
     const ok = fireEvent(target, new G.ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: clipboardData(text) }));
     if (ok && insert && text) insert(text);
     return true;
@@ -2656,7 +2656,7 @@
   }
   // A key's keypress, on what has the focus (its body when nothing has): false when the page cancelled it.
   function keypress(id, key, code, i) {
-    return fireEvent(id ? wrap(id) : (documentObject.body || documentObject), new KeyboardEvent('keypress', {
+    return fireEvent(id ? wrap(id) : (wrap(bodyOf(mainDocument)) || documentObject), new KeyboardEvent('keypress', {
       key, code: i.code || '', charCode: code, keyCode: code, bubbles: true, cancelable: true, composed: true, view: G,
       ctrlKey: !!i.ctrlKey, shiftKey: !!i.shiftKey, altKey: !!i.altKey, metaKey: !!i.metaKey,
     }));
@@ -3074,7 +3074,7 @@
       if (m.type === 'tab') { focusNext(m.back === true, m.entering === true); checkpoint(); return ''; }
       // 'active': what has the focus (a key's target), the body when nothing has.
       const target = m.target === 'window' ? G : m.target === 'document' ? documentObject
-        : m.target === 'active' ? (focused ? wrap(focused) : (documentObject.body || documentObject)) : wrap(N.byHostId(+m.target));
+        : m.target === 'active' ? (focused ? wrap(focused) : (wrap(bodyOf(mainDocument)) || documentObject)) : wrap(N.byHostId(+m.target));
       if (!target) return '';
       const init = Object.assign({ bubbles: m.bubbles !== false, cancelable: m.cancelable !== false, composed: true, view: G }, m.init || {});
       const id = idOf(target);
