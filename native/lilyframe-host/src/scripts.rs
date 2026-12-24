@@ -2166,6 +2166,12 @@ pub(crate) fn element_of(page: &crate::page::Page, node_element: &HashMap<usize,
     None
 }
 
+/// The pseudo-element a node is the box of, as events name it (`::before`); empty for an element's own.
+fn pseudo_of(page: &crate::page::Page, node: usize) -> &str {
+    let name = page.nodes.get(node).and_then(|n| n.name.as_deref()).unwrap_or("");
+    if matches!(name, "::before" | "::after" | "::marker" | "::backdrop") { name } else { "" }
+}
+
 /// A key as the page gets it (KeyboardEvent): "keydown" or "keyup", its `key` (what it types or names), its `code` (the
 /// physical key), its `keyCode` (Windows' virtual key, as browsers give it), held down (repeat), the modifiers (GLFW's).
 pub struct KeyInput<'a> {
@@ -3031,24 +3037,26 @@ impl Scripts {
     /// 1366 of a page cut down to 894 brought FrogLight down.
     pub fn css_events(&mut self, world: &mut dyn JsWorld, view: &mut View, events: &[crate::motion::CssEvent]) {
         self.sync_view_rebase(view);
-        let targets: Vec<Option<i32>> = {
+        let targets: Vec<Option<(i32, String)>> = {
             let data = self.data.borrow();
-            events.iter().map(|e| element_of(&view.page, &data.node_element, e.target)).collect()
+            events.iter().map(|e| Some((element_of(&view.page, &data.node_element, e.target)?, pseudo_of(&view.page, e.target).to_string()))).collect()
         };
         for (e, target) in events.iter().zip(targets) {
-            if let Some(target) = target {
-                self.css_on(world, view, e, target);
+            if let Some((target, pseudo)) = target {
+                self.css_on(world, view, e, target, &pseudo);
             }
         }
     }
 
-    fn css_on(&mut self, world: &mut dyn JsWorld, view: &mut View, e: &crate::motion::CssEvent, target: i32) {
+    /// (`pseudo`: the pseudo-element of `target` whose event it is, with its colons; empty for its own.)
+    fn css_on(&mut self, world: &mut dyn JsWorld, view: &mut View, e: &crate::motion::CssEvent, target: i32, pseudo: &str) {
         let (class, name) = if e.is_animation() { ("animation", "animationName") } else { ("transition", "propertyName") };
         let elapsed = if e.elapsed == 0.0 { 0.0 } else { e.elapsed };
         let event = format!(
-            "{{\"target\":{target},\"type\":{},\"class\":\"{class}\",\"cancelable\":false,\"init\":{{\"{name}\":{},\"elapsedTime\":{elapsed},\"pseudoElement\":\"\"}}}}",
+            "{{\"target\":{target},\"type\":{},\"class\":\"{class}\",\"cancelable\":false,\"init\":{{\"{name}\":{},\"elapsedTime\":{elapsed},\"pseudoElement\":{}}}}}",
             json::quote(e.kind),
-            json::quote(&e.name)
+            json::quote(&e.name),
+            json::quote(pseudo)
         );
         self.call(world, view, "__lily_event", &event);
     }

@@ -241,14 +241,29 @@ impl Compilation {
     pub(super) fn pseudo_box(&mut self, which: &str, p: &mut Computed, c: &Computed, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> Node {
         // Its opacity, and a filter's opacity(), as an element's (build.rs): one picture faded as a whole on its node, its
         // colours compiled at opacity 1; each of them was faded apart, its text over its background showing through.
-        let group_opacity = fade_as_group(p);
+        let (group_opacity, animated_opacity) = self.group_opacity(p);
+        // Its animations' keyframes are computed from its values before `finish`, as an element's.
+        let before_finish = p.motion.as_ref().is_some_and(|m| m.animations.is_some()).then(|| p.clone());
         // An opacity below 1 (its own or a filter's opacity()): a stacking context (document ABI 45). Read before the
         // group opacity took it off p.opacity, as build.rs does with group_opacity.is_some().
         let below_one = group_opacity.is_some();
         let best_effort = self.options.best_effort;
-        let mut style = self.finish(p, c, false, &format!("::{which}"), sink, best_effort);
+        let name = format!("::{which}");
+        let mut style = self.finish(p, c, false, &name, sink, best_effort);
+        // Its animations and its transitions (CSS Animations 1 §3: the properties apply to all elements, ::before and
+        // ::after). None ran: a loading wheel made of turning ::after halves (YouTube's) stood still, half drawn.
+        let mut animations = match (&before_finish, self.current_element) {
+            (Some(before), Some(element)) => {
+                let of = super::build::Animated { element, pseudo: Some(which), tag: &name };
+                self.animations_of(of, before, c, false, animated_opacity, not_drawn)
+            }
+            _ => None,
+        };
         if !super::finish::transformable(&style) {
             style.transform = UiTransform::default();
+            for animation in animations.iter_mut().flatten() {
+                animation.fields &= !crate::motion::field::TRANSFORM;
+            }
         }
         style.line_height_unit = super::build::line_height_unit(p.line_height_kind);
         let p = &*p;
@@ -269,7 +284,8 @@ impl Compilation {
         }
         let sides = self.sides_of(p, &style, not_drawn);
         let mut node = Node::new(style);
-        node.name = Some(shared_name(&format!("::{which}")));
+        node.name = Some(shared_name(&name));
+        node.motion = super::build::node_motion(p, animations, animated_opacity);
         // Its sides' own colours, as an element's: a triangle made of borders (a tooltip's arrow, a menu's caret) was a
         // square of its one opaque side's.
         node.border_sides = sides.map(Box::new);
@@ -2104,17 +2120,6 @@ fn shows_content(node: &Node) -> bool {
 /// Whether a pseudo-element's declarations make it a table (its last display).
 fn displays_table(declarations: &[Rc<Declaration>]) -> bool {
     declarations.iter().rev().find(|d| d.property == "display").map(|d| lower_invariant(d.value.trim())).as_deref() == Some("table")
-}
-
-/// A box faded as a whole (its opacity, and its filter's opacity(), below 1): its group opacity, `p`'s opacity set to 1.
-fn fade_as_group(p: &mut Computed) -> Option<f64> {
-    let filter_opacity = p.filter.as_ref().map_or(1.0, |f| f.opacity);
-    if p.opacity * filter_opacity < 1.0 {
-        let group = p.opacity * filter_opacity;
-        p.opacity = 1.0;
-        return Some(group);
-    }
-    None
 }
 
 /// decimal-leading-zero: a 0 before a single digit (after the sign).
