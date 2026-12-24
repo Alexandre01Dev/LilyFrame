@@ -1482,6 +1482,10 @@ holds the rows):
   120 high of three blocks 60 high kept whole ends 20 into the second column, its third block in the third, and one 50
   high of seven lines ends in the first, what follows it at 50 there. Not one that floats alone go past (what clears
   them is below them), nor yet one in a table cell, a flex item or a grid item.
+- **Block-start edges**: no column ends between a box's block-start border and padding, or the top margin its first child has
+  in a flow root, and the first line or child: 70 down a column, a box of 20 of padding around a line 20 high, or a block 50
+  high kept whole, starts the next column with them, whether it is a block, a flow root, a flex container in rows or a
+  table's cell. When both are higher than a column, a child kept whole is alone in the column after its box's edges.
 - **Forced breaks**: one before an empty box that only empty ones precede in its parent is none, unless that parent has a
   border or padding above it; one after a last child comes after its parent's own height and block-end edges.
 - **`box-decoration-break: clone`**: every fragment ends with the block-end border and padding, the last too; a border
@@ -1501,6 +1505,10 @@ holds the rows):
   first rows are empty.
 
 Known differences from Chromium 152:
+- lines under block-start edges higher than the column start in the column of these, over what is left of them;
+- a table's caption, the border spacing under it and a first row that do not fit together: the table goes on whole, we leave
+  the caption;
+- a `clone` box repeats its block-start edges above a child cut under them;
 - a box whose fragment holds something kept whole that is higher than the column is as high as that there (a fieldset
   whose legend is 120 high in columns 100 high: 120, we say 100; WPT css-break `table/monolithic-overflow-005`, `-006`);
 - a row group with a height of its own ends in the column where that height does, its rows going on without it
