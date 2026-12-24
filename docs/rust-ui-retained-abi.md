@@ -1500,6 +1500,11 @@ holds the rows):
   table's cell. When both are higher than a column, a child kept whole is alone in the column after its box's edges. The
   edges of a grid container and of a flex container in columns are apart from what follows them: a column may end after them,
   the first row or item in the next one, and a grid's are cut there (30 of it 80 down end 10 into the next column).
+- **Empty boxes**: the borders and padding of a box with no content are never cut. With no height between them those at its two
+  ends are one piece (70 down columns 100 high, `padding: 30px 0` is whole in the second), unless no column holds both: the first
+  then start a column and the last the next. Under a height of its own the last go on without it, and the box, with the blocks it
+  is the end of, ends above them: 20 high over 60 of padding, 70 down, it is 20 high in the first column and 60 in the second.
+  A table cell's borders and padding come before what its row makes it higher by.
 - **Fieldsets**: the breaks one asks for or avoids, the columns it spans and the edges its fragments repeat are its own; its
   columns are those of the box around its content.
 - **Forced breaks**: one before an empty box that only empty ones precede in its parent is none, unless that parent has a
@@ -1524,6 +1529,12 @@ Known differences from Chromium 152:
 - a table's caption, the border spacing under it and a first row that do not fit together: the table goes on whole, we leave
   the caption;
 - a `clone` box repeats its block-start edges above a child cut under them;
+- the block-end border and padding of an empty box that are higher than a column by themselves are whole there, over its end;
+  we cut them;
+- under a content shorter than the box's own height, that height is what the box ends with before a column's end, its block-end
+  padding in the next (at 90, we say 100); under a higher content, that padding is over what goes on there (`height: 20px;
+  padding-bottom: 60px` around 120: what follows is at 50, we say 60);
+- a float's block-end padding that does not fit takes the float to the next column, we leave it over the end of its own;
 - an item that an alignment puts below the start of its flex line or grid row, and that does not fit there: Chromium 152 leaves
   its container in the column and takes the item alone to the next one, we often take the container with it (25 of 66 cases
   probed, wrong before too);
@@ -1575,6 +1586,12 @@ version `062d452c` and with this change:
 | flex containers in columns, the same | 2.03, 2.25 | 8.33, 8.62 |
 | grids, the same | 2.51, 2.69 | 10.11, 10.35 |
 
+Empty boxes, probed on 2026-12-24 in columns 100 high, 0, 60, 70, 90 or 100 down the first: 151 cases (paddings, borders, heights of
+their own, `clone`, in blocks, flex containers, grids and cells), 84 not as in Chromium 152 before (`04cdaecd`), 28 with this
+change: those named above. Time as above, before and after, for 10,000 and 40,000 of them in columns: with a height and a border
+0.76, 0.75 and 2.89, 2.89; with block-end padding 0.76, 0.79 and 3.02, 2.95; in one block 0.77, 0.78 and 3.07, 3.13; beside one
+another 0.79, 0.92 and 3.23, 3.31.
+
 **Step 2f: transformed boxes in columns** (no change to the document ABI; `retained/parts.rs`). The columns break a transformed
 box as any other, and Chromium 152 draws each fragment, with what is in it, through the transformation about that fragment's own
 box (`transform-origin`, percentages and all): `scale(1.5)` from its corner makes a box 90 high, cut at 60, two boxes 90 and 45
@@ -1613,6 +1630,11 @@ is in the part its middle is in; `overflow: clip` clips to the fragment). A tran
   fragment is elsewhere; in `transform-009` and `-013` it is one more reason to fail.
 - **Known difference**: fragments that a turn puts over one another are drawn part after part here; Chromium draws the backgrounds
   of all of them, then all that is in them.
+
+Counted on 2026-12-24, box by box against Chromium 152, on 4,355 of the 30,822 pages (css-break's of transforms, clones, fieldsets,
+tables and grids, and the other pages with columns), before (`04cdaecd`) and with this step, empty boxes and spanners in it: 9 more
+pass (css-break `transform-012`, `-014`, `-015`, `-016`, `-025`, `grid/grid-lanes/box-decoration-break-clone-005`; css-multicol
+`multicol-fill-balance-010`, `-011`, `multicol-span-all-017`), none less.
 
 Time of long pages, of version `994d56c0` and with this step, in seconds of the clock, one run each of an unoptimized build on a
 machine at work with other builds, so only good to tell that nothing grows faster than the page: opening it, drawing it first,
