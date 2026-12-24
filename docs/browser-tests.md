@@ -117,9 +117,11 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | namespaces in selectors, vertical captions, zoomed pages, font features (`eb4bb7dc`; 22 won, 3 lost) | 29,692 | 96.3 % |
 | keyword sizes against a maximum, baselines of flex and grid containers that scroll, absolute boxes past their columns (`470cea23`; 5 won, none lost) | 29,697 | 96.35 % |
 | what is on a line before a float, breaks at the edges of inline boxes, a closed `<details>`, times without their unit, fonts' sizes on a Retina screen (`0afa3114`; `css/CSS2/floats` 1 and `css/CSS2/floats-clear` 1 won, none lost) | 29,699 | 96.36 % |
+| tables and grids cut between columns by their rows, columns in columns, stacked grids' subgrids (`1a896f21`; 81 won, none lost) | 29,780 | 96.62 % |
+| rows of columns that wrap, around spanners and in the columns of another, by a Windows PC; buttons, sticky boxes (`35e5f47b`; 23 more won, none lost) | 29,803 | 96.69 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
-row before: the last won 2 pages and lost none.
+row before: the last two won 104 pages together and lost none.
 
 Three things about the measure itself, found on the way and mended:
 
