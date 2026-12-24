@@ -1454,6 +1454,11 @@ pub(crate) fn kern(font: &Font, style: &TextStyle, left: char, right: char) -> f
     Setter::new(font, style).kern(left, right)
 }
 
+/// `kern` without the room `text-autospace` puts between them.
+pub(crate) fn kern_alone(font: &Font, style: &TextStyle, left: char, right: char) -> f64 {
+    Setter::new(font, style).kerned(left, right)
+}
+
 /// How much of a word's `width`, `text` set in `style`, does not follow its font's size (`text-fit`): the spacings that are
 /// lengths.
 #[inline(never)]

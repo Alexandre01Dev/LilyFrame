@@ -395,6 +395,30 @@ before the last tab.
 
 The one left: with `white-space: break-spaces`, a tab past its line's start is as wide as one at it. **Not mended yet.**
 
+### The room between ideographs and letters
+
+`text-autospace: normal` puts an eighth of an em between an ideograph and a letter or a digit. Against Chromium 152, on 343
+boxes of 94 lines in six pages (2026-12-24, one run, Retina scale 1, sans-serif of 20 px): 154 were elsewhere, 32 are now
+(one line more or less moves all those under it, so these are not as many faults). We gave none between two texts, `abc<i>永</i>`.
+
+- Between two texts the room is in one of their boxes: at the end of the first, in its font's size; or at the start of the
+  second, in its own, when the last such room of the paragraph was before the first one, or that one is set right to left.
+  What is between them does not matter (padding, a border, another font); a space, a picture or a `<br>` does.
+- Where the line breaks between them that room stays, at the line's end or at the next one's start, and counts in what fits.
+  Within one text it goes when the line breaks there. The parts a fallback font cuts a text into are one text.
+- A combining mark after a letter is passed over.
+
+Left, and why:
+
+- A letter with its marks (`b́` and the like) beside an ideograph, 24 boxes: on macOS the host gives the two one private
+  letter before the core sees them, which is of no script.
+- A text of `text-autospace: no-autospace` between two others is not counted in what the last room was, 2 boxes.
+- `width: min-content`: Chromium counts the room inside a text where the line breaks; ours does not (1 box).
+- A right-to-left paragraph has it on the other side of the ideograph (3 boxes), a `<wbr>` has a box with us and none in
+  Chromium (2 boxes).
+
+WPT: 7 pages of css-text/text-autospace, none lost over the 4,679 pages of text.
+
 ### What is typed, and what has the focus
 
 `typed-focus.test.cjs`, 188 steps, two runs of Chromium, the same each time. Each step moves the focus or tries to, then
