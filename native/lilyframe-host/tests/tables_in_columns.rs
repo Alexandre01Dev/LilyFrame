@@ -1039,3 +1039,35 @@ fn a_row_an_item_spans_the_gap_above_ends_where_it_did() {
         ],
     );
 }
+
+/// The rows with no item above a grid's first one are pieces each, as those between two items are: a break takes the gap it is in
+/// (Edge 159; not compared with Chromium 152).
+#[test]
+fn the_gaps_of_empty_rows_above_a_grid_s_first_item_are_cut() {
+    check(
+        "empty-rows-above",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;width:20px} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px"><b id=b style="grid-column:2;grid-row:4;"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [130.0, 60.0, 20.0, 40.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px"><b id=b style="grid-column:2;grid-row:3;"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [130.0, 0.0, 20.0, 40.0]],
+            ),
+            (
+                r#"<section><p style="height:15px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:20px 20px 20px 20px 20px 20px"><b id=b style="grid-column:2;grid-row:4;"></b><b id=c style="grid-column:2;grid-row:6;"></b></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [130.0, 35.0, 20.0, 20.0], [240.0, 0.0, 20.0, 20.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px;padding-top:5px"><b id=b style="grid-column:2;grid-row:3;"></b></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [130.0, 25.0, 20.0, 40.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:90px 90px 90px"><b id=b style="grid-column:2;grid-row:3;"></b></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [240.0, 0.0, 20.0, 90.0]],
+            ),
+        ],
+    );
+}

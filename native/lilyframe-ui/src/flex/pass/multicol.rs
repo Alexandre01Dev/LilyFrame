@@ -7569,9 +7569,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             && let head = self.head_of(&laid)
                             && row.top > head + 1e-6
                         {
-                            items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-                            let top = boxes[index].y - content_top + head;
-                            items.push(ColumnItem { top, height: row.top - head, flags: before.replace(0), ..rest_piece() });
+                            let origin = boxes[index].y - content_top;
+                            let rows = self.empty_rows_of(&laid);
+                            let rows = &rows[..rows.partition_point(|own| own.top < row.top - 1e-6)];
+                            items.try_reserve(rows.len() + 1).map_err(|_| FlexError::AllocationFailed)?;
+                            if rows.first().is_some_and(|own| own.top <= head + 1e-6) {
+                                // (Its empty rows, a piece each, with the gaps that a break takes between them: Edge 159, probed.)
+                                items.extend(rows.iter().map(|own| ColumnItem { top: origin + own.top, height: own.bottom - own.top, flags: before.replace(0), ..rest_piece() }));
+                            } else {
+                                items.push(ColumnItem { top: origin + head, height: row.top - head, flags: before.replace(0), ..rest_piece() });
+                            }
                         }
                         found.sets.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                         let kept = if order == NONE { self.kept_before(&laid, next) } else { 0.0 };
