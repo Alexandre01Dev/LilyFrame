@@ -1268,6 +1268,13 @@ JS_EXTERN void JS_SetModuleLoaderFunc2(JSRuntime *rt,
 JS_EXTERN void JS_SetDynamicImportFunc(JSRuntime *rt, JSDynamicImportFunc *func,
                                        void *opaque);
 
+/* LilyFrame (graph): called with each module of a graph as soon as it is compiled, before any of those it imports is
+   loaded: the embedder may ask for all of them at once. What it throws is its own to clear. */
+typedef void JSModuleCompiledFunc(JSContext *ctx, JSModuleDef *m, void *opaque);
+JS_EXTERN void JS_SetModuleCompiledFunc(JSRuntime *rt, JSModuleCompiledFunc *func, void *opaque);
+/* The specifiers of what a module imports: an array of strings, undefined for none. */
+JS_EXTERN JSValue JS_GetModuleRequests(JSContext *ctx, JSModuleDef *m);
+
 /* Set an attributes-aware module normalizer. Call after JS_SetModuleLoaderFunc2. */
 JS_EXTERN void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
                                           JSModuleNormalizeFunc2 *module_normalize);

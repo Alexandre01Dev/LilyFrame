@@ -57,13 +57,14 @@ const BRIDGE_FEATURES = [
   { what: "a canvas's pixels given to the host as they are, not in base64", since: '99e73ace', file: '09-host.js', text: "if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}" },
   { what: "a page from the web's fetch and XMLHttpRequest answered later, the window running meanwhile", since: '6806ad57', file: '07-window.js', text: "const r = hostJson('fetch.later', request);" },
   { what: "an img of another origin answered later, its picture kept by the host as it came", since: '644d9c49', file: '03-html.js', text: 'return hostRequestLater(request, (r, body, kept) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r, body), kept))) > 0;' },
-  { what: "a style sheet a script adds not waited for, its load event sent once it came", since: '644d9c49', file: '09-host.js', text: 'const name = sheetComing(id, href);' },
+  { what: "a style sheet a script adds not waited for, its load event sent once it came", since: '644d9c49', file: '09-host.js', text: 'comingScripts.push({ name, ordered: false, run: () => { come();' },
   { what: "a page from the web's module imports asked of the host at once, as soon as a module is compiled", since: '2503aebc', file: '09-host.js', text: 'hostFunctions.__lily_module_ahead = (specifiers, base) => {' },
   { what: "a page from the web's modulepreload links and later scripts asked of the host at once", since: '2503aebc', file: '09-host.js', text: "if (isHtml(id, 'link')) elementAhead(id);" },
   { what: "a blob: URL's image given to the host as the URL is made, for a style that names it", since: '9f5d9691', file: '07-window.js', text: 'putBlobImage(id, blobData.get(blob));' },
   { what: "a page's img of another origin asked of the host's network (its session) before the bridge's own", since: '6cf157a1', file: '03-html.js', text: "doc === N.main() && !imageResources.has(" },
   { what: "an img's width and height its natural size until it shows (a preloaded new Image()), then its content box", since: 'dcd9f3de', file: '03-html.js', text: "return imagesOf(id).naturals.get(id)?.[p === 'width' ? 0 : 1] ?? 0;" },
-  { what: "a style sheet link's load event, once its sheet is read", since: '2f9700f8', file: '09-host.js', text: "if (sheetLink(id)) fireLoadOrError(id, !readNow(id) || sheetExists(href) ? 'load' : 'error');" },
+  { what: "a style sheet's and a script's load and error, made when somebody can hear them", since: '2f9700f8', file: '09-host.js', text: "else queueTask(() => fireLoadOrError(id, 'error'));" },
+  { what: 'a window waits for its iframes', since: '4d239e15', file: '086-frames.js', text: 'const framesAwaited = new Map();' },
 ];
 
 /** What comes before the build stamp in the bridge (src/stamp.rs), and the stamp's forms. */

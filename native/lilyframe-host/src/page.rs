@@ -238,6 +238,8 @@ pub struct Iframe {
     pub opaque: Option<bool>,
     /// What its document's request says of the page it is in, when the page says (`REFERRER_POLICIES`, from 1; else 0).
     pub referrer_policy: u8,
+    /// What its `sandbox` keeps its page from (`lilyframe_compiler::node::Sandbox::kept`).
+    pub kept: u8,
 }
 
 /// A slider's, progress bar's or meter's value, its range and a meter's regions; a colour well's colour in `rgba`
@@ -1004,7 +1006,7 @@ impl Node {
                 }
                 let suspend_after = if present & 64 != 0 { Some(r.f64()?) } else { None };
                 let unload_after = if present & 128 != 0 { Some(r.f64()?) } else { None };
-                let referrer_policy = if flags & 128 != 0 { r.u8()? } else { 0 };
+                let last = if flags & 128 != 0 { r.u8()? } else { 0 };
                 let [source, file, url, srcdoc, name, title] = strings;
                 self.iframe = Some(Box::new(Iframe {
                     source,
@@ -1021,7 +1023,8 @@ impl Node {
                     suspend_after,
                     unload_after,
                     opaque: (flags & 32 != 0).then_some(flags & 64 != 0),
-                    referrer_policy,
+                    referrer_policy: last & 15,
+                    kept: last >> 4,
                 }));
             }
             prop::TRANSITIONS => {
@@ -2726,7 +2729,9 @@ mod iframe_record_tests {
             sandbox_known: false,
             opaque_origin: false,
             referrer_policy: 5,
+            kept: 14,
         });
+        assert_eq!((f.referrer_policy, f.kept), (5, 14));
         assert_eq!(f.source.as_deref(), Some("frame.html"));
         assert_eq!(f.file.as_deref(), Some("C:\\site\\frame.html"));
         assert_eq!((f.url.as_deref(), f.name.as_deref()), (None, None));

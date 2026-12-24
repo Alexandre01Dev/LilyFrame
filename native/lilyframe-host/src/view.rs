@@ -917,6 +917,9 @@ pub struct View {
     /// pages, as the margin of an IntersectionObserver's root holds; another's once it is in view. None for the window's
     /// own page (its `bounds`).
     pub(crate) top_view: Option<(Rect, bool)>,
+    /// How far to the left of where it is drawn an iframe's page then shows: the sideways scrolls of the windows around it,
+    /// which move all they drew once it is drawn (`sideways`, in the painting).
+    pub(crate) drawn_left: f32,
     /// An iframe's page told nothing of the page around it (its scripts' `frame` is `[]`, no place): an iframe with a
     /// `sandbox` attribute, one whose host cannot read its attributes (a page opened from a bundle), and every iframe
     /// within such a one. An opaque origin learns nothing of the page that embeds it.
@@ -926,6 +929,18 @@ pub struct View {
     pub(crate) frame_posts: HashMap<usize, Vec<crate::frames::Posted>>,
     /// Messages its iframes' pages posted to it (`parent.postMessage`), with their iframe nodes: its scripts' next turn.
     pub(crate) frame_messages: Vec<(usize, String)>,
+    /// Whether the page's scripts move its focus themselves at Tab (`Scripts`); else the core does.
+    pub(crate) scripted: bool,
+    /// The turns those scripts had: by then they heard which of its iframes had loaded (`frames::go_on`).
+    pub(crate) turns: u64,
+    /// Whether the page an iframe shows has the focus of the pages around it; None for a window's own page.
+    pub(crate) focus_here: Option<bool>,
+    /// Its script gave the focus to one of its elements, which it had not: the page around gives it to the iframe.
+    pub(crate) takes_focus: bool,
+    /// Tab went past the last thing this page stops at (backwards: true), an iframe's; and past that of the iframe with this
+    /// page's focus: this page's Tab goes on from it.
+    pub(crate) tab_left: Option<bool>,
+    pub(crate) tab_out: Option<bool>,
     /// Its iframes as each one's page finds the others (`parent.frames[name]`), shared with them, with the serial
     /// each keeps while its node moves; None until they are listed again (`list_frames`).
     pub(crate) frame_list: std::rc::Rc<std::cell::RefCell<Vec<crate::frames::Sibling>>>,
@@ -937,6 +952,12 @@ pub struct View {
     pub(crate) outer: Vec<(u64, std::rc::Rc<std::cell::RefCell<Vec<crate::frames::Sibling>>>)>,
     /// What it has of the messages for pages further than its own iframes and the page around it.
     pub(crate) far: crate::frames::FarPosts,
+    /// The pages it, or one of its iframes', asked to go elsewhere, on their way there (`frames::exchange_goes`).
+    pub(crate) goes: Vec<crate::goes::Routed>,
+    /// The history it shares with the pages around it and its iframes'.
+    pub(crate) joint: std::rc::Rc<std::cell::RefCell<crate::goes::Joint>>,
+    /// Its iframes that show another document since its scripts were last told (`__lily_frame_went`).
+    pub(crate) frames_went: Vec<usize>,
     /// The documents of its iframes its own scripts read before their frames started.
     pub(crate) frames_ahead: std::cell::RefCell<Vec<crate::frames::Ahead>>,
     /// The origin of its page, serialized (`frames::origin_of`: "null" for a file's, as a browser's file: pages have;
@@ -947,6 +968,10 @@ pub struct View {
     pub(crate) parent_origin: Option<String>,
     /// An iframe's page's: the origins of the pages around it, the nearest first (HTML's `location.ancestorOrigins`).
     pub(crate) ancestors: Vec<String>,
+    /// The addresses of its page and of the pages around it, the nearest first, without their fragments: what an iframe may
+    /// show no third time (`holds_itself`). Never told to a page. The iframes' pages of the whole window, counted together.
+    pub(crate) within: Vec<std::rc::Rc<str>>,
+    pub(crate) framed: crate::frames::Framed,
     /// The address its request named as the page it came from (`document.referrer`), empty without one.
     pub(crate) referrer: String,
     /// Who it asks the main process as (an Electron app's window; the window's page by default), said for every turn of its
@@ -1352,8 +1377,9 @@ impl View {
             // Who the page is, and what it may: its origin, who it asks as, its sandbox, what the user granted it, the caps it shares.
             origin, asker, sandboxed, opens_pages, froglet_worlds, math_budget, math_budget_key, media_wanted,
             // Its place among the pages around it and its iframes, what each is told of the others, their messages.
-            parent_origin, ancestors, referrer, frame_withheld, frame_place, top_view, siblings, outer, far, frame_list,
-            frame_serials, frames_ahead, frame_posts, frame_messages, frame_site, worlds, nested, retired_frames,
+            parent_origin, ancestors, within, framed, referrer, frame_withheld, frame_place, top_view, drawn_left, siblings, outer, far, goes, joint, frames_went,
+            frame_list,
+            frame_serials, frames_ahead, frame_posts, frame_messages, scripted, turns, focus_here, takes_focus, tab_left, tab_out, frame_site, worlds, nested, retired_frames,
             // Its window: size, scale, zoom, scroll, pointer, title.
             bounds, screen_bounds, screen, pixel_ratio, zoom, scroll_x, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
             // What its next frame brings in view: what has the focus goes on with it.
@@ -1396,10 +1422,14 @@ impl View {
         (self.math_budget, self.math_budget_key) = (math_budget, math_budget_key);
         self.media_wanted = media_wanted;
         (self.parent_origin, self.ancestors, self.referrer) = (parent_origin, ancestors, referrer);
-        (self.frame_withheld, self.frame_place, self.top_view) = (frame_withheld, frame_place, top_view);
+        (self.within, self.framed) = (within, framed);
+        (self.frame_withheld, self.frame_place, self.top_view, self.drawn_left) = (frame_withheld, frame_place, top_view, drawn_left);
         (self.siblings, self.outer, self.far) = (siblings, outer, far);
+        (self.goes, self.joint, self.frames_went) = (goes, joint, frames_went);
         (self.frame_list, self.frame_serials, self.frames_ahead) = (frame_list, frame_serials, frames_ahead);
         (self.frame_posts, self.frame_messages) = (frame_posts, frame_messages);
+        (self.scripted, self.turns, self.focus_here, self.takes_focus) = (scripted, turns, focus_here, takes_focus);
+        (self.tab_left, self.tab_out) = (tab_left, tab_out);
         // (Those gone before this in the same call of a script: their worlds freed here, inside it, V8 ended the process.)
         self.retired_frames = retired_frames;
         (self.frame_site, self.worlds, self.nested) = (frame_site, worlds, nested);
@@ -2022,9 +2052,16 @@ impl View {
             cursor_generation: 0,
             frame_place: None,
             top_view: None,
+            drawn_left: 0.0,
             frame_withheld: false,
             frame_posts: HashMap::new(),
             frame_messages: Vec::new(),
+            scripted: false,
+            turns: 0,
+            focus_here: None,
+            takes_focus: false,
+            tab_left: None,
+            tab_out: None,
             frame_list: Default::default(),
             frame_serials: HashMap::new(),
             frames_listed: false,
@@ -2032,8 +2069,13 @@ impl View {
             origin: "null".to_owned(),
             parent_origin: None,
             ancestors: Vec::new(),
+            within: Vec::new(),
+            framed: Default::default(),
             outer: Vec::new(),
             far: Default::default(),
+            goes: Vec::new(),
+            joint: Default::default(),
+            frames_went: Vec::new(),
             frames_ahead: Default::default(),
             referrer: String::new(),
             asker: Default::default(),
@@ -5174,6 +5216,12 @@ impl View {
         let sideways = if self.holds_scroll() { round(self.scroll_x * scale) / scale } else { 0.0 };
         let (first_item, first_clip) = (list.items.len(), list.clips.len());
         let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
+        // (The clips that stay where they are, the window's own and the one an iframe's page is drawn in, each with one that
+        // moves with the page: a box or a field's text brought in from the right was cut to nothing by them.)
+        let mut around: Vec<(i32, i32)> = Vec::new();
+        if sideways != 0.0 {
+            around.extend(list.move_clip(sideways));
+        }
         self.box_geometry.clear();
         // Each scrolling box's bars where its clip closes for the last time: over the positioned boxes it clips too.
         let mut clip_commands = std::mem::take(&mut self.clip_commands);
@@ -5350,8 +5398,9 @@ impl View {
                     rect = Rect::new(rect.x, rect.y, raw.w, raw.h);
                 }
             }
-            let fixed_here = sideways != 0.0
-                && owner.is_none_or(|n| n == self.page.root() || self.fixed.as_ref().is_some_and(|f| f.contains(&n)));
+            let windows = sideways != 0.0 && owner.is_none_or(|n| n == self.page.root());
+            let fixed_here = windows || sideways != 0.0 && owner.is_some_and(|n| self.fixed.as_ref().is_some_and(|f| f.contains(&n)));
+            list.clip_for(&around, fixed_here);
             let (items_before, clips_before) = (list.items.len(), list.clips.len());
             // A clip far from all that shows (a row of a list scrolled away, its picture's rounded corners): nothing it
             // holds can be seen, all passed over to where it closes. (As `shown`, a margin kept for the pictures about
@@ -5380,6 +5429,9 @@ impl View {
                 clips += 1;
                 if fixed_here {
                     still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                }
+                if windows {
+                    around.extend(list.move_clip(sideways));
                 }
                 continue;
             }
@@ -5474,6 +5526,9 @@ impl View {
             if fixed_here {
                 still.push((items_before, list.items.len(), clips_before, list.clips.len()));
             }
+            if windows && c.kind == core::PAINT_PUSH_CLIP {
+                around.extend(list.move_clip(sideways));
+            }
         }
         for _ in 0..clips {
             close_clip(list, &mut clip_masks);
@@ -5491,10 +5546,13 @@ impl View {
         self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps, clip_steps });
         list.mark_owner(None);
         self.mark_held(list, self.editing);
+        list.clip_for(&around, false);
         self.paint_caret(list, scale);
         self.mark_held(list, None);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
+        list.clip_for(&around, true);
         self.paint_scrollbar(host, list, scale);
+        list.clip_for(&around, false);
         let (bar_items_end, bar_clips_end) = (list.items.len(), list.clips.len());
         if let Some(h) = self.hold.as_mut() {
             h.bar = (bar_items, bar_items_end);
@@ -5529,8 +5587,12 @@ impl View {
         }
         // An open date picker over everything.
         self.mark_held(list, None);
+        let (picker_items, picker_clips) = (list.items.len(), list.clips.len());
+        list.clip_for(&around, true);
         self.paint_date_picker(host, list, scale);
         if sideways != 0.0 {
+            // (It is where it shows: it keeps to the window.)
+            still.push((picker_items, list.items.len(), picker_clips, list.clips.len()));
             // Everything drawn moves left but what stays (its ranges, in order).
             let (mut item, mut clip) = (first_item, first_clip);
             let mut shifted_shape = vec![false; list.shapes.len()];
@@ -5569,6 +5631,9 @@ impl View {
             let move_clips = |list: &mut DrawList, from: usize, to: usize| {
                 for k in from..to {
                     list.clips[k].x -= sideways;
+                    if let Some(raw) = list.raw_clips.as_mut() {
+                        raw[k].0.x -= sideways;
+                    }
                     if let Some(round) = list.clip_rounds.get_mut(k) && round.is_round() {
                         round.rect.x -= sideways;
                     }
@@ -9836,7 +9901,7 @@ mod anchor_tests {
         let (mut view, again) = (open(), open());
         std::fs::remove_dir_all(&dir).ok();
         let asker = crate::electron::Asker { apart: true, ..Default::default() };
-        let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true };
+        let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true, kept: 3 };
         (view.asker, view.sandboxed, view.origin) = (asker.clone(), sandboxed, "https://other.example".into());
         view.replace_page(again.page, &[]).unwrap();
         assert_eq!((&view.asker, view.sandboxed, view.origin.as_str()), (&asker, sandboxed, "https://other.example"));

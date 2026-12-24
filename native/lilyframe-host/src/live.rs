@@ -3453,6 +3453,23 @@ fn first_difference(a: &Dom, b: &Dom) -> Option<ElementId> {
     })
 }
 
+/// Where a document at `address` sends its page by itself, and after how many seconds: its first `<meta
+/// http-equiv=refresh>` that says so (none of a template's), from its `<base>`.
+pub(crate) fn refresh_asked(dom: &Dom, address: &str) -> Option<(f64, String)> {
+    let nodes = dom.descendants_and_self(DOCUMENT);
+    let is = |n: &ElementId, tag: &str| dom[*n].tag == tag;
+    let (seconds, url) = nodes
+        .iter()
+        .filter(|n| is(n, "meta") && dom[**n].attr("http-equiv").is_some_and(|h| h.trim().eq_ignore_ascii_case("refresh")))
+        .find_map(|n| crate::goes::refresh_of(dom[*n].attr("content")?))?;
+    if url.is_empty() {
+        return Some((seconds, address.to_owned()));
+    }
+    let base = nodes.iter().filter(|n| is(n, "base")).find_map(|n| dom[*n].attr("href"));
+    let base = base.map_or_else(|| address.to_owned(), |b| lilyframe_compiler::site::join_address(address, b));
+    Some((seconds, lilyframe_compiler::site::join_address(&base, &url)))
+}
+
 /// This node and every node under it, text and templates' contents included, in document order.
 fn nodes_and_self(dom: &Dom, n: ElementId) -> Vec<ElementId> {
     let mut out = Vec::new();
@@ -4489,7 +4506,7 @@ mod tests {
         (view.parent_origin, view.frame_withheld) = (Some("https://around.test".into()), true);
         let frame = crate::electron::WebFrame { id: 7, url: "https://page.test/a".into(), root: String::new() };
         let asker = crate::electron::Asker { frame: Some(frame), apart: true };
-        let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true };
+        let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true, kept: 3 };
         (view.asker, view.sandboxed) = (asker.clone(), sandboxed);
         assert!(view.post_to_frame(iframe, "https://page.test", "hello".into()));
         recompile_into(&mut live, view, &elements).unwrap();

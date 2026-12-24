@@ -78,3 +78,15 @@ list, with its pointers to those freed. The next import that reached it read the
 
 A graph is no longer a chain of native calls, one in the other, for each module under another: 200 modules in a chain
 load as before, one of 2,000 is refused by the linking (a RangeError), which still is one.
+
+`JS_SetModuleCompiledFunc`, `JS_GetModuleRequests`: the bridge hears of each module of a graph as soon as it is compiled,
+before any of its imports is loaded, and asks its host for all of them at once (`module_compiled`, `lilyjs.c`).
+
+## A Proxy's accessor (2026-12-24)
+
+Comment marked `LilyFrame (a Proxy's accessor)`. Test: `a_proxy_tells_an_accessor_as_one` (`src/tests.rs`).
+
+`js_proxy_get_own_property` kept the fields of the descriptor a `getOwnPropertyDescriptor` trap gives as fields, where its
+callers read the property's kind: an accessor was told as `{ value: undefined, writable: false }`, and one that cannot be
+reconfigured was refused with a TypeError ("proxy: inconsistent getOwnPropertyDescriptor"), the trap giving it unchanged.
+The window of an iframe is such a Proxy (`location`, 086-frames.js). Bellard's QuickJS converts them, and so do we.

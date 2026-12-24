@@ -7,7 +7,7 @@
   /* global documentWrite:writable, pointerCaptureChanged:writable, pointerCapture:writable, execClipboard:writable */
   /* global historyIndex:writable, viewport:writable, colorScheme:writable, reportedTitle:writable */
   /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, pageLanguages:writable, readyState:writable, clock:writable, clockLive:writable */
-  /* global timeOrigin:writable, userClipboardKey:writable, pageHidden:writable, frameDue:writable, opaqueOrigin:writable */
+  /* global loadMayCome:writable, timeOrigin:writable, userClipboardKey:writable, pageHidden:writable, frameDue:writable, opaqueOrigin:writable */
 
   const mainDocument = N.main();
   shared.realms.set(mainDocument, makeWrapper);
@@ -238,6 +238,20 @@
   Object.defineProperties(pageAround, { parent: { get: () => windowOut(2), enumerable: true }, top: { get: () => topWindow(), enumerable: true } });
   const frameCount = () => +hostCall('frame.count', '') || 1;
   Object.defineProperty(pageAround, 'length', { get: frameCount, enumerable: true });
+  // Its `location`, of this page's origin: written, it goes there; read, it is where it was as it made this page (this one's
+  // referrer).
+  const aroundLocation = {
+    get href() { return pageReferrer || (pageAncestors[0] ?? 'about:') + '/'; },
+    set href(url) { sendWindow(pageBy(1, ''), url, {}); },
+    assign(url) { sendWindow(pageBy(1, ''), url, {}); },
+    replace(url) { sendWindow(pageBy(1, ''), url, { replace: true }); },
+    reload() { sendWindow(pageBy(1, ''), this.href, { reload: true }); },
+    toString() { return this.href; },
+  };
+  for (const k of ['origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'])
+    Object.defineProperty(aroundLocation, k, { get() { try { return new URL(this.href)[k]; } catch { return ''; } }, enumerable: true });
+  Object.freeze(aroundLocation);
+  Object.defineProperty(pageAround, 'location', { get: () => aroundLocation, set: (url) => sendWindow(pageBy(1, ''), url, {}), enumerable: true });
   Object.freeze(pageAround);
   // The other iframes of the page around, each in a world of its own: reached as the page around is, by posting to them
   // (`frame.side`), and found by name or place in it (`frame.find`), as a widget made of two frames finds its other
@@ -271,24 +285,22 @@
     };
     let proxy;
     const self = { get: () => proxy }, around = { get: () => parentWindow() };
+    const way = pageBy(1, serial), go = (url) => sendWindow(way, url, {});
     let location;
     if (relation === 'same') {
       let at = null;
       try { at = new URL(address); } catch { /* a page without an address */ }
       const part = (k) => ({ get: () => at ? at[k] : '', enumerable: true });
-      location = { toString() { return this.href; }, assign(url) { blockedNavigation(url); }, replace(url) { blockedNavigation(url); }, reload() {} };
+      location = { toString() { return this.href; }, assign(url) { go(url); }, replace(url) { sendWindow(way, url, { replace: true }); }, reload() {} };
       for (const k of ['origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) Object.defineProperty(location, k, part(k));
-      Object.defineProperty(location, 'href', { ...part('href'), set: blockedNavigation });
+      Object.defineProperty(location, 'href', { ...part('href'), set: go });
       Object.freeze(location);
     } else {
-      location = crossOriginObject('Location', {
-        href: { set: blockedNavigation },
-        replace: { value: function replace(url) { blockedNavigation(url); } },
-      });
+      location = farLocationOf(way);
     }
     const members = {
       window: self, self, frames: self, parent: around, top: { get: () => topWindow() },
-      location: { get: () => location, set: blockedNavigation },
+      location: { get: () => location, set: go },
       postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); post(message, targetOrigin, transfer); } },
       close: { value: function close() {} },
       focus: { value: function focus() {} },
@@ -325,15 +337,12 @@
     hostCall('console', ['error', `Unsafe attempt to initiate navigation for frame with origin '${origin}' to '${String(url)}'. The frame attempting navigation is neither same-origin with its target nor allowed to navigate it.`]);
   };
   const crossOriginParent = (() => {
-    const parentLocation = crossOriginObject('Location', {
-      href: { set: blockedNavigation },
-      replace: { value: function replace(url) { blockedNavigation(url); } },
-    });
+    const parentLocation = farLocationOf(pageBy(1, ''));
     let proxy;
     const self = { get: () => proxy };
     proxy = crossOriginObject('Window', {
       window: self, self, frames: self, parent: { get: () => windowOut(2) }, top: { get: () => topWindow() },
-      location: { get: () => parentLocation, set: blockedNavigation },
+      location: { get: () => parentLocation, set: (url) => sendWindow(pageBy(1, ''), url, {}) },
       postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); frameParent.postMessage(message, targetOrigin, transfer); } },
       close: { value: function close() {} },
       focus: { value: function focus() {} },
@@ -378,10 +387,7 @@
       try { answer = hostCall('frame.far', up + '\n' + way + '\n' + target.origin + '\n' + m.text); } catch (e) { m.carried(undefined); throw e; }
       m.carried(answer);
     };
-    const farLocation = crossOriginObject('Location', {
-      href: { set: blockedNavigation },
-      replace: { value: function replace(url) { blockedNavigation(url); } },
-    });
+    const farWay = pageBy(up, way), farLocation = farLocationOf(farWay);
     // (Its iframes: known of the pages around this one alone.)
     const child = (k) => {
       const found = way === '' && k !== '' ? hostCall('frame.out', up + '\n' + k) : undefined;
@@ -391,7 +397,7 @@
     };
     const members = {
       window: self, self, frames: self, parent: { get: around }, top: { get: () => frameWorld ? topWindow() : G },
-      location: { get: () => farLocation, set: blockedNavigation },
+      location: { get: () => farLocation, set: (url) => sendWindow(farWay, url, {}) },
       postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); post(message, targetOrigin, transfer); } },
       close: { value: function close() {} },
       focus: { value: function focus() {} },
@@ -411,7 +417,7 @@
   }
   const frameElementWindow = (id) => {
     const element = id === '' || id === undefined ? 0 : N.byHostId(+id);
-    return element ? frames.get(element)?.window ?? null : null;
+    return element ? windowOf(element) : null;
   };
   // A message of another world's (the page around this iframe's, or an iframe's page's) as this window's message
   // event, from `source`, with its ports; a messageerror when it cannot be read.
@@ -1191,6 +1197,7 @@
     }
     try { return new URL(name, page).href; } catch { return name; }
   }
+  const inlineNames = new Set(); // its inline modules, as the engine names them
   function resolveModule(specifier, base) {
     const page = currentURL();
     if (resolvedFor !== page) {
@@ -1198,6 +1205,9 @@
       moduleNames.clear();
       resolvedFor = page;
     }
+    // (Asked by the page's own code, an inline script's or a handler's: from its document's base URL, its `<base>` or, a
+    // srcdoc's, the page around it. An address has no space in it.)
+    if (base === page || base.endsWith(' (inline script)') || inlineNames.has(base)) base = sitePath(documentBaseURL(mainDocument));
     const key = base + '\u0000' + specifier;
     let name = resolvedModules.get(key);
     if (name === undefined) {
@@ -1381,6 +1391,7 @@
       }
     } else {
       name = module ? currentURL().split('#')[0] + '#inline-module-' + ++inlineModules : currentURL() + ' (inline script)';
+      if (module) inlineNames.add(name);
       code = N.string(id, 4);
     }
     // A module's imports are read against its own address, not the document's: one whose src is a relative path into
@@ -1486,6 +1497,8 @@
   // A link of the page's own source has its event too (`linkInserted`): `media="print" onload="this.media='all'"` is how
   // many sites have a sheet not hold their page back (Google's « Gmail » and « Images » stayed hidden without it), and
   // `rel="preload" as="style" onload="this.rel='stylesheet'"` the other one.
+  // What a page of the web asks ahead (`preload` of a sheet, a script or a picture, `modulepreload`) is asked for in the
+  // words of what will read it, and has the event of its answer: `error` for one of 404 or 500, or that never came.
   {
     const sheetRequests = new Map();
     const relOf = (id) => ` ${(N.getAttr(id, 'rel') || '').toLowerCase().replace(/[\t\n\f\r]/g, ' ')} `;
@@ -1493,12 +1506,29 @@
       if (!isHtml(id, 'link') || inDocument(id) !== mainDocument) return false;
       const rel = relOf(id);
       if (rel.includes(' stylesheet ')) return N.getAttr(id, 'disabled') === null;
+      if (rel.includes(' modulepreload ')) return shared.network === true;
       return rel.includes(' preload ') && /^(audio|document|embed|fetch|font|image|object|script|style|track|video|worker)$/i.test(N.getAttr(id, 'as') || '');
     };
     // (A sheet of another medium, or one only asked ahead, the host has not read: it is not asked to for the event.)
     const readNow = (id) => {
       const media = N.getAttr(id, 'media');
       return relOf(id).includes(' stylesheet ') && (!media || !media.trim() || matchMedia(media).matches);
+    };
+    // What a file asked ahead is asked for with in a page of the web, null for one that is not asked (a font, a film).
+    const aheadName = (id, href) => {
+      const rel = relOf(id), as = (N.getAttr(id, 'as') || '').trim().toLowerCase();
+      const module = rel.includes(' modulepreload ');
+      if (shared.network !== true || rel.includes(' stylesheet ') || !(module || /^(style|script|image)$/.test(as))) return null;
+      let url;
+      try { url = new URL(href, documentBaseURL(mainDocument)).href; } catch { return null; }
+      if (!/^https?:/.test(url)) return null;
+      return (module || as === 'script') && underCors(id, module) ? asModule(sitePath(url), asksCookies(id)) : sitePath(url);
+    };
+    const said = (answer) => answer !== '0' && answer !== 0 && answer !== false;
+    const linkEvent = (id, href) => {
+      const ahead = aheadName(id, href);
+      const good = ahead !== null ? said(hostCall('resource.exists', ahead)) : !readNow(id) || sheetExists(href);
+      fireLoadOrError(id, good ? 'load' : 'error');
     };
     const sheetExists = (href) => {
       let url, page;
@@ -1508,19 +1538,27 @@
       } catch { return false; }
       if (url.protocol === 'data:') return true;
       if (url.protocol === 'blob:') return blobURLs.has(url.href);
-      // (Another origin's sheet is the host's to fetch: the bridge cannot tell, and says it loaded.)
-      if (url.protocol !== page.protocol || url.host !== page.host) return true;
-      const answer = hostCall('resource.exists', sitePath(url.href));
-      return answer !== '0' && answer !== 0 && answer !== false;
+      // (Another origin's, in a page that is not the web's: the bridge cannot tell, and says it loaded.)
+      if ((url.protocol !== page.protocol || url.host !== page.host) && !(shared.network === true && /^https?:$/.test(url.protocol))) return true;
+      return said(hostCall('resource.exists', sitePath(url.href)));
     };
-    // A sheet of the web a script added, still on its way: its event waits for it, as the window's `load` does, and the
-    // page goes on meanwhile.
-    const sheetComing = (id, href) => {
-      if (!readNow(id) || !/^https?:/i.test(currentURL())) return null;
-      let url;
-      try { url = new URL(href, documentBaseURL(mainDocument)).href; } catch { return null; }
-      const coming = /^https?:/.test(url) ? hostJson('script.coming', [url]) : null;
-      return coming && coming[0] ? url : null;
+    // A sheet of the web, or what is asked ahead, still on its way: its event waits for it, as the window's `load` does for
+    // a sheet, and the page goes on meanwhile.
+    const linkComing = (id, href) => {
+      if (!/^https?:/i.test(currentURL())) return null;
+      let name = aheadName(id, href);
+      if (name === null) {
+        if (!readNow(id)) return null;
+        try { name = new URL(href, documentBaseURL(mainDocument)).href; } catch { return null; }
+        if (!/^https?:/.test(name)) return null;
+      }
+      const coming = hostJson('script.coming', [name]);
+      return coming && coming[0] ? name : null;
+    };
+    const whenCome = (id, name, come) => {
+      const holds = readyState !== 'complete' && relOf(id).includes(' stylesheet ');
+      if (holds) asyncComing++;
+      comingScripts.push({ name, ordered: false, run: () => { come(); if (holds && --asyncComing === 0 && loadWaits && !loadHeld()) readOn(); } });
     };
     const loadSheet = (id) => {
       const href = N.getAttr(id, 'href');
@@ -1530,22 +1568,28 @@
       const come = () => {
         if (sheetRequests.get(id) !== n) return;
         sheetRequests.delete(id);
-        if (sheetLink(id)) fireLoadOrError(id, !readNow(id) || sheetExists(href) ? 'load' : 'error');
+        if (sheetLink(id)) linkEvent(id, href);
       };
-      const name = sheetComing(id, href);
-      if (name === null) return queueTask(come);
-      const holdsLoad = readyState !== 'complete';
-      if (holdsLoad) asyncComing++;
-      comingScripts.push({ name, ordered: false, run: () => { come(); if (holdsLoad && --asyncComing === 0 && loadWaits) readOn(); } });
+      const name = linkComing(id, href);
+      if (name === null) queueTask(come);
+      else whenCome(id, name, come);
     };
     const pageLinks = [];
-    linkInserted = (id) => { if (sheetLink(id)) pageLinks.push(id); };
+    linkInserted = (id) => {
+      if (!sheetLink(id)) return;
+      pageLinks.push(id);
+      const ahead = aheadName(id, N.getAttr(id, 'href') || '');
+      if (ahead !== null) try { hostCall('script.ahead', [ahead]); } catch { /* a host without it */ }
+    };
     settlePageLinks = () => {
       for (const id of pageLinks.splice(0)) {
         // (One a script changed meanwhile has asked for its event by itself.)
         const href = N.getAttr(id, 'href');
         if (href === null || href.trim() === '' || sheetRequests.has(id) || !sheetLink(id)) continue;
-        fireLoadOrError(id, !readNow(id) || sheetExists(href) ? 'load' : 'error');
+        // (A sheet the page was read with has come; one asked ahead may be on its way still.)
+        const name = aheadName(id, href) === null ? null : linkComing(id, href);
+        if (name !== null) { whenCome(id, name, () => { if (sheetLink(id)) linkEvent(id, href); }); continue; }
+        linkEvent(id, href);
         checkpoint();
       }
     };
@@ -1601,12 +1645,25 @@
   // run yet runs, it is `complete` then and there, and neither DOMContentLoaded nor `load` comes, even when there is
   // nothing to show where it goes. What it set going goes on. (Its elements are all put in, unlike there: the host draws them.)
   let readStopped = false;
+  beingRead = () => pageRead !== null && !readStopped;
   stopReading = () => {
-    // (An iframe's page goes nowhere by itself yet.)
-    if (pageRead === null || readStopped || frameWorld) return;
+    if (!beingRead()) return;
     readStopped = true;
     readyState = 'complete';
     fireEvent(documentObject, new Event('readystatechange'));
+    loadMayCome();
+  };
+  // Whether the page's `load` waits for its pictures and its iframes too (a page on the real time, `liveClock`: a capture
+  // draws what is there).
+  let holdsLoad = false, loadAsked = false;
+  const loadHeld = () => !readStopped && (asyncComing > 0 || (holdsLoad && (picturesHoldLoad() || framesHoldLoad() || hostCall('load.awaits', '') === '1')));
+  loadMayCome = () => {
+    if (!loadWaits || loadAsked) return;
+    loadAsked = true;
+    queueTask(() => {
+      loadAsked = false;
+      if (loadWaits && !loadHeld()) readOn();
+    });
   };
   const parseInsertedByScript = [];
   // What the attributes of the element `buildNode` made ask for besides being set (buildChildren): a name the window
@@ -2280,6 +2337,7 @@
           if (f && N.kind(f) === 1) focusElement(f, true, 'press');
           else {
             focusElement(0, true, 'press');
+            if (!frameWorld) givePageFocus(true);
             focusStart = { at: wrap(target), gone: false };
           }
           if (slides) captureSlider(m);
@@ -2547,8 +2605,10 @@
   // Tab: the next (or previous) focusable element, those with a positive tabindex first, then document order.
   // Under a modal dialog, in it alone; what a popover holds just after the button that opened it; not what is not shown.
   // On from what has the focus now, wherever the key's own handlers took it; from nothing, from where it was last or from
-  // the text pressed.
-  function focusNext(back) {
+  // the text pressed. Past its last one (or before its first), a page that an iframe shows is left: the host has the page
+  // around go on; its Tab that comes to an iframe goes on in the iframe's page (`entering`: from its first or its last).
+  function focusNext(back, entering) {
+    if (entering) focusStart = null;
     let from = focused, gone = false;
     if (!from && focusStart && inDocument(idOf(focusStart.at)) === mainDocument) {
       from = idOf(focusStart.at);
@@ -2577,11 +2637,22 @@
     // (Where one was taken out, the one that has its place now comes before it.)
     const past = (list, at) => look(list, back && gone ? at : at + step, back ? -1 : list.length);
     const upTo = (list, at) => (back ? look(list, list.length - 1, at - 1) : look(list, 0, at + 1));
+    // Past its last one, a window's own page goes round; an iframe's is left.
+    const round = (find) => (frameWorld ? 0 : find());
     const marks = first.indexOf(from), here = from ? elements.indexOf(from) : -1;
-    const to = marks >= 0 ? past(first, marks) || all(elements) || upTo(first, marks)
-      : here >= 0 ? past(elements, here) || all(first) || upTo(elements, here)
+    const to = marks >= 0 ? past(first, marks) || (back ? round(() => all(elements)) : all(elements)) || round(() => upTo(first, marks))
+      : here >= 0 ? past(elements, here) || (back ? all(first) : round(() => all(first))) || round(() => upTo(elements, here))
         : back ? all(elements) || all(first) : all(first) || all(elements);
-    if (to) focusElement(to, false, 'tab');
+    if (to) {
+      const h = N.hostId(to);
+      focusElement(to, false, 'tab');
+      if (focused === to && showsPage(to) && !numberIsNaN(h)) hostCall('frame.tab', `${h} ${back ? 'back' : 'on'}`);
+      return;
+    }
+    // (One with nothing to stop at keeps the focus once, on its body.)
+    if (!frameWorld || entering) return;
+    focusElement(0);
+    hostCall('tab.out', back ? 'back' : 'on');
   }
   // A key's keypress, on what has the focus (its body when nothing has): false when the page cancelled it.
   function keypress(id, key, code, i) {
@@ -2797,14 +2868,15 @@
     timePage('domInteractive');
     const run = (id, module) => {
       if (readStopped) return;
-      if (runScriptElement(id, module) || module) fireLoadOrError(id, 'load');
+      // (An inline module says it too; one whose file did not come has said `error`.)
+      if (runScriptElement(id, module) || (module && N.getAttr(id, 'src') === null)) fireLoadOrError(id, 'load');
       checkpoint();
     };
     for (const [id, module] of later) {
       const name = scriptComing(id, module);
       if (name !== null && N.getAttr(id, 'async') !== null) {
         asyncComing++;
-        comingScripts.push({ name, ordered: false, run: () => { run(id, module); if (--asyncComing === 0 && loadWaits) readOn(); } });
+        comingScripts.push({ name, ordered: false, run: () => { run(id, module); if (--asyncComing === 0 && loadWaits && !loadHeld()) readOn(); } });
         continue;
       }
       if (name !== null) yield name;
@@ -2823,7 +2895,7 @@
     documentFontsReady();
     if (readStopped) return withdrawLilyframe();
     timePage('domContentLoadedEventEnd');
-    if (asyncComing) yield null;
+    while (loadHeld()) yield null;
     if (readStopped) return withdrawLilyframe();
     timePage('domComplete');
     readyState = 'complete';
@@ -2833,6 +2905,7 @@
     fireEvent(G, new Event('load'), true);
     checkpoint();
     timePage('loadEventEnd');
+    loadOver = true;
     // The document loaded: the page's powers no script took are gone (a script added later finds none).
     withdrawLilyframe();
     fireEvent(G, new PageTransitionEvent('pageshow', { persisted: false }), true);
@@ -2855,6 +2928,14 @@
 
   let hostLoaded = false;
   const hostFunctions = {
+    // An iframe of this page shows another document (its element); this page's own part of a step through the history of the
+    // window's pages, so many entries of its own further.
+    __lily_frame_went(text) { const iframe = N.byHostId(+text); if (iframe) frameWent(iframe); },
+    __lily_history(text) { const index = historyIndex + +text; if (index >= 0 && index < sessionHistory.length) queueTask(() => traverse(index)); },
+    // The page around, or one beside it, of this page's origin, sent it to a javascript: address.
+    __lily_javascript(text) { runTask(() => runScriptAddress(text)); },
+    // `window.name`, which this frame's next document has.
+    __lily_name() { return frameName; },
     // An iframe's realm made for the page its parent already holds (086-frames.js's realizeFrame: an about:blank or
     // srcdoc page of the parent's origin, frameScripts off): its address, viewport and name; its document as it is,
     // loaded (nothing parsed again, none of its scripts run, no load event: the parent's page fired its iframe's).
@@ -2879,6 +2960,8 @@
       const m = JSON.parse(text);
       const url = m.href || 'about:blank';
       mainState().url = url;
+      // (A srcdoc's in a world of its own: the address of the page around it, which its own relative ones are read against.)
+      if (typeof m.base === 'string') madeBy.base = m.base;
       applySecureContext(m.secureContext);
       // Lowered: its workers, in realms of their own, follow it down (0865-workers.js).
       if (!pageSecureContext()) lowerWorkerRealms();
@@ -2911,7 +2994,10 @@
         // (So does one of no address, a srcdoc or a data: URL's document, within a page from the web: `ofNetwork`.)
         if (networkPage || m.ofNetwork === true) shared.network = true;
         frameScripts = !!m.frameScripts;
+        holdsLoad = !!m.liveClock;
+        hostGoes = m.goes === true && !realmParent;
         frameWorld = !!m.frame && !realmParent;
+        pageFocus = !frameWorld;
         frameCrossOrigin = frameWorld && !!m.crossOrigin;
         if (typeof m.referrer === 'string') pageReferrer = m.referrer;
         if (Array.isArray(m.ancestors)) pageAncestors = m.ancestors.filter((o) => typeof o === 'string');
@@ -2982,6 +3068,10 @@
       // What has the focus shows no more, the host says of the layout it has just made.
       // (Asked afresh: an animation or the window's size may have hidden it, nothing of the page changed.)
       if (m.type === 'unshown') { invalidateLayoutCache(); keepFocus(true); checkpoint(); return ''; }
+      // The focus among the pages in pages: given to this one or taken (`pageFocus`); Tab that comes into it, or that one of
+      // its iframes lets go on.
+      if (m.type === 'pagefocus') { givePageFocus(m.on === true); checkpoint(); return ''; }
+      if (m.type === 'tab') { focusNext(m.back === true, m.entering === true); checkpoint(); return ''; }
       // 'active': what has the focus (a key's target), the body when nothing has.
       const target = m.target === 'window' ? G : m.target === 'document' ? documentObject
         : m.target === 'active' ? (focused ? wrap(focused) : (documentObject.body || documentObject)) : wrap(N.byHostId(+m.target));
@@ -2989,7 +3079,7 @@
       const init = Object.assign({ bubbles: m.bubbles !== false, cancelable: m.cancelable !== false, composed: true, view: G }, m.init || {});
       const id = idOf(target);
       if (m.type === 'focus' || m.type === 'blur') {
-        focusElement(m.type === 'focus' ? id || 0 : 0, true);
+        focusElement(m.type === 'focus' ? id || 0 : 0, true, m.by);
         checkpoint();
         return '';
       }
@@ -3076,8 +3166,8 @@
       const nl = S.apply(S.indexOf, text, ['\n']);
       const nl2 = nl < 0 ? -1 : S.apply(S.indexOf, text, ['\n', nl + 1]);
       if (nl2 < 0) return '';
-      const source = frameElementWindow(S.apply(S.slice, text, [0, nl]));
-      fireFrameMessage(S.apply(S.slice, text, [nl + 1, nl2]), S.apply(S.slice, text, [nl2 + 1]), source);
+      const element = S.apply(S.slice, text, [0, nl]), source = frameElementWindow(element);
+      afterFrameLoad(element, () => fireFrameMessage(S.apply(S.slice, text, [nl + 1, nl2]), S.apply(S.slice, text, [nl2 + 1]), source));
       return '';
     },
     // A message from a page further than those (farWindow): the way to it, `up` and the serials in, the iframe element of
@@ -3164,7 +3254,7 @@
   // (VsCompiled's 18.9 MB workbench: 60 ms, and 38 MB made and thrown away). null when only moduleSources can tell (a
   // blob: or data: module); the engine calls moduleSources too when the host has nothing there.
   hostFunctions.__lily_module_place = (url) => (/^(blob|data):/i.test(url) ? null : asModule(url.startsWith('/') ? url : sitePath(url), withCookies.has(url)));
-  // A module's imports, from V8's loader as soon as it is compiled (its specifiers, its name): asked ahead.
+  // A module's imports, from the engine's loader as soon as it is compiled (its specifiers, its name): asked ahead.
   hostFunctions.__lily_module_ahead = (specifiers, base) => {
     if (!/^https?:/i.test(currentURL())) return;
     const names = [];
