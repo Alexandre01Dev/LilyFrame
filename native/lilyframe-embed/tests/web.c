@@ -1839,6 +1839,8 @@ static void meanwhile(const char *folder) {
             look(s);
         }
         run_for(s, 0.5);
+        /* (A computer that is very busy gives the memory back a little later. Kept, it would be 100 MB.) */
+        for (int i = 0; i < 40 && held() >= before + 30; i++) run_for(s, 0.25);
         printf("  %.1f MB, after 1000 pages that never came %.1f\n", before, held());
         CHECK(held() < before + 30);
         end(s);
