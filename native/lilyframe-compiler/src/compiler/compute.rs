@@ -348,6 +348,15 @@ impl Compilation {
         }
         self.hinted_ratio(s, element, c);
         self.file_size = None;
+        // Its picture not asked for yet: as one to come (below).
+        if tag == "img" {
+            let waits = self.waits_to_be_near(element);
+            self.note_waiting(element, waits);
+            if waits {
+                self.natural.get_or_insert((0.0, 0.0));
+                return None;
+            }
+        }
         let source = self.image_source(element).filter(|s| !s.is_empty());
         if let Some(address) = source.and_then(|src| self.options.resolve_image.as_ref().and_then(|r| r(&src))) {
             if s.rgba & 0xFF == 0 {
@@ -756,7 +765,9 @@ impl Compilation {
 
     /// Whether an image is not a broken one (`fallback_image`).
     pub(super) fn image_reached(&mut self, element: ElementId) -> bool {
-        if self.dom[element].attr("loading").is_some_and(|l| l.trim().eq_ignore_ascii_case("lazy")) {
+        // (One not asked for yet, or that a host telling nothing of what is near may show below its first screen.)
+        let lazy = self.dom[element].attr("loading").is_some_and(|l| l.trim().eq_ignore_ascii_case("lazy"));
+        if if self.options.lazy_images.is_some() { self.waits_to_be_near(element) } else { lazy } {
             return true;
         }
         let Some(source) = self.image_source(element).filter(|s| !s.trim().is_empty()) else { return false };
@@ -1000,8 +1011,16 @@ impl Compilation {
     /// over), by its srcset and sizes; else the img's own srcset (its `src` a 1x candidate when the set has no width
     /// descriptor and no 1x), else its `src`. Among a set's candidates, Chromium's choice for the screen's
     /// density (HTMLSrcsetParser's SelectionLogic). None for none.
+    /// None too for one that waits to be near the window (`waits_to_be_near`): nothing asks for its picture then.
     pub(crate) fn image_choice(&mut self, image: ElementId) -> Option<(String, f64)> {
-        self.image_choice_from(image).0
+        if self.waits_to_be_near(image) {
+            return None;
+        }
+        let choice = self.image_choice_from(image).0;
+        if let Some((source, _)) = &choice {
+            self.note_asked(source);
+        }
+        choice
     }
 
     /// The element whose width and height attributes size an image: the `<source>` its picture took, when that has either
@@ -1018,7 +1037,7 @@ impl Compilation {
     }
 
     /// `image_choice`, and the `<source>` it is of (none for the image's own).
-    fn image_choice_from(&mut self, image: ElementId) -> (Option<(String, f64)>, Option<ElementId>) {
+    pub(super) fn image_choice_from(&mut self, image: ElementId) -> (Option<(String, f64)>, Option<ElementId>) {
         if let Some(picture) = self.dom[image].parent.filter(|&p| self.dom[p].tag == "picture") {
             let children = self.dom[picture].children.clone();
             for source in children {

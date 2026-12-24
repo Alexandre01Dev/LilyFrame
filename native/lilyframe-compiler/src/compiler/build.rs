@@ -155,7 +155,7 @@ impl Compilation {
     }
 
     /// Notes the pictures to come asked since the last call as `element`'s (`Compilation::coming`).
-    fn note_coming(&mut self, element: ElementId) {
+    pub(super) fn note_coming(&mut self, element: ElementId) {
         let addresses = crate::site::take_coming();
         if !addresses.is_empty() {
             wait_for(&mut self.coming, element, addresses);
@@ -384,6 +384,7 @@ impl Compilation {
         }
         self.coming.remove(&element);
         self.coming_struts.remove(&element);
+        self.waiting_images.remove(&element);
         if hidden {
             self.hidden_elements.insert(element);
         } else {

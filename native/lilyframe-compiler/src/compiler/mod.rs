@@ -20,6 +20,7 @@ mod first_line;
 pub(crate) mod grid;
 mod hints;
 mod joins;
+mod lazy_images;
 pub mod motion_path;
 pub(crate) mod mathml;
 pub use mathml::MathBudget;
@@ -39,6 +40,7 @@ mod text_items;
 
 pub use containers::CONTAINER_ROUNDS;
 pub use resolved::UsedBox;
+pub use lazy_images::LazyImages;
 pub use structure::{DomChanges, Restructured, ASLEEP, REFUSED};
 pub mod transform;
 
@@ -175,6 +177,9 @@ pub struct CompileOptions {
     /// The page's matching over its compilations and restyles (`selector::MatchWindow`): a live page compiled again
     /// after its scripts changed it goes on in its second, and stays refused once refused. None: the compilation's own.
     pub match_window: Option<crate::selector::PageWindow>,
+    /// The pictures of its lazy images are asked for once the host says that they are near the window
+    /// (`CompiledPage::images_near`), and what the page asked for of them over its compilations. None: with the others.
+    pub lazy_images: Option<Rc<LazyImages>>,
 }
 
 impl Default for CompileOptions {
@@ -217,6 +222,7 @@ impl Default for CompileOptions {
             keep_compilation: false,
             sparse_hidden: false,
             match_window: None,
+            lazy_images: None,
         }
     }
 }
@@ -621,6 +627,9 @@ pub struct Compilation {
     /// (`leaf_face`; else `box_face`): one that waits for nothing else is as it was once it comes, but for that
     /// (`struts_again`).
     pub(crate) coming_struts: HashMap<ElementId, (Vec<String>, bool)>,
+    /// The lazy images built without theirs, not asked for (`lazy_images.rs`), and how many joined them.
+    pub(crate) waiting_images: std::collections::HashSet<ElementId>,
+    pub(crate) waiting_revision: u64,
     /// The addresses of the style sheets scripts added that are to come (`CompiledPage::sheet_come`).
     pub(crate) coming_sheets: Vec<String>,
     /// The counters last noted, and as they were (`pseudo::CountersNoted::after` compares with them).
@@ -887,6 +896,8 @@ impl Compilation {
             beside_of: Default::default(),
             coming: HashMap::new(),
             coming_struts: HashMap::new(),
+            waiting_images: Default::default(),
+            waiting_revision: 0,
             coming_sheets: Vec::new(),
             last_note: Rc::new(pseudo::CountersNoted::empty()),
             last_counters: Vec::new(),

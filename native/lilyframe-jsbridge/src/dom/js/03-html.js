@@ -1565,12 +1565,12 @@
   const imageRequests = new Map(); // img id -> its latest request (a number no other request had, of any img)
   let imageRequestCount = 0;
   const imageNaturals = new Map(); // img id -> [naturalWidth, naturalHeight]
-  const imageStates = new Map(); // img id -> { url, rec, failed, waiters }
+  const imageStates = new Map(); // img id -> { url, rec, failed, waiters, lazy, waiting, nothing }
   // An img's requests are its document's: made by the realm that holds it, which keeps their state, whichever realm's
   // methods are used on the img (one made in an iframe, moved to the page, then given its src: it never loaded, the
   // iframe's realm finding it in no document of its own). Found by the realm's wrapper maker (shared.realms), so that
   // nothing more keeps a removed iframe's realm; this realm's own when the document's is gone or it is of no window.
-  const ownImages = { requests: imageRequests, naturals: imageNaturals, states: imageStates, update: updateOwnImage, choose: chooseOwnImage, leave: leaveOwnImage };
+  const ownImages = { requests: imageRequests, naturals: imageNaturals, states: imageStates, update: updateOwnImage, choose: chooseOwnImage, leave: leaveOwnImage, near: imageNear };
   makeWrapper.images = ownImages;
   const documentImages = (doc) => (shared.realmCount > 1 && shared.realms.get(doc)?.images) || ownImages;
   const imagesOf = (id) => documentImages(N.owner(id));
@@ -2016,6 +2016,23 @@
   }
   // An image's natural size in CSS px: its file's over its density.
   const naturalsOf = (rec, density) => (density === 1 ? [rec.w, rec.h] : [Math.floor(rec.w / density + 1e-6), Math.floor(rec.h / density + 1e-6)]);
+  // The lazy images (`loading=lazy`) whose picture is not asked for yet: `waiting` of their state asks for it, called once
+  // the host says that they are near the window (`__lily_images_near`) or they are lazy no more. Until then `complete` is
+  // false, `currentSrc` empty, no event comes, and decode() is not settled; one a script made and put nowhere waits for
+  // ever; one of an address that another image has asked for waits too until the page has it (Chromium 152, all of it).
+  // Under a host that does not tell, they are asked for as the others are.
+  let imagesWait;
+  // The lazy images whose picture was asked for: whatever their src becomes, it is asked for at once. (One that was eager
+  // then is not: made lazy since, it waits for its next.)
+  const imagesWereNear = new Set();
+  const isLazy = (id) => /^lazy$/i.test(N.getAttr(id, 'loading') ?? '');
+  const hostTellsNear = () => (imagesWait ??= hostCall('images.wait', '') === '1');
+  const waitsToBeNear = (id, href) => isLazy(id) && !imagesWereNear.has(id) && !imageResources.has(href);
+  function imageNear(id) {
+    const state = imageStates.get(id);
+    if (state?.lazy) imagesWereNear.add(id);
+    state?.waiting?.();
+  }
   // decode() calls waiting on an img: each settled as its request settled (EncodingError when it is broken or its
   // pixels cannot be had), or rejected all when another request replaces it.
   const decodeRefused = () => fail('EncodingError', 'The source image cannot be decoded.');
@@ -2030,6 +2047,7 @@
     imageNaturals.delete(id);
     const before = imageStates.get(id);
     imageStates.delete(id);
+    if (before?.waiting) imageRequests.delete(id);
     if (before) for (const [, reject] of before.waiters) reject(decodeRefused());
   }
   // It goes to another document: one on its way ends with no event.
@@ -2058,22 +2076,49 @@
     forgetImage(id);
     if (src === null && srcset === null && !pictureOf(id)) return;
     const [chosen, density] = chosenImage(id);
-    // (A picture whose sources are none for this window yet, and an img that has nothing itself: no image, no event.)
-    if (src === null && srcset === null && chosen === '') return;
+    // (A picture whose sources are none for this window yet, a srcset of nothing, and no src: no image, no event.)
+    if (src === null && chosen.trim() === '') return;
     // (Numbered across the images: a request of an img freed since finds its id given to another img, whose own
     // request has another number.)
     const n = ++imageRequestCount;
     imageRequests.set(id, n);
-    // (The img's wrapper, held until the request ends: an image script made and let go of, `new Image()` given a src,
-    // still loads and fires, its listeners kept with its wrapper.)
-    const pin = liveWrapper(id);
     const raw = chosen.trim();
     const href = raw === '' ? '' : addressIn(doc, raw) ?? '';
-    const state = { url: href, raw, density, rec: undefined, failed: false, waiters: [] };
+    // (`nothing`: there is no address to ask, and the image is complete, broken, before its `error` comes: at once for an
+    // empty src, in a microtask for one that cannot be read, which currentSrc gives as it was written. Chromium 152.)
+    const state = { url: href || raw, raw, density, rec: undefined, failed: false, waiters: [], lazy: false, waiting: null, nothing: chosen === '' && !src };
     imageStates.set(id, state);
-    // A blob's bytes as the request starts (the URL may be revoked before its task runs: the image still loads).
-    const blobRecord = href.startsWith('blob:') && blobURLs.has(href) ? blobData.get(blobURLs.get(href)) : null;
-    const blob = blobRecord ? blobRecord.bytes : null;
+    if (href === '' && !state.nothing) enqueueMicrotask(() => { state.nothing = true; });
+    // A blob's bytes as the address is given (the URL may be revoked before its task runs: the image still loads).
+    const blob = blobAt(href);
+    if (href === '' || doc !== N.main() || !hostTellsNear()) return askImage(id, n, doc, state, href, blob);
+    // Whether it waits to be near is known in a microtask, as Blink's (image_loader.cc): a script gives an img its src,
+    // then its `loading`, and a far one was asked for in between. (Its wrapper held until then: see askImage.)
+    const pin = liveWrapper(id);
+    state.url = '';
+    state.waiting = () => { state.waiting = null; state.url = href; askImage(id, n, doc, state, href, blob, pin); };
+    enqueueMicrotask(() => {
+      if (imageStates.get(id) !== state || !state.waiting) return;
+      state.lazy = isLazy(id);
+      if (!waitsToBeNear(id, href)) {
+        // (Lazy, of an address the page has: it is lazy no more, as one that came near.)
+        if (state.lazy) imagesWereNear.add(id);
+        return state.waiting();
+      }
+      // (Its wrapper and its blob's bytes held no more: one put nowhere waits for ever, and goes with its page's last
+      // reference to it; one whose blob: address is revoked meanwhile is broken once it is near, in Chromium too.)
+      state.waiting = () => { state.waiting = null; state.url = href; askImage(id, n, doc, state, href, blobAt(href)); };
+    });
+  }
+  function blobAt(href) {
+    const record = href.startsWith('blob:') && blobURLs.has(href) ? blobData.get(blobURLs.get(href)) : null;
+    return record ? record.bytes : null;
+  }
+  // The request `n` of an img of `doc`, for the image at `href` (none for ''), `blob` its bytes when it is a blob's.
+  function askImage(id, n, doc, state, href, blob, pin = liveWrapper(id)) {
+    const { raw } = state;
+    // (The img's wrapper, held until the request ends: an image script made and let go of, `new Image()` given a src,
+    // still loads and fires, its listeners kept with its wrapper.)
     const settle = (rec) => {
       if (imageRequests.get(id) !== n) return;
       imageRequests.delete(id);
@@ -2104,7 +2149,7 @@
     }
     const request = () => {
       if (imageRequests.get(id) !== n) return;
-      if (href !== '' && imageComing(href)) return imageLater(request);
+      if (href !== '' && imageComing(href)) return imageLater(sitePath(href), request);
       settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, N.getAttr(id, 'crossorigin')));
     };
     queueTask(request);
@@ -2115,18 +2160,30 @@
   function imageComing(href) {
     return /^https?:/i.test(href) && !imageResources.has(href) && hostCall('image.coming', sitePath(href)) === '1';
   }
-  // The requests of images still to come, made again together a little later, less often while none has come.
-  let imagesLate = [];
+  // The requests of images still to come, by the address the host was asked for: made again once it says that the picture
+  // came (`__lily_pictures_come`), or all together a little later, less often while none has come.
+  const imagesLate = new Map();
   let imagesLateEvery = 50;
-  function imageLater(request) {
-    imagesLate.push(request);
-    if (imagesLate.length > 1) return;
+  let imagesLateTimer = false;
+  function imageLater(address, request) {
+    const waiting = imagesLate.get(address);
+    if (waiting) waiting.push(request);
+    else imagesLate.set(address, [request]);
+    if (imagesLateTimer) return;
+    imagesLateTimer = true;
     addTimer(() => {
-      const due = imagesLate;
-      imagesLate = [];
-      for (const again of due) again();
-      imagesLateEvery = imagesLate.length === due.length ? Math.min(imagesLateEvery * 2, 800) : 50;
+      imagesLateTimer = false;
+      const due = imagesLate.size;
+      askLateImages([...imagesLate.keys()]);
+      imagesLateEvery = due > 0 && imagesLate.size === due ? Math.min(imagesLateEvery * 2, 800) : 50;
     }, imagesLateEvery, [], false);
+  }
+  function askLateImages(addresses) {
+    for (const address of addresses) {
+      const due = imagesLate.get(address) ?? [];
+      imagesLate.delete(address);
+      for (const again of due) again();
+    }
   }
   // The pictures of the web an element's style attribute names (a background's, a mask's, a border's image): asked of
   // the network as an img's are (the main process first, then the bridge's own `net`), each once, then every element of
@@ -2184,6 +2241,8 @@
       if (ns === null && (local === 'src' || local === 'srcset') && isHtml(e, 'img')) updateImageData(e);
       if (ns === null && old !== value) {
         if (local === 'sizes' && isHtml(e, 'img')) chooseImageAgain(e);
+        // (Lazy no more: asked for at the end of the script that made it so.)
+        else if (local === 'loading' && !isLazy(e) && isHtml(e, 'img') && imagesOf(e).states.get(e)?.waiting) enqueueMicrotask(() => { if (!isLazy(e)) imagesOf(e).near(e); });
         else if (IMAGE_SOURCE_ATTRIBUTES.has(local) && isHtml(e, 'source')) choosePictureAgain(N.parent(e));
       }
       if (local === 'href' && value !== null) loadSvgImage(e);
@@ -2219,7 +2278,7 @@
     Object.defineProperties(c.prototype, {
       naturalWidth: { get() { return imagesOf(this[ID]).naturals.get(this[ID])?.[0] ?? 0; }, configurable: true },
       naturalHeight: { get() { return imagesOf(this[ID]).naturals.get(this[ID])?.[1] ?? 0; }, configurable: true },
-      complete: { get() { return !imagesOf(this[ID]).requests.has(this[ID]); }, configurable: true },
+      complete: { get() { const images = imagesOf(this[ID]); return !images.requests.has(this[ID]) || images.states.get(this[ID])?.nothing === true; }, configurable: true },
       currentSrc: { get() { return imagesOf(this[ID]).states.get(this[ID])?.url ?? ''; }, configurable: true },
       x: { get() { return Math.round(boxOf(this[ID]).x); }, configurable: true },
       y: { get() { return Math.round(boxOf(this[ID]).y); }, configurable: true },

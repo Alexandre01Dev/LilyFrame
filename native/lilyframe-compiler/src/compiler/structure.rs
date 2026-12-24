@@ -64,7 +64,7 @@ impl DomChanges {
 }
 
 /// What a picture that came for an element is noted as (`DomChanges::previous`, `CompiledPage::pictures_come`).
-const PICTURE: &str = "\0picture";
+pub(super) const PICTURE: &str = "\0picture";
 
 /// What a textarea's value set by a script is noted as (`DomChanges::previous`): the compiler reads that value as the
 /// textarea's text, which no attribute holds.
@@ -1944,6 +1944,16 @@ impl CompiledPage {
         changes
     }
 
+    /// Whether a picture has come (`come` holds of its address) for an element built without it that `is` holds of, by its
+    /// node: what `pictures_come` would build again, nothing changed.
+    pub fn picture_came_for(&self, come: &dyn Fn(&str) -> bool, is: &mut dyn FnMut(usize) -> bool) -> bool {
+        let Some(c) = self.compilation.as_deref() else { return false };
+        let mut known: HashMap<&str, bool> = HashMap::new();
+        c.coming.iter().any(|(e, addresses)| {
+            c.node_of.get(e).is_some_and(|n| addresses.iter().any(|a| *known.entry(a.as_str()).or_insert_with(|| come(a))) && is(n))
+        })
+    }
+
     /// Whether a style sheet a script added is to come, the page made without it: the one at `address`, or any.
     pub fn awaits_sheet(&self, address: Option<&str>) -> bool {
         self.compilation.as_ref().is_some_and(|c| c.coming_sheets.iter().any(|a| address.is_none_or(|b| a == b)))
@@ -2065,6 +2075,7 @@ impl CompiledPage {
             all.extend(c.holders.keys());
             all.extend(c.coming.keys());
             all.extend(c.coming_struts.keys());
+            all.extend(&c.waiting_images);
             all.extend(c.order_of.keys());
             all.extend(&c.viewport_elements);
             all.extend(c.built.keys());
@@ -2140,6 +2151,7 @@ impl Compilation {
             self.holders.remove(&e);
             self.coming.remove(&e);
             self.coming_struts.remove(&e);
+            self.forget_image(e);
             self.order_of.remove(&e);
             self.viewport_elements.remove(&e);
             self.container_units.remove(&e);

@@ -1071,6 +1071,11 @@ impl Host for EngineHost<'_> {
         self.images.pending(key)
     }
 
+    fn pictures_ahead(&mut self, on: bool) -> bool {
+        self.images.ahead = on;
+        true
+    }
+
     fn late_raster(&self, key: &str) -> Option<ImageTexture> {
         self.reuses_textures.then(|| self.images.shown(key)).flatten()
     }

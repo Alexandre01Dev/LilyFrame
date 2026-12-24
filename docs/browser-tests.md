@@ -501,6 +501,160 @@ after how long the timer came (a hidden window, this machine under a load of abo
 | a deferred one | 700 ms, 700 ms | 0 ms, 709 ms | 700 ms, 718 ms | 700 ms, 718 ms |
 | the `load` event | 700 ms, 401 ms | 0 ms, 9 ms | 700 ms, 409 ms | 700 ms, 416 ms |
 
+### Pictures ready before they come into view
+
+A picture was decoded as it came within 128 px of the window, whatever the page's speed, and drawn by the frame after its
+decode: scrolled fast, it was first an empty box. The pictures a page comes to in 100 ms at the speed it has are now
+decoded before (`view_ahead.rs`), 1,250 px ahead at the most, the nearest first and after all that is seen. At rest there
+are none.
+
+A page of 400 pictures of its own, 300 px each, one under the other, scrolled by the clock for 1.5 s in the real FrogLight
+(a hidden window of 1,000 by 700, a screen of 120 frames a second, V8). A hole is a picture in the window in a frame drawn
+before its texture was there; so many holes of so many pictures seen, frame by frame. Three runs, the two versions one
+after the other in each, 23 December 2026, a Mac of 8 cores and 16 GB with builds beside it (a load of 30 to 39):
+
+| 24,000 px a second | Before | Now |
+|---|---|---|
+| Files of 300 by 300 px | 62 of 531, 88 of 499, 71 of 527 | 2 of 529, 3 of 531, 2 of 512 |
+| Files of 900 by 900 px (one run) | 160 of 535 | 2 of 548 |
+| Time of all the page's frames | 394, 400, 400 ms | 384, 372, 408 ms |
+
+Chromium 152 shows no hole at that speed, by what its page is told (`complete`); headless, it draws 62 frames a second,
+which leaves it more time from one to the next. "Now" was measured with the first version of this mend, which painted
+those pictures out of the window. The one here asks for the same ones and paints nothing. Measured in turn with the old
+code on 24 December 2026 (`3509e5c4`, three runs, the same Mac with builds beside it, a load of 91 to 126):
+
+| Pictures not lazy, the final code | Before | Now |
+|---|---|---|
+| 12,000 px a second | 4 of 613, 8 of 565, 0 of 601 | 0 of 602, 0 of 601, 0 of 567 |
+| 24,000 px a second | 53 of 596, 54 of 577, 68 of 613 | 0 of 605, 0 of 626, 2 of 574 |
+| 24,000, files of 900 by 900 px (one run) | 91 of 600 | 1 of 603 |
+| Drawing its frames at 24,000, in all | 190, 183, 183 ms | 185, 193, 185 ms |
+
+**Memory.** The pictures ahead take what the others leave of the 64 million pixels a page's textures may hold: those
+scrolled past are given back first, then those ahead, to a picture that is seen; past that, one is not decoded, nor is it
+refused for good. A picture decoded that no frame asks for within 12 is let go; it was kept as long as the page. Tests:
+`pictures_ahead_take_the_room_the_others_leave` (3,000 pictures scrolled through) and those of `view_ahead.rs`.
+
+**Not done.** A box that scrolls inside the page has its 128 px alone, and so have the pictures of its iframes, those
+inside a transformation and a page scrolled sideways. Gradients, svgs and the shadows of a picture's box are made as they come.
+
+### Which pictures are asked for
+
+An image that says `loading="lazy"` is asked for once it is near the window. 43 invented pages of such images, each opened
+in a window of 1000 by 700 with a server on this machine that writes down what it is asked (Chromium 152.0.7977.30,
+headless), and a page of each of the cases held by the tests.
+
+**The distance.** Chromium has a table of it, by the speed of the link: 1250 px on 4G, 2500 on 3G, 6000 on 2G, 8000 slower
+or offline for images; 2500, 3500, 6000 and 8000 for iframes. We take the 4G row. **It is read in the browser's own
+settings, not seen in a page as it comes**: the headless shell knows nothing of its link and uses 3000 px (4000 for
+iframes), measured. Told to use the 4G row (`--blink-settings`), it asks for images up to 1249 px above and below the
+window, and half of that, 624 px, on its left and right; for iframes, up to 2495 px on the four sides (steps of 5 px).
+
+What else Chromium does, followed here:
+
+- A box that scrolls, or that hides what is past its edges, is a window as large again to what it holds; one with
+  `overflow: clip` is not. An absolute image is clipped by the box it is placed in, not by those in between.
+- An iframe of another origin than the page's gets no distance: only what is in view is asked for, as its page would
+  learn how far it is from the window. A page that runs no script has all its pictures at once, as they would tell its
+  server how far its reader has gone.
+- An image without a box (`display: none`, a closed `<details>`, a dialog or a popover) is not asked for; one that is only
+  not seen (`visibility: hidden`, `opacity: 0`) is.
+- Until it is asked for, an image is as its attributes and its style size it, or 0 by 0: no broken mark, no `alt` text,
+  `complete` false, no event. One of an empty address is broken at once, wherever it is.
+- An address the page has already is shown at once, however far, at no request.
+- An image that came near is lazy no more: another `src` is asked for wherever it is.
+
+**The same pages in FrogLight**, the real program in a window that is not shown, with V8, before (`70734840`) and now. One
+run each: what is counted is what the server was asked, not a time.
+
+| | Before | Now | Chromium 152 |
+|---|---|---|---|
+| Cases whose whole answer is Chromium's | 0 of 42 | **32 of 42** | |
+| 40,000 lazy images of 10 px, 100 px apart, scrolled 100 px a frame, 300 frames: pictures asked for | 40,000 | 240 | 319 |
+| The same page: processor time of the page's process, a frame | 7.63 ms | 3.17 ms | 48.8 ms |
+
+(Chromium's processor time is that of all its processes, ours of the page's alone: they are not to be compared with each
+other, each with itself.) The machine was in use by other builds: an M-series Mac of 8 cores and 16 GB.
+
+The ten cases that differ: two of them, the picture under a `clip-path` that hides it and the one 1,200 px down in a
+`content-visibility: auto` box, are asked for here and not there. A line that holds an image is 22.5 px tall here on a
+screen of two pixels a point, 23 there on one of one; a stack of images of no size yet asks for 105 of them against 108.
+An image that gets another `src` while it is far keeps its picture there until the new one comes, and is empty here. An
+image of an address another one is waiting for has its size at once there. The window's `load` waits there for the images
+that are not lazy, and not here; one of them is asked for there before the page's sheet has come, here after it.
+`<link rel=preload as=image>` asks for nothing here. Lazy iframes that a script puts in the page are all asked for,
+however far, when they are of the page's own origin. None of the ten was as Chromium before.
+
+**Not followed, or not measured**: `<video loading=lazy>`, which Chromium 152 has; printing, not measured; `loading` reads
+`eager` when it is missing or unknown, as the HTML standard says, where Chromium 152 says `auto`; an address that another
+image is waiting for gives its size to a far one once it comes, not its `naturalWidth`.
+
+**A fault found on the way, not of lazy images**: a picture of another origin is asked for twice, once to be drawn and once
+for the size and the `load` its script is told. Two servers on this machine, two runs alike in FrogLight at `70734840`: an
+`<img>` with a lifetime in the cache, without, `no-store` or `no-cache`, and a `new Image()`, are asked for twice each,
+Chromium 152 asks once; a style's background once in both. The cases above have pictures of their page's own origin, which
+are asked for once.
+
+### How soon a lazy picture shows in a page scrolled fast
+
+At 24,000 px a second the 1250 px a lazy picture is asked for at are gone by in 52 ms: with an answer in 40 ms, a frame
+lost on the way is an empty box on the screen. The page is that of the section above, its 400 pictures lazy, each answered
+in 40 ms by a server on this machine; a hole is a picture in the window in a frame drawn before its texture was there. (We
+first counted `complete`, which said 321 holes where the screen had 556: the screen is what counts.)
+
+Where the time went, picture by picture at 24,000 px a second (the medians of three runs, then the most):
+
+| From | to | Before | Now |
+|---|---|---|---|
+| its answer | brought into the page | 26 to 30 ms, 61 | 5 to 7 ms, 44 |
+| its answer | its `load` event | 27 to 28 ms, 61 | 7 to 8 ms, 44 |
+| 1250 px away | asked for | the next frame, a frame later still after each layout | the same frame (tested, not timed) |
+| in the page | its decode | as it came within 128 px of the window | see "Pictures ready before they come into view" |
+
+- Pictures that came were brought in together every 50 ms, for one layout. Those near the window are now brought in at the
+  next frame, as long as that takes a quarter of the time at most; those nobody sees still wait 50 ms.
+- An image waiting for its picture asked again by a timer, 50 ms later and up to 800. The host now names the pictures that
+  came, and only the images that wait for those ask again. A page that shows a picture on its `load` gains it too.
+
+Holes on the screen, of pictures seen, frame by frame, on the final code (`3509e5c4`; three runs, the two versions one
+after the other in each; the real FrogLight, a hidden window of 1,000 by 700, 120 frames a second, V8; 24 December 2026, a
+Mac of 8 cores and 16 GB with builds beside it, a load of 91 to 126):
+
+| Speed, px a second | Before | Now |
+|---|---|---|
+| 12,000 | 22 of 603, 23 of 628, 20 of 603 | 0 of 600, 0 of 611, 1 of 598 |
+| 24,000 | 520 of 632, 582 of 738, 471 of 602 | 76 of 611, 112 of 577, 116 of 596 |
+| 36,000 | 730 of 747, 697 of 715, 530 of 544 | 574 of 610, 474 of 531, 510 of 570 |
+| 24,000, files of 900 by 900 px (one run) | 517 of 664 | 176 of 608 |
+| Drawing its frames at 24,000, in all | 124, 109, 104 ms | 167, 150, 162 ms |
+
+**The bar was not met at 24,000**: no more holes than pictures that are not lazy had before, 62 to 88 of about 530. One run
+of three is under it. A picture that is late is so by one frame (8 ms, the median). It has 52 ms from where it is asked for
+to the window; its answer takes 40, and it is on the screen 14 to 16 ms after that: a frame to be brought in, a decode and
+a frame to be drawn. At 12,000 px a second one hole in all, a frame long, for 1,809 pictures seen. The frames cost more because
+the pictures are there to be drawn: 0.9 ms each in place of 0.6, none over the 8.3 ms a screen of 120 frames a second gives.
+
+An earlier count, with a load of 30 to 39, had 242 of 604, 204 of 613 and 188 of 620 at 24,000: without the last two mends,
+asking in the same frame and the decode ahead as it is now. (The first was thought to be in those runs. It asked for
+nothing: an image that still waits has no address to give, which its test found after the measure.) Chromium 152 with its
+4G distance, by `complete`: 0 of 309 at 24,000, 10 of 320 at 36,000; by that same count, 0, 4 and 3 at 24,000 here.
+Headless, it draws 62 frames a second and FrogLight 120: from one frame that asks to one that shows, it has 48 to 64 ms
+where FrogLight has 44 to 52.
+
+Forty thousand lazy images that come near together are found once each and asked for in one pass. Their folder is asked
+of the system once: it was for each of them, and asking took 13.5 s in a build made for tests, where the page compiled in
+3.3 (`lazy_images_near_together_ask_for_their_folder_once`, `many_images_come_near_together`).
+
+What it costs, on the same three runs: opening a page of 130 pictures, all its frames together took 41, 33 and 33 ms before,
+34, 33 and 34 after. In a page of 30,000 more elements, 427, 509 and 485 ms before, 505, 540 and 516 after, 10 % more, the
+longest frame alike (202 to 224 ms before, 210 to 223 after): probably because its pictures are brought in as they come, in
+more layouts of a page where each is long (not checked). Waiting up to 2 ms a frame for a small picture's decode was tried
+and left out: that first opening then took 79, 88 and 92 ms, against 57, 61 and 62 in the same runs.
+
+Tests: `a_lazy_image_is_asked_for_as_it_comes_near` (compiler), `pictures_pace.rs` and `view_lazy.rs` (host),
+`an_image_is_told_as_its_picture_comes` (bridge), `lazy_images.rs` (host, through the bridge).
+
 ## One HTML parser, Chromium's tree
 
 Until December 2026 LilyFrame read HTML twice, with two parsers of its own: the compiler's, for the page, and the one of
