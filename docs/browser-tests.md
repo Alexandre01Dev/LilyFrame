@@ -528,6 +528,32 @@ an element, columns, right to left, `display: contents`) with the size of each b
 its label away by `text-indent: -9999px` showed it. The compiler's `flex_text.rs`, `incremental.rs` and `changing_boxes.rs` check
 the same page compiled in place when the indent comes and goes, by the box's own value, an inherited one, or a width.
 
+### What the user is in the middle of, when a page is compiled again
+
+Some changes a script makes have the page compiled again whole (here a background that is a picture, given to `body`). The
+user must not notice: what they typed, scrolled, selected, hold or drag goes on.
+
+`page-again.test.cjs`, 20 steps, three runs of Chromium, the same each time: real input, the page compiled again, the input
+going on: a text typed and its caret, an area, boxes scrolled by a script and by the wheel, a press, a selection dragged, an
+editable text, a slider held, a drag in an iframe, the window's own scroll. What a point is over is read as well as
+`scrollTop`: a box could say 100 and be drawn at 0.
+
+| Steps as in Chromium | before | now |
+|---|---|---|
+| V8 | 6 of 20 | 18 of 20 |
+| QuickJS | 6 of 20 | 18 of 20 |
+
+- Before, boxes went back to their start, a wheel's turn stopped (the window at 3 px of 100), a selection being dragged
+  ended there (`ome wo`, for `ome words to s`), and an iframe a drag began in lost the pointer.
+- The two steps left are of the test's input: `sendInputEvent` moves the pointer to where it lets a button go, one
+  `mousemove` more, compiled again or not.
+
+`again-ratio`: until the next frame the page, and an iframe until its own first, had a screen's pixel ratio of 1. On a screen
+of 2 the page heard 12 `resize` and 12 `matchMedia` changes in 48 compilations, and some of its `srcset` gave the pictures
+of 1; its iframe heard as much. None now.
+
+An svg's animations began again at each compilation; they go on.
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first

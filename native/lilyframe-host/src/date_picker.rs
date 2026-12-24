@@ -30,6 +30,18 @@ fn inside(r: Rect, x: f32, y: f32) -> bool {
     x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
 }
 
+impl OpenPicker {
+    /// On its input's new place, when the page's nodes changed (`View::take_hands`).
+    pub(crate) fn moved(mut self: Box<Self>, place: &dyn Fn(usize) -> Option<usize>) -> Option<Box<Self>> {
+        self.input = place(self.input)?;
+        Some(self)
+    }
+
+    pub(crate) fn input(&self) -> usize {
+        self.input
+    }
+}
+
 impl View {
     /// Whether a date or time input's picker is open.
     pub fn date_picker_open(&self) -> bool {

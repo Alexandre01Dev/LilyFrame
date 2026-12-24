@@ -1419,8 +1419,6 @@ impl View {
     /// The page's iframes, taken before the page is compiled again (`give_frames` gives the new page those it still
     /// shows), by node.
     pub(crate) fn take_frames(&mut self) -> HashMap<usize, Frame> {
-        self.pointer_frame = None;
-        self.hover_frame = None;
         std::mem::take(&mut self.iframes)
     }
 

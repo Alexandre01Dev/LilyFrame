@@ -9,7 +9,7 @@
 //! margins not collapsing with what is under it, none of it hovered, pressed, focused or edited, and no `:has()`, counter
 //! or `:empty` rule of the page reading it (`CompiledPage::may_sleep`).
 
-use super::View;
+use super::{PutBack, View};
 use crate::page::Control;
 use crate::style::{
     Length, DISPLAY_BLOCK, DISPLAY_FLEX, DISPLAY_GRID, DISPLAY_INLINE, DISPLAY_INLINE_BLOCK, DISPLAY_INLINE_FLEX,
@@ -237,17 +237,6 @@ impl View {
         woke
     }
 
-    /// The scroll containers' offsets as they were before elements slept or woke (`take_dormant_change`), put back now
-    /// that the page is laid out again.
-    pub(crate) fn restore_dormant_scrolls(&mut self) {
-        for (n, x, y) in std::mem::take(&mut self.dormant_scrolls) {
-            let now = self.doc.scroll_offsets().find(|o| o.0 == n).map_or((0.0, 0.0), |o| (o.1, o.2));
-            if now != (x, y) {
-                self.doc.scroll(n, x, y);
-            }
-        }
-    }
-
     /// Every element asleep woken (what reads the whole page: a search, a selection of all of it, a capture); whether
     /// any was.
     pub fn wake_all_asleep(&mut self) -> bool {
@@ -280,9 +269,9 @@ impl View {
                 // (A scroll container's offset the core may have clamped put back once laid out again: none to put back
                 // when they are all at 0, as at a page's first build.)
                 if slept {
-                    if self.dormant_scrolls.iter().any(|&(_, x, y)| x != 0.0 || y != 0.0) {
+                    if self.dormant_scrolls.iter().any(|s| s.to != (0.0, 0.0)) {
                         self.doc.layout(&self.page, w, h).map_err(|e| e.0)?;
-                        self.restore_dormant_scrolls();
+                        self.put_scrolls_back();
                     } else {
                         self.dormant_scrolls.clear();
                     }
@@ -344,14 +333,17 @@ impl View {
     }
 
     /// A tree changed by sleeping or waking shown (`rebase`); the page compiled again when that cannot be done. The
-    /// scroll containers' offsets are put back once it is laid out (`restore_dormant_scrolls`): the core clamps them
+    /// scroll containers' offsets are put back once it is laid out (`put_scrolls_back`): the core clamps them
     /// after each batch to what its boxes as last laid out reach, which the elements taken out of the asleep ones no
     /// longer do (a list scrolled to 70,000 px came back at 66,616).
     fn take_dormant_change(&mut self, change: Result<Option<crate::live::TreeChange>, &'static str>) -> bool {
         match change {
             Ok(Some(change)) => {
-                let before: Vec<(usize, f64, f64)> = self.doc.scroll_offsets().collect();
-                self.dormant_scrolls = before.into_iter().filter_map(|(n, x, y)| change.place(n).map(|m| (m, x, y))).collect();
+                // (By their places before it: `rebase` gives them their new ones.)
+                let waits = |n: usize| self.dormant_scrolls.iter().any(|s| s.node == n);
+                let before = self.doc.scroll_offsets().filter(|o| !waits(o.0)).map(|(node, x, y)| PutBack { node, to: (x, y), put: None });
+                let before: Vec<PutBack> = before.collect();
+                self.dormant_scrolls.extend(before);
                 if let Err(e) = self.rebase(&change) {
                     eprintln!("froglight: the page's elements far from the screen cannot sleep or wake in place ({e}): compiled again");
                     self.recompile_wanted = true;
