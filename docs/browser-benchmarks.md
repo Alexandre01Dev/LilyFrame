@@ -700,9 +700,22 @@ frame after it, the median [least to greatest] of the three runs:
 | 200 rows taken out at the start, 200 new ones at the end | 2,434 M [2,314 to 2,775]; 576 ms [287 to 586] | **647 M** [624 to 774]; **76 ms** [67 to 76] |
 | 200 rows moved from the start to the end | 2,392 M [2,391 to 2,407]; 278 ms [266 to 408] | **556 M** [538 to 584]; **66 ms** [59 to 95] |
 
-What is kept is also what the user and the page had under way on the other rows. Before, a row put first took from all those
-after it their focus, how far their boxes were scrolled and their running animations; they keep them now. The row moved loses its
-own, as one taken out and put back does in the DOM (`lilyframe-host/tests/children_moved.rs`).
+What is kept is also what the user and the page had under way on the other rows. Checked beside Chromium 152 (headless) with a
+list of five items, each with a typed field, a box scrolled by 200 pixels or so and an animation of ten seconds, 1 or 2 seconds
+after its start; `insertBefore` puts the fourth item first, or the second one last, the focus being in the item moved or in
+another:
+
+| | Chromium 152 | Before | After |
+|---|---|---|---|
+| Typed text, every item | kept | kept | kept |
+| Focus, in the item moved (`document.activeElement`) | lost, with a `blur` | the same | the same |
+| Focus, in another item | kept | kept | kept |
+| Box scrolled and animation, in the item moved | back at 0, begun again | not so in the item put first: kept, and lost by the three it passed | as Chromium |
+| Box scrolled and animation, in the others | kept | lost by the items passed | as Chromium |
+
+Two differences from Chromium stay, both from before this change. `scrollTop` still gives a script the old number for the box of
+the item moved, which is drawn from its top. And a list whose markup is written again the same (`innerHTML`) keeps its scrolled
+boxes and goes on with its animations, where Chromium starts them all again.
 
 The worst case is a little dearer. The styles and boxes alone (release build of `lilyframe-compiler`, seven changes in a row,
 processor time, median [least to greatest]), for 40,000 paragraphs turned round, where only one can stay: 318 ms [307 to 330]
