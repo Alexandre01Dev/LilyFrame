@@ -118,6 +118,8 @@ impl Compilation {
                 let lined = open.lined.then_some(open.element_at);
                 for k in 0..open.children_ids.len() {
                     if self.enter_child(&mut open, &mut around, k) {
+                        // (What its texts before this child asked for is its own, not the child's.)
+                        self.note_coming(element);
                         let hidden = open.inside || around.unrendered;
                         let built = self.build(open.children_ids[k], &open.c, false, hidden, elements);
                         self.leave_child(&mut open, &mut around, built);
@@ -4162,7 +4164,7 @@ fn text_shadow_of(c: &Computed) -> Option<crate::filter::NodeFilter> {
 }
 
 /// Whether what a box of this display holds are items.
-fn is_container(display: UiDisplay) -> bool {
+pub(super) fn is_container(display: UiDisplay) -> bool {
     matches!(display, UiDisplay::Flex | UiDisplay::InlineFlex | UiDisplay::Grid | UiDisplay::InlineGrid)
 }
 

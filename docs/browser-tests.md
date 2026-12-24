@@ -36,6 +36,27 @@ The same suites on the engine of version 0.3.15 (`7d09b5a4`, 2026-12-23, evening
 
 (The browser's 42 are the checks of its new window alone; the 90 of the table above count the older ones too.)
 
+And on the engine that follows it (`0afa3114`, 2026-12-24, 01:05 to 01:31, the machine busy with other builds), each once:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,128 | 0 | |
+| Compiler | 1,073 | 0 | |
+| Host | 1,317 | 0 | |
+| FrogLight | 237 | 0 | |
+| HTML parser | 15 | 0 | |
+| V8 bridge (on `e5bc907e`, the same bridge) | 733 | 1 | |
+| QuickJS bridge (on `e5bc907e`, the same bridge) | 719 | 0 | |
+| Electron side | 621 | 2 | 14 |
+
+The V8 one that failed is the one named below; alone, it passed 3 times of 3. The two of the Electron side fail each time:
+
+- `apart`: the test still expected an old limit. A `srcdoc` document may now read the pixels of a picture of its own page's
+  site, as in Chromium 152. The test is brought up to date and passes with V8 and with QuickJS; its two others, on what
+  isolated documents and other sites must not read, had passed.
+- `address-names`: on macOS, a page at `/a:b/c:d/` or at `/a%5Cb` closes its window. Version 0.3.15 does so too: the test is
+  new, the fault is not. **Not mended yet.**
+
 Of the Electron side, the 38 tests of the views and of the page hosts were run again on `ab65f564` (one host test of that
 lot failed at first, a page that did not follow the user's wish for less motion: mended, and run again). The pictures of
 other sites as scripts see them, the page's fetches, its cache and its early requests (30 tests) were run on `7d5c550b`:
@@ -94,9 +115,11 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | CSS 2: list markers, `<details>`, tables, cascade layers, calculations; empty boxes at a line's end (59 won, 19 lost, of which 17 are mended in the last row) | 29,654 | 96.2 % |
 | nested columns with spanners and absolute boxes (`3ffe26ed`; 19 won, none lost) | 29,673 | 96.3 % |
 | namespaces in selectors, vertical captions, zoomed pages, font features (`eb4bb7dc`; 22 won, 3 lost) | 29,692 | 96.3 % |
+| keyword sizes against a maximum, baselines of flex and grid containers that scroll, absolute boxes past their columns (`470cea23`; 5 won, none lost) | 29,697 | 96.35 % |
+| what is on a line before a float, breaks at the edges of inline boxes, a closed `<details>`, times without their unit, fonts' sizes on a Retina screen (`0afa3114`; `css/CSS2/floats` 1 and `css/CSS2/floats-clear` 1 won, none lost) | 29,699 | 96.36 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
-row before: the last won 39 pages and lost none.
+row before: the last won 2 pages and lost none.
 
 Three things about the measure itself, found on the way and mended:
 
@@ -737,10 +760,17 @@ absolute boxes), at scale 2, each box asked by a script (`getBoundingClientRect`
 |---|---|---|
 | Before (`ab7d54bc`) | 123 of 123 | 112 |
 | With it | 42 | 36 |
+| With the fonts' sizes too (`e1b4f67a`) | 36 | 34 |
 
-Of the 42, 34 are tables and what comes under them: the space between cells keeps its fraction of a pixel here, as in newer
-browsers (see "Web Platform Tests"), and Chromium 152 drops it. The 8 others are pieces of text in a line, 0.17 px off at
-most: probably the font's size, which is cut finer in Chromium. Not looked at further. One page, one run.
+Of the 36, 34 are tables and what comes under them: the space between cells keeps its fraction of a pixel here, as in newer
+browsers (see "Web Platform Tests"), and Chromium 152 drops it. The 2 others are inline boxes over two lines, 0.007 px
+narrower. One page, one run of each.
+
+A font's size is cut too: Chromium keeps hundredths of a pixel of the screen, so 200ths of a CSS pixel there. Twelve sizes
+were asked in Chromium 152 at scale 2 through the width of 880 letters of Arial: 18.72 and 18.715 are drawn at 18.715,
+18.71 at 18.705, 13.333 and 13.33 at 13.33, 10.358 and 10.355 at 10.355; 13.28, 10.35, 14.4, 16 and 17.6 as they are. Ours
+kept hundredths of a CSS pixel, and pieces of text were up to 0.17 px off
+(`a_font_s_size_is_cut_in_hundredths_of_the_screen_s_pixels`).
 
 ### Tests that proved nothing
 
@@ -749,6 +779,17 @@ were found to compare two empty lists: they opened a page, never laid it out, an
 when a list is empty. Laid out, 22 of 35 tests of the first file failed. Each of its rows was then put beside
 Chromium 152: in some the expectation was wrong, in others the engine is. A test is now run once without its mend, and must
 fail, before it is taken.
+
+What is left of it, 2026-12-24: of the 765 small pages of that file, 18 are still laid out otherwise than in Chromium 152,
+and 1 of the 19 of `blocks_in_inline_boxes.rs`. They are named in the tests (`LEFT`) with Chromium's boxes: lines beside a
+column spanner in a trimmed box (2), floats in the middle of a line or before right-to-left text (2), an outside marker
+beside a float or a line of no height (2), a time field at twice its size (2), empty boxes beside blocks whose margins go
+through them (3), and one each for a smaller font on the first line, an absolute box after a word too long, a raised box, an
+empty box between two ideographs, `border: revert`, an inline `<details>` and `<wbr>`. A test fails when one of them comes
+right, until it is taken off the list.
+
+Two host tests failed for a reason of our own tool: it ran the programs of a suite in a folder without the library they
+load (`inspect_embedder`). And a test that needs an ideograph's font says that it was not checked when no engine is named.
 
 ## Equal to itself
 
@@ -808,9 +849,10 @@ what room they leave together ("then"; the boxes are the same to the last).
 
 A program that takes the engine in may give it a thread of 2 MiB (FrogLight's own has 64). Every kind of box nested down to
 the deepest level (128) lays out in less, in a release build on an M1: 1,094 KiB for absolute boxes, 1,020 for inline
-blocks, 990 for writing modes in turn, 871 for grids, 782 for floats, 707 for blocks, 604 for tables, 545 for flex
-containers (`every_kind_of_box_at_the_deepest_level_lays_out_on_a_thread_s_stack`). A debug build takes more, up to 4 MiB:
-one test had to be given a larger stack for it.
+blocks, 990 for writing modes in turn, 871 for grids, 782 for floats, 709 for multi-column containers in
+each other, 707 for blocks, 604 for tables, 545 for flex
+containers (`every_kind_of_box_at_the_deepest_level_lays_out_on_a_thread_s_stack`). A debug build takes more, up to 16 MiB:
+two tests had to be given a larger stack for it.
 
 ## What an image a script adds costs
 
