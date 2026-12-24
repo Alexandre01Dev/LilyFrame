@@ -239,6 +239,8 @@ pub struct State {
     event_bytes: usize,
     events_lost: bool,
     pub gallery: Gallery,
+    /// The page draws in a picture of its own (`Shared::lend`).
+    apart: bool,
     pub progress: Progress,
     /// Why the last load failed; None when it did not.
     pub failed: Option<String>,
@@ -249,6 +251,8 @@ pub struct State {
     quit: bool,
     /// What is asked waits for a page being built.
     holding: bool,
+    /// How many threads stand waiting for the answer of a call.
+    answers: usize,
     /// Files of the page's changed (watch.rs).
     pub edited: bool,
     /// Pages that are not the application's own run their scripts here.
@@ -365,6 +369,26 @@ impl State {
 // ---- The wake. ----
 
 pub type WakeFn = unsafe extern "C" fn(*mut c_void, u64);
+
+/// The front picture while its page draws in it. Dropped by a fault in the drawing, the picture is lost.
+pub struct Lent<'v>(&'v Shared);
+
+impl Lent<'_> {
+    pub fn back(self, canvas: Arc<Vec<u32>>, size: (u32, u32), scale: f32, dirty: &[crate::picture::Rect]) {
+        self.0.state().gallery.take_back(canvas, size, scale, dirty);
+    }
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        let mut s = self.0.state();
+        if s.gallery.is_lent() {
+            s.gallery.lose();
+        }
+        drop(s);
+        self.0.changed.notify_all();
+    }
+}
 
 struct Wake {
     call: Option<WakeFn>,
@@ -523,12 +547,14 @@ pub fn create(options: Options, call: Option<WakeFn>, context: *mut c_void) -> A
             event_bytes: 0,
             events_lost: false,
             gallery: Gallery::new(options.format),
+            apart: false,
             progress: Progress { idle: true, ..Progress::default() },
             failed: None,
             dead: None,
             news: false,
             quit: false,
             holding: false,
+            answers: 0,
             edited: false,
             others: false,
             kept: 0,
@@ -681,6 +707,33 @@ impl Shared {
         let s = self.state();
         let page = !waits && s.commands.iter().take(if script { 1 } else { usize::MAX }).any(Command::opens_a_page);
         (!waits && !s.commands.is_empty() || s.edited, page)
+    }
+
+    /// The state, for who reads a picture: where the page draws in the front one, once it is whole. That happens once: an
+    /// application that reads on one thread while it updates on another has its page draw apart from then on.
+    pub fn pictures(&self) -> MutexGuard<'_, State> {
+        let mut s = self.state();
+        while s.gallery.is_lent() {
+            s.apart = true;
+            s = self.changed.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+        s
+    }
+
+    /// The front picture, for the page to draw in: not where another thread reads (`pictures`), as with LFE_VIEW_THREADED.
+    /// There the page draws apart and what it changed is copied: the application's thread does not wait for a drawing.
+    pub fn lend(&self) -> Option<Lent<'_>> {
+        let mut s = self.state();
+        if self.options.threaded || s.apart || !s.gallery.takes_canvas() {
+            return None;
+        }
+        s.gallery.lend();
+        Some(Lent(self))
+    }
+
+    /// A turn begins: it looks for what there is, whoever told of it.
+    pub fn look(&self) {
+        self.state().news = false;
     }
 
     /// The page's turn: what was asked since the last one, and whether files of the page's changed. Nothing is taken while
@@ -859,6 +912,20 @@ impl Shared {
         }
     }
 
+    /// As `until`, for the answer of a call: a page on its own thread does not keep the call for its next picture.
+    pub fn answered<R>(
+        &self,
+        until: Instant,
+        late: &'static str,
+        there: impl FnMut(&mut State) -> Option<Answer<R>>,
+    ) -> Answer<R> {
+        self.state().answers += 1;
+        self.changed.notify_all();
+        let answer = self.until(until, late, there);
+        self.state().answers -= 1;
+        answer
+    }
+
     // ---- A page on its own thread. ----
 
     fn live(&self) {
@@ -874,9 +941,12 @@ impl Shared {
                         break;
                     }
                     let now = Instant::now();
-                    let ready = s.dead.is_none() && (!s.commands.is_empty() && !s.holding || s.news);
+                    let asked = !s.commands.is_empty() && !s.holding;
+                    let ready = s.dead.is_none() && (asked || s.news);
                     let wait = if ready { Some(Duration::ZERO) } else { next.wait(now) };
-                    // (Not oftener than asked, whatever comes: moves and sizes wait for the next picture together.)
+                    // (Not oftener than asked, whatever comes: moves and sizes wait for the next picture together. A call that
+                    // somebody stands waiting for does not.)
+                    let shortest = if asked && s.answers > 0 { Duration::ZERO } else { shortest };
                     let wait = wait.map(|w| w.max((last + shortest).saturating_duration_since(now)));
                     match wait {
                         Some(w) if w.is_zero() => break,

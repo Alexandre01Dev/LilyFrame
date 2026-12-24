@@ -516,7 +516,7 @@ pub unsafe extern "C" fn lfe_view_copy_pixels(view: u64, frame: *mut Frame, pixe
         let mut f = unsafe { structure(frame, "lfe_frame")? };
         v.heard();
         let (told, front) = {
-            let s = v.state();
+            let s = v.pictures();
             (s.gallery.told(f.since).ok_or_else(Failure::nothing)?, s.gallery.front().clone())
         };
         let row = told.width as usize * 4;
@@ -534,7 +534,7 @@ pub unsafe extern "C" fn lfe_view_copy_pixels(view: u64, frame: *mut Frame, pixe
         }
         // SAFETY: as many bytes as needed, by the caller's word; the rectangles are within the picture.
         unsafe {
-            picture::copy_rects(&front, (told.width, told.height), pixels, stride, &told.dirty, false);
+            picture::copy_rects(picture::bytes(&front), (told.width, told.height), pixels, stride, &told.dirty, false);
             frame.write(f);
         }
         Ok(())
@@ -560,7 +560,7 @@ pub unsafe extern "C" fn lfe_view_acquire(view: u64, frame: *mut Frame) -> u32 {
             return Err(Failure::argument("lfe_frame.device is null: the engine's id<MTLDevice>"));
         }
         v.heard();
-        let mut s = v.state();
+        let mut s = v.pictures();
         let told = s.gallery.told(f.since).ok_or_else(Failure::nothing)?;
         if picture::held_of(v.id) >= MAX_HELD {
             return Err(Failure::new(Status::TooMany, format!("{MAX_HELD} pictures are held already: lfe_view_release")));
@@ -568,7 +568,7 @@ pub unsafe extern "C" fn lfe_view_acquire(view: u64, frame: *mut Frame) -> u32 {
         if f.kind == SURFACE_PIXELS {
             let front = s.gallery.front().clone();
             tell(&mut f, &told, told.width as usize * 4, v.options.format);
-            f.pixels = front.as_ptr();
+            f.pixels = front.as_ptr().cast();
             f.token = picture::hold(v.id, Held::Pixels(front));
         } else {
             #[cfg(target_os = "macos")]
@@ -611,7 +611,7 @@ pub unsafe extern "C" fn lfe_view_fill(view: u64, target: *const Target, frame: 
         }
         v.heard();
         let (told, front) = {
-            let s = v.state();
+            let s = v.pictures();
             (s.gallery.told(f.since).ok_or_else(Failure::nothing)?, s.gallery.front().clone())
         };
         tell(&mut f, &told, told.width as usize * 4, v.options.format);
@@ -621,8 +621,12 @@ pub unsafe extern "C" fn lfe_view_fill(view: u64, target: *const Target, frame: 
             let why = format!("the picture is {} by {} pixels, the texture {} by {}", told.width, told.height, t.width, t.height);
             return Err(Failure::new(Status::BufferTooSmall, why));
         }
-        let picture =
-            fill::Picture { pixels: &front, size: (told.width, told.height), format: v.options.format, dirty: &told.dirty };
+        let picture = fill::Picture {
+            pixels: picture::bytes(&front),
+            size: (told.width, told.height),
+            format: v.options.format,
+            dirty: &told.dirty,
+        };
         // SAFETY: the engine's own objects, by the caller's word.
         unsafe {
             match t.kind {
@@ -663,7 +667,7 @@ pub unsafe extern "C" fn lfe_view_alpha_at(view: u64, x: f32, y: f32, alpha: *mu
         if alpha.is_null() {
             return Err(Failure::argument("alpha is null"));
         }
-        let at = v.state().gallery.alpha_at(x, y);
+        let at = v.pictures().gallery.alpha_at(x, y);
         // SAFETY: as the caller says.
         unsafe { alpha.write_unaligned(u32::from(at)) };
         Ok(())

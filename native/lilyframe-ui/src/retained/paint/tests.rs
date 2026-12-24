@@ -20331,6 +20331,125 @@ fn a_column_height_makes_rows_of_columns() {
     assert_eq!(rects[2..], placed);
 }
 
+/// The rows of columns `column-height` high of a container nested in another's columns go on in those (Edge 159, probed on
+/// 540 cases; WPT css-gaps `multicol-gap-decorations-fragmentation-001` and `-004`), in outer columns 100 high and 100
+/// wide, 10 apart, after a block of some height: the first row is cut where its outer column ends and goes on in the next
+/// with what is left of its height, a later one that does not fit starts there whole, without its gap. A container closed
+/// by a border or padding, all of whose content is in a first part shorter than its row, starts in the next column.
+#[test]
+fn rows_of_a_column_height_go_on_in_the_columns_around_them() {
+    use crate::flex::{Multicol, multicol_flags};
+    let lay_out = |above: f64, height: f64, blocks: usize, padding: f64| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut outer = columns_of_count(3);
+        outer.layout.width = Length::Points(320.0);
+        outer.layout.height = Length::Points(100.0);
+        outer.layout.column_gap = Length::Points(10.0);
+        outer.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut inner = columns_of_count(2);
+        inner.layout.width = Length::Auto;
+        inner.layout.column_gap = Length::Points(20.0);
+        inner.layout.row_gap = Length::Points(10.0);
+        inner.layout.padding.bottom = Length::Points(padding);
+        inner.multicol = Some(Multicol { count: 2, height, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut operations =
+            vec![insert(None, root), insert(Some(0), outer), insert(Some(1), column_block(Some(above))), insert(Some(1), inner)];
+        operations.extend((0..blocks).map(|_| insert(Some(3), column_block(Some(20.0)))));
+        operations.push(insert(Some(1), column_block(Some(5.0))));
+        let (mut page, _) = document();
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[3..].to_vec()
+    };
+    // Rows 40 high, two in each outer column; the third starts the next one.
+    let rects = lay_out(0.0, 40.0, 9, 0.0);
+    assert_eq!(rects[0], (0.0, 0.0, 210.0, 100.0));
+    assert_eq!((rects[4], rects[5], rects[8]), ((60.0, 20.0, 40.0, 20.0), (0.0, 50.0, 40.0, 20.0), (60.0, 70.0, 40.0, 20.0)));
+    assert_eq!((rects[9], rects[10]), ((110.0, 0.0, 40.0, 20.0), (110.0, 40.0, 100.0, 5.0)));
+    // 85 down, the first row has 15 there and 25 in the next column.
+    let rects = lay_out(85.0, 40.0, 3, 0.0);
+    assert_eq!(rects[0], (0.0, 0.0, 210.0, 100.0));
+    assert_eq!((rects[1], rects[4]), ((0.0, 85.0, 100.0, 15.0), (110.0, 25.0, 100.0, 5.0)));
+    // A row that does not fit under the one before is not cut.
+    let rects = lay_out(30.0, 40.0, 5, 0.0);
+    assert_eq!((rects[1], rects[5], rects[6]), ((0.0, 30.0, 40.0, 20.0), (110.0, 0.0, 40.0, 20.0), (110.0, 40.0, 100.0, 5.0)));
+    // Its content in what 30 down leaves of a row 150 high: there; closed by padding, in the next column.
+    assert_eq!(lay_out(30.0, 150.0, 1, 0.0)[1], (0.0, 30.0, 40.0, 20.0));
+    assert_eq!(lay_out(30.0, 150.0, 1, 5.0)[1], (110.0, 0.0, 40.0, 20.0));
+    // (Closed, it takes the whole of its row's height: 100 in the second column, 50 in the third, then its padding.)
+    assert_eq!(lay_out(30.0, 150.0, 1, 5.0)[2], (220.0, 55.0, 100.0, 5.0));
+    // A row of millions of outer columns is counted, not gone over: a page that asks for it does not stop the program.
+    let started = std::time::Instant::now();
+    lay_out(0.0, 3.0e7, 1, 5.0);
+    let tiny = |above: f64| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut outer = columns_of_count(3);
+        outer.layout.width = Length::Points(320.0);
+        outer.layout.height = Length::Points(0.02);
+        outer.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut inner = columns_of_count(2);
+        inner.layout.width = Length::Auto;
+        inner.layout.padding.bottom = Length::Points(5.0);
+        inner.multicol = Some(Multicol { count: 2, height: 3.0e7, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), outer)];
+        for _ in 0..20 {
+            let parent = operations.len();
+            operations.push(insert(Some(1), inner.clone()));
+            operations.push(insert(Some(parent), column_block(Some(above))));
+        }
+        let (mut page, _) = document();
+        apply(&mut page, &operations, "");
+    };
+    tiny(0.01);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+/// Rows of columns that wrap go on around a spanner in tracks `column-height` high, `row-gap` apart (Edge 159, probed on
+/// 688 cases; WPT css-gaps `multicol-gap-decorations-002`): three blocks 20 high, balanced, are 30 high in the first of 40;
+/// a spanner 12 high does not fit under them and starts the second, 50 down, and three more take the 28 it leaves and go on in the third. A spanner taller than what
+/// its track has left starts the next one, whole, past its end when it is taller than a track. A rule in each row.
+#[test]
+fn a_column_height_makes_rows_around_a_spanner() {
+    use crate::flex::{Multicol, multicol_flags};
+    let lay_out = |before: usize, spanner: f64, after: usize, wrapped: bool| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = ruled_columns(2);
+        let multicol = container.multicol.unwrap_or_default();
+        container.multicol = Some(Multicol { count: 2, height: 40.0, flags: multicol_flags::FILL_AUTO, ..multicol });
+        container.layout.row_gap = Length::Points(10.0);
+        let mut across = column_block(Some(spanner));
+        across.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        let parent = if wrapped {
+            operations.push(insert(Some(1), column_block(None)));
+            2
+        } else {
+            1
+        };
+        operations.extend((0..before).map(|_| insert(Some(parent), column_block(Some(20.0)))));
+        operations.push(insert(Some(parent), across));
+        operations.extend((0..after).map(|_| insert(Some(parent), column_block(Some(20.0)))));
+        let (mut page, _) = document();
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        (rects[1].3, rects[parent as usize + 1 + before..].to_vec(), rules_of(&page, ids[1]))
+    };
+    for wrapped in [false, true] {
+        let (height, rects, rules) = lay_out(3, 12.0, 3, wrapped);
+        assert_eq!(height, 140.0, "{wrapped}");
+        let expected = [(0.0, 50.0, 300.0, 12.0), (0.0, 62.0, 144.0, 20.0), (0.0, 62.0, 300.0, 28.0), (0.0, 74.0, 300.0, 30.0)];
+        assert_eq!(rects, expected, "{wrapped}");
+        assert_eq!(rules, [(149.0, 0.0, 2.0, 30.0), (149.0, 62.0, 2.0, 28.0)], "{wrapped}");
+    }
+    let (height, rects, _) = lay_out(1, 50.0, 1, false);
+    assert_eq!((height, &rects[..]), (140.0, &[(0.0, 50.0, 300.0, 50.0), (0.0, 100.0, 144.0, 20.0)][..]));
+    // Nothing before it: at the first track's top.
+    let (height, rects, _) = lay_out(0, 12.0, 1, false);
+    assert_eq!((height, &rects[..]), (40.0, &[(0.0, 0.0, 300.0, 12.0), (0.0, 12.0, 144.0, 20.0)][..]));
+}
+
 /// An absolute box whose containing block the columns split is broken between them on its own, from where the single
 /// column put it (CSS Fragmentation 3, as Blink lays out a fragmentation context's absolute boxes in its
 /// fragmentainers; WPT css-break `out-of-flow-in-multicolumn-002`): in two columns 25 wide and 100 high filled in turn,

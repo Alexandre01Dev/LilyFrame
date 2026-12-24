@@ -1171,6 +1171,9 @@ static JSValue microtasks_call(JSContext *ctx, JSValueConst this_val, int argc, 
  */
 /* Not in quickjs.h, exported by the amalgam: a module's name. */
 JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m);
+#ifdef LILYJS_BELLARD
+#define JS_EVAL_FLAG_LILY_UNRESOLVED 0 /* (Bellard's loads a module's imports as it compiles it.) */
+#endif
 
 /* A host entry of the realm (`__lily_resolve`...): from what its DOM registered (__lily_entries), else (a world
    without the DOM) from its global object. */
@@ -1371,7 +1374,8 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
         if (bytecode_marker(code, length)) {
             module = JS_ThrowReferenceError(ctx, "the bytecode of the module '%s' was not given", name);
         } else {
-            module = JS_Eval(ctx, code, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+            /* (What it imports is loaded by who asked for it, after all of its own imports.) */
+            module = JS_Eval(ctx, code, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY | JS_EVAL_FLAG_LILY_UNRESOLVED);
             if (cache == 2 && !JS_IsException(module))
                 to_cache(ctx, code, length, module, 1, cache_path);
         }

@@ -1,0 +1,154 @@
+//! Module graphs that cannot be loaded, linked or run, and what their page can import after: with a cycle, a file that is
+//! missing at each place of it, an export that is not there, a module that throws, in a page, its iframe, an import()
+//! inside a module. quickjs-ng kept a pointer to a module it had freed when an import of a cycle failed (its
+//! vendor/quickjs-ng/LILYFRAME.md, "A module graph"). What each case answers is Chromium 152's, as measured
+//! (chrome-headless-shell 152.0.7977.30, the same files from a server of this machine), but for one: Chromium keeps for the
+//! page's life that a file was missing, here it is asked for again.
+
+use super::*;
+
+/// `n`.js: its imports, then its name said in `log` and exported.
+fn module(name: &str, imports: &[&str]) -> (String, String) {
+    let imports: String = imports.iter().map(|i| format!("import './{i}.js'; ")).collect();
+    (name.to_owned(), format!("{imports}log.push('{name}'); export const {name} = '{name}';"))
+}
+
+/// A page from the web whose site has these modules and no other, and `get(name)`: what importing one comes to. An
+/// iframe's page has a realm of its own.
+fn page_with(files: &[(String, String)]) -> World {
+    const PAGE: &str = r##"{"href":"https://net.test/app/page","network":true,"frameScripts":true,"document":{"i":0,"t":"#document","c":[
+      {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[]}]}]}}"##;
+    let mut w = World::new();
+    serve(&mut w, files);
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(GET);
+    w
+}
+
+const GET: &str = "globalThis.log = []; globalThis.get = (n) => import('./' + n + '.js').then((m) => 'came ' + Object.keys(m), (e) => e.name); ''";
+
+/// Added to the site's files, by their paths in it, as its page asks for them, and by their addresses, as a page of
+/// about:srcdoc does.
+fn serve(w: &mut World, files: &[(String, String)]) {
+    for (name, text) in files {
+        for at in ["", "https://net.test"] {
+            w.host.web_scripts.insert(format!("{at}/app/{name}.js"), (text.clone(), false));
+        }
+    }
+}
+
+/// What each import comes to, one after the other, then the modules that ran. Garbage is made between them: what a
+/// failed graph left is written over.
+fn imports(w: &World, names: &[&str]) -> String {
+    let asked: String = names.iter().map(|n| format!("r.push(await get('{n}')); for (let i = 0; i < 200; i++) new Function('return ' + i + '.' + r.length)();\n")).collect();
+    settle(w, &format!("const r = []; {asked} return r.concat(log.join()).join(' | ');"))
+}
+
+const FAILED: &str = "TypeError";
+
+/// Two modules that import each other, one of them a file that is not there: none of the two can be imported, whatever is
+/// asked first and however often, until the file is.
+#[test]
+fn a_cycle_with_a_missing_file_fails_from_each_of_its_modules() {
+    let files = [module("a", &["b", "missing"]), module("b", &["a"])];
+    for order in [["a", "b", "a", "b"], ["b", "a", "b", "a"]] {
+        let mut w = page_with(&files);
+        assert_eq!(imports(&w, &order), format!("\"{FAILED} | {FAILED} | {FAILED} | {FAILED} | \""), "{order:?}: {:?}", w.host.console);
+        serve(&mut w, &[module("missing", &[])]);
+        assert_eq!(imports(&w, &["b", "a"]), r#""came b | came a | missing,a,b""#, "{order:?}: {:?}", w.host.console);
+    }
+}
+
+/// The same from a page's module scripts: two inline ones, each failing on its own, then a third that needs nothing of them.
+#[test]
+fn a_pages_module_scripts_that_fail_leave_the_next_ones_running() {
+    let w = page_with(&[module("a", &["b", "missing"]), module("b", &["a"]), module("c", &[])]);
+    w.eval(
+        "for (const n of ['a', 'b', 'c']) { const s = document.createElement('script'); s.type = 'module'; \
+         s.textContent = `import { ${n} } from './${n}.js'; log.push('inline ' + ${n});`; document.body.append(s); } ''",
+    );
+    assert_eq!(imports(&w, &["b", "c"]), format!("\"{FAILED} | came c | c,inline c\""), "{:?}", w.host.console);
+}
+
+/// A module of the failed graph that needs nothing missing is imported by itself, and runs once.
+#[test]
+fn a_module_that_came_for_a_failed_import_runs_when_it_is_asked_for() {
+    let mut w = page_with(&[module("a", &["b", "missing"]), module("b", &[])]);
+    assert_eq!(imports(&w, &["a"]), format!("\"{FAILED} | \""));
+    assert_eq!(imports(&w, &["b", "a", "b"]), format!("\"came b | {FAILED} | came b | b\""), "{:?}", w.host.console);
+    serve(&mut w, &[module("missing", &[])]);
+    assert_eq!(imports(&w, &["a"]), r#""came a | b,missing,a""#, "{:?}", w.host.console);
+}
+
+/// A cycle of three, the missing file imported by each of them in turn; then the file comes: each module runs once, after
+/// those it imports.
+#[test]
+fn a_longer_cycle_with_the_missing_file_at_each_place() {
+    for (place, ran) in [("a", "b,missing,a,c"), ("b", "missing,b,a,c"), ("c", "b,a,missing,c")] {
+        let files: Vec<_> = [("a", "b"), ("b", "c"), ("c", "a")].iter().map(|&(name, next)| if name == place { module(name, &[next, "missing"]) } else { module(name, &[next]) }).collect();
+        let mut w = page_with(&files);
+        assert_eq!(imports(&w, &["a", "b", "c", "b"]), format!("\"{FAILED} | {FAILED} | {FAILED} | {FAILED} | \""), "{place}: {:?}", w.host.console);
+        serve(&mut w, &[module("missing", &[])]);
+        assert_eq!(imports(&w, &["c", "a", "b"]), format!("\"came c | came a | came b | {ran}\""), "{place}: {:?}", w.host.console);
+    }
+}
+
+/// An export that is not there (the graph is loaded and cannot be linked), and a module that throws as it runs: what each
+/// of the others answers then, the ones that ran before it included.
+#[test]
+fn a_graph_that_cannot_be_linked_or_that_throws() {
+    let w = page_with(&[
+        ("a".into(), "import { b } from './b.js'; import { nothing } from './c.js'; log.push('a'); export const a = 'a';".into()),
+        module("b", &["a"]),
+        module("c", &[]),
+    ]);
+    assert_eq!(imports(&w, &["a", "b", "c", "a", "b"]), r#""SyntaxError | SyntaxError | came c | SyntaxError | SyntaxError | c""#, "{:?}", w.host.console);
+    let w = page_with(&[module("a", &["b", "thrower"]), module("b", &["a"]), ("thrower".into(), "log.push('thrower'); throw new RangeError('no');".into())]);
+    assert_eq!(imports(&w, &["a", "b", "thrower", "a"]), r#""RangeError | RangeError | RangeError | RangeError | b,thrower""#, "{:?}", w.host.console);
+}
+
+/// import() of the failing graph by a module while its own graph runs, and by the graph's own module once it came.
+#[test]
+fn an_import_inside_a_module_of_a_graph_that_fails() {
+    let mut w = page_with(&[
+        module("a", &["b", "missing"]),
+        module("b", &["a"]),
+        ("d".into(), "export const d = await import('./a.js').then(() => 'came', (e) => e.name); log.push('d ' + d);".into()),
+        ("e".into(), "import './f.js'; export const e = await get('b'); log.push('e ' + e);".into()),
+        ("f".into(), "import './e.js'; import('./a.js').catch(() => log.push('f')); export const f = 1;".into()),
+    ]);
+    assert_eq!(imports(&w, &["d", "b"]), format!("\"came d | {FAILED} | d {FAILED}\""), "{:?}", w.host.console);
+    w.eval("log.length = 0");
+    assert_eq!(imports(&w, &["e", "b"]), format!("\"came e | {FAILED} | f,e {FAILED}\""), "{:?}", w.host.console);
+    serve(&mut w, &[module("missing", &[])]);
+    w.eval("log.length = 0");
+    assert_eq!(imports(&w, &["b"]), r#""came b | missing,a,b""#, "{:?}", w.host.console);
+}
+
+/// The failing graph asked for by a page and by its iframe, whose realm is another of the same runtime: each has its own
+/// modules, and those of one do not go with the other.
+#[test]
+fn a_page_and_its_iframe_import_the_failing_graph_each_for_itself() {
+    let mut w = page_with(&[module("a", &["b", "missing"]), module("b", &["a"])]);
+    let framed = settle(
+        &w,
+        &format!(
+            "globalThis.f = document.createElement('iframe'); f.srcdoc = '<script>' + {} + '</' + 'script><p>x'; document.body.append(f);
+             for (let i = 0; i < 100 && !(f.contentWindow && f.contentWindow.get); i++) await new Promise((r) => setTimeout(r, 20));
+             const child = f.contentWindow, r = [child.get !== get];
+             for (const n of ['a', 'b']) r.push(await get(n), await child.get(n), await child.get(n), await get(n));
+             return r.join();",
+            // (By whole addresses: what about:srcdoc's own scripts import is found from the page's.)
+            crate::json::quote(&GET.replace("'./'", "'https://net.test/app/'"))
+        ),
+    );
+    assert_eq!(framed, format!("\"true,{}\"", [FAILED; 8].join(",")), "{:?}", w.host.console);
+    serve(&mut w, &[module("missing", &[])]);
+    assert_eq!(
+        settle(&w, "const child = f.contentWindow; const r = [await child.get('b'), child.log.join(), log.join()]; f.remove(); r.push(await get('b'), log.join()); return r.join(' | ');"),
+        r#""came b | missing,a,b |  | came b | missing,a,b""#,
+        "{:?}",
+        w.host.console
+    );
+}

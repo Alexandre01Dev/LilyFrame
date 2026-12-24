@@ -1,0 +1,14 @@
+near_the_window: at once: waits 0x0 at none, lazy | later: waits 0x0 at none, lazy | i: load | i: decoded | near: complete 2x1 at a, lazy | again: complete 2x1 at a, lazy
+in_markup: j: load | i: waits 0x0 at none, lazy | j: complete 3x1 at b, not lazy | i: load | i near: complete 2x1 at a, lazy
+a_loading_given_after_the_address: k: load | i: waits 0x0 at none, lazy | j: waits 0x0 at none, lazy | k: complete 4x1 at c, lazy | near | i: load | j: load | i: complete 2x1 at a, lazy | j: complete 3x1 at b, lazy
+another_address_while_it_waits: first: EncodingError | b: waits 0x0 at none, lazy | second: EncodingError | c: waits 0x0 at none, lazy | i: load | near: complete 4x1 at c, lazy
+no_address_while_it_waits: removed: complete 0x0 at none, lazy | i: EncodingError | near: complete 0x0 at none, lazy | b: waits 0x0 at none, lazy
+lazy_no_more: false,false,false,false | i: load | j: load | k: load | later: complete 2x1 at a, not lazy | later: complete 3x1 at b, not lazy | later: complete 4x1 at c, not lazy | later: waits 0x0 at none, lazy
+far_again_with_another_address: i: load | far again: complete 2x1 at a, lazy | i: load | b: complete 3x1 at b, lazy
+made_and_put_nowhere: nowhere: waits 0x0 at none, lazy | in a tree: waits 0x0 at none, lazy | far: waits 0x0 at none, lazy | i: EncodingError | out again: waits 0x0 at none, lazy | i: load | near: complete 3x1 at b, lazy
+a_copy: i: complete 3x1 at b, lazy | j: load | copy: complete 3x1 at b, lazy | j: load | of another: complete 4x1 at c, lazy | near: complete 4x1 at c, lazy
+an_address_the_page_has: i: load | j: load | j: complete 2x1 at a, lazy | k: waits 0x0 at none, lazy | k: load | k: complete 2x1 at a, lazy
+an_address_that_is_none: none, eager: true true   | none, lazy: true true   | empty, eager: true true  error | empty, lazy: true true  error | blank, eager: false true  error | blank, lazy: false true  error | unreadable, eager: false true http://[ error | unreadable, lazy: false true http://[ error | empty set, eager: true true   | empty set, lazy: true true   | both empty, eager: true true  error | both empty, lazy: true true  error | blank set, eager: true true   | blank set, lazy: true true   | unreadable set, eager: false true http://[ error | unreadable set, lazy: false true http://[ error | empty, with a set, eager: false true http://[ error | empty, with a set, lazy: false true http://[ error
+a_blob_let_go_of: false 0 | i: error | true 0 true
+in_a_picture: a: waits 0x0 at none, lazy | b: waits 0x0 at none, lazy | i: load | near: complete 3x1 at b, lazy
+an_eager_one_made_lazy: i: load | lazy: complete 2x1 at a, lazy | b: waits 0x0 at none, lazy

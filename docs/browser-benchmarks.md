@@ -651,25 +651,49 @@ origin is, once to draw it and once to tell the page's scripts its size, where C
 
 ## Pictures and fonts that come after the page
 
-A page is laid out before its pictures and fonts are there, and changed in place when they come. The work of bringing them
-all in, in millions of instructions (median of 3; saved copies of the pages, their files answered from this Mac's disk; no
-window; 2026-12-24, on `b94d6126`), before and after `17cac8ca` and `324c5bc1`: the rules of the elements concerned are no
-longer matched again, and the folder of the site is looked at once for a change, not once for each element.
+A page is laid out before its pictures and fonts are there, and changed in place when they come. The work of bringing
+them all in, in millions of instructions (median of 3, the three within 3 % or 2 of each other; saved copies of the
+pages, their files answered from this Mac's disk; no window; what a page hides left out, as in the browser; 2026-12-24,
+on `0afa3114`):
 
-| | Before | After |
-|---|---|---|
-| Pictures of a Wikipedia article (Frog) | 535 | 169 |
-| Pictures of a longer one (France) | 766 | 293 |
-| Fonts of react.dev | 248 | 230 |
-| Fonts of developer.mozilla.org | 294 | 262 |
-| Fonts of lemonde.fr | 483 | 439 |
-| 40,000 elements with one background that is missing | 33,271 | 10,214 |
-| 40,000 `<img>` of one missing file | 33,550 | 10,478 |
+- **Before**: without the changes below.
+- **Rules and paths** (`17cac8ca`, `324c5bc1`): the rules of the elements concerned are no longer matched again, and the
+  folder of the site is looked at once for a change, not once for each element.
+- **All** (`e9c67625`, `1653da1f`, `6e6b647b` too): a box without a text of its own has only its strut made again when its
+  font comes; a list's next font is not asked for while the one before it is to come; a family's files that a text needs
+  are asked for together.
+
+| | Elements | Before | Rules and paths | All |
+|---|---|---|---|---|
+| Pictures of a Wikipedia article (Frog) | 595 | 535 | 168 | 169 |
+| Pictures of a longer one (France) | 927 | 767 | 291 | 291 |
+| Pictures of react.dev | 45 | 132 | 49 | 49 |
+| Pictures of developer.mozilla.org | 43 | 71 | 46 | 47 |
+| Pictures of lemonde.fr | 93 | 69 | 59 | 59 |
+| Pictures of a GitHub repository | 7 | 47 | 36 | 36 |
+| Pictures of Hacker News | 32 | 27 | 9 | 9 |
+| Fonts of react.dev | 1,091 | 243 | 225 | 155 |
+| Fonts of developer.mozilla.org | 296 | 245 | 216 | 207 |
+| Fonts of lemonde.fr | 1,654 | 359 | 332 | 239 |
+| Fonts of apple.com | 696 | 371 | 178 | 153 |
+| 40,000 elements with one background that is missing | 40,000 | 33,271 | 10,214 | not measured |
+| 40,000 `<img>` of one missing file | 40,000 | 33,550 | 10,478 | not measured |
+
+This table replaces one whose probe built what a page hides, unlike the browser: its figures for fonts were higher. The two
+pages of 40,000 elements hide nothing; theirs were taken on `b94d6126` and stand.
+
+apple.com asks for nine fonts, of which the saved copy has seven (666 KB); with a list's next font left alone it asks for
+five (638 KB), all of them there, and its first build goes from 1,844 to 1,730. YouTube is left out: the saved copy does not
+have its font.
 
 **What it costs**: a name that was missing is looked at each time it is asked for, so that a link made since cannot lead
 out of the site's folder. The first build of the last two pages takes 8 % and 15 % more for it (4,118 to 4,461 and 13,584
-to 15,638), that of a saved apple.com 3 % (1,737 to 1,791), eight others 0.3 % at most. It stays. The fonts of apple.com and
-of YouTube are left out: that measure did not say which of their files it had found.
+to 15,638), that of a saved apple.com 2 % (1,804 to 1,844), eight others 0.2 % at most. It stays.
+
+**No gain on these pages**: a family's files asked for together. All nine wait for one round of answers at most, before
+and after, and their builds move by 0.4 % at most (Hacker News, 81 to 82, one unit of rounding). It is for a text whose
+letters are in a second file of its family: on four pages made for it (Russian, Greek, Vietnamese, Polish), one round of
+answers instead of two, and 82 elements built again instead of 163 (162 in Polish).
 
 A long page's top, shown while the rest is compiled, goes on until 750 nodes after its first paragraph (`e26f7f1e`): the
 menus of a long Wikipedia article hold as many nodes as the top did, with nothing to see. Of ten long pages looked at, one

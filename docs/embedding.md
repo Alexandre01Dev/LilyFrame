@@ -43,9 +43,16 @@ anything runs.
 **Froglet without a page.** `lilyframe.Script.open("rules.flet")` loads a module as a program would load a Lua script: its
 functions are called, its `store` values read and set, and it calls the program's functions. No picture, no view.
 
+**By the names it has.** `frog embed --types python,csharp,cpp,rust hud.fletx` writes the page as a type of the language's: `page.set("health",
+73)` becomes `page.health = 73`, an enum of the page's an enum of the program's, and a wrong name or a wrong type an error of your
+compiler's. [`bindings/typed`](../bindings/typed) is one program in the four languages. A page in HTML says no types, and has none of this.
+
 **Edit and see.** With `watch=True` (`LFE_VIEW_WATCH`), a `.fletx`, a `.moss`, a `.flet` or an HTML page that is saved is there
-again in the running program, the values of its `store` kept (the state of its components and the scroll are not). A build that
-fails leaves the page there and says why, with the file, the line and the column.
+again in the running program, the values of its `store` and the styles the program gave kept (the state of its components and the
+scroll are not). A build that fails leaves the page there and says why, with the file, the line and the column.
+A call that never ends is ended after 100,000,000 turns of its loops (6 to 13 s here), one that would hold more than 512 MB at once,
+with the file and the line; the next call is answered. (`$FLETVM_STEPS` and `$FLETVM_MEMORY` set other bounds, 0 none. Pages built
+with `--release` are native code and have none.)
 
 **What ships.** `frog embed --release ui` builds the pages of a folder ahead. The shipped program holds that folder,
 `lilyframe_embed`, and `lilyframe_jsbridge` when a page has JavaScript: no compiler. A program without Froglet needs none of this.
@@ -54,9 +61,22 @@ fails leaves the page there and says why, with the file, the line and the column
 
 | Language or engine | State | How | Limits |
 |---|---|---|---|
-| C, C++ | Run on macOS | the header; [below](#in-your-own-engine) | |
+| C, C++ | Run on macOS | the header, and [`lilyframe.hpp`](../bindings/c) for a bound page; [below](#in-your-own-engine) | |
+| An engine of one's own | Run on macOS, in Metal and in OpenGL | [`bindings/engine`](../bindings/engine): a page over a 3D scene | D3D and Vulkan: pixels, not tried |
+| Python | Run on macOS | [`bindings/python`](../bindings/python), and a tkinter widget | |
+| Rust | Run on macOS | [`bindings/rust`](../bindings/rust): a safe crate, no dependency | |
+| C# | Run on macOS | [`bindings/csharp`](../bindings/csharp): two source files, .NET Standard 2.0 and later | |
+| Avalonia 11.2 | Run on macOS | [`bindings/avalonia`](../bindings/avalonia): a control, bound to a view model | The whole control is drawn again at each picture |
+| Godot 4.8 | Run on macOS, .NET edition | [`bindings/godot`](../bindings/godot): a node, for C# and GDScript | Not the edition without .NET; no exported game tried |
+| Unity 2021.3 and later | **Not run in Unity**: compiled against a player's assemblies, its logic run on stand-ins | [`bindings/unity`](../bindings/unity): a package, for a Canvas or a mesh | |
+| Unreal Engine 5.3 and later | **Not run in Unreal**, nor compiled by it: its logic run on stand-in headers | [`bindings/unreal`](../bindings/unreal): a plugin, for the viewport, UMG and a screen in the world | |
+| Java | Run on macOS | [`bindings/java`](../bindings/java), and a Swing component | |
+| Node, Deno | Run on macOS | [`bindings/node`](../bindings/node) | Node's own FFI is still an option to turn on |
+| Swift | Run on macOS | [`bindings/swift`](../bindings/swift): SwiftUI and AppKit | |
 | Froglet | Run on macOS | [`bindings/froglet`](../bindings/froglet): the package `lilyframe.embed` | No callback: the program calls `update` |
-| Python, Rust, C#, Avalonia, Unity, Godot, Unreal Engine 5, Java, Node, Swift | Being written | | |
+
+**Windows and Linux: nothing was compiled nor run there yet**, the library included. `bash bindings/run.sh` lists the examples and
+starts one. In each folder, "What was run" and "Limits" say the rest.
 
 ## What the library does
 
@@ -268,15 +288,16 @@ runs. The first run after a build is not kept.
 
 | | Open | A change, all drawn again | Memory | Characters written |
 |---|---|---|---|---|
-| LilyFrame, Froglet and MOSS built ahead (what ships) | 46 to 52 ms | 0.52 to 0.55 ms | 17 MB | 2,003 |
+| LilyFrame, Froglet and MOSS built ahead (what ships) | 46 to 52 ms | 0.52 to 0.55 ms | 12 MB | 2,003 |
 | LilyFrame, HTML, CSS and JavaScript | 208 to 231 ms | 0.52 to 0.54 ms | 32 MB | 2,097 |
-| SwiftUI | 79 to 84 ms | 1.30 to 1.36 ms | 14 MB | 1,576 |
+| SwiftUI | 79 to 84 ms | 1.30 to 1.36 ms | 15 MB | 1,576 |
 | Avalonia 11.2.8 (.NET 10) | 389 to 553 ms | 0.38 to 0.59 ms | 62 to 63 MB | 3,387 |
 | Swing (Java 25, its start included) | 338 to 439 ms | 0.66 to 0.91 ms | 73 to 74 MB | 3,237 |
 
 LilyFrame draws again only what changed, and says where. The number and the bar alone, 544 by 64 pixels, take 0.12 ms with
-Froglet built ahead, 0.15 to 0.24 ms with JavaScript, and 2.1 ms in development, where Froglet's bytecode is interpreted and the
-whole page function runs again. A turn when nothing changes takes less than a microsecond.
+Froglet built ahead, 0.15 to 0.24 ms with JavaScript, and 0.41 to 0.44 ms in development, where Froglet's bytecode is interpreted
+and the whole page function runs again (taken on 2026-12-24 at a load of 47; 3.6 to 3.9 ms in the same minutes with the library of the day before,
+which let Froglet's collector look at every value after each call: it now waits until enough of them may be cycles). A turn when nothing changes takes less than a microsecond.
 
 What these figures do not say:
 
@@ -284,10 +305,51 @@ What these figures do not say:
   and Swing too draw only what changed: their own applications would not pay the times above.
 - Froglet is not shorter to write here than HTML, and SwiftUI is a quarter shorter than both. The characters leave out comments,
   spaces and line breaks; types and the text's names are in them.
-- SwiftUI takes the least memory, by three megabytes. It was ten until the same day: the engine read all of the system's font
-  (`SFNS.ttf`, 7.9 MB) for a few kilobytes of it, and the freed room stayed with the process. The first program to draw a weight
-  of that font still reads it whole, once: what it makes of it is kept on the disk.
+- The memory of LilyFrame and of SwiftUI was taken again that evening, side by side, four runs each: 12.2 to 12.4 MB and 14.6 to
+  14.7. The times are the earlier ones: the Mac was busier then (a load of 25 to 40), and both were slower.
+- LilyFrame held 25 MB that morning. Three things were in it for nothing: all of the system's font (`SFNS.ttf`, 7.9 MB), read for
+  a few kilobytes; a copy of that font's kerning tables, 2.4 MB, now read from the file; and a second copy of the picture, 1.2 MB
+  here and 33 MB for a screen of 3840 by 2160. A page the application runs now draws in the picture it gives. One with
+  `LFE_VIEW_THREADED`, in `LFE_FORMAT_RGBA`, or read on another thread than the one that updates it, still draws apart. The first
+  program to draw a weight of the system's font reads the file whole, once: what it makes of it is kept on the disk.
+- JavaScript costs about 20 MB: a page in HTML with scripts takes twice SwiftUI's memory.
 - One interface, one Mac. Unity, Godot and Unreal are not installed here: nothing is claimed of their own interfaces.
+
+### A Mac application can take less memory still
+
+Most of what a page holds at rest is not in use: macOS keeps memory in blocks for each processor core, with holes between them. Two
+settings, read by the system before the program starts, change that. They hold for the whole application, so only the application
+can choose them; a library cannot. In its `Info.plist`:
+
+```xml
+<key>LSEnvironment</key>
+<dict>
+    <key>MallocMaxMagazines</key><string>1</string>
+    <key>MallocSpaceEfficient</key><string>1</string>
+</dict>
+```
+
+| At rest, 300 by 260, scale 1: memory written | As usual | With the two settings | In use |
+|---|---|---|---|
+| The health bar and bag, in Froglet, built ahead | 9.2 MB | 6.8 MB | 2.7 MB |
+| In HTML, without scripts | 7.9 MB | 5.6 MB | 2.1 MB |
+| In HTML, with scripts | 28.4 MB | 12.7 MB | 9.0 MB |
+
+macOS 27.0, 23 December 2026, three runs each, 0.2 MB apart at most; "in use" is what the program had asked of `malloc` and not given
+back. A change took as long either way: 0.16 ms in Froglet (five runs each), 0.19 to 0.25 ms in HTML (three runs each). What to know:
+
+- "Written" is the pages dirty and swapped, by `vmmap -summary`. The usual figure, the process footprint, reads too low with these
+  settings (5.1 MB for the page with scripts, which has 9.0 MB in use): do not compare it.
+- `LSEnvironment` is read when the application is opened as one (Finder, `open`): it was tried so, with a small application. Started
+  from a terminal, a program takes the settings from its environment instead.
+- Apple does not document them (`man malloc` has neither): they are in the sources it publishes of its `malloc`, and a later macOS may
+  ignore them. The page then takes its usual memory, nothing else.
+- One block of memory serves all processor cores: an application whose threads all ask for memory at once may be slower. Measure it.
+- SwiftUI gains as well: 14.8 to 12.6 MB for the interface of the table above, by its footprint.
+- macOS only. Not tried on another version of it.
+
+An allocator of the library's own was written and measured, and is not kept: 1.1 MB less at rest, for 1,000 lines of unsafe code in the
+programs of others. The rest belongs to the system: a program that only draws a few letters with CoreText holds 4.8 MB.
 
 ### Small devices
 
@@ -302,13 +364,11 @@ above; no board was tried, and no build for one exists.
 
 | At rest, 300 by 260, scale 1 (the process alone: 2.2 MB) | With scripts | Without (`LFE_VIEW_NO_SCRIPTS`) |
 |---|---|---|
-| A coloured box | 27 MB | 6.7 MB |
-| A line of text | 36 MB | 18 MB |
-| The health bar and bag, in HTML | 39 MB | 20 MB |
-| The same in Froglet, built ahead | 21 MB | |
+| A coloured box | 27 MB | 6.3 MB |
+| A line of text | 28 MB | 8 MB |
+| The health bar and bag, in HTML | 29 MB | 8.1 MB |
+| The same in Froglet, built ahead | 9.5 MB | |
 
-The JavaScript engine is about 20 MB of it, a page's text about 11 MB. Of the 18 MB of a line of text without scripts, 3.6 MB are
-in use: the rest was freed after the opening, and the system's allocator keeps it. A build for such a
-device would also leave out the HTML and CSS compiler, the inspector and WebGL: today `lilyframe_host` depends on
-`lilyframe_compiler`, so a page compiled beforehand cannot be opened alone. That needs, in the host: a feature that takes the
-compiler out, and an entry that opens a compiled page.
+The JavaScript engine is about 20 MB of it. A build for such a device would also leave out the HTML and CSS compiler, the inspector
+and WebGL: today `lilyframe_host` depends on `lilyframe_compiler`, so a page compiled beforehand cannot be opened alone. That
+needs, in the host: a feature that takes the compiler out, and an entry that opens a compiled page.

@@ -8168,6 +8168,9 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 /* allow top-level await in normal script. JS_Eval() returns a
    promise. Only allowed with JS_EVAL_TYPE_GLOBAL */
 #define JS_EVAL_FLAG_ASYNC (1 << 7)
+/* LilyFrame (graph): a module compiled, none of those it imports loaded: a module loader's (JS_SetModuleLoaderFunc), whose
+   caller loads them. With JS_EVAL_TYPE_MODULE and JS_EVAL_FLAG_COMPILE_ONLY. */
+#define JS_EVAL_FLAG_LILY_UNRESOLVED (1 << 8)
 
 typedef JSValue JSCFunction(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 typedef JSValue JSCFunctionMagic(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic);
@@ -9831,6 +9834,7 @@ struct JSContext {
     int interrupt_counter;
 
     struct list_head loaded_modules; /* list of JSModuleDef.link */
+    bool lily_loading_graph; /* LilyFrame (graph): js_resolve_module is loading one of its graphs */
 
     /* if NULL, RegExp compilation is not supported */
     JSValue (*compile_regexp)(JSContext *ctx, JSValueConst pattern,
@@ -10284,6 +10288,9 @@ struct JSModuleDef {
     bool resolved;
     bool func_created;
     JSModuleStatus status : 8;
+    /* LilyFrame (graph): temp use during js_resolve_module() and js_create_module_function() */
+    bool lily_queued;
+    JSModuleDef *lily_next;
     /* temp use during js_module_link() & js_module_evaluate() */
     int dfs_index, dfs_ancestor_index;
     JSModuleDef *stack_prev;
@@ -43905,36 +43912,57 @@ JSValue JS_GetModuleNamespace(JSContext *ctx, JSModuleDef *m)
 #define module_trace(...)
 #endif
 
-/* Load all the required modules for module 'm' */
-static int js_resolve_module(JSContext *ctx, JSModuleDef *m)
+/* Load all the required modules for module 'root'.
+   LilyFrame (graph, LILYFRAME.md): a module's imports are all loaded before theirs are, from a queue; when one cannot be,
+   none of the modules reached is resolved: upstream left some that pointed at one it freed. Nothing else of the context's
+   modules is loaded or run meanwhile: the embedder's loader may run scripts. */
+static int js_resolve_module(JSContext *ctx, JSModuleDef *root)
 {
-    int i;
-    JSModuleDef *m1;
+    int i, ret = 0;
+    JSModuleDef *m, *m1, *last;
 
-    if (m->resolved)
+    if (ctx->lily_loading_graph) {
+        JS_ThrowTypeError(ctx, "a module cannot run while others are loaded");
+        return -1;
+    }
+    if (root->resolved)
         return 0;
+    ctx->lily_loading_graph = true;
+    root->resolved = true;
+    last = root;
+    for(m = root; m && ret == 0; m = m->lily_next) {
 #ifdef ENABLE_DUMPS // JS_DUMP_MODULE_RESOLVE
-    if (check_dump_flag(ctx->rt, JS_DUMP_MODULE_RESOLVE)) {
-        char buf1[ATOM_GET_STR_BUF_SIZE];
-        printf("resolving module '%s':\n", JS_AtomGetStr(ctx, buf1, sizeof(buf1), m->module_name));
-    }
+        if (check_dump_flag(ctx->rt, JS_DUMP_MODULE_RESOLVE)) {
+            char buf1[ATOM_GET_STR_BUF_SIZE];
+            printf("resolving module '%s':\n", JS_AtomGetStr(ctx, buf1, sizeof(buf1), m->module_name));
+        }
 #endif
-    m->resolved = true;
-    /* resolve each requested module */
-    for(i = 0; i < m->req_module_entries_count; i++) {
-        JSReqModuleEntry *rme = &m->req_module_entries[i];
-        m1 = js_host_resolve_imported_module_atom(ctx, m->module_name,
-                                                  rme->module_name,
-                                                  rme->attributes);
-        if (!m1)
-            return -1;
-        rme->module = m1;
-        /* already done in js_host_resolve_imported_module() except if
-           the module was loaded with JS_EvalBinary() */
-        if (js_resolve_module(ctx, m1) < 0)
-            return -1;
+        /* resolve each requested module */
+        for(i = 0; i < m->req_module_entries_count; i++) {
+            JSReqModuleEntry *rme = &m->req_module_entries[i];
+            m1 = js_host_resolve_imported_module_atom(ctx, m->module_name,
+                                                      rme->module_name,
+                                                      rme->attributes);
+            if (!m1) {
+                ret = -1;
+                break;
+            }
+            rme->module = m1;
+            if (!m1->resolved) {
+                m1->resolved = true;
+                last->lily_next = m1;
+                last = m1;
+            }
+        }
     }
-    return 0;
+    for(m = root; m; m = m1) {
+        m1 = m->lily_next;
+        m->lily_next = NULL;
+        if (ret < 0)
+            m->resolved = false;
+    }
+    ctx->lily_loading_graph = false;
+    return ret;
 }
 
 static JSVarRef *js_create_module_var(JSContext *ctx, bool is_lexical)
@@ -44007,8 +44035,7 @@ static int js_create_module_bytecode_function(JSContext *ctx, JSModuleDef *m)
     return -1;
 }
 
-/* must be done before js_link_module() because of cyclic references */
-static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
+static int js_create_one_module_function(JSContext *ctx, JSModuleDef *m)
 {
     bool is_c_module;
     int i;
@@ -44035,16 +44062,39 @@ static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
             return -1;
     }
     m->func_created = true;
-
-    /* do it on the dependencies */
-
-    for(i = 0; i < m->req_module_entries_count; i++) {
-        JSReqModuleEntry *rme = &m->req_module_entries[i];
-        if (js_create_module_function(ctx, rme->module) < 0)
-            return -1;
-    }
-
     return 0;
+}
+
+/* must be done before js_link_module() because of cyclic references.
+   LilyFrame (graph): from a queue, a long chain of modules not being one of native calls; each module that is not linked
+   yet looked at, so that what a failure left undone is done the next time. */
+static int js_create_module_function(JSContext *ctx, JSModuleDef *root)
+{
+    int i, ret = 0;
+    JSModuleDef *m, *m1, *last;
+
+    if (root->status != JS_MODULE_STATUS_UNLINKED)
+        return 0;
+    root->lily_queued = true;
+    last = root;
+    for(m = root; m && ret == 0; m = m->lily_next) {
+        ret = js_create_one_module_function(ctx, m);
+        /* do it on the dependencies */
+        for(i = 0; i < m->req_module_entries_count && ret == 0; i++) {
+            m1 = m->req_module_entries[i].module;
+            if (!m1->lily_queued && m1->status == JS_MODULE_STATUS_UNLINKED) {
+                m1->lily_queued = true;
+                last->lily_next = m1;
+                last = m1;
+            }
+        }
+    }
+    for(m = root; m; m = m1) {
+        m1 = m->lily_next;
+        m->lily_next = NULL;
+        m->lily_queued = false;
+    }
+    return ret;
 }
 
 
@@ -44417,10 +44467,9 @@ static void JS_LoadModuleInternal(JSContext *ctx, const char *basename,
     if (!m)
         goto fail;
 
-    if (js_resolve_module(ctx, m) < 0) {
-        js_free_modules(ctx, JS_FREE_MODULE_NOT_RESOLVED);
+    /* LilyFrame (graph): (upstream freed every module not resolved here; those that came stay, for the next import) */
+    if (js_resolve_module(ctx, m) < 0)
         goto fail;
-    }
 
     /* Evaluate the module code */
     func_obj = JS_NewModuleValue(ctx, m);
@@ -50876,10 +50925,10 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     fun_obj = js_create_function(ctx, fd);
     if (JS_IsException(fun_obj))
         goto fail1;
-    /* Could add a flag to avoid resolution if necessary */
     if (m) {
         m->func_obj = fun_obj;
-        if (js_resolve_module(ctx, m) < 0)
+        /* (LilyFrame (graph): the flag; a module freed here is one no resolved module points at) */
+        if (!(flags & JS_EVAL_FLAG_LILY_UNRESOLVED) && js_resolve_module(ctx, m) < 0)
             goto fail1;
         fun_obj = JS_NewModuleValue(ctx, m);
     }
@@ -50993,10 +51042,9 @@ int JS_ResolveModule(JSContext *ctx, JSValueConst obj)
 {
     if (JS_VALUE_GET_TAG(obj) == JS_TAG_MODULE) {
         JSModuleDef *m = JS_VALUE_GET_PTR(obj);
-        if (js_resolve_module(ctx, m) < 0) {
-            js_free_modules(ctx, JS_FREE_MODULE_NOT_RESOLVED);
+        /* LilyFrame (graph): (as JS_LoadModuleInternal; the caller holds 'obj') */
+        if (js_resolve_module(ctx, m) < 0)
             return -1;
-        }
     }
     return 0;
 }

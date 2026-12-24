@@ -696,6 +696,14 @@ pub(crate) fn take_coming() -> Vec<String> {
     COMING.with(|c| c.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
 }
 
+/// What `ask` gives, and the addresses it alone noted, told apart from those noted before.
+pub(crate) fn coming_in<T>(ask: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let before = take_coming();
+    let out = ask();
+    let asked = COMING.with(|c| c.borrow_mut().as_mut().map(|list| std::mem::replace(list, before)).unwrap_or_default());
+    (out, asked)
+}
+
 /// Whether the last picture this thread asked for (`image_address`) is to come: none for now, not a broken one.
 pub fn picture_coming() -> bool {
     LAST_COMING.with(std::cell::Cell::get)
@@ -761,6 +769,27 @@ pub(crate) fn with_lateness<T>(ask: impl FnOnce() -> T) -> (T, bool, bool) {
     (out, late, hides)
 }
 
+thread_local! {
+    /// Whether a font that is not there is not asked for either (`without_asking`).
+    static UNASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The fonts' addresses asked for since the page was opened (`font_there`).
+static FONTS_ASKED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Runs `look`; if `unasked`, a font it needs that nothing asked for yet is not asked for: it is one to come, taken if
+/// something else brings it.
+pub(crate) fn without_asking<T>(unasked: bool, look: impl FnOnce() -> T) -> T {
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            UNASKED.set(self.0);
+        }
+    }
+    let _before = Before(UNASKED.replace(unasked || UNASKED.get()));
+    look()
+}
+
 /// Whether a font asked since `with_lateness` began is to come: what comes after it in a list is not to be taken for it.
 pub(crate) fn font_is_late() -> bool {
     LATENESS.get().0
@@ -769,6 +798,7 @@ pub(crate) fn font_is_late() -> bool {
 /// A page is opened: its fonts are waited for a little (`FONT_PATIENCE`).
 pub(crate) fn wait_for_fonts_a_little() {
     FONT_PATIENCE.store(PATIENCE, std::sync::atomic::Ordering::Relaxed);
+    *FONTS_ASKED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Whether a font's source is there (or is not waited for by this thread's build); None for one that is not, the next of
@@ -784,6 +814,18 @@ pub(crate) fn font_there(root: &str, directory: &str, address: &str, hides: bool
     }
     let (Some(pictures), Some(Resolved::Address(address))) = (SCHEME_PICTURES.get(), resolve_to(root, directory, address)) else { return Some(true) };
     let address = address.trim();
+    {
+        let mut asked = FONTS_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        let asked = asked.get_or_insert_default();
+        if !asked.contains(address) {
+            if UNASKED.get() {
+                note_coming(address);
+                LATENESS.set((true, LATENESS.get().1));
+                return Some(false);
+            }
+            asked.insert(address.to_string());
+        }
+    }
     loop {
         match pictures(address) {
             PictureAnswer::Known(file) => return file.map(|_| true),
@@ -1107,7 +1149,7 @@ fn is_data(address: &str) -> bool {
 }
 
 /// The same with nothing before it. (A name may be of any script: its fifth byte may be inside a character.)
-fn is_data_url(address: &str) -> bool {
+pub(crate) fn is_data_url(address: &str) -> bool {
     address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
 }
 
@@ -3751,6 +3793,35 @@ mod native_within_tests {
         inside_by_component();
     }
 
+    /// Lazy images that come near together ask the system for the folder of their pictures once, forty thousand of them
+    /// too, and keep nothing of it past the asking. (Asked for again for each, they took four times what their page took to
+    /// compile.)
+    #[test]
+    fn lazy_images_near_together_ask_for_their_folder_once() {
+        use crate::compiler::{CompileOptions, compile_dom};
+        let base = base("lazy");
+        let images = "<img loading=lazy src=img/a.png>".repeat(40_000);
+        let page = format!("<!doctype html><html><body>{images}</body></html>");
+        let options = CompileOptions {
+            best_effort: true,
+            states: true,
+            keep_compilation: true,
+            lazy_images: Some(Default::default()),
+            ..super::desktop_options(800.0, 600.0)
+        };
+        let (options, _) = super::site_options(&base.join("site").to_string_lossy(), "index.html", options);
+        let mut page = compile_dom(crate::html::parse_with(&page, false, true), options);
+        let near: Vec<_> = page.dom.descendants_and_self(crate::html::DOCUMENT).into_iter().filter(|&e| page.dom[e].tag == "img").collect();
+        super::checked::ASKED.set(0);
+        assert_eq!(page.ask_near_images(&near), (vec![], near.clone()), "their pictures are there");
+        assert!((1..=4).contains(&super::checked::ASKED.get()), "asked {} times", super::checked::ASKED.get());
+        assert!(!super::checked::remembers(), "kept past the asking");
+        super::checked::ASKED.set(0);
+        assert_eq!(page.images_near(&near).attributes.len(), 40_000);
+        assert!((1..=4).contains(&super::checked::ASKED.get()), "asked {} times to show them", super::checked::ASKED.get());
+        assert!(!super::checked::remembers());
+    }
+
     /// A change compiled in place asks the system for a file's folder once, not for each element that shows the file, and
     /// for the next change again.
     #[test]
@@ -3800,7 +3871,18 @@ mod native_within_tests {
             assert!(native_within_root(&site, &site.join("img").join("a.png")));
         }
         assert!(!native_within_root(&other, &site.join("img").join("a.png")), "another site's");
-        assert!(!native_within_root(&site, &site.join("img").join("..").join("img").join("a.png")), "refused before it is looked for");
+        // A `..` part: refused before it is looked for, but on Windows, where the path is resolved as text first, then by the
+        // system: one that comes back into the site is the site's file, one that leaves it is out.
+        let back = site.join("img").join("..").join("img").join("a.png");
+        assert_eq!(native_within_root(&site, &back), cfg!(windows), "back in");
+        if cfg!(windows) {
+            let read = std::fs::canonicalize(&back).unwrap();
+            assert_eq!(read, std::fs::canonicalize(site.join("img").join("a.png")).unwrap(), "the site's file");
+        }
+        for (folder, file) in [("secret", "key.txt"), ("site2", "a.png")] {
+            let out = site.join("img").join("..").join("..").join(folder).join(file);
+            assert!(out.exists() && !native_within_root(&site, &out), "{folder} by `..`");
+        }
         assert!(!native_within_root(&site, &base.join("secret").join("key.txt")), "outside");
         if folder_link(&site.join("late"), &base.join("secret")) {
             assert!(!native_within_root(&site, &folder), "its folder is a link leading out now");

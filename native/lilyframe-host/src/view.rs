@@ -21,8 +21,12 @@ use crate::selection::{SelectionStyle, TextSelection};
 
 #[path = "view_painted.rs"]
 mod painted;
+#[path = "view_lazy.rs"]
+mod lazy;
 #[path = "view_pictures.rs"]
 mod pictures;
+#[path = "view_ahead.rs"]
+mod ahead;
 #[path = "view_dormant.rs"]
 mod dormant;
 pub(crate) use dormant::enabled as dormant_enabled;
@@ -183,6 +187,11 @@ pub trait Host: Textures {
     /// (`Images::size_in`); None for one with both: its natural size (`image_size`).
     fn image_size_in(&self, _address: &str, _width: f32, _height: f32) -> Option<(f32, f32)> {
         None
+    }
+    /// The pictures asked for until it is said to be over are not seen yet, but about to be (`view_ahead.rs`): made ready
+    /// in the room and the time the others leave. False: this host makes none ready, and is asked for none.
+    fn pictures_ahead(&mut self, _on: bool) -> bool {
+        false
     }
     /// Whether an image's raster is being made (a large gradient on a worker): drawn once made.
     fn image_pending(&self, _key: &str) -> bool {
@@ -668,10 +677,20 @@ pub struct View {
     /// The answers for pictures (`electron::pictures_come`) when they were last looked at, and when the next that come
     /// may be brought in (`bring_in_pictures`).
     pictures_seen: u64,
+    /// The lazy images that wait to be near the window (`view_lazy.rs`).
+    pub(crate) lazy: lazy::LazyPictures,
     /// Audios and videos of the web pressed to play (`play_wanted`), and whether one asked for is still to come.
     pub(crate) media_wanted: std::collections::HashSet<String>,
     media_coming: bool,
     pictures_next: std::time::Instant,
+    /// Not before then for one near the window (`pictures_due`); when the part this frame lays out began to be brought in.
+    pictures_soon: std::time::Instant,
+    pictures_brought: Option<std::time::Instant>,
+    /// The answers that had come when the pictures were last looked at for one near the window, whether there was one, and
+    /// not again before then.
+    pictures_looked: std::cell::Cell<(u64, bool, std::time::Instant)>,
+    /// The pictures the page's scroll is about to bring in.
+    ahead: ahead::Ahead,
     /// Since when the first of the page's late fonts to have come waits for the others (`brings_fonts`), and whether the
     /// texts whose font is late are seen without it.
     fonts_since: Option<std::time::Instant>,
@@ -1259,13 +1278,13 @@ impl View {
             bounds, screen, zoom, scroll_x, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
             // Its clock, and what goes on on its elements' new nodes.
             frames, motion_epoch, motion_virtual_clock, motion_clock, transitions, mut animations, mut shadow_textures,
-            mut canvases, mut media, videos, retired_videos, page_serial,
+            mut canvases, mut media, videos, retired_videos, page_serial, lazy,
             // Its nodes, for what `adopt` matches.
             page: mut replaced,
             // Made anew (`View::new`): what is laid out and drawn of the page, and what the user was in the middle of.
             inspect_id: _, doc: _, options: _, fields: _, motion: _, bar: _, hbar: _, drag_start_x: _, drag_start_scroll_x: _,
             arrow_pressed_x: _, arrow_repeated_x: _, selection: _, glyph_buf: _, quad_buf: _, canvas_at: _, dormant_key: _,
-            dormant_scrolls: _, pictures_seen: _, media_coming: _, pictures_next: _, fonts_since: _, late_texts_shown: _,
+            dormant_scrolls: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
             pending_element_places: _, content_height: _, content_width: _, content_start: _, axis_lock: _, fixed: _, clipped: _,
             outlined: _, hovered: _, pressed: _, dom_release: _, clicks: _, states_active: _, states_hover: _, states_key: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
@@ -1310,6 +1329,9 @@ impl View {
         std::mem::swap(&mut self.media, &mut media);
         self.media.at.clear();
         self.retired_videos.extend(videos.into_values().chain(retired_videos));
+        // (Its lazy images are looked for anew: they were placed by the old page's nodes. Those asked for that its scripts
+        // have not been told of are the same elements.)
+        self.lazy = lazy.of_the_page_again();
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
         (self.frames, self.motion_epoch) = (frames, motion_epoch);
         (self.motion_virtual_clock, self.motion_clock) = (motion_virtual_clock, motion_clock);
@@ -1584,9 +1606,14 @@ impl View {
             dormant_key: None,
             dormant_scrolls: Vec::new(),
             pictures_seen: 0,
+            lazy: Default::default(),
             media_wanted: Default::default(),
             media_coming: false,
             pictures_next: std::time::Instant::now(),
+            pictures_soon: std::time::Instant::now(),
+            pictures_brought: None,
+            pictures_looked: std::cell::Cell::new((0, false, std::time::Instant::now())),
+            ahead: ahead::Ahead::new(),
             fonts_since: None,
             late_texts_shown: false,
             pending_element_places: None,
@@ -1864,6 +1891,7 @@ impl View {
         if self.advance_motion() {
             self.lay_out_as_shown(viewport_w, viewport_h)?;
         }
+        self.lay_out_near_pictures(viewport_w, viewport_h)?;
         // Its scroll containers where they rest (`snap`), the window's too.
         if self.snaps() {
             self.bounds = Rect::new(0.0, 0.0, viewport_w as f32, viewport_h as f32);
@@ -3894,6 +3922,7 @@ impl View {
                     || self.scroll_room_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
             || self.rasters_pending
+            || self.lazy.unsettled()
             || self.videos.values().any(crate::video::Video::loading)
             || self.date_picker_settling()
     }
@@ -4595,8 +4624,10 @@ impl View {
         let now = self.motion_now();
         let epoch = *self.svg_motion_epoch.get_or_insert(now);
         host.svg_motion_time(now - epoch);
+        self.look_ahead(std::time::Instant::now());
         self.update_videos(host);
         self.fit_screen();
+        self.ask_near_pictures();
         self.bring_in_pictures();
         let mark = if self.frames == 0 { crate::trace::mark } else { |_: &str| {} };
         mark("page's styles fitted to its window");
@@ -4606,6 +4637,7 @@ impl View {
             self.recompile_wanted |= owed;
             return Err(e);
         }
+        self.pictures_laid_out();
         if let Some((n, visible)) = self.refocus.take() {
             self.doc.focus(&self.page, Some(n), visible);
         }
@@ -4713,6 +4745,7 @@ impl View {
         if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {
             self.load_undrawn_frames(pixel_scale * self.pinch.raster_scale());
         }
+        self.find_near_pictures();
         if !self.nested && self.take_frame_fonts_changed() {
             host.fonts_in_use(&self.all_fonts());
         }
@@ -5056,7 +5089,12 @@ impl View {
                 if !step.clip && let Some(n) = owner.filter(|&n| self.user_scrolls(n)) {
                     self.scrollports.insert(n, (rect, rect));
                 }
-                next = clip_ends[k].closed_at as usize + 1;
+                let closed = clip_ends[k].closed_at as usize;
+                if self.ahead.looks() {
+                    let walk = ahead::Walk { steps: drawn_steps, ends: clip_ends, commands: &commands, owners: &owners };
+                    self.note_clip_ahead(&walk, &clip_commands, scale, k, closed);
+                }
+                next = closed + 1;
                 continue;
             }
             if step.clip {
@@ -5083,7 +5121,12 @@ impl View {
             }
             match c.kind {
                 // Inside a transformation the rectangles are not where they are drawn: all of them are drawn.
-                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {}
+                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {
+                    if c.kind == core::PAINT_FILL && self.ahead.looks() && sideways == 0.0 {
+                        let walk = ahead::Walk { steps: drawn_steps, ends: clip_ends, commands: &commands, owners: &owners };
+                        self.note_ahead(step.command, owner, rect, |view| view.clip_of(&walk, &clip_commands));
+                    }
+                }
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, &commands),
                 // A border-shape's border: the shape's stroke instead of the box's sides (CSS Borders 4 §7.2).
                 core::PAINT_BORDER if owner.is_some_and(|n| self.page.nodes[n].border_shape.is_some()) => {
@@ -5167,6 +5210,7 @@ impl View {
             list.pop_layer();
         }
         list.close_masks();
+        self.ready_ahead(host, list, &owners, &commands, scale);
         self.doc.paint = commands;
         self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps, clip_steps });
         list.mark_owner(None);
@@ -8247,13 +8291,24 @@ impl View {
         }
         let (content, padding) = (self.field_inner(n, true)?, self.field_inner(n, false)?);
         let clip = Rect::new(content.x, padding.y, content.w, padding.h);
-        // Where the run is drawn against where the leaf was laid out: none, and the clip stays where it is.
+        // Where the run is drawn against where the leaf was laid out, its line's place in it by its alignment left out: none,
+        // and the clip stays where it is.
         let Some(laid) = self.settled_box(leaf) else { return Some(clip) };
-        let (dx, dy) = (run.rect.x - laid.x as f32, run.rect.y - laid.y as f32);
-        if dx.abs() <= 0.5 && dy.abs() <= 0.5 {
+        let of = &self.page.nodes[leaf];
+        let along = match of.style.text_align() {
+            lilyframe_compiler::ui::UiTextAlign::Center => 0.5,
+            lilyframe_compiler::ui::UiTextAlign::End => 1.0,
+            _ => 0.0,
+        };
+        // (A page scaled draws its text at another size, and the field with it.)
+        let size = of.text_style.font_size as f32;
+        let scale = if size > 0.0 && (run.font_size - size).abs() > 0.01 { run.font_size / size } else { 1.0 };
+        let (x, y) = (run.rect.x - along * (laid.width as f32 * scale - run.rect.width).max(0.0), run.rect.y);
+        let (from_x, from_y) = (clip.x - laid.x as f32, clip.y - laid.y as f32);
+        if scale == 1.0 && (x + from_x - clip.x).abs() <= 0.5 && (y + from_y - clip.y).abs() <= 0.5 {
             return Some(clip);
         }
-        Some(Rect::new(clip.x + dx, clip.y + dy, clip.w, clip.h))
+        Some(Rect::new(x + from_x * scale, y + from_y * scale, clip.w * scale, clip.h * scale))
     }
 
     pub(crate) fn field_offset_y(&self, leaf: Option<usize>) -> f32 {

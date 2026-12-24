@@ -1,0 +1,429 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Godot;
+using LilyFrame;
+using LilyFrame.Embed;
+
+/// <summary>
+/// Uses the examples and the node without a person or a window, saves their pictures, and ends Godot with 0 or 1:
+/// bash bindings/godot/check.sh
+/// </summary>
+public partial class Check : Node
+{
+    private const ulong PATIENCE = 60_000;
+    private const string FOLDER = "user://check";
+
+    private const string BOUND = """
+        <!doctype html>
+        <style>:root{--accent:#f00} body{margin:0} div{height:40px;background:var(--accent)}</style>
+        <div></div><b data-value="health"></b>
+        <script>
+        lilyframe.provide({
+            heal(amount) { return lilyframe.values.health += amount; },
+            same(value) { return value; },
+            async told(item) {
+                try { lilyframe.values.answer = await lilyframe.app.price(item); }
+                catch (e) { lilyframe.values.answer = e.message; }
+                return lilyframe.values.answer;
+            },
+        });
+        </script>
+        """;
+
+    private readonly List<string> _messages = [];
+    private readonly Heard _heard = new();
+    private byte[] _pixels = [];
+    private Frame _picture;
+    private int _checks;
+    private LilyFrameView _page = null!;
+
+    public override async void _Ready()
+    {
+        Engine.MaxFps = 60;
+        OS.AddLogger(_heard);
+        DirAccess.MakeDirRecursiveAbsolute(FOLDER);
+        // Without a window, Godot's is of 64 pixels, and the mouse is nowhere outside of it.
+        GetWindow().Size = new Vector2I(1152, 648);
+        try
+        {
+            await PlainPage(threaded: false);
+            await PlainPage(threaded: true);
+            await BoundPage(threaded: false);
+            await BoundPage(threaded: true);
+            await NoPage();
+            await MenuExample();
+            if (HasFrog())
+            {
+                await HudExample();
+                await HudFromGdscript();
+                await SavedPage();
+                await RulesExample();
+            }
+            else
+            {
+                GD.Print("Froglet: not checked: no frog here ($LILYFRAME_FROG, or on the PATH)");
+            }
+            string pictures = ProjectSettings.GlobalizePath(FOLDER);
+            GD.Print($"LilyFrame in Godot: {_checks} checks passed; pictures in {pictures}");
+            GetTree().Quit(0);
+        }
+        catch (Exception e)
+        {
+            GD.PrintErr($"LilyFrame in Godot: {e}");
+            GetTree().Quit(1);
+        }
+    }
+
+    // ---- The examples. ----
+
+    private async Task HudExample()
+    {
+        Node world = Add("res://hud/hud.tscn");
+        Page hud = Shown(world.GetNode<LilyFrameView>("Hud"));
+        await Until(() => Drawn() && _picture.Width == 292, "the hud is drawn");
+        Is(hud.Get<int>("health") == 70, "with the player's health");
+        Click(24 + 40, 24 + 118);
+        await Until(() => Potions(hud) == 4, "a click drinks a potion");
+        Is(hud.Get<int>("health") == 85, "and heals the player");
+        await Until(() => hud.Get<int>("health") < 85, "the fire burns");
+        int burned = hud.Get<int>("health");
+        Type(Key.H, 'h');
+        await Until(() => hud.Get<int>("health") > burned, "a key of the game's heals the player");
+        await Until(() => hud.Get<int>("health") < 100, "and the player had it too");
+        await Save("hud.png");
+        await Free(world);
+    }
+
+    private async Task HudFromGdscript()
+    {
+        Node scene = Add("res://hud/hud_gdscript.tscn");
+        Page hud = Shown(scene.GetNode<LilyFrameView>("Hud"));
+        await Until(() => Drawn() && _picture.Width == 292, "the hud of a GDScript is drawn");
+        Click(24 + 40, 24 + 118);
+        await Until(() => Potions(hud) == 4, "a function in GDScript is called");
+        Is(scene.Get("health").AsInt32() is <= 85 and > 70, "with its argument");
+        scene.Call("hurt");
+        int health = scene.Get("health").AsInt32();
+        Is(scene.Call("heal").AsInt32() == Math.Min(100, health + 45), "it calls the page's");
+        await Until(() => scene.Get("health").AsInt32() == Math.Min(100, health + 45), "and hears of what it changed");
+        await Save("hud_gdscript.png");
+        await Free(scene);
+    }
+
+    private async Task MenuExample()
+    {
+        DirAccess.RemoveAbsolute("user://settings.cfg");
+        Node scene = Add("res://menu/menu.tscn");
+        Page menu = Shown(scene.GetNode<LilyFrameView>("Page"));
+        await Until(() => Drawn() && _picture.Width == 294, "the menu is drawn");
+        Is(menu.Get<string>("name") == "Ada" && menu.Get<int>("volume") == 100, "with the game's values");
+        Vector2 at = _page.GlobalPosition;
+        Click(at.X + 260, at.Y + 73);
+        await Until(_page.HasFocus, "a press gives the page the keyboard");
+        Type(Key.L, 'L', shift: true);
+        Click(at.X + 245, at.Y + 162);
+        var settings = new ConfigFile();
+        await Until(() => settings.Load("user://settings.cfg") == Error.Ok, "the Save button saves");
+        Is(settings.GetValue("player", "name").AsString() == "AdaL", "what was typed");
+        Is(menu.Call<int>("change", -60) == 40, "a function of its script's");
+        await Until(() => Math.Abs(AudioServer.GetBusVolumeDb(0) - Mathf.LinearToDb(0.4f)) < 0.01, "the game's volume");
+        await Save("menu.png");
+        await Free(scene);
+    }
+
+    private async Task RulesExample()
+    {
+        Node scene = Add("res://rules/rules.tscn");
+        await Until(() => _heard.Any("the script says level 4"), "a script prints");
+        Is(_heard.Any("level 1: 7") || _heard.Any("level 1: 14, critical"), "and its rules are the game's");
+        await Free(scene);
+        string file = $"{FOLDER}/broken.flet";
+        Write(file, "export fun half(of: Int): Int { return off / 2; }\n");
+        try
+        {
+            LilyFrameFiles.OpenScript(file).Dispose();
+            Is(false, "a mistake is an error");
+        }
+        catch (EmbedException e)
+        {
+            Is(e.Message.Contains("broken.flet:1:40"), $"a mistake has its place: {e.Message}");
+        }
+    }
+
+    // ---- The node. ----
+
+    private async Task PlainPage(bool threaded)
+    {
+        Show("res://page/index.html", threaded, 480, 400);
+        _page.Post("{\"host\": \"Godot's check\"}");
+        await Until(() => Said("\"ready\""), "the page is ready");
+        Click(57, 130);
+        await Until(() => Said("\"count\":1"), "a click counts");
+        await Until(() => _page.MouseDefaultCursorShape == Control.CursorShape.PointingHand, "a button's pointer");
+        Click(200, 180);
+        await Until(_page.HasFocus, "a press gives the page the keyboard");
+        Type(Key.Z, 'Z', shift: true);
+        Type(Key.O, 'o');
+        Type(Key.None, 'ë');
+        await Until(() => Said("\"name\":\"Zoë\""), "a name comes back");
+        await Until(() => Drawn() && Colour(57, 130) == 0x2f6fde, "the button is blue");
+        await Save("page.png");
+
+        ulong before = _picture.Number;
+        GetViewport().PushInput(new InputEventPanGesture { Position = new(200, 300), Delta = new(0, 2) }, true);
+        await Until(() => Drawn() && _picture.Number > before, "a trackpad scrolls");
+
+        _page.PageScale = 2;
+        _page.Size = new Vector2(500, 420);
+        await Until(() => Drawn() && _picture.Width == 1000 && _picture.Height == 840, "the picture has its new size");
+
+        // Out of the tree and back, the page is the same.
+        Page page = _page.Page!;
+        RemoveChild(_page);
+        await Frames(2);
+        AddChild(_page);
+        Is(_page.Page == page, "a node that comes back keeps its page");
+        _page.QueueFree();
+        await Until(() => !IsInstanceValid(_page), "the node is gone");
+        try
+        {
+            page.PointerMove(1, 1);
+            Is(false, "and its page with it");
+        }
+        catch (EmbedException e)
+        {
+            Is(e.Status == Status.InvalidView, "and its page with it");
+        }
+    }
+
+    private async Task BoundPage(bool threaded)
+    {
+        Show("", threaded, 300, 200);
+        var changed = new List<string>();
+        _page.ValueChanged += (name, value) => changed.Add($"{name}={value} {value.VariantType}");
+        _page.Page!.ShowSources(("bound.html", BOUND));
+        _page.SetValue("health", 10);
+        Is(_page.CallFunction("heal", [5]).AsInt32() == 15, "a call");
+        Is(_page.GetValue("health").AsInt32() == 15, "and the value it changed");
+        await Until(() => changed.Contains("health=15 Int"), "a change is a signal");
+
+        var item = new Godot.Collections.Dictionary { ["name"] = "Sword", ["ranks"] = new[] { 1, 2 }, ["worth"] = 2.5 };
+        Godot.Collections.Array bag = [item, default, true, "é", 1L << 40];
+        Variant back = _page.CallFunction("same", [bag]);
+        Is(back.ToString() == bag.ToString() && back.AsGodotArray()[4].VariantType == Variant.Type.Int,
+            $"Godot's values, there and back: {back}");
+        foreach (Variant wrong in new Variant[] { new Vector2(1, 2), double.NaN, this })
+        {
+            try
+            {
+                _page.SetValue("wrong", wrong);
+                Is(false, $"{wrong.VariantType} is refused");
+            }
+            catch (ArgumentException e)
+            {
+                Is(e.Message.Length > 0, "");
+            }
+        }
+
+        _page.Define("price", Callable.From((string item) => item.Length));
+        Is(_page.CallFunction("told", ["Sword"]).AsInt32() == 5, "a function of the game's");
+        _page.Define("price", Callable.From((string item) => new Vector2(1, 2)));
+        string why = _page.CallFunction("told", ["Sword"]).AsString();
+        Is(why.Contains("a page has no Vector2"), $"one that fails: {why}");
+        _page.Undefine("price");
+        int asked = 0;
+        _page.Called += (function, arguments, ask) =>
+            asked = function == "price" && arguments[0].AsString() == "Bow" ? ask : -1;
+        _page.Send("told", ["Bow"]);
+        await Until(() => asked != 0, "one that nothing defines is a signal");
+        _page.Answer(asked, 7);
+        await Until(() => changed.Contains("answer=7 Int"), "answered later");
+        asked = 0;
+        _page.Send("told", ["Bow"]);
+        await Until(() => asked != 0, "asked again");
+        _page.AnswerError(asked, "the shop is closed");
+        await Until(() => changed.Any(one => one.Contains("the shop is closed")), "with an error");
+
+        await Until(() => Drawn() && Colour(5, 5) == 0xff0000, "the page's own colour");
+        _page.SetStyle("--accent", "#00f");
+        await Until(() => Drawn() && Colour(5, 5) == 0x0000ff, "a style given by the game");
+        await Free(_page);
+    }
+
+    /// <summary>Edit and see: over a copy, which is changed.</summary>
+    private async Task SavedPage()
+    {
+        string page = Godot.FileAccess.GetFileAsString("res://hud/hud.fletx");
+        string styles = Godot.FileAccess.GetFileAsString("res://hud/hud.moss");
+        Write($"{FOLDER}/hud.fletx", page);
+        Write($"{FOLDER}/hud.moss", styles);
+        Show($"{FOLDER}/hud.fletx", false, 300, 260);
+        _page.SetValue("health", 25);
+        await Until(() => Drawn() && Colour(20, 49) == 0xf5a524, "a low health has its colour");
+        Write($"{FOLDER}/hud.moss", styles.Replace("#f5a524", "#0000ff"));
+        await Until(() => Drawn() && Colour(20, 49) == 0x0000ff, "a saved style is seen");
+        Is(_page.GetValue("health").AsInt32() == 25, "with the page's values");
+        try
+        {
+            _page.SetValue("helth", 1);
+            Is(false, "a wrong name is an error");
+        }
+        catch (EmbedException e)
+        {
+            Is(e.Message.Contains("health?"), e.Message);
+        }
+        Write($"{FOLDER}/hud.fletx", page.Replace("clamp(", "clmp("));
+        await Until(() => _heard.Any("hud.fletx:25:") && _heard.Any("clmp"), "a mistake is told with its place");
+        Is(_page.CallFunction("heal", [1]).AsInt32() == 26, "and the page goes on");
+        await Free(_page);
+    }
+
+    private async Task NoPage()
+    {
+        Show("res://no such page.html", false, 100, 100);
+        Is(_heard.Any("no such page.html"), "a page that does not exist is told");
+        await Free(_page);
+    }
+
+    // ---- What they share. ----
+
+    private Node Add(string scene)
+    {
+        Node node = GD.Load<PackedScene>(scene).Instantiate();
+        AddChild(node);
+        return node;
+    }
+
+    private void Show(string file, bool threaded, float width, float height)
+    {
+        var page = new LilyFrameView
+        {
+            File = file,
+            Threaded = threaded,
+            Size = new Vector2(width, height),
+        };
+        page.Message += _messages.Add;
+        AddChild(page);
+        Shown(page);
+    }
+
+    private Page Shown(LilyFrameView page)
+    {
+        _messages.Clear();
+        _picture = default;
+        _page = page;
+        _page.PageScale = 1;
+        return _page.Page!;
+    }
+
+    private async Task Free(Node node)
+    {
+        node.QueueFree();
+        await Until(() => !IsInstanceValid(node), "the node is gone");
+    }
+
+    private static int Potions(Page hud) => hud.Get<Item[]>("items").Single(item => item.Name == "Potion").Count;
+
+    /// <summary>Whether there is a picture; `_pixels` holds the last one.</summary>
+    private bool Drawn()
+    {
+        _page.Page!.CopyPixels(ref _pixels, ref _picture);
+        return _picture.Width > 0;
+    }
+
+    private int Colour(int x, int y)
+    {
+        int at = y * _picture.Stride + x * 4;
+        return _pixels[at] << 16 | _pixels[at + 1] << 8 | _pixels[at + 2];
+    }
+
+    private async Task Save(string name)
+    {
+        await Frames(10);
+        Drawn();
+        Image image = Image.CreateFromData(_picture.Width, _picture.Height, false, Image.Format.Rgba8, _pixels);
+        image.SavePng($"{FOLDER}/{name}");
+    }
+
+    private void Click(float x, float y)
+    {
+        var place = new Vector2(x, y);
+        Push(new InputEventMouseMotion { Position = place });
+        Push(new InputEventMouseButton { Position = place, ButtonIndex = MouseButton.Left, Pressed = true });
+        Push(new InputEventMouseButton { Position = place, ButtonIndex = MouseButton.Left });
+    }
+
+    private void Type(Key key, char typed, bool shift = false)
+    {
+        Push(new InputEventKey
+        {
+            PhysicalKeycode = key,
+            Keycode = key,
+            Unicode = typed,
+            ShiftPressed = shift,
+            Pressed = true,
+        });
+        Push(new InputEventKey { PhysicalKeycode = key, Keycode = key, ShiftPressed = shift });
+    }
+
+    private void Push(InputEvent e) => GetViewport().PushInput(e, true);
+
+    private bool Said(string part) => _messages.Exists(json => json.Contains(part));
+
+    private static void Write(string file, string text)
+    {
+        using var to = Godot.FileAccess.Open(file, Godot.FileAccess.ModeFlags.Write);
+        to.StoreString(text);
+    }
+
+    private static bool HasFrog() => OS.HasEnvironment("LILYFRAME_FROG")
+        || OS.GetEnvironment("PATH").Split(System.IO.Path.PathSeparator).Any(folder =>
+            System.IO.File.Exists(System.IO.Path.Combine(folder, OS.HasFeature("windows") ? "frog.exe" : "frog")));
+
+    private async Task Frames(int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+    }
+
+    private async Task Until(Func<bool> so, string what)
+    {
+        for (ulong end = Time.GetTicksMsec() + PATIENCE; !so();)
+        {
+            if (Time.GetTicksMsec() > end)
+            {
+                Is(false, what);
+            }
+            await Frames(1);
+        }
+        _checks++;
+    }
+
+    private void Is(bool so, string what)
+    {
+        if (!so)
+        {
+            throw new InvalidOperationException($"not so: {what}");
+        }
+        _checks++;
+    }
+
+    /// <summary>What Godot writes for the developer.</summary>
+    private partial class Heard : Logger
+    {
+        private readonly ConcurrentQueue<string> _lines = new();
+
+        public bool Any(string part) => _lines.Any(line => line.Contains(part));
+
+        public override void _LogMessage(string message, bool error) => _lines.Enqueue(message);
+
+        public override void _LogError(string function, string file, int line, string code, string rationale,
+            bool editorNotify, int errorType, Godot.Collections.Array<ScriptBacktrace> scriptBacktraces) =>
+            _lines.Enqueue(rationale == "" ? code : rationale);
+    }
+}

@@ -12,7 +12,7 @@ library="${LILYFRAME_EMBED:-$here/$name}"
 [ -n "${LILYFRAME_EMBED:-}" ] || [ -f "$library" ] || library="$here/../lib/$name"
 [ -f "$library" ] || { echo "no LilyFrame library at $library (bash bindings/build.sh makes it)" >&2; exit 1; }
 folder="$(cd "$(dirname "$library")" && pwd)"
-frog="${LILYFRAME_FROG:-$(command -v frog || true)}"
+frog="${LILYFRAME_FROG-$(command -v frog || true)}"
 out="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$out"' EXIT
 # A page in Froglet is built beside its file: here, in a copy.

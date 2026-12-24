@@ -137,6 +137,5 @@ screen), Java 22 to 24, Windows, Linux, Kotlin, a page built with `--release`.
 - AWT names a letter's key by what it types, not by its place: on a keyboard that is not QWERTY, a page's `KeyboardEvent.code` is
   the letter's. It does not say either whether a wheel is a mouse's or a trackpad's: on macOS a turn is taken for a trackpad's
   points (a mouse's notch scrolls little), elsewhere for notches. A sideways turn comes as one with Shift.
-- A page updated in a loop without any pause may miss a save under `watch()`; save again. At a screen's pace it does not.
 - An error thrown by a Froglet script that is not built ahead does not say its file and line yet; a mistake of the build does.
 - Only the picture in memory is given: no texture, no surface.

@@ -45,8 +45,7 @@ impl Compilation {
         }
         // A text alone is an item in a box of ours when its lines have an indent, which is its container's: the core has
         // none for a text (Edge 159, probed; WPT css-grid `subgrid/orthogonal-writing-mode-001`).
-        let indent = self.tree[node].style.text_indent;
-        let indented = !contents && indent.unit != UiLength::Auto.unit && indent.value != 0.0;
+        let indented = !contents && !matches!(self.tree[node].style.text_indent, UiLength::Auto | UiLength::Zero);
         if !(passed || indented) || texts == 0 {
             return;
         }
@@ -104,7 +103,7 @@ impl Compilation {
                 space |= texts.starts;
                 continue;
             }
-            let several = texts.count > 1 || self.tree[nodes[at - 1]].line_break;
+            let several = alone || texts.count > 1 || self.tree[nodes[at - 1]].line_break;
             run.push(Piece { at: at - 1, spaced: !run.is_empty() && (space || texts.starts), several });
             space = texts.ends;
         }
