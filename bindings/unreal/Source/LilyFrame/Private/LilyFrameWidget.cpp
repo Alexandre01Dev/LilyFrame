@@ -27,12 +27,23 @@ TSharedPtr<FLilyFramePage> ULilyFrameWidget::GetPage()
 	Tell(Page->OnTitleChanged, OnTitleChanged);
 	Tell(Page->OnOpenRequested, OnOpenRequested);
 	Tell(Page->OnLoadFailed, OnLoadFailed);
+	Page->OnAddress.AddWeakLambda(this, [this](const FString& Text)
+	{
+		Address = Text;
+		bCanGoBack = Page->CanGoBack();
+		bCanGoForward = Page->CanGoForward();
+		OnAddress.Broadcast(Text);
+	});
 	Page->OnValueChanged.AddWeakLambda(this, [this](const FString& Name, const FString& Json) { OnValueChanged.Broadcast(Name, Json); });
 	Page->OnCall.AddUObject(this, &ULilyFrameWidget::Called);
 	for (const FString& Name : Functions)
 	{
 		// (BeginDestroy closes the page: nothing of this object is called after.)
 		Page->DefineJson(Name, [this, Name](const FString& ArgumentsJson, const FLilyFrameAnswer& Asked) { Called(Name, ArgumentsJson, Asked); });
+	}
+	for (const FLilyFrameSite& Site : Sites)
+	{
+		Page->Allow(Site.Origin, Site.Functions, Site.Values);
 	}
 	Load();
 	return Page;
@@ -157,9 +168,47 @@ FString ULilyFrameWidget::GetJson(const FString& Name)
 
 int32 ULilyFrameWidget::Call(const FString& Name, const FString& ArgumentsJson)
 {
-	const int32 Number = LastCall + 1;
-	const auto Told = [this, Number](const FString& Json, const FString& Error) { OnReturn.Broadcast(Number, Json, Error); };
-	return GetPage() && Page->CallJson(Name, ArgumentsJson, Told) ? LastCall = Number : 0;
+	return GetPage() && Page->CallJson(Name, ArgumentsJson, Return()) ? ++LastCall : 0;
+}
+
+TFunction<void(const FString&, const FString&)> ULilyFrameWidget::Return()
+{
+	return [this, Number = LastCall + 1](const FString& Json, const FString& Error) { OnReturn.Broadcast(Number, Json, Error); };
+}
+
+bool ULilyFrameWidget::Allow(const FString& Origin, const TArray<FString>& InFunctions, const TArray<FString>& Values)
+{
+	return GetPage() && Page->Allow(Origin, InFunctions, Values);
+}
+
+bool ULilyFrameWidget::Disallow(const FString& Origin)
+{
+	return GetPage() && Page->Disallow(Origin);
+}
+
+int32 ULilyFrameWidget::Run(const FString& Script, const FString& Origin)
+{
+	return GetPage() && Page->RunJson(Script, Origin, Return()) ? ++LastCall : 0;
+}
+
+bool ULilyFrameWidget::GoBack()
+{
+	return GetPage() && Page->GoBack();
+}
+
+bool ULilyFrameWidget::GoForward()
+{
+	return GetPage() && Page->GoForward();
+}
+
+bool ULilyFrameWidget::Reload()
+{
+	return GetPage() && Page->Reload();
+}
+
+bool ULilyFrameWidget::Stop()
+{
+	return GetPage() && Page->Stop();
 }
 
 bool ULilyFrameWidget::Answer(int32 Ask, const FString& Json)

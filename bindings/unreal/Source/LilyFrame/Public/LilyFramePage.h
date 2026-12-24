@@ -55,11 +55,13 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(FOnLilyFrameEvent, const lfe_event& /* Even
  * A page of LilyFrame's, or a script in Froglet, bound to the game: its values, its functions, the game's. An SLilyFrameView
  * shows it. All of it is for the game thread, and the game's functions and events come there, whatever thread runs the page. A
  * path is relative to the project's Content folder, or absolute. A call that is refused returns false, and the log says why.
+ *
+ * Or a page of the web, by its address (https://example.com): it has nothing of the game's but what Allow gives its site.
  */
 class LILYFRAME_API FLilyFramePage : public TSharedFromThis<FLilyFramePage>
 {
 public:
-	/** A page of the game's own: a .fletx, an .html, or a folder. It loads on; OnLoaded or OnLoadFailed is told at a later tick. */
+	/** A page of the game's own: a .fletx, an .html, or a folder; or an address. It loads on; OnLoaded or OnLoadFailed is told at a later tick. */
 	static TSharedRef<FLilyFramePage> Open(const FString& Source, const FLilyFramePageOptions& Options = {});
 	/** The same without a page yet. */
 	static TSharedRef<FLilyFramePage> Make(const FLilyFramePageOptions& Options = {});
@@ -109,6 +111,28 @@ public:
 	bool Answer(int32 Ask, const FString& Json);
 	bool AnswerError(int32 Ask, const FString& Why);
 
+	/**
+	 * Binds a site, "https://docs.example.com" ("*." before a name is all that is under it): its pages have the lilyframe object of an
+	 * own page for these functions (Define's, or OnCall's) and these values (Set's), and for messages and styles. Any other site has
+	 * nothing. The last call for a site counts. Any script the site loads speaks for it: give it small functions, and check what they
+	 * are given. What it writes in a value is read by Get while its page is there: what counts stays in the game.
+	 */
+	bool Allow(const FString& Origin, const TArray<FString>& Functions = {}, const TArray<FString>& Values = {});
+	/** Takes all of it back: from here on no function runs for the site, and nothing of it comes. */
+	bool Disallow(const FString& Origin);
+	/**
+	 * Runs a script in the page of the web there: Then has its last value, awaited, at a later tick. It needs no Allow. With an Origin it
+	 * is refused in another site's page. The page can read the script.
+	 */
+	bool Run(const FString& Script, const FString& Origin = FString(), FLilyFrameThen Then = nullptr);
+	bool RunJson(const FString& Script, const FString& Origin, TFunction<void(const FString& Json, const FString& Error)> Then = nullptr);
+	/** For pages of the web. False when there is nowhere to go. */
+	bool GoBack() { return Go(LFE_GO_BACK); }
+	bool GoForward() { return Go(LFE_GO_FORWARD); }
+	bool Reload() { return Go(LFE_GO_RELOAD); }
+	/** The page on its way is given up, and the one there stays. */
+	bool Stop() { return Go(LFE_GO_STOP); }
+
 	/** A MOSS token ("color.accent") or a CSS custom property ("--accent"); an empty value gives it back its own. */
 	bool SetStyle(const FString& Name, const FString& Value);
 	/** What a Froglet page shares, in JSON: its values, its functions, their types; empty for another page. */
@@ -132,8 +156,16 @@ public:
 	FOnLilyFrameText OnTitleChanged;
 	/** A web or mail address the user asked to open: the game decides. */
 	FOnLilyFrameText OnOpenRequested;
+	/** GetAddress, CanGoBack or CanGoForward has changed. The user is to see whose page it is; what the game says goes to it now. */
+	FOnLilyFrameText OnAddress;
 	/** Why there is no page: it cannot be read or built, the native library is missing, or a fault ended it. */
 	FOnLilyFrameText OnLoadFailed;
+
+	/** The address of the page of the web in the picture; empty for a page of the game's own. */
+	const FString& GetAddress() const { return Address; }
+	/** Whether GoBack and GoForward lead somewhere. */
+	bool CanGoBack() const { return bCanGoBack; }
+	bool CanGoForward() const { return bCanGoForward; }
 
 	/** For the widget that shows it: the view, null when there is none; all that it says; the end of each of its turns. */
 	FLilyFrameView* GetView() const { return bOver ? nullptr : View.get(); }
@@ -158,6 +190,7 @@ private:
 	void Turn();
 	bool OnTime(float DeltaTime);
 	void Hear(const lfe_event& Event, const FString& Text);
+	bool Go(uint32 Where);
 	/** A mistake in the page's files, in the log. */
 	void Diagnose(const FString& Json);
 
@@ -166,9 +199,12 @@ private:
 	/** Why there is no view, and why the page asked for is not opened. */
 	FString Failure;
 	FString Refused;
+	FString Address;
 	FTSTicker::FDelegateHandle NextTurn;
 	int32 Working = 0;
 	bool bOver = false;
 	/** The mistakes of the page being opened are in the log already. */
 	bool bDiagnosed = false;
+	bool bCanGoBack = false;
+	bool bCanGoForward = false;
 };

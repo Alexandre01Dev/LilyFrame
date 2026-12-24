@@ -6,6 +6,7 @@
  *
  *     metal                              the window: click a slot, drag the gem
  *     metal --check [--capture a.png]    no window: scripted events, the drawing checked; answers 0 or 1
+ *     metal --page https://example.com   a page of the web in the hud's place, or any page by its absolute path
  *     metal --pages <folder>             where hud.fletx is; else ../../examples from the program
  *     metal --library <file>             the lilyframe_embed library, when it is not where lilyframe_load.h looks
  *
@@ -60,8 +61,9 @@ struct Seen {
     simd_float3 game;
 };
 
-static const uint32_t HUD_WIDTH = 292, HUD_HEIGHT = 300; /* points, which are CSS pixels */
+static const uint32_t HUD_WIDTH = 292, HUD_HEIGHT = 300, OTHER_WIDTH = 640, OTHER_HEIGHT = 520; /* points, which are CSS pixels */
 static const CGFloat HUD_MARGIN = 24;
+static NSString *const TITLE = @"A page in Froglet over a Metal scene";
 /* How many frames the graphics card may be behind. Each holds a picture of the page: the library lends four at most. */
 static const int FRAMES = 2;
 
@@ -81,9 +83,10 @@ static const int FRAMES = 2;
     simd_float2 _turn;           /* the gem's angles */
     NSPoint _last;               /* where the pointer was */
 
+    uint32_t _width, _height; /* the page's, in points */
     lfe_frame _picture; /* of the page, the one last drawn: its size and its number */
     std::string _text;  /* room for the events' texts */
-    int _mistakes;      /* those told since a page was there */
+    int _mistakes;      /* those told since a page came, or did not */
 }
 
 /* ---- The page. ---- */
@@ -98,23 +101,25 @@ static void use(void *context, const char *, const char *arguments, uint32_t, lf
 /* A MOSS token of the page's: its bar takes the colour of the scene's gem. */
 - (void)paintPage { LFE(view_style(_page, "color.accent", "#2dd4bf")); }
 
-- (BOOL)openPage:(NSString *)pages {
+/* other: a page's absolute path or an address, opened in the hud's place by the same call. The game gives it nothing. nil: the hud. */
+- (BOOL)openPage:(NSString *)other in:(NSString *)pages {
     lfe_view_options options = {};
     options.size = sizeof options;
     /* WATCH is for development: the page changes when hud.fletx or hud.moss is saved. A game that ships leaves it out. */
-    options.flags = LFE_VIEW_TRANSPARENT | LFE_VIEW_THREADED | LFE_VIEW_WATCH;
-    options.width = HUD_WIDTH;
-    options.height = HUD_HEIGHT;
+    options.flags = LFE_VIEW_THREADED | LFE_VIEW_WATCH | (other ? 0 : LFE_VIEW_TRANSPARENT);
+    options.width = _width = other ? OTHER_WIDTH : HUD_WIDTH;
+    options.height = _height = other ? OTHER_HEIGHT : HUD_HEIGHT;
     options.color_scheme = self.dark ? LFE_SCHEME_DARK : LFE_SCHEME_LIGHT;
-    const char *path = [pages stringByAppendingPathComponent:@"hud.fletx"].fileSystemRepresentation;
+    const char *path = other ? other.UTF8String : [pages stringByAppendingPathComponent:@"hud.fletx"].fileSystemRepresentation;
     if (!LFE(view_create(LFE_ABI_VERSION, &options, &_page)) || !LFE(view_open(_page, path))) return NO;
     LFE(view_focus(_page, 0));
+    _pageLeft = _pageTop = HUD_MARGIN;
+    [self resized];
+    if (other) return YES;
     LFE(view_define(_page, "use", use, (__bridge void *)self));
     LFE(view_define(_page, "price", game_price, nullptr));
     [self paintPage];
     game_show(_page);
-    _pageLeft = _pageTop = HUD_MARGIN;
-    [self resized];
     return YES;
 }
 
@@ -143,6 +148,11 @@ static void use(void *context, const char *, const char *arguments, uint32_t, lf
         case LFE_EVENT_LOAD_FAILED:
             /* Of a build that failed, the mistakes say it all. */
             if (!_mistakes) fprintf(stderr, "the page did not load: %s\n", text);
+            _mistakes = 0;
+            break;
+        case LFE_EVENT_ADDRESS:
+            /* Whose page of the web it is: the player is told, whatever the page says of itself. Empty: one of the game's. */
+            self.window.title = e.text_length ? @(text) : TITLE;
             break;
         case LFE_EVENT_CONSOLE:
             if (e.value == 2) fprintf(stderr, "the page's console: %s\n", text);
@@ -204,7 +214,7 @@ static void use(void *context, const char *, const char *arguments, uint32_t, lf
     _surface.device = _device;
     _surface.contentsScale = _scale;
     _surface.drawableSize = pixels;
-    if (_page) LFE(view_resize(_page, HUD_WIDTH, HUD_HEIGHT, (float)_scale));
+    if (_page) LFE(view_resize(_page, _width, _height, (float)_scale));
 }
 
 - (void)setFrameSize:(NSSize)size {
@@ -297,12 +307,13 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         bool checking = false;
         const char *library = nullptr;
-        NSString *capture = nil, *folder = NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent;
+        NSString *capture = nil, *other = nil, *folder = NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent;
         NSString *pages = [folder stringByAppendingPathComponent:@"../../examples"];
         for (int i = 1; i < argc; i++) {
             const std::string word = argv[i];
             if (word == "--check") checking = true;
             else if (word == "--capture" && i + 1 < argc) capture = @(argv[++i]);
+            else if (word == "--page" && i + 1 < argc) other = @(argv[++i]);
             else if (word == "--pages" && i + 1 < argc) pages = @(argv[++i]);
             else if (word == "--library" && i + 1 < argc) library = argv[++i];
         }
@@ -322,11 +333,11 @@ int main(int argc, const char **argv) {
             NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
         NSWindow *window = [[NSWindow alloc] initWithContentRect:place styleMask:style backing:NSBackingStoreBuffered defer:YES];
         window.releasedWhenClosed = NO;
-        window.title = @"A page in Froglet over a Metal scene";
+        window.title = TITLE;
         Stage *stage = [[Stage alloc] initWithFrame:place];
         stage.wantsLayer = YES;
         window.contentView = stage;
-        if (![stage makeDrawing:device] || ![stage openPage:pages]) return 1;
+        if (![stage makeDrawing:device] || ![stage openPage:other in:pages]) return 1;
         if (checking) return [stage check:pages capture:capture];
 
         /* A held key repeats, as in a game, in place of the menu of its accents. */

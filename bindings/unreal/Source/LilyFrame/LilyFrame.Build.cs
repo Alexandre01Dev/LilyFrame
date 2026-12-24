@@ -19,11 +19,12 @@ public class LilyFrame : ModuleRules
 		PublicSystemIncludePaths.Add(Header);
 
 		// Loaded by their path when the first page is made: nothing to link, but a packaged game must carry them. lilyframe_embed
-		// is the page, lilyframe_jsbridge its JavaScript, fletvm_dom the Froglet of a page that was not built with --release.
+		// is the page, lilyframe_jsbridge its JavaScript, fletvm_dom the Froglet of a page that was not built with --release, and the
+		// folder web, where there is one, the program that shows pages of the web.
 		string Libraries = Path.Combine(PluginDirectory, "Binaries", "ThirdParty", "LilyFrame", Target.Platform.ToString());
 		if (Directory.Exists(Libraries))
 		{
-			foreach (string Library in Directory.GetFiles(Libraries))
+			foreach (string Library in Directory.GetFiles(Libraries, "*", SearchOption.AllDirectories))
 			{
 				RuntimeDependencies.Add(Library);
 			}

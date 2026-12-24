@@ -28,7 +28,7 @@ pub use error::{Error, Status};
 pub use event::{Caret, Diagnostic, Event, Level};
 pub use input::{Button, Key, KeyAction, Mods, WheelUnit};
 pub use native::Held;
-pub use page::{Answer, Arguments, Function, IntoAnswer, Page, Script};
+pub use page::{Answer, Arguments, Function, Go, IntoAnswer, Page, Script};
 #[cfg(target_os = "macos")]
 pub use picture::Surface;
 pub use picture::{Format, Frame, Picture, Rect};
@@ -46,13 +46,16 @@ pub struct Library<'a> {
     /// Froglet's compiler, which builds the pages that changed. None: `$LILYFRAME_FROG`, else the `PATH`'s `frog`. An empty
     /// path: none, and pages are opened as they were built.
     pub frog: Option<&'a Path>,
+    /// The folder of the program that shows pages of the web. None: `web`, beside the first.
+    pub page_host: Option<&'a Path>,
 }
 
 /// Loads and sets the library: optional, once, before anything else of this crate.
 pub fn init(library: &Library) -> Result<(), Error> {
     let path = |path: Option<&Path>| path.map(native::path).transpose();
     let (scripts, data, frog) = (path(library.scripts)?, path(library.data)?, path(library.frog)?);
-    native::api(library.file)?.init(scripts.as_deref(), data.as_deref(), frog.as_deref())
+    let page_host = path(library.page_host)?;
+    native::api(library.file)?.init(scripts.as_deref(), data.as_deref(), frog.as_deref(), page_host.as_deref())
 }
 
 /// What the library can do on this machine.
@@ -69,6 +72,9 @@ pub struct Machine {
     pub max_pixels: u64,
     /// The most views at once.
     pub max_views: u32,
+    /// Pages of the web can be shown (`Page::open("https://example.com", ..)`); else that is an error `Unsupported`, which
+    /// says what is missing.
+    pub web: bool,
 }
 
 /// What the library can do on this machine. Call [`init`] first, if at all: this loads the scripts' library.
@@ -80,6 +86,7 @@ pub fn machine() -> Result<Machine, Error> {
         max_side: m.max_side,
         max_pixels: m.max_pixels,
         max_views: m.max_views,
+        web: m.web != 0,
     })
 }
 

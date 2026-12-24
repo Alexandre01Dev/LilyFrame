@@ -39,7 +39,8 @@ A wrong name or type is an error at the call: `the page has no value helth: heal
   serde or another library.
 - **Arguments** are one value, a tuple of them, or `()`: `rules.call::<Hit>("strike", (10, 3))?`.
 - **A function given to the page** takes up to six parameters and returns a value, nothing, or a `Result`, whose error is thrown
-  in the page where it called. A panic is caught and told there too. To answer later, from any thread, take an `Answer` first:
+  in the page where it called (a site hears only `buy failed`, and `Event::Console` has the reason). A panic is caught and told
+  too. To answer later, from any thread, take an `Answer` first:
 
 ```rust,no_run
 # fn ask_the_shop(_: &str) -> i64 { 0 }
@@ -59,6 +60,45 @@ its error. Froglet's compiler `frog` builds the pages, from the `PATH`, `$LILYFR
 
 **An HTML page** is bound the same way: `lilyframe.values`, `lilyframe.provide({heal})` and `await lilyframe.app.price("Sword")`
 in its scripts, or `data-value="health"` and `data-call="use"` without a script ([`examples/menu.rs`](examples/menu.rs)).
+
+**A page of the web** opens with the same call, by its address ([`examples/site.rs`](examples/site.rs)):
+
+```rust,no_run
+# fn main() -> Result<(), lilyframe_embed::Error> {
+# use lilyframe_embed::{Event, Page, ViewOptions};
+let site = Page::open("https://example.com", ViewOptions { width: 900, height: 600, ..ViewOptions::default() })?;
+while let Some(event) = site.poll()? {
+    if let Event::Address { address, .. } = event {
+        println!("{address}"); // whose page it is, for the user to see
+    }
+}
+# Ok(())
+# }
+```
+
+It has nothing of the application's until the application binds its site ([`examples/bound.rs`](examples/bound.rs)):
+
+```rust,no_run
+# fn sell(item: &str) -> Result<String, String> { Ok(format!("Sold: {item}")) }
+# fn bind(site: &lilyframe_embed::Page) -> Result<(), lilyframe_embed::Error> {
+# use lilyframe_embed::Go;
+let shop = "https://shop.example.com";
+site.define("buy", |item: String| sell(&item))?; // in its scripts: `await lilyframe.app.buy("Potion")`
+site.allow(shop, &["buy"], &["gold"])?; // for its pages alone; before it opens: its scripts look for it as they start
+site.show(shop)?;
+site.set("gold", 100)?; // `lilyframe.values.gold`; after `show`, which forgets the values
+let _lower: i64 = site.call("discount", 25)?; // its `lilyframe.provide({discount})`
+let _title: String = site.run("document.title", Some(shop))?; // a script, in a page that provides nothing
+site.go(Go::Back)?; // `Event::Address` says whether there is a page to go back to
+# Ok(())
+# }
+```
+
+Any script the site loads speaks for it: give it small functions, and check what they are given. A value it writes is as true as the
+site wants: what counts stays in the application. What the application says goes to the page of the last `Event::Address` it took: one
+that never calls `poll` speaks to whatever page is there. `disallow(shop)` takes everything back. What cannot be shown is an error or
+`Event::LoadFailed`, with the reason. On a Mac with Apple silicon only, which `machine()?.web` tells: the folder `web` is beside the
+library there, or where `init(&Library { page_host, .. })` says.
 
 **Input** goes in by `pointer_move`, `pointer_down`, `pointer_up`, `wheel`, `key`, `text` and `compose`. Keys go by
 `KeyboardEvent.code` names, or by GLFW's numbers. When the user asks to paste, call `clipboard` before passing the key on; write
@@ -81,6 +121,8 @@ cargo run --example hud -- hud.bmp         # Froglet over a game's scene, its ba
 cargo run --example rules                  # a Froglet script
 cargo run --example menu -- menu.bmp       # HTML
 cargo run --example headless -- page.bmp   # a plain view
+cargo run --example site -- site.bmp https://example.com
+python3 ../site/serve.py cargo run --example bound --   # a site bound to it: the shop of ../site, served on 127.0.0.1
 cargo test                                 # the check: 0 or 1
 ```
 
@@ -92,14 +134,16 @@ check.
 - `lilyframe_embed` and `lilyframe_jsbridge` side by side (the second for pages with JavaScript). They are looked for in the file
   given to `init`, then `$LILYFRAME_EMBED`, then the program's folder (on a Mac `../Frameworks` too), then, in a debug build only,
   in `bindings/lib` of this repository, which `bash bindings/build.sh` fills.
+- For pages of the web, the folder `web` beside them.
 - For Froglet, what `frog embed --release ui` makes beside the pages. No compiler: give `init` an empty path as `frog`.
 
 ## What was run
 
 On 2026-12-23, on a Mac (Apple silicon, macOS 27), with the library's release build and Froglet's compiler written in Froglet:
 `cargo test` in debug and in release with rustc 1.98.1, with a frog and without, clippy and rustdoc without a warning, and the four
-examples, whose pictures were looked at. Not run: Windows and Linux, whose loading code (`LoadLibraryExW`, `dlopen`) was not even
-compiled for Windows; a page built with `--release`.
+examples, whose pictures were looked at. On 2026-12-24 again, in debug and with a frog: `cargo test`, clippy and rustdoc, and the
+examples `site` and `bound` on pages of 127.0.0.1. Not run: a site of the internet; Windows and Linux, whose loading code
+(`LoadLibraryExW`, `dlopen`) was not even compiled for Windows; a page built with `--release`.
 
 ## Limits
 

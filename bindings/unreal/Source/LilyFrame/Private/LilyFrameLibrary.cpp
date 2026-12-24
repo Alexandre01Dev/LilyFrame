@@ -36,6 +36,7 @@ static const TCHAR* const LibraryName = TEXT("liblilyframe_embed.so");
 
 static FString GivenFile;
 static FString GivenFrog;
+static FString GivenPageHost;
 
 void LilyFrame::SetLibraryFile(const FString& File)
 {
@@ -45,6 +46,11 @@ void LilyFrame::SetLibraryFile(const FString& File)
 void LilyFrame::SetFrogFile(const FString& File)
 {
 	GivenFrog = File;
+}
+
+void LilyFrame::SetPageHostFolder(const FString& Folder)
+{
+	GivenPageHost = Folder;
 }
 
 const FLilyFrameLibrary* LilyFrame::GetLibrary(FString& OutError)
@@ -101,6 +107,8 @@ const FLilyFrameLibrary* LilyFrame::GetLibrary(FString& OutError)
 		lfe_library_options Options = {};
 		Options.size = sizeof(Options);
 		Options.data_folder = Saved.c_str();
+		const std::string PageHost = GivenPageHost.IsEmpty() ? std::string() : ToUtf8(FPaths::ConvertRelativePathToFull(GivenPageHost));
+		Options.page_host = PageHost.empty() ? nullptr : PageHost.c_str();
 #if WITH_EDITOR
 		const std::string Frog = ToUtf8(GivenFrog);
 		Options.frog = Frog.empty() ? nullptr : Frog.c_str();

@@ -18,9 +18,13 @@ static constexpr int32 MostInATurn = 256;
 /** As long as a script may take to be built, and to answer CallNow. */
 static constexpr uint32 PatienceInMs = 60000;
 
-/** A path as the library takes it: absolute, from the project's Content folder when it was relative. */
+/** A path as the library takes it: absolute, from the project's Content folder when it was relative. An address as it is. */
 static std::string InContent(const FString& Path)
 {
+	if (const std::string Address = ToUtf8(Path); FLilyFrameView::IsAddress(Address))
+	{
+		return Address;
+	}
 	const FString Content = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir());
 	return ToUtf8(FPaths::ConvertRelativePathToFull(Content, Path));
 }
@@ -194,6 +198,7 @@ void FLilyFramePage::Close()
 	OnLoaded.Clear();
 	OnTitleChanged.Clear();
 	OnOpenRequested.Clear();
+	OnAddress.Clear();
 	OnLoadFailed.Clear();
 	bOver = true;
 	if (Working == 0)
@@ -320,30 +325,40 @@ TSharedPtr<FJsonValue> FLilyFramePage::Get(const FString& Name) const
 	return LilyFrame::FromJson(GetJson(Name));
 }
 
-bool FLilyFramePage::CallJson(const FString& Name, const FString& ArgumentsJson, TFunction<void(const FString& Json, const FString& Error)> Then)
+using FThenJson = TFunction<void(const FString& Json, const FString& Error)>;
+
+/** (None stays none: a failure is then told on the page's console.) */
+static FLilyFrameView::FThen InUtf8(FThenJson Then)
 {
-	if (!GetView())
+	if (!Then)
 	{
-		return false;
+		return nullptr;
 	}
-	FLilyFrameView::FThen Told;
-	if (Then)
+	return [Then = MoveTemp(Then)](const std::string& Json, const FLilyFrameError& Error) { Then(FromUtf8(Json), FromUtf8(Error.Text)); };
+}
+
+static FThenJson InJson(FLilyFrameThen Then)
+{
+	if (!Then)
 	{
-		Told = [Then = MoveTemp(Then)](const std::string& Json, const FLilyFrameError& Error) { Then(FromUtf8(Json), FromUtf8(Error.Text)); };
+		return nullptr;
 	}
+	return [Then = MoveTemp(Then)](const FString& Json, const FString& Error) { Then(Error.IsEmpty() ? LilyFrame::FromJson(Json) : nullptr, Error); };
+}
+
+bool FLilyFramePage::CallJson(const FString& Name, const FString& ArgumentsJson, FThenJson Then)
+{
 	FLilyFrameError Error;
-	View->Call(ToUtf8(Name), ToUtf8(ArgumentsJson), MoveTemp(Told), Error);
-	return Report(Error);
+	if (GetView())
+	{
+		View->Call(ToUtf8(Name), ToUtf8(ArgumentsJson), InUtf8(MoveTemp(Then)), Error);
+	}
+	return GetView() && Report(Error);
 }
 
 bool FLilyFramePage::Call(const FString& Name, const TArray<TSharedPtr<FJsonValue>>& Arguments, FLilyFrameThen Then)
 {
-	TFunction<void(const FString&, const FString&)> Told;
-	if (Then)
-	{
-		Told = [Then = MoveTemp(Then)](const FString& Json, const FString& Error) { Then(Error.IsEmpty() ? LilyFrame::FromJson(Json) : nullptr, Error); };
-	}
-	return CallJson(Name, LilyFrame::ToJson(LilyFrame::Value(Arguments)), MoveTemp(Told));
+	return CallJson(Name, LilyFrame::ToJson(LilyFrame::Value(Arguments)), InJson(MoveTemp(Then)));
 }
 
 TSharedPtr<FJsonValue> FLilyFramePage::CallNow(const FString& Name, const TArray<TSharedPtr<FJsonValue>>& Arguments, FString* OutError)
@@ -414,6 +429,55 @@ bool FLilyFramePage::Answer(int32 Ask, const FString& Json)
 bool FLilyFramePage::AnswerError(int32 Ask, const FString& Why)
 {
 	return GetView() && Report(View->AnswerError(static_cast<uint32>(Ask), ToUtf8(Why)));
+}
+
+/** With a space between. (So one that has a space would be two.) */
+static std::string InNames(const TArray<FString>& Names, FLilyFrameError& OutError)
+{
+	std::string All;
+	for (const FString& Given : Names)
+	{
+		const std::string Name = ToUtf8(Given);
+		if (Name.empty() || Name.find_first_of(" \t\n\f\r") != std::string::npos)
+		{
+			OutError = { LFE_INVALID_ARGUMENT, "\"" + Name + "\" is not the name of a function or a value: one text for each" };
+		}
+		All += (All.empty() ? "" : " ") + Name;
+	}
+	return All;
+}
+
+bool FLilyFramePage::Allow(const FString& Origin, const TArray<FString>& Functions, const TArray<FString>& Values)
+{
+	FLilyFrameError Error;
+	const std::string Called = InNames(Functions, Error), Given = InNames(Values, Error);
+	return GetView() && Report(Error) && Report(View->Allow(ToUtf8(Origin), Called, Given));
+}
+
+bool FLilyFramePage::Disallow(const FString& Origin)
+{
+	return GetView() && Report(View->Disallow(ToUtf8(Origin)));
+}
+
+bool FLilyFramePage::RunJson(const FString& Script, const FString& Origin, FThenJson Then)
+{
+	FLilyFrameError Error;
+	if (GetView())
+	{
+		View->RunScript(ToUtf8(Script), ToUtf8(Origin), InUtf8(MoveTemp(Then)), Error);
+	}
+	return GetView() && Report(Error);
+}
+
+bool FLilyFramePage::Run(const FString& Script, const FString& Origin, FLilyFrameThen Then)
+{
+	return RunJson(Script, Origin, InJson(MoveTemp(Then)));
+}
+
+bool FLilyFramePage::Go(uint32 Where)
+{
+	bool bWent = false;
+	return GetView() && Report(View->Go(Where, bWent)) && bWent;
 }
 
 bool FLilyFramePage::SetStyle(const FString& Name, const FString& Value)
@@ -522,6 +586,12 @@ void FLilyFramePage::Hear(const lfe_event& Event, const FString& Text)
 	case LFE_EVENT_LOADED:
 		bDiagnosed = false;
 		OnLoaded.Broadcast(Text);
+		break;
+	case LFE_EVENT_ADDRESS:
+		Address = Text;
+		bCanGoBack = (Event.value & 1) != 0;
+		bCanGoForward = (Event.value & 2) != 0;
+		OnAddress.Broadcast(Address);
 		break;
 	case LFE_EVENT_LOAD_FAILED:
 		if (!bDiagnosed)

@@ -12,6 +12,8 @@ pub enum Status {
     InvalidArgument,
     /// The native library asked for more room than it said it needs.
     BufferTooSmall,
+    /// [`Page::run`](crate::Page::run): no page of the web is there, or one of another site.
+    Nothing,
     /// [`View::wait_loaded`](crate::View::wait_loaded) or `wait_idle`: the time given has passed.
     Timeout,
     /// The view has been closed.
@@ -43,6 +45,7 @@ impl From<u32> for Status {
         match status {
             1 => Status::InvalidArgument,
             2 => Status::BufferTooSmall,
+            3 => Status::Nothing,
             4 => Status::Timeout,
             5 => Status::InvalidView,
             6 => Status::Unsupported,

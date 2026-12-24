@@ -5,6 +5,7 @@
  *
  *     gl                               the window: click a slot, drag the gem
  *     gl --check [--capture a.bmp]     no window: scripted events, the drawing checked; answers 0 or 1
+ *     gl --page https://example.com    a page of the web in the hud's place, or any page by its absolute path
  *     gl --pages <folder>              where hud.fletx is; else ../../examples from the program
  *     gl --library <file>              the lilyframe_embed library, when it is not where lilyframe_load.h looks
  *
@@ -51,6 +52,7 @@ static bool find_all_gl(void) {
 
 /* ---- The page. ---- */
 
+static const char TITLE[] = "A page in Froglet over an OpenGL scene";
 static SDL_Window *window;
 static bool running = true;
 
@@ -59,9 +61,12 @@ static struct {
     GLuint target;     /* the framebuffer drawn in; 0: the window */
 } screen;
 
-enum { HUD_WIDTH = 292, HUD_HEIGHT = 300, HUD_MARGIN = 24 }; /* CSS pixels */
+enum { HUD_WIDTH = 292, HUD_HEIGHT = 300, HUD_MARGIN = 24, OTHER_WIDTH = 640, OTHER_HEIGHT = 520 }; /* CSS pixels */
 
 static sdl_page hud; /* its view, its place in the window, its input */
+static struct {
+    uint32_t width, height; /* CSS pixels */
+} size;
 
 static struct {
     GLuint program, texture;
@@ -78,15 +83,17 @@ static void use(void *context, const char *name, const char *arguments, uint32_t
 /* A MOSS token of the page's: its bar takes the colour of the scene's gem. */
 static void paint_hud(void) { LFE(view_style(hud.view, "color.accent", "#2dd4bf")); }
 
-static bool open_hud(const char *pages) {
+/* other: a page's absolute path or an address, opened in the hud's place by the same call. The game gives it nothing. NULL: the hud. */
+static bool open_hud(const char *pages, const char *other) {
     /* WATCH is for development: the page changes when hud.fletx or hud.moss is saved. A game that ships leaves it out. */
-    lfe_view_options options = {.size = sizeof options, .flags = LFE_VIEW_TRANSPARENT | LFE_VIEW_WATCH};
-    options.width = HUD_WIDTH;
-    options.height = HUD_HEIGHT;
+    lfe_view_options options = {.size = sizeof options, .flags = LFE_VIEW_WATCH | (other ? 0 : LFE_VIEW_TRANSPARENT)};
+    options.width = size.width = other ? OTHER_WIDTH : HUD_WIDTH;
+    options.height = size.height = other ? OTHER_HEIGHT : HUD_HEIGHT;
     char path[4096];
     SDL_snprintf(path, sizeof path, "%s/hud.fletx", pages);
-    if (!LFE(view_create(LFE_ABI_VERSION, &options, &hud.view)) || !LFE(view_open(hud.view, path))) return false;
+    if (!LFE(view_create(LFE_ABI_VERSION, &options, &hud.view)) || !LFE(view_open(hud.view, other ? other : path))) return false;
     LFE(view_focus(hud.view, 0));
+    if (other) return true;
     LFE(view_define(hud.view, "use", use, NULL));
     LFE(view_define(hud.view, "price", game_price, NULL));
     paint_hud();
@@ -94,9 +101,9 @@ static bool open_hud(const char *pages) {
     return true;
 }
 
-static void listen(void) {
+static void hear(void) {
     static char *text;
-    static uint32_t room, mistakes; /* those told since a page was there */
+    static uint32_t room, mistakes; /* those told since a page came, or did not */
     lfe_event e = {.size = sizeof e};
     for (uint32_t status; hud.view && (status = lfe.view_poll(hud.view, &e, text, room)) != LFE_NOTHING;) {
         if (status == LFE_BUFFER_TOO_SMALL) {
@@ -119,6 +126,11 @@ static void listen(void) {
         case LFE_EVENT_LOAD_FAILED:
             /* Of a build that failed, the mistakes say it all. */
             if (!mistakes) fprintf(stderr, "the page did not load: %s\n", text);
+            mistakes = 0;
+            break;
+        case LFE_EVENT_ADDRESS:
+            /* Whose page of the web it is: the player is told, whatever the page says of itself. Empty: one of the game's. */
+            SDL_SetWindowTitle(window, e.text_length ? text : TITLE);
             break;
         case LFE_EVENT_CONSOLE:
             if (e.value == 2) fprintf(stderr, "the page's console: %s\n", text);
@@ -260,7 +272,7 @@ static void frame(float seconds) {
     if (!gem.held) gem.y += seconds * 0.5f;
     if (hud.view) {
         LFE(view_update(hud.view, NULL));
-        listen();
+        hear();
         fill_texture();
     }
     draw_scene();
@@ -275,7 +287,7 @@ static void resized(int width, int height, float density, float scale) {
     hud.density = density;
     hud.scale = scale;
     hud.left = hud.top = SDL_roundf(HUD_MARGIN * scale);
-    LFE(view_resize(hud.view, HUD_WIDTH, HUD_HEIGHT, scale));
+    LFE(view_resize(hud.view, size.width, size.height, scale));
 }
 
 /* What the page did not take. */
@@ -305,8 +317,8 @@ static void on_event(const SDL_Event *e) {
 
 #include "gl_check.h"
 
-/* pages: "", or where they are; then that place. */
-static bool start(bool checking, const char *library, char pages[4096]) {
+/* pages: "", or where they are; then that place. other: as open_hud's. */
+static bool start(bool checking, const char *library, char pages[4096], const char *other) {
     /* A check never comes in front of the user's own windows. */
     if (checking) SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
     /* The page shows the text being composed, the system its list of candidates. */
@@ -321,28 +333,29 @@ static bool start(bool checking, const char *library, char pages[4096]) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (checking) flags |= SDL_WINDOW_HIDDEN;
-    hud.window = window = SDL_CreateWindow("A page in Froglet over an OpenGL scene", 960, 600, flags);
+    hud.window = window = SDL_CreateWindow(TITLE, 960, 600, flags);
     if (!window || !SDL_GL_CreateContext(window) || !find_all_gl() || !make_drawing()) return false;
     if (!*pages) SDL_snprintf(pages, 4096, "%s../../examples", base);
-    if (!open_hud(pages)) return SDL_SetError("the page could not be opened");
+    if (!open_hud(pages, other)) return SDL_SetError("the page could not be opened");
     /* Its size, as when the window changes. */
-    SDL_Event size = {.type = SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED};
-    on_event(&size);
+    SDL_Event changed = {.type = SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED};
+    on_event(&changed);
     return true;
 }
 
 int main(int argc, char **argv) {
     bool checking = false;
-    const char *capture = NULL, *library = NULL;
+    const char *capture = NULL, *library = NULL, *other = NULL;
     char pages[4096] = "";
     for (int i = 1; i < argc; i++) {
         if (SDL_strcmp(argv[i], "--check") == 0) checking = true;
         else if (SDL_strcmp(argv[i], "--capture") == 0 && i + 1 < argc) capture = argv[++i];
         else if (SDL_strcmp(argv[i], "--library") == 0 && i + 1 < argc) library = argv[++i];
+        else if (SDL_strcmp(argv[i], "--page") == 0 && i + 1 < argc) other = argv[++i];
         else if (SDL_strcmp(argv[i], "--pages") == 0 && i + 1 < argc) SDL_strlcpy(pages, argv[++i], sizeof pages);
     }
     int answer = 0;
-    if (!start(checking, library, pages)) {
+    if (!start(checking, library, pages, other)) {
         fprintf(stderr, "%s\n", SDL_GetError());
         answer = 1;
     } else if (checking) {
