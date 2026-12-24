@@ -527,13 +527,19 @@ impl Compilation {
             let mut hold: HashSet<ElementId> = HashSet::with_capacity(elements.len());
             for &e in elements {
                 let mut at = self.dom[e].parent;
+                #[cfg(test)]
+                tests::order_step();
                 while let Some(p) = at.filter(|&p| hold.insert(p)) {
+                    #[cfg(test)]
+                    tests::order_step();
                     at = self.dom[p].parent;
                 }
             }
             let mut order = Vec::with_capacity(elements.len());
             let mut stack = vec![crate::html::DOCUMENT];
             while let Some(e) = stack.pop() {
+                #[cfg(test)]
+                tests::order_step();
                 if elements.contains(&e) {
                     order.push(e);
                 }
@@ -552,6 +558,8 @@ impl Compilation {
             let mut path = Vec::new();
             let mut e = element;
             while let Some(parent) = self.dom[e].parent {
+                #[cfg(test)]
+                tests::order_step();
                 if indexed.insert(parent) {
                     for (i, &c) in self.dom[parent].children.iter().enumerate() {
                         index_of.entry(c).or_insert(i);
@@ -1718,6 +1726,40 @@ impl CompiledPage {
 mod tests {
     use super::*;
     use crate::ui::{UiLength, UiPaintFlags, UiTextFlags};
+
+    thread_local! {
+        /// The elements `Compilation::document_order` has gone to, for the test of its cost.
+        static ORDER_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn order_step() {
+        ORDER_STEPS.set(ORDER_STEPS.get() + 1);
+    }
+
+    /// The audit of 2026-11-25, N7 (mutant M9 survived) and D4: a resize restyling many deep elements ordered them by each
+    /// one's path from the top, its depth in steps each; one walk of the document orders them now, some three steps an
+    /// element however deep. Counted, not timed: beside the page's compile, which got faster, the resize's time said nothing
+    /// of the order (8 ms of 600; 2026-12-24). A few elements still go by their paths.
+    #[test]
+    fn a_resize_restyling_many_deep_elements_orders_them_in_one_walk() {
+        let steps = |depth: usize, spans: usize| {
+            let mut html = String::from("<!DOCTYPE html><style>@media (max-width: 500px) { span { color: red } }</style><body>");
+            html.push_str(&"<div>".repeat(depth));
+            html.push_str(&"<span>x</span>".repeat(spans));
+            let options = crate::compiler::CompileOptions { viewport_width: 800.0, viewport_height: 600.0, best_effort: true, states: true, ..Default::default() };
+            let mut page = crate::compiler::compile(&html, options);
+            ORDER_STEPS.set(0);
+            assert!(page.resize(400.0, 600.0).0 >= spans);
+            let steps = ORDER_STEPS.get();
+            // In the document's order.
+            let c = page.compilation.as_ref().unwrap();
+            let spans: Vec<ElementId> = c.dom.descendants_and_self(crate::html::DOCUMENT).into_iter().filter(|&e| c.dom[e].tag == "span").collect();
+            assert_eq!(c.document_order(&spans.iter().copied().collect()), spans);
+            steps
+        };
+        let (shallow, deep) = (steps(4, 3_000), steps(400, 3_000));
+        assert!(shallow <= 4 * 3_000 && deep <= shallow + 4 * 400, "{shallow} steps 4 deep, {deep} steps 400 deep");
+    }
 
     /// A patch carries the paint flags with the background (document ABI 43) and the text flags with the content (41).
     #[test]
