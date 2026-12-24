@@ -21259,6 +21259,49 @@ fn a_nested_multicol_container_s_own_absolute_boxes_are_broken_in_the_outer_colu
     assert_eq!(lay_out(0.0, (20.0, 120.0), Some(300.0)), [(0.0, 20.0, 50.0, 80.0), (50.0, 0.0, 50.0, 40.0)], "in rows");
 }
 
+/// Columns nested in another container's whose content takes more columns than they have, as high as the room left
+/// in the outer ones (for the absolute boxes they break) or by forced breaks, go on in rows in the outer columns, as
+/// Chromium 152 lays them out (probed 2026-12-24: wptfix/probe/fix/g1.html; WPT css-break
+/// `out-of-flow-in-multicolumn-037`): in two columns 50 wide, 100 high, filled in turn, two of their own 25 wide,
+/// filled in turn, around a block 300 high and a relative one 50 high with an absolute box 20 x 30, 10 down; or four
+/// blocks 20 high, each after the first with a forced break before it. Rects from the outer container's origin: the
+/// nested columns', then their children's in tree order.
+#[test]
+fn nested_columns_whose_content_overflows_their_columns_go_on_in_rows() {
+    use crate::flex::{EdgeLengths, Multicol, Position, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let lay_out = |children: Vec<(usize, Style)>| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), nest_columns(100.0, Some(100.0), true)), insert(Some(1), nest_columns(50.0, None, true))];
+        operations.extend(children.into_iter().map(|(parent, style)| insert(Some(parent), style)));
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[2..].to_vec()
+    };
+    let mut relative = column_block(Some(50.0));
+    relative.layout.position = Position::Relative;
+    let mut absolute = sized(20.0, 30.0);
+    absolute.layout.display = Display::Block;
+    absolute.layout.position = Position::Absolute;
+    absolute.layout.inset = EdgeLengths { top: Length::Points(10.0), ..EdgeLengths::AUTO };
+    let both = (0.0, 0.0, 100.0, 100.0);
+    assert_eq!(
+        lay_out(vec![(2, column_block(Some(300.0))), (2, relative), (4, absolute)]),
+        [both, (0.0, 0.0, 75.0, 100.0), (75.0, 0.0, 25.0, 50.0), (75.0, 10.0, 20.0, 30.0)],
+        "with an absolute box"
+    );
+    let forced = || {
+        let mut block = column_block(Some(20.0));
+        block.multicol = Some(Multicol { flags: multicol_flags::BREAK_BEFORE, ..Multicol::default() });
+        block
+    };
+    assert_eq!(
+        lay_out(vec![(2, column_block(Some(20.0))), (2, forced()), (2, forced()), (2, forced())]),
+        [both, (0.0, 0.0, 25.0, 20.0), (25.0, 0.0, 25.0, 20.0), (50.0, 0.0, 25.0, 20.0), (75.0, 0.0, 25.0, 20.0)],
+        "by forced breaks"
+    );
+}
+
 /// Columns nested in another container's whose first piece does not fit the room left in the outer column go whole to
 /// the next one, as Chromium 152 breaks before them (probed 2026-12-23: wptfix/probe/nest/n3.html, n4.html, n5.html;
 /// WPT css-multicol `multicol-nested-008`, `-012`, `-022`): in two columns 100 high filled in turn, after a block 70

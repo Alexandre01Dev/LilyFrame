@@ -4023,9 +4023,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         lowest
     }
 
+    /// Whether a multi-column container's content took more columns than it has (overflow columns: its columns as
+    /// high as the room left in the ones around it, for the absolute boxes they break, `nested_room`, or forced
+    /// breaks): nested in columns, that content goes on in rows in them (`Band`), as Chromium 152 lays it out (probed:
+    /// wptfix/probe/fix/f037.html; WPT css-break `out-of-flow-in-multicolumn-037`: nested columns around blocks 400
+    /// high, a fixed box in a translated one among them, are in four outer columns).
+    fn overflows_columns(&self, laid: &BoxRecord) -> bool {
+        let Some(multicol) = self.multicol_of(laid.node) else {
+            return false;
+        };
+        let style = self.own_style(laid.node);
+        let available = laid.width - style.border.horizontal() - laid.padding.left - laid.padding.right;
+        u32::from(laid.columns) > columns_for(&multicol, style, available).count
+    }
+
     /// How far below a multi-column container's border-box top the absolute boxes broken in its columns reach, as they
     /// were (`Pass::share_absolutes`: each the union of its fragments): those its content lays out, not its own (which
-    /// Chromium 152 breaks in the columns around: wptfix/probe/oof/a2.html; not yet here). Walked down to
+    /// the columns around break: `collect_pieces`). Walked down to
     /// `SPANNER_OVERFLOW_WALK` boxes, past which what is below them is not looked at.
     fn absolute_overflow(&self, laid: &BoxRecord) -> f64 {
         if laid.child_count == 0 || self.multicol_of(laid.node).is_none() {
@@ -4195,7 +4209,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // the column's, which it has without one.)
             let past = |overflow: f64| down + overflow > height + 1e-9;
             let below = room < height - 1e-9;
-            if (end <= start && !past(self.spanner_overflow(&laid)) && !(below && past(self.absolute_overflow(&laid)))) || room < crate::text::unit() {
+            if (end <= start && !past(self.spanner_overflow(&laid)) && !(below && past(self.absolute_overflow(&laid))) && !self.overflows_columns(&laid))
+                || room < crate::text::unit()
+            {
                 continue;
             }
             self.ws.bands.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
