@@ -3781,7 +3781,18 @@ mod native_within_tests {
             assert!(native_within_root(&site, &site.join("img").join("a.png")));
         }
         assert!(!native_within_root(&other, &site.join("img").join("a.png")), "another site's");
-        assert!(!native_within_root(&site, &site.join("img").join("..").join("img").join("a.png")), "refused before it is looked for");
+        // A `..` part: refused before it is looked for, but on Windows, where the path is resolved as text first, then by the
+        // system: one that comes back into the site is the site's file, one that leaves it is out.
+        let back = site.join("img").join("..").join("img").join("a.png");
+        assert_eq!(native_within_root(&site, &back), cfg!(windows), "back in");
+        if cfg!(windows) {
+            let read = std::fs::canonicalize(&back).unwrap();
+            assert_eq!(read, std::fs::canonicalize(site.join("img").join("a.png")).unwrap(), "the site's file");
+        }
+        for (folder, file) in [("secret", "key.txt"), ("site2", "a.png")] {
+            let out = site.join("img").join("..").join("..").join(folder).join(file);
+            assert!(out.exists() && !native_within_root(&site, &out), "{folder} by `..`");
+        }
         assert!(!native_within_root(&site, &base.join("secret").join("key.txt")), "outside");
         if folder_link(&site.join("late"), &base.join("secret")) {
             assert!(!native_within_root(&site, &folder), "its folder is a link leading out now");
