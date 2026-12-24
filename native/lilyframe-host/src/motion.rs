@@ -1344,6 +1344,9 @@ struct Held {
     visibility: u8,
     transformed: Option<(Rc<Animation>, f64, bool)>,
     functions: Option<TransformSource>,
+    // Its places in this frame's `opacities` and `visibilities`, once it has them.
+    faded: Option<usize>,
+    shown: Option<usize>,
 }
 
 /// What an advance gathers: the nodes written to this frame (in order), the opacity of each element whose opacity an
@@ -1473,7 +1476,7 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
     let h = held.entry(n).or_default();
     if frame.touched.insert(n) {
         frame.order.push(n);
-        (h.given, h.transformed, h.functions) = (0, None, None);
+        (h.given, h.transformed, h.functions, h.faded, h.shown) = (0, None, None, None, None);
         let node = &page.nodes[n];
         let text = if node.text.is_some() { node.text_style.rgba } else { 0 };
         let current = Values::of(&node.style, text);
@@ -1580,7 +1583,8 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
     let shown = |rgba: u32, k: &Keyframe| if names_visibility && k.visibility != lilyframe_compiler::node::VISIBLE { rgba & !0xFF } else { rgba };
     if names_visibility {
         let visibility = at.map(|k| k.visibility);
-        match frame.visibilities.iter_mut().find(|e| e.0 == p.node) {
+        let place = *h.shown.get_or_insert(frame.visibilities.len());
+        match frame.visibilities.get_mut(place) {
             Some(e) => e.1 = visibility.or(e.1),
             None => frame.visibilities.push((p.node, visibility)),
         }
@@ -1633,8 +1637,16 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
         if let Some(f) = k.font.filter(|_| a.fields & afield::TEXT != 0) {
             h.now.font = [f.size, f.line_height, f.letter_spacing];
         }
-        if a.fields & afield::OPACITY != 0 {
-            h.opacity = k.opacity;
+    }
+    // Its group opacity: at the opacity of this moment (a later animation's over an earlier one's), or at its own when no
+    // animation of it has an effect.
+    if a.fields & afield::OPACITY != 0 {
+        let own = || page.nodes[p.node].motion.as_ref().and_then(|m| m.animated_opacity).unwrap_or(1.0);
+        let place = *h.faded.get_or_insert(frame.opacities.len());
+        h.opacity = at.map_or(h.opacity, |k| k.opacity);
+        match frame.opacities.get_mut(place) {
+            Some(e) => e.1 = at.map_or(e.1, |k| k.opacity),
+            None => frame.opacities.push((p.node, at.map_or_else(own, |k| k.opacity))),
         }
     }
     // What it drives while it has an effect (`Animations::driven`): no transition of it is drawn.
@@ -1688,15 +1700,6 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
             && let Some(h) = held.get_mut(&p.node)
         {
             h.strut = f;
-        }
-    }
-    // Its group opacity: at the opacity of this moment (a later animation's over an earlier one's), or at its own when no
-    // animation of it has an effect.
-    if a.fields & afield::OPACITY != 0 {
-        let own = || page.nodes[p.node].motion.as_ref().and_then(|m| m.animated_opacity).unwrap_or(1.0);
-        match frame.opacities.iter_mut().find(|e| e.0 == p.node) {
-            Some(e) => e.1 = at.map_or(e.1, |k| k.opacity),
-            None => frame.opacities.push((p.node, at.map_or_else(own, |k| k.opacity))),
         }
     }
 }
@@ -2266,13 +2269,14 @@ impl Animations {
         }
         self.declared = declared;
         self.declarations_due = false;
-        for id in finished {
-            if let Some(i) = self.playing.iter().position(|p| p.id == id) {
-                let p = self.playing.remove(i);
-                if matches!(p.animation.fill, Fill::Forwards | Fill::Both) {
-                    self.filled.push(p);
-                } else {
-                    self.done.push(p);
+        // (In the order they play in: one walk, however many end together.)
+        if !finished.is_empty() {
+            let mut finished = finished.into_iter().peekable();
+            for p in std::mem::take(&mut self.playing) {
+                match (finished.next_if_eq(&p.id), p.animation.fill) {
+                    (None, _) => self.playing.push(p),
+                    (_, Fill::Forwards | Fill::Both) => self.filled.push(p),
+                    _ => self.done.push(p),
                 }
             }
         }
